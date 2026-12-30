@@ -1,0 +1,38 @@
+--- [b] {"action":"quote","edition":"security"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-global"}
+{"success": true, "list_paise": 749900, "discount_paise": 250000, "price_paise": 499900, "coupon": "", "offer": {"id": "zz-test-global", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-expired"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer has ended. The normal price is shown.", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-future"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer has not started yet. The normal price is shown.", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-ent"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is for another edition. The normal price is shown.", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-notlower"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is not available at the moment. The normal price is shown.", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-nothere"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is not available. The normal price is shown.", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"ZZ-TEST-GLOBAL"}
+{"success": true, "list_paise": 749900, "discount_paise": 250000, "price_paise": 499900, "coupon": "", "offer": {"id": "zz-test-global", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"x y; DROP"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-personal"}
+{"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is for another account. The normal price is shown.", "not_combined": "", "note": ""}
+--- [a] {"action":"quote","edition":"security","offer":"zz-test-personal"}
+{"success": true, "list_paise": 749900, "discount_paise": 300000, "price_paise": 449900, "coupon": "", "offer": {"id": "zz-test-personal", "label": "ZZ Test offer for you", "price_paise": 449900, "ends": "2026-12-28", "scope": "user"}, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-global","price_paise":100,"total":100}
+{"success": true, "list_paise": 749900, "discount_paise": 250000, "price_paise": 499900, "coupon": "", "offer": {"id": "zz-test-global", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-global","coupon":"zztest10"}
+{"success": true, "list_paise": 749900, "discount_paise": 250000, "price_paise": 499900, "coupon": "", "offer": {"id": "zz-test-global", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "offer_message": "", "not_combined": "coupon", "note": "An offer and a coupon cannot be used together. Your offer gives the lower price, so your coupon was not used."}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-global","coupon":"ZZTEST50"}
+{"success": true, "list_paise": 749900, "discount_paise": 374950, "price_paise": 374950, "coupon": "ZZTEST50", "offer": null, "offer_message": "", "not_combined": "offer", "note": "An offer and a coupon cannot be used together. Your coupon gives the lower price, so it is used instead of the offer."}
+--- [b] {"action":"quote","edition":"security","coupon":"ZZTEST10"}
+{"success": true, "list_paise": 749900, "discount_paise": 74990, "price_paise": 674910, "coupon": "ZZTEST10", "offer": null, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-expired","coupon":"ZZTEST10"}
+{"success": true, "list_paise": 749900, "discount_paise": 74990, "price_paise": 674910, "coupon": "ZZTEST10", "offer": null, "offer_message": "This offer has ended. The normal price is shown.", "not_combined": "", "note": ""}
+--- [b] {"action":"quote","edition":"security","offer":"zz-test-global","coupon":"NOSUCHCODE"}
+{"success": false, "code": "coupon", "message": "This coupon code is not valid."}
+--- [a] {"action":"checkout","edition":"security"}
+{"success": true, "edition": {"id": "security", "price_paise": 749900, "offer": {"id": "zz-test-personal", "label": "ZZ Test offer for you", "price_paise": 449900, "ends": "2026-12-28", "scope": "user"}}, "can_pay": true, "phone_ok": true, "orders": [], "pay": "(left out)"}
+--- [b] {"action":"checkout","edition":"security"}
+{"success": true, "edition": {"id": "security", "price_paise": 749900, "offer": {"id": "zz-test-global", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}}, "can_pay": true, "phone_ok": true, "orders": [], "pay": "(left out)"}

@@ -1,0 +1,5 @@
+ls: cannot access '/usr/sbin/policy-rc.d': No such file or directory
+ls: cannot access '/usr/sbin/*.distrib': No such file or directory
+ls: cannot access '/usr/bin/*.distrib': No such file or directory
+-rwxr-xr-x 1 root root 26776 Oct 11  2024 /usr/bin/hostname
+-rwxr-xr-x 1 root root 52688 Dec  2 03:12 /usr/sbin/start-stop-daemon

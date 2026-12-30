@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Verification tests for Spectranox OS low-end hardware optimization and universal cross-OS compatibility."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+LLM_DIR = Path(__file__).resolve().parent
+OS_DIR = LLM_DIR.parent
+SCRIPTS = OS_DIR / "live-build" / "scripts"
+HOME_UI = OS_DIR / "live-build" / "home-ui"
+
+
+def read_lf(path: Path) -> str:
+    return path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def have(cmd: str) -> bool:
+    return shutil.which(cmd) is not None
+
+
+@unittest.skipUnless(have("bash") and os.name == "posix", "needs bash on Linux")
+class AdaptiveHardwareTuneTests(unittest.TestCase):
+    """Tests spectranox-hw-tune across low-RAM, mid-RAM, high-RAM, VM, laptop, and Bluetooth profiles."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="sx-hw-tune-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "root"
+        (self.root / "etc/initramfs-tools/conf.d").mkdir(parents=True)
+        (self.root / "usr/lib/systemd/system").mkdir(parents=True)
+        (self.root / "usr/lib/systemd/system/earlyoom.service").write_text("[Unit]\n", encoding="utf-8")
+        (self.root / "usr/lib/systemd/system/irqbalance.service").write_text("[Unit]\n", encoding="utf-8")
+        (self.root / "usr/lib/systemd/system/virtualbox-guest-utils.service").write_text("[Unit]\n", encoding="utf-8")
+        (self.root / "usr/lib/systemd/system/networking.service").write_text("[Unit]\n", encoding="utf-8")
+        (self.root / "etc/xdg/autostart").mkdir(parents=True)
+        (self.root / "etc/xdg/autostart/kali-vboxclient.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
+        # Run apply-os-optimizations.sh into scratch root (skip chroot cache commands by overriding run_in_root)
+        opt_src = read_lf(SCRIPTS / "apply-os-optimizations.sh")
+        patched = opt_src.replace('chroot "$ROOT" bash -c "$1"', "true")
+        script = self.tmp / "apply-os-optimizations.sh"
+        script.write_text(patched, encoding="utf-8", newline="\n")
+        res = subprocess.run(["bash", script.as_posix(), self.root.as_posix()], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.tuner = self.root / "usr/local/libexec/spectranox-hw-tune"
+
+    def run_tuner(self, ram_mb: int, virt: str = "oracle", bt: bool = False, battery: bool = False):
+        case = Path(tempfile.mkdtemp(prefix="case-", dir=self.tmp))
+        state = case / "state"
+        rtsd = case / "systemd"
+        mem = case / "meminfo"
+        mem.write_text(f"MemTotal:       {ram_mb * 1024} kB\n", encoding="utf-8")
+        bt_dir = case / "bt"
+        bt_dir.mkdir()
+        if bt:
+            (bt_dir / "hci0").mkdir()
+        ps_dir = case / "ps"
+        ps_dir.mkdir()
+        if battery:
+            (ps_dir / "BAT0").mkdir()
+            (ps_dir / "BAT0/type").write_text("Battery\n", encoding="utf-8")
+        env = dict(
+            os.environ,
+            SPECTRANOX_STATE_DIR=state.as_posix(),
+            SPECTRANOX_MEMINFO=mem.as_posix(),
+            SPECTRANOX_SYS_BT=bt_dir.as_posix(),
+            SPECTRANOX_SYS_PS=ps_dir.as_posix(),
+            SPECTRANOX_SYS_AUTOSTART=(self.root / "etc/xdg/autostart").as_posix(),
+            SPECTRANOX_RUNTIME_SYSTEMD=rtsd.as_posix(),
+            SPECTRANOX_VIRT_OVERRIDE=virt,
+            SPECTRANOX_APPLY_SYSCTL="0",
+        )
+        res = subprocess.run(["sh", self.tuner.as_posix()], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return state, rtsd
+
+    def test_low_ram_vm_enables_low_ram_flag_ollama_cap_and_hides_unused_tray_applets(self):
+        state, rtsd = self.run_tuner(ram_mb=2048, virt="oracle", bt=False, battery=False)
+        self.assertTrue((state / "low-ram").is_file())
+        profile = (state / "hw-profile.env").read_text(encoding="utf-8")
+        self.assertIn("SPECTRANOX_HW_TIER=low\n", profile)
+        dropin = (rtsd / "ollama.service.d/30-spectranox-hw.conf").read_text(encoding="utf-8")
+        self.assertIn("MemoryHigh=55%", dropin)
+        self.assertIn("OLLAMA_MAX_LOADED_MODELS=1", dropin)
+        hidden = {p.name for p in (state / "xdg/autostart").glob("*.desktop")}
+        for expected in ("nm-applet.desktop", "print-applet.desktop", "xfce4-screensaver.desktop",
+                         "blueman.desktop", "xfce4-power-manager.desktop", "xiccd.desktop", "vmware-user.desktop"):
+            self.assertIn(expected, hidden)
+        self.assertNotIn("spectranox-vbox-display.desktop", hidden)
+        self.assertNotIn("kali-vboxclient.desktop", hidden)
+
+    def test_bare_metal_laptop_with_bluetooth_keeps_bluetooth_power_and_color_and_hides_vm_agents(self):
+        state, rtsd = self.run_tuner(ram_mb=16384, virt="none", bt=True, battery=True)
+        self.assertFalse((state / "low-ram").exists())
+        self.assertFalse((rtsd / "ollama.service.d/30-spectranox-hw.conf").exists())
+        hidden = {p.name for p in (state / "xdg/autostart").glob("*.desktop")}
+        for kept in ("blueman.desktop", "xfce4-power-manager.desktop", "xiccd.desktop"):
+            self.assertNotIn(kept, hidden)
+        for vm_only in ("spectranox-vbox-display.desktop", "kali-vboxclient.desktop", "vmware-user.desktop"):
+            self.assertIn(vm_only, hidden)
+
+    def test_vm_with_emulated_battery_still_hides_power_manager(self):
+        state, _ = self.run_tuner(ram_mb=2048, virt="oracle", bt=False, battery=True)
+        hidden = {p.name for p in (state / "xdg/autostart").glob("*.desktop")}
+        self.assertIn("xfce4-power-manager.desktop", hidden)
+
+    def test_pid1_hw_generator_enforces_ollama_cap_on_low_ram_only(self):
+        gen = self.root / "etc/systemd/system-generators/spectranox-hw-generator"
+        self.assertTrue(gen.is_file())
+        # Low RAM (2048 MiB) -> writes generator drop-in
+        low_out = self.tmp / "gen-low"
+        low_out.mkdir()
+        low_mem = self.tmp / "mem-low"
+        low_mem.write_text("MemTotal:       2097152 kB\n", encoding="utf-8")
+        r = subprocess.run(
+            ["sh", gen.as_posix(), low_out.as_posix()],
+            env=dict(os.environ, SPECTRANOX_MEMINFO=low_mem.as_posix()),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        dropin = (low_out / "ollama.service.d/30-spectranox-hw.conf").read_text(encoding="utf-8")
+        self.assertIn("MemoryHigh=55%", dropin)
+        self.assertIn("MemoryMax=70%", dropin)
+        self.assertIn("OLLAMA_MAX_LOADED_MODELS=1", dropin)
+
+        # Standard/High RAM (8192 MiB) -> writes nothing
+        hi_out = self.tmp / "gen-hi"
+        hi_out.mkdir()
+        hi_mem = self.tmp / "mem-hi"
+        hi_mem.write_text("MemTotal:       8388608 kB\n", encoding="utf-8")
+        r2 = subprocess.run(
+            ["sh", gen.as_posix(), hi_out.as_posix()],
+            env=dict(os.environ, SPECTRANOX_MEMINFO=hi_mem.as_posix()),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertFalse((hi_out / "ollama.service.d/30-spectranox-hw.conf").exists())
+
+    def test_ifupdown_skip_helper_skips_loopback_only_and_runs_for_real_interfaces(self):
+        helper = self.root / "usr/local/libexec/spectranox-has-ifupdown-ifaces"
+        self.assertTrue(helper.is_file())
+        net_drop = (self.root / "etc/systemd/system/networking.service.d/10-spectranox-skip-empty.conf").read_text(encoding="utf-8")
+        self.assertIn("ExecCondition=/usr/local/libexec/spectranox-has-ifupdown-ifaces", net_drop)
+
+        d = self.tmp / "ifaces"
+        ifd = d / "interfaces.d"
+        ifd.mkdir(parents=True)
+        iff = d / "interfaces"
+        iff.write_text("# default\nsource /etc/network/interfaces.d/*\nauto lo\niface lo inet loopback\n", encoding="utf-8")
+        env = dict(os.environ, SPECTRANOX_IFACES_FILE=iff.as_posix(), SPECTRANOX_IFACES_DIR=ifd.as_posix())
+        self.assertEqual(subprocess.run(["sh", helper.as_posix()], env=env).returncode, 1)
+
+        # Adding a non-lo interface on an auto line triggers rc=0
+        iff.write_text("auto lo eth0\niface lo inet loopback\n", encoding="utf-8")
+        self.assertEqual(subprocess.run(["sh", helper.as_posix()], env=env).returncode, 0)
+
+        # Loopback-only main file + static config in interfaces.d/ triggers rc=0
+        iff.write_text("source /etc/network/interfaces.d/*\nauto lo\niface lo inet loopback\n", encoding="utf-8")
+        (ifd / "eth0").write_text("iface eth0 inet dhcp\n", encoding="utf-8")
+        self.assertEqual(subprocess.run(["sh", helper.as_posix()], env=env).returncode, 0)
+
+    def test_optimization_files_zram_earlyoom_chromium_zstd_and_vm_dropins(self):
+        zram = (self.root / "etc/systemd/zram-generator.conf").read_text(encoding="utf-8")
+        self.assertIn("zram-size = min(ram, 8192)", zram)
+        self.assertIn("compression-algorithm = zstd", zram)
+
+        earlyoom = (self.root / "etc/default/earlyoom").read_text(encoding="utf-8")
+        self.assertIn('EARLYOOM_ARGS="-r 3600 -m 5 -s 10 ', earlyoom)
+        for protected in ("spectranox-shel", "NetworkManager", "vmtoolsd", "qemu-ga", "hv_kvp_daemon"):
+            self.assertIn(protected, earlyoom)
+
+        chrom = (self.root / "etc/chromium.d/99-spectranox-compat").read_text(encoding="utf-8")
+        self.assertIn("/run/spectranox/software-display", chrom)
+        self.assertIn("--disable-gpu-rasterization", chrom)
+        self.assertIn("--renderer-process-limit=4", chrom)
+
+        vb_drop = (self.root / "etc/systemd/system/virtualbox-guest-utils.service.d/10-spectranox-virt.conf").read_text(encoding="utf-8")
+        self.assertIn("ConditionVirtualization=oracle", vb_drop)
+        irq_drop = (self.root / "etc/systemd/system/irqbalance.service.d/10-spectranox-cpus.conf").read_text(encoding="utf-8")
+        self.assertIn("ConditionCPUs=>1", irq_drop)
+
+        zstd_initrd = (self.root / "etc/initramfs-tools/conf.d/spectranox-zstd").read_text(encoding="utf-8")
+        self.assertIn("COMPRESS=zstd", zstd_initrd)
+        self.assertIn("COMPRESSLEVEL=19", zstd_initrd)
+
+        sess = (self.root / "etc/X11/Xsession.d/85spectranox-session-tune").read_text(encoding="utf-8")
+        prof = (self.root / "etc/profile.d/99-spectranox-compat.sh").read_text(encoding="utf-8")
+        self.assertIn("GHIDRA_MAXMEM", sess)
+        self.assertIn("GHIDRA_MAXMEM", prof)
+        self.assertTrue((self.root / "usr/local/libexec/spectranox-virt-resize").is_file())
+
+    def test_rtlsdr_dialogs_file_patch_is_idempotent_and_self_healing(self):
+        rtlsdr = self.root / "usr/lib/python3/dist-packages/rtlsdr_scanner"
+        rtlsdr.mkdir(parents=True, exist_ok=True)
+        df = rtlsdr / "dialogs_file.py"
+        df.write_text(
+            "x = 'Longitude ($^\\circ$)'\ny = rrrr'Latitude ($^\\circ$)'\n",
+            encoding="utf-8",
+        )
+        opt_src = read_lf(SCRIPTS / "apply-os-optimizations.sh").replace('chroot "$ROOT" bash -c "$1"', "true")
+        script = self.tmp / "apply-opt-idem.sh"
+        script.write_text(opt_src, encoding="utf-8", newline="\n")
+        for _ in range(3):
+            res = subprocess.run(["bash", script.as_posix(), self.root.as_posix()], capture_output=True, text=True, timeout=60)
+            self.assertEqual(res.returncode, 0, res.stderr)
+        out = df.read_text(encoding="utf-8")
+        self.assertIn("x = r'Longitude ($^\\circ$)'", out)
+        self.assertIn("y = r'Latitude ($^\\circ$)'", out)
+        self.assertNotIn("rr'", out)
+        compile(out, "dialogs_file.py", "exec")
+
+
+@unittest.skipUnless(have("bash") and os.name == "posix", "needs bash on Linux")
+class DisplayAccelCrossOsTests(unittest.TestCase):
+    """Tests spectranox-display-accel for virtio_gpu no-3D, Parallels, and /run/spectranox/display.env."""
+
+    def test_virtio_no_virgl_and_display_env_lifecycle(self):
+        tmp = Path(tempfile.mkdtemp(prefix="sx-disp-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = tmp / "root"
+        root.mkdir()
+        script = tmp / "install-plymouth-boot-sync.sh"
+        script.write_text(read_lf(SCRIPTS / "install-plymouth-boot-sync.sh"), encoding="utf-8", newline="\n")
+        res = subprocess.run(["bash", script.as_posix(), root.as_posix()], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        check = root / "usr/local/libexec/spectranox-display-accel"
+        rule = tmp / "20-spectranox-software-display.conf"
+        state = tmp / "state"
+        fake_bin = tmp / "bin"
+        fake_bin.mkdir()
+
+        def run_check(driver: str, dmesg_out: str = ""):
+            drm = tmp / "drm"
+            shutil.rmtree(drm, ignore_errors=True)
+            target = tmp / "drivers" / driver
+            target.mkdir(parents=True, exist_ok=True)
+            (drm / "card0/device").mkdir(parents=True)
+            (drm / "card0/device/driver").symlink_to(target)
+            dmesg = fake_bin / "dmesg"
+            dmesg.write_text(f"#!/bin/sh\necho '{dmesg_out}'\n", encoding="utf-8")
+            dmesg.chmod(0o755)
+            lvp = tmp / "lvp_icd.json"
+            lvp.write_text("{}\n", encoding="utf-8")
+            env = dict(
+                os.environ,
+                SPECTRANOX_ACCEL_RULE=rule.as_posix(),
+                SPECTRANOX_DRM_DIR=drm.as_posix(),
+                SPECTRANOX_STATE_DIR=state.as_posix(),
+                SPECTRANOX_DMESG=dmesg.as_posix(),
+                SPECTRANOX_LVP_ICD=lvp.as_posix(),
+            )
+            r = subprocess.run(["sh", check.as_posix()], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return rule.exists(), (state / "software-display").exists(), (state / "display.env").exists()
+
+        # QEMU/UTM virtio_gpu with virgl disabled -> software mode + display.env written
+        self.assertEqual(
+            run_check("virtio_gpu", "[drm] virtio_gpu: features: -virgl,edid (virgl 3d acceleration not available)"),
+            (True, True, True),
+        )
+        denv = (state / "display.env").read_text(encoding="utf-8")
+        self.assertIn("WEBKIT_DISABLE_DMABUF_RENDERER=1", denv)
+        self.assertIn("LIBGL_ALWAYS_SOFTWARE=1", denv)
+        self.assertIn("ELECTRON_DISABLE_GPU=1", denv)
+        self.assertIn("ZED_ALLOW_EMULATED_GPU=1", denv)
+        self.assertIn("VK_DRIVER_FILES=", denv)
+
+        # Switching to real Intel GPU removes rule, software-display flag, and display.env
+        self.assertEqual(run_check("i915"), (False, False, False))
+
+        # Parallels prlvid -> software mode
+        self.assertEqual(run_check("prlvid"), (True, True, True))
+
+
+class ShellVoiceAndLaunchersTests(unittest.TestCase):
+    def test_spectranox_voice_runs_from_isolated_bin_with_lib_dir(self):
+        """Regression test: /usr/local/bin/spectranox-voice must import spectranox_voice from /usr/local/lib/spectranox."""
+        tmp = Path(tempfile.mkdtemp(prefix="sx-voice-bin-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bin_copy = tmp / "spectranox-voice"
+        bin_copy.write_text(read_lf(LLM_DIR / "spectranox-voice.py"), encoding="utf-8", newline="\n")
+        env = dict(os.environ, SPECTRANOX_LIB_DIR=LLM_DIR.as_posix())
+        env.pop("PYTHONPATH", None)
+        res = subprocess.run([sys.executable, bin_copy.as_posix(), "--help"], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("spectranox-voice", res.stdout)
+
+    def test_shell_has_low_cpu_and_earlyoom_optimizations(self):
+        src = read_lf(HOME_UI / "spectranox-shell.py")
+        self.assertIn('_set_process_name("spectranox-shel")', src)
+        self.assertIn("_svg_surf_cache", src)
+        self.assertIn("_pix_surf_cache", src)
+        self.assertIn('["pactl", "subscribe"]', src)
+        self.assertIn("self._dock_timer = None", src)
+        self.assertIn("min_scale = 0.6 if (geo.width >= 1024 and geo.height >= 648) else 0.45", src)
+        # Ensure SystemState initializes _dnd_xml, _bat_check_ticks, _has_battery BEFORE calling sample_fast()
+        init_idx = src.index("class SystemState:")
+        sample_call = src.index("self.sample_fast()", init_idx)
+        for attr in ("self._audio_backend = None", "self._dnd_xml =", "self._dnd_mtime = None",
+                     "self._bat_check_ticks = 0", "self._has_battery = None"):
+            pos = src.index(attr, init_idx)
+            self.assertLess(pos, sample_call, f"{attr} must be initialized before self.sample_fast()")
+
+    def test_daemons_set_earlyoom_comm_and_owasp_has_no_bom(self):
+        self.assertIn('_set_process_name("spectranox-noti")', read_lf(HOME_UI / "spectranox-notifier.py"))
+        self.assertIn('_set_process_name("spectranox-cont")', read_lf(LLM_DIR / "spectranox-control.py"))
+        owasp_bytes = (LLM_DIR / "spectranox_owasp.py").read_bytes()
+        self.assertFalse(owasp_bytes.startswith(b"\xef\xbb\xbf"), "spectranox_owasp.py must not start with UTF-8 BOM")
+        compile(owasp_bytes.decode("utf-8"), "spectranox_owasp.py", "exec")
+
+    def test_cross_platform_host_launchers_exist_and_have_valid_syntax(self):
+        if not (OS_DIR / "manage.ps1").is_file():
+            self.skipTest("host repo root not mounted in builder container")
+        ps1 = OS_DIR / "launch-spectranox.ps1"
+        sh = OS_DIR / "launch-spectranox.sh"
+        self.assertTrue(ps1.is_file())
+        self.assertTrue(sh.is_file())
+        ps1_txt = read_lf(ps1)
+        self.assertIn("low-end", ps1_txt)
+        self.assertIn("HypervisorPresent", ps1_txt)
+        sh_txt = read_lf(sh)
+        self.assertIn("low-end", sh_txt)
+        self.assertIn("qemu-system-x86_64", sh_txt)
+        if os.name == "posix" and have("bash"):
+            res = subprocess.run(["bash", "-n", sh.as_posix()], capture_output=True, text=True, timeout=15)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_universal_ova_ovf10_patcher_makes_cross_os_compliant_appliance(self):
+        import importlib.util
+        import tarfile
+
+        spec = importlib.util.spec_from_file_location("patch_ova_ovf10", SCRIPTS / "patch-ova-ovf10.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        sample_ovf = """<?xml version="1.0"?>
+<Envelope ovf:version="1.0" xml:lang="en-US" xmlns="http://schemas.dmtf.org/ovf/envelope/1" xmlns:ovf="http://schemas.dmtf.org/ovf/envelope/1" xmlns:rasd="http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_ResourceAllocationSettingData" xmlns:vssd="http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_VirtualSystemSettingData" xmlns:vbox="http://www.virtualbox.org/ovf/machine">
+  <References>
+    <File ovf:id="file1" ovf:href="Spectranox Security OS 1.0 (export)-disk001.vmdk"/>
+  </References>
+  <VirtualSystem ovf:id="Spectranox Security OS 1.0">
+    <VirtualHardwareSection>
+      <Item><rasd:Caption>2 virtual CPUs</rasd:Caption><rasd:ResourceType>3</rasd:ResourceType><rasd:VirtualQuantity>2</rasd:VirtualQuantity></Item>
+      <Item><rasd:Caption>4096 MB of memory</rasd:Caption><rasd:ResourceType>4</rasd:ResourceType><rasd:VirtualQuantity>4096</rasd:VirtualQuantity></Item>
+      <Item><rasd:AutomaticAllocation>false</rasd:AutomaticAllocation><rasd:Caption>sound</rasd:Caption><rasd:ResourceType>35</rasd:ResourceType></Item>
+    </VirtualHardwareSection>
+    <vbox:Machine ovf:required="false" name="Spectranox Security OS 1.0">
+      <Hardware>
+        <Memory RAMSize="4096"/>
+        <Firmware type="EFI"/>
+        <AudioAdapter useDefault="true" driver="WAS" enabled="true"/>
+        <Clipboard/>
+        <CPU count="2"/>
+      </Hardware>
+    </vbox:Machine>
+  </VirtualSystem>
+</Envelope>
+"""
+        tmp = Path(tempfile.mkdtemp(prefix="sx-ova-test-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        in_ova = tmp / "in.ova"
+        out_ova = tmp / "out.ova"
+        ovf_src = tmp / "test.ovf"
+        vmdk_src = tmp / "Spectranox Security OS 1.0 (export)-disk001.vmdk"
+        ovf_src.write_text(sample_ovf, encoding="utf-8")
+        vmdk_src.write_bytes(b"VMDK-DUMMY-DATA")
+        with tarfile.open(in_ova, "w") as tf:
+            tf.add(ovf_src, arcname=ovf_src.name)
+            tf.add(vmdk_src, arcname=vmdk_src.name)
+
+        mod.repack_universal_ova(in_ova, out_ova, ram_mb=2048, cpus=1, vram_mb=64, efi=True)
+        with tarfile.open(out_ova, "r") as tf:
+            names = tf.getnames()
+            self.assertEqual(names, [
+                "Spectranox-Security-OS-1.0.ovf",
+                "Spectranox-Security-OS-1.0.mf",
+                "Spectranox-Security-OS-1.0-disk001.vmdk",
+            ])
+            ovf_out = tf.extractfile("Spectranox-Security-OS-1.0.ovf").read().decode("utf-8")
+            mf_out = tf.extractfile("Spectranox-Security-OS-1.0.mf").read().decode("utf-8")
+
+        self.assertIn('ovf:version="1.0"', ovf_out)
+        self.assertNotIn('driver="WAS"', ovf_out)
+        self.assertIn('driver="Default"', ovf_out)
+        self.assertIn('enabledOut="true"', ovf_out)
+        self.assertIn('<rasd:AutomaticAllocation>true</rasd:AutomaticAllocation><rasd:Caption>sound</rasd:Caption>', ovf_out)
+        self.assertIn('<Memory RAMSize="2048"/>', ovf_out)
+        self.assertIn('<CPU count="1"', ovf_out)
+        self.assertIn('<Display controller="VMSVGA" VRAMSize="64"/>', ovf_out)
+        self.assertIn('<HID Pointing="USBTablet"/>', ovf_out)
+        self.assertIn('<Clipboard mode="Bidirectional"/>', ovf_out)
+        self.assertIn('vmw:key="firmware" vmw:value="efi"', ovf_out)
+        self.assertIn("SHA256(Spectranox-Security-OS-1.0.ovf)=", mf_out)
+        self.assertIn("SHA256(Spectranox-Security-OS-1.0-disk001.vmdk)=", mf_out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

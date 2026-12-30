@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0350: Install & Configure Verified Parrot-Exclusive Tools (.deb)
+# Installs: anonsurf (+cli/gui), zulucrypt (+gui/zulumount/polkit),
+#           encryptpad (+libbotan-3-12), bluez-hcidump, s3backer (+libfuse2t64),
+#           rtlsdr-scanner, rocket, and logseq from staged SHA256-verified .debs
+# =============================================================================
+
+DEB_STAGE="/opt/parrot-debs"
+
+if [ ! -d "$DEB_STAGE" ] || [ -z "$(ls -A "$DEB_STAGE"/*.deb 2>/dev/null || true)" ]; then
+  echo "[spectranox-hook] No staged Parrot .deb packages found in $DEB_STAGE; skipping."
+  exit 0
+fi
+
+echo "[spectranox-hook] Installing staged Parrot OS exclusive packages from $DEB_STAGE..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y --no-install-recommends "$DEB_STAGE"/*.deb
+apt-get clean
+rm -rf "$DEB_STAGE"
+
+# Configure Tor / AnonSurf baseline defaults for live OS
+if [ -f /etc/tor/torrc ]; then
+  grep -q "^ControlPort 9051" /etc/tor/torrc || echo "ControlPort 9051" >> /etc/tor/torrc
+  grep -q "^CookieAuthentication 1" /etc/tor/torrc || echo "CookieAuthentication 1" >> /etc/tor/torrc
+fi
+
+# Keep rocket desktop shortcut available (full desktop layout is curated by apply-default-desktop-layout.sh)
+mkdir -p /etc/skel/Desktop
+if [ -f "/usr/share/applications/rocket.desktop" ]; then
+  cp "/usr/share/applications/rocket.desktop" /etc/skel/Desktop/ || true
+  chmod +x "/etc/skel/Desktop/rocket.desktop" || true
+fi
+
+echo "[spectranox-hook] Parrot-exclusive tools installed and configured cleanly."

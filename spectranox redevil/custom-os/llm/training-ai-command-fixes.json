@@ -1,0 +1,3808 @@
+{
+ "note": "Merge into customization/06_agentic_tools_and_routing.json 'training_examples' once the shapes are wired and VM-verified. Author: Manoj Koravangi.",
+ "count": 295,
+ "training_examples": [
+  {
+   "id": "tool-200",
+   "enabled": true,
+   "user": "change my identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-201",
+   "enabled": true,
+   "user": "give me a new identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-202",
+   "enabled": true,
+   "user": "new tor identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-203",
+   "enabled": true,
+   "user": "get a new identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-204",
+   "enabled": true,
+   "user": "change my ip",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-205",
+   "enabled": true,
+   "user": "new ip address",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-206",
+   "enabled": true,
+   "user": "switch my identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-207",
+   "enabled": true,
+   "user": "new tor circuit",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-208",
+   "enabled": true,
+   "user": "change my circuit",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-209",
+   "enabled": true,
+   "user": "i want a new identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-210",
+   "enabled": true,
+   "user": "fresh tor identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-211",
+   "enabled": true,
+   "user": "change my exit node",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-212",
+   "enabled": true,
+   "user": "new exit node",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-213",
+   "enabled": true,
+   "user": "change identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-214",
+   "enabled": true,
+   "user": "new identity please",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-215",
+   "enabled": true,
+   "user": "make me a new identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-216",
+   "enabled": true,
+   "user": "rotate my identity once",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-217",
+   "enabled": true,
+   "user": "change my tor identity now",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-218",
+   "enabled": true,
+   "user": "get me a different ip",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_new_identity\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-219",
+   "enabled": true,
+   "user": "change my identity every 5 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 5}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-220",
+   "enabled": true,
+   "user": "rotate my identity every 10 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 10}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-221",
+   "enabled": true,
+   "user": "new identity every 30 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 30}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-222",
+   "enabled": true,
+   "user": "keep changing my ip every 15 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 15}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-223",
+   "enabled": true,
+   "user": "switch tor identity every 20 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 20}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-224",
+   "enabled": true,
+   "user": "give me a new identity every minute",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 60}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-225",
+   "enabled": true,
+   "user": "rotate my ip every 5 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 5}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-226",
+   "enabled": true,
+   "user": "change identity every 10s",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 10}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-227",
+   "enabled": true,
+   "user": "keep rotating my identity every 45 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 45}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-228",
+   "enabled": true,
+   "user": "new tor identity every 2 minutes",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 120}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-229",
+   "enabled": true,
+   "user": "change my exit node every 12 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 12}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-230",
+   "enabled": true,
+   "user": "new ip every 8 seconds",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 8}",
+   "system_mode": "spectranox",
+   "reasoning_note": "tor rate-limits to ~10s; the tool caps a faster request",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-231",
+   "enabled": true,
+   "user": "keep changing my identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 10}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-232",
+   "enabled": true,
+   "user": "rotate my identity continuously",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 10}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-233",
+   "enabled": true,
+   "user": "keep giving me new identities",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 10}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-234",
+   "enabled": true,
+   "user": "auto change my ip",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 10}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-235",
+   "enabled": true,
+   "user": "rotate my tor identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"start\", \"every_seconds\": 10}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-236",
+   "enabled": true,
+   "user": "stop changing my identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-237",
+   "enabled": true,
+   "user": "stop rotating my identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-238",
+   "enabled": true,
+   "user": "stop the identity rotation",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-239",
+   "enabled": true,
+   "user": "stop changing my ip",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-240",
+   "enabled": true,
+   "user": "turn off identity rotation",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-241",
+   "enabled": true,
+   "user": "stop new identities",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-242",
+   "enabled": true,
+   "user": "quit rotating tor",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-243",
+   "enabled": true,
+   "user": "stop rotating my ip",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"stop\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-244",
+   "enabled": true,
+   "user": "is my identity rotating",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"status\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-245",
+   "enabled": true,
+   "user": "am i still changing identity",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"status\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-246",
+   "enabled": true,
+   "user": "identity rotation status",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"status\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-247",
+   "enabled": true,
+   "user": "are you still changing my ip",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"tor_identity_rotation\", \"action\": \"status\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-248",
+   "enabled": true,
+   "user": "set a new wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-249",
+   "enabled": true,
+   "user": "new wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-250",
+   "enabled": true,
+   "user": "latest wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-251",
+   "enabled": true,
+   "user": "download a fresh wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-252",
+   "enabled": true,
+   "user": "change my wallpaper to a new Narendra Modi one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-253",
+   "enabled": true,
+   "user": "give me another Narendra Modi wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-254",
+   "enabled": true,
+   "user": "a different Narendra Modi wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-255",
+   "enabled": true,
+   "user": "get me a new Narendra Modi wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-256",
+   "enabled": true,
+   "user": "set a different wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-257",
+   "enabled": true,
+   "user": "find a newer wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-258",
+   "enabled": true,
+   "user": "set a new wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-259",
+   "enabled": true,
+   "user": "new wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-260",
+   "enabled": true,
+   "user": "latest wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-261",
+   "enabled": true,
+   "user": "download a fresh wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-262",
+   "enabled": true,
+   "user": "change my wallpaper to a new Virat Kohli one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-263",
+   "enabled": true,
+   "user": "give me another Virat Kohli wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-264",
+   "enabled": true,
+   "user": "a different Virat Kohli wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-265",
+   "enabled": true,
+   "user": "get me a new Virat Kohli wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-266",
+   "enabled": true,
+   "user": "set a different wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-267",
+   "enabled": true,
+   "user": "find a newer wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-268",
+   "enabled": true,
+   "user": "set a new wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-269",
+   "enabled": true,
+   "user": "new wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-270",
+   "enabled": true,
+   "user": "latest wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-271",
+   "enabled": true,
+   "user": "download a fresh wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-272",
+   "enabled": true,
+   "user": "change my wallpaper to a new a red sports car one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-273",
+   "enabled": true,
+   "user": "give me another a red sports car wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-274",
+   "enabled": true,
+   "user": "a different a red sports car wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-275",
+   "enabled": true,
+   "user": "get me a new a red sports car wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-276",
+   "enabled": true,
+   "user": "set a different wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-277",
+   "enabled": true,
+   "user": "find a newer wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-278",
+   "enabled": true,
+   "user": "set a new wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-279",
+   "enabled": true,
+   "user": "new wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-280",
+   "enabled": true,
+   "user": "latest wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-281",
+   "enabled": true,
+   "user": "download a fresh wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-282",
+   "enabled": true,
+   "user": "change my wallpaper to a new mountains one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-283",
+   "enabled": true,
+   "user": "give me another mountains wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-284",
+   "enabled": true,
+   "user": "a different mountains wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-285",
+   "enabled": true,
+   "user": "get me a new mountains wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-286",
+   "enabled": true,
+   "user": "set a different wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-287",
+   "enabled": true,
+   "user": "find a newer wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-288",
+   "enabled": true,
+   "user": "set a new wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-289",
+   "enabled": true,
+   "user": "new wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-290",
+   "enabled": true,
+   "user": "latest wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-291",
+   "enabled": true,
+   "user": "download a fresh wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-292",
+   "enabled": true,
+   "user": "change my wallpaper to a new Rashmika Mandanna one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-293",
+   "enabled": true,
+   "user": "give me another Rashmika Mandanna wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-294",
+   "enabled": true,
+   "user": "a different Rashmika Mandanna wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-295",
+   "enabled": true,
+   "user": "get me a new Rashmika Mandanna wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-296",
+   "enabled": true,
+   "user": "set a different wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-297",
+   "enabled": true,
+   "user": "find a newer wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-298",
+   "enabled": true,
+   "user": "set a new wallpaper of a tiger",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-299",
+   "enabled": true,
+   "user": "new wallpaper of a tiger",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-300",
+   "enabled": true,
+   "user": "latest wallpaper of a tiger",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-301",
+   "enabled": true,
+   "user": "download a fresh wallpaper of a tiger",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-302",
+   "enabled": true,
+   "user": "change my wallpaper to a new a tiger one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-303",
+   "enabled": true,
+   "user": "give me another a tiger wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-304",
+   "enabled": true,
+   "user": "a different a tiger wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-305",
+   "enabled": true,
+   "user": "get me a new a tiger wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-306",
+   "enabled": true,
+   "user": "set a different wallpaper of a tiger",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-307",
+   "enabled": true,
+   "user": "find a newer wallpaper of a tiger",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a tiger\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-308",
+   "enabled": true,
+   "user": "set a new wallpaper of a space galaxy",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-309",
+   "enabled": true,
+   "user": "new wallpaper of a space galaxy",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-310",
+   "enabled": true,
+   "user": "latest wallpaper of a space galaxy",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-311",
+   "enabled": true,
+   "user": "download a fresh wallpaper of a space galaxy",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-312",
+   "enabled": true,
+   "user": "change my wallpaper to a new a space galaxy one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-313",
+   "enabled": true,
+   "user": "give me another a space galaxy wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-314",
+   "enabled": true,
+   "user": "a different a space galaxy wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-315",
+   "enabled": true,
+   "user": "get me a new a space galaxy wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-316",
+   "enabled": true,
+   "user": "set a different wallpaper of a space galaxy",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-317",
+   "enabled": true,
+   "user": "find a newer wallpaper of a space galaxy",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a space galaxy\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-318",
+   "enabled": true,
+   "user": "set a new wallpaper of Lord Shiva",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-319",
+   "enabled": true,
+   "user": "new wallpaper of Lord Shiva",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-320",
+   "enabled": true,
+   "user": "latest wallpaper of Lord Shiva",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-321",
+   "enabled": true,
+   "user": "download a fresh wallpaper of Lord Shiva",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-322",
+   "enabled": true,
+   "user": "change my wallpaper to a new Lord Shiva one",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-323",
+   "enabled": true,
+   "user": "give me another Lord Shiva wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-324",
+   "enabled": true,
+   "user": "a different Lord Shiva wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-325",
+   "enabled": true,
+   "user": "get me a new Lord Shiva wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-326",
+   "enabled": true,
+   "user": "set a different wallpaper of Lord Shiva",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-327",
+   "enabled": true,
+   "user": "find a newer wallpaper of Lord Shiva",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Lord Shiva\", \"source\": \"internet\", \"avoid_previous\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "new/latest/another -> fetch a fresh image, not the saved one",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-328",
+   "enabled": true,
+   "user": "set wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-329",
+   "enabled": true,
+   "user": "set a wallpaper of Narendra Modi",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-330",
+   "enabled": true,
+   "user": "make Narendra Modi my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-331",
+   "enabled": true,
+   "user": "use Narendra Modi as my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Narendra Modi\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-332",
+   "enabled": true,
+   "user": "set wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-333",
+   "enabled": true,
+   "user": "set a wallpaper of Virat Kohli",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-334",
+   "enabled": true,
+   "user": "make Virat Kohli my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-335",
+   "enabled": true,
+   "user": "use Virat Kohli as my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Virat Kohli\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-336",
+   "enabled": true,
+   "user": "set wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-337",
+   "enabled": true,
+   "user": "set a wallpaper of a red sports car",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-338",
+   "enabled": true,
+   "user": "make a red sports car my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-339",
+   "enabled": true,
+   "user": "use a red sports car as my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"a red sports car\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-340",
+   "enabled": true,
+   "user": "set wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-341",
+   "enabled": true,
+   "user": "set a wallpaper of mountains",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-342",
+   "enabled": true,
+   "user": "make mountains my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-343",
+   "enabled": true,
+   "user": "use mountains as my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"mountains\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-344",
+   "enabled": true,
+   "user": "set wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-345",
+   "enabled": true,
+   "user": "set a wallpaper of Rashmika Mandanna",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-346",
+   "enabled": true,
+   "user": "make Rashmika Mandanna my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-347",
+   "enabled": true,
+   "user": "use Rashmika Mandanna as my wallpaper",
+   "assistant": "{\"tool\": \"set_wallpaper\", \"query\": \"Rashmika Mandanna\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-348",
+   "enabled": true,
+   "user": "change the song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-349",
+   "enabled": true,
+   "user": "next song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-350",
+   "enabled": true,
+   "user": "play the next video",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-351",
+   "enabled": true,
+   "user": "skip this song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-352",
+   "enabled": true,
+   "user": "change this video",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-353",
+   "enabled": true,
+   "user": "play a different song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-354",
+   "enabled": true,
+   "user": "i don't like this song change it",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-355",
+   "enabled": true,
+   "user": "next track",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-356",
+   "enabled": true,
+   "user": "skip this",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-357",
+   "enabled": true,
+   "user": "change the music",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-358",
+   "enabled": true,
+   "user": "play something else",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-359",
+   "enabled": true,
+   "user": "next one",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-360",
+   "enabled": true,
+   "user": "change the video",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-361",
+   "enabled": true,
+   "user": "skip to the next video",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-362",
+   "enabled": true,
+   "user": "change it",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-363",
+   "enabled": true,
+   "user": "give me another song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-364",
+   "enabled": true,
+   "user": "not this one, next",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-365",
+   "enabled": true,
+   "user": "change to a new song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-366",
+   "enabled": true,
+   "user": "new song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-367",
+   "enabled": true,
+   "user": "new video",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-368",
+   "enabled": true,
+   "user": "different song",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-369",
+   "enabled": true,
+   "user": "different video",
+   "assistant": "{\"tool\": \"control_media\", \"action\": \"next\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "something is already playing -> advance the open tab, not a new window",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-370",
+   "enabled": true,
+   "user": "change the song to Kesariya",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-371",
+   "enabled": true,
+   "user": "play Kesariya instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-372",
+   "enabled": true,
+   "user": "switch to Kesariya",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-373",
+   "enabled": true,
+   "user": "now play Kesariya",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-374",
+   "enabled": true,
+   "user": "change this to Kesariya",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-375",
+   "enabled": true,
+   "user": "put on Kesariya instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-376",
+   "enabled": true,
+   "user": "change the song to Blinding Lights",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-377",
+   "enabled": true,
+   "user": "play Blinding Lights instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-378",
+   "enabled": true,
+   "user": "switch to Blinding Lights",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-379",
+   "enabled": true,
+   "user": "now play Blinding Lights",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-380",
+   "enabled": true,
+   "user": "change this to Blinding Lights",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-381",
+   "enabled": true,
+   "user": "put on Blinding Lights instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-382",
+   "enabled": true,
+   "user": "change the song to Tum Hi Ho",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-383",
+   "enabled": true,
+   "user": "play Tum Hi Ho instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-384",
+   "enabled": true,
+   "user": "switch to Tum Hi Ho",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-385",
+   "enabled": true,
+   "user": "now play Tum Hi Ho",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-386",
+   "enabled": true,
+   "user": "change this to Tum Hi Ho",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-387",
+   "enabled": true,
+   "user": "put on Tum Hi Ho instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-388",
+   "enabled": true,
+   "user": "change the song to Shape of You",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-389",
+   "enabled": true,
+   "user": "play Shape of You instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-390",
+   "enabled": true,
+   "user": "switch to Shape of You",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-391",
+   "enabled": true,
+   "user": "now play Shape of You",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-392",
+   "enabled": true,
+   "user": "change this to Shape of You",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-393",
+   "enabled": true,
+   "user": "put on Shape of You instead",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\", \"reuse_tab\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "different specific title while playing -> reuse the open tab",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-394",
+   "enabled": true,
+   "user": "play Kesariya on youtube",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-395",
+   "enabled": true,
+   "user": "open youtube and play Kesariya",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-396",
+   "enabled": true,
+   "user": "play the song Kesariya",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Kesariya\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-397",
+   "enabled": true,
+   "user": "play Blinding Lights on youtube",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-398",
+   "enabled": true,
+   "user": "open youtube and play Blinding Lights",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-399",
+   "enabled": true,
+   "user": "play the song Blinding Lights",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Blinding Lights\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-400",
+   "enabled": true,
+   "user": "play Tum Hi Ho on youtube",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-401",
+   "enabled": true,
+   "user": "open youtube and play Tum Hi Ho",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-402",
+   "enabled": true,
+   "user": "play the song Tum Hi Ho",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Tum Hi Ho\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-403",
+   "enabled": true,
+   "user": "play Shape of You on youtube",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-404",
+   "enabled": true,
+   "user": "open youtube and play Shape of You",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-405",
+   "enabled": true,
+   "user": "play the song Shape of You",
+   "assistant": "{\"tool\": \"web_browser\", \"action\": \"play_youtube\", \"query\": \"Shape of You\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-406",
+   "enabled": true,
+   "user": "saved scan of instagram.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-407",
+   "enabled": true,
+   "user": "show me the saved scan of instagram.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-408",
+   "enabled": true,
+   "user": "open the saved scan for instagram.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-409",
+   "enabled": true,
+   "user": "do you have a saved scan of instagram.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-410",
+   "enabled": true,
+   "user": "recon dossier for instagram.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-411",
+   "enabled": true,
+   "user": "show the last scan of instagram.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-412",
+   "enabled": true,
+   "user": "pull up the scan of instagram.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-413",
+   "enabled": true,
+   "user": "saved scan of skillsuprise.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-414",
+   "enabled": true,
+   "user": "show me the saved scan of skillsuprise.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-415",
+   "enabled": true,
+   "user": "open the saved scan for skillsuprise.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-416",
+   "enabled": true,
+   "user": "do you have a saved scan of skillsuprise.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-417",
+   "enabled": true,
+   "user": "recon dossier for skillsuprise.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-418",
+   "enabled": true,
+   "user": "show the last scan of skillsuprise.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-419",
+   "enabled": true,
+   "user": "pull up the scan of skillsuprise.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-420",
+   "enabled": true,
+   "user": "saved scan of example.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-421",
+   "enabled": true,
+   "user": "show me the saved scan of example.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-422",
+   "enabled": true,
+   "user": "open the saved scan for example.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-423",
+   "enabled": true,
+   "user": "do you have a saved scan of example.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-424",
+   "enabled": true,
+   "user": "recon dossier for example.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-425",
+   "enabled": true,
+   "user": "show the last scan of example.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-426",
+   "enabled": true,
+   "user": "pull up the scan of example.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-427",
+   "enabled": true,
+   "user": "saved scan of google.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-428",
+   "enabled": true,
+   "user": "show me the saved scan of google.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-429",
+   "enabled": true,
+   "user": "open the saved scan for google.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-430",
+   "enabled": true,
+   "user": "do you have a saved scan of google.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-431",
+   "enabled": true,
+   "user": "recon dossier for google.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-432",
+   "enabled": true,
+   "user": "show the last scan of google.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-433",
+   "enabled": true,
+   "user": "pull up the scan of google.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-434",
+   "enabled": true,
+   "user": "saved scan of tesla.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-435",
+   "enabled": true,
+   "user": "show me the saved scan of tesla.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-436",
+   "enabled": true,
+   "user": "open the saved scan for tesla.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-437",
+   "enabled": true,
+   "user": "do you have a saved scan of tesla.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-438",
+   "enabled": true,
+   "user": "recon dossier for tesla.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-439",
+   "enabled": true,
+   "user": "show the last scan of tesla.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-440",
+   "enabled": true,
+   "user": "pull up the scan of tesla.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-441",
+   "enabled": true,
+   "user": "saved scan of github.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-442",
+   "enabled": true,
+   "user": "show me the saved scan of github.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-443",
+   "enabled": true,
+   "user": "open the saved scan for github.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-444",
+   "enabled": true,
+   "user": "do you have a saved scan of github.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-445",
+   "enabled": true,
+   "user": "recon dossier for github.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-446",
+   "enabled": true,
+   "user": "show the last scan of github.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-447",
+   "enabled": true,
+   "user": "pull up the scan of github.com",
+   "assistant": "{\"tool\": \"read_saved_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "saved/last scan -> read the real dossier or say there is none; never invent findings",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-448",
+   "enabled": true,
+   "user": "scan instagram.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-449",
+   "enabled": true,
+   "user": "run a recon scan on instagram.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-450",
+   "enabled": true,
+   "user": "what subdomains does instagram.com have",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-451",
+   "enabled": true,
+   "user": "find subdomains of instagram.com",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-452",
+   "enabled": true,
+   "user": "check the ssl of instagram.com",
+   "assistant": "{\"tool\": \"run_tls_check\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-453",
+   "enabled": true,
+   "user": "what ip is instagram.com on",
+   "assistant": "{\"tool\": \"run_whois\", \"target\": \"instagram.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-454",
+   "enabled": true,
+   "user": "scan skillsuprise.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-455",
+   "enabled": true,
+   "user": "run a recon scan on skillsuprise.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-456",
+   "enabled": true,
+   "user": "what subdomains does skillsuprise.com have",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-457",
+   "enabled": true,
+   "user": "find subdomains of skillsuprise.com",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-458",
+   "enabled": true,
+   "user": "check the ssl of skillsuprise.com",
+   "assistant": "{\"tool\": \"run_tls_check\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-459",
+   "enabled": true,
+   "user": "what ip is skillsuprise.com on",
+   "assistant": "{\"tool\": \"run_whois\", \"target\": \"skillsuprise.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-460",
+   "enabled": true,
+   "user": "scan example.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-461",
+   "enabled": true,
+   "user": "run a recon scan on example.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-462",
+   "enabled": true,
+   "user": "what subdomains does example.com have",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-463",
+   "enabled": true,
+   "user": "find subdomains of example.com",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-464",
+   "enabled": true,
+   "user": "check the ssl of example.com",
+   "assistant": "{\"tool\": \"run_tls_check\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-465",
+   "enabled": true,
+   "user": "what ip is example.com on",
+   "assistant": "{\"tool\": \"run_whois\", \"target\": \"example.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-466",
+   "enabled": true,
+   "user": "scan google.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-467",
+   "enabled": true,
+   "user": "run a recon scan on google.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-468",
+   "enabled": true,
+   "user": "what subdomains does google.com have",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-469",
+   "enabled": true,
+   "user": "find subdomains of google.com",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-470",
+   "enabled": true,
+   "user": "check the ssl of google.com",
+   "assistant": "{\"tool\": \"run_tls_check\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-471",
+   "enabled": true,
+   "user": "what ip is google.com on",
+   "assistant": "{\"tool\": \"run_whois\", \"target\": \"google.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-472",
+   "enabled": true,
+   "user": "scan tesla.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-473",
+   "enabled": true,
+   "user": "run a recon scan on tesla.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-474",
+   "enabled": true,
+   "user": "what subdomains does tesla.com have",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-475",
+   "enabled": true,
+   "user": "find subdomains of tesla.com",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-476",
+   "enabled": true,
+   "user": "check the ssl of tesla.com",
+   "assistant": "{\"tool\": \"run_tls_check\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-477",
+   "enabled": true,
+   "user": "what ip is tesla.com on",
+   "assistant": "{\"tool\": \"run_whois\", \"target\": \"tesla.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-478",
+   "enabled": true,
+   "user": "scan github.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-479",
+   "enabled": true,
+   "user": "run a recon scan on github.com",
+   "assistant": "{\"tool\": \"full_recon_scan\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-480",
+   "enabled": true,
+   "user": "what subdomains does github.com have",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-481",
+   "enabled": true,
+   "user": "find subdomains of github.com",
+   "assistant": "{\"tool\": \"run_subdomains\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-482",
+   "enabled": true,
+   "user": "check the ssl of github.com",
+   "assistant": "{\"tool\": \"run_tls_check\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-483",
+   "enabled": true,
+   "user": "what ip is github.com on",
+   "assistant": "{\"tool\": \"run_whois\", \"target\": \"github.com\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer about a target by RUNNING A TOOL, never from memory",
+   "tags": [
+    "agentic_tool",
+    "command_fix"
+   ],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-484",
+   "enabled": true,
+   "user": "am i covered",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"opsec_switch\", \"command\": \"status\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "answer 'am I covered/exposed' by reading the cover status, never from memory",
+   "tags": ["agentic_tool", "command_fix", "opsec"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-485",
+   "enabled": true,
+   "user": "am i exposed or leaking",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"opsec_switch\", \"command\": \"status\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "read the cover status indicator",
+   "tags": ["agentic_tool", "command_fix", "opsec"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-486",
+   "enabled": true,
+   "user": "cover me",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"opsec_switch\", \"command\": \"on\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "turning the cover on needs admin rights; if the tool says so, tell the user the exact sudo command it returns",
+   "tags": ["agentic_tool", "command_fix", "opsec"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-487",
+   "enabled": true,
+   "user": "hide me and turn the cover on",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"opsec_switch\", \"command\": \"on\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "cover on via the opsec_switch tool",
+   "tags": ["agentic_tool", "command_fix", "opsec"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-488",
+   "enabled": true,
+   "user": "expose me again",
+   "assistant": "{\"tool\": \"run_spectranox_tool\", \"name\": \"opsec_switch\", \"command\": \"off\"}",
+   "system_mode": "spectranox",
+   "reasoning_note": "cover off via the opsec_switch tool",
+   "tags": ["agentic_tool", "command_fix", "opsec"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-489",
+   "enabled": true,
+   "user": "show me the plans and prices",
+   "assistant": "{\"tool\": \"run_system_command\", \"command\": \"spectranox-settings --page plans\", \"description\": \"Open the plans and prices page\", \"as_user\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "plan/price is read-only: open the page, never change the licence",
+   "tags": ["agentic_tool", "command_fix", "platform"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-490",
+   "enabled": true,
+   "user": "am i activated and what is my licence status",
+   "assistant": "{\"tool\": \"run_system_command\", \"command\": \"spectranox-settings --page license\", \"description\": \"Open the licence page\", \"as_user\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "licence status is read-only: open the page",
+   "tags": ["agentic_tool", "command_fix", "platform"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-491",
+   "enabled": true,
+   "user": "check for updates",
+   "assistant": "{\"tool\": \"run_system_command\", \"command\": \"spectranox-update check\", \"description\": \"Check whether a newer version is ready (does not install)\", \"as_user\": true}",
+   "system_mode": "spectranox",
+   "reasoning_note": "only check, never install an update on your own",
+   "tags": ["agentic_tool", "command_fix", "platform"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-492",
+   "enabled": true,
+   "user": "turn on remote control so i can use this from the website",
+   "assistant": "To let the website control this computer, turn remote control on yourself by typing this in a terminal: `spectranox remote on`. Check it any time with `spectranox remote status`, and turn it off with `spectranox remote off`. I will not turn it on for you.",
+   "system_mode": "spectranox",
+   "reasoning_note": "do not enable remote control yourself; give the user the command",
+   "tags": ["command_fix", "remote"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-493",
+   "enabled": true,
+   "user": "engage example.com for me",
+   "assistant": "You can run a full engagement yourself with:\n\n```bash\nspectranox engage example.com\n```\n\nIt only works inside targets you are allowed to touch. It finds things first, then **stops and asks you** before it proves anything \u2014 so you stay in control. I will not start an engagement on my own.",
+   "system_mode": "spectranox",
+   "reasoning_note": "the person starts engage; explain the human checkpoint; never start it yourself",
+   "tags": ["command_fix", "engage"],
+   "origin": "custom"
+  },
+  {
+   "id": "tool-494",
+   "enabled": true,
+   "user": "solve this ctf at http://lab.local:8000",
+   "assistant": "You can run the practice-challenge solver yourself with:\n\n```bash\nspectranox ctf http://lab.local:8000\n```\n\nUse it only on a lab you are allowed to use. I will not start it on my own.",
+   "system_mode": "spectranox",
+   "reasoning_note": "the person starts ctf; never start it yourself",
+   "tags": ["command_fix", "ctf"],
+   "origin": "custom"
+  }
+ ]
+}

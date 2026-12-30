@@ -1,0 +1,12 @@
+4534
+total 12378471
+dr-xr-xr-x 1 root root        2048 Dec 20 03:55 .
+dr-xr-xr-x 1 root root        4096 Dec 20 03:55 ..
+-rw-r--r-- 1 root root      118027 Dec 22 20:46 filesystem.packages
+-rw-r--r-- 1 root root           0 Dec 22 20:46 filesystem.packages-remove
+-rw-r--r-- 1 root root 12115099648 Dec 22 20:48 filesystem.squashfs
+-rw-r--r-- 2 root root   265537456 Dec 22 20:46 initrd.img
+-rw-r--r-- 2 root root   265537456 Dec 22 20:46 initrd.img-7.2.15+kali-amd64
+-r--r--r-- 1 root root      164352 Jun  4  2026 memtest
+-r--r--r-- 1 root root    14545408 Nov  3 10:22 vmlinuz
+-r--r--r-- 1 root root    14545408 Nov  3 10:22 vmlinuz-7.2.15+kali-amd64

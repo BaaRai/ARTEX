@@ -1,0 +1,45 @@
+## packages
+installed: 4226
+## not fully installed (hi = held)
+## dpkg audit
+(empty = nothing half-installed)
+## the tools the old installer list would have purged, and the new ones
+anonsurf               ii 6.0.1+parrot2
+codium                 ii 1.143.17232
+logseq                 ii 0.10.15+parrot1
+zed                    ii 1.31.0-0parrot1
+podman                 ii 5.8.10+ds1-1
+zulucrypt-cli          ii 7.1.1-0parrot1
+encryptpad             ii 0.6.0.0-0parrot1
+rocket                 ii 2.0.0+parrot1
+kali-linux-default     ii 2026.4.6
+keepassxc              ii 2.8.0+dfsg1-1
+distrobox              ii 1.8.2.5-1
+firejail               ii 0.9.82.2-1
+plaso                  ii 20260119-2kali1
+fuse-overlayfs         ii 1.14-1+b1
+passt                  ii 0.0~git20261204.a39d958-1
+catatonit              ii 0.2.1-2+b32
+aardvark-dns           ii 1.17.1-3
+slirp4netns            ii 1.3.3-1
+cryptsetup             ii 2:2.8.9-1
+lvm2                   ii 2.03.31-2+b2
+## what of the live system is left
+live-boot                    ii 1:20250815
+live-boot-initramfs-tools    ii 1:20250815
+live-config                  ii 11.0.5
+live-config-systemd          ii 11.0.5
+live-tools                   ii 1:20240525
+kali-desktop-live            ii 2026.4.6
+## taking the live packages out would remove (simulation)
+live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools 
+## no longer needed by anything (simulation of autoremove)
+
+## package sources
+/etc/apt/sources.list.d/kali.sources:Types: deb
+/etc/apt/sources.list.d/kali.sources:URIs: http://http.kali.org/kali/
+/etc/apt/sources.list.d/kali.sources:Suites: kali-rolling
+/etc/apt/sources.list.d/kali.sources:Components: main contrib non-free non-free-firmware
+/etc/apt/sources.list.d/kali.sources:Signed-By: /usr/share/keyrings/kali-archive-keyring.gpg
+## held
+

@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0500: Optional Spectranox Redevil Browser Bundling
+# Place a Linux x86_64 binary at C:\SpectranoxOS-Build\artifacts\spectranox-redevil
+# before running build-iso to bundle it directly into the standalone OS!
+# =============================================================================
+
+STAGED="/opt/spectranox-staging/spectranox-redevil"
+
+if [ -f "$STAGED" ]; then
+  echo "[spectranox-hook] Installing staged Spectranox Redevil browser..."
+  install -m 0755 "$STAGED" /usr/local/bin/spectranox-redevil
+  mkdir -p /usr/share/applications /etc/skel/Desktop
+  cat > /usr/share/applications/spectranox-redevil.desktop <<'EOF'
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Spectranox Redevil Browser
+Comment=Standalone native web browser with built-in Tor/Proxy Tunnel & Passive Auditor
+Exec=/usr/local/bin/spectranox-redevil
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;
+EOF
+  cat > /usr/share/applications/spectranox-student.desktop <<'EOF'
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Redevil Student
+Comment=Enter a local lab URL for manual browsing without Spectranox AI
+Exec=/usr/local/bin/spectranox student
+TryExec=/usr/local/bin/spectranox
+Icon=web-browser
+Terminal=true
+Categories=Network;WebBrowser;Education;
+EOF
+  cp /usr/share/applications/spectranox-redevil.desktop /etc/skel/Desktop/
+  chmod +x /etc/skel/Desktop/spectranox-redevil.desktop
+  rm -rf /opt/spectranox-staging
+fi

@@ -1,0 +1,19 @@
+ActiveState=inactive
+SubState=dead
+Result=success
+ExecMainCode=1
+ExecMainStatus=75
+○ spectranox-update.service - Spectranox OS signed update check
+     Loaded: loaded (/etc/systemd/system/spectranox-update.service; static)
+     Active: inactive (dead) since Tue 2026-12-22 21:40:04 UTC; 1min 1s ago
+ Invocation: fbdbad1481e24823afb4f331b1c12b17
+TriggeredBy: ● spectranox-update.timer
+    Process: 3214 ExecStart=/usr/local/bin/spectranox-update apply (code=exited, status=75)
+   Main PID: 3214 (code=exited, status=75)
+   Mem peak: 19.1M
+        CPU: 187ms
+
+Dec 22 21:40:03 spectranox systemd[1]: Starting spectranox-update.service - Spectranox OS signed update check...
+Dec 22 21:40:04 spectranox spectranox-update[3214]: could not reach the update channel: <urlopen error [Errno -3] Temporary failure in name resolution>
+Dec 22 21:40:04 spectranox systemd[1]: spectranox-update.service: Deactivated successfully.
+Dec 22 21:40:04 spectranox systemd[1]: Finished spectranox-update.service - Spectranox OS signed update check.

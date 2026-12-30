@@ -1,0 +1,3 @@
+{"edition_id":"enterprise","label":"Ultimate Security Edition","edition_rank":3,"max_devices":5,"max_tier":"92b","is_free":0,"listed":1,"for_sale":1,"price_paise":1649900,"plan":null,"extras":null}
+{"edition_id":"security","label":"Security Edition","edition_rank":2,"max_devices":2,"max_tier":"32b","is_free":0,"listed":1,"for_sale":1,"price_paise":749900,"plan":null,"extras":null}
+{"edition_id":"student","label":"Free Edition","edition_rank":1,"max_devices":1,"max_tier":"8b","is_free":1,"listed":1,"for_sale":1,"price_paise":null,"plan":null,"extras":null}

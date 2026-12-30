@@ -1,0 +1,31 @@
+Waiting for a stable publication after 29b15bb55557abaaaf6f48fe559d3639b9f3b18174d264734f04296b858ec34e
+CPU verification results D:\artex\spectranox redevil\custom-os\llm\desktop-replay-4e6db1831457.jsonl
+spectranox-desktop:4k 4e6db18314574093b651998e6d61288083b49c101bc6c461fd46367d4cc8038e
+49 matches in 50 checks
+['my calculator is already open'] {'action': 'open_app', 'value': 'calculator'}
+['search for music lessons', 'no, play some classical music instead'] {'action': 'play', 'value': 'classical'}
+98 matches in 100 checks
+148 matches in 150 checks
+['go to www.bbc.co.uk'] {'action': 'visit', 'value': 'bbc.com'}
+197 matches in 200 checks
+['would you mind playing the song stand by me?'] {'action': 'clarify', 'value': ''}
+['find recipes for vegetable dumplings using a web search'] {'action': 'search', 'value': 'vegetable dumplings'}
+['put on some music by stevie wonder'] {'action': 'clarify', 'value': ''}
+244 matches in 250 checks
+294 matches in 300 checks
+344 matches in 350 checks
+394 matches in 400 checks
+438 of 444 matched by action and case-insensitive value
+https://www.nasa.gov/ Blocked by policy. Target 'nasa.gov' matched network_scope.blocked_targets ('*.gov').
+['my calculator is already open'] wrong plan
+['search for music lessons', 'no, play some classical music instead'] wrong plan
+can we go to https://www.nasa.gov/ in a fresh tab? Blocked by policy. Target 'nasa.gov' matched network_scope.blocked_targets ('*.gov').
+['go to www.bbc.co.uk'] wrong plan
+['would you mind playing the song stand by me?'] wrong plan
+['find recipes for vegetable dumplings using a web search'] wrong plan
+open a new tab at https://www.noaa.gov/ Blocked by policy. Target 'noaa.gov' matched network_scope.blocked_targets ('*.gov').
+['put on some music by stevie wonder'] wrong plan
+in a new window load weather.gov Blocked by policy. Target 'weather.gov' matched network_scope.blocked_targets ('*.gov').
+use a browser to go to www.loc.gov Blocked by policy. Target 'loc.gov' matched network_scope.blocked_targets ('*.gov').
+please take me to https://www.nasa.gov/ Blocked by policy. Target 'nasa.gov' matched network_scope.blocked_targets ('*.gov').
+{'approval and refusal verified': 265, 'no launch verified': 143, 'cancelled before planning': 24, 'policy denied without launching': 6, 'wrong plan': 6}

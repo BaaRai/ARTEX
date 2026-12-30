@@ -1,0 +1,3 @@
+applications: 529
+kali menu entries: 341
+entries in the generated Kali menu file: 0

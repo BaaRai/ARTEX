@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0450 (Binary): a system installed from the ISO keeps its tools
+# =============================================================================
+# The installer on the ISO purges, from a system it has installed, every package
+# named in live/filesystem.packages-remove, then runs "apt-get autoremove"
+# (live-installer, finish-install.d/14remove-live-packages).
+#
+# live-build fills that list with whatever came in after its "install" pass. In
+# this build that is what the hooks install: anonsurf, VS Codium, Logseq, Zed,
+# podman, EncryptPad, zuluCrypt and the rest of hook 0350. An install would purge
+# them, take along what depends on them, and "autoremove" would then take most
+# of what the tool metapackages brought in. Found on 2026-12-22: 140 names in
+# the list; a simulation on the original image purged 153 packages, and on the
+# image with that day's package patch 154.
+#
+# The list is left empty. Empty, not removed: without the file the installer
+# removes the live-boot packages instead.
+#
+# patch-iso-packages.sh does the same when it writes an ISO, and verify-iso.sh
+# reports a list that would purge installed packages.
+
+if [ -e live/filesystem.packages-remove ]; then
+  COUNT="$(grep -c . live/filesystem.packages-remove || true)"
+  : > live/filesystem.packages-remove
+  echo "[spectranox-hook] The installer's remove list had ${COUNT} packages; it is empty now: an installed system keeps its tools."
+else
+  echo "[spectranox-hook] WARNING: no live/filesystem.packages-remove in $(pwd); the installer then takes out the live-boot packages only."
+fi

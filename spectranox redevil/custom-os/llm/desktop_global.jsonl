@@ -1,0 +1,72 @@
+{"turns":["can u get a browser up real quick"],"action":"open_app","value":"browser"}
+{"turns":["open calcluator pls"],"action":"open_app","value":"calculator"}
+{"turns":["I need somewhere to type, start up the text editor"],"action":"open_app","value":"text editor"}
+{"turns":["pop open my file manager for a sec"],"action":"open_app","value":"file manager"}
+{"turns":["would you launch the broser now?"],"action":"open_app","value":"browser"}
+{"turns":["open up firefox if you can"],"action":"open_app","value":"firefox"}
+{"turns":["youtube in a new tab pls"],"action":"visit","value":"youtube.com"}
+{"turns":["get me to the wikipedia front page"],"action":"visit","value":"wikipedia.org"}
+{"turns":["can you load www.google.com for me?"],"action":"visit","value":"google.com"}
+{"turns":["open youtbe in the browser"],"action":"visit","value":"youtube.com"}
+{"turns":["please take me to spotify.com"],"action":"visit","value":"spotify.com"}
+{"turns":["open the browser then go straight to www.imdb.com"],"action":"visit","value":"imdb.com"}
+{"turns":["play the song hotel california in my browser"],"action":"play","value":"hotel california"}
+{"turns":["put some blues on for me"],"action":"play","value":"blues"}
+{"turns":["youtube please play tum hi ho"],"action":"play","value":"tum hi ho"}
+{"turns":["could u play ocean eyes"],"action":"play","value":"ocean eyes"}
+{"turns":["play somethin by adele"],"action":"play","value":"adele"}
+{"turns":["can we have some disco playing in the background?"],"action":"play","value":"disco"}
+{"turns":["can you google easy lemon cake recipes for me"],"action":"search","value":"easy lemon cake recipes"}
+{"turns":["serch for indoor herb gardens"],"action":"search","value":"indoor herb gardens"}
+{"turns":["in my browser look up best time to visit kerala"],"action":"search","value":"best time to visit kerala"}
+{"turns":["web search please: jazz concerts this weekend"],"action":"search","value":"jazz concerts this weekend"}
+{"turns":["find online results for second hand pianos"],"action":"search","value":"second hand pianos"}
+{"turns":["google how to fold a paper crane"],"action":"search","value":"how to fold a paper crane"}
+{"turns":["not asking you to open firefox, just tell me what it is"],"action":"other","value":""}
+{"turns":["my calculator is already open"],"action":"other","value":""}
+{"turns":["I was watching videos on youtube all morning"],"action":"other","value":""}
+{"turns":["please don't launch the file manager"],"action":"other","value":""}
+{"turns":["jazz is my favourite kind of music"],"action":"other","value":""}
+{"turns":["does the text editor support different fonts?"],"action":"other","value":""}
+{"turns":["I'm trying to remember the name of a song"],"action":"other","value":""}
+{"turns":["would you play a song for us on youtube?"],"action":"clarify","value":""}
+{"turns":["pull up that website in firefox"],"action":"clarify","value":""}
+{"turns":["can you open that app again for me?"],"action":"clarify","value":""}
+{"turns":["actually scratch that"],"action":"cancel","value":""}
+{"turns":["cancel my last request please"],"action":"cancel","value":""}
+{"turns":["कृपया कैलकुलेटर खोलो"],"action":"open_app","value":"calculator"}
+{"turns":["मुझे यूट्यूब की वेबसाइट पर ले चलो"],"action":"visit","value":"youtube.com"}
+{"turns":["यूट्यूब पर लग जा गले चलाओ"],"action":"play","value":"लग जा गले"}
+{"turns":["गूगल पर आम का अचार बनाने की विधि खोजो"],"action":"search","value":"आम का अचार बनाने की विधि"}
+{"turns":["yaar zara file manager khol do"],"action":"open_app","value":"file manager"}
+{"turns":["browser mein wikipedia kholo na"],"action":"visit","value":"wikipedia.org"}
+{"turns":["youtube pe kal ho naa ho baja do"],"action":"play","value":"kal ho naa ho"}
+{"turns":["rehne do, cancel kar do"],"action":"cancel","value":""}
+{"turns":["okasari browser teravandi"],"action":"open_app","value":"browser"}
+{"turns":["youtube lo naatu naatu paata play cheyyi"],"action":"play","value":"naatu naatu"}
+{"turns":["google lo hyderabad weather vethuku"],"action":"search","value":"hyderabad weather"}
+{"turns":["youtube lo oka paata pettu"],"action":"clarify","value":""}
+{"turns":["abre el editor de texto por favor"],"action":"open_app","value":"text editor"}
+{"turns":["llévame a la página de YouTube"],"action":"visit","value":"youtube.com"}
+{"turns":["pon la canción la bamba"],"action":"play","value":"la bamba"}
+{"turns":["busca en internet recetas de arroz con leche"],"action":"search","value":"recetas de arroz con leche"}
+{"turns":["tu peux ouvrir la calculatrice ?"],"action":"open_app","value":"calculator"}
+{"turns":["va sur Wikipédia dans le navigateur"],"action":"visit","value":"wikipedia.org"}
+{"turns":["mets la chanson la vie en rose sur youtube"],"action":"play","value":"la vie en rose"}
+{"turns":["laisse tomber, annule ma demande"],"action":"cancel","value":""}
+{"turns":["öffne bitte den Dateimanager"],"action":"open_app","value":"file manager"}
+{"turns":["geh bitte auf youtube.com"],"action":"visit","value":"youtube.com"}
+{"turns":["such im Internet nach günstige Fahrräder"],"action":"search","value":"günstige Fahrräder"}
+{"turns":["mein Browser ist schon offen"],"action":"other","value":""}
+{"turns":["play me something","the song watermelon sugar"],"action":"play","value":"watermelon sugar"}
+{"turns":["open a site for me","youtube please"],"action":"visit","value":"youtube.com"}
+{"turns":["could you launch an app?","the text editor"],"action":"open_app","value":"text editor"}
+{"turns":["look something up for me","beginner yoga poses"],"action":"search","value":"beginner yoga poses"}
+{"turns":["open the browser and play some music","no wait cancel it"],"action":"cancel","value":""}
+{"turns":["go to google","actually take me to wikipedia instead"],"action":"visit","value":"wikipedia.org"}
+{"turns":["play a song for me","the one from that movie"],"action":"clarify","value":""}
+{"turns":["search for music lessons","no, play some classical music instead"],"action":"play","value":"classical music"}
+{"turns":["start the calculator","now open the file manager too"],"action":"open_app","value":"file manager"}
+{"turns":["play something on youtube for me","on second thought, what is a chord?"],"action":"other","value":""}
+{"turns":["open a program for me","actually never mind","search online for local book clubs"],"action":"search","value":"local book clubs"}
+{"turns":["let's hear a song","someone like you","make that rolling in the deep instead"],"action":"play","value":"rolling in the deep"}

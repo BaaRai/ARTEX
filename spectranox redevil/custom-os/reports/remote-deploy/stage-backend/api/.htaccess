@@ -1,0 +1,46 @@
+# Spectranox API — server-level hardening.
+#
+# Do not rely on the local XAMPP defaults matching production: state the rules
+# explicitly so the same protections deploy with the code.
+
+# ---------------------------------------------------------------- listing --
+Options -Indexes -ExecCGI -MultiViews
+
+# ------------------------------------------------------- non-API artefacts --
+# Database dumps, schema and seed files must never be served. They disclose
+# the full table structure and, in the case of a dump, live data.
+<FilesMatch "\.(sql|sqlite|db|log|bak|old|ini|env|json~|swp)$">
+    Require all denied
+</FilesMatch>
+
+# Includes, not endpoints. Requesting them directly should 404 rather than
+# execute half a file outside its expected context. Matched on the leading
+# underscore so a new shared file is covered the day it is added, rather than
+# the day somebody remembers to list it here.
+<FilesMatch "^(_.*|connection|config\.local|config\.local\.example)\.php$">
+    Require all denied
+</FilesMatch>
+
+# Dotfiles, including this one.
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+
+# ------------------------------------------------------------------ headers --
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=()"
+    # Responses here are JSON or stored documents; neither should ever be
+    # treated as a page that can load scripts.
+    Header always set Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; sandbox"
+    Header always unset X-Powered-By
+</IfModule>
+
+# PHP should not advertise its version in responses.
+<IfModule mod_php.c>
+    php_flag expose_php off
+    php_flag display_errors off
+    php_flag log_errors on
+</IfModule>

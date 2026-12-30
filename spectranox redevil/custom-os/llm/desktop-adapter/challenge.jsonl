@@ -1,0 +1,60 @@
+{"request": "open calendar", "plan": {"action": "open_app", "value": "calendar"}, "actual": {"action": "other", "value": ""}, "intent": false, "exact": false}
+{"request": "start Chromium", "plan": {"action": "open_app", "value": "chromium"}, "actual": {"action": "open_app", "value": "chromium"}, "intent": true, "exact": true}
+{"request": "fire up the calculator please", "plan": {"action": "open_app", "value": "calculator"}, "actual": {"action": "open_app", "value": "calculator"}, "intent": true, "exact": true}
+{"request": "would you get libreoffice writer running for me?", "plan": {"action": "open_app", "value": "libreoffice writer"}, "actual": {"action": "open_app", "value": "libreoffice writer"}, "intent": true, "exact": true}
+{"request": "please open a new browser window for me", "plan": {"action": "open_app", "value": "browser"}, "actual": {"action": "open_app", "value": "browser"}, "intent": true, "exact": true}
+{"request": "I have a sketch to finish, can you launch Krita?", "plan": {"action": "open_app", "value": "krita"}, "actual": {"action": "open_app", "value": "krita"}, "intent": true, "exact": true}
+{"request": "bring up the music player without starting a track", "plan": {"action": "open_app", "value": "music player"}, "actual": {"action": "open_app", "value": "music player"}, "intent": true, "exact": true}
+{"request": "could u start my image viewer", "plan": {"action": "open_app", "value": "image viewer"}, "actual": {"action": "open_app", "value": "image viewer"}, "intent": true, "exact": true}
+{"request": "get the file manager open", "plan": {"action": "open_app", "value": "file manager"}, "actual": {"action": "open_app", "value": "file manager"}, "intent": true, "exact": true}
+{"request": "I'd like a blank window in the text editor, please open one", "plan": {"action": "open_app", "value": "text editor"}, "actual": {"action": "open_app", "value": "text editor"}, "intent": true, "exact": true}
+{"request": "visit mozilla.org", "plan": {"action": "visit", "value": "mozilla.org"}, "actual": {"action": "clarify", "value": ""}, "intent": false, "exact": false}
+{"request": "go to www.bbc.co.uk", "plan": {"action": "visit", "value": "bbc.co.uk"}, "actual": {"action": "visit", "value": "bbc.co.uk"}, "intent": true, "exact": true}
+{"request": "please load the youtube home page in my browser", "plan": {"action": "visit", "value": "youtube.com"}, "actual": {"action": "visit", "value": "youtube.com"}, "intent": true, "exact": true}
+{"request": "I need the page at https://docs.python.org/ open", "plan": {"action": "visit", "value": "docs.python.org"}, "actual": {"action": "visit", "value": "https://docs.python.org/"}, "intent": true, "exact": false}
+{"request": "navigate to openstreetmap.org in a new tab", "plan": {"action": "visit", "value": "openstreetmap.org"}, "actual": {"action": "visit", "value": "openstreetmap.org"}, "intent": true, "exact": true}
+{"request": "can you bring up the Wikipedia website?", "plan": {"action": "visit", "value": "wikipedia.org"}, "actual": {"action": "visit", "value": "wikipedia.org"}, "intent": true, "exact": true}
+{"request": "open www.gutenberg.org for me when you get a chance", "plan": {"action": "visit", "value": "gutenberg.org"}, "actual": {"action": "visit", "value": "www.gutenberg.org"}, "intent": true, "exact": false}
+{"request": "point the browser at lichess.org", "plan": {"action": "visit", "value": "lichess.org"}, "actual": {"action": "visit", "value": "lichess.org"}, "intent": true, "exact": true}
+{"request": "take me over to https://www.metmuseum.org/", "plan": {"action": "visit", "value": "metmuseum.org"}, "actual": {"action": "visit", "value": "metmuseum.org"}, "intent": true, "exact": true}
+{"request": "open a tab for news.ycombinator.com", "plan": {"action": "visit", "value": "news.ycombinator.com"}, "actual": {"action": "visit", "value": "news.ycombinator.com"}, "intent": true, "exact": true}
+{"request": "search for lunar eclipses", "plan": {"action": "search", "value": "lunar eclipses"}, "actual": {"action": "search", "value": "lunar eclipses"}, "intent": true, "exact": true}
+{"request": "google ceramic glazes", "plan": {"action": "search", "value": "ceramic glazes"}, "actual": {"action": "search", "value": "ceramic glazes"}, "intent": true, "exact": true}
+{"request": "can you run a web search for wildflowers of the western ghats?", "plan": {"action": "search", "value": "wildflowers of the western ghats"}, "actual": {"action": "search", "value": "wildflowers of the western ghats"}, "intent": true, "exact": true}
+{"request": "please find results online for cheap 35mm film", "plan": {"action": "search", "value": "cheap 35mm film"}, "actual": {"action": "search", "value": "cheap 35mm film"}, "intent": true, "exact": true}
+{"request": "use the browser to look up train museums near london", "plan": {"action": "search", "value": "train museums near london"}, "actual": {"action": "search", "value": "train museums near london"}, "intent": true, "exact": true}
+{"request": "I need a google search for how to replace a bike chain", "plan": {"action": "search", "value": "how to replace a bike chain"}, "actual": {"action": "search", "value": "how to replace a bike chain"}, "intent": true, "exact": true}
+{"request": "search the internet for beginner's guide to pottery", "plan": {"action": "search", "value": "beginner's guide to pottery"}, "actual": {"action": "search", "value": "beginner's guide to pottery"}, "intent": true, "exact": true}
+{"request": "look online for quiet mechanical keyboards under $90", "plan": {"action": "search", "value": "quiet mechanical keyboards under $90"}, "actual": {"action": "search", "value": "quiet mechanical keyboards under $90"}, "intent": true, "exact": true}
+{"request": "please do a search for 2027 solar calendar", "plan": {"action": "search", "value": "2027 solar calendar"}, "actual": {"action": "search", "value": "2027 solar calendar"}, "intent": true, "exact": true}
+{"request": "could u look up oat milk pancake recipe on google", "plan": {"action": "search", "value": "oat milk pancake recipe"}, "actual": {"action": "search", "value": "oat milk pancake recipe"}, "intent": true, "exact": true}
+{"request": "play bluegrass", "plan": {"action": "play", "value": "bluegrass"}, "actual": {"action": "clarify", "value": ""}, "intent": false, "exact": false}
+{"request": "play here comes the sun", "plan": {"action": "play", "value": "here comes the sun"}, "actual": {"action": "clarify", "value": ""}, "intent": false, "exact": false}
+{"request": "put on something by ravi shankar, please", "plan": {"action": "play", "value": "ravi shankar"}, "actual": {"action": "clarify", "value": ""}, "intent": false, "exact": false}
+{"request": "I'd love to listen to some bossa nova", "plan": {"action": "play", "value": "bossa nova"}, "actual": {"action": "play", "value": "bossa nova"}, "intent": true, "exact": true}
+{"request": "can you start the song fast car on YouTube?", "plan": {"action": "play", "value": "fast car"}, "actual": {"action": "play", "value": "fast car"}, "intent": true, "exact": true}
+{"request": "bring up youtube and play clair de lune", "plan": {"action": "play", "value": "clair de lune"}, "actual": {"action": "play", "value": "clair de lune"}, "intent": true, "exact": true}
+{"request": "let me hear a track by daft punk", "plan": {"action": "play", "value": "daft punk"}, "actual": {"action": "play", "value": "daft punk"}, "intent": true, "exact": true}
+{"request": "play some 90s hip hop while I work", "plan": {"action": "play", "value": "90s hip hop"}, "actual": {"action": "clarify", "value": ""}, "intent": false, "exact": false}
+{"request": "would you mind playing the song stand by me?", "plan": {"action": "play", "value": "stand by me"}, "actual": {"action": "clarify", "value": ""}, "intent": false, "exact": false}
+{"request": "open my browser, go to youtube and play sweet child o' mine", "plan": {"action": "play", "value": "sweet child o' mine"}, "actual": {"action": "play", "value": "sweet child o' mine"}, "intent": true, "exact": true}
+{"request": "play a track", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "clarify", "value": ""}, "intent": true, "exact": true}
+{"request": "open an app", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "clarify", "value": ""}, "intent": true, "exact": true}
+{"request": "could you load the page we were discussing?", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "visit", "value": "we were discussing"}, "intent": false, "exact": false}
+{"request": "launch that program from yesterday", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "clarify", "value": ""}, "intent": true, "exact": true}
+{"request": "I want to listen to that tune on youtube", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "play", "value": "that tune"}, "intent": false, "exact": false}
+{"request": "go to the same website as last time", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "invalid", "value": ""}, "intent": false, "exact": false}
+{"request": "could you start the desktop application I told you about?", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "clarify", "value": ""}, "intent": true, "exact": true}
+{"request": "open youtube and play that one song", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "play", "value": "that one song"}, "intent": false, "exact": false}
+{"request": "please navigate to a website", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "clarify", "value": ""}, "intent": true, "exact": true}
+{"request": "put on a song for me", "plan": {"action": "clarify", "value": ""}, "actual": {"action": "clarify", "value": ""}, "intent": true, "exact": true}
+{"request": "good morning", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "what is 28 times 14?", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "please mute the speakers", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "don't play any music", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "explain the difference between firefox and chromium", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "how do I open the calendar myself?", "plan": {"action": "other", "value": ""}, "actual": {"action": "open_app", "value": "calendar"}, "intent": false, "exact": false}
+{"request": "can you make my browser the default?", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "tell me why the sky is blue without searching the web", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "what does it mean to play by ear?", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}
+{"request": "stop, I changed my mind about opening that site", "plan": {"action": "other", "value": ""}, "actual": {"action": "other", "value": ""}, "intent": true, "exact": true}

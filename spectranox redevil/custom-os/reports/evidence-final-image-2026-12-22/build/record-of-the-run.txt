@@ -1,0 +1,84 @@
+patch-iso-packages.sh, 2026-12-22T20:46Z
+lists: spectranox-default.list.chroot parrot-compat-core.list.chroot pack-features.list.chroot pack-forensics.list.chroot 
+never installed: geoclue-2.0 
+packages: 3578 before, 4212 after
+left needed by nothing by the upgrades of this run and taken out (2): libada-url0-3 libsimdjson33 
+39 upgraded, 636 newly installed, 0 to remove and 117 not upgraded.
+kernel: 7.2.15+kali-amd64 (unchanged)
+initramfs: initrd.img-7.2.15+kali-amd64, 4534 entries (before: 4358), cryptsetup 1, dm-crypt module 1, boot animation frames 360, LVM rule switches nothing on at a live boot
+newly switched on by the packages (4):
+  unit   system/multi-user.target.wants/console-setup.service
+  unit   system/sockets.target.wants/dm-event.socket
+  unit   system/sysinit.target.wants/keyboard-setup.service
+  unit   system/sysinit.target.wants/lvm2-lvmpolld.socket
+switched off again, as the build does (0):
+what the build changed, put back after the install wrote over it (0):
+boot themes of new packages taken out (0):
+cleared, as a build clears it (3):
+  var/lib/apt/listchanges
+  var/lib/apt/listchanges-old
+  var/lib/dpkg/statoverride-old
+compiled Python files the install made, deleted: 10311
+image rules (apply-image-rules.sh):
+  LVM: on a live boot no volume group is switched on by itself (initramfs hook and boot script installed; an installed system is not affected)
+  unknown files: no program opens them by itself ([Removed Associations] added to /etc/xdg/mimeapps.list)
+  boot theme: writable by root only (1 files or folders were writable by others)
+  /boot: /boot/config-7.2.15+kali-amd64 was a hard link to a file elsewhere; it is a file of its own now
+  /boot: /boot/vmlinuz-7.2.15+kali-amd64 was a hard link to a file elsewhere; it is a file of its own now
+the installer's remove list: 140 packages before (an install would have purged 154 with what depends on them), none now
+needed by nothing before this run already, left as found (0): 
+files of /etc that were there before and read differently now (12):
+  /etc/group
+  /etc/group-
+  /etc/gshadow
+  /etc/gshadow-
+  /etc/ld.so.cache
+  /etc/mailcap
+  /etc/passwd
+  /etc/passwd-
+  /etc/shadow
+  /etc/shadow-
+  /etc/shells
+  /etc/xdg/mimeapps.list
+packages that were there and got a newer version (39):
+  caido 0.59.1-0kali1 -> 0.60.1-0kal1
+  dirmngr 2.4.9-8 -> 2.4.9-9
+  gnupg 2.4.9-8 -> 2.4.9-9
+  gnupg-l10n 2.4.9-8 -> 2.4.9-9
+  gnupg-utils 2.4.9-8 -> 2.4.9-9
+  gpg 2.4.9-8 -> 2.4.9-9
+  gpg-agent 2.4.9-8 -> 2.4.9-9
+  gpg-wks-client 2.4.9-8 -> 2.4.9-9
+  gpgconf 2.4.9-8 -> 2.4.9-9
+  gpgsm 2.4.9-8 -> 2.4.9-9
+  libavcodec63 7:9.0.2-6+b1 -> 7:9.1-3
+  libavfilter12 7:9.0.2-6+b1 -> 7:9.1-3
+  libavformat63 7:9.0.2-6+b1 -> 7:9.1-3
+  libavutil61 7:9.0.2-6+b1 -> 7:9.1-3
+  libc-bin 2.43-8 -> 2.43-9
+  libc-l10n 2.43-8 -> 2.43-9
+  libnode-dev 24.22.2+dfsg+~cs24.19.2-1 -> 24.24.0+dfsg+~cs24.19.4-2
+  libnode137 24.22.2+dfsg+~cs24.19.2-1 -> 24.24.0+dfsg+~cs24.19.4-2
+  libpython3.14 3.14.10-1 -> 3.14.11-1
+  libpython3.14-dev 3.14.10-1 -> 3.14.11-1
+  libpython3.14-minimal 3.14.10-1 -> 3.14.11-1
+  libpython3.14-stdlib 3.14.10-1 -> 3.14.11-1
+  libswresample7 7:9.0.2-6+b1 -> 7:9.1-3
+  libswscale10 7:9.0.2-6+b1 -> 7:9.1-3
+  libthunarx-3-0 4.20.10-1 -> 4.20.11-1
+  locales 2.43-8 -> 2.43-9
+  nodejs 24.22.2+dfsg+~cs24.19.2-1 -> 24.24.0+dfsg+~cs24.19.4-2
+  nodejs-doc 24.22.2+dfsg+~cs24.19.2-1 -> 24.24.0+dfsg+~cs24.19.4-2
+  npm 12.2.2+ds1-1 -> 12.2.3+ds1-1
+  php-common 2:101 -> 2:107
+  python3.14 3.14.10-1 -> 3.14.11-1
+  python3.14-dev 3.14.10-1 -> 3.14.11-1
+  python3.14-doc 3.14.10-1 -> 3.14.11-1
+  python3.14-minimal 3.14.10-1 -> 3.14.11-1
+  python3.14-tk 3.14.10-1 -> 3.14.11-1
+  thunar 4.20.10-1 -> 4.20.11-1
+  thunar-data 4.20.10-1 -> 4.20.11-1
+  zsh 5.9.2-1+b2 -> 5.9.2-2
+  zsh-common 5.9.2-1 -> 5.9.2-2
+new packages:
+aardvark-dns adb alsa-tools android-libboringssl android-udev-rules apparmor-utils aspnetcore-runtime-6.0 aspnetcore-targeting-pack-6.0 atftpd axel base58 binwalk3 bleachbit bytecode-viewer cadaver catatonit cgpt chainsaw cherrytree cifs-utils commix console-setup console-setup-linux coreboot-utils creddump7 cryptcat cryptsetup cryptsetup-bin cryptsetup-initramfs cryptsetup-nuke-password cutycapt davtest dbd ddrescueview debugedit default-mysql-server detect-it-easy dislocker distrobox dmeventd doc-base dos2unix dotnet-apphost-pack-6.0 dotnet-host dotnet-hostfxr-6.0 dotnet-runtime-6.0 dotnet-runtime-deps-6.0 dotnet-sdk-6.0 dotnet-targeting-pack-6.0 dvisvgm exe2hexbat exifprobe exiv2 expect ext3grep ext4magic faraday faraday-agent-dispatcher faraday-cli fern-wifi-cracker figlet finger firejail firejail-profiles flashrom fonts-freefont-ttf fonts-lmodern fonts-texgyre fonts-texgyre-math forensics-colorize fuse-overlayfs galera-4 gddrescue gdisk gir1.2-vte-2.91 gnustep-base-common gnustep-base-runtime gnustep-common gnustep-multiarch gnutls-bin gophish gpart gparted gparted-common gpp-decrypt greenbone-feed-sync grokevt gss-ntlmssp gvmd gvmd-common hexyl hotpatch httpx-toolkit hydra-gtk hyperion hyphen-en-us i2c-tools ifenslave imhex imhex-patterns jadx kali-desktop-live kali-linux-default kali-linux-headless kali-system-cli kali-system-gui kali-tools-top10 keepassxc keepassxc-full laudanum legion libada-url0-4 libavc1394-0 libavdevice63 libbde-utils libbde1t64 libbit-vector-perl libbotan-3-13 libcaes1 libcarp-clan-perl libcmark-gfm-extensions0.29.0.gfm.13 libcmark-gfm0.29.0.gfm.13 libcreg1t64 libcrypt-rc4-perl libct4 libdate-calc-perl libdate-calc-xs-perl libdbi-perl libdevmapper-event1.02.1 libdislocker0.7t64 libdistorm3-3 libdlt3 libesedb1t64 libevt1t64 libevtx1t64 libexiv2-28 libexiv2-data libfcrypto1 libfmt10 libfontbox-java libfsapfs-utils libfsapfs1t64 libfsext1t64 libfsfat1 libfshfs1t64 libfsntfs1t64 libfsverity0 libfsxfs1t64 libftdi1-2 libfvde-utils libfvde1t64 libfwnt1t64 libfwsi1t64 libglfw3 libgnustep-base1.31 libgnutls-dane0t64 libgsecuredelete0 libgsf-1-114 libgsf-1-common libgumbo4 libgvm23 libhiredis1.1.0 libhivex-bin libhivex0 libhtml-template-perl libhttp-dav-perl libi2c0 libical3t64 libicu72 libiec61883-0 libimobiledevice-utils libinireader0 libjaylink0 libjcode-pm-perl libjs-d3 libjudydebian1 libleptonica6 liblnk1t64 libluksde1t64 liblvm2cmd2.03 libmbedcrypto16 libmodi1 libmotif-common libmpfi0 libmsiecf1t64 libmujs3 libmupdf28.2 libneon27t64-gnutls libnetfilter-queue1 libnsl2 libnsl3 libole-storage-lite-perl libolecf1t64 libpaho-mqtt1.3 libparse-recdescent-perl libparted-fs-resize0t64 libpdfbox-java libphdi1 libpod-parser-perl libportmidi2 libpotrace0 libproxychains4 libpst4t64 libptexenc1 libpython2-stdlib libpython2.7-minimal libpython2.7-stdlib libqcow1t64 libqt5concurrent5t64 libqt5pas1 libqt5positioning5 libqt5quickwidgets5 libqt5script5 libqt5scripttools5 libqt5webchannel5 libqt5webengine-data libqt5webengine5 libqt5webenginecore5 libqt5webenginewidgets5 libqt5x11extras5 libradcli4 libregf1t64 librpm-sequoia-1 librpm10 librpmbuild10 librpmio10 librpmsign10 libscca1t64 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsigscan1t64 libsimdjson36 libsimdutf39 libslirp0 libsmdev1t64 libsmraw1t64 libspreadsheet-parseexcel-perl libspreadsheet-writeexcel-perl libtatsu0 libtcl9.1 libteckit0 libtesseract5 libtexlua53-5 libucl1 libunbound8 libunicode-map-perl libuuid-perl libvhdi-utils libvsapm1 libvsgpt1 libvshadow-utils libvshadow1t64 libwoff1 libx86-1 libxar1 libxcb-xv0 libxm4 libxml++-5.0-1 libxml-dom-perl libxml-perl libxml-regexp-perl libxmp4 libyaml-tiny-perl libzxcvbn0 libzzip-0-13t64 lmodern locales-all lrzsz lvm2 lyrebird mac-robber macchanger mariadb-client mariadb-client-core mariadb-plugin-provider-bzip2 mariadb-plugin-provider-lz4 mariadb-plugin-provider-lzma mariadb-plugin-provider-lzo mariadb-plugin-provider-snappy mariadb-server mariadb-server-compat mariadb-server-core maskprocessor memdump metacam mimikatz minicom miredo mosquitto msfpc multimac mupdf-tools myrescue nasty ncurses-hexedit ndiff netmask netstandard-targeting-pack-2.1 nginx nginx-common node-amaro notus-scanner nsis nsis-common nwipe offsec-awae-python2 oletools onioncircuits openvas-scanner ospd-openvas passing-the-hash passt peass pgcli php php-mysql php8.4 php8.4-mysql pipx plaso postgresql-18-pg-gvm powershell powershell-empire powersploit preview-latex-style proxychains4 pst-utils pv pwnat pyinstaller pyinstaller-hooks-contrib python-cffi python-cffi-backend python-tinycss2-common python2 python2-minimal python2.7 python2.7-minimal python3-acstore python3-alembic python3-altgraph python3-amqp python3-apispec python3-apispec-webframeworks python3-apparmor python3-artifacts python3-autobahn python3-automat python3-base58 python3-billiard python3-bleach python3-bottle python3-browser-cookie3 python3-cbor python3-cbor2 python3-celery python3-cli-helpers python3-click-didyoumean python3-click-repl python3-cmd2 python3-colorclass python3-configobj python3-constantly python3-cssselect2 python3-cvss python3-deprecation python3-dfdatetime python3-dfvfs python3-dfwinreg python3-discovery python3-distlib python3-distorm3 python3-django python3-docopt python3-donut python3-dropbox python3-dtfabric python3-easygui python3-ecdsa python3-elastic-transport python3-elasticsearch python3-ephem python3-faraday-agent-parameters-types python3-faraday-plugins python3-feedparser python3-filedepot python3-filetype python3-filteralchemy python3-flask-celery-helper python3-flask-classful python3-flask-kvsession python3-flask-limiter python3-flask-login python3-flask-mail python3-flask-principal python3-flask-security python3-flask-sqlalchemy python3-flaskext.wtf python3-flatbuffers python3-flor python3-fsapfs python3-git python3-gitdb python3-gvm python3-hamcrest python3-html2text python3-humanize python3-hupper python3-hyperlink python3-incremental python3-jq python3-jwcrypto python3-kombu python3-legacycrypt python3-libapparmor python3-libbde python3-libcreg python3-libesedb python3-libevt python3-libevtx python3-libewf python3-libfsext python3-libfshfs python3-libfsntfs python3-libfsxfs python3-libfvde python3-libfwnt python3-libfwsi python3-liblnk python3-libluksde python3-libmodi python3-libmsiecf python3-libolecf python3-libqcow python3-libregf python3-libscca python3-libsigscan python3-libsmdev python3-libsmraw python3-libvhdi python3-libvmdk python3-libvsgpt python3-libvshadow python3-libvslvm python3-log-symbols python3-macholib python3-markdown python3-markdown2 python3-marshmallow-sqlalchemy python3-md2pdf python3-memcache python3-mnemonic python3-msoffcrypto-tool python3-nplusone python3-obfuscator python3-ordered-set python3-paho-mqtt python3-passlib python3-paste python3-pastedeploy python3-pastedeploy-tpl python3-pastescript python3-pcodedmp python3-pgspecial python3-pip-whl python3-plaso python3-plaster python3-plaster-pastedeploy python3-ply python3-png python3-prettytable python3-protobuf python3-psycogreen python3-py-sneakers python3-pycaes python3-pycountry python3-pydispatch python3-pydyf python3-pyexploitdb python3-pyfcrypto python3-pyfiglet python3-pyfsfat python3-pygame python3-pyinstaller python3-pymssql python3-pymysql python3-pyotp python3-pyphdi python3-pyphen python3-pyqrcode python3-pyramid python3-pyregfi python3-pyshodan python3-pyvnc python3-pyvsapm python3-qasync python3-rich-argparse python3-secretsocks python3-serial-asyncio python3-setuptools-whl python3-sgmllib3k python3-sh python3-shtab python3-simple-rest-client python3-simplekv python3-slugify python3-smmap python3-snappy python3-spinners python3-sqlalchemy-schemadisplay python3-sqlalchemy-utc python3-sqlparse python3-standard-imghdr python3-status python3-stix2 python3-stix2-patterns python3-stone python3-syslog-rfc5424-formatter python3-tempita python3-tinycss2 python3-tinyhtml5 python3-tld python3-translationstring python3-trie python3-tsk python3-twisted python3-txaio python3-tzlocal python3-u-msgpack python3-ubjson python3-userpath python3-venusian python3-venv python3-vine python3-virtualenv python3-wapiti-swagger python3-webargs python3-websockets python3-websockify python3-wsaccel python3-wtforms python3-xattr python3-zapv2 python3-zlib-wrapper python3-zmq python3-zope.deprecation python3-zstd python3.14-venv qsslcaudit rdesktop read-edid rebind recordmydesktop recoverdm redis-server redsocks reglookup-doc rephrase rpm rpm-common rpm2cpio rsakeyfind rsh-redone-client rz-ghidra sakis3g sasquatch sbd scrcpy screen secure-delete sendemail set slirp4netns snmpd snowflake-client sparta-scripts spike spooftooph sqsh ssdeep starkiller statsprocessor stegseek subversion t1utils tcl-expect tcl9.1 tcpick tex-common tex-gyre texlive-base texlive-binaries texlive-fonts-recommended texlive-latex-base texlive-latex-extra texlive-latex-recommended texlive-pictures texlive-plain-generic tftp-hpa thc-ipv6 thc-pptp-bruter thin-provisioning-tools tightvncpasswd tightvncserver tipa toilet-fonts udptunnel uidmap unar undbx unhide unrar upx-ucl urlscan vboot-kernel-utils vboot-utils vlan voiphopper vpnc wapiti wce weasyprint webshells webtunnel weevely windows-binaries winregfs wmctrl xar xml-twig-tools xmount xserver-xephyr xsltproc xtightvncviewer zenmap 

@@ -1,0 +1,4 @@
+DISTRIB_ID=Debian
+DISTRIB_DESCRIPTION="Kali Linux installer"
+DISTRIB_RELEASE="kali-rolling - installer build 20261106+kali1+b1"
+X_INSTALLATION_MEDIUM=cdrom

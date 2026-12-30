@@ -1,0 +1,17 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+  "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<Menu>
+  <Name>Applications</Name>
+  <Menu>
+    <Name>SkillsUprise</Name>
+    <Directory>skillsuprise.directory</Directory>
+    <Include>
+      <Category>X-SkillsUprise</Category>
+    </Include>
+    <!-- The Skills Uprise LMS portal is pinned first; the rest of the category follows after. -->
+    <Layout>
+      <Filename>skillsuprise-lms-portal.desktop</Filename>
+      <Merge type="all"/>
+    </Layout>
+  </Menu>
+</Menu>

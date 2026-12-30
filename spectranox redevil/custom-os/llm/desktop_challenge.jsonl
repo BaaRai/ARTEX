@@ -1,0 +1,60 @@
+{"request":"open calendar","plan":{"action":"open_app","value":"calendar"}}
+{"request":"start Chromium","plan":{"action":"open_app","value":"chromium"}}
+{"request":"fire up the calculator please","plan":{"action":"open_app","value":"calculator"}}
+{"request":"would you get libreoffice writer running for me?","plan":{"action":"open_app","value":"libreoffice writer"}}
+{"request":"please open a new browser window for me","plan":{"action":"open_app","value":"browser"}}
+{"request":"I have a sketch to finish, can you launch Krita?","plan":{"action":"open_app","value":"krita"}}
+{"request":"bring up the music player without starting a track","plan":{"action":"open_app","value":"music player"}}
+{"request":"could u start my image viewer","plan":{"action":"open_app","value":"image viewer"}}
+{"request":"get the file manager open","plan":{"action":"open_app","value":"file manager"}}
+{"request":"I'd like a blank window in the text editor, please open one","plan":{"action":"open_app","value":"text editor"}}
+{"request":"visit mozilla.org","plan":{"action":"visit","value":"mozilla.org"}}
+{"request":"go to www.bbc.co.uk","plan":{"action":"visit","value":"bbc.co.uk"}}
+{"request":"please load the youtube home page in my browser","plan":{"action":"visit","value":"youtube.com"}}
+{"request":"I need the page at https://docs.python.org/ open","plan":{"action":"visit","value":"docs.python.org"}}
+{"request":"navigate to openstreetmap.org in a new tab","plan":{"action":"visit","value":"openstreetmap.org"}}
+{"request":"can you bring up the Wikipedia website?","plan":{"action":"visit","value":"wikipedia.org"}}
+{"request":"open www.gutenberg.org for me when you get a chance","plan":{"action":"visit","value":"gutenberg.org"}}
+{"request":"point the browser at lichess.org","plan":{"action":"visit","value":"lichess.org"}}
+{"request":"take me over to https://www.metmuseum.org/","plan":{"action":"visit","value":"metmuseum.org"}}
+{"request":"open a tab for news.ycombinator.com","plan":{"action":"visit","value":"news.ycombinator.com"}}
+{"request":"search for lunar eclipses","plan":{"action":"search","value":"lunar eclipses"}}
+{"request":"google ceramic glazes","plan":{"action":"search","value":"ceramic glazes"}}
+{"request":"can you run a web search for wildflowers of the western ghats?","plan":{"action":"search","value":"wildflowers of the western ghats"}}
+{"request":"please find results online for cheap 35mm film","plan":{"action":"search","value":"cheap 35mm film"}}
+{"request":"use the browser to look up train museums near london","plan":{"action":"search","value":"train museums near london"}}
+{"request":"I need a google search for how to replace a bike chain","plan":{"action":"search","value":"how to replace a bike chain"}}
+{"request":"search the internet for beginner's guide to pottery","plan":{"action":"search","value":"beginner's guide to pottery"}}
+{"request":"look online for quiet mechanical keyboards under $90","plan":{"action":"search","value":"quiet mechanical keyboards under $90"}}
+{"request":"please do a search for 2027 solar calendar","plan":{"action":"search","value":"2027 solar calendar"}}
+{"request":"could u look up oat milk pancake recipe on google","plan":{"action":"search","value":"oat milk pancake recipe"}}
+{"request":"play bluegrass","plan":{"action":"play","value":"bluegrass"}}
+{"request":"play here comes the sun","plan":{"action":"play","value":"here comes the sun"}}
+{"request":"put on something by ravi shankar, please","plan":{"action":"play","value":"ravi shankar"}}
+{"request":"I'd love to listen to some bossa nova","plan":{"action":"play","value":"bossa nova"}}
+{"request":"can you start the song fast car on YouTube?","plan":{"action":"play","value":"fast car"}}
+{"request":"bring up youtube and play clair de lune","plan":{"action":"play","value":"clair de lune"}}
+{"request":"let me hear a track by daft punk","plan":{"action":"play","value":"daft punk"}}
+{"request":"play some 90s hip hop while I work","plan":{"action":"play","value":"90s hip hop"}}
+{"request":"would you mind playing the song stand by me?","plan":{"action":"play","value":"stand by me"}}
+{"request":"open my browser, go to youtube and play sweet child o' mine","plan":{"action":"play","value":"sweet child o' mine"}}
+{"request":"play a track","plan":{"action":"clarify","value":""}}
+{"request":"open an app","plan":{"action":"clarify","value":""}}
+{"request":"could you load the page we were discussing?","plan":{"action":"clarify","value":""}}
+{"request":"launch that program from yesterday","plan":{"action":"clarify","value":""}}
+{"request":"I want to listen to that tune on youtube","plan":{"action":"clarify","value":""}}
+{"request":"go to the same website as last time","plan":{"action":"clarify","value":""}}
+{"request":"could you start the desktop application I told you about?","plan":{"action":"clarify","value":""}}
+{"request":"open youtube and play that one song","plan":{"action":"clarify","value":""}}
+{"request":"please navigate to a website","plan":{"action":"clarify","value":""}}
+{"request":"put on a song for me","plan":{"action":"clarify","value":""}}
+{"request":"good morning","plan":{"action":"other","value":""}}
+{"request":"what is 28 times 14?","plan":{"action":"other","value":""}}
+{"request":"please mute the speakers","plan":{"action":"other","value":""}}
+{"request":"don't play any music","plan":{"action":"other","value":""}}
+{"request":"explain the difference between firefox and chromium","plan":{"action":"other","value":""}}
+{"request":"how do I open the calendar myself?","plan":{"action":"other","value":""}}
+{"request":"can you make my browser the default?","plan":{"action":"other","value":""}}
+{"request":"tell me why the sky is blue without searching the web","plan":{"action":"other","value":""}}
+{"request":"what does it mean to play by ear?","plan":{"action":"other","value":""}}
+{"request":"stop, I changed my mind about opening that site","plan":{"action":"other","value":""}}

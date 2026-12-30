@@ -1,0 +1,149 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0200: Custom XFCE Dark Desktop, Wallpaper, LightDM & AI Launchers
+# =============================================================================
+
+if [ -f /etc/spectranox/os-config.env ]; then
+  # shellcheck disable=SC1091
+  . /etc/spectranox/os-config.env
+fi
+
+OS_NAME="${OS_NAME:-Spectranox Security OS}"
+WALLPAPER="/usr/share/backgrounds/spectranox/spectranox-wallpaper.png"
+LIGHTDM_BG="/usr/share/backgrounds/spectranox/login/spectranox-lightdm.png"
+[ -f "$LIGHTDM_BG" ] || LIGHTDM_BG="/usr/share/backgrounds/spectranox/spectranox-lightdm.png"
+[ -f "$LIGHTDM_BG" ] || LIGHTDM_BG="$WALLPAPER"
+
+echo "[spectranox-hook] Configuring XFCE desktop branding & LightDM theme..."
+
+# Ensure fallback wallpaper exists if not copied in
+if [ ! -f "$WALLPAPER" ]; then
+  mkdir -p /usr/share/backgrounds/spectranox
+  for fallback in /usr/share/backgrounds/kali-16x9/default /usr/share/backgrounds/desktop-base/default; do
+    if [ -f "$fallback" ]; then
+      cp "$fallback" "$WALLPAPER"
+      break
+    fi
+  done
+fi
+
+# XFCE per-channel XML defaults in /etc/skel
+XFCONF_DIR="/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml"
+mkdir -p "$XFCONF_DIR" /etc/skel/.config/xfce4/terminal
+
+cat > "$XFCONF_DIR/xfce4-desktop.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitor0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="${WALLPAPER}"/>
+        </property>
+      </property>
+      <property name="monitorVirtual1" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="${WALLPAPER}"/>
+        </property>
+      </property>
+      <property name="monitoreDP-1" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="${WALLPAPER}"/>
+        </property>
+      </property>
+    </property>
+  </property>
+</channel>
+EOF
+
+cat > "$XFCONF_DIR/xsettings.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="Kali-Dark"/>
+    <property name="IconThemeName" type="string" value="Papirus-Dark"/>
+  </property>
+  <property name="Gtk" type="empty">
+    <property name="FontName" type="string" value="Sans 10"/>
+    <property name="MonospaceFontName" type="string" value="JetBrains Mono 10"/>
+  </property>
+</channel>
+EOF
+
+cat > "$XFCONF_DIR/xfwm4.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="theme" type="string" value="Kali-Dark"/>
+    <property name="title_font" type="string" value="Sans Bold 10"/>
+    <property name="workspace_count" type="int" value="4"/>
+  </property>
+</channel>
+EOF
+
+cat > /etc/skel/.config/xfce4/terminal/terminalrc <<'EOF'
+[Configuration]
+ColorForeground=#00ff41
+ColorBackground=#000000
+ColorBold=#39ff14
+ColorBoldUseDefault=FALSE
+ColorCursor=#00ff41
+ColorCursorUseDefault=FALSE
+ColorUseTheme=FALSE
+FontName=JetBrains Mono 10
+MiscDefaultGeometry=110x32
+ScrollingLines=10000
+BackgroundMode=TERMINAL_BACKGROUND_SOLID
+BackgroundDarkness=1.000000
+EOF
+
+# LightDM GTK Greeter theme
+if [ -d /etc/lightdm ]; then
+  cat > /etc/lightdm/lightdm-gtk-greeter.conf <<EOF
+[greeter]
+background=${LIGHTDM_BG}
+theme-name=Kali-Dark
+icon-theme-name=Papirus-Dark
+font-name=Sans 10
+default-user-image=#avatar-default
+indicators=~host;~spacer;~clock;~spacer;~session;~power
+EOF
+fi
+
+# Application menu launcher for the AI chat in a terminal (desktop shortcuts curated by apply-default-desktop-layout.sh)
+mkdir -p /usr/share/applications /etc/skel/Desktop
+
+cat > /usr/share/applications/spectranox-deepseek.desktop <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=${OS_NAME} AI Chat (Terminal)
+Comment=Chat with the AI on this computer in a terminal (model sizes 1.5b, 7b, 8b)
+Exec=xfce4-terminal --title="${OS_NAME} AI Chat" -e "bash -lc 'deepseek-ctl status; echo; deepseek-ctl chat; exec bash'"
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;System;
+EOF
+
+# Apply staged SkillsUprise Whisker Menu binary, Transparent/Navy Spectranox icons & custom wallpaper pack
+if [ -x /opt/spectranox-desktop/apply-desktop-branding.sh ]; then
+  /opt/spectranox-desktop/apply-desktop-branding.sh "/" "" "/opt/spectranox-desktop/libwhiskermenu.so" ""
+  rm -f /opt/spectranox-desktop/apply-desktop-branding.sh /opt/spectranox-desktop/libwhiskermenu.so
+fi
+if [ -x /opt/spectranox-desktop/apply-default-desktop-layout.sh ]; then
+  /opt/spectranox-desktop/apply-default-desktop-layout.sh "/"
+  rm -f /opt/spectranox-desktop/apply-default-desktop-layout.sh
+fi
+# Spectranox home screen (top bar, clock widget, dock) in place of xfce4-panel
+if [ -x /opt/spectranox-desktop/apply-home-ui.sh ]; then
+  /opt/spectranox-desktop/apply-home-ui.sh "/" /opt/spectranox-desktop/home-ui
+  rm -rf /opt/spectranox-desktop/apply-home-ui.sh /opt/spectranox-desktop/home-ui
+fi

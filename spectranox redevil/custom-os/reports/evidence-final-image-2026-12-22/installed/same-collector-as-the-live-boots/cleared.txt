@@ -1,0 +1,17 @@
+2110
+total 132
+drwxr-xr-x 3 root root  4096 Dec 20 05:02 .
+drwxr-xr-x 5 root root  4096 Dec 20 17:40 ..
+drwxr-xr-x 2 root root 16384 Dec 20 05:02 frames
+-rw-r--r-- 1 root root   299 Dec 20 05:02 spectranox.plymouth
+-rw-r--r-- 1 root root  5203 Dec 20 17:36 spectranox.script
+-rw-r--r-- 1 root root 95859 Dec 20 05:02 splash.png
+total 252
+drwxr-xr-x  5 root root   4096 Dec 22 21:59 .
+drwxr-xr-x 90 root root   4096 Dec 22 22:02 ..
+-rw-r--r--  1 root root    267 Dec 22 21:58 cdroms.list
+-rw-r--r--  1 root root    267 Dec 22 21:58 cdroms.list~
+-rw-r--r--  1 root root 227395 Dec 22 21:59 extended_states
+drwxr-xr-x  4 root root   4096 Dec 22 21:58 lists
+drwxr-xr-x  3 root root   4096 Nov  4 15:01 mirrors
+drwxr-xr-x  2 root root   4096 Nov  4 15:01 periodic

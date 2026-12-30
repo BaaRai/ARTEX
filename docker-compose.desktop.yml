@@ -32,6 +32,11 @@
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
 services:
   artex:
+    # Benchmark: give the pod LLM gateway its own host alias so the server's LLM
+    # base URL host differs from the attack target host (host.docker.internal),
+    # which ARTEX otherwise refuses as "the LLM gateway". Same host-gateway target.
+    extra_hosts:
+      - "pod-llm.internal:host-gateway"
     # Overrides the base artex bind mounts by container path: these three named
     # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
     # inherited from the base file unchanged.

@@ -1,0 +1,28 @@
+## os-release
+PRETTY_NAME="Spectranox Security OS 1.0 (Redevil)"
+VERSION="1.0 (redevil)"
+ID=spectranox
+hostname: sx-installed
+## accounts that can log in
+root 0 /usr/bin/zsh
+tester 1000 /usr/bin/zsh
+## password state (L = locked, P = has a password, NP = none)
+root L
+tester P
+## automatic login
+(empty = none)
+## sudo rules
+kali-grant-root
+ospd-openvas
+spectranox-path
+_gvm ALL = NOPASSWD: /usr/sbin/openvas
+%kali-trusted   ALL=(ALL:ALL) NOPASSWD: ALL
+## live-config (must do nothing without boot=live)
+ActiveState=inactive ConditionResult=no Result=success 
+Dec 22 22:05:05 sx-installed systemd[1]: live-config.service - live-config contains the components that configure a live system during the boot process (late us
+## sessions
+ 1  966 lightdm  -     848  manager-early    -    no -
+ 2 1000 tester   seat0 1163 user             tty2 no -
+ 3 1000 tester   -     1195 manager          -    no -
+c1  971 postgres -     835  background-light -    no -
+c2  966 lightdm  seat0 840  greeter          -    no -

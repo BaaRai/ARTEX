@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Spectranox OS loading animation: draw each part inside its own group.
+     Page: 1920 x 1080 (16:9). Keep the group names; add your own groups for anything else that moves.
+     Text must be turned into shapes. No pasted pictures. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <rect width="1920" height="1080" fill="#000000"/>
+  <g id="background"></g>
+  <g id="circuit-left"></g>
+  <g id="circuit-right"></g>
+  <g id="ring"></g>
+  <g id="shield"></g>
+  <g id="name"></g>
+  <g id="tagline"></g>
+  <g id="loading-track"></g>
+  <g id="loading-fill"></g>
+</svg>

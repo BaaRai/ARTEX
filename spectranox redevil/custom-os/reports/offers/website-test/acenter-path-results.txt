@@ -1,0 +1,51 @@
+.
+----------------------------------------------------------------------
+Ran 1 test in 7.139s
+
+OK
+offers made in the test Admin Center: {'old': 'zz-test-old-offer', 'ny': 'zz-test-new-year-offer', 'later': 'zz-test-later-offer', 'ent': 'zz-test-ultimate-offer', 'dev': 'zz-test-this-computer'}
+
+--- GET ?editions=1
+200 {"success": true, "enabled": true, "editions": {"student": null, "security": {"id": "zz-test-new-year-offer", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "enterprise": {"id": "zz-test-ultimate-offer", "label": "ZZ Test Ultimate offer", "price_paise": 1299900, "scope": "all"}}}
+--- GET ?editions=1&device=0123456789abcdef01234567
+200 {"success": true, "enabled": true, "editions": {"student": null, "security": {"id": "zz-test-new-year-offer", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "enterprise": {"id": "zz-test-this-computer", "label": "ZZ Test this computer", "price_paise": 999900, "scope": "user"}}}
+
+--- [a] overview (makes the account of test buyer A in the test Admin Center)
+200 {"success": true, "editions": {"student": null, "security": {"id": "zz-test-new-year-offer", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "enterprise": {"id": "zz-test-ultimate-offer", "label": "ZZ Test Ultimate offer", "price_paise": 1299900, "scope": "all"}}, "recovery": true, "remote": false, "picture_pending": false, "fresh_minutes": 60, "orders": [{"ref": "SX-E675B270", "status": "cancelled", "price_paise": 449900, "list_paise": 749900, "discount_paise": 300000, "coupon": "", "offer": "zz-test-personal"}]}
+personal offer made for that account: zz-test-offer-for-you
+--- [a] checkout 200 {"success": true, "edition": {"id": "security", "offer": {"id": "zz-test-offer-for-you", "label": "ZZ Test offer for you", "price_paise": 449900, "ends": "2026-12-28", "scope": "user"}}, "can_pay": true, "phone_ok": true, "orders": [{"ref": "SX-E675B270", "status": "cancelled", "price_paise": 449900, "list_paise": 749900, "discount_paise": 300000, "coupon": "", "offer": "zz-test-personal"}]}
+--- [b] checkout 200 {"success": true, "edition": {"id": "security", "offer": {"id": "zz-test-new-year-offer", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}}, "can_pay": true, "phone_ok": true, "orders": [{"ref": "SX-8BCDC4B0", "status": "cancelled", "price_paise": 499900, "list_paise": 749900, "discount_paise": 250000, "coupon": "", "offer": "zz-test-global"}]}
+--- [b] quote {"offer": "zz-test-new-year-offer"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 250000, "price_paise": 499900, "coupon": "", "offer": {"id": "zz-test-new-year-offer", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] quote {"offer": "zz-test-old-offer"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer has ended. You pay the normal price.", "not_combined": "", "note": ""}
+--- [b] quote {"offer": "zz-test-later-offer"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer has not started yet. You pay the normal price.", "not_combined": "", "note": ""}
+--- [b] quote {"offer": "zz-test-ultimate-offer"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is for another edition. You pay the normal price.", "not_combined": "", "note": ""}
+--- [b] quote {"offer": "zz-test-offer-for-you"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is not available. You pay the normal price.", "not_combined": "", "note": ""}
+    (test buyer B now has an account in the test Admin Center too)
+--- [b] quote {"offer": "zz-test-offer-for-you"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is for another account. You pay the normal price.", "not_combined": "", "note": ""}
+--- [b] quote {"offer": "zz-no-such-offer"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is not available. You pay the normal price.", "not_combined": "", "note": ""}
+--- [a] quote {"offer": "zz-test-offer-for-you"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 300000, "price_paise": 449900, "coupon": "", "offer": {"id": "zz-test-offer-for-you", "label": "ZZ Test offer for you", "price_paise": 449900, "ends": "2026-12-28", "scope": "user"}, "offer_message": "", "not_combined": "", "note": ""}
+--- [b] quote {"offer": "zz-test-new-year-offer", "coupon": "ZZTEST10"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 250000, "price_paise": 499900, "coupon": "", "offer": {"id": "zz-test-new-year-offer", "label": "ZZ Test New Year offer", "price_paise": 499900, "ends": "2026-12-31", "scope": "all"}, "offer_message": "", "not_combined": "coupon", "note": "An offer and a coupon cannot be used together. Your offer gives the lower price, so your coupon was not used."}
+--- [b] quote {"offer": "zz-test-new-year-offer", "coupon": "ZZTEST50"}
+    200 {"success": true, "list_paise": 749900, "discount_paise": 374950, "price_paise": 374950, "coupon": "ZZTEST50", "offer": null, "offer_message": "", "not_combined": "offer", "note": "An offer and a coupon cannot be used together. Your coupon gives the lower price, so it is used instead of the offer."}
+
+--- orders (no payment is made; each test order is cancelled)
+[b] stale page 409 {"success": false, "code": "price_changed", "message": "The price has changed. Check it and try again."}
+[b] A's offer 409 {"success": false, "code": "price_changed", "message": "The price has changed. Check it and try again."}
+[b] ny 200 {"success": true, "orders": [{"ref": "SX-09500CFE", "status": "awaiting_payment", "price_paise": 499900, "list_paise": 749900, "discount_paise": 250000, "coupon": "", "offer": "zz-test-new-year-offer"}]}
+Admin Center audit log, site.offer.used: [{"edition": "security", "list_paise": 749900, "offer": "zz-test-new-year-offer", "order": "SX-09500CFE", "price_paise": 499900, "user": "u-889a7de267e2"}]
+
+--- the Admin Center's own file for a website without it (export), kept for the import test
+{"format": 1, "made": "2026-12-26T07:38:57Z", "prices": {"enterprise": 1649900, "security": 749900}, "timezone_minutes": 330, "today": "2026-12-26"} ['zz-test-later-offer', 'zz-test-new-year-offer', 'zz-test-this-computer', 'zz-test-ultimate-offer', 'zz-test-offer-for-you']
+
+--- Admin Center not reachable (wrong port): offers are left out, nothing fails
+200 {"success": true, "enabled": true, "editions": {"student": null, "security": null, "enterprise": null}}
+200 {"success": true, "list_paise": 749900, "discount_paise": 0, "price_paise": 749900, "coupon": "", "offer": null, "offer_message": "This offer is not available at the moment. You pay the normal price.", "not_combined": "", "note": ""}

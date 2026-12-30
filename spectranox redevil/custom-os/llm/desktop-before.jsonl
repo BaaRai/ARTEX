@@ -1,0 +1,24 @@
+{"turns": ["open youtube"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["open browser"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["open browser and play song in youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open browser and play youtube songs"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open browser and play song in youtube", "here comes the sun"], "action": "play", "value": "here comes the sun", "actual": {"action": "play", "value": "here comes the sun"}, "passed": true}
+{"turns": ["can you play some music?", "something by ella fitzgerald"], "action": "play", "value": "ella fitzgerald", "actual": {"action": "play", "value": "something by ella fitzgerald"}, "passed": false}
+{"turns": ["play a song on youtube", "let it be", "actually play hey jude instead"], "action": "play", "value": "hey jude", "actual": {"action": "play", "value": "hey jude"}, "passed": true}
+{"turns": ["play a track", "never mind"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["could you open a website?", "https://www.nasa.gov/"], "action": "visit", "value": "nasa.gov", "actual": {"action": "visit", "value": ".nasa.gov"}, "passed": false}
+{"turns": ["open an app for me", "calculator"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["open the website I mentioned", "sorry, I meant open firefox instead"], "action": "open_app", "value": "firefox", "actual": {"action": "open_app", "value": "firefox"}, "passed": true}
+{"turns": ["look something up on the web", "vegetarian pasta recipes"], "action": "search", "value": "vegetarian pasta recipes", "actual": {"action": "search", "value": "vegetarian pasta recipes"}, "passed": true}
+{"turns": ["search online for indoor plants", "actually search for pet friendly houseplants"], "action": "search", "value": "pet friendly houseplants", "actual": {"action": "search", "value": "pet friendly houseplants"}, "passed": true}
+{"turns": ["could you open that program?", "cancel that request"], "action": "cancel", "value": "", "actual": {"action": "other", "value": ""}, "passed": false}
+{"turns": ["play a song", "what is the capital of Portugal?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["could you start the music?", "forget it", "open my file manager"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["opne youtube please"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["paly some jazz on youtube"], "action": "play", "value": "jazz", "actual": {"action": "play", "value": "jazz"}, "passed": true}
+{"turns": ["seach the web for vintage postcards"], "action": "search", "value": "vintage postcards", "actual": {"action": "search", "value": "vintage postcards"}, "passed": true}
+{"turns": ["what does a browser do?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["open that app", "the one I was using before"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["go to a website", "actually don't open anything"], "action": "cancel", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": false}
+{"turns": ["play something on youtube", "instead find web results for local piano lessons"], "action": "search", "value": "local piano lessons", "actual": {"action": "search", "value": "instead find web results for local piano lessons"}, "passed": false}
+{"turns": ["open the browser", "now go to wikipedia"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}

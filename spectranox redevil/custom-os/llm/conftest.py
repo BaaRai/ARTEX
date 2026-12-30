@@ -21,6 +21,7 @@ _STATE_PATHS = {
     "SPECTRANOX_UPDATE_ROOT": os.path.join(_SANDBOX, "root"),
     "SPECTRANOX_MODELS_STAGING": os.path.join(_SANDBOX, "staging"),
     "SPECTRANOX_CHAT_VAR": os.path.join(_SANDBOX, "var", "chat"),
+    "SPECTRANOX_BUDGET_VAR": os.path.join(_SANDBOX, "var", "budget"),
 }
 for _name, _path in _STATE_PATHS.items():
     os.environ[_name] = _path

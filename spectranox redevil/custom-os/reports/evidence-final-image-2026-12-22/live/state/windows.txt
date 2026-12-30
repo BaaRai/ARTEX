@@ -1,0 +1,5 @@
+0x01600033 -1 spectranox Desktop
+0x01800003 -1 spectranox spectranox-clock
+0x01800007 -1 spectranox spectranox-topbar
+0x0180000b -1 spectranox spectranox-dock
+0x03400007  0 spectranox Shell No. 1

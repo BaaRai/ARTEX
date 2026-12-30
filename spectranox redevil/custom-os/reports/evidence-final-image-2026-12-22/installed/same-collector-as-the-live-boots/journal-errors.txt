@@ -1,0 +1,12 @@
+Dec 22 22:26:11 sx-installed kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* vmwgfx seems to be running on an unsupported hypervisor.
+Dec 22 22:26:11 sx-installed kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* This configuration is likely broken.
+Dec 22 22:26:11 sx-installed kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* Please switch to a supported graphics device to avoid problems.
+Dec 22 22:26:16 sx-installed (systemd)[685]: PAM (systemd-user) /usr/lib/pam.d is not supported on this system; see /usr/share/doc/libpam0g/Debian-PAM-MiniPolicy.gz
+Dec 22 22:26:28 sx-installed (systemd)[1119]: PAM (systemd-user) /usr/lib/pam.d is not supported on this system; see /usr/share/doc/libpam0g/Debian-PAM-MiniPolicy.gz
+Dec 22 22:26:28 sx-installed lightdm[1101]: gkr-pam: couldn't unlock the login keyring.
+Dec 22 22:26:50 sx-installed lightdm[1374]: gkr-pam: unable to locate daemon control file
+Dec 22 22:26:50 sx-installed lightdm[1374]: gkr-pam: unable to locate daemon control file
+Dec 22 22:26:50 sx-installed lightdm[1374]: gkr-pam: couldn't unlock the login keyring.
+Dec 22 22:26:57 sx-installed obexd[2032]: Unable to acquire registry: Cannot connect to D-Bus service “org.gnome.evolution.dataserver.Sources5” with object path “/org/gnome/evolution/dataserver/SourceManager”, no owner found
+Dec 22 22:27:45 sx-installed login[2177]: gkr-pam: unable to locate daemon control file
+Dec 22 22:27:57 sx-installed sudo[2275]: gkr-pam: unable to locate daemon control file

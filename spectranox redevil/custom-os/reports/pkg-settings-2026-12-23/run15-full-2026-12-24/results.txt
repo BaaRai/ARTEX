@@ -1,0 +1,195 @@
+OK     r0a: as expected, the update stops at dpkg's question and fails (apt status 100): /etc/cryptsetup-initramfs/conf-hook /etc/default/earlyoom /etc/skel/.zshrc /etc/tor/torrc /etc/xdg/autostart/vmware-user.desktop /etc/xdg/menus/applications-merged/kali-applications.menu /etc/xdg/tumbler/tumbler.rc /etc/zsh/zshenv 
+OK     r0b: as expected, two more updates fail in the image as it is: xrdp (its link to the certificate the image does not carry) and kali-desktop-base (the pictures the build deleted; held from round 1 on)
+OK     r0b: dpkg would ask about exactly the eleven files: /etc/cryptsetup-initramfs/conf-hook /etc/default/earlyoom /etc/default/grub.d/kali-themes.cfg /etc/skel/.face /etc/skel/.zshrc /etc/tor/torrc /etc/xdg/autostart/vmware-user.desktop /etc/xdg/menus/applications-merged/kali-applications.menu /etc/xdg/tumbler/tumbler.rc /etc/xdg/xdg-kali-purple/menus/applications-merged/kali-applications.menu /etc/zsh/zshenv 
+OK     package_settings.py settled the image: 22 lines
+OK     r1: with the Kali menus as the package ships them, the menu is the same
+OK     r1: kali-desktop-base stays at the image's version 2026.4.4 and on hold
+OK     r1: kali-themes stays at the image's version 2026.4.4 and on hold
+OK     r1: kali-themes-common stays at the image's version 2026.4.4 and on hold
+OK     r1: the image carries no xrdp key any more (every computer made from it would have shared it)
+OK     r1: /etc/systemd/system/spectranox-xrdp-key.service is in place and switched on
+OK     r1: /etc/systemd/system/spectranox-xrdp-certificate.service is in place and switched on
+OK     r1: /etc/systemd/system/spectranox-hold-artwork.service is in place and switched on
+OK     r1: the key unit noted that this computer made its own key (its machine-id)
+OK     r1: the first start made this computer's own xrdp key (root:xrdp 640, as xrdp's install script makes it; not the image's)
+OK     r1: the first start made this computer's own certificate and xrdp's links: cert.pem -> /etc/ssl/certs/ssl-cert-snakeoil.pem, key.pem -> /etc/ssl/private/ssl-cert-snakeoil.key (root:ssl-cert 640)
+OK     r1: the update went through without a question (39 packages set up)
+OK     r1: the xrdp update keeps this computer's own key
+OK     r1: package_settings.py --check finds nothing an update would stop or fail on
+OK     r1: dpkg --audit finds nothing half installed
+OK     r1: kali-desktop-base stays at the image's version 2026.4.4 and on hold
+OK     r1: kali-themes stays at the image's version 2026.4.4 and on hold
+OK     r1: kali-themes-common stays at the image's version 2026.4.4 and on hold
+OK     r1: /etc/default/earlyoom is still Spectranox's
+OK     r1: /etc/default/earlyoom: the earlyoom update's version is kept in package-versions
+OK     r1: /etc/default/earlyoom: dpkg's record is the version it keeps
+OK     r1: /etc/skel/.zshrc is still Spectranox's
+OK     r1: /etc/skel/.zshrc: the kali-defaults update's version is kept in package-versions
+OK     r1: /etc/skel/.zshrc: dpkg's record is the version it keeps
+OK     r1: /etc/skel/.face is still Spectranox's
+OK     r1: /etc/skel/.face: kali-themes is on hold and was not updated; package-versions holds what it held
+OK     r1: /etc/skel/.face: dpkg's record is the version it keeps
+OK     r1: /etc/tor/torrc is still Spectranox's
+OK     r1: /etc/tor/torrc: the tor update's version is kept in package-versions
+OK     r1: /etc/tor/torrc: dpkg's record is the version it keeps
+OK     r1: /etc/zsh/zshenv is still Spectranox's
+OK     r1: /etc/zsh/zshenv: the zsh-common update's version is kept in package-versions
+OK     r1: /etc/zsh/zshenv: dpkg's record is the version it keeps
+OK     r1: /etc/xdg/autostart/vmware-user.desktop is still Spectranox's
+OK     r1: /etc/xdg/autostart/vmware-user.desktop: the open-vm-tools-desktop update's version is kept in package-versions
+OK     r1: /etc/xdg/autostart/vmware-user.desktop: dpkg's record is the version it keeps
+OK     r1: /etc/xdg/tumbler/tumbler.rc is still Spectranox's
+OK     r1: /etc/xdg/tumbler/tumbler.rc: the tumbler-common update's version is kept in package-versions
+OK     r1: /etc/xdg/tumbler/tumbler.rc: dpkg's record is the version it keeps
+OK     r1: kali-themes.cfg stays out of /etc/default/grub.d
+OK     r1: GRUB reads the same settings as in the image: GRUB_THEME=/boot/grub/themes/spectranox/theme.txt
+OK     r1: /etc/skel/.bashrc (diverted by the base system) is as it was
+OK     r1: /etc/ssl/openssl.cnf (diverted by the base system) is as it was
+OK     r1: /etc/xrdp/xrdp.ini (diverted by the base system) is as it was
+OK     r1: /etc/zsh/newuser.zshrc.recommended (diverted by the base system) is as it was
+OK     r1: /etc/zsh/zprofile (diverted by the base system) is as it was
+OK     r1: /etc/lightdm/lightdm-gtk-greeter.conf (diverted by the base system) is as it was
+OK     r1: /etc/xdg/Thunar/uca.xml (diverted by the base system) is as it was
+OK     r1: /etc/xdg/xfce4/helpers.rc (diverted by the base system) is as it was
+OK     r1: /etc/xdg/xfce4/panel/default.xml (diverted by the base system) is as it was
+OK     r1: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml (diverted by the base system) is as it was
+OK     r1: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml (diverted by the base system) is as it was
+OK     r1: /etc/xdg/menus/xfce-settings-manager.menu (diverted by the base system) is as it was
+OK     r1: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml (diverted by the base system) is as it was
+OK     r1: /etc/xdg/xfce4/whiskermenu/defaults.rc (diverted by the base system) is as it was
+OK     r1: /etc/xdg/menus/xfce-applications.menu (diverted by the base system) is as it was
+OK     r1: the applications menu is as in the image (661 lines, SkillsUprise and AI Tools folders: 2)
+OK     r1: the package settings hook ran without a fault
+OK     r1: no __pycache__ in /usr/lib/spectranox-os
+OK     r1: apt's own upgrade keeps back kali-desktop-base kali-themes kali-themes-common and has nothing else to do; it does not fail
+OK     r1: /etc/cryptsetup-initramfs/conf-hook is the update's new version
+OK     r1: /etc/xdg/menus/applications-merged/kali-applications.menu is the update's new version
+OK     r1: /etc/xdg/xdg-kali-purple/menus/applications-merged/kali-applications.menu is the update's new version
+OK     tor reads its configuration: Configuration was valid
+OK     tor's control port is on: ControlPort 9051 CookieAuthentication 1 
+OK     zsh reads Spectranox's environment: http://127.0.0.1:11434 /etc/spectranox/os-config.env
+OK     the VMware agent's autostart entry runs only in VMware: /bin/sh -c "grep -qi vmware /sys/class/dmi/id/sys_vendor 2>/dev/null && exec /usr/bin/vmware-user"
+OK     tumbler: GstThumbnailer=true FontThumbnailer=true PopplerThumbnailer=true OdfThumbnailer=true 
+OK     earlyoom.service reads Spectranox's limits: -r 3600 -m 5 -s 10 --avoid '(^|/)(systemd|init|Xorg|xfwm4|xf...
+OK     r1: the xrdp update keeps this computer's certificate and its links: cert.pem -> /etc/ssl/certs/ssl-cert-snakeoil.pem, key.pem -> /etc/ssl/private/ssl-cert-snakeoil.key
+OK     a new account gets Spectranox's .zshrc
+OK     a new account gets Spectranox's .face
+OK     a new account gets Spectranox's .bashrc
+OK     initramfs with the package's conf-hook: cryptsetup 1, dm-crypt 1, 4534 entries, the same as with CRYPTSETUP=y
+OK     r2: the second update went through without a question
+OK     r2: package_settings.py --check finds nothing an update would stop or fail on
+OK     r2: dpkg --audit finds nothing half installed
+OK     r2: kali-desktop-base stays at the image's version 2026.4.4 and on hold
+OK     r2: kali-themes stays at the image's version 2026.4.4 and on hold
+OK     r2: kali-themes-common stays at the image's version 2026.4.4 and on hold
+OK     r2: /etc/default/earlyoom is still Spectranox's
+OK     r2: /etc/default/earlyoom: the earlyoom update's version is kept in package-versions
+OK     r2: /etc/default/earlyoom: dpkg's record is the version it keeps
+OK     r2: /etc/skel/.zshrc is still Spectranox's
+OK     r2: /etc/skel/.zshrc: the kali-defaults update's version is kept in package-versions
+OK     r2: /etc/skel/.zshrc: dpkg's record is the version it keeps
+OK     r2: /etc/skel/.face is still Spectranox's
+OK     r2: /etc/skel/.face: kali-themes is on hold and was not updated; package-versions holds what it held
+OK     r2: /etc/skel/.face: dpkg's record is the version it keeps
+OK     r2: /etc/tor/torrc is still Spectranox's
+OK     r2: /etc/tor/torrc: the tor update's version is kept in package-versions
+OK     r2: /etc/tor/torrc: dpkg's record is the version it keeps
+OK     r2: /etc/zsh/zshenv is still Spectranox's
+OK     r2: /etc/zsh/zshenv: the zsh-common update's version is kept in package-versions
+OK     r2: /etc/zsh/zshenv: dpkg's record is the version it keeps
+OK     r2: /etc/xdg/autostart/vmware-user.desktop is still Spectranox's
+OK     r2: /etc/xdg/autostart/vmware-user.desktop: the open-vm-tools-desktop update's version is kept in package-versions
+OK     r2: /etc/xdg/autostart/vmware-user.desktop: dpkg's record is the version it keeps
+OK     r2: /etc/xdg/tumbler/tumbler.rc is still Spectranox's
+OK     r2: /etc/xdg/tumbler/tumbler.rc: the tumbler-common update's version is kept in package-versions
+OK     r2: /etc/xdg/tumbler/tumbler.rc: dpkg's record is the version it keeps
+OK     r2: kali-themes.cfg stays out of /etc/default/grub.d
+OK     r2: GRUB reads the same settings as in the image: GRUB_THEME=/boot/grub/themes/spectranox/theme.txt
+OK     r2: /etc/skel/.bashrc (diverted by the base system) is as it was
+OK     r2: /etc/ssl/openssl.cnf (diverted by the base system) is as it was
+OK     r2: /etc/xrdp/xrdp.ini (diverted by the base system) is as it was
+OK     r2: /etc/zsh/newuser.zshrc.recommended (diverted by the base system) is as it was
+OK     r2: /etc/zsh/zprofile (diverted by the base system) is as it was
+OK     r2: /etc/lightdm/lightdm-gtk-greeter.conf (diverted by the base system) is as it was
+OK     r2: /etc/xdg/Thunar/uca.xml (diverted by the base system) is as it was
+OK     r2: /etc/xdg/xfce4/helpers.rc (diverted by the base system) is as it was
+OK     r2: /etc/xdg/xfce4/panel/default.xml (diverted by the base system) is as it was
+OK     r2: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml (diverted by the base system) is as it was
+OK     r2: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml (diverted by the base system) is as it was
+OK     r2: /etc/xdg/menus/xfce-settings-manager.menu (diverted by the base system) is as it was
+OK     r2: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml (diverted by the base system) is as it was
+OK     r2: /etc/xdg/xfce4/whiskermenu/defaults.rc (diverted by the base system) is as it was
+OK     r2: /etc/xdg/menus/xfce-applications.menu (diverted by the base system) is as it was
+OK     r2: the applications menu is as in the image (661 lines, SkillsUprise and AI Tools folders: 2)
+OK     r2: the package settings hook ran without a fault
+OK     r2: no __pycache__ in /usr/lib/spectranox-os
+OK     r3: the update went through without a question
+OK     r3: the owner's torrc is kept as the owner left it
+OK     r3: the entry the owner deleted is not made again
+OK     r3: package_settings.py --check finds nothing an update would stop or fail on
+OK     r3: dpkg --audit finds nothing half installed
+OK     r3: kali-desktop-base stays at the image's version 2026.4.4 and on hold
+OK     r3: kali-themes stays at the image's version 2026.4.4 and on hold
+OK     r3: kali-themes-common stays at the image's version 2026.4.4 and on hold
+OK     r3: /etc/default/earlyoom is still Spectranox's
+OK     r3: /etc/default/earlyoom: dpkg's record is the version it keeps
+OK     r3: /etc/skel/.zshrc is still Spectranox's
+OK     r3: /etc/skel/.zshrc: dpkg's record is the version it keeps
+OK     r3: /etc/skel/.face is still Spectranox's
+OK     r3: /etc/skel/.face: kali-themes is on hold and was not updated; package-versions holds what it held
+OK     r3: /etc/skel/.face: dpkg's record is the version it keeps
+OK     r3: /etc/tor/torrc: the tor update's version is kept in package-versions
+OK     r3: /etc/tor/torrc: dpkg's record is the version it keeps
+OK     r3: /etc/zsh/zshenv is still Spectranox's
+OK     r3: /etc/zsh/zshenv: dpkg's record is the version it keeps
+OK     r3: /etc/xdg/autostart/vmware-user.desktop: the open-vm-tools-desktop update's version is kept in package-versions
+OK     r3: /etc/xdg/autostart/vmware-user.desktop: dpkg's record is the version it keeps
+OK     r3: /etc/xdg/tumbler/tumbler.rc is still Spectranox's
+OK     r3: /etc/xdg/tumbler/tumbler.rc: dpkg's record is the version it keeps
+OK     r3: kali-themes.cfg stays out of /etc/default/grub.d
+OK     r3: GRUB reads the same settings as in the image: GRUB_THEME=/boot/grub/themes/spectranox/theme.txt
+OK     r3: /etc/skel/.bashrc (diverted by the base system) is as it was
+OK     r3: /etc/ssl/openssl.cnf (diverted by the base system) is as it was
+OK     r3: /etc/xrdp/xrdp.ini (diverted by the base system) is as it was
+OK     r3: /etc/zsh/newuser.zshrc.recommended (diverted by the base system) is as it was
+OK     r3: /etc/zsh/zprofile (diverted by the base system) is as it was
+OK     r3: /etc/lightdm/lightdm-gtk-greeter.conf (diverted by the base system) is as it was
+OK     r3: /etc/xdg/Thunar/uca.xml (diverted by the base system) is as it was
+OK     r3: /etc/xdg/xfce4/helpers.rc (diverted by the base system) is as it was
+OK     r3: /etc/xdg/xfce4/panel/default.xml (diverted by the base system) is as it was
+OK     r3: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml (diverted by the base system) is as it was
+OK     r3: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml (diverted by the base system) is as it was
+OK     r3: /etc/xdg/menus/xfce-settings-manager.menu (diverted by the base system) is as it was
+OK     r3: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml (diverted by the base system) is as it was
+OK     r3: /etc/xdg/xfce4/whiskermenu/defaults.rc (diverted by the base system) is as it was
+OK     r3: /etc/xdg/menus/xfce-applications.menu (diverted by the base system) is as it was
+OK     r3: the applications menu is as in the image (661 lines, SkillsUprise and AI Tools folders: 2)
+OK     r3: the package settings hook ran without a fault
+OK     r3: no __pycache__ in /usr/lib/spectranox-os
+OK     r4: apt purged earlyoom
+OK     r4: the purged package's version left package-versions (the hook)
+OK     r4: earlyoom installed again without a question
+OK     r4: Spectranox's earlyoom settings are in force at once
+OK     r4: the package's version is kept in package-versions again
+OK     r5: dpkg purged tor
+OK     r5: the purged package's version left package-versions (dpkg's own post-invoke hook)
+OK     r5: tor installed again by dpkg without a question
+OK     r5: /etc/tor/torrc is still in force as it was
+OK     tor reads its configuration: Configuration was valid
+OK     tor's control port is on: ControlPort 9051 CookieAuthentication 1 
+OK     zsh reads Spectranox's environment: http://127.0.0.1:11434 /etc/spectranox/os-config.env
+OK     the VMware autostart entry the owner deleted stays deleted
+OK     tumbler: GstThumbnailer=true FontThumbnailer=true PopplerThumbnailer=true OdfThumbnailer=true 
+OK     earlyoom.service reads Spectranox's limits: -r 3600 -m 5 -s 10 --avoid '(^|/)(systemd|init|Xorg|xfwm4|xf...
+OK     r6: the installer's step took every hold off
+OK     r6: the unit runs only on a computer that does not start live (no boot=live)
+OK     r6: the unit has not run on this system yet (/var/lib/spectranox-os/artwork-held-after-install is not there)
+OK     r6: the unit's command ran:   [settings] put on hold after the installation: kali-desktop-base kali-themes kali-themes-common
+OK     r6: kali-desktop-base is on hold again
+OK     r6: kali-themes is on hold again
+OK     r6: kali-themes-common is on hold again
+OK     r6: only the three are held; the kernel packages stay as the installer left them
+OK     r6: the unit noted that it ran, so it never runs again: the desktop artwork packages were put on hold after the installation: kali-desktop-base kali-themes kali-themes-common
+machine-id 958426a069665f6cb7bbae50e7d723da
+OK     r6: the hold the owner lifted stays lifted after the next start and an update (  [settings] the artwork packages were put on hold after the installation already: nothing to do)
+OK     r6: the package settings hook ran without a fault

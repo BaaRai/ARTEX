@@ -1,0 +1,6 @@
+hi linux-headers-7.2.15+kali-amd64
+hi linux-headers-7.2.15+kali-common
+hi linux-headers-amd64
+hi linux-image-7.2.15+kali-amd64
+hi linux-image-amd64
+hi linux-kbuild-7.2.15+kali

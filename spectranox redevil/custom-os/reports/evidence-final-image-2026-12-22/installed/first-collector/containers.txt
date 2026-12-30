@@ -1,0 +1,7 @@
+## containers for tester
+/etc/subuid:tester:100000:65536
+/etc/subgid:tester:100000:65536
+driver=overlay rootless=true backing=map[Backing Filesystem:extfs Native Overlay Diff:true Supports d_type:true Supports shifting:false Supports volatile:true Using metacopy:false]
+sha256:4ea2181a13c5db7d6c46586ab75251fcd33f6e652522e944d784c7e43d2395b7
+hello from a container on the installed system: uid=0
+rc=0

@@ -1,0 +1,22 @@
+/* Fonts of the console: Inter for text, Sora for headings and figures, the same families as the
+ * Skills Uprise admin panel. Both are served from this folder (the console's security policy
+ * allows fonts from this server only) and are published under the SIL Open Font License 1.1
+ * (LICENSE-Inter.txt, LICENSE-Sora.txt). Where they came from: README.md in this folder.
+ *
+ * Each file is a variable font: one file holds every weight. A character a family does not have
+ * (Sora has no rupee sign, for example) is drawn by the next font in ../css/tokens.css.
+ */
+@font-face {
+  font-family: "Inter";
+  src: url("Inter-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Sora";
+  src: url("Sora-Variable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}

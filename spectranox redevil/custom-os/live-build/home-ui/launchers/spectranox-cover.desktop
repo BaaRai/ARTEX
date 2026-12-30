@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Cover (OPSEC)
+GenericName=Cover switch
+Comment=See if the cover is on, and the commands that switch it
+Exec=bash -c "echo 'Cover (OPSEC): hides where this computer connects from.'; echo; spectranox opsec status; echo; echo 'Commands to type:'; echo '  sudo spectranox opsec on        turn the cover on'; echo '  sudo spectranox opsec off       turn the cover off'; echo '  spectranox opsec status         show the state again'; echo; exec bash"
+TryExec=spectranox
+Icon=spectranox-shield
+X-Spectranox-IconFallback=security-high;utilities-terminal;
+Terminal=true
+Categories=System;Security;X-AIToolsFrameworks;X-Spectranox;
+Keywords=cover;opsec;tor;vpn;hide;anonymous;

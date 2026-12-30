@@ -1,0 +1,26 @@
+Final image: run 15 of the package patch (23 December 2026)
+
+File:     D:\SpectranoxOS-Images\run15\spectranox-1.0-amd64.iso
+Size:     13,154,451,456 bytes
+SHA-256:  33507f0ffe00beb09bebf9778508971a083e4cafc669217a1b49fd00449d18d3
+Signed:   yes (spectranox-1.0-amd64.iso.sha512.sig beside it, checked against the note the patch wrote)
+
+Checked on the image itself:
+- The patch's own check passed ("nothing a user sees names the base system").
+- verify-iso.sh: every section passed, 0 faults, including section 9
+  (no other system's name in the ISO's boot files, menus, themes, settings, browsers,
+  terminal messages, or an installed system's boot menu and its theme).
+- Compared with run 14 file by file: only the installed boot theme (its picture is now in
+  its own folder), the name rules script, the guard's new signature, and files every build
+  writes anew differ.
+
+Tested in a virtual machine:
+- Run 14 was tested in full: live desktop, menus and dialogs, forensic mode, encrypted
+  persistence with a restart, BIOS start, the licence screen and editions against a
+  stand-in server, and an installation. Pictures are in this folder.
+- Run 15 was installed again (unattended, about 15 minutes). Its boot menu starts in
+  the Spectranox theme by itself (installed/8), the Advanced options entries say
+  "Spectranox Security OS, Linux 7.2.15-amd64" (installed/9), the boot console says
+  "version 2.14-5" (installed/10), and inside the system the name check finds nothing, a
+  system program's message says "Message from Spectranox", and no boot loader file contains
+  "+kali1" (installed/11).

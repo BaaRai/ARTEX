@@ -1,0 +1,263 @@
+{
+  "meta": {
+    "version": "1.0",
+    "preset": "balanced",
+    "enabled": true,
+    "interactive_confirm_default": "deny",
+    "non_interactive_fallback": "deny",
+    "permission_mode": "ask"
+  },
+  "tools": {
+    "run_nmap": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "full_recon_scan": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "run_whois": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "run_subdomains": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "run_builtwith": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "run_tls_check": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "run_traceroute": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "browser_open_and_study": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "browser_inspect_tabs": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "list_apps": {
+      "mode": "allow",
+      "ai_initiated_mode": "allow"
+    },
+    "open_app": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "study_app": {
+      "mode": "allow",
+      "ai_initiated_mode": "allow"
+    },
+    "read_path": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "inspect_system": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "query_rag": {
+      "mode": "allow",
+      "ai_initiated_mode": "allow"
+    },
+    "set_wallpaper": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "web_search_and_download": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "customize_desktop": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "configure_system": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "find_files": {
+      "mode": "allow",
+      "ai_initiated_mode": "allow"
+    },
+    "manage_files": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "manage_packages": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "run_system_command": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "run_spectranox_tool": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "discover_spectranox_tools": {
+      "mode": "allow",
+      "ai_initiated_mode": "allow"
+    },
+    "opsec_switch": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    },
+    "web_browser": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "desktop_control": {
+      "mode": "allow",
+      "ai_initiated_mode": "ask"
+    },
+    "control_media": {
+      "mode": "allow",
+      "ai_initiated_mode": "allow"
+    },
+    "schedule_automation": {
+      "mode": "ask",
+      "ai_initiated_mode": "ask"
+    }
+  },
+  "network_scope": {
+    "require_allowlist": false,
+    "allowed_targets": [],
+    "blocked_targets": [
+      "*.gov",
+      "*.mil",
+      "169.254.169.254",
+      "metadata.google.internal",
+      "metadata.azure.internal"
+    ],
+    "block_private_ips": false,
+    "ask_on_private_ips": true,
+    "allow_nmap_profiles": [
+      "quick",
+      "web",
+      "full"
+    ],
+    "nmap_host_timeout_secs": 90,
+    "max_subdomains_to_resolve": 60,
+    "allow_external_osint_apis": true
+  },
+  "applications": {
+    "allowed_apps": [],
+    "blocked_apps": [
+      "msfconsole",
+      "metasploit",
+      "hydra",
+      "sqlmap",
+      "john",
+      "hashcat",
+      "aircrack-ng",
+      "wifite",
+      "bettercap",
+      "responder",
+      "nc",
+      "ncat",
+      "netcat",
+      "socat",
+      "rm",
+      "dd",
+      "mkfs",
+      "shutdown",
+      "reboot",
+      "poweroff"
+    ],
+    "drop_root_for_gui_apps": true,
+    "allow_app_help_execution": true
+  },
+  "filesystem": {
+    "allowed_paths": [],
+    "blocked_path_patterns": [
+      "*/etc/shadow",
+      "*/etc/gshadow",
+      "*/etc/sudoers*",
+      "*/.ssh/*",
+      "*/id_rsa*",
+      "*/id_ed25519*",
+      "*.pem",
+      "*.key",
+      "*.pfx",
+      "*.p12",
+      "*/.env",
+      "*/.env.*",
+      "*ai-bridge.json",
+      "*credentials*",
+      "*secrets*",
+      "*/Cookies*",
+      "*/Login Data*",
+      "*/proc/*/environ",
+      "*/.bash_history",
+      "*/.zsh_history"
+    ],
+    "max_read_bytes": 20000,
+    "redact_secrets_in_output": true
+  },
+  "browser": {
+    "enabled": true,
+    "allow_auto_launch": false,
+    "allow_open_urls": true,
+    "allow_remote_nmap": true,
+    "allowed_schemes": [
+      "http",
+      "https"
+    ],
+    "blocked_domains": [
+      "169.254.169.254",
+      "metadata.google.internal"
+    ],
+    "redact_cookies": true
+  },
+  "ai_behavior": {
+    "max_tool_steps_per_turn": 8,
+    "max_tool_calls_per_session": 60,
+    "prompt_injection_shield": true,
+    "confirm_chained_calls_after_untrusted_data": true,
+    "block_chained_calls_after_untrusted_data": false,
+    "enforce_spectranox_identity": true,
+    "block_offensive_payload_requests": true,
+    "temperature": 0.25,
+    "num_ctx": 6144,
+    "show_think_trace": false
+  },
+  "system_control": {
+    "allow_internet_media_download": true,
+    "max_download_mb": 20,
+    "wallpaper_dir": "~/Pictures/Spectranox-Wallpapers",
+    "downloads_dir": "~/Downloads",
+    "allow_package_install": true,
+    "allow_system_commands": true,
+    "blocked_command_patterns": [
+      "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+(/|/\\*|~|\\$HOME)(\\s|$|;|&&|\\|)",
+      "\\bmkfs\\b",
+      "\\bdd\\b.*\\bof=/dev/",
+      ":\\(\\)\\s*\\{",
+      "\\b(curl|wget)\\b[^|]*\\|\\s*(sudo\\s+)?(ba|z|da)?sh\\b",
+      "/etc/(shadow|gshadow|sudoers)",
+      "\\bchmod\\s+-R\\s+777\\s+/",
+      "\\b(shutdown|reboot|poweroff|halt|init\\s+0)\\b"
+    ]
+  },
+  "privacy_and_persistence": {
+    "save_scan_dossiers": true,
+    "auto_index_rag": true,
+    "auto_log_training_jsonl": true,
+    "redact_secrets_before_saving": true
+  },
+  "audit": {
+    "enabled": true,
+    "log_file": "",
+    "log_tool_output_hash": true
+  }
+}

@@ -1,0 +1,88 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0250: Install Custom Spectranox Boot Sequence & Purge All Existing
+#            Kali / Debian Plymouth Animations and GRUB Themes
+# =============================================================================
+
+echo "[spectranox-hook] Purging all existing Kali/Debian Plymouth themes and animations..."
+
+# Remove Kali/Debian GRUB themes so no legacy Kali dragon boot screens survive
+rm -rf /usr/share/grub/themes/kali /boot/grub/themes/kali /etc/default/grub.d/*kali* 2>/dev/null || true
+
+# Remove every existing Plymouth theme except our custom 'spectranox', 'details', and 'text'
+if [ -d /usr/share/plymouth/themes ]; then
+  for d in /usr/share/plymouth/themes/*; do
+    [ -e "$d" ] || continue
+    base="$(basename "$d")"
+    case "$base" in
+      spectranox|details|text|default.plymouth|text.plymouth) ;;
+      *)
+        echo "  -> Removing legacy Plymouth theme: $base"
+        rm -rf "$d"
+        ;;
+    esac
+  done
+fi
+
+# Verify our custom Spectranox Plymouth theme is staged
+THEME_DIR="/usr/share/plymouth/themes/spectranox"
+if [ ! -f "${THEME_DIR}/spectranox.plymouth" ] || [ ! -f "${THEME_DIR}/spectranox.script" ]; then
+  echo "[spectranox-hook] ERROR: Spectranox Plymouth theme missing at ${THEME_DIR}!" >&2
+  exit 1
+fi
+
+chmod 0644 "${THEME_DIR}/spectranox.plymouth" "${THEME_DIR}/spectranox.script"
+chmod -R a+rX "${THEME_DIR}"
+
+# Configure Plymouth daemon & defaults to show 'spectranox' immediately with zero delay
+mkdir -p /etc/plymouth
+cat > /etc/plymouth/plymouthd.conf <<'EOF'
+[Daemon]
+Theme=spectranox
+ShowDelay=0
+DeviceTimeout=8
+EOF
+
+if [ -f /usr/share/plymouth/plymouthd.defaults ]; then
+  sed -i 's/^Theme=.*/Theme=spectranox/' /usr/share/plymouth/plymouthd.defaults || true
+  sed -i 's/^ShowDelay=.*/ShowDelay=0/' /usr/share/plymouth/plymouthd.defaults || true
+fi
+
+# Register and force 'spectranox' as the sole default Plymouth theme
+if command -v update-alternatives >/dev/null 2>&1; then
+  update-alternatives --install \
+    /usr/share/plymouth/themes/default.plymouth default.plymouth \
+    "${THEME_DIR}/spectranox.plymouth" 200 || true
+  update-alternatives --set default.plymouth "${THEME_DIR}/spectranox.plymouth" || true
+fi
+
+if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+  plymouth-set-default-theme spectranox || true
+fi
+
+# Configure installed-system GRUB defaults for high-res Spectranox splash + quiet splash
+mkdir -p /etc/default/grub.d
+cat > /etc/default/grub.d/99-spectranox.cfg <<'EOF'
+GRUB_DISTRIBUTOR="Spectranox Security OS"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0"
+GRUB_GFXMODE=1920x1080,1280x720,auto
+GRUB_GFXPAYLOAD_LINUX=keep
+GRUB_BACKGROUND="/boot/grub/splash.png"
+GRUB_THEME=""
+EOF
+
+# Install systemd boot-sequence completion guard so LightDM waits for the end of the animation
+if [ -x /opt/spectranox-desktop/install-plymouth-boot-sync.sh ]; then
+  /opt/spectranox-desktop/install-plymouth-boot-sync.sh "/"
+  rm -f /opt/spectranox-desktop/install-plymouth-boot-sync.sh
+fi
+
+# Rebuild initramfs so /live/initrd.img embeds ONLY the Spectranox boot sequence
+echo "[spectranox-hook] Rebuilding initramfs with the Spectranox loading animation..."
+if command -v update-initramfs >/dev/null 2>&1; then
+  update-initramfs -u -k all
+fi
+
+echo "[spectranox-hook] Custom Spectranox boot sequence installed and initramfs rebuilt cleanly."

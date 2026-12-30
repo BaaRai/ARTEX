@@ -1,0 +1,34 @@
+[Unit]
+Description=Spectranox remote control (keeps the link to your account while remote control is on)
+After=network.target spectranox-guard-gate.service spectranox-control.service
+# At most 5 starts in 10 minutes: a link that keeps failing is left alone, not hammered.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Ends at once (status 0) while remote control is off: nothing is built, nothing is sent.
+ExecStart=/usr/local/bin/spectranox-chat --link
+# Only a fault starts it again, and each time later: 30 s growing to 5 minutes.
+Restart=on-failure
+RestartSec=30
+RestartSteps=4
+RestartMaxDelaySec=300
+# Time to tell the account "this laptop is off now" when it is stopped.
+TimeoutStopSec=30
+Environment=HOME=/root
+Nice=5
+StandardOutput=journal
+StandardError=journal
+# What it writes (conversations, its setting) is for root only.
+UMask=0077
+# It runs the same AI steps as the terminal, so the system stays open to it; these lines
+# take away only what no step needs.
+LockPersonality=yes
+RestrictRealtime=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+
+# Not enabled: no [Install] part on purpose. The control service starts it when a person
+# turns remote control on (operation remote.set) and stops it when it is turned off.

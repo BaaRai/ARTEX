@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0400 (Binary): Rebrand GRUB & ISOLINUX Bootloader Menus and Splash
+# =============================================================================
+
+# Load staged boot branding metadata if present
+if [ -f "spectranox-boot.env" ]; then
+  # shellcheck disable=SC1091
+  . ./spectranox-boot.env
+  rm -f "spectranox-boot.env"
+fi
+
+OS_NAME="${OS_NAME:-Spectranox OS}"
+OS_VERSION="${OS_VERSION:-1.0}"
+OS_USER="${OS_USER:-spectranox}"
+OS_HOSTNAME="${OS_HOSTNAME:-spectranox}"
+
+echo "[spectranox-hook] Applying bootloader branding & live user (${OS_USER}@${OS_HOSTNAME}) for ${OS_NAME} ${OS_VERSION}..."
+
+for cfg in boot/grub/grub.cfg boot/grub/theme/theme.txt isolinux/menu.cfg isolinux/live.cfg isolinux/stdmenu.cfg isolinux/install.cfg; do
+  if [ -f "$cfg" ]; then
+    sed -i "s/Kali GNU\/Linux/${OS_NAME}/g" "$cfg" || true
+    sed -i "s/Kali Linux/${OS_NAME}/g" "$cfg" || true
+    sed -i "s/Live system/${OS_NAME} ${OS_VERSION} Live/g" "$cfg" || true
+    sed -i "s/  *(check kali\.org\/prst)//g" "$cfg" || true
+    sed -i "s/#041838/#000000/g" "$cfg" || true
+    sed -i "s/username=kali/username=${OS_USER}/g" "$cfg" || true
+    sed -i "s/hostname=kali/hostname=${OS_HOSTNAME}/g" "$cfg" || true
+  fi
+done
+
+if [ -f "spectranox-grub-splash.png" ]; then
+  mkdir -p boot/grub
+  cp "spectranox-grub-splash.png" boot/grub/splash.png || true
+  rm -f "spectranox-grub-splash.png"
+fi
+
+if [ -f "spectranox-isolinux-splash.png" ]; then
+  if [ -d isolinux ]; then
+    cp "spectranox-isolinux-splash.png" isolinux/splash.png || true
+  fi
+  rm -f "spectranox-isolinux-splash.png"
+fi
+
+if [ -f "spectranox-splash.png" ]; then
+  rm -f "spectranox-splash.png"
+fi

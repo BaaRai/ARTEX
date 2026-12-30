@@ -1,0 +1,13 @@
+NAME   TYPE  FSTYPE      LABEL                      RO MOUNTPOINTS
+loop0  loop  squashfs                                1 /run/live/rootfs/filesystem.squashfs
+sda    disk  crypto_LUKS                             0 
+└─sda  crypt ext4        persistence                 0 /run/live/persistence/sda
+sdb    disk  ext4        SXREPORT                    0 /mnt
+sdc    disk                                          0 
+├─sdc1 part  ext4        EVIDENCE                    0 
+├─sdc2 part  swap        EVSWAP                      0 
+└─sdc3 part  LVM2_member                             0 
+sr0    rom   iso9660     ISOIMAGE                    1 
+sr1    rom   iso9660     Spectranox Security OS 1.0  1 /run/live/medium
+sr2    rom   iso9660     SXTOOLS                     1 
+zram0  disk  swap        zram0                       0 [SWAP]

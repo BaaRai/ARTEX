@@ -1,0 +1,18 @@
+# =============================================================================
+# Parrot OS Parity Pack — Heavy GUI & Full Suite Extras
+# Enabled when OS_PARROT_PARITY="everything" in os-config.env (needs 60+ GB free)
+# =============================================================================
+azure-cli
+autorecon
+bloodhound
+caido
+ettercap-graphical
+eyewitness
+firmware-mod-kit
+ghidra
+gvm
+johnny
+maltego
+nmapsi4
+rizin-cutter
+zaproxy

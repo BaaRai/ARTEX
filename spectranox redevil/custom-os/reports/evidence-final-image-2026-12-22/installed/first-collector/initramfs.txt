@@ -1,0 +1,10 @@
+## the initramfs of the installed system
+265917677 /boot/initrd.img-7.2.15+kali-amd64
+entries: 4545; live-boot scripts: 1; lvm: 1; the live-disks boot script: 1; cryptsetup: 1
+## its LVM rule (the live-boot condition is there, and does nothing without boot=live)
+63:# spectranox-live-disks: on a live boot nothing is switched on by itself
+64-IMPORT{cmdline}="boot"
+65-ENV{boot}=="live", GOTO="lvm_end"
+## resume setting
+conf/conf.d/resume: RESUME=UUID=e3a86512-f66e-4917-879b-d737f16669a2;
+conf/conf.d/cryptsetup: CRYPTSETUP=yes;export CRYPTSETUP;

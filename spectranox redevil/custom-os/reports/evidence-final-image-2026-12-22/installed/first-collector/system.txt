@@ -1,0 +1,47 @@
+## state
+running
+## failed units
+(empty = none)
+## running services
+NetworkManager.service accounts-daemon.service artex.service cron.service dbus-broker.service earlyoom.service getty@tty1.service getty@tty2.service irqbalance.service lightdm.service ollama.service polkit.service postgresql@18-main.service rtkit-daemon.service spectranox-control.service systemd-journald.service systemd-logind.service systemd-udevd.service systemd-userdbd.service user@1000.service user@966.service virtualbox-guest-utils.service 
+## enabled units
+ModemManager.service NetworkManager-dispatcher.service NetworkManager.service accounts-daemon.service artex.service binfmt-support.service console-setup.service cron.service cups.path dbus-broker.service dm-event.socket earlyoom.service getty@.service irqbalance.service keyboard-setup.service lightdm.service live-config.service logrotate.timer lvm2-lvmpolld.socket networking.service nfs-client.target ollama.service open-vm-tools.service pcscd.socket polkit-agent-helper.socket postgresql.service regenerate-ssh-host-keys.service remote-fs.target run-vmblock\x2dfuse.mount spectranox-activation.service spectranox-control.service spectranox-doomsday-enforce.service spectranox-guard-flush.timer spectranox-guard-gate.service spectranox-guard-locked.service spectranox-guard-online.service spectranox-lockdown-clear.service spectranox-plymouth-complete.service spectranox-update.timer stunnel.target system-xfs_healer.slice system-xfs_scrub.slice systemd-pstore.service systemd-timesyncd.service systemd-userdbd.socket tpm-udev.path uuidd.socket virtualbox-guest-utils.service xfs_scrub_all.timer 
+## timers
+logrotate.service spectranox-guard-flush.service spectranox-update.service systemd-tmpfiles-clean.service xfs_scrub_all.service 
+## listening
+tcp 127.0.0.1:11434 users:(("ollama",))
+tcp 127.0.0.1:5432 users:(("postgres",))
+tcp 127.0.0.1:8787 users:(("artex",))
+tcp 127.0.0.1:8788 users:(("artex",))
+tcp [::1]:5432 users:(("postgres",))
+## errors in the journal
+      1 sudo[1273]: gkr-pam: unable to locate daemon control file
+      1 su[915]: gkr-pam: couldn't unlock the login keyring.
+      1 su[877]: gkr-pam: couldn't unlock the login keyring.
+      1 login[1163]: gkr-pam: unable to locate daemon control file
+      1 lightdm[840]: gkr-pam: couldn't unlock the login keyring.
+      1 kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* vmwgfx seems to be running on an unsupported hypervisor.
+      1 kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* This configuration is likely broken.
+      1 kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* Please switch to a supported graphics device to avoid problems.
+      1 kernel: rcu: rcu_preempt kthread timer wakeup didn't happen for 11078 jiffies! g-103 f0x0 RCU_GP_WAIT_FQS(5) ->state=0x402
+      1 kernel: rcu: rcu_preempt kthread starved for 11079 jiffies! g-103 f0x0 RCU_GP_WAIT_FQS(5) ->state=0x402 ->cpu=2
+      1 kernel: rcu: Stack dump where RCU GP kthread last ran:
+      1 kernel: rcu: RCU grace-period kthread stack dump:
+      1 kernel: rcu: INFO: rcu_preempt self-detected stall on CPU
+      1 kernel: rcu:         Unless rcu_preempt kthread gets sufficient CPU time, OOM is now expected behavior.
+      1 kernel: rcu:         Possible timer handling issue on cpu=2 timer-softirq=219
+## boot time
+Startup finished in 53.073s (kernel) + 6.014s (userspace) = 59.087s 
+## guard
+signature present : True
+signature valid   : True
+files checked     : 76
+result: OK - integrity verified
+Spectranox Guard 1.1.0
+  machine     : d8a578bc75153ac8ac7df0b3
+  os version  : 1.0.0
+  server      : https://spectranox-os-default-rtdb.firebaseio.com
+  license     : unlicensed - no license activated
+  activation  : required, revocation mode: warn
+  integrity   : OK - integrity verified (mode: warn)
+  telemetry   : 1 queued; network down

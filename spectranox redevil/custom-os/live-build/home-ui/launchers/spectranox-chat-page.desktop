@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Spectranox AI Chat
+GenericName=AI Chat page
+Comment=Talk to the Spectranox AI on a page in the browser
+Exec=spectranox-chat --open
+TryExec=spectranox-chat
+Icon=spectranox-ai
+X-Spectranox-IconFallback=spectranox-shield;utilities-terminal;
+Terminal=false
+Categories=X-AIToolsFrameworks;X-Spectranox;Development;
+Keywords=ai;chat;assistant;conversation;remote;

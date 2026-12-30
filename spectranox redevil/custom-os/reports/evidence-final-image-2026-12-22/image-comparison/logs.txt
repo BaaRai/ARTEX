@@ -1,0 +1,9 @@
+/var/log of the original image and of the final image (diff -rq):
+Only in logs7/var/log: apparmor
+Only in logs7/var/log: gvm
+Only in logs7/var/log: mosquitto
+Only in logs7/var/log: mysql
+Only in logs7/var/log: nginx
+Only in logs7/var/log: notus-scanner
+
+apt's planner log (/var/log/apt/eipp.log.xz): identical to the original image's

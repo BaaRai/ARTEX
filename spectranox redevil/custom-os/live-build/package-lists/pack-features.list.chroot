@@ -1,0 +1,75 @@
+# =============================================================================
+# Pack "features": tools that the features borrowed from other security systems
+# rely on (Kali's LUKS nuke password, Tails / BackBox style privacy tools,
+# Parrot style sandboxing, other distributions' userlands as containers).
+# Included in the image when OS_PACKS in os-config.env names "features".
+#
+# Rule for this list: a package may be here only if installing it changes
+# nothing by itself: no service that starts at boot, no firewall, no default
+# policy. Every package below was checked on 2026-12-22 by reading its
+# maintainer scripts and the files it ships.
+# =============================================================================
+
+# --- Disk encryption: emergency erase of the LUKS key slots (a Kali feature).
+#     Does nothing until a nuke password is set with dpkg-reconfigure.
+cryptsetup-nuke-password
+
+# --- Network identity. Asks at install whether to run automatically: default no.
+macchanger
+
+# --- Tor: circuit viewer and bridge transports. Used only when tor is told to.
+onioncircuits
+snowflake-client
+lyrebird
+webtunnel
+
+# --- Sandboxing and confinement tools. Nothing is confined until the user says so.
+firejail
+firejail-profiles
+apparmor-utils
+
+# --- Cleaning and wiping (AnonSurf uses bleachbit when it is present).
+bleachbit
+secure-delete
+nwipe
+
+# --- Password manager.
+keepassxc
+
+# --- Other distributions' userlands as containers, on the podman already in the image.
+distrobox
+#     What podman needs to run a container at all in a live boot. The image's podman
+#     came in without its recommended helpers, and on the real image (2026-12-22)
+#     neither the user nor root could run one: "native overlay not supported and
+#     fuse-overlayfs not found". In a live system the home folder and /var lie on
+#     an overlay, where the kernel's own overlay driver cannot store containers.
+#       fuse-overlayfs   container storage on such a folder (a live boot, with or
+#                        without persistence); an installed system does not use it
+#       passt            the network of a container started without root (pasta)
+#       catatonit        the init process of "podman run --init" and of pods
+#       aardvark-dns     names between containers on a network of their own
+#       slirp4netns      the older network mode some tools still ask for by name
+#     None of them brings a service, a udev rule or a setuid program. Proven on the
+#     real image: a container and a distrobox box run for the user and for root.
+fuse-overlayfs
+passt
+catatonit
+aardvark-dns
+slirp4netns
+
+# -----------------------------------------------------------------------------
+# NOT here, on purpose. Each of these changes how the system behaves the moment
+# it is installed, so it waits for the mode that needs it and for that mode's
+# own switch (read from the packages on 2026-12-22):
+#   usbguard             its daemon is enabled on install and blocks every USB
+#                        device it has no rule for (ImplicitPolicyTarget=block);
+#                        rules made while the image is built match no real machine
+#   ferm                 enabled on install with a default rule set: incoming
+#                        DROP except ssh, which breaks listeners and reverse shells
+#   memlockd             a daemon enabled on install; of use only to a memory-wipe mode
+#   clamav               brings clamav-freshclam, a daemon that fetches signatures
+#                        from the internet at every start
+#   systemd-container    enables machines.target and several socket services
+#   apparmor-profiles    19 more profiles in complain mode: log noise, no use yet
+#   lime-forensics-dkms  builds a kernel module while the image is built
+# -----------------------------------------------------------------------------

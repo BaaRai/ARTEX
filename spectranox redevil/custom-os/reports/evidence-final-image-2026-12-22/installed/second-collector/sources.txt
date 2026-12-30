@@ -1,0 +1,18 @@
+## sources.list as the installer left it
+cat: /etc/apt/sources.list: No such file or directory
+## sources.list.d
+4096 .
+4096 ..
+235 kali.sources
+## apt lists on disk
+Debian%20GNU_Linux%201.0%20%5fKali-rolling%5f%20-%20Snapshot%20amd64%20LIVE_INSTALL%20Binary%2020261220-03:55_dists_kali-rolling_contrib_binary-amd64_Packages
+Debian%20GNU_Linux%201.0%20%5fKali-rolling%5f%20-%20Snapshot%20amd64%20LIVE_INSTALL%20Binary%2020261220-03:55_dists_kali-rolling_main_binary-amd64_Packages
+Debian%20GNU_Linux%201.0%20%5fKali-rolling%5f%20-%20Snapshot%20amd64%20LIVE_INSTALL%20Binary%2020261220-03:55_dists_kali-rolling_non-free-firmware_binary-amd64_Packages
+Debian%20GNU_Linux%201.0%20%5fKali-rolling%5f%20-%20Snapshot%20amd64%20LIVE_INSTALL%20Binary%2020261220-03:55_dists_kali-rolling_non-free_binary-amd64_Packages
+auxfiles
+lock
+partial
+## what an upgrade would do now (no network: from the lists on disk)
+Reading state information...
+Calculating upgrade...
+0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.

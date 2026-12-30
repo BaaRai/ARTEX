@@ -1,0 +1,23 @@
+{
+  "listen": "127.0.0.1:8080",
+  "db_url": "https://YOUR-PROJECT-default-rtdb.firebaseio.com",
+  "auth": "/etc/spectranox-gateway/service-account.json",
+  "db_secret_file": "",
+  "identity_key": "/etc/spectranox-gateway/identity-ed25519.pem",
+  "public_hosts": ["ai.example.com"],
+  "upstreams": {
+    "4b": {"url": "http://127.0.0.1:8001/v1", "model": "spectranox-4b-instruct", "api_key_env": "SPX_UPSTREAM_4B_KEY"},
+    "24b": {"url": "https://POD_ID-8000.proxy.runpod.net/v1", "model": "spectranox-24b-instruct", "api_key_env": "SPX_UPSTREAM_24B_KEY"}
+  },
+  "upstreams_from_db": false,
+  "pricing": {
+    "4b": {"in_per_1k": 1, "out_per_1k": 1},
+    "24b": {"in_per_1k": 3, "out_per_1k": 6}
+  },
+  "license_cache_sec": 30,
+  "max_concurrent_per_license": 2,
+  "request_max_bytes": 2097152,
+  "upstream_timeout_sec": 120,
+  "editions": {"student": "4b", "security": "24b", "enterprise": "92b"},
+  "default_edition": "student"
+}

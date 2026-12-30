@@ -1,0 +1,2 @@
+
+ls: cannot access '/run/live/persistence': No such file or directory

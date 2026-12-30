@@ -1,0 +1,29 @@
+# Minimal base for standalone custom OS (CLI + core utilities)
+kali-linux-core
+# The boot menu offers "Live with USB Encrypted persistence": live-boot opens that
+# volume inside the initramfs, which holds cryptsetup only when these are installed.
+cryptsetup
+cryptsetup-initramfs
+lvm2
+systemd-sysv
+sudo
+zsh
+bash-completion
+curl
+wget
+git
+jq
+nano
+vim-tiny
+tmux
+htop
+ca-certificates
+gnupg
+zstd
+openssh-client
+network-manager
+iproute2
+iputils-ping
+dnsutils
+python3
+python3-pip

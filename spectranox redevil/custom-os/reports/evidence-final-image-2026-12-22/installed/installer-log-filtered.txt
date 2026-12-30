@@ -1,0 +1,26 @@
+The installer's own log (/var/log/installer/syslog of the installed system), filtered:
+lines from tar: 0
+lines that say packages are no longer required or will be removed: 1
+
+== every line with 'error' or 'fail', counted
+      6 load-install-cd: W: Failed to mount '/dev/sr1' to '/media/cdrom/'
+      2 apt-setup: W: Failed to mount '/dev/sr1' to '/media/cdrom/'
+      1 main-menu: (process:8771): mount: mounting none on /sys/firmware/efi/efivars failed: Device or resource busy
+      1 kernel: [    1.299942] RAS: Correctable Errors collector initialized.
+      1 in-target: hostname: Temporary failure in name resolution
+      1 in-target: W: Some index files failed to download. They have been ignored, or old ones used instead.
+      1 in-target: W: Failed to fetch http://http.kali.org/kali/dists/kali-rolling/InRelease  Temporary failure resolving 'http.kali.org'
+      1 in-target:   Temporary failure resolving 'http.kali.org'
+      1 grub-installer: Installation finished. No error reported.
+      1 base-installer: warning: apt update failed: 100
+      1 base-installer: warning: /usr/lib/post-base-installer.d/50install-firmware returned error code 1
+      1 base-installer: warning: /usr/lib/base-installer.d/20console-setup returned error code 1
+      1 anna: DEBUG: retrieving libgpg-error0-udeb 1.61-5
+
+== the initramfs the installer made
+Dec 22 21:59:19 in-target: update-initramfs: Generating /boot/initrd.img-7.2.15+kali-amd64
+Dec 22 21:59:56 finish-install: info: Running /usr/lib/finish-install.d/10update-initramfs
+Dec 22 21:59:59 in-target: update-initramfs: Generating /boot/initrd.img-7.2.15+kali-amd64
+Dec 22 22:00:47 in-target: update-initramfs: Generating /boot/initrd.img-7.2.15+kali-amd64
+
+== the holds

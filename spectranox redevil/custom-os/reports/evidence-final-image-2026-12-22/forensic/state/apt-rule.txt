@@ -1,0 +1,14 @@
+Explanation: Packages that must never be installed on Spectranox OS, not even as another
+Explanation: package's "recommended" extra. Pin-Priority -1 means: never install.
+Explanation: build-iso.sh hands this file to live-build as archives/spectranox-never.pref, so it
+Explanation: is in force before the first package is installed and stays in the finished system
+Explanation: as /etc/apt/preferences.d/spectranox-never.pref. A user who wants one of these
+Explanation: packages deletes its record there.
+Explanation:
+Explanation: geoclue-2.0 is a location service. Kali's default tool set would bring it in
+Explanation: (kali-linux-default -> cutycapt -> Qt WebEngine -> libqt5positioning5 recommends it),
+Explanation: together with geoclue-demo-agent, which starts with the desktop and approves the
+Explanation: location requests of programs. Seen on the real image on 2026-12-22.
+Package: geoclue-2.0
+Pin: release *
+Pin-Priority: -1

@@ -1,0 +1,2 @@
+0
+ls: cannot access '/run/live/medium/live/': No such file or directory

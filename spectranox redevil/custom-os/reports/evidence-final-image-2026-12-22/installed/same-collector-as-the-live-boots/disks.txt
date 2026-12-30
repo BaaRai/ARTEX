@@ -1,0 +1,43 @@
+## lsblk
+NAME             SIZE TYPE FSTYPE      LABEL    RO MOUNTPOINTS
+sda               60G disk                       0 
+├─sda1           976M part vfat                  0 /boot/efi
+├─sda2           977M part ext4                  0 /boot
+└─sda3          58.1G part LVM2_member           0 
+  ├─sxvg-root   55.1G lvm  ext4                  0 /
+  └─sxvg-swap_1    3G lvm  swap                  0 [SWAP]
+sdb               64M disk ext4        SXREPORT  0 /mnt
+sr0             1024M rom                        1 
+sr1             1024M rom                        1 
+zram0            1.9G disk swap        zram0     0 [SWAP]
+## device-mapper
+sxvg-root	(254:0)
+sxvg-swap_1	(254:1)
+control sxvg-root sxvg-swap_1 
+## lvm: volume groups and volumes (active column: 'active' when switched on)
+  sxvg   1   2
+  sxvg root   active -wi-ao----
+  sxvg swap_1 active -wi-ao----
+## lvm config that differs from the defaults
+## swap in use
+NAME       TYPE      SIZE USED
+/dev/dm-1  partition   3G   0B
+/dev/zram0 partition 1.9G   0B
+Filename				Type		Size		Used		Priority
+/dev/dm-1                               partition	3145724		0		-1
+/dev/zram0                              partition	1995772		0		100
+## mounted from disks (not the live medium)
+/dev/mapper/sxvg-root / ext4 rw,relatime,errors=remount-ro
+/dev/sda2 /boot ext4 rw,relatime
+/dev/sda1 /boot/efi vfat rw,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro
+/dev/sdb /mnt ext4 rw,relatime
+## md arrays
+cat: /proc/mdstat: No such file or directory
+## what lvm did at boot (journal)
+Dec 22 22:26:11 sx-installed kernel: device-mapper: core: CONFIG_IMA_DISABLE_HTABLE is disabled. Duplicate IMA measurements will not be recorded in the IMA log.
+Dec 22 22:26:11 sx-installed kernel: device-mapper: uevent: version 1.0.3
+Dec 22 22:26:11 sx-installed kernel: device-mapper: ioctl: 4.50.0-ioctl (2025-04-28) initialised: dm-devel@lists.linux.dev
+Dec 22 22:26:11 sx-installed systemd[1]: Listening on dm-event.socket - Device-mapper event daemon FIFOs.
+Dec 22 22:26:11 sx-installed systemd[1]: Listening on lvm2-lvmpolld.socket - LVM2 poll daemon socket.
+Dec 22 22:26:12 sx-installed lvm[486]: PV /dev/sda3 online, VG sxvg is complete.
+Dec 22 22:26:12 sx-installed lvm[486]: VG sxvg finished

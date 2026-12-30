@@ -1,0 +1,36 @@
+{"request":"could you bring up the calculator for a second?","plan":{"action":"open_app","value":"calculator"}}
+{"request":"I need a browser window, please","plan":{"action":"open_app","value":"browser"}}
+{"request":"launh firefox","plan":{"action":"open_app","value":"firefox"}}
+{"request":"start the text editor so I can jot something down","plan":{"action":"open_app","value":"text editor"}}
+{"request":"would you mind opening my file manager?","plan":{"action":"open_app","value":"file manager"}}
+{"request":"VLC please, just open it","plan":{"action":"open_app","value":"vlc"}}
+{"request":"take me straight to YouTube","plan":{"action":"visit","value":"youtube.com"}}
+{"request":"open the browser and head over to wikipedia","plan":{"action":"visit","value":"wikipedia.org"}}
+{"request":"can we go to https://www.nasa.gov/ in a fresh tab?","plan":{"action":"visit","value":"nasa.gov"}}
+{"request":"opne youtube in firefox","plan":{"action":"visit","value":"youtube.com"}}
+{"request":"pull up the Google homepage for me","plan":{"action":"visit","value":"google.com"}}
+{"request":"I'd like to browse archive.org","plan":{"action":"visit","value":"archive.org"}}
+{"request":"look up how to tune a violin on the web","plan":{"action":"search","value":"how to tune a violin"}}
+{"request":"could you google train times from pune to mumbai?","plan":{"action":"search","value":"train times from pune to mumbai"}}
+{"request":"seach online for sourdough starter ratios","plan":{"action":"search","value":"sourdough starter ratios"}}
+{"request":"open a browser and search for affordable drawing tablets","plan":{"action":"search","value":"affordable drawing tablets"}}
+{"request":"find me some web results for beginner origami","plan":{"action":"search","value":"beginner origami"}}
+{"request":"do a web search for 4k monitors under $300","plan":{"action":"search","value":"4k monitors under $300"}}
+{"request":"open the browser and play yellow submarine on youtube","plan":{"action":"play","value":"yellow submarine"}}
+{"request":"could you put on a little jazz?","plan":{"action":"play","value":"jazz"}}
+{"request":"I want to hear something by norah jones","plan":{"action":"play","value":"norah jones"}}
+{"request":"paly bohemian rhapsody for me","plan":{"action":"play","value":"bohemian rhapsody"}}
+{"request":"on youtube, play some lo-fi hip hop please","plan":{"action":"play","value":"lo-fi hip hop"}}
+{"request":"start playing the song called take five","plan":{"action":"play","value":"take five"}}
+{"request":"open browser and play a song in youtube","plan":{"action":"clarify","value":""}}
+{"request":"hey, launch that app","plan":{"action":"clarify","value":""}}
+{"request":"take me to the website please","plan":{"action":"clarify","value":""}}
+{"request":"can you play it again?","plan":{"action":"clarify","value":""}}
+{"request":"I'd like to open a program but I forget its name","plan":{"action":"clarify","value":""}}
+{"request":"go to that site I mentioned earlier","plan":{"action":"clarify","value":""}}
+{"request":"what is a web browser?","plan":{"action":"other","value":""}}
+{"request":"write a four line poem about autumn","plan":{"action":"other","value":""}}
+{"request":"make the desktop wallpaper dark blue","plan":{"action":"other","value":""}}
+{"request":"how do I play guitar?","plan":{"action":"other","value":""}}
+{"request":"please close all the calculator windows","plan":{"action":"other","value":""}}
+{"request":"don't open YouTube, just explain what it does","plan":{"action":"other","value":""}}

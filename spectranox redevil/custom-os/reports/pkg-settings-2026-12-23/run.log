@@ -1,0 +1,46 @@
+image: /lb-work/pkg-patch/new.iso (13154451456 bytes), kernel 7.2.15+kali-amd64
+  along with them (same source, or an exact need): cryptsetup cryptsetup-bin kali-defaults-desktop kali-desktop-base kali-themes-common libcryptsetup12 libgarcon-1-0 libgarcon-gtk3-1-0 libssl-dev libssl3t64 libthunarx-3-0 libtumbler-1-0t64 libxfce4panel-2.0-4 open-vm-tools openssl-provider-legacy thunar tor-geoipdb tumbler xfce4-power-manager-data xfce4-power-manager-plugins zsh
+
+=== the image's own versions of the packages ===
+  libtumbler-1-0t64: the image has 4.20.2-1, the archive 4.20.2-1+b1; the newer versions are made from that
+  tumbler: the image has 4.20.2-1, the archive 4.20.2-1+b1; the newer versions are made from that
+  42 packages, 36M
+
+=== newer versions of the packages (they change every configuration file they ship) ===
+  sxupd1: 42 packages
+  sxupd2: 42 packages
+  sxupd3: 42 packages
+
+=== 0a: the image as it is, an update with its input closed ===
+OK     r0a: as expected, the update stops at dpkg's question and fails (apt status 100): /etc/cryptsetup-initramfs/conf-hook /etc/default/earlyoom /etc/skel/.zshrc /etc/tor/torrc /etc/xdg/autostart/vmware-user.desktop /etc/xdg/menus/applications-merged/kali-applications.menu /etc/xdg/tumbler/tumbler.rc /etc/zsh/zshenv 
+    Errors were encountered while processing:
+     kali-menu
+     zsh-common
+     xrdp
+
+=== 0b: the image as it is, the update with --force-confold (dpkg names each file it would ask about) ===
+OK     r0b: as expected, two more updates fail in the image as it is: xrdp (its link to the certificate the image does not carry) and kali-desktop-base (the wallpaper the build deleted)
+FAULT  r0b: kali-desktop-base: every update of the kali-themes source fails at 'update-alternatives ... /usr/share/backgrounds/kali-16x9/default does not exist' (not a configuration file; not fixed here)
+OK     r0b: dpkg would ask about exactly the eleven files: /etc/cryptsetup-initramfs/conf-hook /etc/default/earlyoom /etc/default/grub.d/kali-themes.cfg /etc/skel/.face /etc/skel/.zshrc /etc/tor/torrc /etc/xdg/autostart/vmware-user.desktop /etc/xdg/menus/applications-merged/kali-applications.menu /etc/xdg/tumbler/tumbler.rc /etc/xdg/xdg-kali-purple/menus/applications-merged/kali-applications.menu /etc/zsh/zshenv 
+
+=== 1: package_settings.py on the image (as the package patch runs it), then the update ===
+  in the image: GRUB_THEME=/boot/grub/themes/spectranox/theme.txt; menu: 661 lines
+OK     package_settings.py settled the image: 15 lines
+      [settings] /etc/default/earlyoom: kept (apply-os-optimizations.sh: earlyoom's memory limits and the programs it spares)
+      [settings] /etc/skel/.zshrc: kept (hook 0100: the zsh settings every new account starts with)
+      [settings] /etc/skel/.face: kept (apply-desktop-branding.sh: the Spectranox picture of a new account)
+      [settings] /etc/tor/torrc: kept (hook 0350: Tor's control port (ControlPort 9051, CookieAuthentication 1))
+      [settings] /etc/zsh/zshenv: kept (hook 0100: every zsh reads Spectranox's environment (/etc/profile.d/spectranox-env.sh))
+      [settings] /etc/xdg/autostart/vmware-user.desktop: kept (apply-os-optimizations.sh: the VMware agent starts only in a VMware machine)
+      [settings] /etc/xdg/tumbler/tumbler.rc: kept (apply-os-optimizations.sh: four heavy thumbnailers switched off)
+      [settings] /etc/default/grub.d/kali-themes.cfg: kept away (hook 0250 deletes it: GRUB reads it after Spectranox's 99-*.cfg (digits sort before letters), so it would bring back the base system's boot theme)
+      [settings] /etc/cryptsetup-initramfs/conf-hook: put back as the package has it (CRYPTSETUP=y (live-build's hook 1010, Kali's kali-hacks, the package patch): cryptsetup 2.8's hook reads no such setting and puts cryptsetup into every initramfs)
+      [settings] /etc/xdg/menus/applications-merged/kali-applications.menu: put back as the package has it (the SkillsUprise and AI Tools & Frameworks folders (apply-desktop-branding.sh, apply-hacker-terminal.sh): skillsuprise.menu and ai-tools-frameworks.menu in the same folder make them)
+      [settings] /etc/xdg/xdg-kali-purple/menus/applications-merged/kali-applications.menu: put back as the package has it (the same two folders, in the menu of a Kali Purple session (the image has no such session))
+      [settings] /etc/ssl/certs/0c31d5ce.0: link to ssl-cert-snakeoil.pem taken out (the image carries no such certificate; xrdp's install script makes the certificate and the link again)
+      [settings] /etc/xrdp/cert.pem: link to /etc/ssl/certs/ssl-cert-snakeoil.pem taken out (the image carries no such certificate; xrdp's install script makes the certificate and the link again)
+      [settings] /etc/xrdp/key.pem: link to /etc/ssl/private/ssl-cert-snakeoil.key taken out (the image carries no such certificate; xrdp's install script makes the certificate and the link again)
+      [settings] no configuration file of a package differs from what dpkg recorded: updates do not stop to ask
+OK     r1: with the Kali menus as the package ships them, the menu is the same
+  with the package's kali-themes.cfg in /etc/default/grub.d, GRUB would read: GRUB_THEME=/boot/grub/themes/kali/theme.txt
+NOTE   r1: a stand-in picture at /usr/share/backgrounds/kali-16x9/kali-cubes.jpg (the separate kali-desktop-base fault of round 0b)

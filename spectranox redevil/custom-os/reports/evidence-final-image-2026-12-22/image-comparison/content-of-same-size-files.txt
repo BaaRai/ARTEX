@@ -1,0 +1,154 @@
+packages: 3578 before, 4212 after; new 636, gone 2 (libada-url0-3 libsimdjson33), newer version 39
+paths: 701826 before, 796003 after; added 94211, removed 34, same path with other type/mode/owner/size 1172
+regular files in both images with the same size: 542521
+  100000 files read, 8 GB each side, 167 differ so far
+  200000 files read, 17 GB each side, 226 differ so far
+  300000 files read, 18 GB each side, 226 differ so far
+  400000 files read, 19 GB each side, 239 differ so far
+  500000 files read, 22 GB each side, 249 differ so far
+read 24274 MB on each side; could not read: 0; same size but other content: 305
+     170  files of the upgraded packages
+      78  NOT EXPLAINED
+      42  dpkg and apt databases
+      14  caches a trigger rebuilds (fonts, icons, mime, man, desktop, GLib, GTK, gdk-pixbuf, TeX, info, Python, Perl, locate)
+       1  guard and control files (step 6 installs the current ones)
+  ---- guard and control files (step 6 installs the current ones): 1
+       /etc/spectranox/integrity-manifest.json.sig   [-]  64 bytes
+  ---- NOT EXPLAINED: 78
+       /usr/lib/python3.14/__pycache__/__future__.cpython-314.pyc   [-]  4778 bytes
+       /usr/lib/python3.14/__pycache__/_colorize.cpython-314.pyc   [-]  18517 bytes
+       /usr/lib/python3.14/__pycache__/_compat_pickle.cpython-314.pyc   [-]  7374 bytes
+       /usr/lib/python3.14/__pycache__/_opcode_metadata.cpython-314.pyc   [-]  10402 bytes
+       /usr/lib/python3.14/__pycache__/_py_warnings.cpython-314.pyc   [-]  36980 bytes
+       /usr/lib/python3.14/__pycache__/_weakrefset.cpython-314.pyc   [-]  9401 bytes
+       /usr/lib/python3.14/__pycache__/annotationlib.cpython-314.pyc   [-]  49878 bytes
+       /usr/lib/python3.14/__pycache__/ast.cpython-314.pyc   [-]  31594 bytes
+       /usr/lib/python3.14/__pycache__/base64.cpython-314.pyc   [-]  26861 bytes
+       /usr/lib/python3.14/__pycache__/bisect.cpython-314.pyc   [-]  3592 bytes
+       /usr/lib/python3.14/__pycache__/contextlib.cpython-314.pyc   [-]  31136 bytes
+       /usr/lib/python3.14/__pycache__/copy.cpython-314.pyc   [-]  10112 bytes
+       /usr/lib/python3.14/__pycache__/copyreg.cpython-314.pyc   [-]  7916 bytes
+       /usr/lib/python3.14/__pycache__/dataclasses.cpython-314.pyc   [-]  54892 bytes
+       /usr/lib/python3.14/__pycache__/datetime.cpython-314.pyc   [-]  498 bytes
+       /usr/lib/python3.14/__pycache__/dis.cpython-314.pyc   [-]  54224 bytes
+       /usr/lib/python3.14/__pycache__/enum.cpython-314.pyc   [-]  88026 bytes
+       /usr/lib/python3.14/__pycache__/fnmatch.cpython-314.pyc   [-]  7862 bytes
+       /usr/lib/python3.14/__pycache__/getopt.cpython-314.pyc   [-]  9754 bytes
+       /usr/lib/python3.14/__pycache__/gettext.cpython-314.pyc   [-]  23584 bytes
+       /usr/lib/python3.14/__pycache__/glob.cpython-314.pyc   [-]  26113 bytes
+       /usr/lib/python3.14/__pycache__/keyword.cpython-314.pyc   [-]  1531 bytes
+       /usr/lib/python3.14/__pycache__/linecache.cpython-314.pyc   [-]  11044 bytes
+       /usr/lib/python3.14/__pycache__/locale.cpython-314.pyc   [-]  65563 bytes
+       /usr/lib/python3.14/__pycache__/opcode.cpython-314.pyc   [-]  4488 bytes
+       /usr/lib/python3.14/__pycache__/operator.cpython-314.pyc   [-]  18996 bytes
+       /usr/lib/python3.14/__pycache__/optparse.cpython-314.pyc   [-]  69145 bytes
+       /usr/lib/python3.14/__pycache__/pickle.cpython-314.pyc   [-]  85058 bytes
+       /usr/lib/python3.14/__pycache__/py_compile.cpython-314.pyc   [-]  10230 bytes
+       /usr/lib/python3.14/__pycache__/quopri.cpython-314.pyc   [-]  9813 bytes
+       /usr/lib/python3.14/__pycache__/reprlib.cpython-314.pyc   [-]  11680 bytes
+       /usr/lib/python3.14/__pycache__/selectors.cpython-314.pyc   [-]  27059 bytes
+       /usr/lib/python3.14/__pycache__/shlex.cpython-314.pyc   [-]  15474 bytes
+       /usr/lib/python3.14/__pycache__/signal.cpython-314.pyc   [-]  4583 bytes
+       /usr/lib/python3.14/__pycache__/struct.cpython-314.pyc   [-]  327 bytes
+       /usr/lib/python3.14/__pycache__/subprocess.cpython-314.pyc   [-]  84986 bytes
+       /usr/lib/python3.14/__pycache__/textwrap.cpython-314.pyc   [-]  18434 bytes
+       /usr/lib/python3.14/__pycache__/threading.cpython-314.pyc   [-]  66490 bytes
+       /usr/lib/python3.14/__pycache__/token.cpython-314.pyc   [-]  3874 bytes
+       /usr/lib/python3.14/__pycache__/tokenize.cpython-314.pyc   [-]  26944 bytes
+       /usr/lib/python3.14/__pycache__/traceback.cpython-314.pyc   [-]  78819 bytes
+       /usr/lib/python3.14/__pycache__/types.cpython-314.pyc   [-]  15841 bytes
+       /usr/lib/python3.14/__pycache__/typing.cpython-314.pyc   [-]  171794 bytes
+       /usr/lib/python3.14/__pycache__/warnings.cpython-314.pyc   [-]  2496 bytes
+       /usr/lib/python3.14/collections/__pycache__/__init__.cpython-314.pyc   [-]  74869 bytes
+       /usr/lib/python3.14/compression/__pycache__/__init__.cpython-314.pyc   [-]  142 bytes
+       /usr/lib/python3.14/compression/_common/__pycache__/__init__.cpython-314.pyc   [-]  150 bytes
+       /usr/lib/python3.14/compression/zstd/__pycache__/_zstdfile.cpython-314.pyc   [-]  15783 bytes
+       /usr/lib/python3.14/email/__pycache__/__init__.cpython-314.pyc   [-]  1869 bytes
+       /usr/lib/python3.14/email/__pycache__/_encoded_words.cpython-314.pyc   [-]  8531 bytes
+       /usr/lib/python3.14/email/__pycache__/_parseaddr.cpython-314.pyc   [-]  23887 bytes
+       /usr/lib/python3.14/email/__pycache__/_policybase.cpython-314.pyc   [-]  18628 bytes
+       /usr/lib/python3.14/email/__pycache__/base64mime.cpython-314.pyc   [-]  4004 bytes
+       /usr/lib/python3.14/email/__pycache__/encoders.cpython-314.pyc   [-]  2089 bytes
+       /usr/lib/python3.14/email/__pycache__/errors.cpython-314.pyc   [-]  7580 bytes
+       /usr/lib/python3.14/email/__pycache__/header.cpython-314.pyc   [-]  25521 bytes
+       /usr/lib/python3.14/email/__pycache__/iterators.cpython-314.pyc   [-]  2896 bytes
+       /usr/lib/python3.14/email/__pycache__/message.cpython-314.pyc   [-]  52453 bytes
+       /usr/lib/python3.14/email/__pycache__/quoprimime.cpython-314.pyc   [-]  10380 bytes
+       /usr/lib/python3.14/email/__pycache__/utils.cpython-314.pyc   [-]  17135 bytes
+       /usr/lib/python3.14/encodings/__pycache__/__init__.cpython-314.pyc   [-]  6738 bytes
+       /usr/lib/python3.14/encodings/__pycache__/aliases.cpython-314.pyc   [-]  12967 bytes
+       /usr/lib/python3.14/encodings/__pycache__/utf_8.cpython-314.pyc   [-]  2330 bytes
+       /usr/lib/python3.14/encodings/__pycache__/utf_8_sig.cpython-314.pyc   [-]  7200 bytes
+       /usr/lib/python3.14/importlib/__pycache__/__init__.cpython-314.pyc   [-]  4615 bytes
+       /usr/lib/python3.14/importlib/__pycache__/_abc.cpython-314.pyc   [-]  1667 bytes
+       /usr/lib/python3.14/json/__pycache__/scanner.cpython-314.pyc   [-]  3542 bytes
+       /usr/lib/python3.14/logging/__pycache__/__init__.cpython-314.pyc   [-]  96964 bytes
+       /usr/lib/python3.14/re/__pycache__/__init__.cpython-314.pyc   [-]  19965 bytes
+       /usr/lib/python3.14/re/__pycache__/_casefix.cpython-314.pyc   [-]  1808 bytes
+       /usr/lib/python3.14/re/__pycache__/_compiler.cpython-314.pyc   [-]  29663 bytes
+       /usr/lib/python3.14/re/__pycache__/_constants.cpython-314.pyc   [-]  5623 bytes
+       /usr/lib/python3.14/re/__pycache__/_parser.cpython-314.pyc   [-]  45253 bytes
+       /usr/lib/python3.14/sqlite3/__pycache__/__init__.cpython-314.pyc   [-]  1183 bytes
+       /usr/lib/python3.14/sqlite3/__pycache__/dbapi2.cpython-314.pyc   [-]  4316 bytes
+       /usr/lib/python3.14/string/__pycache__/__init__.cpython-314.pyc   [-]  12966 bytes
+       /usr/lib/python3.14/urllib/__pycache__/__init__.cpython-314.pyc   [-]  137 bytes
+       /usr/lib/python3.14/urllib/__pycache__/parse.cpython-314.pyc   [-]  53606 bytes
+  ---- caches a trigger rebuilds (fonts, icons, mime, man, desktop, GLib, GTK, gdk-pixbuf, TeX, info, Python, Perl, locate): 14
+       /var/cache/man/de/index.db   [-]  45056 bytes
+       /var/cache/man/es/index.db   [-]  20480 bytes
+       /var/cache/man/it/index.db   [-]  20480 bytes
+       /var/cache/man/ja/index.db   [-]  20480 bytes
+       /var/cache/man/ko/index.db   [-]  16384 bytes
+       /var/cache/man/nl/index.db   [-]  24576 bytes
+       /var/cache/man/pl/index.db   [-]  20480 bytes
+       /var/cache/man/pt/index.db   [-]  40960 bytes
+       /var/cache/man/ro/index.db   [-]  20480 bytes
+       /var/cache/man/sr/index.db   [-]  16384 bytes
+       /var/cache/man/sv/index.db   [-]  24576 bytes
+       /var/cache/man/uk/index.db   [-]  20480 bytes
+       /var/cache/man/zh_CN/index.db   [-]  20480 bytes
+       /var/lib/command-not-found/commands.db.metadata   [-]  790 bytes
+  ---- dpkg and apt databases: 42
+       /var/lib/dpkg/info/caido.md5sums   [-]  8535 bytes
+       /var/lib/dpkg/info/caido.shlibs   [-]  30 bytes
+       /var/lib/dpkg/info/dirmngr.md5sums   [-]  1124 bytes
+       /var/lib/dpkg/info/gnupg-l10n.md5sums   [-]  4333 bytes
+       /var/lib/dpkg/info/gnupg-utils.md5sums   [-]  1632 bytes
+       /var/lib/dpkg/info/gnupg.md5sums   [-]  2191 bytes
+       /var/lib/dpkg/info/gpg-agent.md5sums   [-]  1453 bytes
+       /var/lib/dpkg/info/gpg-wks-client.md5sums   [-]  503 bytes
+       /var/lib/dpkg/info/gpg.md5sums   [-]  769 bytes
+       /var/lib/dpkg/info/gpgconf.md5sums   [-]  747 bytes
+       /var/lib/dpkg/info/gpgsm.md5sums   [-]  386 bytes
+       /var/lib/dpkg/info/libc-bin.md5sums   [-]  1904 bytes
+       /var/lib/dpkg/info/libc-l10n.md5sums   [-]  3189 bytes
+       /var/lib/dpkg/info/libnode137:amd64.md5sums   [-]  294 bytes
+       /var/lib/dpkg/info/libnode137:amd64.shlibs   [-]  52 bytes
+       /var/lib/dpkg/info/libpython3.14-dev:amd64.md5sums   [-]  24421 bytes
+       /var/lib/dpkg/info/libpython3.14-minimal:amd64.md5sums   [-]  22524 bytes
+       /var/lib/dpkg/info/libpython3.14:amd64.md5sums   [-]  156 bytes
+       /var/lib/dpkg/info/libpython3.14:amd64.symbols   [-]  61472 bytes
+       /var/lib/dpkg/info/libthunarx-3-0:amd64.md5sums   [-]  658 bytes
+       /var/lib/dpkg/info/libthunarx-3-0:amd64.shlibs   [-]  43 bytes
+       /var/lib/dpkg/info/libthunarx-3-0:amd64.triggers   [-]  65 bytes
+       /var/lib/dpkg/info/locales.md5sums   [-]  41517 bytes
+       /var/lib/dpkg/info/nodejs-doc.md5sums   [-]  17856 bytes
+       /var/lib/dpkg/info/nodejs.md5sums   [-]  6486 bytes
+       /var/lib/dpkg/info/npm.md5sums   [-]  75684 bytes
+       /var/lib/dpkg/info/php-common.md5sums   [-]  791 bytes
+       /var/lib/dpkg/info/python3.14-dev.md5sums   [-]  372 bytes
+       /var/lib/dpkg/info/python3.14-minimal.md5sums   [-]  581 bytes
+       /var/lib/dpkg/info/python3.14-tk.md5sums   [-]  1359 bytes
+       /var/lib/dpkg/info/python3.14.md5sums   [-]  1079 bytes
+       /var/lib/dpkg/info/thunar-data.md5sums   [-]  7113 bytes
+       /var/lib/dpkg/info/thunar.md5sums   [-]  1207 bytes
+       /var/lib/dpkg/info/thunar.postinst   [-]  192 bytes
+       /var/lib/dpkg/info/thunar.postrm   [-]  192 bytes
+       /var/lib/dpkg/info/thunar.preinst   [-]  192 bytes
+       /var/lib/dpkg/info/thunar.prerm   [-]  192 bytes
+       /var/lib/dpkg/info/zsh-common.md5sums   [-]  114882 bytes
+       /var/lib/dpkg/info/zsh-common.postinst   [-]  1262 bytes
+       /var/lib/dpkg/info/zsh-common.postrm   [-]  463 bytes
+       /var/lib/dpkg/info/zsh-common.preinst   [-]  180 bytes
+       /var/lib/dpkg/info/zsh-common.prerm   [-]  394 bytes
+ended rc=0

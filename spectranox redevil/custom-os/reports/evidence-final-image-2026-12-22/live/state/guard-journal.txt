@@ -1,0 +1,18 @@
+Dec 22 21:21:20 spectranox kernel: integrity: Platform Keyring initialized
+Dec 22 21:21:20 spectranox kernel: integrity: Machine keyring initialized
+Dec 22 21:21:21 spectranox systemd[1]: Started spectranox-guard-flush.timer - Spectranox Guard: periodic delivery of queued reports.
+Dec 22 21:21:26 spectranox systemd[1]: Starting spectranox-guard-gate.service - Spectranox Guard start-up checks (integrity and license)...
+Dec 22 21:21:27 spectranox systemd[1]: Starting spectranox-guard-online.service - Spectranox Guard: send queued reports and re-check the license...
+Dec 22 21:21:27 spectranox spectranox-guard[1438]: telemetry: sent 0, queued 0; license: unlicensed
+Dec 22 21:21:27 spectranox spectranox-guard[1331]: Spectranox Guard 1.1.0 - start-up checks (machine 585e8c3e4a623d0d2e5fc0be)
+Dec 22 21:21:27 spectranox spectranox-guard[1331]:   unseal    : first start of this system on this machine (queued)
+Dec 22 21:21:27 spectranox systemd[1]: spectranox-guard-online.service: Deactivated successfully.
+Dec 22 21:21:27 spectranox systemd[1]: Finished spectranox-guard-online.service - Spectranox Guard: send queued reports and re-check the license.
+Dec 22 21:21:27 spectranox spectranox-guard[1331]:   integrity : OK (76 files, signature verified)
+Dec 22 21:21:27 spectranox spectranox-guard[1331]:   license   : unlicensed - no license activated
+Dec 22 21:21:28 spectranox systemd[1]: Finished spectranox-guard-gate.service - Spectranox Guard start-up checks (integrity and license).
+Dec 22 21:21:36 spectranox systemd[1]: spectranox-guard-locked.service - Spectranox Guard access-locked notice skipped, unmet condition check ConditionPathExists=/run/spectranox-guard-locked
+Dec 22 21:23:17 spectranox systemd[1]: Starting spectranox-guard-flush.service - Spectranox Guard: send queued reports and re-check the license...
+Dec 22 21:23:18 spectranox spectranox-guard[3624]: telemetry: sent 0, queued 1; license: unlicensed
+Dec 22 21:23:18 spectranox systemd[1]: spectranox-guard-flush.service: Deactivated successfully.
+Dec 22 21:23:18 spectranox systemd[1]: Finished spectranox-guard-flush.service - Spectranox Guard: send queued reports and re-check the license.

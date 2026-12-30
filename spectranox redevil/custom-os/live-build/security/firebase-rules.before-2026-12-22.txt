@@ -1,0 +1,11 @@
+# The rules that were live in the Firebase console (project spectranox-os, database
+# spectranox-os-default-rtdb) before the rules in firebase-rules.json were published on
+# 2026-12-22: the console's 30-day "test mode" (anyone may read and write everything).
+# Kept only as a record of what was replaced. Do not publish these again.
+
+{
+  "rules": {
+    ".read": "now < 1800469800000",  // 2027-01-21
+    ".write": "now < 1800469800000",  // 2027-01-21
+  }
+}

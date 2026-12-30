@@ -1,0 +1,27 @@
+--- [b] {"action":"order","edition":"security","offer":"zz-test-global","total":749900}
+{"success": false, "code": "price_changed", "message": "The price has changed. Check it and try again."}
+--- [b] {"action":"order","edition":"security","offer":"zz-test-global","total":499900,"note":"ZZ OFFER TEST"}
+{"success": true, "orders": [{"ref": "SX-97FAC888", "edition": "security", "status": "awaiting_payment", "price_paise": 499900, "list_paise": 749900, "discount_paise": 250000, "coupon": "", "offer": "zz-test-global"}], "pay": "(left out)"}
+    (test order 4 cancelled)
+--- [b] {"action":"order","edition":"security","offer":"zz-test-personal","total":449900}
+{"success": false, "code": "price_changed", "message": "The price has changed. Check it and try again."}
+--- [a] {"action":"order","edition":"security","offer":"zz-test-personal","total":449900,"note":"ZZ OFFER TEST"}
+{"success": true, "orders": [{"ref": "SX-E675B270", "edition": "security", "status": "awaiting_payment", "price_paise": 449900, "list_paise": 749900, "discount_paise": 300000, "coupon": "", "offer": "zz-test-personal"}], "pay": "(left out)"}
+    (test order 5 cancelled)
+--- [b] {"action":"order","edition":"security","offer":"zz-test-expired","total":749900,"note":"ZZ OFFER TEST"}
+{"success": true, "orders": [{"ref": "SX-D1C3070E", "edition": "security", "status": "awaiting_payment", "price_paise": 749900, "list_paise": 749900, "discount_paise": 0, "coupon": "", "offer": ""}, {"ref": "SX-97FAC888", "edition": "security", "status": "cancelled", "price_paise": 499900, "list_paise": 749900, "discount_paise": 250000, "coupon": "", "offer": "zz-test-global"}], "pay": "(left out)"}
+    (test order 6 cancelled)
+--- [b] {"action":"order","edition":"security","offer":"zz-test-global","coupon":"ZZTEST50","total":374950,"note":"ZZ OFFER TEST"}
+{"success": true, "orders": [{"ref": "SX-403D2418", "edition": "security", "status": "awaiting_payment", "price_paise": 374950, "list_paise": 749900, "discount_paise": 374950, "coupon": "ZZTEST50", "offer": ""}, {"ref": "SX-D1C3070E", "edition": "security", "status": "cancelled", "price_paise": 749900, "list_paise": 749900, "discount_paise": 0, "coupon": "", "offer": ""}, {"ref": "SX-97FAC888", "edition": "security", "status": "cancelled", "price_paise": 499900, "list_paise": 749900, "discount_paise": 250000, "coupon": "", "offer": "zz-test-global"}], "pay": "(left out)"}
+    (test order 7 cancelled)
+--- [b] {"action":"order","edition":"security","offer":"zz-test-global","coupon":"ZZTEST10","total":499900,"note":"ZZ OFFER TEST"}
+{"success": true, "orders": [{"ref": "SX-8BCDC4B0", "edition": "security", "status": "awaiting_payment", "price_paise": 499900, "list_paise": 749900, "discount_paise": 250000, "coupon": "", "offer": "zz-test-global"}, {"ref": "SX-403D2418", "edition": "security", "status": "cancelled", "price_paise": 374950, "list_paise": 749900, "discount_paise": 374950, "coupon": "ZZTEST50", "offer": ""}, {"ref": "SX-D1C3070E", "edition": "security", "status": "cancelled", "price_paise": 749900, "list_paise": 749900, "discount_paise": 0, "coupon": "", "offer": ""}, {"ref": "SX-97FAC888", "edition": "security", "status": "cancelled", "price_paise": 499900, "list_paise": 749900, "discount_paise": 250000, "coupon": "", "offer": "zz-test-global"}], "pay": "(left out)"}
+    (test order 8 cancelled)
+--- [b] {"action":"order","edition":"security","offer":"zz-test-global","total":100}
+{"success": false, "code": "price_changed", "message": "The price has changed. Check it and try again."}
+--- rows in licence_order of the test users
+{"ref":"SX-97FAC888","name":"ZZ OFFER TEST B","status":"cancelled","list_paise":749900,"discount_paise":250000,"price_paise":499900,"coupon_code":"","offer_id":"zz-test-global"}
+{"ref":"SX-E675B270","name":"ZZ OFFER TEST A","status":"cancelled","list_paise":749900,"discount_paise":300000,"price_paise":449900,"coupon_code":"","offer_id":"zz-test-personal"}
+{"ref":"SX-D1C3070E","name":"ZZ OFFER TEST B","status":"cancelled","list_paise":749900,"discount_paise":0,"price_paise":749900,"coupon_code":"","offer_id":null}
+{"ref":"SX-403D2418","name":"ZZ OFFER TEST B","status":"cancelled","list_paise":749900,"discount_paise":374950,"price_paise":374950,"coupon_code":"ZZTEST50","offer_id":null}
+{"ref":"SX-8BCDC4B0","name":"ZZ OFFER TEST B","status":"cancelled","list_paise":749900,"discount_paise":250000,"price_paise":499900,"coupon_code":"","offer_id":"zz-test-global"}

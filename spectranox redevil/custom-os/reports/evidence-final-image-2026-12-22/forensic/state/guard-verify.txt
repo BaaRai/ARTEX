@@ -1,0 +1,16 @@
+## verify
+signature present : True
+signature valid   : True
+files checked     : 76
+result: OK - integrity verified
+rc=0
+## status
+Spectranox Guard 1.1.0
+  machine     : 585e8c3e4a623d0d2e5fc0be
+  os version  : 1.0.0
+  server      : https://spectranox-os-default-rtdb.firebaseio.com
+  license     : unlicensed - no license activated
+  activation  : required, revocation mode: warn
+  integrity   : OK - integrity verified (mode: warn)
+  telemetry   : 1 queued; network down
+rc=0

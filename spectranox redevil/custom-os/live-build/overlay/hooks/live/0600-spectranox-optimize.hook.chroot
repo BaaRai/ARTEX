@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0600: Spectranox Security OS Zero-Compromise Anti-Freeze & Performance
+# =============================================================================
+
+if [ -x /opt/spectranox-desktop/apply-hacker-terminal.sh ]; then
+  /opt/spectranox-desktop/apply-hacker-terminal.sh "/"
+fi
+if [ -x /opt/spectranox-desktop/apply-doomsday.sh ]; then
+  /opt/spectranox-desktop/apply-doomsday.sh "/" /opt/spectranox-desktop/doomsday-src
+fi
+# Rules every image meets once its packages are in (apply-image-rules.sh). Rule 1
+# installs an initramfs-tools hook and a boot script; live-build makes the initramfs
+# once more after its hooks have run, so both reach it. Rule 4 parts the kernel in
+# /boot from the packaged file it is a hard link to. build-iso.sh stages the file in
+# every build and holds the finished ISO against rules 1 and 4: a build without it
+# would ship an image whose live boot switches on the volume groups of a machine.
+if [ ! -x /opt/spectranox-desktop/apply-image-rules.sh ]; then
+  echo "ERROR: /opt/spectranox-desktop/apply-image-rules.sh is missing: build-iso.sh did not stage it" >&2
+  exit 1
+fi
+/opt/spectranox-desktop/apply-image-rules.sh "/"
+if [ -x /opt/spectranox-desktop/apply-os-optimizations.sh ]; then
+  /opt/spectranox-desktop/apply-os-optimizations.sh "/"
+fi
+# Last, after everything above that switches services on: the AI engine, ARTEX and
+# its database start on first use, not at boot (apply-on-demand-services.sh).
+if [ -x /opt/spectranox-desktop/apply-on-demand-services.sh ]; then
+  /opt/spectranox-desktop/apply-on-demand-services.sh "/"
+fi
+rm -rf /opt/spectranox-desktop

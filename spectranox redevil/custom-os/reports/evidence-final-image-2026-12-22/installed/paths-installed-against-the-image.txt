@@ -1,0 +1,113 @@
+Every path of the final image held against the system installed from it (type, mode, owner, group, size).
+The installed system was listed with 'find / -xdev', so /boot and /boot/efi (partitions of their own) are not in that list;
+their contents are in second-collector/boot.txt.
+paths in the image: 796003; on the installed system: 799126
+
+== in the image and not on the installed system, outside /run /tmp /sys /proc /dev /mnt /media:
+  /boot/config-7.2.15+kali-amd64
+  /boot/grub
+  /boot/grub/splash.png
+  /boot/grub/themes
+  /boot/initrd.img-7.2.15+kali-amd64
+  /boot/vmlinuz-7.2.15+kali-amd64
+  /etc/apt/sources.list
+  /var/lib/postgresql/18/main/pg_stat/pgstat.stat
+  /var/lib/postgresql/18/main/pg_wal/000000010000000000000001
+
+== only on the installed system (3207), by folder:
+  1098 /usr/lib/python3
+  837 /var/lib/postgresql
+  313 /usr/lib/grub
+  229 /usr/lib/python3.14
+  59 /usr/share/commix
+  55 /usr/share/locale
+  53 /var/lib/dpkg
+  52 /usr/share/doc
+  39 /home/tester/.local
+  30 /usr/share/man
+  25 /usr/share/bleachbit
+  23 /var/lib/lightdm
+  23 /usr/share/weevely
+  23 /root/.cache/mesa_shader_cache
+  21 /home/tester/.config
+  20 /usr/lib/os-probes
+  17 /opt/artex/data
+  16 /var/lib/systemd
+  15 /usr/share/bug
+  13 /usr/share/bash-completion
+  10 /var/log/installer
+  9 /var/lib/apt
+  9 /usr/share/grub
+  8 /usr/lib/shim
+  7 /usr/lib/linux-boot-probes
+
+== same path, other type, mode, owner, group or size (56):
+  /etc/console-setup/cached_setup_font.sh   [f 755 0 0 467] -> [f 755 0 0 469]
+  /etc/console-setup/cached_setup_keyboard.sh   [f 755 0 0 428] -> [f 755 0 0 269]
+  /etc/fstab   [f 644 0 0 0] -> [f 644 0 0 1005]
+  /etc/group   [f 644 0 0 1337] -> [f 644 0 0 1462]
+  /etc/group-   [f 644 0 0 1324] -> [f 644 0 0 1456]
+  /etc/gshadow   [f 640 0 42 1138] -> [f 640 0 42 1259]
+  /etc/gshadow-   [f 640 0 42 1127] -> [f 640 0 42 1253]
+  /etc/hostname   [f 644 0 0 11] -> [f 644 0 0 13]
+  /etc/hosts   [f 644 0 0 0] -> [f 644 0 0 192]
+  /etc/ld.so.cache   [f 644 0 0 121754] -> [f 644 0 0 121886]
+  /etc/machine-id   [f 644 0 0 0] -> [f 644 0 0 33]
+  /etc/network/interfaces   [f 644 0 0 134] -> [f 644 0 0 240]
+  /etc/passwd   [f 644 0 0 3495] -> [f 644 0 0 3556]
+  /etc/passwd-   [f 644 0 0 3440] -> [f 644 0 0 3553]
+  /etc/shadow   [f 640 0 42 1469] -> [f 640 0 42 1568]
+  /etc/shadow-   [f 640 0 42 1447] -> [f 640 0 42 1469]
+  /etc/subgid   [f 644 0 0 0] -> [f 644 0 0 20]
+  /etc/subuid   [f 644 0 0 0] -> [f 644 0 0 20]
+  /var/cache/apt/pkgcache.bin   [f 644 0 0 4214473] -> [f 644 0 0 4215163]
+  /var/cache/apt/srcpkgcache.bin   [f 644 0 0 1594332] -> [f 644 0 0 1594262]
+  /var/cache/debconf/config.dat   [f 644 0 0 65453] -> [f 644 0 0 67081]
+  /var/cache/debconf/config.dat-old   [f 644 0 0 65453] -> [f 644 0 0 67043]
+  /var/cache/debconf/passwords.dat   [f 600 0 0 866] -> [f 600 0 0 1046]
+  /var/cache/debconf/templates.dat   [f 644 0 0 3509238] -> [f 644 0 0 3648078]
+  /var/cache/debconf/templates.dat-old   [f 644 0 0 3509238] -> [f 644 0 0 3648078]
+  /var/cache/ldconfig/aux-cache   [f 600 0 0 112752] -> [f 600 0 0 112879]
+  /var/lib/AccountsService   [d 755 0 0 0] -> [d 775 0 0 0]
+  /var/lib/AccountsService/icons   [d 755 0 0 0] -> [d 775 0 0 0]
+  /var/lib/AccountsService/users   [d 755 0 0 0] -> [d 700 0 0 0]
+  /var/lib/apt/extended_states   [f 644 0 0 226865] -> [f 644 0 0 227395]
+  /var/lib/dpkg/alternatives/x-terminal-emulator   [f 644 0 0 435] -> [f 644 0 0 437]
+  /var/lib/dpkg/diversions-old   [f 644 0 0 9875] -> [f 644 0 0 9892]
+  /var/lib/dpkg/status   [f 644 0 0 4164026] -> [f 644 0 0 4177361]
+  /var/lib/dpkg/status-old   [f 644 0 0 4164026] -> [f 644 0 0 4177440]
+  /var/lib/postgresql/18/main/base/1/2619   [f 600 971 971 155648] -> [f 600 971 971 212992]
+  /var/lib/postgresql/18/main/base/1/2696   [f 600 971 971 32768] -> [f 600 971 971 40960]
+  /var/lib/postgresql/18/main/base/1/2840   [f 600 971 971 24576] -> [f 600 971 971 40960]
+  /var/lib/postgresql/18/main/global/1214   [f 600 971 971 0] -> [f 600 971 971 16384]
+  /var/lib/postgresql/18/main/global/1232   [f 600 971 971 8192] -> [f 600 971 971 16384]
+  /var/lib/postgresql/18/main/global/1233   [f 600 971 971 8192] -> [f 600 971 971 16384]
+  /var/lib/ucf/hashfile   [f 644 0 0 2408] -> [f 644 0 0 2460]
+  /var/lib/ucf/registry   [f 644 0 0 1684] -> [f 644 0 0 1719]
+  /var/lib/ucf/registry.0   [f 644 0 0 1627] -> [f 644 0 0 1684]
+  /var/lib/ucf/registry.1   [f 644 0 0 1573] -> [f 644 0 0 1627]
+  /var/lib/ucf/registry.2   [f 644 0 0 1518] -> [f 644 0 0 1573]
+  /var/lib/ucf/registry.3   [f 644 0 0 1474] -> [f 644 0 0 1518]
+  /var/lib/ucf/registry.4   [f 644 0 0 1421] -> [f 644 0 0 1474]
+  /var/lib/ucf/registry.5   [f 644 0 0 1367] -> [f 644 0 0 1421]
+  /var/lib/ucf/registry.6   [f 644 0 0 1329] -> [f 644 0 0 1367]
+  /var/lib/ucf/registry.7   [f 644 0 0 1267] -> [f 644 0 0 1329]
+  /var/log/alternatives.log   [f 644 0 0 2284] -> [f 644 0 0 2494]
+  /var/log/apt/eipp.log.xz   [f 644 0 0 116996] -> [f 644 0 0 136624]
+  /var/log/apt/history.log   [f 644 0 0 9167] -> [f 644 0 0 10340]
+  /var/log/apt/term.log   [f 640 0 4 44641] -> [f 640 0 4 50182]
+  /var/log/dpkg.log   [f 644 0 0 82513] -> [f 644 0 0 91346]
+  /var/log/postgresql/postgresql-18-main.log   [f 640 971 4 0] -> [f 640 971 4 2732]
+
+== file capabilities: image and installed system
+  image:
+    /usr/bin/fping cap_net_raw=ep
+    /usr/lib/nmap/nmap cap_net_bind_service,cap_net_admin,cap_net_raw=eip
+    /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper cap_net_bind_service,cap_net_admin,cap_sys_nice=ep
+    /usr/sbin/etherwake cap_net_raw=ep
+  installed:
+    /usr/bin/fping cap_net_raw=ep
+    /usr/lib/nmap/nmap cap_net_bind_service,cap_net_admin,cap_net_raw=eip
+    /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper cap_net_bind_service,cap_net_admin,cap_sys_nice=ep
+    /usr/sbin/etherwake cap_net_raw=ep
+== setuid/setgid programs: 59 in the image, 59 installed; differences: 0

@@ -1,0 +1,9 @@
+## podman, as root
+driver=overlay network=netavark
+rc=0
+sha256:0382bf78aafa48b0b5a074abd84931fd382ebb9b1f3c7d366c6cd938b7a6ffaf
+rc=0
+hello from a root container: uid=0
+rc=0
+root default network: eth0 lo 
+rc=0

@@ -1,0 +1,141 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "spectranox": {
+
+      "licenses": {
+        "$keyhash": {
+          ".read": "$keyhash.matches(/^[0-9a-f]{32}$/)",
+          ".write": false
+        }
+      },
+
+      "machines": {
+        "$machine": {
+          ".read": "$machine.matches(/^[0-9a-f]{24}$/)",
+          ".write": "newData.exists()",
+          ".validate": "$machine.matches(/^[0-9a-f]{24}$/) && newData.hasChildren(['key_hash', 'activated']) && newData.child('key_hash').isString() && newData.child('key_hash').val().matches(/^[0-9a-f]{32}$/) && root.child('spectranox/licenses/' + newData.child('key_hash').val()).exists() && root.child('spectranox/activations/' + newData.child('key_hash').val() + '/' + $machine).exists()",
+          "key_hash": { ".validate": "newData.isString()" },
+          "activated": { ".validate": "newData.isString() && newData.val().length <= 40" },
+          "$other": { ".validate": false }
+        }
+      },
+
+      "activations": {
+        "$keyhash": {
+          "$machine": {
+            ".read": false,
+            ".write": "!data.exists() && newData.exists() && $keyhash.matches(/^[0-9a-f]{32}$/) && root.child('spectranox/licenses/' + $keyhash).exists() && root.child('spectranox/licenses/' + $keyhash + '/revoked').val() !== true",
+            ".validate": "$machine.matches(/^[0-9a-f]{24}$/) && newData.hasChildren(['machine', 'activated', 'seen']) && newData.child('machine').val() === $machine",
+            "machine": { ".validate": "newData.isString()" },
+            "activated": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "product": { ".validate": "newData.isString() && newData.val().length <= 64" },
+            "version": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "seen": { ".validate": "newData.val() === now" },
+            "$other": { ".validate": false }
+          }
+        }
+      },
+
+      "events": {
+        "$kind": {
+          "$id": {
+            ".read": false,
+            ".write": "!data.exists() && newData.exists()",
+            ".validate": "$kind.matches(/^[0-9A-Za-z_]{1,64}$/) && $id.matches(/^[0-9a-f]{24}-[0-9A-Za-z]{1,40}-[0-9a-f]{6}$/) && newData.hasChildren(['kind', 'machine', 'ts']) && newData.child('kind').val() === $kind && newData.child('machine').isString() && $id.beginsWith(newData.child('machine').val() + '-')",
+            "kind": { ".validate": "newData.isString()" },
+            "machine": { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{24}$/)" },
+            "product": { ".validate": "newData.isString() && newData.val().length <= 64" },
+            "version": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "ts": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "detail": { ".validate": "newData.isString() && newData.val().length <= 12000" },
+            "$other": { ".validate": false }
+          }
+        }
+      },
+
+      "public": {
+        ".read": true,
+        ".write": false
+      },
+
+      "presence": {
+        "$keyhash": {
+          "$machine": {
+            ".read": false,
+            ".write": "newData.exists() && $keyhash.matches(/^[0-9a-f]{32}$/) && root.child('spectranox/licenses/' + $keyhash).exists()",
+            ".validate": "$machine.matches(/^[0-9a-f]{24}$/) && newData.hasChildren(['ts', 'version'])",
+            "ts": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "version": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "edition": { ".validate": "newData.isString() && newData.val().length <= 32" },
+            "mode": { ".validate": "newData.isString() && newData.val().length <= 32" },
+            "tier": { ".validate": "newData.isString() && newData.val().length <= 16" },
+            "live": { ".validate": "newData.isBoolean()" },
+            "scope": { ".validate": "newData.isString() && newData.val().matches(/^(ok|off|missing|none)$/)" },
+            "$other": { ".validate": false }
+          }
+        }
+      },
+
+      "remote": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+
+          "devices": {
+            "$machine": {
+              ".write": "auth != null && auth.uid === $uid && auth.token.machine === $machine && newData.exists()",
+              ".validate": "$machine.matches(/^[0-9a-f]{24}$/)",
+              "name": { ".validate": "newData.isString() && newData.val().length <= 80" },
+              "seen": { ".validate": "newData.isNumber()" },
+              "version": { ".validate": "newData.isString() && newData.val().length <= 40" },
+              "on": { ".validate": "newData.isBoolean()" },
+              "$other": { ".validate": false }
+            }
+          },
+
+          "sessions": {
+            "$machine": {
+              ".write": "auth != null && auth.uid === $uid && auth.token.machine === $machine",
+              ".validate": "$machine.matches(/^[0-9a-f]{24}$/)"
+            }
+          },
+
+          "done": {
+            "$machine": {
+              ".write": "auth != null && auth.uid === $uid && auth.token.machine === $machine",
+              ".validate": "$machine.matches(/^[0-9a-f]{24}$/)"
+            }
+          },
+
+          "inbox": {
+            "$machine": {
+              "$cid": {
+                ".write": "auth != null && auth.uid === $uid && auth.token.app === true && !data.exists() && newData.exists()",
+                ".validate": "$cid.matches(/^[0-9]{13}-[0-9a-f]{8}$/) && newData.hasChildren(['k', 'ts'])",
+                "k": { ".validate": "newData.isString() && newData.val().matches(/^(say|answer|stop)$/)" },
+                "ts": { ".validate": "newData.isNumber()" },
+                "sid": { ".validate": "newData.isString() && newData.val().length <= 32" },
+                "text": { ".validate": "newData.isString() && newData.val().length <= 4000" },
+                "ask": { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{8}$/)" },
+                "allow": { ".validate": "newData.isBoolean()" },
+                "$other": { ".validate": false }
+              }
+            }
+          }
+        }
+      },
+
+      "usage": {
+        ".read": false,
+        ".write": false
+      },
+
+      "gateway": {
+        ".read": false,
+        ".write": false
+      }
+    }
+  }
+}

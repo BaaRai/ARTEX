@@ -1,0 +1,5 @@
+tcp 127.0.0.1:11434 users:(("ollama",))
+tcp 127.0.0.1:5432 users:(("postgres",))
+tcp 127.0.0.1:8787 users:(("artex",))
+tcp 127.0.0.1:8788 users:(("artex",))
+tcp [::1]:5432 users:(("postgres",))

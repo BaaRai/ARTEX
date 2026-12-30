@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Spectranox Remote Control
+Comment=Keeps remote control working after you turned it on
+Exec=spectranox-chat --link
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

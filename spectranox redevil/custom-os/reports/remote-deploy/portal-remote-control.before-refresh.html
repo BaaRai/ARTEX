@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<title>Spectranox remote control</title>
+<!--
+  Remote control of a signed-in person's own Spectranox laptops. The laptop does the work; this
+  page shows the conversation and sends messages.
+
+  Design: the owner's reference of 2026-12-24. The contract is REMOTE-CONTROL.md of the OS project:
+  the same window.SPX_REMOTE and the same database paths as security/remote-web/index.html there.
+
+      window.SPX_REMOTE = { uid, customToken, db, devices: [{ machine, name, last_seen, blocked }],
+        firebase: { apiKey, authDomain, projectId, databaseURL },
+        person, logo, mark }          // optional: the person's name, two pictures as data: addresses
+
+  Set before this file's script runs. No secret is stored here. Every text from the database is put
+  in with textContent, never as HTML.
+-->
+<style>
+:root{--bg:#0b0f16;--side:#0e131c;--card:#141926;--card2:#111622;--line:#232a37;--text:#e8ecf4;--soft:#a9b3c4;--dim:#8792a6;
+  --blue:#2563f5;--sky:#6ea8ff;--sel:#16284a;--ok:#4ade9b;--okbg:#0d2a22;--bad:#ff7a86;--badbg:#431a24;--warn:#f5c069;
+  --sans:"DM Sans Variable","DM Sans","Segoe UI",system-ui,sans-serif;--mono:ui-monospace,"Cascadia Mono","JetBrains Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;font:15px/1.6 var(--sans);background:var(--bg);color:var(--text);display:grid;grid-template-rows:auto 1fr auto;overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+[hidden]{display:none!important}
+.dot{width:8px;height:8px;border-radius:50%;background:#5b667a;flex:none}
+.dot.on{background:var(--ok)}
+.ib{width:40px;height:40px;display:grid;place-items:center;border-radius:9px;color:var(--soft)}
+.ib:hover{background:#1a2130;color:#fff}
+.cut{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+/* top */
+#top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:56px;padding:0 14px 0 18px;border-bottom:1px solid var(--line);background:var(--side)}
+#top>div{display:flex;align-items:center;gap:8px;min-width:0}
+#top>div:last-child{justify-content:flex-end}
+#mk{width:30px;height:30px;margin-right:2px}
+#mk,.turn>img,.start img{mix-blend-mode:lighten}
+#logo{height:13px;width:auto;display:block}
+#logoText{font-weight:700;letter-spacing:.06em}
+#top .nm{font-weight:650;font-size:16px;padding-left:14px;margin-left:6px;border-left:1px solid var(--line)}
+#pick{position:relative;gap:9px!important;height:40px;padding:0 10px;border-radius:9px;color:var(--sky)}
+#pick:hover{background:#1a2130}
+#pick select{appearance:none;background:transparent;border:0;color:var(--text);font-weight:650;font-size:16px;padding:6px 26px 6px 0;max-width:280px;text-overflow:ellipsis;cursor:pointer;outline-offset:4px}
+#pick select:disabled{opacity:1;cursor:default;padding-right:0}
+#pick option{background:#141926;color:#fff}
+#pick .ch{position:absolute;right:12px;width:15px;height:15px;pointer-events:none;color:var(--dim)}
+#seen:empty{display:none}
+#seen{font:13px var(--mono);color:var(--dim);white-space:nowrap;padding-left:14px;border-left:1px solid var(--line)}
+
+/* columns */
+#cols{display:grid;grid-template-columns:276px minmax(0,1fr) 440px;min-height:0;position:relative}
+body.noside #cols{grid-template-columns:minmax(0,1fr) 440px}
+body.nopanel #cols{grid-template-columns:276px minmax(0,1fr)}
+body.noside.nopanel #cols{grid-template-columns:minmax(0,1fr)}
+body.noside #side,body.nopanel #panel{display:none}
+#side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;padding:20px 14px 0}
+#new{display:flex;align-items:center;gap:11px;width:100%;min-height:46px;padding:0 15px;border-radius:9px;background:var(--blue);color:#fff;font-weight:650}
+#new:hover{background:#3b75ff}
+#new:disabled{opacity:.45;cursor:default}
+#find{display:flex;align-items:center;gap:12px;margin:14px 0 0;padding:0 15px;color:var(--soft);border-radius:9px}
+#find:focus-within{background:#161d2a}
+#find input{flex:1;min-width:0;height:44px;background:none;border:0;outline:0}
+#find input::placeholder{color:var(--soft);opacity:1}
+#side h2{font-size:14px;font-weight:600;color:var(--dim);margin:14px 0 6px;padding:18px 8px 0;border-top:1px solid var(--line)}
+#groups{flex:1;overflow:auto;margin:0 -6px;padding:0 6px 16px;scrollbar-width:thin;scrollbar-color:#2b3445 transparent}
+.grp{margin-bottom:14px}
+.hd{display:flex;align-items:center;gap:10px;width:100%;min-height:42px;padding:0 8px;font-weight:650;border-radius:8px;text-align:left}
+.hd:hover{background:#161d2a}
+.hd svg:first-child{width:14px;height:14px;color:var(--dim);transition:transform .15s}
+.hd[aria-expanded=true] svg:first-child{transform:rotate(90deg)}
+.hd svg{color:var(--soft)}
+.hd .dot{margin-left:auto}
+.con{display:flex;align-items:center;gap:10px;width:100%;min-height:42px;padding:0 12px 0 40px;border-radius:8px;color:var(--soft);text-align:left;position:relative}
+.con:hover{background:#161d2a}
+.con small{margin-left:auto;font-size:12.5px;color:var(--dim);white-space:nowrap}
+.con.on{background:var(--sel);color:#fff}.con.on small{color:var(--sky)}
+.con .dot{position:absolute;left:19px;width:7px;height:7px;background:var(--sky)}
+.con.wait .dot{background:var(--warn)}
+.none{padding:6px 12px 6px 40px;font-size:13.5px;color:var(--dim)}
+#me{display:flex;align-items:center;gap:12px;padding:14px 4px;border-top:1px solid var(--line)}
+#me .av{width:40px;height:40px;border-radius:50%;background:#1f3d7a;display:grid;place-items:center;font-weight:700;font-size:14px;flex:none}
+#me b{display:block;font-weight:650;line-height:1.3}#me span span{font-size:13px;color:var(--dim)}
+
+/* conversation */
+#main{display:flex;flex-direction:column;min-width:0;min-height:0}
+#head{display:flex;align-items:center;gap:12px;min-height:60px;padding:0 26px;border-bottom:1px solid var(--line)}
+#head h1{font-size:18px;font-weight:650;margin:0;line-height:1.3}
+#stop{margin-left:auto;display:flex;align-items:center;gap:8px;height:40px;padding:0 14px;border-radius:9px;border:1px solid var(--line);color:var(--soft);font-weight:600}
+#stop:hover{color:#fff;background:#1a2130}
+#stop svg{width:14px;height:14px;fill:currentColor}
+#tell{padding:11px 26px;background:#2b210f;color:#ffe0a3;font-size:14px;border-bottom:1px solid #43351a}
+#tell.bad{background:#321720;color:#ffd3d8;border-color:#502431}
+#log{flex:1;overflow:auto;padding:28px 26px 20px;scrollbar-width:thin;scrollbar-color:#2b3445 transparent}
+#log>*{max-width:820px;margin-inline:auto}
+.start{min-height:100%;display:grid;align-content:center;justify-items:center;text-align:center;gap:14px;color:var(--soft)}
+.start img{width:52px;height:52px}
+.start h2{margin:0;font-size:24px;line-height:1.25;color:var(--text);font-weight:650}
+.start p{margin:0;max-width:40ch}
+.start .try{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:8px}
+.start .try button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);color:var(--soft)}
+.start .try button:hover{background:var(--card);color:#fff}
+.you{position:relative;background:var(--card);border-radius:12px;padding:16px 20px 16px 46px;margin-bottom:28px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px}
+.you::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:3px;background:var(--sky)}
+.you::after{content:">";position:absolute;left:20px;top:16px;font-family:var(--mono);color:var(--sky);font-weight:700}
+.you small{display:block;font-size:13px;color:var(--dim);margin-top:4px}
+.you.off{opacity:.65}
+.turn{display:grid;grid-template-columns:34px minmax(0,1fr);column-gap:14px;margin-bottom:30px}
+.turn>img,.turn>i{width:32px;height:32px}
+.turn .by{display:flex;align-items:baseline;gap:12px;min-height:32px;font-weight:650;font-size:16.5px}
+.turn .by time{font-size:13.5px;font-weight:400;color:var(--dim)}
+.say{overflow-wrap:anywhere;color:#dbe2ee;margin:4px 0 10px}
+.say p{margin:0 0 10px;white-space:pre-wrap}
+.say code{font:.88em var(--mono);background:#1a2130;border-radius:5px;padding:2px 6px}
+.say pre,.out{margin:0 0 12px;font:13px/1.65 var(--mono);background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:12px 14px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.copy{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 8px;margin-left:-8px;border-radius:8px;font-size:13px;color:var(--dim)}
+.copy:hover{color:#fff;background:#1a2130}.copy svg{width:16px;height:16px}
+.step{position:relative;display:flex;align-items:center;gap:14px;width:100%;min-height:46px;padding-right:6px;text-align:left;border-radius:8px}
+.step:hover{background:#131924}
+.step svg:first-child{width:22px;height:22px;color:var(--ok);background:var(--bg);z-index:1;border-radius:50%}
+.step+.step::before{content:"";position:absolute;left:10.5px;top:-13px;height:26px;width:1px;background:#2d3646}
+.step b{font-weight:650;white-space:nowrap}
+.step span{font:13.5px var(--mono);color:var(--soft)}
+.step svg:last-child{margin-left:auto;width:16px;height:16px;color:var(--dim)}
+.step.no svg:first-child{color:var(--bad)}.step.wait svg:first-child{color:var(--warn)}
+.say+.step,.memo+.step{margin-top:4px}.step+.say,.step+.memo,.askbox+.say{margin-top:14px}
+.memo{font-size:14px;color:var(--dim);margin:4px 0}
+.askbox{margin:10px 0 14px 36px;border:1px solid #3a4a6b;background:#121a2b;border-radius:11px;padding:16px 18px}
+.askbox p{margin:0 0 4px}.askbox .out{margin:10px 0 14px}
+.two{display:flex;gap:12px}
+.two button{min-height:46px;border-radius:9px;font-weight:650;padding:0 20px;display:flex;align-items:center;justify-content:center;gap:9px}
+.two .n{border:1px solid #333d50;background:#161c28;color:#dbe2ee;flex:1}.two .n:hover{background:#202838}
+.two .y{background:var(--blue);color:#fff;flex:1.8}.two .y:hover{background:#3b75ff}
+.busy{display:flex;align-items:center;gap:12px;color:var(--soft);padding-left:48px;margin-bottom:20px}
+.busy i{width:9px;height:9px;border-radius:50%;background:var(--sky);animation:b 1.3s ease-in-out infinite}
+@keyframes b{50%{opacity:.25;transform:scale(.7)}}
+
+/* composer */
+#box{margin:0 26px 22px;max-width:820px;width:calc(100% - 52px);align-self:center;border:1px solid #35507f;border-radius:14px;background:var(--card2);padding:14px 14px 12px 18px}
+#box:focus-within{border-color:var(--sky)}
+#box .l{display:flex;gap:11px;align-items:flex-start}
+#box .l>span{font:700 16px/26px var(--mono);color:var(--sky)}
+#in{flex:1;min-width:0;resize:none;background:none;border:0;outline:0;font-size:16px;line-height:26px;height:52px;max-height:180px;padding:0}
+#in::placeholder{color:var(--dim);opacity:1}
+#box .r{display:flex;align-items:center;gap:16px;margin-top:8px;font-size:14px;color:var(--soft)}
+#box .r span{display:flex;align-items:center;gap:8px}
+#box .r span svg{color:var(--sky)}
+#box .r .w{margin-left:auto}
+#send{width:44px;height:44px;border-radius:10px;background:var(--blue);color:#fff;display:grid;place-items:center;flex:none}
+#send:hover{background:#3b75ff}#send:disabled{background:#1c2636;color:#6d7a90;cursor:default}
+#send svg{width:20px;height:20px;stroke-width:2.1}
+
+/* results */
+#panel{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--bg)}
+#panel .ph{display:flex;align-items:center;gap:11px;min-height:60px;padding:0 12px 0 22px;border-bottom:1px solid var(--line)}
+#panel .ph h2{display:flex;align-items:center;gap:11px;align-self:stretch;margin:0 0 -1px;font-size:16.5px;font-weight:650;border-bottom:2px solid var(--sky);padding-right:14px}
+#panel .ph h2 svg{color:var(--sky)}
+#count{background:#262e3d;border-radius:7px;min-width:26px;padding:1px 7px;text-align:center;font-size:14px}
+#panel .ph .ib{margin-left:auto}
+#cards{flex:1;overflow:auto;padding:20px 22px;scrollbar-width:thin;scrollbar-color:#2b3445 transparent}
+.card{border:1px solid var(--line);border-radius:11px;overflow:hidden;margin-bottom:18px;background:var(--card2)}
+.card.lit{border-color:var(--sky)}
+.card>button{display:flex;align-items:center;gap:11px;width:100%;min-height:50px;padding:0 14px;background:var(--card);text-align:left;font:14px var(--mono)}
+.card>button svg{color:var(--sky)}
+.card>button svg:first-child{width:15px;height:15px;color:var(--dim);transition:transform .15s}
+.card>button[aria-expanded=true] svg:first-child{transform:rotate(90deg)}
+.card>button time{margin-left:auto;font:13px var(--sans);color:var(--dim)}
+.card .arg{font:13px/1.6 var(--mono);color:#8fb6f5;background:#101d33;padding:8px 16px;overflow-wrap:anywhere;white-space:pre-wrap}
+.card pre{margin:0;padding:10px 0;font:13px/1.75 var(--mono);max-height:340px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:#d5dce8;scrollbar-width:thin;scrollbar-color:#2b3445 transparent}
+.card pre span{display:block;padding:0 16px;min-height:1.75em}
+.card pre .add{background:var(--okbg);color:var(--ok)}.card pre .del{background:var(--badbg);color:var(--bad)}.card pre .at{background:#101d33;color:#8fb6f5}
+.quiet{color:var(--dim);text-align:center;padding:60px 20px}
+#sum{display:flex;align-items:center;gap:12px;margin:0 22px;padding:16px 0;font-weight:650}
+#sum svg{color:var(--ok);width:22px;height:22px}
+#sum time{margin-left:auto;font:400 13px var(--mono);color:var(--dim)}
+#rev{border-top:1px solid var(--line);margin:0 22px;padding:16px 0 22px}
+#rev h3{margin:0 0 4px;font-size:16px;font-weight:650}#rev p{margin:0 0 14px;color:var(--soft);overflow-wrap:anywhere}
+
+/* bottom */
+#foot{display:flex;align-items:center;gap:26px;height:36px;padding:0 20px;border-top:1px solid var(--line);background:var(--side);font-size:13.5px;color:var(--soft)}
+#foot span{display:flex;align-items:center;gap:9px;white-space:nowrap}
+#foot svg{width:16px;height:16px}
+#foot .e{margin-left:auto}
+#foot code{font:13px var(--mono)}
+#scrim{display:none;position:absolute;inset:0;background:rgba(3,6,12,.62);z-index:4}
+
+/* Below 1240 the results, and below 820 the conversations, slide over the page. */
+@media (max-width:1239px){
+  #logo,#logoText{display:none}
+  #pick select{max-width:220px}
+  #cols,body.noside #cols,body.nopanel #cols,body.noside.nopanel #cols{grid-template-columns:260px minmax(0,1fr)}
+  body.noside #cols,body.noside.nopanel #cols{grid-template-columns:minmax(0,1fr)}
+  #panel,body.nopanel #panel{display:flex;position:absolute;z-index:5;inset:0 0 0 auto;width:min(480px,100%);visibility:hidden;transform:translateX(100%);transition:transform .2s,visibility .2s}
+  body.showpanel #panel{visibility:visible;transform:none}
+  body.showpanel #scrim{display:block}
+}
+@media (max-width:819px){
+  body{font-size:15.5px}
+  #cols,body.noside #cols,body.nopanel #cols,body.noside.nopanel #cols{grid-template-columns:minmax(0,1fr)}
+  #side,body.noside #side{display:flex;position:absolute;z-index:5;inset:0 auto 0 0;width:min(320px,88%);visibility:hidden;transform:translateX(-100%);transition:transform .2s,visibility .2s}
+  body.showside #side{visibility:visible;transform:none}
+  body.showside #scrim{display:block}
+  #top{grid-template-columns:auto minmax(0,1fr) auto;padding:0 6px;gap:4px}
+  #mk,#logo,#logoText,#top .nm,#seen,#foot{display:none}
+  #pick{justify-content:center;padding:0 4px}
+  #pick select{max-width:100%;min-width:0}
+  #head{padding:0 18px;min-height:54px}#head h1{font-size:17px}
+  #tell{padding:11px 18px}
+  #log{padding:20px 16px 14px}
+  .turn{display:block}.turn>img,.turn>i{float:left;width:28px;height:28px;margin-right:11px}
+  .askbox{margin-left:0}.busy{padding-left:4px}
+  .step{flex-wrap:nowrap}
+  #box{margin:0 12px 12px;width:calc(100% - 24px)}
+  #cards{padding:16px}#sum,#rev{margin-inline:16px}
+  #box .r{gap:12px}#box .r .w b{display:none}
+}
+@media (max-width:360px){#box .r .s b{display:none}}
+@media (max-height:560px){#log{padding-top:14px}#in{height:26px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style></head>
+<body>
+<header id="top">
+  <div>
+    <button class="ib" id="back" aria-label="Back to Security OS" title="Back to Security OS"><svg viewBox="0 0 24 24"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button>
+    <img id="mk" alt="" hidden><img id="logo" alt="Spectranox" hidden><span id="logoText">SPECTRANOX</span>
+    <span class="nm">Remote</span>
+    <button class="ib" id="tSide" aria-label="Show or hide conversations" title="Conversations"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9.5 4v16"/></svg></button>
+  </div>
+  <div id="pick"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.6"/><path d="M3 19h18"/></svg>
+    <select id="lap" aria-label="Laptop"></select><svg class="ch" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+  <div><span id="seen"></span>
+    <button class="ib" id="tPanel" aria-label="Show or hide results" title="Results"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M14.5 4v16"/></svg></button></div>
+</header>
+<script>
+/* First, so that leaving works even when the libraries below do not load. */
+document.getElementById('back').onclick=function(){parent.postMessage('spectranox-remote:back','*')}
+</script>
+<div id="cols">
+  <div id="scrim"></div>
+  <aside id="side" aria-label="Conversations">
+    <button id="new" disabled><svg viewBox="0 0 24 24"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.8a1.9 1.9 0 0 1 2.7 2.7L12.5 14.2 9 15l.8-3.5z"/></svg>New conversation</button>
+    <label id="find"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg><input id="q" type="search" placeholder="Search" aria-label="Search conversations" autocomplete="off"></label>
+    <h2>Recent conversations</h2>
+    <nav id="groups"></nav>
+    <div id="me"><span class="av" id="av"></span><span class="cut"><b class="cut" id="who"></b><span id="acc">Signing in</span></span></div>
+  </aside>
+  <main id="main">
+    <div id="head"><h1 class="cut" id="title">New conversation</h1><button id="stop" hidden><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Stop</button></div>
+    <div id="tell" role="status" hidden></div>
+    <div id="log" aria-live="polite"></div>
+    <div id="box">
+      <div class="l"><span aria-hidden="true">&gt;</span><textarea id="in" maxlength="4000" placeholder="Ask Spectranox to do something" aria-label="Message to the laptop" disabled></textarea></div>
+      <div class="r"><span class="s"><svg viewBox="0 0 24 24"><path d="M12 3l7 2.6V11c0 4.8-3 8-7 10-4-2-7-5.2-7-10V5.6z"/><path d="M9 11.8l2.2 2.2L15.2 10"/></svg><b style="font-weight:400">Asks before risky steps</b></span>
+        <span class="w"><i class="dot" id="wd"></i><b style="font-weight:400" id="ws">Offline</b></span>
+        <button id="send" aria-label="Send" disabled><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></div>
+    </div>
+  </main>
+  <aside id="panel" aria-label="Results">
+    <div class="ph"><h2><svg viewBox="0 0 24 24"><path d="M5 7l4.5 5L5 17M12.5 17H19"/></svg>Results <span id="count">0</span></h2><button class="ib" id="xPanel" aria-label="Close results"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div id="cards"></div>
+    <div id="sum" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span></span><time></time></div>
+    <div id="rev" hidden><h3>Your permission is needed</h3><p></p><div class="two"><button class="n">Deny</button><button class="y"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Allow</button></div></div>
+  </aside>
+</div>
+<footer id="foot"><span><i class="dot" id="cd"></i><b style="font-weight:400" id="cs">Connecting</b></span><span id="ver"></span>
+  <span class="e"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg>Enter to send, Shift Enter for a new line</span></footer>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+<script>
+(function(){
+  const R=window.SPX_REMOTE, $=s=>document.querySelector(s), B=document.body.classList;
+  const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+  const NS='http://www.w3.org/2000/svg';
+  const IC={chev:'M9 6l6 6-6 6',ok:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12.2l2.4 2.4 4.6-4.8',no:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6',
+    wait:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5V12l3 2',lap:'M5 6.5A1.5 1.5 0 0 1 6.5 5h11A1.5 1.5 0 0 1 19 6.5V15H5zM3 19h18',
+    term:'M5 7l4.5 5L5 17M12.5 17H19',copy:'M9 9h11v11H9zM15 9V4H4v11h5',yes:'M5 12.5l4.5 4.5L19 7.5'};
+  const ic=n=>{const s=document.createElementNS(NS,'svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('aria-hidden','true');const p=document.createElementNS(NS,'path');p.setAttribute('d',IC[n]);s.appendChild(p);return s};
+  const narrow=()=>innerWidth<820, over=()=>innerWidth<1240;
+
+  /* -- frame -- */
+  const pic=v=>typeof v==='string'&&v.startsWith('data:image/')?v:'';
+  if(R&&pic(R.logo)){$('#logo').src=R.logo;$('#logo').hidden=false;$('#logoText').hidden=true}
+  if(R&&pic(R.mark)){$('#mk').src=R.mark;$('#mk').hidden=false}
+  const mark=()=>{if(R&&pic(R.mark)){const i=el('img');i.src=R.mark;i.alt='';return i}return el('i')};
+  const person=(R&&R.person||'').trim()||'Your account';
+  $('#who').textContent=person;$('#av').textContent=person.split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
+  const shut=()=>B.remove('showside','showpanel');
+  $('#tSide').onclick=()=>{if(narrow()){B.remove('showpanel');B.toggle('showside')}else B.toggle('noside')};
+  $('#tPanel').onclick=()=>{if(over()){B.remove('showside');B.toggle('showpanel')}else B.toggle('nopanel')};
+  $('#xPanel').onclick=()=>over()?shut():B.add('nopanel');
+  $('#scrim').onclick=shut;
+  addEventListener('keydown',e=>{if(e.key==='Escape')shut()});
+
+  let told='';                                        // what the last message came back with
+  function tell(){
+    const d=live[mac]||{}, t=$('#tell');
+    const off=mac&&!online(d)?(d.on===false?'Remote control is off on this laptop. Turn it on there to continue.':'This laptop is offline. A message only runs if it comes back within 10 minutes.'):'';
+    t.textContent=told||off;t.className=told?'bad':'';t.hidden=!(told||off);
+  }
+  function fail(t){$('#cd').className='dot';$('#cs').textContent='Not connected';$('#acc').textContent='Not connected';
+    const s=el('div','start');s.append(mark(),el('h2','','Not connected'),el('p','',t));$('#log').replaceChildren(s)}
+
+  if(!R||!R.firebase||!R.customToken){fail('Open this page from your account on the Spectranox website.');return}
+  if(!window.firebase){fail('The connection library did not load. Check your internet connection and open this page again.');return}
+
+  firebase.initializeApp(R.firebase);
+  const db=firebase.database(), at=p=>db.ref('spectranox/remote/'+R.uid+'/'+p);
+  const HEX=/^[0-9a-f]{24}$/;
+  let live={}, all={}, mac=null, sid=null, making=null, asked={}, lit=null, open={}, shutCards={}, sending=null, drawn='';
+  const online=d=>!!d&&d.on!==false&&d.seen&&Date.now()/1000-d.seen<150;
+  const blocked=m=>(R.devices||[]).some(d=>d.machine===m&&d.blocked);
+  const laps=()=>{const m=[...new Set([...(R.devices||[]).map(d=>d.machine),...Object.keys(live)])].filter(x=>HEX.test(x)&&!blocked(x));return m.sort((a,b)=>(online(live[b])?1:0)-(online(live[a])?1:0))};
+  const lname=m=>(live[m]&&live[m].name)||((R.devices||[]).find(d=>d.machine===m)||{}).name||'Laptop';
+  const ago=s=>{const d=Math.max(0,Date.now()/1000-s);return d<60?'now':d<3600?Math.floor(d/60)+' min':d<86400?Math.floor(d/3600)+' h':Math.floor(d/86400)+' d'};
+  const clock=s=>s?new Date(s*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
+  const nice=n=>{const s=String(n||'step').replace(/[_-]+/g,' ').trim();return s.charAt(0).toUpperCase()+s.slice(1)};
+  const args=a=>{try{const o=JSON.parse(a);if(o&&typeof o==='object')return Object.values(o).map(v=>typeof v==='object'?JSON.stringify(v):String(v)).join(' ')}catch(e){}return String(a||'')};
+
+  firebase.auth().signInWithCustomToken(R.customToken).then(()=>{
+    $('#acc').textContent='Signed in';
+    db.ref('.info/connected').on('value',s=>{const y=s.val()===true;$('#cd').className='dot'+(y?' on':'');$('#cs').textContent=y?'Connected':'Connecting'});
+    at('devices').on('value',s=>{live=s.val()||{};if(!mac)pick(laps()[0]);else side();watch();state()},()=>fail('Your conversations could not be opened. Sign in again on the website, then open this page.'));
+    setInterval(()=>{side();state()},20000);
+  }).catch(()=>fail('Your sign-in has ended. Go back and open remote control again.'));
+
+  /* -- the laptop's conversations -- */
+  const watching={};
+  function watch(){laps().forEach(m=>{if(watching[m])return;watching[m]=1;at('sessions/'+m).on('value',s=>{all[m]=s.val()||{};
+    if(making&&making.m===m){const n=Object.keys(all[m]).filter(k=>!making.had.includes(k)&&all[m][k].meta);if(n.length&&mac===m&&!sid){sid=n[0];making=null}}
+    side();draw()})})}
+  const list=m=>Object.keys(all[m]||{}).map(k=>({sid:k,...((all[m][k]||{}).meta||{})})).filter(s=>s.created||s.title).sort((a,b)=>(b.updated||0)-(a.updated||0));
+
+  function pick(m){mac=m||null;sid=null;making=null;told='';sending=null;if(m){open[m]=true}side();draw(true);state()}
+  function show(m,s){mac=m;sid=s;making=null;told='';sending=null;lit=null;shut();side();draw(true);state()}
+  function side(){
+    const L=laps(), q=$('#q').value.trim().toLowerCase(), sel=$('#lap');
+    const key=JSON.stringify(L.map(m=>[m,lname(m)]));
+    if(sel.dataset.k!==key){sel.dataset.k=key;sel.replaceChildren(...(L.length?L.map(m=>{const o=el('option','',lname(m));o.value=m;return o}):[el('option','','No laptop yet')]))}
+    if(mac)sel.value=mac;sel.disabled=L.length<2;$('#pick .ch').style.display=L.length<2?'none':'';
+    const box=$('#groups'), y=box.scrollTop;
+    box.replaceChildren(...L.map(m=>{
+      const g=el('div','grp'), h=el('button','hd'), up=online(live[m]), on=q?true:!!open[m];
+      h.setAttribute('aria-expanded',on);h.append(ic('chev'),ic('lap'),el('span','cut',lname(m)));
+      const d=el('i','dot'+(up?' on':''));d.title=up?'Online':'Offline';h.append(d);h.onclick=()=>{open[m]=!open[m];side()};g.append(h);
+      if(on){const rows=list(m).filter(s=>!q||String(s.title||'').toLowerCase().includes(q));
+        rows.forEach(s=>{const c=el('button','con'+(s.sid===sid&&m===mac?' on':'')+(s.state==='waiting'?' wait':''));
+          if(s.state==='working'||s.state==='waiting'||(s.sid===sid&&m===mac))c.append(el('i','dot'));
+          c.append(el('span','cut',s.title||'New conversation'),el('small','',s.state==='waiting'?'waiting':s.updated?ago(s.updated):''));c.onclick=()=>show(m,s.sid);g.append(c)});
+        if(!rows.length)g.append(el('div','none',q?'Nothing found':'No conversations yet'))}
+      return g}));
+    if(!L.length)box.append(el('div','none','No laptop yet'));
+    box.scrollTop=y;
+  }
+  function state(){
+    const d=live[mac]||{}, up=online(d), can=!!mac;
+    $('#wd').className='dot'+(up?' on':'');$('#ws').textContent=!mac?'No laptop':up?'Laptop online':'Laptop offline';
+    $('#seen').textContent=!mac||up?'':d.seen?'seen '+ago(d.seen).replace('now','just now')+(d.seen&&Date.now()/1000-d.seen>=60?' ago':''):'offline';
+    $('#ver').textContent=mac&&d.version?'Security OS '+d.version:'';
+    $('#new').disabled=!can;$('#in').disabled=!can;$('#send').disabled=!can||!$('#in').value.trim();tell();
+  }
+
+  /* -- the conversation -- */
+  function rich(text){                                 // `code`, **bold** and ``` blocks; everything else stays text
+    const box=el('div','say');
+    String(text||'').split(/```[^\n]*\n?/).forEach((part,i)=>{
+      if(i%2){box.append(el('pre','',part.replace(/\n$/,'')));return}
+      part.split(/\n{2,}/).forEach(p=>{if(!p.trim())return;const e=el('p');
+        p.trim().split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).forEach(b=>e.append(/^`.+`$/.test(b)?el('code','',b.slice(1,-1)):/^\*\*.+\*\*$/.test(b)?el('b','',b.slice(2,-2)):b));box.append(e)})});
+    return box}
+  function copy(text){const b=el('button','copy');b.append(ic('copy'),el('span','','Copy'));
+    b.onclick=()=>{const t=el('textarea');t.value=text;t.style.cssText='position:fixed;opacity:0';document.body.append(t);t.select();let k=false;try{k=document.execCommand('copy')}catch(e){}t.remove();b.lastChild.textContent=k?'Copied':'Could not copy';setTimeout(()=>b.lastChild.textContent='Copy',1600)};return b}
+  function pair(it){const w=el('div','two'), n=el('button','n','Deny'), y=el('button','y');y.append(ic('yes'),'Allow');n.onclick=()=>answer(it.ask,false);y.onclick=()=>answer(it.ask,true);w.append(n,y);return w}
+  function rowOf(n,icon,cls,name,arg){const b=el('button','step'+(cls?' '+cls:''));b.append(ic(icon),el('b','',nice(name)),el('span','cut',args(arg)),ic('chev'));b.onclick=()=>reveal(n);return b}
+  function reveal(n){lit=n;delete shutCards[n];if(over()){B.remove('showside');B.add('showpanel')}else B.remove('nopanel');cards();const c=document.querySelector('.card[data-n="'+n+'"]');if(c)c.scrollIntoView({block:'nearest'})}
+
+  let items=[], pending=null;
+  function draw(jump){
+    const s=(mac&&sid&&(all[mac]||{})[sid])||null, meta=(s&&s.meta)||{};
+    items=s?Object.keys(s.items||{}).map(Number).sort((a,b)=>a-b).filter(n=>s.items[n]).map(n=>({n,...s.items[n]})):[];
+    const said={};items.forEach(i=>{if(i.t==='answer')said[i.ask]=i.allow===true});
+    pending=[...items].reverse().find(i=>i.t==='ask'&&!(i.ask in said)&&!(i.ask in asked)&&meta.state!=='idle')||null;
+    if(sending&&items.some(i=>i.t==='user'&&i.from==='remote'&&i.text===sending.text&&i.ts>=sending.ts-5))sending=null;
+    $('#title').textContent=sid?meta.title||'New conversation':'New conversation';
+    $('#stop').hidden=!(sid&&(meta.state==='working'||meta.state==='waiting'));
+    const sig=JSON.stringify([mac,sid,items.length,items.length&&items[items.length-1].n,meta.state,pending&&pending.ask,sending,Object.keys(asked).length]);
+    if(sig===drawn&&!jump)return;drawn=sig;
+    const log=$('#log'), low=jump||log.scrollHeight-log.scrollTop-log.clientHeight<120, y=log.scrollTop, out=[];
+    let turn=null;const body=ts=>{if(!turn){const g=el('div','turn'), b=el('div');const by=el('div','by','Spectranox AI');by.append(el('time','',clock(ts)));b.append(by);g.append(mark(),b);out.push(g);turn=b}return turn};
+    items.forEach((i,k)=>{
+      const last=!items.slice(k+1).some((x,j,a)=>x.t!=='user'&&!a.slice(0,j).some(y=>y.t==='user'));
+      if(i.t==='user'){turn=null;const u=el('div','you',i.text||'');if(i.from!=='remote')u.append(el('small','','Typed on the laptop'));out.push(u)}
+      else if(i.t==='ai'){body(i.ts).append(rich(i.text));if(last&&meta.state!=='working')turn.append(copy(i.text||''))}
+      else if(i.t==='note')body(i.ts).append(el('div','memo',i.text||''));
+      else if(i.t==='tool')body(i.ts).append(rowOf(i.n,'ok','',i.name,i.args));
+      else if(i.t==='ask'){
+        if(pending&&i.ask===pending.ask){body(i.ts).append(rowOf(i.n,'wait','wait',i.name,i.args));
+          const a=el('div','askbox');a.append(el('p','',i.why||'This step needs your permission.'),el('div','out',(i.name||'')+' '+args(i.args)),pair(i));body(i.ts).append(a)}
+        else{const y=i.ask in said?said[i.ask]:asked[i.ask];body(i.ts).append(el('div','memo',(y===true?'Allowed: ':y===false?'Not allowed: ':'No answer was given: ')+nice(i.name).toLowerCase()+' '+args(i.args)))}}
+    });
+    if(sending){turn=null;out.push(el('div','you off',sending.text))}
+    if(sending||meta.state==='working'){const w=el('div','busy');w.append(el('i'),el('span','',sending?(online(live[mac])?'Sending to your laptop':'Waiting for your laptop'):'Working on your laptop'));out.push(w)}
+    if(!out.length)out.push(hello());
+    log.replaceChildren(...out);if(low)log.scrollTop=log.scrollHeight;else log.scrollTop=y;
+    cards();
+  }
+  function hello(){const s=el('div','start');
+    if(!mac){s.append(mark(),el('h2','','Turn on remote control first'),el('p','','Open Settings in Spectranox on your laptop and turn on remote control. The laptop then appears here.'));return s}
+    s.append(mark(),el('h2','','What should your laptop do?'),el('p','','It works on '+lname(mac)+' and asks you before risky steps.'));
+    const t=el('div','try');['Check this laptop for updates','List the open ports on this laptop'].forEach(x=>{const b=el('button','',x);b.onclick=()=>{$('#in').value=x;size();state();$('#in').focus()};t.append(b)});s.append(t);return s}
+
+  /* -- results -- */
+  function cards(){
+    const tools=items.filter(i=>i.t==='tool');$('#count').textContent=tools.length;
+    const box=$('#cards'), y=box.scrollTop;
+    box.replaceChildren(...tools.map((i,k)=>{
+      const c=el('div','card'+(lit===i.n?' lit':'')), h=el('button'), on=!shutCards[i.n];c.dataset.n=i.n;h.setAttribute('aria-expanded',on);
+      h.append(ic('chev'),ic('term'),el('span','cut',i.name||'step'),el('time','',clock(i.ts)));h.onclick=()=>{shutCards[i.n]=on;cards()};c.append(h);
+      if(on){const a=args(i.args);if(a)c.append(el('div','arg',a));
+        const p=el('pre'), T=String(i.text||'').replace(/\n+$/,'')||'No output', diff=/^@@ .*@@/m.test(T);
+        T.split('\n').forEach(l=>p.append(el('span',!diff?'':/^@@/.test(l)?'at':/^\+(?!\+\+ )/.test(l)?'add':/^-(?!-- )/.test(l)?'del':'',l)));c.append(p)}
+      return c}));
+    if(!tools.length)box.append(el('div','quiet','What each step finds appears here.'));
+    box.scrollTop=y;
+    $('#sum').hidden=!tools.length||!!pending;$('#sum span').textContent=tools.length+(tools.length===1?' step finished':' steps finished');$('#sum time').textContent=tools.length?clock(tools[tools.length-1].ts):'';
+    const r=$('#rev');r.hidden=!pending;if(pending){r.querySelector('p').textContent=nice(pending.name)+' '+args(pending.args);r.querySelector('.n').onclick=()=>answer(pending.ask,false);r.querySelector('.y').onclick=()=>answer(pending.ask,true)}
+  }
+
+  /* -- messages to the laptop -- */
+  const WHY={'too old':'The laptop came back too late, so your message was not run. Send it again.',busy:'The laptop is still working. Wait for it to finish, or stop it.'};
+  function post(msg){
+    const m=mac, id=String(Date.now()).padStart(13,'0')+'-'+[...crypto.getRandomValues(new Uint8Array(4))].map(b=>b.toString(16).padStart(2,'0')).join('');
+    const res=at('done/'+m+'/'+id), on=s=>{const v=s.val();if(!v)return;res.off('value',on);if(v.ok===false&&m===mac){told=WHY[v.why]||'The laptop did not accept that. Please try again.';sending=null;if(msg.ask)delete asked[msg.ask];draw();state()}};
+    res.on('value',on);setTimeout(()=>res.off('value',on),660000);
+    return at('inbox/'+m+'/'+id).set({ts:Math.floor(Date.now()/1000),...msg}).catch(()=>{res.off('value',on);if(msg.ask)delete asked[msg.ask];sending=null;told='That could not be sent. Check your connection and try again.';draw();state()})}
+  function answer(ask,allow){if(ask in asked)return;asked[ask]=allow;told='';post({k:'answer',sid:sid||'',ask,allow});draw();state()}
+  function size(){const i=$('#in');i.style.height='auto';i.style.height=Math.min(180,Math.max(i.scrollHeight,innerHeight<560?26:52))+'px'}
+  function send(){const t=$('#in').value.trim();if(!t||!mac)return;told='';
+    sending={text:t,ts:Math.floor(Date.now()/1000)};if(!sid)making={m:mac,had:Object.keys(all[mac]||{})};
+    $('#in').value='';size();post({k:'say',sid:sid||'new',text:t});draw(true);state()}
+  $('#send').onclick=send;
+  $('#in').oninput=()=>{size();state()};
+  $('#in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}};
+  $('#stop').onclick=()=>{if(sid)post({k:'stop',sid})};
+  $('#new').onclick=()=>{shut();pick(mac);$('#in').focus()};
+  $('#lap').onchange=e=>pick(e.target.value);
+  $('#q').oninput=side;
+  side();draw();state();
+})();
+</script>
+</body></html>

@@ -1,0 +1,475 @@
+{"request": "open internet browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "open clock", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "open browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "open Firefox", "plan": {"action": "open_app", "value": "firefox"}}
+{"request": "open music player", "plan": {"action": "open_app", "value": "music player"}}
+{"request": "open LibreOffice", "plan": {"action": "open_app", "value": "libreoffice"}}
+{"request": "can you start settings please", "plan": {"action": "open_app", "value": "settings"}}
+{"request": "can you start text editor please", "plan": {"action": "open_app", "value": "text editor"}}
+{"request": "can you start notepad please", "plan": {"action": "open_app", "value": "notepad"}}
+{"request": "can you start clock please", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "can you start web browser please", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "can you start Firefox please", "plan": {"action": "open_app", "value": "firefox"}}
+{"request": "let's launch calendar", "plan": {"action": "open_app", "value": "calendar"}}
+{"request": "let's launch Thunderbird", "plan": {"action": "open_app", "value": "thunderbird"}}
+{"request": "let's launch file manager", "plan": {"action": "open_app", "value": "file manager"}}
+{"request": "let's launch VLC", "plan": {"action": "open_app", "value": "vlc"}}
+{"request": "let's launch clock", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "let's launch calculator", "plan": {"action": "open_app", "value": "calculator"}}
+{"request": "please bring up Thunderbird", "plan": {"action": "open_app", "value": "thunderbird"}}
+{"request": "please bring up notepad", "plan": {"action": "open_app", "value": "notepad"}}
+{"request": "please bring up settings", "plan": {"action": "open_app", "value": "settings"}}
+{"request": "please bring up browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "please bring up calculator", "plan": {"action": "open_app", "value": "calculator"}}
+{"request": "please bring up web browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "run my Thunderbird", "plan": {"action": "open_app", "value": "thunderbird"}}
+{"request": "run my clock", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "run my Paint", "plan": {"action": "open_app", "value": "paint"}}
+{"request": "run my VLC", "plan": {"action": "open_app", "value": "vlc"}}
+{"request": "run my Chrome", "plan": {"action": "open_app", "value": "chrome"}}
+{"request": "run my camera", "plan": {"action": "open_app", "value": "camera"}}
+{"request": "get Thunderbird running", "plan": {"action": "open_app", "value": "thunderbird"}}
+{"request": "get music player running", "plan": {"action": "open_app", "value": "music player"}}
+{"request": "get Paint running", "plan": {"action": "open_app", "value": "paint"}}
+{"request": "get file manager running", "plan": {"action": "open_app", "value": "file manager"}}
+{"request": "get web browser running", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "get LibreOffice running", "plan": {"action": "open_app", "value": "libreoffice"}}
+{"request": "I'd like to use the clock app", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "I'd like to use the Paint app", "plan": {"action": "open_app", "value": "paint"}}
+{"request": "I'd like to use the LibreOffice app", "plan": {"action": "open_app", "value": "libreoffice"}}
+{"request": "I'd like to use the Chrome app", "plan": {"action": "open_app", "value": "chrome"}}
+{"request": "I'd like to use the internet browser app", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "I'd like to use the VLC app", "plan": {"action": "open_app", "value": "vlc"}}
+{"request": "start the web browser for me", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "start the Chrome for me", "plan": {"action": "open_app", "value": "chrome"}}
+{"request": "start the calendar for me", "plan": {"action": "open_app", "value": "calendar"}}
+{"request": "start the browser for me", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "start the text editor for me", "plan": {"action": "open_app", "value": "text editor"}}
+{"request": "start the Firefox for me", "plan": {"action": "open_app", "value": "firefox"}}
+{"request": "could you pull up Chrome", "plan": {"action": "open_app", "value": "chrome"}}
+{"request": "could you pull up browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "could you pull up calculator", "plan": {"action": "open_app", "value": "calculator"}}
+{"request": "could you pull up settings", "plan": {"action": "open_app", "value": "settings"}}
+{"request": "could you pull up web browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "could you pull up Thunderbird", "plan": {"action": "open_app", "value": "thunderbird"}}
+{"request": "opn browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "opn camera", "plan": {"action": "open_app", "value": "camera"}}
+{"request": "opn music player", "plan": {"action": "open_app", "value": "music player"}}
+{"request": "opn Paint", "plan": {"action": "open_app", "value": "paint"}}
+{"request": "opn clock", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "opn Thunderbird", "plan": {"action": "open_app", "value": "thunderbird"}}
+{"request": "switch to clock", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "switch to camera", "plan": {"action": "open_app", "value": "camera"}}
+{"request": "switch to web browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "switch to file manager", "plan": {"action": "open_app", "value": "file manager"}}
+{"request": "switch to calculator", "plan": {"action": "open_app", "value": "calculator"}}
+{"request": "switch to text editor", "plan": {"action": "open_app", "value": "text editor"}}
+{"request": "fire up my Firefox", "plan": {"action": "open_app", "value": "firefox"}}
+{"request": "fire up my Paint", "plan": {"action": "open_app", "value": "paint"}}
+{"request": "fire up my clock", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "fire up my VLC", "plan": {"action": "open_app", "value": "vlc"}}
+{"request": "fire up my camera", "plan": {"action": "open_app", "value": "camera"}}
+{"request": "fire up my browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "i need music player", "plan": {"action": "open_app", "value": "music player"}}
+{"request": "i need clock", "plan": {"action": "open_app", "value": "clock"}}
+{"request": "i need settings", "plan": {"action": "open_app", "value": "settings"}}
+{"request": "i need LibreOffice", "plan": {"action": "open_app", "value": "libreoffice"}}
+{"request": "i need web browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "i need notepad", "plan": {"action": "open_app", "value": "notepad"}}
+{"request": "open the Thunderbird window", "plan": {"action": "open_app", "value": "thunderbird"}}
+{"request": "open the file manager window", "plan": {"action": "open_app", "value": "file manager"}}
+{"request": "open the internet browser window", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "open the browser window", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "open the camera window", "plan": {"action": "open_app", "value": "camera"}}
+{"request": "open the settings window", "plan": {"action": "open_app", "value": "settings"}}
+{"request": "open Vimeo", "plan": {"action": "visit", "value": "vimeo.com"}}
+{"request": "open openstreetmap.org", "plan": {"action": "visit", "value": "openstreetmap.org"}}
+{"request": "open xkcd.com", "plan": {"action": "visit", "value": "xkcd.com"}}
+{"request": "open youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "open archive.org", "plan": {"action": "visit", "value": "archive.org"}}
+{"request": "open Spotify", "plan": {"action": "visit", "value": "spotify.com"}}
+{"request": "open YouTube.com", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "take me to Vimeo", "plan": {"action": "visit", "value": "vimeo.com"}}
+{"request": "take me to xkcd.com", "plan": {"action": "visit", "value": "xkcd.com"}}
+{"request": "take me to Youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "take me to news.example.com", "plan": {"action": "visit", "value": "news.example.com"}}
+{"request": "take me to Reddit", "plan": {"action": "visit", "value": "reddit.com"}}
+{"request": "take me to Wikipedia", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "take me to Stack Overflow", "plan": {"action": "visit", "value": "stackoverflow.com"}}
+{"request": "can you visit python.org for me", "plan": {"action": "visit", "value": "python.org"}}
+{"request": "can you visit Wikipedia for me", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "can you visit xkcd.com for me", "plan": {"action": "visit", "value": "xkcd.com"}}
+{"request": "can you visit Google for me", "plan": {"action": "visit", "value": "google.com"}}
+{"request": "can you visit openstreetmap.org for me", "plan": {"action": "visit", "value": "openstreetmap.org"}}
+{"request": "can you visit BBC for me", "plan": {"action": "visit", "value": "bbc.com"}}
+{"request": "can you visit archive.org for me", "plan": {"action": "visit", "value": "archive.org"}}
+{"request": "navigate to Spotify", "plan": {"action": "visit", "value": "spotify.com"}}
+{"request": "navigate to example.org", "plan": {"action": "visit", "value": "example.org"}}
+{"request": "navigate to Stack Overflow", "plan": {"action": "visit", "value": "stackoverflow.com"}}
+{"request": "navigate to GitHub", "plan": {"action": "visit", "value": "github.com"}}
+{"request": "navigate to openstreetmap.org", "plan": {"action": "visit", "value": "openstreetmap.org"}}
+{"request": "navigate to Youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "navigate to BBC", "plan": {"action": "visit", "value": "bbc.com"}}
+{"request": "bring up Youtube in the browser", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "bring up Google in the browser", "plan": {"action": "visit", "value": "google.com"}}
+{"request": "bring up Wikipedia in the browser", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "bring up Spotify in the browser", "plan": {"action": "visit", "value": "spotify.com"}}
+{"request": "bring up YouTube.com in the browser", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "bring up xkcd.com in the browser", "plan": {"action": "visit", "value": "xkcd.com"}}
+{"request": "bring up news.example.com in the browser", "plan": {"action": "visit", "value": "news.example.com"}}
+{"request": "launch browser and go to GitHub", "plan": {"action": "visit", "value": "github.com"}}
+{"request": "launch browser and go to archive.org", "plan": {"action": "visit", "value": "archive.org"}}
+{"request": "launch browser and go to news.example.com", "plan": {"action": "visit", "value": "news.example.com"}}
+{"request": "launch browser and go to Youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "launch browser and go to Vimeo", "plan": {"action": "visit", "value": "vimeo.com"}}
+{"request": "launch browser and go to YouTube.com", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "launch browser and go to wikipedia.org", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "please go to the BBC site", "plan": {"action": "visit", "value": "bbc.com"}}
+{"request": "please go to the Wikipedia site", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "please go to the Google site", "plan": {"action": "visit", "value": "google.com"}}
+{"request": "please go to the openstreetmap.org site", "plan": {"action": "visit", "value": "openstreetmap.org"}}
+{"request": "please go to the GitHub site", "plan": {"action": "visit", "value": "github.com"}}
+{"request": "please go to the wikipedia.org site", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "please go to the Reddit site", "plan": {"action": "visit", "value": "reddit.com"}}
+{"request": "show me Google", "plan": {"action": "visit", "value": "google.com"}}
+{"request": "show me Youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "show me Spotify", "plan": {"action": "visit", "value": "spotify.com"}}
+{"request": "show me mozilla.org", "plan": {"action": "visit", "value": "mozilla.org"}}
+{"request": "show me xkcd.com", "plan": {"action": "visit", "value": "xkcd.com"}}
+{"request": "show me GitHub", "plan": {"action": "visit", "value": "github.com"}}
+{"request": "show me Wikipedia", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "opn Youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "opn Stack Overflow", "plan": {"action": "visit", "value": "stackoverflow.com"}}
+{"request": "opn wikipedia.org", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "opn Reddit", "plan": {"action": "visit", "value": "reddit.com"}}
+{"request": "opn Wikipedia", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "opn example.org", "plan": {"action": "visit", "value": "example.org"}}
+{"request": "opn python.org", "plan": {"action": "visit", "value": "python.org"}}
+{"request": "I want to browse mozilla.org", "plan": {"action": "visit", "value": "mozilla.org"}}
+{"request": "I want to browse Spotify", "plan": {"action": "visit", "value": "spotify.com"}}
+{"request": "I want to browse Reddit", "plan": {"action": "visit", "value": "reddit.com"}}
+{"request": "I want to browse example.org", "plan": {"action": "visit", "value": "example.org"}}
+{"request": "I want to browse archive.org", "plan": {"action": "visit", "value": "archive.org"}}
+{"request": "I want to browse wikipedia.org", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "I want to browse openstreetmap.org", "plan": {"action": "visit", "value": "openstreetmap.org"}}
+{"request": "get onto xkcd.com", "plan": {"action": "visit", "value": "xkcd.com"}}
+{"request": "get onto GitHub", "plan": {"action": "visit", "value": "github.com"}}
+{"request": "get onto Wikipedia", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "get onto Vimeo", "plan": {"action": "visit", "value": "vimeo.com"}}
+{"request": "get onto Youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "get onto Stack Overflow", "plan": {"action": "visit", "value": "stackoverflow.com"}}
+{"request": "get onto news.example.com", "plan": {"action": "visit", "value": "news.example.com"}}
+{"request": "load mozilla.org in firefox", "plan": {"action": "visit", "value": "mozilla.org"}}
+{"request": "load YouTube.com in firefox", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "load Stack Overflow in firefox", "plan": {"action": "visit", "value": "stackoverflow.com"}}
+{"request": "load wikipedia.org in firefox", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "load Wikipedia in firefox", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "load python.org in firefox", "plan": {"action": "visit", "value": "python.org"}}
+{"request": "load BBC in firefox", "plan": {"action": "visit", "value": "bbc.com"}}
+{"request": "go to Reddit", "plan": {"action": "visit", "value": "reddit.com"}}
+{"request": "go to openstreetmap.org", "plan": {"action": "visit", "value": "openstreetmap.org"}}
+{"request": "go to example.org", "plan": {"action": "visit", "value": "example.org"}}
+{"request": "go to Netflix", "plan": {"action": "visit", "value": "netflix.com"}}
+{"request": "go to Wikipedia", "plan": {"action": "visit", "value": "wikipedia.org"}}
+{"request": "go to news.example.com", "plan": {"action": "visit", "value": "news.example.com"}}
+{"request": "go to mozilla.org", "plan": {"action": "visit", "value": "mozilla.org"}}
+{"request": "look up tea shops near me", "plan": {"action": "search", "value": "tea shops near me"}}
+{"request": "look up buses to london", "plan": {"action": "search", "value": "buses to london"}}
+{"request": "look up art museums", "plan": {"action": "search", "value": "art museums"}}
+{"request": "look up birds of india", "plan": {"action": "search", "value": "birds of india"}}
+{"request": "look up cats and dogs", "plan": {"action": "search", "value": "cats and dogs"}}
+{"request": "look up telescope photos", "plan": {"action": "search", "value": "telescope photos"}}
+{"request": "google pasta recipes", "plan": {"action": "search", "value": "pasta recipes"}}
+{"request": "google green tea", "plan": {"action": "search", "value": "green tea"}}
+{"request": "google budget laptops", "plan": {"action": "search", "value": "budget laptops"}}
+{"request": "google cats and dogs", "plan": {"action": "search", "value": "cats and dogs"}}
+{"request": "google software tutorials", "plan": {"action": "search", "value": "software tutorials"}}
+{"request": "google new films", "plan": {"action": "search", "value": "new films"}}
+{"request": "search for cats and dogs", "plan": {"action": "search", "value": "cats and dogs"}}
+{"request": "search for the french revolution", "plan": {"action": "search", "value": "the french revolution"}}
+{"request": "search for piano lessons", "plan": {"action": "search", "value": "piano lessons"}}
+{"request": "search for pasta recipes", "plan": {"action": "search", "value": "pasta recipes"}}
+{"request": "search for green tea", "plan": {"action": "search", "value": "green tea"}}
+{"request": "search for art museums", "plan": {"action": "search", "value": "art museums"}}
+{"request": "find bike repair online", "plan": {"action": "search", "value": "bike repair"}}
+{"request": "find piano lessons online", "plan": {"action": "search", "value": "piano lessons"}}
+{"request": "find new films online", "plan": {"action": "search", "value": "new films"}}
+{"request": "find pasta recipes online", "plan": {"action": "search", "value": "pasta recipes"}}
+{"request": "find rainfall in delhi online", "plan": {"action": "search", "value": "rainfall in delhi"}}
+{"request": "find green tea online", "plan": {"action": "search", "value": "green tea"}}
+{"request": "can you search the web for cats and dogs", "plan": {"action": "search", "value": "cats and dogs"}}
+{"request": "can you search the web for rainfall in delhi", "plan": {"action": "search", "value": "rainfall in delhi"}}
+{"request": "can you search the web for piano lessons", "plan": {"action": "search", "value": "piano lessons"}}
+{"request": "can you search the web for birds of india", "plan": {"action": "search", "value": "birds of india"}}
+{"request": "can you search the web for art museums", "plan": {"action": "search", "value": "art museums"}}
+{"request": "can you search the web for software tutorials", "plan": {"action": "search", "value": "software tutorials"}}
+{"request": "search tea shops near me on google", "plan": {"action": "search", "value": "tea shops near me"}}
+{"request": "search telescope photos on google", "plan": {"action": "search", "value": "telescope photos"}}
+{"request": "search birds of india on google", "plan": {"action": "search", "value": "birds of india"}}
+{"request": "search buses to london on google", "plan": {"action": "search", "value": "buses to london"}}
+{"request": "search green tea on google", "plan": {"action": "search", "value": "green tea"}}
+{"request": "search budget laptops on google", "plan": {"action": "search", "value": "budget laptops"}}
+{"request": "please look for software tutorials on the internet", "plan": {"action": "search", "value": "software tutorials"}}
+{"request": "please look for tea shops near me on the internet", "plan": {"action": "search", "value": "tea shops near me"}}
+{"request": "please look for piano lessons on the internet", "plan": {"action": "search", "value": "piano lessons"}}
+{"request": "please look for buses to london on the internet", "plan": {"action": "search", "value": "buses to london"}}
+{"request": "please look for the french revolution on the internet", "plan": {"action": "search", "value": "the french revolution"}}
+{"request": "please look for telescope photos on the internet", "plan": {"action": "search", "value": "telescope photos"}}
+{"request": "open browser and search bike repair", "plan": {"action": "search", "value": "bike repair"}}
+{"request": "open browser and search birds of india", "plan": {"action": "search", "value": "birds of india"}}
+{"request": "open browser and search software tutorials", "plan": {"action": "search", "value": "software tutorials"}}
+{"request": "open browser and search tea shops near me", "plan": {"action": "search", "value": "tea shops near me"}}
+{"request": "open browser and search pasta recipes", "plan": {"action": "search", "value": "pasta recipes"}}
+{"request": "open browser and search cats and dogs", "plan": {"action": "search", "value": "cats and dogs"}}
+{"request": "web search bike repair", "plan": {"action": "search", "value": "bike repair"}}
+{"request": "web search pasta recipes", "plan": {"action": "search", "value": "pasta recipes"}}
+{"request": "web search telescope photos", "plan": {"action": "search", "value": "telescope photos"}}
+{"request": "web search cats and dogs", "plan": {"action": "search", "value": "cats and dogs"}}
+{"request": "web search birds of india", "plan": {"action": "search", "value": "birds of india"}}
+{"request": "web search new films", "plan": {"action": "search", "value": "new films"}}
+{"request": "find me information about rainfall in delhi", "plan": {"action": "search", "value": "rainfall in delhi"}}
+{"request": "find me information about the french revolution", "plan": {"action": "search", "value": "the french revolution"}}
+{"request": "find me information about budget laptops", "plan": {"action": "search", "value": "budget laptops"}}
+{"request": "find me information about green tea", "plan": {"action": "search", "value": "green tea"}}
+{"request": "find me information about buses to london", "plan": {"action": "search", "value": "buses to london"}}
+{"request": "find me information about telescope photos", "plan": {"action": "search", "value": "telescope photos"}}
+{"request": "do a search for budget laptops", "plan": {"action": "search", "value": "budget laptops"}}
+{"request": "do a search for telescope photos", "plan": {"action": "search", "value": "telescope photos"}}
+{"request": "do a search for how to fold a crane", "plan": {"action": "search", "value": "how to fold a crane"}}
+{"request": "do a search for green tea", "plan": {"action": "search", "value": "green tea"}}
+{"request": "do a search for software tutorials", "plan": {"action": "search", "value": "software tutorials"}}
+{"request": "do a search for new films", "plan": {"action": "search", "value": "new films"}}
+{"request": "i need web results for the french revolution", "plan": {"action": "search", "value": "the french revolution"}}
+{"request": "i need web results for rainfall in delhi", "plan": {"action": "search", "value": "rainfall in delhi"}}
+{"request": "i need web results for birds of india", "plan": {"action": "search", "value": "birds of india"}}
+{"request": "i need web results for budget laptops", "plan": {"action": "search", "value": "budget laptops"}}
+{"request": "i need web results for buses to london", "plan": {"action": "search", "value": "buses to london"}}
+{"request": "i need web results for cats and dogs", "plan": {"action": "search", "value": "cats and dogs"}}
+{"request": "play hotel california", "plan": {"action": "play", "value": "hotel california"}}
+{"request": "play chill music", "plan": {"action": "play", "value": "chill music"}}
+{"request": "play country", "plan": {"action": "play", "value": "country"}}
+{"request": "play nirvana", "plan": {"action": "play", "value": "nirvana"}}
+{"request": "play radiohead", "plan": {"action": "play", "value": "radiohead"}}
+{"request": "play lofi beats", "plan": {"action": "play", "value": "lofi beats"}}
+{"request": "play ambient on youtube", "plan": {"action": "play", "value": "ambient"}}
+{"request": "play shape of you on youtube", "plan": {"action": "play", "value": "shape of you"}}
+{"request": "play rain sounds on youtube", "plan": {"action": "play", "value": "rain sounds"}}
+{"request": "play indian folk on youtube", "plan": {"action": "play", "value": "indian folk"}}
+{"request": "play radiohead on youtube", "plan": {"action": "play", "value": "radiohead"}}
+{"request": "play synthwave on youtube", "plan": {"action": "play", "value": "synthwave"}}
+{"request": "open browser and play synthwave in youtube", "plan": {"action": "play", "value": "synthwave"}}
+{"request": "open browser and play acoustic guitar in youtube", "plan": {"action": "play", "value": "acoustic guitar"}}
+{"request": "open browser and play here comes the sun in youtube", "plan": {"action": "play", "value": "here comes the sun"}}
+{"request": "open browser and play blue train in youtube", "plan": {"action": "play", "value": "blue train"}}
+{"request": "open browser and play radiohead in youtube", "plan": {"action": "play", "value": "radiohead"}}
+{"request": "open browser and play rain sounds in youtube", "plan": {"action": "play", "value": "rain sounds"}}
+{"request": "put on some queen", "plan": {"action": "play", "value": "queen"}}
+{"request": "put on some coldplay", "plan": {"action": "play", "value": "coldplay"}}
+{"request": "put on some indian folk", "plan": {"action": "play", "value": "indian folk"}}
+{"request": "put on some shape of you", "plan": {"action": "play", "value": "shape of you"}}
+{"request": "put on some rain sounds", "plan": {"action": "play", "value": "rain sounds"}}
+{"request": "put on some radiohead", "plan": {"action": "play", "value": "radiohead"}}
+{"request": "I'd like to hear indian folk", "plan": {"action": "play", "value": "indian folk"}}
+{"request": "I'd like to hear blue train", "plan": {"action": "play", "value": "blue train"}}
+{"request": "I'd like to hear classical", "plan": {"action": "play", "value": "classical"}}
+{"request": "I'd like to hear country", "plan": {"action": "play", "value": "country"}}
+{"request": "I'd like to hear yesterday", "plan": {"action": "play", "value": "yesterday"}}
+{"request": "I'd like to hear calm piano", "plan": {"action": "play", "value": "calm piano"}}
+{"request": "start playing coldplay", "plan": {"action": "play", "value": "coldplay"}}
+{"request": "start playing film songs", "plan": {"action": "play", "value": "film songs"}}
+{"request": "start playing ambient", "plan": {"action": "play", "value": "ambient"}}
+{"request": "start playing calm piano", "plan": {"action": "play", "value": "calm piano"}}
+{"request": "start playing chill music", "plan": {"action": "play", "value": "chill music"}}
+{"request": "start playing nirvana", "plan": {"action": "play", "value": "nirvana"}}
+{"request": "find and play soft jazz for me", "plan": {"action": "play", "value": "soft jazz"}}
+{"request": "find and play lofi beats for me", "plan": {"action": "play", "value": "lofi beats"}}
+{"request": "find and play rock for me", "plan": {"action": "play", "value": "rock"}}
+{"request": "find and play nirvana for me", "plan": {"action": "play", "value": "nirvana"}}
+{"request": "find and play synthwave for me", "plan": {"action": "play", "value": "synthwave"}}
+{"request": "find and play chill music for me", "plan": {"action": "play", "value": "chill music"}}
+{"request": "can you play abba on youtube please", "plan": {"action": "play", "value": "abba"}}
+{"request": "can you play shape of you on youtube please", "plan": {"action": "play", "value": "shape of you"}}
+{"request": "can you play classical on youtube please", "plan": {"action": "play", "value": "classical"}}
+{"request": "can you play chill music on youtube please", "plan": {"action": "play", "value": "chill music"}}
+{"request": "can you play soft jazz on youtube please", "plan": {"action": "play", "value": "soft jazz"}}
+{"request": "can you play lofi beats on youtube please", "plan": {"action": "play", "value": "lofi beats"}}
+{"request": "listen to country", "plan": {"action": "play", "value": "country"}}
+{"request": "listen to hotel california", "plan": {"action": "play", "value": "hotel california"}}
+{"request": "listen to indian folk", "plan": {"action": "play", "value": "indian folk"}}
+{"request": "listen to coldplay", "plan": {"action": "play", "value": "coldplay"}}
+{"request": "listen to radiohead", "plan": {"action": "play", "value": "radiohead"}}
+{"request": "listen to rain sounds", "plan": {"action": "play", "value": "rain sounds"}}
+{"request": "go to youtube and play chill music", "plan": {"action": "play", "value": "chill music"}}
+{"request": "go to youtube and play abba", "plan": {"action": "play", "value": "abba"}}
+{"request": "go to youtube and play coldplay", "plan": {"action": "play", "value": "coldplay"}}
+{"request": "go to youtube and play queen", "plan": {"action": "play", "value": "queen"}}
+{"request": "go to youtube and play rock", "plan": {"action": "play", "value": "rock"}}
+{"request": "go to youtube and play soft jazz", "plan": {"action": "play", "value": "soft jazz"}}
+{"request": "open youtube and put on queen", "plan": {"action": "play", "value": "queen"}}
+{"request": "open youtube and put on rain sounds", "plan": {"action": "play", "value": "rain sounds"}}
+{"request": "open youtube and put on synthwave", "plan": {"action": "play", "value": "synthwave"}}
+{"request": "open youtube and put on nirvana", "plan": {"action": "play", "value": "nirvana"}}
+{"request": "open youtube and put on indian folk", "plan": {"action": "play", "value": "indian folk"}}
+{"request": "open youtube and put on hotel california", "plan": {"action": "play", "value": "hotel california"}}
+{"request": "play the song yesterday", "plan": {"action": "play", "value": "yesterday"}}
+{"request": "play the song rock", "plan": {"action": "play", "value": "rock"}}
+{"request": "play the song acoustic guitar", "plan": {"action": "play", "value": "acoustic guitar"}}
+{"request": "play the song abba", "plan": {"action": "play", "value": "abba"}}
+{"request": "play the song lofi beats", "plan": {"action": "play", "value": "lofi beats"}}
+{"request": "play the song hotel california", "plan": {"action": "play", "value": "hotel california"}}
+{"request": "youtube play ambient", "plan": {"action": "play", "value": "ambient"}}
+{"request": "youtube play lofi beats", "plan": {"action": "play", "value": "lofi beats"}}
+{"request": "youtube play yesterday", "plan": {"action": "play", "value": "yesterday"}}
+{"request": "youtube play soft jazz", "plan": {"action": "play", "value": "soft jazz"}}
+{"request": "youtube play country", "plan": {"action": "play", "value": "country"}}
+{"request": "youtube play chill music", "plan": {"action": "play", "value": "chill music"}}
+{"request": "i want to listen to lofi beats", "plan": {"action": "play", "value": "lofi beats"}}
+{"request": "i want to listen to synthwave", "plan": {"action": "play", "value": "synthwave"}}
+{"request": "i want to listen to yesterday", "plan": {"action": "play", "value": "yesterday"}}
+{"request": "i want to listen to shape of you", "plan": {"action": "play", "value": "shape of you"}}
+{"request": "i want to listen to hotel california", "plan": {"action": "play", "value": "hotel california"}}
+{"request": "i want to listen to chill music", "plan": {"action": "play", "value": "chill music"}}
+{"request": "play classical music", "plan": {"action": "play", "value": "classical"}}
+{"request": "play country music", "plan": {"action": "play", "value": "country"}}
+{"request": "play acoustic guitar music", "plan": {"action": "play", "value": "acoustic guitar"}}
+{"request": "play queen music", "plan": {"action": "play", "value": "queen"}}
+{"request": "play yesterday music", "plan": {"action": "play", "value": "yesterday"}}
+{"request": "play film songs music", "plan": {"action": "play", "value": "film songs"}}
+{"request": "ply coldplay on youtube", "plan": {"action": "play", "value": "coldplay"}}
+{"request": "ply rain sounds on youtube", "plan": {"action": "play", "value": "rain sounds"}}
+{"request": "ply lofi beats on youtube", "plan": {"action": "play", "value": "lofi beats"}}
+{"request": "ply calm piano on youtube", "plan": {"action": "play", "value": "calm piano"}}
+{"request": "ply country on youtube", "plan": {"action": "play", "value": "country"}}
+{"request": "ply indian folk on youtube", "plan": {"action": "play", "value": "indian folk"}}
+{"request": "put queen on", "plan": {"action": "play", "value": "queen"}}
+{"request": "put nirvana on", "plan": {"action": "play", "value": "nirvana"}}
+{"request": "put acoustic guitar on", "plan": {"action": "play", "value": "acoustic guitar"}}
+{"request": "put rain sounds on", "plan": {"action": "play", "value": "rain sounds"}}
+{"request": "put ambient on", "plan": {"action": "play", "value": "ambient"}}
+{"request": "put film songs on", "plan": {"action": "play", "value": "film songs"}}
+{"request": "go to youtube please", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "load up youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "open the youtube website", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "open browser and open youtube", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "launch youtube.com", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "open youtub", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "open youtube in browser", "plan": {"action": "visit", "value": "youtube.com"}}
+{"request": "open a browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "launch the browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "start the web browser", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "open my browser please", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "i need to go online", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "can you open up a browser for me", "plan": {"action": "open_app", "value": "browser"}}
+{"request": "play", "plan": {"action": "clarify", "value": ""}}
+{"request": "open", "plan": {"action": "clarify", "value": ""}}
+{"request": "go to", "plan": {"action": "clarify", "value": ""}}
+{"request": "visit", "plan": {"action": "clarify", "value": ""}}
+{"request": "start app", "plan": {"action": "clarify", "value": ""}}
+{"request": "launch a program", "plan": {"action": "clarify", "value": ""}}
+{"request": "load that page", "plan": {"action": "clarify", "value": ""}}
+{"request": "play a track", "plan": {"action": "clarify", "value": ""}}
+{"request": "play music", "plan": {"action": "clarify", "value": ""}}
+{"request": "play a song", "plan": {"action": "clarify", "value": ""}}
+{"request": "open a website", "plan": {"action": "clarify", "value": ""}}
+{"request": "play on youtube", "plan": {"action": "clarify", "value": ""}}
+{"request": "play a video", "plan": {"action": "clarify", "value": ""}}
+{"request": "put on a song", "plan": {"action": "clarify", "value": ""}}
+{"request": "play a song on youtube", "plan": {"action": "clarify", "value": ""}}
+{"request": "open browser and play song in youtube", "plan": {"action": "clarify", "value": ""}}
+{"request": "open browser and play youtube songs", "plan": {"action": "clarify", "value": ""}}
+{"request": "play youtube music", "plan": {"action": "clarify", "value": ""}}
+{"request": "youtube play some music", "plan": {"action": "clarify", "value": ""}}
+{"request": "i want to listen to music", "plan": {"action": "clarify", "value": ""}}
+{"request": "play song", "plan": {"action": "clarify", "value": ""}}
+{"request": "open the website", "plan": {"action": "clarify", "value": ""}}
+{"request": "find a song for me", "plan": {"action": "clarify", "value": ""}}
+{"request": "play a youtube video", "plan": {"action": "clarify", "value": ""}}
+{"request": "play me some music", "plan": {"action": "clarify", "value": ""}}
+{"request": "search for", "plan": {"action": "clarify", "value": ""}}
+{"request": "look it up", "plan": {"action": "clarify", "value": ""}}
+{"request": "launch the app", "plan": {"action": "clarify", "value": ""}}
+{"request": "show me a site", "plan": {"action": "clarify", "value": ""}}
+{"request": "what about a song", "plan": {"action": "clarify", "value": ""}}
+{"request": "could you put on something", "plan": {"action": "clarify", "value": ""}}
+{"request": "go to a site", "plan": {"action": "clarify", "value": ""}}
+{"request": "can you open a tab and play music", "plan": {"action": "clarify", "value": ""}}
+{"request": "start the program", "plan": {"action": "clarify", "value": ""}}
+{"request": "could you open an app", "plan": {"action": "clarify", "value": ""}}
+{"request": "take me there", "plan": {"action": "clarify", "value": ""}}
+{"request": "load a web page", "plan": {"action": "clarify", "value": ""}}
+{"request": "open youtube and play a song", "plan": {"action": "clarify", "value": ""}}
+{"request": "open firefox and play some songs", "plan": {"action": "clarify", "value": ""}}
+{"request": "play a tune in youtube", "plan": {"action": "clarify", "value": ""}}
+{"request": "put some music on", "plan": {"action": "clarify", "value": ""}}
+{"request": "play songs in youtube", "plan": {"action": "clarify", "value": ""}}
+{"request": "i need a song", "plan": {"action": "clarify", "value": ""}}
+{"request": "open that app", "plan": {"action": "clarify", "value": ""}}
+{"request": "can you start it", "plan": {"action": "clarify", "value": ""}}
+{"request": "play some songs", "plan": {"action": "clarify", "value": ""}}
+{"request": "please play something", "plan": {"action": "clarify", "value": ""}}
+{"request": "run an app", "plan": {"action": "clarify", "value": ""}}
+{"request": "hi", "plan": {"action": "other", "value": ""}}
+{"request": "hello there", "plan": {"action": "other", "value": ""}}
+{"request": "thank you", "plan": {"action": "other", "value": ""}}
+{"request": "good morning", "plan": {"action": "other", "value": ""}}
+{"request": "how are you", "plan": {"action": "other", "value": ""}}
+{"request": "what is your name", "plan": {"action": "other", "value": ""}}
+{"request": "what can you do", "plan": {"action": "other", "value": ""}}
+{"request": "write me a poem", "plan": {"action": "other", "value": ""}}
+{"request": "what is a browser", "plan": {"action": "other", "value": ""}}
+{"request": "what does youtube do", "plan": {"action": "other", "value": ""}}
+{"request": "how do I launch Firefox", "plan": {"action": "other", "value": ""}}
+{"request": "how can i play songs on youtube", "plan": {"action": "other", "value": ""}}
+{"request": "what is music", "plan": {"action": "other", "value": ""}}
+{"request": "who created google", "plan": {"action": "other", "value": ""}}
+{"request": "what time is it", "plan": {"action": "other", "value": ""}}
+{"request": "describe a sunset", "plan": {"action": "other", "value": ""}}
+{"request": "what's the weather today", "plan": {"action": "other", "value": ""}}
+{"request": "explain how a calculator works", "plan": {"action": "other", "value": ""}}
+{"request": "tell a joke", "plan": {"action": "other", "value": ""}}
+{"request": "translate hello to german", "plan": {"action": "other", "value": ""}}
+{"request": "what is the capital of egypt", "plan": {"action": "other", "value": ""}}
+{"request": "write a story about a puppy", "plan": {"action": "other", "value": ""}}
+{"request": "turn up volume", "plan": {"action": "other", "value": ""}}
+{"request": "turn bluetooth on", "plan": {"action": "other", "value": ""}}
+{"request": "stop music", "plan": {"action": "other", "value": ""}}
+{"request": "close the window", "plan": {"action": "other", "value": ""}}
+{"request": "close firefox", "plan": {"action": "other", "value": ""}}
+{"request": "install an app", "plan": {"action": "other", "value": ""}}
+{"request": "uninstall the browser", "plan": {"action": "other", "value": ""}}
+{"request": "clear the history", "plan": {"action": "other", "value": ""}}
+{"request": "delete my downloads", "plan": {"action": "other", "value": ""}}
+{"request": "change my wallpaper", "plan": {"action": "other", "value": ""}}
+{"request": "turn off the computer", "plan": {"action": "other", "value": ""}}
+{"request": "reboot now", "plan": {"action": "other", "value": ""}}
+{"request": "send a message", "plan": {"action": "other", "value": ""}}
+{"request": "download a movie", "plan": {"action": "other", "value": ""}}
+{"request": "edit my photo", "plan": {"action": "other", "value": ""}}
+{"request": "save this file", "plan": {"action": "other", "value": ""}}
+{"request": "copy the entire folder", "plan": {"action": "other", "value": ""}}
+{"request": "delete a file", "plan": {"action": "other", "value": ""}}
+{"request": "change my settings", "plan": {"action": "other", "value": ""}}
+{"request": "pay my bill", "plan": {"action": "other", "value": ""}}
+{"request": "explain photosynthesis", "plan": {"action": "other", "value": ""}}
+{"request": "i don't want to open anything", "plan": {"action": "other", "value": ""}}
+{"request": "don't play any music", "plan": {"action": "other", "value": ""}}
+{"request": "don't start firefox", "plan": {"action": "other", "value": ""}}
+{"request": "do not open youtube", "plan": {"action": "other", "value": ""}}
+{"request": "cancel", "plan": {"action": "other", "value": ""}}
+{"request": "never mind", "plan": {"action": "other", "value": ""}}
+{"request": "why are you not playing music", "plan": {"action": "other", "value": ""}}
+{"request": "tell me about youtube", "plan": {"action": "other", "value": ""}}
+{"request": "search history should be erased", "plan": {"action": "other", "value": ""}}
+{"request": "where is firefox installed", "plan": {"action": "other", "value": ""}}
+{"request": "recommend a song", "plan": {"action": "other", "value": ""}}
+{"request": "suggest some music", "plan": {"action": "other", "value": ""}}
+{"request": "calculate five plus two", "plan": {"action": "other", "value": ""}}
+{"request": "goodbye", "plan": {"action": "other", "value": ""}}
+{"request": "order some food", "plan": {"action": "other", "value": ""}}
+{"request": "can you hear me", "plan": {"action": "other", "value": ""}}
+{"request": "what is the best web browser", "plan": {"action": "other", "value": ""}}
+{"request": "how do I search the web", "plan": {"action": "other", "value": ""}}
+{"request": "help with maths", "plan": {"action": "other", "value": ""}}
+{"request": "is youtube free", "plan": {"action": "other", "value": ""}}
+{"request": "open the door", "plan": {"action": "other", "value": ""}}
+{"request": "play a game of chess", "plan": {"action": "other", "value": ""}}

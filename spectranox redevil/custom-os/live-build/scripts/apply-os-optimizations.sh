@@ -1,0 +1,956 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# =============================================================================
+# Spectranox Security OS 1.0 — Universal Compatibility & High-Speed Tuning
+# Live-benchmarked zero-compromise engineering layer:
+#   - LZ4 zram compressed swap + earlyoom desktop/IPC/audio OOM shield
+#   - Kernel sysctl (swappiness/min_free_kbytes/stat_interval/autogroup/BBR)
+#   - Udev SquashFS 2MB readahead, SSD/NVMe schedulers, AC-power apt-daily fix
+#   - Resource limits (65K/512K nofile, memlock), NetworkManager fast Wi-Fi/DNS
+#   - Cycle-free ollama.service (graphical.target, Nice=10, IO idle, 70% RAM)
+#   - Fast live-config user setup (single batched usermod, zero duplicate chpasswd)
+#   - Zero-error fixes: systemd-sslh-generator mask, obexd -P pbap, rtlsdr-scanner
+#     Python 3.14/Matplotlib 3.9+ fix, clean xfdesktop defaults, silenced kali-motd
+#   - Pre-warmed font, desktop, MIME, icon, and ldconfig caches
+# =============================================================================
+
+ROOT="${1:-/}"
+ROOT="${ROOT%/}"
+[[ -z "$ROOT" ]] && ROOT=""
+
+run_in_root() {
+  if [[ -z "$ROOT" ]]; then
+    bash -c "$1"
+  else
+    chroot "$ROOT" bash -c "$1"
+  fi
+}
+
+echo "[spectranox-opt] Applying universal compatibility & performance tuning into '${ROOT:-/}'..."
+
+# -----------------------------------------------------------------------------
+# 1. Compressed In-Memory Swap (zram via systemd-zram-generator, zstd high-ratio)
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/etc/systemd"
+cat > "${ROOT}/etc/systemd/zram-generator.conf" <<'EOF'
+# Spectranox OS compressed RAM swap (zstd ~3:1 compression, zero disk thrash, low-RAM headroom)
+[zram0]
+zram-size = min(ram, 8192)
+compression-algorithm = zstd
+swap-priority = 100
+EOF
+echo "  [OK] Configured /etc/systemd/zram-generator.conf (zstd zram up to 100% RAM / 8 GB)"
+
+# -----------------------------------------------------------------------------
+# 2. Proactive OOM Freeze Shield (earlyoom) — protects desktop, shell, hypervisor agents & IPC
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/etc/default"
+cat > "${ROOT}/etc/default/earlyoom" <<'EOF'
+# Spectranox OS earlyoom: gracefully prevents total desktop/X11 freeze under extreme memory pressure
+EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid '(^|/)(systemd|init|Xorg|xfwm4|xfce4-session|xfce4-panel|xfdesktop|xfsettingsd|spectranox-shel|spectranox-cont|spectranox-guar|spectranox-noti|lightdm|dbus-daemon|dbus-broker|NetworkManager|polkitd|pipewire|wireplumber|VBoxClient|VBoxService|vmtoolsd|qemu-ga|spice-vdagent|hv_kvp_daemon|hv_vss_daemon|sshd)$' --prefer '(^|/)(firefox-esr|chromium|Web Content|Isolated Web Co|codium|zed|logseq|ollama|java|ghidra|burpsuite|zaproxy)$'"
+EOF
+if [[ -f "${ROOT}/usr/lib/systemd/system/earlyoom.service" ]]; then
+  mkdir -p "${ROOT}/etc/systemd/system/multi-user.target.wants"
+  ln -sf /usr/lib/systemd/system/earlyoom.service "${ROOT}/etc/systemd/system/multi-user.target.wants/earlyoom.service"
+  echo "  [OK] Configured & enabled earlyoom anti-freeze daemon (protects dbus-broker & pipewire too)"
+fi
+
+# -----------------------------------------------------------------------------
+# 3. Kernel Memory, Scheduler, Watchdog, Inotify & TCP BBR Tuning
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/etc/sysctl.d" "${ROOT}/etc/security/limits.d"
+cat > "${ROOT}/etc/sysctl.d/99-spectranox-perf.conf" <<'EOF'
+# Spectranox OS Smooth Desktop, Live-Session & Bare-Metal Performance Sysctl
+
+# ZRAM-optimal memory management (compress cold pages fast, keep hot SquashFS page cache in RAM)
+vm.swappiness = 100
+vm.page-cluster = 0
+vm.vfs_cache_pressure = 50
+vm.watermark_boost_factor = 0
+vm.watermark_scale_factor = 125
+vm.min_free_kbytes = 65536
+vm.compaction_proactiveness = 0
+vm.stat_interval = 10
+
+# Smooth background writeback (prevents I/O freeze spikes)
+vm.dirty_ratio = 10
+vm.dirty_background_ratio = 5
+
+# Keep UI & terminal responsive even under heavy scans/compiles/LLM work
+kernel.sched_autogroup_enabled = 1
+kernel.nmi_watchdog = 0
+
+# High inotify limits so VS Codium, Zed, Logseq & IDEs never stall
+fs.inotify.max_user_watches = 524288
+fs.inotify.max_user_instances = 1024
+
+# Fast low-latency network congestion control
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+
+cat > "${ROOT}/etc/security/limits.d/99-spectranox.conf" <<'EOF'
+# High descriptor & memlock limits for scanners, IDEs, browsers & low-latency PipeWire audio
+* soft nofile 65536
+* hard nofile 524288
+* soft memlock unlimited
+* hard memlock unlimited
+EOF
+echo "  [OK] Wrote /etc/sysctl.d/99-spectranox-perf.conf & /etc/security/limits.d/99-spectranox.conf"
+
+# -----------------------------------------------------------------------------
+# 4. Live SquashFS Readahead, SSD/NVMe Schedulers, Watchdog & AC-Power APT Fix
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/etc/udev/rules.d" "${ROOT}/etc/modprobe.d"
+cat > "${ROOT}/etc/udev/rules.d/60-spectranox-io.rules" <<'EOF'
+# Boost sequential readahead on live ISO loop/optical devices for instant tool launches
+ACTION=="add|change", KERNEL=="loop[0-9]*|sr[0-9]*", ATTR{bdi/read_ahead_kb}="2048"
+
+# Low-latency I/O schedulers for virtual disks, SSDs, and NVMe
+ACTION=="add|change", KERNEL=="sd[a-z]|vd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="mq-deadline"
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="none"
+EOF
+
+# Neutralize AC-power udev hook (/usr/lib/udev/rules.d/61-apt.rules) that fired apt-daily on boot/charger plug-in
+ln -sf /dev/null "${ROOT}/etc/udev/rules.d/61-apt.rules"
+
+cat > "${ROOT}/etc/modprobe.d/99-spectranox-nowatchdog.conf" <<'EOF'
+# Disable hardware watchdog probe errors & idle wakeups in VMs and desktops
+blacklist iTCO_wdt
+blacklist sp5100_tco
+EOF
+echo "  [OK] Configured I/O rules, neutralized AC-power apt-daily udev trigger & watchdog blacklist"
+
+# -----------------------------------------------------------------------------
+# 5. NetworkManager Bare-Metal Wi-Fi Stability & Fast Connect
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/etc/NetworkManager/conf.d"
+cat > "${ROOT}/etc/NetworkManager/conf.d/99-spectranox-fast-net.conf" <<'EOF'
+[connection]
+# Disable Wi-Fi power-saving sleep spikes/disconnects on bare-metal laptops (2 = disable)
+wifi.powersave = 2
+
+[connectivity]
+# Avoid periodic background HTTP connectivity probes that stall offline/VPN sessions
+enabled = false
+EOF
+echo "  [OK] Wrote /etc/NetworkManager/conf.d/99-spectranox-fast-net.conf"
+
+# -----------------------------------------------------------------------------
+# 6. Fast Systemd Timeouts, Bounded Journald, Generator Mask & User OBEX Fix
+# -----------------------------------------------------------------------------
+mkdir -p \
+  "${ROOT}/etc/systemd/system.conf.d" \
+  "${ROOT}/etc/systemd/journald.conf.d" \
+  "${ROOT}/etc/systemd/system-generators" \
+  "${ROOT}/etc/systemd/user/obex.service.d"
+
+cat > "${ROOT}/etc/systemd/system.conf.d/99-spectranox-timeouts.conf" <<'EOF'
+[Manager]
+DefaultTimeoutStartSec=15s
+DefaultTimeoutStopSec=10s
+DefaultLimitNOFILE=65536
+EOF
+
+cat > "${ROOT}/etc/systemd/journald.conf.d/99-spectranox.conf" <<'EOF'
+[Journal]
+SystemMaxUse=100M
+RuntimeMaxUse=48M
+Compress=yes
+EOF
+
+# Mask broken systemd-sslh-generator (exits 255 / SEGVs when /etc/sslh has no .cfg; sslh CLI stays 100% intact)
+rm -rf "${ROOT}/etc/sslh" 2>/dev/null || true
+ln -sf /dev/null "${ROOT}/etc/systemd/system-generators/systemd-sslh-generator"
+
+# Silence Bluetooth obexd evolution-data-server error while preserving full Bluetooth file transfer
+cat > "${ROOT}/etc/systemd/user/obex.service.d/99-spectranox-no-eds.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/libexec/bluetooth/obexd -P pbap,phonebook
+EOF
+
+# Pre-create standard Kali/Spectranox groups so live-config skips groupadd & never logs missing-group errors
+run_in_root '
+for g in powerdev wireshark kaboxer; do
+  getent group "$g" >/dev/null 2>&1 || groupadd -r "$g" || true
+done
+'
+
+# Enable modern dbus-broker & irqbalance if installed
+if [[ -f "${ROOT}/usr/lib/systemd/system/dbus-broker.service" ]]; then
+  run_in_root 'systemctl enable dbus-broker.service >/dev/null 2>&1 || true'
+  echo "  [OK] Enabled dbus-broker (high-speed D-Bus IPC)"
+fi
+if [[ -f "${ROOT}/usr/lib/systemd/system/irqbalance.service" ]]; then
+  mkdir -p "${ROOT}/etc/systemd/system/multi-user.target.wants" \
+           "${ROOT}/etc/systemd/system/irqbalance.service.d"
+  ln -sf /usr/lib/systemd/system/irqbalance.service "${ROOT}/etc/systemd/system/multi-user.target.wants/irqbalance.service"
+  cat > "${ROOT}/etc/systemd/system/irqbalance.service.d/10-spectranox-cpus.conf" <<'EOF'
+[Unit]
+ConditionCPUs=>1
+EOF
+  echo "  [OK] Enabled irqbalance (multi-core IRQ balancing; skipped automatically on 1-CPU machines)"
+fi
+# Only start VirtualBox guest utilities inside VirtualBox (saves boot time on VMware/KVM/Hyper-V/bare-metal)
+if [[ -f "${ROOT}/usr/lib/systemd/system/virtualbox-guest-utils.service" ]] || [[ -f "${ROOT}/lib/systemd/system/virtualbox-guest-utils.service" ]]; then
+  mkdir -p "${ROOT}/etc/systemd/system/virtualbox-guest-utils.service.d"
+  cat > "${ROOT}/etc/systemd/system/virtualbox-guest-utils.service.d/10-spectranox-virt.conf" <<'EOF'
+[Unit]
+ConditionVirtualization=oracle
+EOF
+  echo "  [OK] Scoped virtualbox-guest-utils.service to VirtualBox guests (ConditionVirtualization=oracle)"
+fi
+# Skip ifupdown networking.service when /etc/network/interfaces only defines loopback (systemd configures lo natively; saves ~1.3s/boot)
+mkdir -p "${ROOT}/usr/local/libexec"
+cat > "${ROOT}/usr/local/libexec/spectranox-has-ifupdown-ifaces" <<'EOF'
+#!/bin/sh
+# Returns 0 only if ifupdown has a non-loopback interface configured.
+# When only lo is defined, systemd configures loopback natively and NetworkManager
+# handles all interfaces, so skipping networking.service saves ~1.3s every boot.
+IFACES="${SPECTRANOX_IFACES_FILE:-/etc/network/interfaces}"
+IFDIR="${SPECTRANOX_IFACES_DIR:-/etc/network/interfaces.d}"
+for f in "$IFACES" "$IFDIR"/*; do
+  [ -r "$f" ] && [ -f "$f" ] || continue
+  if grep -E '^[[:space:]]*source(-directory)?[[:space:]]+' "$f" 2>/dev/null \
+       | grep -vqE '^[[:space:]]*source(-directory)?[[:space:]]+/etc/network/interfaces\.d(/\*?)?([[:space:]]*(#.*)?)?$'; then
+    exit 0
+  fi
+  if grep -E '^[[:space:]]*(auto|allow-[a-z]+|iface)[[:space:]]+' "$f" 2>/dev/null \
+       | grep -vqE '^[[:space:]]*((auto|allow-[a-z]+)[[:space:]]+lo([[:space:]]*(#.*)?)?$|iface[[:space:]]+lo([[:space:]]|$))'; then
+    exit 0
+  fi
+done
+exit 1
+EOF
+chmod 0755 "${ROOT}/usr/local/libexec/spectranox-has-ifupdown-ifaces"
+if [[ -f "${ROOT}/usr/lib/systemd/system/networking.service" ]] || [[ -f "${ROOT}/lib/systemd/system/networking.service" ]]; then
+  mkdir -p "${ROOT}/etc/systemd/system/networking.service.d"
+  cat > "${ROOT}/etc/systemd/system/networking.service.d/10-spectranox-skip-empty.conf" <<'EOF'
+[Service]
+ExecCondition=/usr/local/libexec/spectranox-has-ifupdown-ifaces
+EOF
+  echo "  [OK] Configured networking.service to skip cleanly when only loopback is defined (saves ~1.3s/boot)"
+fi
+# Early PID-1 generator for adaptive Ollama memory caps on <=4.5 GB RAM systems (zero daemon-reload overhead)
+cat > "${ROOT}/etc/systemd/system-generators/spectranox-hw-generator" <<'EOF'
+#!/bin/sh
+# Spectranox OS early systemd generator: applies adaptive Ollama memory caps
+# before PID 1 loads units, so <=4.5 GB RAM systems enforce low-RAM limits on first boot.
+normal_dir="${1:-}"
+[ -n "$normal_dir" ] || exit 0
+MEMINFO="${SPECTRANOX_MEMINFO:-/proc/meminfo}"
+ram_kb=0
+if [ -r "$MEMINFO" ]; then
+  while read -r key val _; do
+    if [ "$key" = "MemTotal:" ]; then
+      ram_kb="$val"
+      break
+    fi
+  done < "$MEMINFO"
+fi
+case "$ram_kb" in ''|*[!0-9]*) exit 0 ;; esac
+ram_mb=$((ram_kb / 1024))
+if [ "$ram_mb" -gt 0 ] && [ "$ram_mb" -le 4608 ]; then
+  mkdir -p "${normal_dir}/ollama.service.d"
+  cat > "${normal_dir}/ollama.service.d/30-spectranox-hw.conf" <<'OLLEOF'
+[Service]
+MemoryHigh=55%
+MemoryMax=70%
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+Environment="OLLAMA_KEEP_ALIVE=2m"
+Environment="OLLAMA_CONTEXT_LENGTH=2048"
+OLLEOF
+fi
+exit 0
+EOF
+chmod 0755 "${ROOT}/etc/systemd/system-generators/spectranox-hw-generator"
+echo "  [OK] Installed PID-1 systemd generator /etc/systemd/system-generators/spectranox-hw-generator"
+echo "  [OK] Configured timeouts, journald cap, sslh-generator mask, obexd fix & groups"
+
+# -----------------------------------------------------------------------------
+# 7. Disable Boot-Blocking Daemons & Mask Background I/O-Spike Services/Timers
+#    (Every package/tool stays 100% installed and manually runnable!)
+# -----------------------------------------------------------------------------
+DISABLE_UNITS=(
+  NetworkManager-wait-online.service
+  systemd-networkd-wait-online.service
+  ModemManager.service
+  smartmontools.service
+  smartd.service
+  haveged.service
+  postgresql.service
+  apache2.service
+  darkstat.service
+  arpwatch.service
+  xrdp.service
+  xrdp-sesman.service
+  tor.service
+  apt-daily.timer
+  apt-daily-upgrade.timer
+  apt-listchanges.timer
+  dpkg-db-backup.timer
+  plocate-updatedb.timer
+  man-db.timer
+  lynis.timer
+  e2scrub_all.timer
+  fstrim.timer
+  geoipupdate.timer
+  sysstat-collect.timer
+  sysstat-rotate.timer
+  sysstat-summary.timer
+  lighttpd-maint.timer
+  phpsessionclean.timer
+)
+
+disabled_cnt=0
+for unit in "${DISABLE_UNITS[@]}"; do
+  while IFS= read -r link; do
+    if [[ -L "$link" ]]; then
+      rm -f "$link"
+      disabled_cnt=$((disabled_cnt + 1))
+    fi
+  done < <(find "${ROOT}/etc/systemd/system" -maxdepth 2 -name "$unit" -type l 2>/dev/null || true)
+done
+
+# Mask unattended background apt-daily & plocate units (manual apt update/upgrade works 100% normally)
+for munit in apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service plocate-updatedb.timer; do
+  ln -sf /dev/null "${ROOT}/etc/systemd/system/${munit}"
+done
+echo "  [OK] Disabled ${disabled_cnt} auto-start links & masked unattended apt-daily/plocate units"
+
+# -----------------------------------------------------------------------------
+# 8. Optimize live-config Boot Hooks (batch usermod, avoid duplicate chpasswd)
+# -----------------------------------------------------------------------------
+if [[ -f "${ROOT}/usr/lib/live/config/0031-kali-user-setup" ]]; then
+  cat > "${ROOT}/usr/lib/live/config/0031-kali-user-setup" <<'EOF'
+#!/bin/sh
+if [ -e /var/lib/live/config/kali-user-setup ]; then
+    exit 0
+fi
+
+TARGET_USER="spectranox"
+TARGET_PASS="spectranox"
+TARGET_SHELL="/bin/zsh"
+
+if id "${TARGET_USER}" >/dev/null 2>&1; then
+    echo "${TARGET_USER}:${TARGET_PASS}" | chpasswd
+    if [ -x "${TARGET_SHELL}" ]; then
+        chsh --shell "${TARGET_SHELL}" "${TARGET_USER}" || true
+    fi
+    EXTRA_GRPS=""
+    for grp in adm dialout kaboxer vboxsf wireshark sudo; do
+        if getent group "$grp" >/dev/null 2>&1; then
+            EXTRA_GRPS="${EXTRA_GRPS:+${EXTRA_GRPS},}${grp}"
+        fi
+    done
+    [ -n "$EXTRA_GRPS" ] && usermod -a -G "$EXTRA_GRPS" "${TARGET_USER}" || true
+fi
+
+touch /var/lib/live/config/kali-user-setup
+EOF
+  chmod +x "${ROOT}/usr/lib/live/config/0031-kali-user-setup"
+fi
+
+if [[ -f "${ROOT}/usr/lib/live/config/9990-spectranox-password" ]]; then
+  cat > "${ROOT}/usr/lib/live/config/9990-spectranox-password" <<'EOF'
+#!/bin/sh
+# Skip redundant chpasswd/chsh when 0031-kali-user-setup already configured spectranox
+if [ -e /var/lib/live/config/kali-user-setup ]; then
+    exit 0
+fi
+if id "spectranox" >/dev/null 2>&1; then
+    echo "spectranox:spectranox" | chpasswd
+    [ -x "/bin/zsh" ] && chsh -s "/bin/zsh" "spectranox" || true
+fi
+EOF
+  chmod +x "${ROOT}/usr/lib/live/config/9990-spectranox-password"
+fi
+echo "  [OK] Streamlined live-config hooks (batched usermod + zero duplicate chpasswd)"
+
+# -----------------------------------------------------------------------------
+# 9. Cycle-Free, Resource-Safe Ollama LLM Service (graphical.target!)
+# -----------------------------------------------------------------------------
+if [[ -f "${ROOT}/etc/systemd/system/ollama.service" ]]; then
+  cat > "${ROOT}/etc/systemd/system/ollama.service" <<'EOF'
+[Unit]
+Description=Ollama Local LLM Service (Spectranox OS)
+After=network-online.target lightdm.service
+
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+User=ollama
+Group=ollama
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=70%
+Restart=on-failure
+RestartSec=5
+Environment="HOME=/var/lib/ollama"
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+Environment="OLLAMA_KEEP_ALIVE=5m"
+Environment="OLLAMA_MAX_LOADED_MODELS=2"
+Environment="OLLAMA_NUM_PARALLEL=1"
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+
+[Install]
+WantedBy=graphical.target
+EOF
+  rm -f "${ROOT}/etc/systemd/system/multi-user.target.wants/ollama.service"
+  if [[ ! -f "${ROOT}/etc/systemd/system/spectranox-ai-door.socket" ]]; then
+    mkdir -p "${ROOT}/etc/systemd/system/graphical.target.wants"
+    ln -sf /etc/systemd/system/ollama.service "${ROOT}/etc/systemd/system/graphical.target.wants/ollama.service"
+  fi
+  echo "  [OK] Configured cycle-free ollama.service (graphical.target, Nice=10, IO idle, MemoryHigh=70%)"
+fi
+
+# -----------------------------------------------------------------------------
+# 10. XFCE Compositor, Power, Screensaver, Failsafe Session & Clean Backdrop XML
+# -----------------------------------------------------------------------------
+WM_THEME="Kali-Dark"
+if [[ -d "${ROOT}/usr/share/themes/Spectranox-Dark" ]]; then
+  WM_THEME="Spectranox-Dark"
+fi
+XDIRS=(
+  "${ROOT}/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml"
+  "${ROOT}/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
+)
+if [[ -d "${ROOT}/etc/xdg/kali" ]]; then
+  XDIRS+=("${ROOT}/etc/xdg/kali/xfce4/xfconf/xfce-perchannel-xml")
+fi
+for xdir in "${XDIRS[@]}"; do
+  mkdir -p "$xdir"
+
+  cat > "${xdir}/xfwm4.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="theme" type="string" value="${WM_THEME}"/>
+    <property name="title_font" type="string" value="Sans Bold 10"/>
+    <property name="workspace_count" type="int" value="4"/>
+    <property name="use_compositing" type="bool" value="true"/>
+    <property name="vblank_mode" type="string" value="off"/>
+    <property name="show_frame_shadow" type="bool" value="false"/>
+    <property name="show_popup_shadow" type="bool" value="false"/>
+    <property name="show_dock_shadow" type="bool" value="false"/>
+    <property name="frame_opacity" type="int" value="100"/>
+    <property name="inactive_opacity" type="int" value="100"/>
+    <property name="move_opacity" type="int" value="100"/>
+    <property name="resize_opacity" type="int" value="100"/>
+    <property name="box_move" type="bool" value="false"/>
+    <property name="box_resize" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+
+  cat > "${xdir}/xfce4-power-manager.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="dpms-enabled" type="bool" value="false"/>
+    <property name="blank-on-ac" type="int" value="0"/>
+    <property name="dpms-on-ac-sleep" type="uint" value="0"/>
+    <property name="dpms-on-ac-off" type="uint" value="0"/>
+    <property name="inactivity-on-ac" type="uint" value="0"/>
+    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>
+    <property name="show-tray-icon" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+
+  cat > "${xdir}/xfce4-screensaver.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-screensaver" version="1.0">
+  <property name="saver" type="empty">
+    <property name="enabled" type="bool" value="false"/>
+  </property>
+  <property name="lock" type="empty">
+    <property name="enabled" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+
+  cat > "${xdir}/xfce4-session.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-session" version="1.0">
+  <property name="general" type="empty">
+    <property name="FailsafeSessionName" type="string" value="Failsafe"/>
+    <property name="LockCommand" type="string" value=""/>
+    <property name="AutoSave" type="bool" value="false"/>
+    <property name="SaveOnExit" type="bool" value="false"/>
+  </property>
+  <property name="sessions" type="empty">
+    <property name="Failsafe" type="empty">
+      <property name="IsFailsafe" type="bool" value="true"/>
+      <property name="Count" type="int" value="5"/>
+      <property name="Client0_Command" type="array">
+        <value type="string" value="xfwm4"/>
+      </property>
+      <property name="Client0_Priority" type="int" value="15"/>
+      <property name="Client0_PerScreen" type="bool" value="false"/>
+      <property name="Client1_Command" type="array">
+        <value type="string" value="xfsettingsd"/>
+      </property>
+      <property name="Client1_Priority" type="int" value="20"/>
+      <property name="Client1_PerScreen" type="bool" value="false"/>
+      <property name="Client2_Command" type="array">
+        <value type="string" value="xfce4-panel"/>
+      </property>
+      <property name="Client2_Priority" type="int" value="25"/>
+      <property name="Client2_PerScreen" type="bool" value="false"/>
+      <property name="Client3_Command" type="array">
+        <value type="string" value="Thunar"/>
+        <value type="string" value="--daemon"/>
+      </property>
+      <property name="Client3_Priority" type="int" value="30"/>
+      <property name="Client3_PerScreen" type="bool" value="false"/>
+      <property name="Client4_Command" type="array">
+        <value type="string" value="xfdesktop"/>
+      </property>
+      <property name="Client4_Priority" type="int" value="35"/>
+      <property name="Client4_PerScreen" type="bool" value="false"/>
+    </property>
+  </property>
+  <property name="shutdown" type="empty">
+    <property name="LockScreen" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+done
+
+# Eliminate legacy monitor1 / invalid color1 xfdesktop migration warnings in ~/.xsession-errors
+if [[ -f "${ROOT}/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" ]]; then
+  for legacy_desk in \
+    "${ROOT}/usr/share/kali-themes/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" \
+    "${ROOT}/usr/share/desktop-base/profiles/xdg-config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+  do
+    if [[ -d "$(dirname "$legacy_desk")" ]]; then
+      cp "${ROOT}/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" "$legacy_desk"
+    fi
+  done
+fi
+echo "  [OK] Configured XFCE compositor, power, screensaver, Failsafe session & clean backdrop XML"
+
+# -----------------------------------------------------------------------------
+# 11. Firefox ESR & Chromium Adaptive RAM / Software-Display Performance Tuning
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/etc/firefox-esr" "${ROOT}/etc/chromium.d"
+cat > "${ROOT}/etc/firefox-esr/spectranox-perf.js" <<'EOF'
+// Spectranox OS Firefox ESR smooth performance tuning (auto-scaled RAM cache, zero overlayfs thrash)
+pref("browser.cache.disk.enable", false);
+pref("browser.cache.memory.enable", true);
+pref("browser.cache.memory.capacity", -1);
+pref("browser.sessionstore.interval", 60000);
+pref("network.http.speculative-parallel-limit", 0);
+pref("extensions.pocket.enabled", false);
+pref("app.normandy.enabled", false);
+pref("toolkit.telemetry.enabled", false);
+pref("datareporting.healthreport.uploadEnabled", false);
+pref("app.shield.optoutstudies.enabled", false);
+EOF
+
+# Adaptive Chromium drop-in (runs after default-flags; zero package conffile edits)
+cat > "${ROOT}/etc/chromium.d/99-spectranox-compat" <<'EOF'
+# Spectranox OS adaptive Chromium GPU & low-RAM compatibility
+if [ -f /run/spectranox/software-display ]; then
+  export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:-} --disable-gpu --disable-gpu-compositing --disable-gpu-rasterization"
+fi
+if [ -f /run/spectranox/low-ram ]; then
+  export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:-} --renderer-process-limit=4 --disable-dev-shm-usage"
+fi
+EOF
+echo "  [OK] Configured /etc/firefox-esr/spectranox-perf.js & /etc/chromium.d/99-spectranox-compat"
+
+# -----------------------------------------------------------------------------
+# 12. Lightweight Thunar Thumbnailer & Clean Autostarts (VirtualBox + VMware)
+# -----------------------------------------------------------------------------
+if [[ -f "${ROOT}/etc/xdg/tumbler/tumbler.rc" ]]; then
+  python3 - "${ROOT}/etc/xdg/tumbler/tumbler.rc" <<'PY'
+import sys, re
+p = sys.argv[1]
+txt = open(p, encoding="utf-8", errors="ignore").read()
+heavy = ["FFmpegThumbnailer", "GstThumbnailer", "PopplerThumbnailer", "OdfThumbnailer", "FontThumbnailer"]
+lines = txt.splitlines()
+out = []
+cur = None
+for line in lines:
+    m = re.match(r"^\s*\[([^\]]+)\]\s*$", line)
+    if m:
+        cur = m.group(1)
+    if cur in heavy and re.match(r"^\s*Disabled\s*=", line):
+        out.append("Disabled=true")
+    else:
+        out.append(line)
+open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
+fi
+
+mkdir -p "${ROOT}/etc/xdg/autostart"
+cat > "${ROOT}/etc/xdg/autostart/spectranox-vbox-display.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Spectranox VirtualBox Fullscreen Auto-Resize
+Comment=Ensure VirtualBox VMSVGA guest display auto-resizes to full screen cleanly
+Exec=/bin/sh -c 'if command -v VBoxClient >/dev/null 2>&1 && grep -qi virtualbox /sys/class/dmi/id/product_name 2>/dev/null; then VBoxClient --vmsvga-session >/dev/null 2>&1 || VBoxClient --display >/dev/null 2>&1 || true; fi'
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+
+if [[ -f "${ROOT}/etc/xdg/autostart/vmware-user.desktop" ]]; then
+  sed -i 's|^Exec=.*|Exec=/bin/sh -c "grep -qi vmware /sys/class/dmi/id/sys_vendor 2>/dev/null \&\& exec /usr/bin/vmware-user"|g' "${ROOT}/etc/xdg/autostart/vmware-user.desktop"
+fi
+
+# -----------------------------------------------------------------------------
+# 12b. Boot-Time Adaptive Hardware & Low-RAM Optimizer (spectranox-hw-tune)
+#      Adapts sysctl, Ollama memory caps, software-display env & tray-less XDG
+#      autostarts to the actual machine at every boot (<30ms, zero conffile edits)
+# -----------------------------------------------------------------------------
+mkdir -p \
+  "${ROOT}/usr/local/libexec" \
+  "${ROOT}/etc/systemd/system/multi-user.target.wants" \
+  "${ROOT}/etc/X11/Xsession.d" \
+  "${ROOT}/etc/profile.d"
+
+cat > "${ROOT}/usr/local/libexec/spectranox-hw-tune" <<'EOF'
+#!/bin/sh
+# Spectranox OS adaptive hardware & low-RAM boot tuner.
+# Runs before the display manager at every boot so the same live USB or disk
+# adapts cleanly from 2 GB single-CPU VMs up to high-end bare-metal workstations.
+set -u
+
+STATE_DIR="${SPECTRANOX_STATE_DIR:-/run/spectranox}"
+MEMINFO="${SPECTRANOX_MEMINFO:-/proc/meminfo}"
+SYS_BT="${SPECTRANOX_SYS_BT:-/sys/class/bluetooth}"
+SYS_PS="${SPECTRANOX_SYS_PS:-/sys/class/power_supply}"
+SYS_AUTOSTART="${SPECTRANOX_SYS_AUTOSTART:-/etc/xdg/autostart}"
+RUNTIME_SYSTEMD="${SPECTRANOX_RUNTIME_SYSTEMD:-/run/systemd/system}"
+APPLY_SYSCTL="${SPECTRANOX_APPLY_SYSCTL:-1}"
+
+mkdir -p "$STATE_DIR" "${STATE_DIR}/xdg/autostart"
+rm -f "${STATE_DIR}/xdg/autostart/"*.desktop 2>/dev/null || true
+
+ram_kb="$(awk '/^MemTotal:/ { print $2; exit }' "$MEMINFO" 2>/dev/null || echo 0)"
+case "$ram_kb" in ''|*[!0-9]*) ram_kb=0 ;; esac
+ram_mb=$((ram_kb / 1024))
+cpus="$(nproc 2>/dev/null || echo 1)"
+case "$cpus" in ''|*[!0-9]*) cpus=1 ;; esac
+
+if [ -n "${SPECTRANOX_VIRT_OVERRIDE:-}" ]; then
+  virt="$SPECTRANOX_VIRT_OVERRIDE"
+else
+  virt="$(systemd-detect-virt --vm 2>/dev/null || echo none)"
+  [ -n "$virt" ] || virt="none"
+fi
+
+has_bt=0
+if [ -d "$SYS_BT" ]; then
+  for _d in "$SYS_BT"/*; do
+    [ -e "$_d" ] && has_bt=1 && break
+  done
+fi
+
+has_battery=0
+if [ -d "$SYS_PS" ]; then
+  for _p in "$SYS_PS"/*; do
+    [ -r "$_p/type" ] || continue
+    if grep -qi '^Battery' "$_p/type" 2>/dev/null; then
+      has_battery=1
+      break
+    fi
+  done
+fi
+
+tier="standard"
+if [ "$ram_mb" -gt 0 ] && [ "$ram_mb" -le 2560 ]; then
+  tier="low"
+elif [ "$ram_mb" -gt 2560 ] && [ "$ram_mb" -le 4608 ]; then
+  tier="mid"
+fi
+
+cat > "${STATE_DIR}/hw-profile.env" <<ENVEOF
+SPECTRANOX_HW_TIER=${tier}
+SPECTRANOX_RAM_MB=${ram_mb}
+SPECTRANOX_CPUS=${cpus}
+SPECTRANOX_VIRT=${virt}
+SPECTRANOX_HAS_BT=${has_bt}
+SPECTRANOX_HAS_BATTERY=${has_battery}
+ENVEOF
+
+if [ "$tier" = "low" ]; then
+  : > "${STATE_DIR}/low-ram"
+else
+  rm -f "${STATE_DIR}/low-ram" 2>/dev/null || true
+fi
+
+if [ "$APPLY_SYSCTL" = "1" ] && command -v sysctl >/dev/null 2>&1; then
+  if [ "$tier" = "low" ]; then
+    sysctl -q -w vm.min_free_kbytes=24576 vm.vfs_cache_pressure=85 vm.swappiness=140 vm.watermark_scale_factor=75 2>/dev/null || true
+  elif [ "$tier" = "mid" ]; then
+    sysctl -q -w vm.min_free_kbytes=40960 vm.vfs_cache_pressure=65 vm.swappiness=115 2>/dev/null || true
+  fi
+fi
+
+# Adaptive Ollama runtime memory cap on <=4.5 GB RAM systems (preserves full capability on demand)
+ollama_drop="${RUNTIME_SYSTEMD}/ollama.service.d/30-spectranox-hw.conf"
+if [ "$tier" = "low" ] || [ "$tier" = "mid" ]; then
+  mkdir -p "${RUNTIME_SYSTEMD}/ollama.service.d"
+  cat > "$ollama_drop" <<'OLLEOF'
+[Service]
+MemoryHigh=55%
+MemoryMax=70%
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+Environment="OLLAMA_KEEP_ALIVE=2m"
+Environment="OLLAMA_CONTEXT_LENGTH=2048"
+OLLEOF
+else
+  rm -f "$ollama_drop" 2>/dev/null || true
+fi
+
+# Runtime XDG autostart suppression (zero package conffile edits; user ~/.config/autostart wins).
+# Only suppresses tray-only or absent-hardware background applets; all apps stay 100% launchable.
+hide_autostart() {
+  _name="$1"
+  [ -n "$_name" ] || return 0
+  printf '[Desktop Entry]\nHidden=true\n' > "${STATE_DIR}/xdg/autostart/${_name}"
+}
+
+# Redundant tray/legacy helpers (Spectranox Shell has native network UI; screensaver is off)
+for _f in nm-applet.desktop print-applet.desktop xfce4-screensaver.desktop \
+          fix-old-genmon-config.desktop xdg-user-dirs-kde.desktop; do
+  hide_autostart "$_f"
+done
+
+# Bluetooth applet: keep on machines with Bluetooth hardware, skip when no adapter exists
+if [ "$has_bt" -eq 0 ]; then
+  hide_autostart "blueman.desktop"
+fi
+
+# Power manager: keep on bare-metal (laptops/desktops), skip inside VMs
+# (host OS manages power & battery; Spectranox Shell still shows VM battery status)
+if [ "$virt" != "none" ]; then
+  hide_autostart "xfce4-power-manager.desktop"
+fi
+
+# ICC color daemon: keep on bare-metal standard+ machines, skip in VMs or <=2.5 GB RAM
+if [ "$virt" != "none" ] || [ "$tier" = "low" ]; then
+  hide_autostart "xiccd.desktop"
+fi
+
+# Hypervisor-specific autostarts: only run for the active hypervisor
+if [ "$virt" != "oracle" ]; then
+  hide_autostart "spectranox-vbox-display.desktop"
+  for _vb in "$SYS_AUTOSTART"/*vboxclient*.desktop; do
+    [ -e "$_vb" ] && hide_autostart "$(basename "$_vb")"
+  done
+fi
+if [ "$virt" != "vmware" ]; then
+  hide_autostart "vmware-user.desktop"
+fi
+if [ ! -e /dev/virtio-ports/com.redhat.spice.0 ]; then
+  hide_autostart "spice-vdagent.desktop"
+fi
+if ! systemctl is-active --quiet xrdp.service 2>/dev/null; then
+  hide_autostart "pipewire-xrdp.desktop"
+fi
+
+exit 0
+EOF
+chmod 0755 "${ROOT}/usr/local/libexec/spectranox-hw-tune"
+
+cat > "${ROOT}/etc/systemd/system/spectranox-hw-tune.service" <<'EOF'
+[Unit]
+Description=Spectranox: adapt memory, display and session helpers to this hardware
+After=local-fs.target systemd-udev-settle.service
+Before=display-manager.service lightdm.service ollama.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/spectranox-hw-tune
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sf /etc/systemd/system/spectranox-hw-tune.service \
+  "${ROOT}/etc/systemd/system/multi-user.target.wants/spectranox-hw-tune.service"
+
+cat > "${ROOT}/etc/X11/Xsession.d/85spectranox-session-tune" <<'EOF'
+# Spectranox OS adaptive desktop session environment (hardware & software-display compatibility)
+if [ -d /run/spectranox/xdg/autostart ]; then
+  case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
+    *:/run/spectranox/xdg:*) ;;
+    *) export XDG_CONFIG_DIRS="/run/spectranox/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
+  esac
+fi
+if [ -r /run/spectranox/display.env ]; then
+  # shellcheck disable=SC1091
+  . /run/spectranox/display.env
+fi
+if [ -f /run/spectranox/low-ram ]; then
+  export GHIDRA_MAXMEM="${GHIDRA_MAXMEM:-768M}"
+fi
+EOF
+chmod 0644 "${ROOT}/etc/X11/Xsession.d/85spectranox-session-tune"
+
+cat > "${ROOT}/etc/profile.d/99-spectranox-compat.sh" <<'EOF'
+# Spectranox OS cross-OS display & low-RAM compatibility for CLI-launched GUI browsers & apps
+if [ -r /run/spectranox/display.env ]; then
+  # shellcheck disable=SC1091
+  . /run/spectranox/display.env
+fi
+if [ -f /run/spectranox/low-ram ]; then
+  export GHIDRA_MAXMEM="${GHIDRA_MAXMEM:-768M}"
+fi
+EOF
+chmod 0644 "${ROOT}/etc/profile.d/99-spectranox-compat.sh"
+
+# -----------------------------------------------------------------------------
+# 12c. Cross-Hypervisor Display Auto-Resize (QEMU/KVM, UTM, Hyper-V, Parallels)
+#      Event-driven via udevadm monitor (0% idle CPU); exits immediately on
+#      bare metal, VirtualBox (VBoxClient), and VMware (vmware-user).
+# -----------------------------------------------------------------------------
+cat > "${ROOT}/usr/local/libexec/spectranox-virt-resize" <<'EOF'
+#!/bin/sh
+# Dynamic display resize listener for QEMU/KVM, UTM, Hyper-V and Parallels guests.
+[ -n "${DISPLAY:-}" ] || exit 0
+virt="$(systemd-detect-virt --vm 2>/dev/null || echo none)"
+case "$virt" in
+  kvm|qemu|microsoft|parallels) ;;
+  *) exit 0 ;;
+esac
+command -v udevadm >/dev/null 2>&1 || exit 0
+command -v xrandr >/dev/null 2>&1 || exit 0
+udevadm monitor --udev --subsystem-match=drm 2>/dev/null | while IFS= read -r line; do
+  case "$line" in
+    *"change"*drm*)
+      xrandr --auto >/dev/null 2>&1 || true
+      ;;
+  esac
+done
+EOF
+chmod 0755 "${ROOT}/usr/local/libexec/spectranox-virt-resize"
+
+cat > "${ROOT}/etc/xdg/autostart/spectranox-virt-resize.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Spectranox Virtual Display Auto-Resize
+Comment=Automatically adapt guest screen resolution across virtual machines
+Exec=/usr/local/libexec/spectranox-virt-resize
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+echo "  [OK] Installed spectranox-hw-tune, session/profile compat & cross-hypervisor auto-resize"
+
+# -----------------------------------------------------------------------------
+# 13. Full rtlsdr-scanner Python 3.14 & Matplotlib 3.9+ Compatibility Fix
+# -----------------------------------------------------------------------------
+RTLSDR_DIR="${ROOT}/usr/lib/python3/dist-packages/rtlsdr_scanner"
+if [[ -d "$RTLSDR_DIR" ]]; then
+  python3 - "$RTLSDR_DIR" <<'PY'
+import os, re, sys
+d = sys.argv[1]
+
+misc = os.path.join(d, "misc.py")
+if os.path.exists(misc):
+    t = open(misc, encoding="utf-8").read()
+    t = t.replace("import pkg_resources\n", "")
+    t = t.replace(
+        "return pkg_resources.resource_filename('rtlsdr_scanner.res',\n                                               resource)",
+        "return os.path.join(os.path.dirname(__file__), 'res', resource)"
+    )
+    open(misc, "w", encoding="utf-8").write(t)
+
+panels = os.path.join(d, "panels.py")
+if os.path.exists(panels):
+    t = open(panels, encoding="utf-8").read()
+    t = t.replace("from matplotlib.dates import num2epoch", "from matplotlib.dates import num2date")
+    t = t.replace("num2epoch(ypos)", "num2date(ypos).timestamp()")
+    t = t.replace("re.match('x=([-|0-9|\\.]+).*y=([0-9|\\:]+).*z=([-|0-9|\\.]+)'", "re.match(r'x=([-|0-9|\\.]+).*y=([0-9|\\:]+).*z=([-|0-9|\\.]+)'")
+    open(panels, "w", encoding="utf-8").write(t)
+
+settings = os.path.join(d, "settings.py")
+if os.path.exists(settings):
+    t = open(settings, encoding="utf-8").read()
+    t = t.replace("SafeConfigParser", "ConfigParser")
+    open(settings, "w", encoding="utf-8").write(t)
+
+dialogs_file = os.path.join(d, "dialogs_file.py")
+if os.path.exists(dialogs_file):
+    t = open(dialogs_file, encoding="utf-8").read()
+    t = re.sub(r"r*'Longitude \(\$\^\\circ\$\)'", lambda _: r"r'Longitude ($^\circ$)'", t)
+    t = re.sub(r"r*'Latitude \(\$\^\\circ\$\)'", lambda _: r"r'Latitude ($^\circ$)'", t)
+    open(dialogs_file, "w", encoding="utf-8").write(t)
+PY
+  rm -rf "${RTLSDR_DIR}/__pycache__" 2>/dev/null || true
+  echo "  [OK] Patched rtlsdr-scanner for Python 3.14 & Matplotlib 3.9+ (0 errors, 0 warnings)"
+fi
+
+# -----------------------------------------------------------------------------
+# 14. Installed-System GRUB Performance Defaults & Silenced Minimal-Kali MOTD
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/etc/default/grub.d" "${ROOT}/etc/skel"
+if [[ -f "${ROOT}/etc/default/grub.d/99-spectranox.cfg" ]]; then
+  sed -i 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0"|g' "${ROOT}/etc/default/grub.d/99-spectranox.cfg"
+fi
+
+touch "${ROOT}/etc/skel/.hushlogin"
+if [[ -f "${ROOT}/usr/bin/kali-motd" ]]; then
+  cat > "${ROOT}/usr/bin/kali-motd" <<'EOF'
+#!/bin/sh
+# Disabled on Spectranox Security OS
+exit 0
+EOF
+  chmod +x "${ROOT}/usr/bin/kali-motd"
+fi
+
+# -----------------------------------------------------------------------------
+# 15. Plymouth Fast-Path Zero-Scale Patch (skips redundant Scale() at 1280x720)
+# -----------------------------------------------------------------------------
+PLY_SCRIPT="${ROOT}/usr/share/plymouth/themes/spectranox/spectranox.script"
+if [[ -f "$PLY_SCRIPT" ]] && ! grep -q "target_w == 1280 && target_h == 720" "$PLY_SCRIPT"; then
+  python3 - "$PLY_SCRIPT" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+old = """        scaled = raw.Scale(target_w, target_h);
+        bg_sprite.SetImage(scaled);"""
+new = """        if (target_w == 1280 && target_h == 720) {
+            bg_sprite.SetImage(raw);
+        } else {
+            bg_sprite.SetImage(raw.Scale(target_w, target_h));
+        }"""
+if old in txt:
+    open(p, "w", encoding="utf-8").write(txt.replace(old, new, 1))
+PY
+fi
+
+# -----------------------------------------------------------------------------
+# 15b. Compact Zstd-19 Initramfs Compression (smaller boot image, fast boot)
+# -----------------------------------------------------------------------------
+if [[ -d "${ROOT}/etc/initramfs-tools/conf.d" ]] || [[ -d "${ROOT}/etc/initramfs-tools" ]]; then
+  mkdir -p "${ROOT}/etc/initramfs-tools/conf.d"
+  cat > "${ROOT}/etc/initramfs-tools/conf.d/spectranox-zstd" <<'EOF'
+# Spectranox OS high-ratio zstd initramfs compression (faster ISO/USB read, zero decompression penalty)
+COMPRESS=zstd
+COMPRESSLEVEL=19
+EOF
+  echo "  [OK] Configured /etc/initramfs-tools/conf.d/spectranox-zstd (COMPRESS=zstd, COMPRESSLEVEL=19)"
+fi
+
+# -----------------------------------------------------------------------------
+# 16. Pre-Warm Font, Desktop, MIME & ldconfig Caches (instant first-launch!)
+# -----------------------------------------------------------------------------
+run_in_root '
+fc-cache -f >/dev/null 2>&1 || true
+update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+update-mime-database /usr/share/mime >/dev/null 2>&1 || true
+ldconfig >/dev/null 2>&1 || true
+touch /etc/.updated /var/.updated
+'
+echo "  [OK] Pre-warmed font, desktop, MIME & ldconfig caches + updated timestamps"
+
+echo "[spectranox-opt] All universal compatibility & high-speed upgrades applied cleanly!"

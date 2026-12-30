@@ -1,0 +1,4 @@
+0x01800033 -1 sx-installed Desktop
+0x02600003 -1 sx-installed spectranox-clock
+0x02600007 -1 sx-installed spectranox-topbar
+0x0260000b -1 sx-installed spectranox-dock

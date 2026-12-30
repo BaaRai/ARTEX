@@ -1,0 +1,14 @@
+## sessions
+1 1000 tester -     685  manager -    no -
+3 1000 tester seat0 1374 user    -    no -
+4 1000 tester seat0 2177 user    tty2 no -
+## two services of the live list that were not running before the graphical login
+colord: active
+upower: active
+## desktop processes
+      1 /bin/sh /usr/local/bin/spectranox-shell 
+      1 /usr/bin/earlyoom -r 3600
+      1 python3 /usr/local/share/spectranox-shell/shell.py 
+      1 xfce4-session  
+      1 xfdesktop  
+      1 xfwm4  

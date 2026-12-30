@@ -1,0 +1,105 @@
+# =============================================================================
+# Spectranox OS Builder & Interactive Kali Rolling Workspace
+# Base: Official Kali Linux Rolling Edition (kalilinux/kali-rolling:latest)
+# =============================================================================
+FROM kalilinux/kali-rolling:latest
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TERM=xterm-256color \
+    OLLAMA_HOST=http://ollama:11434 \
+    BUILD_DIR=/build \
+    WORKSPACE_DIR=/workspace
+
+# Switch to official Kali Cloudflare CDN (kali.download) for fast, reliable builds
+RUN find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) -exec sed -i 's|http://http\.kali\.org/kali|http://kali.download/kali|g' {} + && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        wget \
+        git \
+        jq \
+        gnupg \
+        live-build \
+        debootstrap \
+        squashfs-tools \
+        squashfuse \
+        xvfb \
+        imagemagick \
+        xorriso \
+        isolinux \
+        syslinux-common \
+        syslinux-utils \
+        grub-pc-bin \
+        grub-efi-amd64-bin \
+        grub-common \
+        mtools \
+        dosfstools \
+        parted \
+        e2fsprogs \
+        zstd \
+        rsync \
+        cpio \
+        bzip2 \
+        xz-utils \
+        python3 \
+        python3-pil \
+        fonts-dejavu-core \
+        nano \
+        vim-tiny \
+        less \
+        procps \
+        iputils-ping \
+        dnsutils \
+        nmap \
+        whois \
+        whatweb \
+        pciutils \
+        file \
+        sudo \
+        zsh \
+        kali-archive-keyring \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install DeepSeek tier controller, unified Spectranox AI CLI & OS build helper into container PATH
+COPY llm/deepseek-ctl.sh /usr/local/bin/deepseek-ctl
+COPY llm/spectranox-rag.py /usr/local/bin/spectranox-rag
+COPY llm/spectranox-cli.py /usr/local/bin/spectranox
+COPY llm/spectranox_defaults.py /usr/local/lib/spectranox/spectranox_defaults.py
+COPY llm/desktop_planner.py /usr/local/lib/spectranox/desktop_planner.py
+COPY llm/spectranox_customization.py /usr/local/lib/spectranox/spectranox_customization.py
+COPY llm/spectranox_owasp.py /usr/local/lib/spectranox/spectranox_owasp.py
+COPY llm/spectranox_banner_art.py /usr/local/lib/spectranox/spectranox_banner_art.py
+COPY llm/spectranox_opsec_switch.py /usr/local/lib/spectranox/spectranox_opsec_switch.py
+COPY llm/spectranox_os_actions.py /usr/local/lib/spectranox/spectranox_os_actions.py
+COPY llm/spectranox_kali_tools.py /usr/local/lib/spectranox/spectranox_kali_tools.py
+COPY llm/spectranox_tor_identity.py /usr/local/lib/spectranox/spectranox_tor_identity.py
+COPY llm/spectranox-studio.py /usr/local/lib/spectranox/spectranox-studio.py
+COPY llm/generate-spectranox-dataset.py /usr/local/lib/spectranox/generate-spectranox-dataset.py
+COPY llm/train-spectranox-security-ai.py /usr/local/lib/spectranox/train-spectranox-security-ai.py
+COPY llm/build-spectranox-model.py /usr/local/lib/spectranox/build-spectranox-model.py
+COPY llm/guardrails.default.json /etc/spectranox/guardrails.json
+COPY llm/ethics-legal-policy.default.json /etc/spectranox/ethics-legal-policy.json
+COPY llm/workflows-default /etc/spectranox/workflows
+COPY live-build/scripts/build-iso.sh /usr/local/bin/build-custom-os
+COPY live-build/scripts/verify-build-env.sh /usr/local/bin/verify-os-builder
+RUN sed -i 's/\r$//' /usr/local/bin/deepseek-ctl /usr/local/bin/spectranox-rag /usr/local/bin/spectranox /usr/local/bin/build-custom-os /usr/local/bin/verify-os-builder /usr/local/lib/spectranox/*.py && \
+    chmod +x /usr/local/bin/deepseek-ctl /usr/local/bin/spectranox-rag /usr/local/bin/spectranox /usr/local/bin/build-custom-os /usr/local/bin/verify-os-builder /usr/local/lib/spectranox/spectranox-studio.py && \
+    ln -sf /usr/local/lib/spectranox/spectranox-studio.py /usr/local/bin/spectranox-studio && \
+    ln -sf /usr/local/bin/spectranox-studio /usr/bin/spectranox-studio && \
+    ln -sf /usr/local/bin/spectranox /usr/bin/spectranox && \
+    ln -sf /usr/local/bin/spectranox-rag /usr/bin/spectranox-rag && \
+    ln -sf /usr/local/bin/deepseek-ctl /usr/local/bin/spectranox-ai && \
+    ln -sf /usr/local/bin/deepseek-ctl /usr/bin/spectranox-ai && \
+    ln -sf /usr/local/bin/deepseek-ctl /usr/bin/deepseek-ctl && \
+    if ! id spectranox >/dev/null 2>&1; then \
+      useradd -m -s /bin/zsh -G sudo spectranox; \
+    fi && \
+    echo "spectranox:spectranox" | chpasswd && \
+    echo "spectranox ALL=(ALL:ALL) ALL" > /etc/sudoers.d/spectranox && \
+    chmod 0440 /etc/sudoers.d/spectranox
+
+WORKDIR /workspace
+
+CMD ["sleep", "infinity"]

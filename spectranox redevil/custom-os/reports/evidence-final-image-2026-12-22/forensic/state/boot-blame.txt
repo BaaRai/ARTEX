@@ -1,0 +1,25 @@
+7.632s spectranox-plymouth-complete.service
+5.099s live-config.service
+2.685s postgresql@18-main.service
+1.061s spectranox-guard-gate.service
+1.053s dev-sr1.device
+ 878ms console-setup.service
+ 753ms plymouth-quit-wait.service
+ 740ms dev-loop0.device
+ 635ms networking.service
+ 634ms NetworkManager.service
+ 605ms user@1000.service
+ 423ms lightdm.service
+ 416ms accounts-daemon.service
+ 328ms spectranox-activation.service
+ 320ms virtualbox-guest-utils.service
+ 310ms upower.service
+ 289ms systemd-udevd.service
+ 274ms systemd-udev-trigger.service
+ 268ms run-rpc_pipefs.mount
+ 223ms spectranox-guard-online.service
+ 213ms spectranox-update.service
+ 196ms colord.service
+ 190ms systemd-modules-load.service
+ 157ms spectranox-guard-flush.service
+ 150ms polkit.service

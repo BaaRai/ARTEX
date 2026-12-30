@@ -1,0 +1,111 @@
+Template: finish-install/progress/kali-finish-install
+Type: text
+Description: Setting up the software sources and the new account...
+
+Template: finish-install/progress/spectranox-free-user-name
+Type: text
+Description: Checking the user name...
+
+Template: anna/progress_step_retr
+Type: text
+Description: Loading a component...
+
+Template: anna/progress_step_conf
+Type: text
+Description: Loading a component...
+
+Template: finish-install/progress/kickseed
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/espeakup
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/speakup
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/open-iscsi
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/update-initramfs
+Type: text
+Description: Preparing the start files...
+
+Template: finish-install/progress/remove-live-packages
+Type: text
+Description: Removing what only the live system needs...
+
+Template: finish-install/progress/final-message
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/netcfg-copy-config
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/cleanup
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/mdcfg
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/partman-md
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/eatmydata-udeb
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/mtab
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/hvcgetty
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/base-installer
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/console
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/random-seed
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/release-dhcp-lease
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/exit-installer
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/brltty
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/preseed
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/rootskel
+Type: text
+Description: Finishing the installation...
+
+Template: finish-install/progress/hw-detect
+Type: text
+Description: Finishing the installation...
+
+Template: debian-installer/openssh-client-udeb/title
+Type: text
+Description: Secure shell (SSH) client

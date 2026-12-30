@@ -1,0 +1,188 @@
+/* Spectranox Admin Center: design tokens.
+ *
+ * Everything the other stylesheets use is named here: colours, shapes, shadows, type and
+ * measures. To change how the console looks, change values in this file only.
+ *
+ * Who sets what:
+ *   data-theme    on <html>: which menu and action colours (indigo is the built-in one)
+ *   data-mode     light or dark surfaces
+ *   data-density  comfortable or compact rows and controls
+ *   data-text     small, normal or large text
+ *   data-width    centered pages or full width
+ *   --primary     an administrator's own accent colour, when they chose one (set by lib/prefs.js)
+ * The page's security policy forbids inline styles, so all of it is attributes and custom
+ * properties, never style attributes.
+ */
+
+:root {
+  /* ---- the menu (onyx theme, the default: near-black, as the owner asked on 2026-12-23) ---- */
+  --side-1: #151922;
+  --side-2: #0c0f15;
+  --side-text: rgba(255, 255, 255, .86);
+  --side-muted: rgba(255, 255, 255, .55);
+  --side-hover: rgba(255, 255, 255, .08);
+  --side-active: rgba(255, 255, 255, .16);
+  --side-line: rgba(255, 255, 255, .10);
+  --side-accent: #ffe8a1;
+
+  /* ---- actions ---- */
+  --primary: #2d6fe3;
+  --on-primary: #ffffff;
+  --primary-600: color-mix(in srgb, var(--primary) 88%, #000);
+  --primary-700: color-mix(in srgb, var(--primary) 74%, #000);
+  --primary-soft: color-mix(in srgb, var(--primary) 11%, var(--surface));
+  --primary-line: color-mix(in srgb, var(--primary) 32%, var(--surface));
+  --primary-text: color-mix(in srgb, var(--primary) 78%, #000);
+  --ring: color-mix(in srgb, var(--primary) 28%, transparent);
+  --glow: 0 8px 24px color-mix(in srgb, var(--primary) 30%, transparent);
+
+  /* ---- surfaces and text (light) ---- */
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #eef1f7;
+  --line: #e2e8f0;
+  --line-2: #cbd5e1;
+  --divider: #edf2f7;
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+  --text-4: #94a3b8;
+  --scrim: rgba(15, 23, 42, .46);
+  --top-bg: rgba(255, 255, 255, .86);
+  --tip-bg: #0f172a;
+  --tip-text: #ffffff;
+
+  /* ---- meaning ---- */
+  --ok: #0aa56a;
+  --warn: #d98a00;
+  --bad: #e5383b;
+  --info: var(--primary);
+  --violet: #8b5cf6;
+  --teal: #1fb6a8;
+  --ok-soft: color-mix(in srgb, var(--ok) 11%, var(--surface));
+  --warn-soft: color-mix(in srgb, var(--warn) 13%, var(--surface));
+  --bad-soft: color-mix(in srgb, var(--bad) 10%, var(--surface));
+  --ok-line: color-mix(in srgb, var(--ok) 34%, var(--surface));
+  --warn-line: color-mix(in srgb, var(--warn) 38%, var(--surface));
+  --bad-line: color-mix(in srgb, var(--bad) 32%, var(--surface));
+  --ok-text: color-mix(in srgb, var(--ok) 72%, var(--text));
+  --warn-text: color-mix(in srgb, var(--warn) 62%, var(--text));
+  --bad-text: color-mix(in srgb, var(--bad) 76%, var(--text));
+  --sev-critical: #d91e36;
+  --sev-high: #f0652f;
+  --sev-medium: #d98a00;
+  --sev-low: #2d6fe3;
+  --sev-info: #64748b;
+
+  /* ---- shape ---- */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-2xl: 24px;
+  --pill: 999px;
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, .05);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, .08), 0 1px 2px rgba(15, 23, 42, .04);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, .08);
+  --shadow-lg: 0 12px 28px rgba(15, 23, 42, .12);
+  --shadow-xl: 0 24px 48px rgba(15, 23, 42, .18);
+  --shadow-modal: 0 30px 60px rgba(15, 23, 42, .25);
+
+  /* ---- type ---- */
+  --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Roboto", "Helvetica Neue", Arial, sans-serif;
+  --display: "Sora", "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Roboto", sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", Menlo, "DejaVu Sans Mono", monospace;
+  --fs: 15px;
+  --fs-sm: 13px;
+  --fs-xs: 12px;
+  --fs-caps: 11px;
+
+  /* ---- measures ---- */
+  --side-w: 248px;
+  --rail-w: 72px;
+  --top-h: 60px;
+  --bar-h: 58px;
+  --content-max: 1280px;
+  --pad: 28px;
+  --gap: 16px;
+  --ctl-h: 40px;
+  --ctl-h-sm: 32px;
+  --row-pad: 13px;
+  --card-pad: 18px;
+  --speed: .16s;
+}
+
+/* ---------------------------------------------------------------- themes */
+[data-theme="indigo"] {
+  --side-1: #3f478a; --side-2: #353d7f;
+}
+[data-theme="midnight"] {
+  --side-1: #0d1730; --side-2: #080f22; --side-accent: #19f1f2; --primary: #2f6bff;
+  --side-active: rgba(47, 107, 255, .26); --side-hover: rgba(255, 255, 255, .06);
+}
+[data-theme="slate"] {
+  --side-1: #232c3d; --side-2: #171e2c; --side-accent: #93c5fd; --primary: #2563eb;
+}
+[data-theme="emerald"] {
+  --side-1: #0f5a3c; --side-2: #0a4029; --side-accent: #a7f3d0; --primary: #0b9367;
+}
+[data-theme="crimson"] {
+  --side-1: #7a1d2a; --side-2: #5c1420; --side-accent: #fecdd3; --primary: #d42a3c;
+}
+[data-theme="violet"] {
+  --side-1: #4a2a96; --side-2: #381f76; --side-accent: #e9d5ff; --primary: #7447e6;
+}
+
+/* ---------------------------------------------------------------- dark surfaces */
+[data-mode="dark"] {
+  --bg: #0b1220;
+  --surface: #121b2e;
+  --surface-2: #0f1727;
+  --surface-3: #1a2540;
+  --line: #24324f;
+  --line-2: #33456b;
+  --divider: #1c2944;
+  --text: #e8eef8;
+  --text-2: #b3c0d6;
+  --text-3: #8d9db8;
+  --text-4: #6b7c99;
+  --scrim: rgba(2, 6, 16, .66);
+  --top-bg: rgba(18, 27, 46, .86);
+  --tip-bg: #e8eef8;
+  --tip-text: #0b1220;
+  --primary-text: color-mix(in srgb, var(--primary) 62%, #fff);
+  --ok-text: color-mix(in srgb, var(--ok) 60%, #fff);
+  --warn-text: color-mix(in srgb, var(--warn) 62%, #fff);
+  --bad-text: color-mix(in srgb, var(--bad) 58%, #fff);
+  --sev-info: #94a3b8;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, .3);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, .36);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, .4);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, .46);
+  --shadow-xl: 0 24px 48px rgba(0, 0, 0, .5);
+  --shadow-modal: 0 30px 60px rgba(0, 0, 0, .6);
+  color-scheme: dark;
+}
+
+/* ---------------------------------------------------------------- density and text size */
+[data-density="compact"] {
+  --ctl-h: 34px;
+  --ctl-h-sm: 28px;
+  --row-pad: 8px;
+  --card-pad: 14px;
+  --gap: 12px;
+  --pad: 20px;
+  --top-h: 52px;
+}
+[data-text="small"] { --fs: 14px; --fs-sm: 12.5px; --fs-xs: 11.5px; }
+[data-text="large"] { --fs: 16.5px; --fs-sm: 14.5px; --fs-xs: 13px; --fs-caps: 12px; }
+[data-width="full"] { --content-max: none; }
+
+@media (max-width: 1024px) {
+  :root { --pad: 20px; }
+}
+@media (max-width: 640px) {
+  :root { --pad: 14px; --card-pad: 14px; --gap: 12px; }
+}

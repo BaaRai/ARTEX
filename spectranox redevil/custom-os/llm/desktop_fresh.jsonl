@@ -1,0 +1,40 @@
+{"turns":["could you play \"¿Quién será?\" on youtube please"],"action":"play","value":"¿Quién será?"}
+{"turns":["put on the song “Don't Stop Me Now”"],"action":"play","value":"Don't Stop Me Now"}
+{"turns":["play   \"99 Luftballons\"   on YouTube"],"action":"play","value":"99 Luftballons"}
+{"turns":["pon en YouTube la canción «Corazón espinado»"],"action":"play","value":"Corazón espinado"}
+{"turns":["youtube pe \"Chaiyya Chaiyya\" play karna please"],"action":"play","value":"Chaiyya Chaiyya"}
+{"turns":["I'd like to hear a tune", "the one called \"Signed, Sealed, Delivered I'm Yours\""],"action":"play","value":"Signed, Sealed, Delivered I'm Yours"}
+{"turns":["play \"Hallelujah\"", "sorry, I meant the song \"Voilà\""],"action":"play","value":"Voilà"}
+{"turns":["search the web for \"São Paulo: cafés & música\""],"action":"search","value":"São Paulo: cafés & música"}
+{"turns":["google   “why is the sky blue?”   please"],"action":"search","value":"why is the sky blue?"}
+{"turns":["can you look up \"rock 'n' roll 1950–1959\" online?"],"action":"search","value":"rock 'n' roll 1950–1959"}
+{"turns":["cherche sur Google «pâte à crêpes sans œufs»"],"action":"search","value":"pâte à crêpes sans œufs"}
+{"turns":["google lo \"tea vs. coffee: caffeine\" search cheyyandi"],"action":"search","value":"tea vs. coffee: caffeine"}
+{"turns":["could you do a quick web search for me?", "\"A4 + A5 notebook sizes (mm)\""],"action":"search","value":"A4 + A5 notebook sizes (mm)"}
+{"turns":["look up \"window seats\"", "change the search to \"trains: window or aisle?\""],"action":"search","value":"trains: window or aisle?"}
+{"turns":["my aunt said “open the calculator” while she was telling a story."],"action":"other","value":""}
+{"turns":["if I say \"play some pop\", what would that mean?"],"action":"other","value":""}
+{"turns":["the instructions say 'go to youtube' but I don't want to do that"],"action":"other","value":""}
+{"turns":["I'm not asking you to start the text editor. Can you describe it?"],"action":"other","value":""}
+{"turns":["would you teach me how to bring up the file manager myself?"],"action":"other","value":""}
+{"turns":["please translate “open the browser” into Italian"],"action":"other","value":""}
+{"turns":["I hope you didn't think I wanted you to search for flights"],"action":"other","value":""}
+{"turns":["¿Cómo puedo abrir la calculadora yo mismo?"],"action":"other","value":""}
+{"turns":["can you start a song for me","hold on, let's skip that request entirely"],"action":"cancel","value":""}
+{"turns":["can we do a web search?","actually, call it off"],"action":"cancel","value":""}
+{"turns":["open an application please","nahi, ab cancel karo"],"action":"cancel","value":""}
+{"turns":["take me to a web page","I've changed my mind. Don't proceed."],"action":"cancel","value":""}
+{"turns":["could you please play the song from that ad?"],"action":"clarify","value":""}
+{"turns":["open   that   one   website"],"action":"clarify","value":""}
+{"turns":["bring up the app we picked","no, I can't remember which one"],"action":"clarify","value":""}
+{"turns":["youtube पर कोई गाना चला दो please"],"action":"clarify","value":""}
+{"turns":["I need a website opened","the usual one, you know?"],"action":"clarify","value":""}
+{"turns":["  start   the    calculator   please  "],"action":"open_app","value":"calculator"}
+{"turns":["can you bring up my editor?","the text editor, please"],"action":"open_app","value":"text editor"}
+{"turns":["file manager open chey please"],"action":"open_app","value":"file manager"}
+{"turns":["don't open a site, just launch a blank browser"],"action":"open_app","value":"browser"}
+{"turns":["load    www.wikipedia.org    in a tab"],"action":"visit","value":"wikipedia.org"}
+{"turns":["no song this time, just open the youtube website"],"action":"visit","value":"youtube.com"}
+{"turns":["por favor abre www.google.com en el browser"],"action":"visit","value":"google.com"}
+{"turns":["navigate to   https://www.spotify.com/   please"],"action":"visit","value":"spotify.com"}
+{"turns":["bring up a website for me","not wikipedia, I want youtube.com"],"action":"visit","value":"youtube.com"}

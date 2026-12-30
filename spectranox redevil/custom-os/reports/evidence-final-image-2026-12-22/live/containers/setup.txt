@@ -1,0 +1,15 @@
+## kernel command line
+BOOT_IMAGE=/vmlinuz boot=live components username=spectranox hostname=spectranox quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject spectranox-noactivate
+## the helpers, as the image has them
+podman           ii 5.8.10+ds1-1
+distrobox        ii 1.8.2.5-1
+fuse-overlayfs   ii 1.14-1+b1
+passt            ii 0.0~git20261204.a39d958-1
+catatonit        ii 0.2.1-2+b32
+aardvark-dns     ii 1.17.1-3
+slirp4netns      ii 1.3.3-1
+uidmap           ii 1:4.20.4-1
+## where the user's home lives
+overlay        overlay  2.0G  102M  1.9G   6% /
+overlay overlay
+spectranox:100000:65536

@@ -1,0 +1,8 @@
+## edb with a display (the collector on the console had none)
+Authorization required, but no authorization protocol specified
+
+qt.qpa.xcb: could not connect to display :0
+rc=134
+## programs that name the two libraries the installer took out
+libada.so.3: 0 in the linker cache
+libsimdjson.so.33: 0 in the linker cache

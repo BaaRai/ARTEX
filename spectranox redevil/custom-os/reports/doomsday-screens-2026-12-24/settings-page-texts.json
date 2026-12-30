@@ -1,0 +1,148 @@
+{
+  "_note": "Exact texts of the new Emergency protocols page (Settings app). The brief settings-page-brief.md says where each one goes. Keys ending in _cmd are commands the page shows and copies; the page never runs them.",
+  "commands": {
+    "lockdown_start": "sudo protocol lockdown",
+    "lockdown_plan": "sudo protocol lockdown --dry-run",
+    "lockdown_stop": "sudo protocol lockdown stop",
+    "doomsday_start": "sudo protocol doomsday",
+    "doomsday_plan": "sudo protocol doomsday --dry-run",
+    "doomsday_stop": "sudo protocol doomsday stop"
+  },
+  "boot_word": "spectranox-noactivate",
+  "copy_button": "Copy",
+  "copy_button_done": "Copied",
+  "copy_tooltip": "Copy this command, then paste it in the root terminal",
+  "head": {
+    "title": "Emergency protocols",
+    "desc": "Two emergency switches on this computer that cut it off from every network: wired, wireless and everything between. You run them yourself from a root terminal. This page explains them and never starts one."
+  },
+  "banner": {
+    "normal": {
+      "title": "Normal",
+      "text": "No lockdown is in force. Networking is under the usual control.",
+      "caption": "",
+      "cmd": "",
+      "note": "",
+      "link": ""
+    },
+    "locked": {
+      "title": "Lockdown active",
+      "text": "All networks and ports are down.",
+      "caption": "To bring them back, run this in the root terminal:",
+      "cmd": "sudo protocol lockdown stop",
+      "note": "",
+      "link": ""
+    },
+    "carried": {
+      "title": "Lockdown interrupted by a restart",
+      "text": "A lockdown was in force when this computer was last shut down. The start-up clears it by itself.",
+      "caption": "If the network is still off, run this in the root terminal:",
+      "cmd": "sudo protocol lockdown stop",
+      "note": "",
+      "link": ""
+    },
+    "armed": {
+      "title": "Doomsday armed",
+      "text": "This computer is under the doomsday lockdown. It is cut off from every network until its owner recovers it. If this system was started from a USB stick that keeps no changes (a live USB without persistence), a restart ends the lock.",
+      "caption": "To recover with the recovery code, run this in the root terminal:",
+      "cmd": "sudo protocol doomsday stop",
+      "note": "If recovery was switched off when doomsday was started, there is no recovery code and this command refuses. On an installed system only reinstalling it then brings the network back.",
+      "link": "See the recovery steps"
+    }
+  },
+  "section_protocols": "The two protocols",
+  "block_titles": {
+    "off": "What it switches off",
+    "stays": "What stays",
+    "start": "How to start",
+    "undo": "How to undo"
+  },
+  "step_open_terminal": "Open the root terminal: Applications menu, then System, then Spectranox Root Terminal.",
+  "step_run": "Run this command:",
+  "plan_caption": "To see the plan first, changing nothing:",
+  "lockdown": {
+    "tag": "Reversible",
+    "title": "Lockdown",
+    "promise": "Use it when you want this computer off every network right now, and back on later.",
+    "off": [
+      ["wifi", "Wi-Fi", "Airplane mode is turned on and every radio is blocked."],
+      ["bluetooth", "Bluetooth", "Blocked with the other radios."],
+      ["mobile", "Mobile data", "Blocked with the other radios."],
+      ["wired", "Wired network", "Every network link is brought down."],
+      ["wall", "All traffic and ports", "Everything is dropped except this computer talking to itself. Nothing goes in or out."]
+    ],
+    "stays": [
+      ["files", "Your files", "Nothing is deleted."],
+      ["screen", "This session", "Your desktop and the programs you have open keep running, without a network."]
+    ],
+    "start_step_3": "It says what it is about to do and asks \"Proceed?\". Answer y to go on. Any other answer cancels.",
+    "undo_caption": "Run this in the root terminal:",
+    "undo_lines": [
+      "It puts back exactly what was on before. It never switches on something that was off.",
+      "A restart clears the lockdown by itself.",
+      "Networks of containers, virtual machines and VPNs may need a restart of their own service."
+    ]
+  },
+  "doomsday": {
+    "tag": "Made to last",
+    "title": "Doomsday",
+    "promise": "Use it when this computer must not go online again until its owner recovers it.",
+    "off_strip_title": "Everything lockdown switches off",
+    "off_strip_text": "Wi-Fi, Bluetooth, mobile data, the wired network, all traffic and ports. Here they stay off: no simple command brings them back.",
+    "off": [
+      ["driver", "Network drivers", "Unloaded, blocked, and their files deleted. On a system installed to disk the start-up image is rebuilt too, so they cannot load early either."],
+      ["ai", "Network and local AI services", "Held off, so they cannot be started."],
+      ["key", "The license of this computer", "Deactivated."],
+      ["restart", "After a restart, on an installed system", "It stays cut off, even if a new network card is fitted later."]
+    ],
+    "stays": [
+      ["files", "Your files", "Only the network driver files are deleted, and a copy of them is kept for recovery."],
+      ["screen", "This session, until you restart", "On an installed system the computer then stops at the activation screen, with no network to pass it and no login."]
+    ],
+    "live_title": "On a live USB without persistence",
+    "live_text": "There, nothing written to the system survives a restart, so doomsday holds only until the next restart. On an installed system it is permanent. The command says which case applies before you confirm.",
+    "start_step_3": "Read what it is about to do, then type DOOMSDAY to confirm. Anything else cancels.",
+    "start_step_4": "With recovery on, it shows your recovery code, only this once. Write it down on paper, then type the last 4 characters of the code to show that you have it. Nothing is changed before that. With recovery switched off, no code is shown and it starts at once.",
+    "undo_caption": "Only its owner can undo it, with the recovery code. Run this in the root terminal:",
+    "undo_lines": [
+      "If recovery is switched off on this computer there is no recovery code. The command then refuses, and on an installed system only reinstalling it brings the network back.",
+      "On a live USB without persistence a restart ends it, with or without the code."
+    ],
+    "undo_link": "See the recovery steps"
+  },
+  "recovery": {
+    "section": "Recovering from doomsday",
+    "code_title": "Your recovery code",
+    "code_text": "With recovery on, it is shown once, when you start doomsday, and it is not kept anywhere in readable form. Write it down on paper and keep the paper safe. On an installed system there is no supported way back without the code (or the vendor master code).",
+    "before_title": "Before a restart",
+    "before_text": "Run this in the root terminal. It asks for the recovery code.",
+    "after_title": "After a restart",
+    "after_text": "Doomsday also deactivates the license. On an installed system the computer then stops at the activation screen after a restart, with no network to pass it and no login. To get back in:",
+    "after_steps": [
+      "At the boot menu press e, add this word to the end of the line that starts with 'linux', and start with Ctrl+X:",
+      "Open the Spectranox Root Terminal.",
+      "Run this command. It asks for the recovery code:",
+      "Restart once more."
+    ],
+    "after_note": "Write these four steps down with your recovery code: on an installed system you cannot open this page after a restart. The command shows them too, when doomsday is armed.",
+    "back_title": "What recovery brings back",
+    "back_text": "The drivers, the services, local AI and the license, and what was on before. If recovery is interrupted, run the command again.",
+    "live_title": "On a live USB without persistence",
+    "live_text": "A restart starts the system fresh, so the lock ends there and nothing has to be recovered."
+  },
+  "good": {
+    "section": "Good to know",
+    "who_title": "Who can run them",
+    "who_text": "Only an administrator (root / sudo). Doomsday also asks you to type DOOMSDAY to confirm.",
+    "plan_title": "See the plan first",
+    "plan_text": "Add --dry-run to any command to print exactly what it would do, changing nothing.",
+    "oneway_title": "If recovery is switched off on this computer",
+    "oneway_text": "Then doomsday is one-way: no recovery code is shown, and on an installed system only reinstalling it brings the network back. The command says so before you confirm.",
+    "limits_heading": "What they do not protect against",
+    "limits": [
+      ["A driver built into the kernel", "A network driver compiled into the kernel cannot be deleted or blocked. The interface is still brought down and the firewall still drops its traffic, so it cannot connect. The driver itself stays."],
+      ["Someone with the computer in hand", "A person who can start another operating system from a USB stick and open this disk can undo a doomsday lock. Full-disk encryption and Secure Boot are what stop that. These protocols do not replace them."],
+      ["Raw frames on a link forced back up", "The firewall filters IP traffic. A tool that writes raw packets straight onto a link that someone forced back up is not filtered. That is why the links themselves are taken down and kept down."]
+    ]
+  }
+}

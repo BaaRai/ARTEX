@@ -1975,10 +1975,29 @@ def configure_system(
                         out[key] = (p.stdout or "").strip()[:600]
                     except Exception:
                         pass
+            try:
+                psdir = "/sys/class/power_supply"
+                bats = sorted(n for n in os.listdir(psdir) if n.startswith("BAT"))
+                if bats:
+                    with open(os.path.join(psdir, bats[0], "capacity"), encoding="utf-8") as fh:
+                        lvl = fh.read().strip()
+                    with open(os.path.join(psdir, bats[0], "status"), encoding="utf-8") as fh:
+                        bst = fh.read().strip()
+                    out["battery"] = f"{lvl}% ({bst})" if lvl.isdigit() else bst
+                else:
+                    out["battery"] = "no battery (mains power)"
+            except Exception:
+                pass
         return out
 
     if os.name == "nt":
         return {"ok": False, "platform": "windows", "error": f"The system setting '{s}' can only be changed on Spectranox OS, not on Windows."}
+
+    # Power intents the model sometimes routes here ("shut down", "log out", "restart"): open the
+    # desktop's own power dialog so the user confirms. The AI never powers the machine off itself.
+    if s in ("power", "shutdown", "shut_down", "poweroff", "power_off", "restart", "reboot",
+             "logout", "log_out", "sign_out"):
+        return desktop_control_action("power_menu", log_fn=log_fn)
 
     # Volume & Mute
     if s in ("volume", "audio", "sound"):
@@ -2019,9 +2038,32 @@ def configure_system(
             return {"ok": p.returncode == 0, "setting": "mute", "state": state, "backend": "wpctl"}
         return {"ok": False, "error": "No program that can change the sound volume was found on this computer."}
 
+    # Microphone mute (the recording source, not the speakers)
+    if s in ("mic_mute", "microphone", "mic", "mic_mute_toggle"):
+        vl = val.lower()
+        if vl in ("unmute", "off", "false", "0", "no"):
+            state = "0"
+        elif vl in ("toggle", ""):
+            state = "toggle"
+        else:
+            state = "1"  # on / mute / true / yes / 1 => microphone muted
+        if shutil.which("pactl"):
+            p = run_as_desktop_user(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", state], timeout=5)
+            return {"ok": p.returncode == 0, "setting": "mic_mute", "state": state, "backend": "pactl"}
+        if shutil.which("wpctl"):
+            p = run_as_desktop_user(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", state], timeout=5)
+            return {"ok": p.returncode == 0, "setting": "mic_mute", "state": state, "backend": "wpctl"}
+        return {"ok": False, "error": "No program that can mute the microphone was found on this computer."}
+
     # Brightness & Night Light & Resolution
     if s == "brightness":
-        vl = val.replace("%", "").strip()
+        vl = val.replace("%", "").strip().lower()
+        # Accept spoken directions the same way volume does, so "brighter"/"dimmer"/"up"/"down"
+        # become a +/-10% step instead of being rejected as not-a-number.
+        if vl in ("up", "increase", "raise", "brighter", "brighten", "higher", "more"):
+            vl = "+10"
+        elif vl in ("down", "decrease", "lower", "reduce", "dimmer", "dim", "darker", "less"):
+            vl = "-10"
         if not re.fullmatch(r"[+-]?\d+", vl):
             return {"ok": False, "error": f"Expected brightness percentage (e.g. 70 or +10), got {value!r}"}
         if shutil.which("brightnessctl"):
@@ -2047,6 +2089,26 @@ def configure_system(
         for mon in monitors:
             run_as_desktop_user(["xrandr", "--output", mon, "--gamma", gamma], timeout=5)
         return {"ok": True, "setting": "night_light", "enabled": on, "gamma": gamma, "monitors": monitors}
+
+    # Keep awake / caffeine / presentation mode — stop the screen blanking and the machine
+    # sleeping (handy during a demo or a long scan). Reversible.
+    if s in ("keep_awake", "caffeine", "presentation_mode", "stay_awake", "no_sleep", "keepawake"):
+        on = val.lower() not in ("off", "false", "0", "disable", "stop", "no")
+        ok = _xfconf_set("xfce4-power-manager", "/xfce4-power-manager/presentation-mode",
+                         "bool", "true" if on else "false")
+        if shutil.which("xset"):
+            run_as_desktop_user(["xset", "s", "off" if on else "on"], timeout=4)
+            run_as_desktop_user(["xset", "-dpms" if on else "+dpms"], timeout=4)
+        return {"ok": ok or shutil.which("xset") is not None,
+                "setting": "keep_awake", "state": "on" if on else "off"}
+
+    # Do Not Disturb — silence desktop notification pop-ups (xfce4-notifyd). Reversible.
+    if s in ("do_not_disturb", "dnd", "notifications", "silence_notifications", "focus_mode"):
+        on = val.lower() not in ("off", "false", "0", "disable", "stop", "no", "show")
+        ok = _xfconf_set("xfce4-notifyd", "/do-not-disturb", "bool", "true" if on else "false")
+        if not ok:
+            return {"ok": False, "error": "The notifications service is not installed on this computer."}
+        return {"ok": True, "setting": "do_not_disturb", "state": "on" if on else "off"}
 
     if s in ("resolution", "display_resolution"):
         if not shutil.which("xrandr"):
@@ -2104,6 +2166,26 @@ def configure_system(
             subprocess.run(["nmcli", "con", "mod", conn, "ipv4.ignore-auto-dns", "yes", "ipv4.dns", " ".join(ips)], check=False, timeout=6)
         subprocess.run(["nmcli", "con", "up", conn], capture_output=True, text=True, timeout=12, check=False)
         return {"ok": True, "setting": "dns", "connection": conn, "dns": val}
+
+    # Bluetooth (rfkill ships in the base image; no desktop applet needed)
+    if s in ("bluetooth", "bt"):
+        st = (val or str(ex.get("state") or "")).strip().lower()
+        if not shutil.which("rfkill"):
+            return {"ok": False, "error": "The program that controls Bluetooth is not installed on this computer."}
+        if st in ("", "status", "state", "check"):
+            p = subprocess.run(["rfkill", "list", "bluetooth"], capture_output=True, text=True, timeout=5, check=False)
+            text_out = (p.stdout or "")
+            if not text_out.strip():
+                return {"ok": True, "setting": "bluetooth", "state": "none", "note": "This computer has no Bluetooth adapter."}
+            blocked = re.search(r"Soft blocked:\s*yes", text_out) is not None
+            return {"ok": True, "setting": "bluetooth", "state": "off" if blocked else "on"}
+        if st in ("on", "enable", "true", "1", "unblock"):
+            p = subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True, text=True, timeout=5, check=False)
+            return {"ok": p.returncode == 0, "setting": "bluetooth", "state": "on"}
+        if st in ("off", "disable", "false", "0", "block"):
+            p = subprocess.run(["rfkill", "block", "bluetooth"], capture_output=True, text=True, timeout=5, check=False)
+            return {"ok": p.returncode == 0, "setting": "bluetooth", "state": "off"}
+        return {"ok": False, "error": f"'{value}' is not something Bluetooth can be set to. Say on, off or status."}
 
     # Hostname & Timezone
     if s == "hostname":
@@ -3607,6 +3689,35 @@ def _normalize_xdotool_key(keys: str) -> str:
     return "+".join(mapped)
 
 
+# XFCE settings programs that ship in Spectranox OS (xfce4-settings / xfce4-power-manager
+# suites). A spoken panel name maps to the matching dialog; whatever is not installed falls
+# back to the general Settings Manager, so the AI always opens *something* sensible.
+_SETTINGS_PANELS: dict[str, tuple[str, ...]] = {
+    "display": ("xfce4-display-settings",), "screen": ("xfce4-display-settings",),
+    "resolution": ("xfce4-display-settings",), "monitor": ("xfce4-display-settings",),
+    "appearance": ("xfce4-appearance-settings",), "theme": ("xfce4-appearance-settings",),
+    "power": ("xfce4-power-manager-settings",), "battery": ("xfce4-power-manager-settings",),
+    "keyboard": ("xfce4-keyboard-settings",), "mouse": ("xfce4-mouse-settings",),
+    "touchpad": ("xfce4-mouse-settings",),
+    "network": ("nm-connection-editor",), "wifi": ("nm-connection-editor",),
+    "sound": ("pavucontrol",), "audio": ("pavucontrol",), "volume": ("pavucontrol",),
+    "bluetooth": ("blueman-manager",),
+}
+
+
+def resolve_settings_program(panel: str, which: Callable[[str], Any] = shutil.which) -> str:
+    """The installed settings program for a spoken panel name ('network', 'display', ...),
+    falling back to the general Settings Manager. Returns '' only if nothing is installed.
+    Pure (the program lookup is injectable) so the mapping is unit-tested without a desktop."""
+    key = re.sub(r"[^a-z0-9]", "", (panel or "").lower())
+    candidates = list(_SETTINGS_PANELS.get(key, ()))
+    candidates.append("xfce4-settings-manager")
+    for prog in candidates:
+        if which(prog):
+            return prog
+    return ""
+
+
 @_plain_failures("controlling the desktop")
 def desktop_control_action(
     action: str,
@@ -3625,7 +3736,11 @@ def desktop_control_action(
     """
     General XFCE4/X11 desktop automation:
       list_windows | focus_window | close_window | minimize_window | maximize_window |
-      send_keys | type_text | click | screenshot | clipboard_get | clipboard_set | notify
+      send_keys | type_text | click | screenshot | clipboard_get | clipboard_set | notify |
+      open_settings (target = display|network|sound|power|appearance|keyboard|mouse|bluetooth|general) |
+      lock_screen | suspend | power_menu (log out / restart / shut down, user confirms) |
+      open_folder (path = a folder, e.g. ~/Downloads) | battery (read the charge level) |
+      switch_workspace (target = number) | show_desktop
     """
     act = (action or "").strip().lower().replace("-", "_")
 
@@ -3648,7 +3763,13 @@ def desktop_control_action(
         log_fn("DESKTOP", f"Capturing desktop screenshot -> {out_path}")
         if os.name != "nt":
             if shutil.which("xfce4-screenshooter"):
-                flag = "-w" if target.lower() in ("window", "active", "active_window") else "-f"
+                _tl = target.lower()
+                if _tl in ("window", "active", "active_window"):
+                    flag = "-w"
+                elif _tl in ("region", "selection", "area", "select", "rectangle"):
+                    flag = "-r"
+                else:
+                    flag = "-f"
                 proc = run_as_desktop_user(["xfce4-screenshooter", flag, "-s", str(out_path)], timeout=12)
                 if proc.returncode == 0 and out_path.exists():
                     _chown_to_desktop_user(out_path)
@@ -3681,6 +3802,102 @@ def desktop_control_action(
             proc = subprocess.run(cmd, input=text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=5, check=False)
             return {"ok": proc.returncode == 0, "action": "clipboard_set", "chars": len(text)}
         return {"ok": False, "error": "The program that reads and fills the clipboard is not installed on this computer."}
+
+    # Settings pages & power actions (no xdotool needed — launched as desktop apps / via logind),
+    # so these come BEFORE the window/keys/mouse guard below.
+    if act in ("open_settings", "settings", "open_setting", "control_panel"):
+        if os.name == "nt":
+            return {"ok": False, "error": "Settings can only be opened on the Spectranox OS desktop."}
+        panel = (target or "").strip().lower()
+        prog = resolve_settings_program(panel)
+        if not prog:
+            return {"ok": False, "error": "The settings program is not installed on this computer."}
+        ok, msg = launch_as_desktop_user_detached([prog])
+        out = {"ok": ok, "action": "open_settings", "panel": panel or "general", "opened": prog if ok else ""}
+        if not ok:
+            out["error"] = msg
+        return out
+
+    if act in ("lock_screen", "lock", "lock_the_screen"):
+        if os.name == "nt":
+            return {"ok": False, "error": "The screen can only be locked on the Spectranox OS desktop."}
+        for cmd in (["xfce4-screensaver-command", "--lock"], ["xflock4"],
+                    ["loginctl", "lock-session"], ["light-locker-command", "-l"]):
+            if shutil.which(cmd[0]):
+                p = run_as_desktop_user(cmd, timeout=5)
+                if p.returncode == 0:
+                    return {"ok": True, "action": "lock_screen", "backend": cmd[0]}
+        return {"ok": False, "error": "No program that can lock the screen was found on this computer."}
+
+    if act in ("suspend", "sleep"):
+        if os.name == "nt":
+            return {"ok": False, "error": "This computer can only be suspended on the Spectranox OS desktop."}
+        if shutil.which("systemctl"):
+            p = run_as_desktop_user(["systemctl", "suspend"], timeout=6)
+            return {"ok": p.returncode == 0, "action": "suspend", "backend": "systemctl"}
+        return {"ok": False, "error": "This computer cannot be suspended from here."}
+
+    if act in ("logout", "log_out", "sign_out", "power_menu", "shutdown", "shut_down",
+               "restart", "reboot", "power_off"):
+        # Open the desktop's own Log Out / Restart / Shut Down dialog so the person confirms the
+        # power action themselves — the AI never powers the machine off or restarts it on its own.
+        if os.name == "nt":
+            return {"ok": False, "error": "The log-out menu is only on the Spectranox OS desktop."}
+        if shutil.which("xfce4-session-logout"):
+            ok, msg = launch_as_desktop_user_detached(["xfce4-session-logout"])
+            out = {"ok": ok, "action": "power_menu",
+                   "note": "Opened the Log Out / Restart / Shut Down dialog for the user to confirm."}
+            if not ok:
+                out["error"] = msg
+            return out
+        return {"ok": False, "action": "power_menu", "error": "The log-out menu could not be opened on this computer."}
+
+    if act in ("open_folder", "open_directory", "browse_folder", "file_manager", "open_files"):
+        if os.name == "nt":
+            return {"ok": False, "error": "Folders can only be opened on the Spectranox OS desktop."}
+        raw = (path or target or text or "").strip() or "~"
+        # a bare name like "Downloads" means the folder of that name in the user's home
+        if not raw.startswith(("/", "~")) and "/" not in raw and "\\" not in raw:
+            raw = "~/" + raw
+        try:
+            folder = expand_user_path(raw)
+        except Exception:
+            return {"ok": False, "error": f"There is no folder at {raw!r} on this computer."}
+        if not folder.exists() or not folder.is_dir():
+            return {"ok": False, "error": f"There is no folder at {raw!r} on this computer."}
+        fm = next((c for c in ("thunar", "pcmanfm", "nautilus", "xdg-open") if shutil.which(c)), "")
+        if not fm:
+            return {"ok": False, "error": "No file manager is installed on this computer."}
+        ok, msg = launch_as_desktop_user_detached([fm, str(folder)])
+        out = {"ok": ok, "action": "open_folder", "path": str(folder), "backend": fm}
+        if not ok:
+            out["error"] = msg
+        return out
+
+    if act in ("battery", "battery_status", "power_status", "charge"):
+        if os.name == "nt":
+            return {"ok": False, "error": "Battery status is only available on the Spectranox OS desktop."}
+        psdir = "/sys/class/power_supply"
+        try:
+            bats = sorted(n for n in os.listdir(psdir) if n.startswith("BAT"))
+        except OSError:
+            bats = []
+        if not bats:
+            return {"ok": True, "action": "battery", "present": False,
+                    "note": "This computer has no battery; it runs on mains power."}
+        base = os.path.join(psdir, bats[0])
+
+        def _rd(name: str) -> str:
+            try:
+                with open(os.path.join(base, name), encoding="utf-8") as fh:
+                    return fh.read().strip()
+            except Exception:
+                return ""
+        cap = _rd("capacity")
+        state = _rd("status")
+        return {"ok": True, "action": "battery", "present": True,
+                "level_percent": int(cap) if cap.isdigit() else None,
+                "charging": state.lower() in ("charging", "full"), "status": state or "unknown"}
 
     if os.name == "nt" or not shutil.which("xdotool"):
         return {"ok": False, "error": "Windows, keys and the mouse cannot be controlled here: the program for it is not installed, or no desktop is running."}
@@ -3775,6 +3992,24 @@ def desktop_control_action(
             args.append(btn)
         p = run_as_desktop_user(args, timeout=6)
         return {"ok": p.returncode == 0, "action": "click", "x": int(x), "y": int(y), "button": button}
+
+    if act in ("switch_workspace", "workspace", "go_to_workspace", "switch_desktop"):
+        if not shutil.which("wmctrl"):
+            return {"ok": False, "error": "The program that switches workspaces is not installed on this computer."}
+        raw = (target or text or "").strip()
+        m_num = re.search(r"\d+", raw)
+        if not m_num:
+            return {"ok": False, "error": "Say which workspace number to switch to, for example 2."}
+        human = max(1, int(m_num.group(0)))
+        p = run_as_desktop_user(["wmctrl", "-s", str(human - 1)], timeout=5)  # wmctrl counts from 0
+        return {"ok": p.returncode == 0, "action": "switch_workspace", "workspace": human}
+
+    if act in ("show_desktop", "minimize_all", "minimise_all", "hide_all", "show_all"):
+        if not shutil.which("wmctrl"):
+            return {"ok": False, "error": "The program that shows the desktop is not installed on this computer."}
+        state = "off" if (target or text or "").strip().lower() in ("off", "restore", "back", "undo", "show_all") or act == "show_all" else "on"
+        p = run_as_desktop_user(["wmctrl", "-k", state], timeout=5)
+        return {"ok": p.returncode == 0, "action": "show_desktop", "state": state}
 
     return {"ok": False, "error": f"'{act}' is not something that can be done with windows, keys or the mouse here."}
 

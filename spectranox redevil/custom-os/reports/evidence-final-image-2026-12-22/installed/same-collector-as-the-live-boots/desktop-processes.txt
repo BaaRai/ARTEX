@@ -1,0 +1,5 @@
+/bin/sh /usr/local/bin/spectranox-shell 
+/usr/bin/earlyoom -r 3600
+python3 /usr/local/share/spectranox-shell/shell.py 
+xfdesktop  
+xfwm4  

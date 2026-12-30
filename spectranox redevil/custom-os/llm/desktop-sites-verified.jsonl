@@ -1,0 +1,55 @@
+{"turns": ["please take me to https://python.org/"], "action": "visit", "value": "python.org", "actual": {"action": "visit", "value": "python.org"}, "passed": true}
+{"turns": ["please take me to https://example.com/"], "action": "visit", "value": "example.com", "actual": {"action": "visit", "value": "example.com"}, "passed": true}
+{"turns": ["please take me to https://en.wikipedia.org/"], "action": "visit", "value": "en.wikipedia.org", "actual": {"action": "visit", "value": "en.wikipedia.org"}, "passed": true}
+{"turns": ["please take me to https://openstreetmap.org/"], "action": "visit", "value": "openstreetmap.org", "actual": {"action": "visit", "value": "openstreetmap.org"}, "passed": true}
+{"turns": ["please take me to https://www.khanacademy.org/"], "action": "visit", "value": "khanacademy.org", "actual": {"action": "visit", "value": "khanacademy.org"}, "passed": true}
+{"turns": ["please take me to https://www.nasa.gov/"], "action": "visit", "value": "nasa.gov", "actual": {"action": "visit", "value": "nasa.gov"}, "passed": true}
+{"turns": ["go to google"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["load    www.wikipedia.org    in a tab"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["no song this time, just open the youtube website"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["por favor abre www.google.com en el browser"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["navigate to   https://www.spotify.com/   please"], "action": "visit", "value": "spotify.com", "actual": {"action": "visit", "value": "spotify.com"}, "passed": true}
+{"turns": ["bring up a website for me", "not wikipedia, I want youtube.com"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["youtube in a new tab pls"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["get me to the wikipedia front page"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["can you load www.google.com for me?"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["open youtbe in the browser"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["please take me to spotify.com"], "action": "visit", "value": "spotify.com", "actual": {"action": "visit", "value": "spotify.com"}, "passed": true}
+{"turns": ["open the browser then go straight to www.imdb.com"], "action": "visit", "value": "imdb.com", "actual": {"action": "visit", "value": "imdb.com"}, "passed": true}
+{"turns": ["\u092e\u0941\u091d\u0947 \u092f\u0942\u091f\u094d\u092f\u0942\u092c \u0915\u0940 \u0935\u0947\u092c\u0938\u093e\u0907\u091f \u092a\u0930 \u0932\u0947 \u091a\u0932\u094b"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["browser mein wikipedia kholo na"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["ll\u00e9vame a la p\u00e1gina de YouTube"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["va sur Wikip\u00e9dia dans le navigateur"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["geh bitte auf youtube.com"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["open a site for me", "youtube please"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["go to google", "actually take me to wikipedia instead"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["open youtube"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["could you open a website?", "https://www.nasa.gov/"], "action": "visit", "value": "nasa.gov", "actual": {"action": "visit", "value": "nasa.gov"}, "passed": true}
+{"turns": ["opne youtube please"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["open the browser", "now go to wikipedia"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["take me straight to YouTube"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["open the browser and head over to wikipedia"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["can we go to https://www.nasa.gov/ in a fresh tab?"], "action": "visit", "value": "nasa.gov", "actual": {"action": "visit", "value": "nasa.gov"}, "passed": true}
+{"turns": ["opne youtube in firefox"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["pull up the Google homepage for me"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["I'd like to browse archive.org"], "action": "visit", "value": "archive.org", "actual": {"action": "visit", "value": "archive.org"}, "passed": true}
+{"turns": ["visit mozilla.org"], "action": "visit", "value": "mozilla.org", "actual": {"action": "visit", "value": "mozilla.org"}, "passed": true}
+{"turns": ["go to www.bbc.co.uk"], "action": "visit", "value": "bbc.co.uk", "actual": {"action": "visit", "value": "bbc.co.uk"}, "passed": true}
+{"turns": ["please load the youtube home page in my browser"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["I need the page at https://docs.python.org/ open"], "action": "visit", "value": "docs.python.org", "actual": {"action": "visit", "value": "docs.python.org"}, "passed": true}
+{"turns": ["navigate to openstreetmap.org in a new tab"], "action": "visit", "value": "openstreetmap.org", "actual": {"action": "visit", "value": "openstreetmap.org"}, "passed": true}
+{"turns": ["can you bring up the Wikipedia website?"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["open www.gutenberg.org for me when you get a chance"], "action": "visit", "value": "gutenberg.org", "actual": {"action": "visit", "value": "gutenberg.org"}, "passed": true}
+{"turns": ["point the browser at lichess.org"], "action": "visit", "value": "lichess.org", "actual": {"action": "visit", "value": "lichess.org"}, "passed": true}
+{"turns": ["take me over to https://www.metmuseum.org/"], "action": "visit", "value": "metmuseum.org", "actual": {"action": "visit", "value": "metmuseum.org"}, "passed": true}
+{"turns": ["open a tab for news.ycombinator.com"], "action": "visit", "value": "news.ycombinator.com", "actual": {"action": "visit", "value": "news.ycombinator.com"}, "passed": true}
+{"turns": ["visit www.smithsonianmag.com"], "action": "visit", "value": "smithsonianmag.com", "actual": {"action": "visit", "value": "smithsonianmag.com"}, "passed": true}
+{"turns": ["open a new tab at https://www.noaa.gov/"], "action": "visit", "value": "noaa.gov", "actual": {"action": "visit", "value": "noaa.gov"}, "passed": true}
+{"turns": ["would you take me to youtube in a new browser tab?"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["go directly to artsandculture.google.com"], "action": "visit", "value": "artsandculture.google.com", "actual": {"action": "visit", "value": "artsandculture.google.com"}, "passed": true}
+{"turns": ["open the website for Wikipedia"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["could you open https://www.kew.org/ in firefox?"], "action": "visit", "value": "kew.org", "actual": {"action": "visit", "value": "kew.org"}, "passed": true}
+{"turns": ["I need the homepage of example.org in a tab"], "action": "visit", "value": "example.org", "actual": {"action": "visit", "value": "example.org"}, "passed": true}
+{"turns": ["pull up www.nationalgeographic.com in the browser"], "action": "visit", "value": "nationalgeographic.com", "actual": {"action": "visit", "value": "nationalgeographic.com"}, "passed": true}
+{"turns": ["in a new window load weather.gov"], "action": "visit", "value": "weather.gov", "actual": {"action": "visit", "value": "weather.gov"}, "passed": true}
+{"turns": ["use a browser to go to www.loc.gov"], "action": "visit", "value": "loc.gov", "actual": {"action": "visit", "value": "loc.gov"}, "passed": true}

@@ -1,0 +1,19 @@
+dpkg --verify: in the image (run inside its squashfs) and on the system installed from it
+image: 591 lines, rc=0; installed: 590 lines, rc=0
+only on the installed system:
+only in the image:
+  missing     /var/lib/apt/lists/partial
+lines about the kernel, /boot or modules on the installed system: 0
+
+What the 'missing' lines are (the same in the image): files the build itself took out, by folder:
+    280 /usr/share/desktop-base
+    136 /usr/share/plymouth
+     33 /usr/share/backgrounds
+     30 /usr/share/wallpapers
+      8 /usr/share/grub
+      1 /var/lib/apt
+      1 /etc/xdg/xfce4
+      1 /etc/xdg/kcm-about-distrorc.original
+      1 /etc/plymouth/plymouthd.conf.original
+      1 /etc/default/grub.d
+      1 /etc/chromium/master_preferences.original

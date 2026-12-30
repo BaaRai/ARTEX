@@ -1,0 +1,17 @@
+packages on the installed system: 4226; in the ISO's package list: 4212
+only on the installed system (14):
+  efibootmgr	18-4.1
+  grub-common	2.14-5+kali1
+  grub-efi-amd64	2.14-5+kali1
+  grub-efi-amd64-bin	2.14-5+kali1
+  grub-efi-amd64-unsigned	2.14-5+kali1
+  grub2-common	2.14-5+kali1
+  libefiboot1t64:amd64	39-2+b2
+  libefivar1t64:amd64	39-2+b2
+  mokutil	0.7.2-2
+  os-prober	1.85
+  shim-helpers-amd64-signed	1+16.1+2
+  shim-signed-common	1.51+16.1-2
+  shim-signed:amd64	1.51+16.1-2
+  shim-unsigned:amd64	16.1-2
+only in the ISO's list (0):

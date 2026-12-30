@@ -1,0 +1,18 @@
+﻿Spectranox remote control - deploy on Hostinger
+===============================================
+Extract the CONTENTS of this zip INSIDE your site's "api" folder on spectranox.in
+(the folder that already has _guard.php, _licence_engine.php and connection.php).
+
+After extracting you will have:
+  api/device-remote.php        <- laptop sign-in endpoint (fixes the 404)
+  api/remote-page.php          <- the user's remote-control page
+  api/remote-web/index.html    <- the page HTML
+
+The page will then be at:  https://spectranox.in/api/remote-page.php
+(You can route it to a nicer URL later.)
+
+Nothing else to configure: it reuses your existing le_remote(), guard_user(),
+le_web_key() and le_db_url(), and derives the Firebase web config from them.
+
+Optional: to send signed-out visitors to your login page, open remote-page.php and
+set REMOTE_LOGIN_URL. Left blank, the page shows an "open it from your account" note.

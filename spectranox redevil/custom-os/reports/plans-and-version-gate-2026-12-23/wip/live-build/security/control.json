@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "public_path": "spectranox/public",
+  "presence_path": "spectranox/presence",
+  "realtime": "stream",
+  "poll_interval_sec": 900,
+  "stream_idle_timeout_sec": 90,
+  "backoff_min_sec": 5,
+  "backoff_max_sec": 600,
+  "heartbeat_interval_sec": 21600,
+  "diagnostics": "errors",
+  "default_edition": "student",
+  "unlicensed_edition": "student",
+  "socket_min_uid": 1000,
+  "models_dir": "",
+  "min_rev": {},
+  "trusted_link_hosts": [],
+  "endpoints": {
+    "cloud": [],
+    "cloud_keys": []
+  },
+  "tiers": [
+    {"id": "1.5b", "label": "1.5B", "params_b": 1.5, "file_mb": 1100, "vram_mb": 2900, "ram_mb": 2800},
+    {"id": "2b", "label": "2B", "params_b": 2, "file_mb": 1650, "vram_mb": 4000, "ram_mb": 3600},
+    {"id": "4b", "label": "4B", "params_b": 4, "file_mb": 2500, "vram_mb": 5100, "ram_mb": 4500},
+    {"id": "8b", "label": "8B", "params_b": 8, "file_mb": 5000, "vram_mb": 7500, "ram_mb": 6800},
+    {"id": "16b", "label": "16B", "params_b": 16, "file_mb": 9900, "vram_mb": 13000, "ram_mb": 12200},
+    {"id": "24b", "label": "24B", "params_b": 24, "file_mb": 14400, "vram_mb": 16500, "ram_mb": 15900},
+    {"id": "32b", "label": "32B", "params_b": 32, "file_mb": 19900, "vram_mb": 22500, "ram_mb": 21500},
+    {"id": "48b", "label": "48B", "params_b": 48, "file_mb": 29000, "vram_mb": 32500, "ram_mb": 30800},
+    {"id": "72b", "label": "72B", "params_b": 72, "file_mb": 47400, "vram_mb": 49400, "ram_mb": 48000},
+    {"id": "92b", "label": "92B", "params_b": 92, "file_mb": 56000, "vram_mb": 58000, "ram_mb": 56300}
+  ],
+  "editions": {
+    "student": {
+      "label": "Free Edition", "rank": 1, "max_tier": "8b", "max_devices": 1,
+      "features": {"ai.offline": true, "ai.local_server": true, "ai.byo": false, "ai.cloud": false,
+                   "ai.cap_custom_local": true, "ctf": true, "updates": true, "models.download": true}
+    },
+    "security": {
+      "label": "Security Edition", "rank": 2, "max_tier": "32b", "max_devices": 2,
+      "features": {"ai.offline": true, "ai.local_server": true, "ai.byo": true, "ai.cloud": true,
+                   "ai.cap_custom_local": true, "ctf": true, "updates": true, "models.download": true}
+    },
+    "enterprise": {
+      "label": "Ultimate Security Edition", "rank": 3, "max_tier": "92b", "max_devices": 5,
+      "features": {"ai.offline": true, "ai.local_server": true, "ai.byo": true, "ai.cloud": true,
+                   "ai.cap_custom_local": true, "ctf": true, "updates": true, "models.download": true}
+    }
+  },
+  "providers": {
+    "spectranox": {"label": "Spectranox Cloud", "api": "openai"},
+    "openai": {"label": "OpenAI", "api": "openai", "base_url": "https://api.openai.com/v1", "default_model": ""},
+    "anthropic": {"label": "Claude (Anthropic)", "api": "anthropic", "base_url": "https://api.anthropic.com",
+                  "default_model": "claude-opus-5-5", "api_version": "2026-10-21"},
+    "custom": {"label": "Custom server", "api": "openai", "base_url": "", "default_model": ""}
+  }
+}

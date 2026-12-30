@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Spectranox AI Studio
+GenericName=AI Studio
+Comment=Teach and adjust the Spectranox AI on a page in the browser
+Exec=spectranox-studio
+TryExec=spectranox-studio
+Icon=spectranox-ai
+X-Spectranox-IconFallback=spectranox-shield;utilities-terminal;
+Terminal=true
+Categories=X-AIToolsFrameworks;X-Spectranox;Development;
+Keywords=ai;studio;training;customize;
+# Only for administrators: the control service offers it to them (spectranox-control.py, ADMIN_LAUNCHERS).
+NoDisplay=true

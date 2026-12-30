@@ -1,0 +1,4 @@
+ActiveState=active
+NextElapseUSecMonotonic=12h 3min 6.163552s
+LastTriggerUSec=Tue 2026-12-22 21:40:03 UTC
+248.12 808.66

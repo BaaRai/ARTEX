@@ -1,0 +1,98 @@
+name: spectranox-custom-os
+
+services:
+  local-report:
+    profiles: ["report"]
+    image: spectranox/kali-os-builder:latest
+    network_mode: bridge
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./llm:/work:ro
+      - ${REPORT_DIR:-./reports}:/tmp/.local/state/spectranox/reports
+    entrypoint: ["python3", "-B", "/work/spectranox-cli.py", "ask"]
+    command: ["Generate a local security report"]
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: spectranox-ollama
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    environment:
+      - OLLAMA_HOST=0.0.0.0:11434
+      - OLLAMA_KEEP_ALIVE=15m
+      - OLLAMA_MAX_LOADED_MODELS=2
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
+    volumes:
+      - ${OLLAMA_MODELS_DIR:-C:/SpectranoxOS-Models}:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  kali-os-builder:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.kali-builder
+    image: spectranox/kali-os-builder:latest
+    container_name: spectranox-kali-builder
+    command: ["sleep", "infinity"]
+    restart: unless-stopped
+    privileged: true
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - OS_CONFIG_FILE=/workspace/os-config.env
+    volumes:
+      - ./os-config.env:/workspace/os-config.env:ro
+      - ./live-build:/workspace/live-build:ro
+      - ./llm:/workspace/llm:ro
+      - ${BUILD_ROOT:-C:/SpectranoxOS-Build}:/build
+      - ${OLLAMA_MODELS_DIR:-C:/SpectranoxOS-Models}:/models:ro
+      - ${OLLAMA_MODELS_DIR:-C:/SpectranoxOS-Models}/knowledge:/knowledge
+      - spectranox_lb_work:/lb-work
+    stdin_open: true
+    tty: true
+
+  trainer:
+    profiles: ["train"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.trainer
+    image: spectranox/security-ai-trainer:latest
+    container_name: spectranox-ai-trainer
+    environment:
+      - SPECTRANOX_KNOWLEDGE_DIR=/knowledge
+      - SPECTRANOX_BASE_MODEL=${SPECTRANOX_BASE_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}
+      - HF_HOME=/models/hf-cache
+    volumes:
+      - ./llm:/workspace/llm:ro
+      - ${OLLAMA_MODELS_DIR:-C:/SpectranoxOS-Models}:/models
+      - ${OLLAMA_MODELS_DIR:-C:/SpectranoxOS-Models}/knowledge:/knowledge
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  spectranox_lb_work:

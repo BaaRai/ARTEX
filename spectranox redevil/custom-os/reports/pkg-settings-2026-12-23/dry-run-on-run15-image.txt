@@ -1,0 +1,58 @@
+packages of the test: 21 + 21 along
+=== the image as it is
+  --check names 21 lines; about holds, units and the key:
+    kali-desktop-base is installed and not on hold: its install script needs pictures the build deleted, so every update of it fails
+    kali-themes is installed and not on hold: its install script needs pictures the build deleted, so every update of it fails
+    kali-themes-common is installed and not on hold: its install script needs pictures the build deleted, so every update of it fails
+    /etc/systemd/system/spectranox-hold-artwork.service is missing, not as package_settings.py writes it, or not switched on: an installed system would update the artwork packages, and those updates fail
+    /etc/xrdp/rsakeys.ini is in the image: every computer made from it would share this remote desktop key
+    /etc/systemd/system/spectranox-xrdp-key.service is missing, not as package_settings.py writes it, or not switched on: a computer made from the image would get no remote desktop key of its own
+    /etc/systemd/system/spectranox-xrdp-certificate.service is missing, not as package_settings.py writes it, or not switched on: a computer made from the image would get no remote desktop certificate until xrdp's next update
+OK     dry: nothing is on hold among the test's packages in the image as it is
+=== package_settings.py on the image
+OK     dry: package_settings.py settled the image in 5 s
+      [settings] /etc/xrdp/rsakeys.ini: taken out (xrdp's install script made it when the image was built, so every computer made from the image would share it; each one makes its own at its first start)
+      [settings] /etc/systemd/system/spectranox-xrdp-key.service: installed and switched on (makes each computer's own remote desktop key at its first start, before xrdp)
+      [settings] /etc/systemd/system/spectranox-xrdp-certificate.service: installed and switched on (makes xrdp's certificate links, and the computer's own certificate when it has none, at a start that finds no /etc/xrdp/cert.pem, before xrdp and PostgreSQL)
+      [settings] /etc/systemd/system/spectranox-hold-artwork.service: installed and switched on (holds the artwork packages again once at the first start of an installed system: the installer takes every hold off)
+      [settings] kali-desktop-base: put on hold (its install script needs pictures the build deleted, so every update of it fails; apt keeps it back and updates the rest)
+      [settings] kali-themes: put on hold (its install script needs pictures the build deleted, so every update of it fails; apt keeps it back and updates the rest)
+      [settings] kali-themes-common: put on hold (its install script needs pictures the build deleted, so every update of it fails; apt keeps it back and updates the rest)
+      [settings] nothing is left that would stop an update to ask or make it fail, and no two computers share a remote desktop key
+OK     dry: --check finds nothing in the settled image
+OK     dry: kali-desktop-base stays at the image's version 2026.4.4 and on hold
+OK     dry: kali-themes stays at the image's version 2026.4.4 and on hold
+OK     dry: kali-themes-common stays at the image's version 2026.4.4 and on hold
+OK     dry: the image carries no xrdp key any more
+OK     dry: /etc/systemd/system/spectranox-xrdp-key.service is in place and switched on
+OK     dry: /etc/systemd/system/spectranox-xrdp-certificate.service is in place and switched on
+OK     dry: /etc/systemd/system/spectranox-hold-artwork.service is in place and switched on
+OK     dry: systemd-analyze verify reads the three units in the image without a fault
+OK     dry: kept_back: kali-desktop-base kali-themes kali-themes-common
+OK     dry: install_list leaves the three out: 39 of 42
+=== a second run changes nothing
+OK     dry: a second run writes no file (14 lines say 'already')
+=== the first start: the key unit's own commands
+OK     dry: the unit's commands made this computer's own key: root:xrdp 640, 4 values, not the image's
+OK     dry: the settled image has neither xrdp's certificate link nor a self-signed certificate
+OK     dry: the certificate unit's commands made this computer's own certificate (subject=CN=localhost.localdomain) and xrdp's links; key root:ssl-cert 640
+    PostgreSQL in the image reads: ssl_cert_file = '/etc/ssl/certs/ssl-cert-snakeoil.pem'
+    PostgreSQL in the image reads: ssl_key_file = '/etc/ssl/private/ssl-cert-snakeoil.key'
+    the image's key was: root:UNKNOWN 640 (group 105 is xrdp in the image)
+OK     dry: --check names only the computer's own key now (filtered as look_after does)
+=== the hook line, as dpkg runs it
+OK     dry: dpkg's post-invoke line ran
+OK     dry: /var/log/spectranox-package-settings.log is empty
+OK     dry: no __pycache__ in /usr/lib/spectranox-os
+OK     dry-after-hook: kali-desktop-base stays at the image's version 2026.4.4 and on hold
+OK     dry-after-hook: kali-themes stays at the image's version 2026.4.4 and on hold
+OK     dry-after-hook: kali-themes-common stays at the image's version 2026.4.4 and on hold
+=== an installed system's first start
+OK     dry: the installer's step took every hold off
+OK     dry: the hold unit's command:   [settings] put on hold after the installation: kali-desktop-base kali-themes kali-themes-common
+OK     dry: only the three are held again; the kernel packages stay unheld
+OK     dry: the unit's note: the desktop artwork packages were put on hold after the installation: kali-desktop-base kali-themes kali-themes-common
+OK     dry: a hold the owner lifts stays lifted:   [settings] the artwork packages were put on hold after the installation already: nothing to do
+OK     dry: still no __pycache__ in /usr/lib/spectranox-os
+upper dir: 18M
+RESULT: 30 OK, 0 FAULT

@@ -1,0 +1,86 @@
+## installer logs kept
+4096 .
+4096 ..
+4096 cdebconf
+62 firmware-summary
+21742 hardware-summary
+156 lsb-release
+280615 partman
+63860 status
+111909 syslog
+## the remove list, the holds, live-installer
+526:Dec 22 21:49:22 anna[2708]: DEBUG: retrieving live-installer 60+kali1
+687:Dec 22 21:50:13 main-menu[2259]: INFO: Menu item 'live-installer' selected
+694:Dec 22 21:58:01 /usr/lib/live-installer.d/openssh-server: warning: /target/etc/mtab won't be updated since it is a symlink.
+695:Dec 22 21:58:02 live-installer: Creating SSH2 RSA key; this may take some time ...
+696:Dec 22 21:58:02 live-installer: 
+697:Dec 22 21:58:02 live-installer: 3072 SHA256:8Qtm4qmWtIbDwepqAKOMKP7DIDEhARvQdlqy1UKb56I root@sx-installed (RSA)
+698:Dec 22 21:58:02 live-installer: Creating SSH2 ECDSA key; this may take some time ...
+699:Dec 22 21:58:02 live-installer: 
+700:Dec 22 21:58:02 live-installer: 256 SHA256:SE/h1o5/OzulTz76057J7WpIgiMBNTMxzlEIVa/dh9M root@sx-installed (ECDSA)
+701:Dec 22 21:58:02 live-installer: Creating SSH2 ED25519 key; this may take some time ...
+702:Dec 22 21:58:02 live-installer: 
+703:Dec 22 21:58:02 live-installer: 256 SHA256:un0mzRt6QCUx0xwXj2edcPQKS4R8ZuZaHKKKPDQ085U root@sx-installed (ED25519)
+704:Dec 22 21:58:02 live-installer: Creating SSH2 MLDSA44-ED25519 key; this may take some time ...
+705:Dec 22 21:58:02 live-installer: 
+706:Dec 22 21:58:02 live-installer: 512 SHA256:OE1bT0/61IO2McQ4UoXZovsh+EimosvBxk5+ixKH4/w root@sx-installed (MLDSA44-ED25519)
+707:Dec 22 21:58:02 live-installer: runit: ssh: start action denied by policy-rc.d
+708:Dec 22 21:58:02 live-installer: invoke-rc.d: could not determine current runlevel
+709:Dec 22 21:58:02 live-installer: invoke-rc.d: policy-rc.d denied execution of restart.
+766:Dec 22 21:58:12 /usr/lib/post-base-installer.d/25live-installer-console-setup: warning: /target/etc/mtab won't be updated since it is a symlink.
+## packages the installer put in (apt-install / in-target)
+apt-install: Queueing package udev for later installation
+apt-install: Queueing package pciutils for later installation
+apt-install: Queueing package eject for later installation
+apt-install: Queueing package dosfstools for later installation
+apt-install: Queueing package e2fsprogs for later installation
+apt-install: Queueing package lvm2 for later installation
+in-target: Unpacking libefivar1t64:amd64 (39-2+b2)…^M
+in-target: Unpacking libefiboot1t64:amd64 (39-2+b2)…^M
+in-target: Unpacking grub2-common (2.14-5+kali1)…^M
+in-target: Unpacking grub-common (2.14-5+kali1)…^M
+in-target: Unpacking os-prober (1.85)…^M
+in-target: Setting up libefivar1t64:amd64 (39-2+b2)…^M
+in-target: Setting up libefiboot1t64:amd64 (39-2+b2)…^M
+in-target: Setting up grub2-common (2.14-5+kali1)…^M
+in-target: Setting up grub-common (2.14-5+kali1)…^M
+in-target: Setting up os-prober (1.85)…^M
+in-target: Unpacking efibootmgr (18-4.1)…^M
+in-target: Unpacking grub-efi-amd64-unsigned (2.14-5+kali1)…^M
+in-target: Unpacking grub-efi-amd64-bin (2.14-5+kali1)…^M
+in-target: Unpacking grub-efi-amd64 (2.14-5+kali1)…^M
+in-target: Setting up efibootmgr (18-4.1)…^M
+in-target: Setting up grub-efi-amd64-unsigned (2.14-5+kali1)…^M
+in-target: Setting up grub-efi-amd64-bin (2.14-5+kali1)…^M
+in-target: Setting up grub-efi-amd64 (2.14-5+kali1)…^M
+in-target: Unpacking mokutil (0.7.2-2)…^M
+in-target: Unpacking shim-signed-common (1.51+16.1-2)…^M
+in-target: Unpacking shim-unsigned:amd64 (16.1-2)…^M
+in-target: Unpacking shim-helpers-amd64-signed (1+16.1+2)…^M
+in-target: Unpacking shim-signed:amd64 (1.51+16.1-2)…^M
+in-target: Setting up mokutil (0.7.2-2)…^M
+in-target: Setting up shim-signed-common (1.51+16.1-2)…^M
+in-target: Setting up shim-unsigned:amd64 (16.1-2)…^M
+in-target: Setting up shim-helpers-amd64-signed (1+16.1+2)…^M
+in-target: Setting up shim-signed:amd64 (1.51+16.1-2)…^M
+in-target: INFO: setting up kali.sources as the only APT data source
+## lines with error or fail: count, then the most frequent
+19
+      6 load-install-cd: W: Failed to mount '/dev/sr1' to '/media/cdrom/'
+      2 apt-setup: W: Failed to mount '/dev/sr1' to '/media/cdrom/'
+      1 main-menu[2259]: (process:8771): mount: mounting none on /sys/firmware/efi/efivars failed: Device or resource busy
+      1 kernel: [    1.299942] RAS: Correctable Errors collector initialized.
+      1 in-target: hostname: Temporary failure in name resolution
+      1 in-target: W: Some index files failed to download. They have been ignored, or old ones used instead.
+      1 in-target: W: Failed to fetch http://http.kali.org/kali/dists/kali-rolling/InRelease  Temporary failure resolving 'http.kali.org'
+      1 in-target:   Temporary failure resolving 'http.kali.org'
+      1 grub-installer: Installation finished. No error reported.
+      1 base-installer: warning: apt update failed: 100
+      1 base-installer: warning: /usr/lib/post-base-installer.d/50install-firmware returned error code 1
+      1 base-installer: warning: /usr/lib/base-installer.d/20console-setup returned error code 1
+      1 anna[2708]: DEBUG: retrieving libgpg-error0-udeb 1.61-5
+## the initramfs made by the installer
+1237:Dec 22 21:59:19 in-target: update-initramfs: Generating /boot/initrd.img-7.2.15+kali-amd64
+1256:Dec 22 21:59:56 finish-install: info: Running /usr/lib/finish-install.d/10update-initramfs
+1260:Dec 22 21:59:59 in-target: update-initramfs: Generating /boot/initrd.img-7.2.15+kali-amd64
+1311:Dec 22 22:00:47 in-target: update-initramfs: Generating /boot/initrd.img-7.2.15+kali-amd64

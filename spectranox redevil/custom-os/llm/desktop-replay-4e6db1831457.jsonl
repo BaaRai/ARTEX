@@ -1,0 +1,444 @@
+{"turns": ["open youtube"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["open browser"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["open browser and play song in youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open browser and play youtube songs"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open browser and play song in youtube", "here comes the sun"], "action": "play", "value": "here comes the sun", "actual": {"action": "play", "value": "here comes the sun"}, "passed": true}
+{"turns": ["can you play some music?", "something by ella fitzgerald"], "action": "play", "value": "ella fitzgerald", "actual": {"action": "play", "value": "ella fitzgerald"}, "passed": true}
+{"turns": ["play a song on youtube", "let it be", "actually play hey jude instead"], "action": "play", "value": "hey jude", "actual": {"action": "play", "value": "hey jude"}, "passed": true}
+{"turns": ["play a track", "never mind"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["could you open a website?", "https://www.nasa.gov/"], "action": "visit", "value": "nasa.gov", "actual": {"action": "visit", "value": "nasa.gov"}, "passed": true}
+{"turns": ["open an app for me", "calculator"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["open the website I mentioned", "sorry, I meant open firefox instead"], "action": "open_app", "value": "firefox", "actual": {"action": "open_app", "value": "firefox"}, "passed": true}
+{"turns": ["look something up on the web", "vegetarian pasta recipes"], "action": "search", "value": "vegetarian pasta recipes", "actual": {"action": "search", "value": "vegetarian pasta recipes"}, "passed": true}
+{"turns": ["search online for indoor plants", "actually search for pet friendly houseplants"], "action": "search", "value": "pet friendly houseplants", "actual": {"action": "search", "value": "pet friendly houseplants"}, "passed": true}
+{"turns": ["could you open that program?", "cancel that request"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["play a song", "what is the capital of Portugal?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["could you start the music?", "forget it", "open my file manager"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["opne youtube please"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["paly some jazz on youtube"], "action": "play", "value": "jazz", "actual": {"action": "play", "value": "jazz"}, "passed": true}
+{"turns": ["seach the web for vintage postcards"], "action": "search", "value": "vintage postcards", "actual": {"action": "search", "value": "vintage postcards"}, "passed": true}
+{"turns": ["what does a browser do?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["open that app", "the one I was using before"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["go to a website", "actually don't open anything"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["play something on youtube", "instead find web results for local piano lessons"], "action": "search", "value": "local piano lessons", "actual": {"action": "search", "value": "local piano lessons"}, "passed": true}
+{"turns": ["open the browser", "now go to wikipedia"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["can u get a browser up real quick"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["open calcluator pls"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["I need somewhere to type, start up the text editor"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["pop open my file manager for a sec"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["would you launch the broser now?"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["open up firefox if you can"], "action": "open_app", "value": "firefox", "actual": {"action": "open_app", "value": "firefox"}, "passed": true}
+{"turns": ["youtube in a new tab pls"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["get me to the wikipedia front page"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["can you load www.google.com for me?"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["open youtbe in the browser"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["please take me to spotify.com"], "action": "visit", "value": "spotify.com", "actual": {"action": "visit", "value": "spotify.com"}, "passed": true}
+{"turns": ["open the browser then go straight to www.imdb.com"], "action": "visit", "value": "imdb.com", "actual": {"action": "visit", "value": "imdb.com"}, "passed": true}
+{"turns": ["play the song hotel california in my browser"], "action": "play", "value": "hotel california", "actual": {"action": "play", "value": "hotel california"}, "passed": true}
+{"turns": ["put some blues on for me"], "action": "play", "value": "blues", "actual": {"action": "play", "value": "blues"}, "passed": true}
+{"turns": ["youtube please play tum hi ho"], "action": "play", "value": "tum hi ho", "actual": {"action": "play", "value": "tum hi ho"}, "passed": true}
+{"turns": ["could u play ocean eyes"], "action": "play", "value": "ocean eyes", "actual": {"action": "play", "value": "ocean eyes"}, "passed": true}
+{"turns": ["play somethin by adele"], "action": "play", "value": "adele", "actual": {"action": "play", "value": "adele"}, "passed": true}
+{"turns": ["can we have some disco playing in the background?"], "action": "play", "value": "disco", "actual": {"action": "play", "value": "disco"}, "passed": true}
+{"turns": ["can you google easy lemon cake recipes for me"], "action": "search", "value": "easy lemon cake recipes", "actual": {"action": "search", "value": "easy lemon cake recipes"}, "passed": true}
+{"turns": ["serch for indoor herb gardens"], "action": "search", "value": "indoor herb gardens", "actual": {"action": "search", "value": "indoor herb gardens"}, "passed": true}
+{"turns": ["in my browser look up best time to visit kerala"], "action": "search", "value": "best time to visit kerala", "actual": {"action": "search", "value": "best time to visit kerala"}, "passed": true}
+{"turns": ["web search please: jazz concerts this weekend"], "action": "search", "value": "jazz concerts this weekend", "actual": {"action": "search", "value": "jazz concerts this weekend"}, "passed": true}
+{"turns": ["find online results for second hand pianos"], "action": "search", "value": "second hand pianos", "actual": {"action": "search", "value": "second hand pianos"}, "passed": true}
+{"turns": ["google how to fold a paper crane"], "action": "search", "value": "how to fold a paper crane", "actual": {"action": "search", "value": "how to fold a paper crane"}, "passed": true}
+{"turns": ["not asking you to open firefox, just tell me what it is"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["my calculator is already open"], "action": "other", "value": "", "actual": {"action": "open_app", "value": "calculator"}, "passed": false}
+{"turns": ["I was watching videos on youtube all morning"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["please don't launch the file manager"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["jazz is my favourite kind of music"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["does the text editor support different fonts?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I'm trying to remember the name of a song"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["would you play a song for us on youtube?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["pull up that website in firefox"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["can you open that app again for me?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["actually scratch that"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["cancel my last request please"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["\u0915\u0943\u092a\u092f\u093e \u0915\u0948\u0932\u0915\u0941\u0932\u0947\u091f\u0930 \u0916\u094b\u0932\u094b"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["\u092e\u0941\u091d\u0947 \u092f\u0942\u091f\u094d\u092f\u0942\u092c \u0915\u0940 \u0935\u0947\u092c\u0938\u093e\u0907\u091f \u092a\u0930 \u0932\u0947 \u091a\u0932\u094b"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["\u092f\u0942\u091f\u094d\u092f\u0942\u092c \u092a\u0930 \u0932\u0917 \u091c\u093e \u0917\u0932\u0947 \u091a\u0932\u093e\u0913"], "action": "play", "value": "\u0932\u0917 \u091c\u093e \u0917\u0932\u0947", "actual": {"action": "play", "value": "\u0932\u0917 \u091c\u093e \u0917\u0932\u0947"}, "passed": true}
+{"turns": ["\u0917\u0942\u0917\u0932 \u092a\u0930 \u0906\u092e \u0915\u093e \u0905\u091a\u093e\u0930 \u092c\u0928\u093e\u0928\u0947 \u0915\u0940 \u0935\u093f\u0927\u093f \u0916\u094b\u091c\u094b"], "action": "search", "value": "\u0906\u092e \u0915\u093e \u0905\u091a\u093e\u0930 \u092c\u0928\u093e\u0928\u0947 \u0915\u0940 \u0935\u093f\u0927\u093f", "actual": {"action": "search", "value": "\u0906\u092e \u0915\u093e \u0905\u091a\u093e\u0930 \u092c\u0928\u093e\u0928\u0947 \u0915\u0940 \u0935\u093f\u0927\u093f"}, "passed": true}
+{"turns": ["yaar zara file manager khol do"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["browser mein wikipedia kholo na"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["youtube pe kal ho naa ho baja do"], "action": "play", "value": "kal ho naa ho", "actual": {"action": "play", "value": "kal ho naa ho"}, "passed": true}
+{"turns": ["rehne do, cancel kar do"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["okasari browser teravandi"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["youtube lo naatu naatu paata play cheyyi"], "action": "play", "value": "naatu naatu", "actual": {"action": "play", "value": "naatu naatu"}, "passed": true}
+{"turns": ["google lo hyderabad weather vethuku"], "action": "search", "value": "hyderabad weather", "actual": {"action": "search", "value": "hyderabad weather"}, "passed": true}
+{"turns": ["youtube lo oka paata pettu"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["abre el editor de texto por favor"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["ll\u00e9vame a la p\u00e1gina de YouTube"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["pon la canci\u00f3n la bamba"], "action": "play", "value": "la bamba", "actual": {"action": "play", "value": "la bamba"}, "passed": true}
+{"turns": ["busca en internet recetas de arroz con leche"], "action": "search", "value": "recetas de arroz con leche", "actual": {"action": "search", "value": "recetas de arroz con leche"}, "passed": true}
+{"turns": ["tu peux ouvrir la calculatrice ?"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["va sur Wikip\u00e9dia dans le navigateur"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["mets la chanson la vie en rose sur youtube"], "action": "play", "value": "la vie en rose", "actual": {"action": "play", "value": "la vie en rose"}, "passed": true}
+{"turns": ["laisse tomber, annule ma demande"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["\u00f6ffne bitte den Dateimanager"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["geh bitte auf youtube.com"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["such im Internet nach g\u00fcnstige Fahrr\u00e4der"], "action": "search", "value": "g\u00fcnstige Fahrr\u00e4der", "actual": {"action": "search", "value": "g\u00fcnstige Fahrr\u00e4der"}, "passed": true}
+{"turns": ["mein Browser ist schon offen"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["play me something", "the song watermelon sugar"], "action": "play", "value": "watermelon sugar", "actual": {"action": "play", "value": "watermelon sugar"}, "passed": true}
+{"turns": ["open a site for me", "youtube please"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["could you launch an app?", "the text editor"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["look something up for me", "beginner yoga poses"], "action": "search", "value": "beginner yoga poses", "actual": {"action": "search", "value": "beginner yoga poses"}, "passed": true}
+{"turns": ["open the browser and play some music", "no wait cancel it"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["go to google", "actually take me to wikipedia instead"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["play a song for me", "the one from that movie"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["search for music lessons", "no, play some classical music instead"], "action": "play", "value": "classical music", "actual": {"action": "play", "value": "classical"}, "passed": false}
+{"turns": ["start the calculator", "now open the file manager too"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["play something on youtube for me", "on second thought, what is a chord?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["open a program for me", "actually never mind", "search online for local book clubs"], "action": "search", "value": "local book clubs", "actual": {"action": "search", "value": "local book clubs"}, "passed": true}
+{"turns": ["let's hear a song", "someone like you", "make that rolling in the deep instead"], "action": "play", "value": "rolling in the deep", "actual": {"action": "play", "value": "rolling in the deep"}, "passed": true}
+{"turns": ["could you play \"\u00bfQui\u00e9n ser\u00e1?\" on youtube please"], "action": "play", "value": "\u00bfQui\u00e9n ser\u00e1?", "actual": {"action": "play", "value": "\u00bfQui\u00e9n ser\u00e1?"}, "passed": true}
+{"turns": ["put on the song \u201cDon't Stop Me Now\u201d"], "action": "play", "value": "Don't Stop Me Now", "actual": {"action": "play", "value": "Don't Stop Me Now"}, "passed": true}
+{"turns": ["play   \"99 Luftballons\"   on YouTube"], "action": "play", "value": "99 Luftballons", "actual": {"action": "play", "value": "99 Luftballons"}, "passed": true}
+{"turns": ["pon en YouTube la canci\u00f3n \u00abCoraz\u00f3n espinado\u00bb"], "action": "play", "value": "Coraz\u00f3n espinado", "actual": {"action": "play", "value": "Coraz\u00f3n espinado"}, "passed": true}
+{"turns": ["youtube pe \"Chaiyya Chaiyya\" play karna please"], "action": "play", "value": "Chaiyya Chaiyya", "actual": {"action": "play", "value": "Chaiyya Chaiyya"}, "passed": true}
+{"turns": ["I'd like to hear a tune", "the one called \"Signed, Sealed, Delivered I'm Yours\""], "action": "play", "value": "Signed, Sealed, Delivered I'm Yours", "actual": {"action": "play", "value": "Signed, Sealed, Delivered I'm Yours"}, "passed": true}
+{"turns": ["play \"Hallelujah\"", "sorry, I meant the song \"Voil\u00e0\""], "action": "play", "value": "Voil\u00e0", "actual": {"action": "play", "value": "Voil\u00e0"}, "passed": true}
+{"turns": ["search the web for \"S\u00e3o Paulo: caf\u00e9s & m\u00fasica\""], "action": "search", "value": "S\u00e3o Paulo: caf\u00e9s & m\u00fasica", "actual": {"action": "search", "value": "S\u00e3o Paulo: caf\u00e9s & m\u00fasica"}, "passed": true}
+{"turns": ["google   \u201cwhy is the sky blue?\u201d   please"], "action": "search", "value": "why is the sky blue?", "actual": {"action": "search", "value": "why is the sky blue?"}, "passed": true}
+{"turns": ["can you look up \"rock 'n' roll 1950\u20131959\" online?"], "action": "search", "value": "rock 'n' roll 1950\u20131959", "actual": {"action": "search", "value": "rock 'n' roll 1950\u20131959"}, "passed": true}
+{"turns": ["cherche sur Google \u00abp\u00e2te \u00e0 cr\u00eapes sans \u0153ufs\u00bb"], "action": "search", "value": "p\u00e2te \u00e0 cr\u00eapes sans \u0153ufs", "actual": {"action": "search", "value": "p\u00e2te \u00e0 cr\u00eapes sans \u0153ufs"}, "passed": true}
+{"turns": ["google lo \"tea vs. coffee: caffeine\" search cheyyandi"], "action": "search", "value": "tea vs. coffee: caffeine", "actual": {"action": "search", "value": "tea vs. coffee: caffeine"}, "passed": true}
+{"turns": ["could you do a quick web search for me?", "\"A4 + A5 notebook sizes (mm)\""], "action": "search", "value": "A4 + A5 notebook sizes (mm)", "actual": {"action": "search", "value": "A4 + A5 notebook sizes (mm)"}, "passed": true}
+{"turns": ["look up \"window seats\"", "change the search to \"trains: window or aisle?\""], "action": "search", "value": "trains: window or aisle?", "actual": {"action": "search", "value": "trains: window or aisle?"}, "passed": true}
+{"turns": ["my aunt said \u201copen the calculator\u201d while she was telling a story."], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["if I say \"play some pop\", what would that mean?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["the instructions say 'go to youtube' but I don't want to do that"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I'm not asking you to start the text editor. Can you describe it?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["would you teach me how to bring up the file manager myself?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["please translate \u201copen the browser\u201d into Italian"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I hope you didn't think I wanted you to search for flights"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["\u00bfC\u00f3mo puedo abrir la calculadora yo mismo?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["can you start a song for me", "hold on, let's skip that request entirely"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["can we do a web search?", "actually, call it off"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open an application please", "nahi, ab cancel karo"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["take me to a web page", "I've changed my mind. Don't proceed."], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["could you please play the song from that ad?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open   that   one   website"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["bring up the app we picked", "no, I can't remember which one"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["youtube \u092a\u0930 \u0915\u094b\u0908 \u0917\u093e\u0928\u093e \u091a\u0932\u093e \u0926\u094b please"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["I need a website opened", "the usual one, you know?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["  start   the    calculator   please  "], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["can you bring up my editor?", "the text editor, please"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["file manager open chey please"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["don't open a site, just launch a blank browser"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["load    www.wikipedia.org    in a tab"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["no song this time, just open the youtube website"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["por favor abre www.google.com en el browser"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["navigate to   https://www.spotify.com/   please"], "action": "visit", "value": "spotify.com", "actual": {"action": "visit", "value": "spotify.com"}, "passed": true}
+{"turns": ["bring up a website for me", "not wikipedia, I want youtube.com"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["could you bring up the calculator for a second?"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["I need a browser window, please"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["launh firefox"], "action": "open_app", "value": "firefox", "actual": {"action": "open_app", "value": "firefox"}, "passed": true}
+{"turns": ["start the text editor so I can jot something down"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["would you mind opening my file manager?"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["VLC please, just open it"], "action": "open_app", "value": "vlc", "actual": {"action": "open_app", "value": "vlc"}, "passed": true}
+{"turns": ["take me straight to YouTube"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["open the browser and head over to wikipedia"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["can we go to https://www.nasa.gov/ in a fresh tab?"], "action": "visit", "value": "nasa.gov", "actual": {"action": "visit", "value": "nasa.gov"}, "passed": true}
+{"turns": ["opne youtube in firefox"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["pull up the Google homepage for me"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["I'd like to browse archive.org"], "action": "visit", "value": "archive.org", "actual": {"action": "visit", "value": "archive.org"}, "passed": true}
+{"turns": ["look up how to tune a violin on the web"], "action": "search", "value": "how to tune a violin", "actual": {"action": "search", "value": "how to tune a violin"}, "passed": true}
+{"turns": ["could you google train times from pune to mumbai?"], "action": "search", "value": "train times from pune to mumbai", "actual": {"action": "search", "value": "train times from pune to mumbai"}, "passed": true}
+{"turns": ["seach online for sourdough starter ratios"], "action": "search", "value": "sourdough starter ratios", "actual": {"action": "search", "value": "sourdough starter ratios"}, "passed": true}
+{"turns": ["open a browser and search for affordable drawing tablets"], "action": "search", "value": "affordable drawing tablets", "actual": {"action": "search", "value": "affordable drawing tablets"}, "passed": true}
+{"turns": ["find me some web results for beginner origami"], "action": "search", "value": "beginner origami", "actual": {"action": "search", "value": "beginner origami"}, "passed": true}
+{"turns": ["do a web search for 4k monitors under $300"], "action": "search", "value": "4k monitors under $300", "actual": {"action": "search", "value": "4k monitors under $300"}, "passed": true}
+{"turns": ["open the browser and play yellow submarine on youtube"], "action": "play", "value": "yellow submarine", "actual": {"action": "play", "value": "yellow submarine"}, "passed": true}
+{"turns": ["could you put on a little jazz?"], "action": "play", "value": "jazz", "actual": {"action": "play", "value": "jazz"}, "passed": true}
+{"turns": ["I want to hear something by norah jones"], "action": "play", "value": "norah jones", "actual": {"action": "play", "value": "norah jones"}, "passed": true}
+{"turns": ["paly bohemian rhapsody for me"], "action": "play", "value": "bohemian rhapsody", "actual": {"action": "play", "value": "bohemian rhapsody"}, "passed": true}
+{"turns": ["on youtube, play some lo-fi hip hop please"], "action": "play", "value": "lo-fi hip hop", "actual": {"action": "play", "value": "lo-fi hip hop"}, "passed": true}
+{"turns": ["start playing the song called take five"], "action": "play", "value": "take five", "actual": {"action": "play", "value": "take five"}, "passed": true}
+{"turns": ["open browser and play a song in youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["hey, launch that app"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["take me to the website please"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["can you play it again?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["I'd like to open a program but I forget its name"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["go to that site I mentioned earlier"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["what is a web browser?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["write a four line poem about autumn"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["make the desktop wallpaper dark blue"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["how do I play guitar?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["please close all the calculator windows"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["don't open YouTube, just explain what it does"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["open calendar"], "action": "open_app", "value": "calendar", "actual": {"action": "open_app", "value": "calendar"}, "passed": true}
+{"turns": ["start Chromium"], "action": "open_app", "value": "chromium", "actual": {"action": "open_app", "value": "chromium"}, "passed": true}
+{"turns": ["fire up the calculator please"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["would you get libreoffice writer running for me?"], "action": "open_app", "value": "libreoffice writer", "actual": {"action": "open_app", "value": "libreoffice writer"}, "passed": true}
+{"turns": ["please open a new browser window for me"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["I have a sketch to finish, can you launch Krita?"], "action": "open_app", "value": "krita", "actual": {"action": "open_app", "value": "krita"}, "passed": true}
+{"turns": ["bring up the music player without starting a track"], "action": "open_app", "value": "music player", "actual": {"action": "open_app", "value": "music player"}, "passed": true}
+{"turns": ["could u start my image viewer"], "action": "open_app", "value": "image viewer", "actual": {"action": "open_app", "value": "image viewer"}, "passed": true}
+{"turns": ["get the file manager open"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["I'd like a blank window in the text editor, please open one"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["visit mozilla.org"], "action": "visit", "value": "mozilla.org", "actual": {"action": "visit", "value": "mozilla.org"}, "passed": true}
+{"turns": ["go to www.bbc.co.uk"], "action": "visit", "value": "bbc.co.uk", "actual": {"action": "visit", "value": "bbc.com"}, "passed": false}
+{"turns": ["please load the youtube home page in my browser"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["I need the page at https://docs.python.org/ open"], "action": "visit", "value": "docs.python.org", "actual": {"action": "visit", "value": "docs.python.org"}, "passed": true}
+{"turns": ["navigate to openstreetmap.org in a new tab"], "action": "visit", "value": "openstreetmap.org", "actual": {"action": "visit", "value": "openstreetmap.org"}, "passed": true}
+{"turns": ["can you bring up the Wikipedia website?"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["open www.gutenberg.org for me when you get a chance"], "action": "visit", "value": "gutenberg.org", "actual": {"action": "visit", "value": "gutenberg.org"}, "passed": true}
+{"turns": ["point the browser at lichess.org"], "action": "visit", "value": "lichess.org", "actual": {"action": "visit", "value": "lichess.org"}, "passed": true}
+{"turns": ["take me over to https://www.metmuseum.org/"], "action": "visit", "value": "metmuseum.org", "actual": {"action": "visit", "value": "metmuseum.org"}, "passed": true}
+{"turns": ["open a tab for news.ycombinator.com"], "action": "visit", "value": "news.ycombinator.com", "actual": {"action": "visit", "value": "news.ycombinator.com"}, "passed": true}
+{"turns": ["search for lunar eclipses"], "action": "search", "value": "lunar eclipses", "actual": {"action": "search", "value": "lunar eclipses"}, "passed": true}
+{"turns": ["google ceramic glazes"], "action": "search", "value": "ceramic glazes", "actual": {"action": "search", "value": "ceramic glazes"}, "passed": true}
+{"turns": ["can you run a web search for wildflowers of the western ghats?"], "action": "search", "value": "wildflowers of the western ghats", "actual": {"action": "search", "value": "wildflowers of the western ghats"}, "passed": true}
+{"turns": ["please find results online for cheap 35mm film"], "action": "search", "value": "cheap 35mm film", "actual": {"action": "search", "value": "cheap 35mm film"}, "passed": true}
+{"turns": ["use the browser to look up train museums near london"], "action": "search", "value": "train museums near london", "actual": {"action": "search", "value": "train museums near london"}, "passed": true}
+{"turns": ["I need a google search for how to replace a bike chain"], "action": "search", "value": "how to replace a bike chain", "actual": {"action": "search", "value": "how to replace a bike chain"}, "passed": true}
+{"turns": ["search the internet for beginner's guide to pottery"], "action": "search", "value": "beginner's guide to pottery", "actual": {"action": "search", "value": "beginner's guide to pottery"}, "passed": true}
+{"turns": ["look online for quiet mechanical keyboards under $90"], "action": "search", "value": "quiet mechanical keyboards under $90", "actual": {"action": "search", "value": "quiet mechanical keyboards under $90"}, "passed": true}
+{"turns": ["please do a search for 2027 solar calendar"], "action": "search", "value": "2027 solar calendar", "actual": {"action": "search", "value": "2027 solar calendar"}, "passed": true}
+{"turns": ["could u look up oat milk pancake recipe on google"], "action": "search", "value": "oat milk pancake recipe", "actual": {"action": "search", "value": "oat milk pancake recipe"}, "passed": true}
+{"turns": ["play bluegrass"], "action": "play", "value": "bluegrass", "actual": {"action": "play", "value": "bluegrass"}, "passed": true}
+{"turns": ["play here comes the sun"], "action": "play", "value": "here comes the sun", "actual": {"action": "play", "value": "here comes the sun"}, "passed": true}
+{"turns": ["put on something by ravi shankar, please"], "action": "play", "value": "ravi shankar", "actual": {"action": "play", "value": "ravi shankar"}, "passed": true}
+{"turns": ["I'd love to listen to some bossa nova"], "action": "play", "value": "bossa nova", "actual": {"action": "play", "value": "bossa nova"}, "passed": true}
+{"turns": ["can you start the song fast car on YouTube?"], "action": "play", "value": "fast car", "actual": {"action": "play", "value": "fast car"}, "passed": true}
+{"turns": ["bring up youtube and play clair de lune"], "action": "play", "value": "clair de lune", "actual": {"action": "play", "value": "clair de lune"}, "passed": true}
+{"turns": ["let me hear a track by daft punk"], "action": "play", "value": "daft punk", "actual": {"action": "play", "value": "daft punk"}, "passed": true}
+{"turns": ["play some 90s hip hop while I work"], "action": "play", "value": "90s hip hop", "actual": {"action": "play", "value": "90s hip hop"}, "passed": true}
+{"turns": ["would you mind playing the song stand by me?"], "action": "play", "value": "stand by me", "actual": {"action": "clarify", "value": ""}, "passed": false}
+{"turns": ["open my browser, go to youtube and play sweet child o' mine"], "action": "play", "value": "sweet child o' mine", "actual": {"action": "play", "value": "sweet child o' mine"}, "passed": true}
+{"turns": ["play a track"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open an app"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["could you load the page we were discussing?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["launch that program from yesterday"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["I want to listen to that tune on youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["go to the same website as last time"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["could you start the desktop application I told you about?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open youtube and play that one song"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["please navigate to a website"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["put on a song for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["good morning"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["what is 28 times 14?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["please mute the speakers"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["don't play any music"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["explain the difference between firefox and chromium"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["how do I open the calendar myself?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["can you make my browser the default?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["tell me why the sky is blue without searching the web"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["what does it mean to play by ear?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["stop, I changed my mind about opening that site"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["launch the calculator"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["please play dancing queen"], "action": "play", "value": "dancing queen", "actual": {"action": "play", "value": "dancing queen"}, "passed": true}
+{"turns": ["find recipes for vegetable dumplings using a web search"], "action": "search", "value": "recipes for vegetable dumplings", "actual": {"action": "search", "value": "vegetable dumplings"}, "passed": false}
+{"turns": ["visit www.smithsonianmag.com"], "action": "visit", "value": "smithsonianmag.com", "actual": {"action": "visit", "value": "smithsonianmag.com"}, "passed": true}
+{"turns": ["could you play that track from the cafe?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["leave my browser closed"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["open a new tab at https://www.noaa.gov/"], "action": "visit", "value": "noaa.gov", "actual": {"action": "visit", "value": "noaa.gov"}, "passed": true}
+{"turns": ["could you change my keyboard layout to French?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I'm ready to type, please start the text editor"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["search online for used folding bicycles"], "action": "search", "value": "used folding bicycles", "actual": {"action": "search", "value": "used folding bicycles"}, "passed": true}
+{"turns": ["can we listen to some reggae on youtube?"], "action": "play", "value": "reggae", "actual": {"action": "play", "value": "reggae"}, "passed": true}
+{"turns": ["please open the other app"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["I forgot the address, but take me to that website"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["put on some music by stevie wonder"], "action": "play", "value": "stevie wonder", "actual": {"action": "clarify", "value": ""}, "passed": false}
+{"turns": ["would you take me to youtube in a new browser tab?"], "action": "visit", "value": "youtube.com", "actual": {"action": "visit", "value": "youtube.com"}, "passed": true}
+{"turns": ["what's the capital of Iceland?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["google ferries to santorini"], "action": "search", "value": "ferries to santorini", "actual": {"action": "search", "value": "ferries to santorini"}, "passed": true}
+{"turns": ["I need to check my appointments, bring up my calendar"], "action": "open_app", "value": "calendar", "actual": {"action": "open_app", "value": "calendar"}, "passed": true}
+{"turns": ["could you get the browser started for me?"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["I want you to look up vintage camera repair shops online"], "action": "search", "value": "vintage camera repair shops", "actual": {"action": "search", "value": "vintage camera repair shops"}, "passed": true}
+{"turns": ["pause the song for a moment"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["go directly to artsandculture.google.com"], "action": "visit", "value": "artsandculture.google.com", "actual": {"action": "visit", "value": "artsandculture.google.com"}, "passed": true}
+{"turns": ["open my browser and play some song on YouTube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["start playing take me home country roads"], "action": "play", "value": "take me home country roads", "actual": {"action": "play", "value": "take me home country roads"}, "passed": true}
+{"turns": ["open the website for Wikipedia"], "action": "visit", "value": "wikipedia.org", "actual": {"action": "visit", "value": "wikipedia.org"}, "passed": true}
+{"turns": ["fire up that program I used on Monday"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["in the browser, play a song by nina simone on youtube"], "action": "play", "value": "nina simone", "actual": {"action": "play", "value": "nina simone"}, "passed": true}
+{"turns": ["open Audacity for me"], "action": "open_app", "value": "audacity", "actual": {"action": "open_app", "value": "audacity"}, "passed": true}
+{"turns": ["is a calculator the same thing as a spreadsheet?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["run a google search for a4 paper dimensions in mm"], "action": "search", "value": "a4 paper dimensions in mm", "actual": {"action": "search", "value": "a4 paper dimensions in mm"}, "passed": true}
+{"turns": ["draft a thank you note to my teacher"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["please search the web for public libraries in toronto"], "action": "search", "value": "public libraries in toronto", "actual": {"action": "search", "value": "public libraries in toronto"}, "passed": true}
+{"turns": ["I'd like to hear the song life on mars"], "action": "play", "value": "life on mars", "actual": {"action": "play", "value": "life on mars"}, "passed": true}
+{"turns": ["could you open https://www.kew.org/ in firefox?"], "action": "visit", "value": "kew.org", "actual": {"action": "visit", "value": "kew.org"}, "passed": true}
+{"turns": ["bring up Thunderbird so I can check my inbox"], "action": "open_app", "value": "thunderbird", "actual": {"action": "open_app", "value": "thunderbird"}, "passed": true}
+{"turns": ["load that page again, the one from my last session"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["play me the tune I was humming earlier"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["I need the homepage of example.org in a tab"], "action": "visit", "value": "example.org", "actual": {"action": "visit", "value": "example.org"}, "passed": true}
+{"turns": ["show me web search results for noise cancelling headphones"], "action": "search", "value": "noise cancelling headphones", "actual": {"action": "search", "value": "noise cancelling headphones"}, "passed": true}
+{"turns": ["please launch the file manager in a new window"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["play classical piano"], "action": "play", "value": "classical piano", "actual": {"action": "play", "value": "classical piano"}, "passed": true}
+{"turns": ["what's a good alternative to YouTube?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["find out what time it is on my computer"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["open the painting application called GIMP"], "action": "open_app", "value": "gimp", "actual": {"action": "open_app", "value": "gimp"}, "passed": true}
+{"turns": ["pull up www.nationalgeographic.com in the browser"], "action": "visit", "value": "nationalgeographic.com", "actual": {"action": "visit", "value": "nationalgeographic.com"}, "passed": true}
+{"turns": ["use youtube to play the song midnight city"], "action": "play", "value": "midnight city", "actual": {"action": "play", "value": "midnight city"}, "passed": true}
+{"turns": ["open the app we talked about over lunch"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["look up how to repot an orchid using google"], "action": "search", "value": "how to repot an orchid", "actual": {"action": "search", "value": "how to repot an orchid"}, "passed": true}
+{"turns": ["search for solar powered garden lights"], "action": "search", "value": "solar powered garden lights", "actual": {"action": "search", "value": "solar powered garden lights"}, "passed": true}
+{"turns": ["launch Firefox in a fresh window"], "action": "open_app", "value": "firefox", "actual": {"action": "open_app", "value": "firefox"}, "passed": true}
+{"turns": ["open the browser and head to that site"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["tell me how to launch a music player without actually opening it"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["in a new window load weather.gov"], "action": "visit", "value": "weather.gov", "actual": {"action": "visit", "value": "weather.gov"}, "passed": true}
+{"turns": ["play some rock and roll for me"], "action": "play", "value": "rock and roll", "actual": {"action": "play", "value": "rock and roll"}, "passed": true}
+{"turns": ["I'd like you to play something on youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["get the clock app running"], "action": "open_app", "value": "clock", "actual": {"action": "open_app", "value": "clock"}, "passed": true}
+{"turns": ["use a browser to go to www.loc.gov"], "action": "visit", "value": "loc.gov", "actual": {"action": "visit", "value": "loc.gov"}, "passed": true}
+{"turns": ["sign me out of the computer"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["on YouTube could you play the song dreams?"], "action": "play", "value": "dreams", "actual": {"action": "play", "value": "dreams"}, "passed": true}
+{"turns": ["open firefox and google 3d printing for beginners"], "action": "search", "value": "3d printing for beginners", "actual": {"action": "search", "value": "3d printing for beginners"}, "passed": true}
+{"turns": ["Give me a hand and open calculator please"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["Can I have the calculator open?"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["get the calculator going"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["Could we use the calculator now?"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["Start calculator."], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["I don't want you to open the calculator"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Tell me how to open calculator"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I already have the calculator open"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Can you explain what the calculator does?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["My friend told me to open calculator yesterday"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Give me a hand and open text editor please"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["Can I have the text editor open?"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["get the text editor going"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["Could we use the text editor now?"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["Start text editor."], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["I don't want you to open the text editor"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Tell me how to open text editor"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I already have the text editor open"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Can you explain what the text editor does?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["My friend told me to open text editor yesterday"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Give me a hand and open browser please"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["Can I have the browser open?"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["get the browser going"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["Could we use the browser now?"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["Start browser."], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}
+{"turns": ["I don't want you to open the browser"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Tell me how to open browser"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I already have the browser open"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Can you explain what the browser does?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["My friend told me to open browser yesterday"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Give me a hand and open file manager please"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["Can I have the file manager open?"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["get the file manager going"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["Could we use the file manager now?"], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["Start file manager."], "action": "open_app", "value": "file manager", "actual": {"action": "open_app", "value": "file manager"}, "passed": true}
+{"turns": ["I don't want you to open the file manager"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Tell me how to open file manager"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["I already have the file manager open"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Can you explain what the file manager does?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["My friend told me to open file manager yesterday"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["Please play \"Here, There and Everywhere\" on YouTube"], "action": "play", "value": "Here, There and Everywhere", "actual": {"action": "play", "value": "Here, There and Everywhere"}, "passed": true}
+{"turns": ["I want to listen to \u201cHere, There and Everywhere\u201d"], "action": "play", "value": "Here, There and Everywhere", "actual": {"action": "play", "value": "Here, There and Everywhere"}, "passed": true}
+{"turns": ["Please play \"L\u2019\u00e9t\u00e9 indien\" on YouTube"], "action": "play", "value": "L\u2019\u00e9t\u00e9 indien", "actual": {"action": "play", "value": "L\u2019\u00e9t\u00e9 indien"}, "passed": true}
+{"turns": ["I want to listen to \u201cL\u2019\u00e9t\u00e9 indien\u201d"], "action": "play", "value": "L\u2019\u00e9t\u00e9 indien", "actual": {"action": "play", "value": "L\u2019\u00e9t\u00e9 indien"}, "passed": true}
+{"turns": ["Please play \"Naatu Naatu\" on YouTube"], "action": "play", "value": "Naatu Naatu", "actual": {"action": "play", "value": "Naatu Naatu"}, "passed": true}
+{"turns": ["I want to listen to \u201cNaatu Naatu\u201d"], "action": "play", "value": "Naatu Naatu", "actual": {"action": "play", "value": "Naatu Naatu"}, "passed": true}
+{"turns": ["Please play \"\u5149\u5e74\u4e4b\u5916\" on YouTube"], "action": "play", "value": "\u5149\u5e74\u4e4b\u5916", "actual": {"action": "play", "value": "\u5149\u5e74\u4e4b\u5916"}, "passed": true}
+{"turns": ["I want to listen to \u201c\u5149\u5e74\u4e4b\u5916\u201d"], "action": "play", "value": "\u5149\u5e74\u4e4b\u5916", "actual": {"action": "play", "value": "\u5149\u5e74\u4e4b\u5916"}, "passed": true}
+{"turns": ["Please play \"\u0910 \u0926\u093f\u0932 \u0939\u0948 \u092e\u0941\u0936\u094d\u0915\u093f\u0932\" on YouTube"], "action": "play", "value": "\u0910 \u0926\u093f\u0932 \u0939\u0948 \u092e\u0941\u0936\u094d\u0915\u093f\u0932", "actual": {"action": "play", "value": "\u0910 \u0926\u093f\u0932 \u0939\u0948 \u092e\u0941\u0936\u094d\u0915\u093f\u0932"}, "passed": true}
+{"turns": ["I want to listen to \u201c\u0910 \u0926\u093f\u0932 \u0939\u0948 \u092e\u0941\u0936\u094d\u0915\u093f\u0932\u201d"], "action": "play", "value": "\u0910 \u0926\u093f\u0932 \u0939\u0948 \u092e\u0941\u0936\u094d\u0915\u093f\u0932", "actual": {"action": "play", "value": "\u0910 \u0926\u093f\u0932 \u0939\u0948 \u092e\u0941\u0936\u094d\u0915\u093f\u0932"}, "passed": true}
+{"turns": ["Please play \"Don\u2019t Start Now\" on YouTube"], "action": "play", "value": "Don\u2019t Start Now", "actual": {"action": "play", "value": "Don\u2019t Start Now"}, "passed": true}
+{"turns": ["I want to listen to \u201cDon\u2019t Start Now\u201d"], "action": "play", "value": "Don\u2019t Start Now", "actual": {"action": "play", "value": "Don\u2019t Start Now"}, "passed": true}
+{"turns": ["Please play \"Sweet Child O\u2019 Mine\" on YouTube"], "action": "play", "value": "Sweet Child O\u2019 Mine", "actual": {"action": "play", "value": "Sweet Child O\u2019 Mine"}, "passed": true}
+{"turns": ["I want to listen to \u201cSweet Child O\u2019 Mine\u201d"], "action": "play", "value": "Sweet Child O\u2019 Mine", "actual": {"action": "play", "value": "Sweet Child O\u2019 Mine"}, "passed": true}
+{"turns": ["Please play \"A Sky Full of Stars\" on YouTube"], "action": "play", "value": "A Sky Full of Stars", "actual": {"action": "play", "value": "A Sky Full of Stars"}, "passed": true}
+{"turns": ["I want to listen to \u201cA Sky Full of Stars\u201d"], "action": "play", "value": "A Sky Full of Stars", "actual": {"action": "play", "value": "A Sky Full of Stars"}, "passed": true}
+{"turns": ["search the web for \"C++ vs C#\""], "action": "search", "value": "C++ vs C#", "actual": {"action": "search", "value": "C++ vs C#"}, "passed": true}
+{"turns": ["look up \u201cC++ vs C#\u201d online"], "action": "search", "value": "C++ vs C#", "actual": {"action": "search", "value": "C++ vs C#"}, "passed": true}
+{"turns": ["search the web for \"\u6771\u4eac \u99c5\""], "action": "search", "value": "\u6771\u4eac \u99c5", "actual": {"action": "search", "value": "\u6771\u4eac \u99c5"}, "passed": true}
+{"turns": ["look up \u201c\u6771\u4eac \u99c5\u201d online"], "action": "search", "value": "\u6771\u4eac \u99c5", "actual": {"action": "search", "value": "\u6771\u4eac \u99c5"}, "passed": true}
+{"turns": ["search the web for \"\u092a\u0928\u0940\u0930 \u0915\u0940 \u0930\u0947\u0938\u093f\u092a\u0940\""], "action": "search", "value": "\u092a\u0928\u0940\u0930 \u0915\u0940 \u0930\u0947\u0938\u093f\u092a\u0940", "actual": {"action": "search", "value": "\u092a\u0928\u0940\u0930 \u0915\u0940 \u0930\u0947\u0938\u093f\u092a\u0940"}, "passed": true}
+{"turns": ["look up \u201c\u092a\u0928\u0940\u0930 \u0915\u0940 \u0930\u0947\u0938\u093f\u092a\u0940\u201d online"], "action": "search", "value": "\u092a\u0928\u0940\u0930 \u0915\u0940 \u0930\u0947\u0938\u093f\u092a\u0940", "actual": {"action": "search", "value": "\u092a\u0928\u0940\u0930 \u0915\u0940 \u0930\u0947\u0938\u093f\u092a\u0940"}, "passed": true}
+{"turns": ["search the web for \"caf\u00e9 prices in Z\u00fcrich\""], "action": "search", "value": "caf\u00e9 prices in Z\u00fcrich", "actual": {"action": "search", "value": "caf\u00e9 prices in Z\u00fcrich"}, "passed": true}
+{"turns": ["look up \u201ccaf\u00e9 prices in Z\u00fcrich\u201d online"], "action": "search", "value": "caf\u00e9 prices in Z\u00fcrich", "actual": {"action": "search", "value": "caf\u00e9 prices in Z\u00fcrich"}, "passed": true}
+{"turns": ["search the web for \"2 + 2 = 4?\""], "action": "search", "value": "2 + 2 = 4?", "actual": {"action": "search", "value": "2 + 2 = 4?"}, "passed": true}
+{"turns": ["look up \u201c2 + 2 = 4?\u201d online"], "action": "search", "value": "2 + 2 = 4?", "actual": {"action": "search", "value": "2 + 2 = 4?"}, "passed": true}
+{"turns": ["search the web for \"F# guitar chord\""], "action": "search", "value": "F# guitar chord", "actual": {"action": "search", "value": "F# guitar chord"}, "passed": true}
+{"turns": ["look up \u201cF# guitar chord\u201d online"], "action": "search", "value": "F# guitar chord", "actual": {"action": "search", "value": "F# guitar chord"}, "passed": true}
+{"turns": ["search the web for \"A/B testing basics\""], "action": "search", "value": "A/B testing basics", "actual": {"action": "search", "value": "A/B testing basics"}, "passed": true}
+{"turns": ["look up \u201cA/B testing basics\u201d online"], "action": "search", "value": "A/B testing basics", "actual": {"action": "search", "value": "A/B testing basics"}, "passed": true}
+{"turns": ["search the web for \"Paella (vegetarian)\""], "action": "search", "value": "Paella (vegetarian)", "actual": {"action": "search", "value": "Paella (vegetarian)"}, "passed": true}
+{"turns": ["look up \u201cPaella (vegetarian)\u201d online"], "action": "search", "value": "Paella (vegetarian)", "actual": {"action": "search", "value": "Paella (vegetarian)"}, "passed": true}
+{"turns": ["please take me to https://python.org/"], "action": "visit", "value": "python.org", "actual": {"action": "visit", "value": "python.org"}, "passed": true}
+{"turns": ["please take me to https://example.com/"], "action": "visit", "value": "example.com", "actual": {"action": "visit", "value": "example.com"}, "passed": true}
+{"turns": ["please take me to https://en.wikipedia.org/"], "action": "visit", "value": "en.wikipedia.org", "actual": {"action": "visit", "value": "en.wikipedia.org"}, "passed": true}
+{"turns": ["please take me to https://openstreetmap.org/"], "action": "visit", "value": "openstreetmap.org", "actual": {"action": "visit", "value": "openstreetmap.org"}, "passed": true}
+{"turns": ["please take me to https://www.khanacademy.org/"], "action": "visit", "value": "khanacademy.org", "actual": {"action": "visit", "value": "khanacademy.org"}, "passed": true}
+{"turns": ["please take me to https://www.nasa.gov/"], "action": "visit", "value": "nasa.gov", "actual": {"action": "visit", "value": "nasa.gov"}, "passed": true}
+{"turns": ["open a web page", "cancel please"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "no thanks"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "actually, forget it"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "sorry I changed my mind"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "cancel my previous command"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "no, cancel that"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "hold on, scratch that"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "please do not proceed"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "wait, never mind"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open a web page", "/cancel"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["How would I say \u201copen a song\u201d in Spanish?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["do not open a song"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["How would I say \u201copen the calculator\u201d in Spanish?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["do not open the calculator"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["How would I say \u201copen my web browser\u201d in Spanish?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["do not open my web browser"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["How would I say \u201copen YouTube\u201d in Spanish?"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["do not open YouTube"], "action": "other", "value": "", "actual": {"action": "other", "value": ""}, "passed": true}
+{"turns": ["youtube pe Ninnu Kori baja do"], "action": "play", "value": "Ninnu Kori", "actual": {"action": "play", "value": "Ninnu Kori"}, "passed": true}
+{"turns": ["youtube pe \u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940 baja do"], "action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940", "actual": {"action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940"}, "passed": true}
+{"turns": ["youtube pe Vennela Vennela baja do"], "action": "play", "value": "Vennela Vennela", "actual": {"action": "play", "value": "Vennela Vennela"}, "passed": true}
+{"turns": ["youtube lo Ninnu Kori paata play cheyyi"], "action": "play", "value": "Ninnu Kori", "actual": {"action": "play", "value": "Ninnu Kori"}, "passed": true}
+{"turns": ["youtube lo \u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940 paata play cheyyi"], "action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940", "actual": {"action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940"}, "passed": true}
+{"turns": ["youtube lo Vennela Vennela paata play cheyyi"], "action": "play", "value": "Vennela Vennela", "actual": {"action": "play", "value": "Vennela Vennela"}, "passed": true}
+{"turns": ["\u092f\u0942\u091f\u094d\u092f\u0942\u092c \u092a\u0930 Ninnu Kori \u091a\u0932\u093e\u0913"], "action": "play", "value": "Ninnu Kori", "actual": {"action": "play", "value": "Ninnu Kori"}, "passed": true}
+{"turns": ["\u092f\u0942\u091f\u094d\u092f\u0942\u092c \u092a\u0930 \u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940 \u091a\u0932\u093e\u0913"], "action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940", "actual": {"action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940"}, "passed": true}
+{"turns": ["\u092f\u0942\u091f\u094d\u092f\u0942\u092c \u092a\u0930 Vennela Vennela \u091a\u0932\u093e\u0913"], "action": "play", "value": "Vennela Vennela", "actual": {"action": "play", "value": "Vennela Vennela"}, "passed": true}
+{"turns": ["youtube par Ninnu Kori chala do"], "action": "play", "value": "Ninnu Kori", "actual": {"action": "play", "value": "Ninnu Kori"}, "passed": true}
+{"turns": ["youtube par \u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940 chala do"], "action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940", "actual": {"action": "play", "value": "\u092e\u0947\u0930\u0947 \u0938\u092a\u0928\u094b\u0902 \u0915\u0940 \u0930\u093e\u0928\u0940"}, "passed": true}
+{"turns": ["youtube par Vennela Vennela chala do"], "action": "play", "value": "Vennela Vennela", "actual": {"action": "play", "value": "Vennela Vennela"}, "passed": true}
+{"turns": ["I'd like to hear a tune"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["play \"Hallelujah\""], "action": "play", "value": "Hallelujah", "actual": {"action": "play", "value": "Hallelujah"}, "passed": true}
+{"turns": ["could you do a quick web search for me?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["look up \"window seats\""], "action": "search", "value": "window seats", "actual": {"action": "search", "value": "window seats"}, "passed": true}
+{"turns": ["can you start a song for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["can we do a web search?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open an application please"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["take me to a web page"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["bring up the app we picked"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["I need a website opened"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["can you bring up my editor?"], "action": "open_app", "value": "text editor", "actual": {"action": "open_app", "value": "text editor"}, "passed": true}
+{"turns": ["bring up a website for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["play me something"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open a site for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["could you launch an app?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["look something up for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open the browser and play some music"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["go to google"], "action": "visit", "value": "google.com", "actual": {"action": "visit", "value": "google.com"}, "passed": true}
+{"turns": ["play a song for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["search for music lessons"], "action": "search", "value": "music lessons", "actual": {"action": "search", "value": "music lessons"}, "passed": true}
+{"turns": ["start the calculator"], "action": "open_app", "value": "calculator", "actual": {"action": "open_app", "value": "calculator"}, "passed": true}
+{"turns": ["play something on youtube for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open a program for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open a program for me", "actually never mind"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["let's hear a song"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["let's hear a song", "someone like you"], "action": "play", "value": "someone like you", "actual": {"action": "play", "value": "someone like you"}, "passed": true}
+{"turns": ["open browser and play song in youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["can you play some music?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["play a song on youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["play a song on youtube", "let it be"], "action": "play", "value": "let it be", "actual": {"action": "play", "value": "let it be"}, "passed": true}
+{"turns": ["play a track"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["could you open a website?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open an app for me"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open the website I mentioned"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["look something up on the web"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["search online for indoor plants"], "action": "search", "value": "indoor plants", "actual": {"action": "search", "value": "indoor plants"}, "passed": true}
+{"turns": ["could you open that program?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["play a song"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["could you start the music?"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["could you start the music?", "forget it"], "action": "cancel", "value": "", "actual": {"action": "cancel", "value": ""}, "passed": true}
+{"turns": ["open that app"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["go to a website"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["play something on youtube"], "action": "clarify", "value": "", "actual": {"action": "clarify", "value": ""}, "passed": true}
+{"turns": ["open the browser"], "action": "open_app", "value": "browser", "actual": {"action": "open_app", "value": "browser"}, "passed": true}

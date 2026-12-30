@@ -1,0 +1,13 @@
+PRETTY_NAME="Spectranox Security OS 1.0 (Redevil)"
+NAME="Spectranox Security OS"
+VERSION_ID="1.0"
+VERSION="1.0 (redevil)"
+VERSION_CODENAME=redevil
+ID=spectranox
+ID_LIKE=debian
+ANSI_COLOR="1;31"
+HOME_URL="https://spectranox.in/securityos"
+DOCUMENTATION_URL="https://spectranox.in/securityos/documentation"
+SUPPORT_URL="https://spectranox.in/securityos/support"
+BUG_REPORT_URL="https://spectranox.in/securityos/support"
+PRIVACY_POLICY_URL="https://spectranox.in/securityos/privacy"

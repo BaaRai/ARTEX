@@ -1,0 +1,1 @@
+BOOT_IMAGE=/vmlinuz boot=live components username=spectranox hostname=spectranox quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject spectranox-noactivate

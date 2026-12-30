@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spectranox OS screens</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--line:#d8dfea;--text:#111a2b;--soft:#51607a;--blue:#1f5fe0;--sel:#e3ecff}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text);display:grid;grid-template:56px minmax(0,1fr)/224px minmax(0,1fr) 400px}
+button,textarea,select{font:inherit;color:inherit}button{cursor:pointer}:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 20px;background:var(--card);border-bottom:1px solid var(--line)}h1{font-size:17px;margin:0}#st{margin-left:auto;color:var(--soft)}#st.bad{color:#b3261e;font-weight:600}
+nav{overflow:auto;padding:12px;border-right:1px solid var(--line);background:var(--card)}
+nav button{display:block;width:100%;padding:8px;margin-bottom:8px;border:1px solid transparent;border-radius:10px;background:none;text-align:left}nav button:hover{background:var(--bg)}nav button[aria-current=true]{background:var(--sel);border-color:var(--blue)}
+nav img{display:block;width:100%;aspect-ratio:1920/923;object-fit:contain;background:#05070d;border-radius:6px;margin-bottom:6px}nav span{display:flex;gap:8px;font-size:13.5px;line-height:1.35}nav b{margin-left:auto;align-self:start;background:var(--blue);color:#fff;border-radius:9px;padding:0 7px;font-size:12px;font-weight:600}
+main{display:flex;flex-direction:column;min-width:0;min-height:0;padding:16px 20px}.bar{display:flex;align-items:center;gap:8px;margin-bottom:12px}h2{font-size:18px;margin:0 auto 0 0}
+.bar button,#add{min-height:38px;padding:0 14px;border:1px solid var(--line);border-radius:9px;background:var(--card)}.bar button:hover,#add:hover{border-color:var(--blue)}.bar button:disabled{opacity:.45;cursor:default}
+#view{flex:1;min-height:0;overflow:auto;border-radius:10px;background:#05070d;display:grid}#pic{margin:auto;max-width:100%;max-height:100%;display:block;cursor:zoom-in}#view.big{display:block}#view.big #pic{max-width:none;max-height:none;cursor:zoom-out}
+aside{overflow:auto;padding:16px 18px;border-left:1px solid var(--line);background:var(--card)}aside h2{margin-bottom:4px}aside p{margin:0 0 14px;color:var(--soft);font-size:14px}
+.row{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px}.row:focus-within{border-color:var(--blue)}.row textarea{display:block;width:100%;min-height:68px;border:0;outline:0;resize:none;background:none;overflow:hidden}
+.row div{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding-top:8px;font-size:14px;color:var(--soft)}.row select{height:34px;border:1px solid var(--line);border-radius:7px;background:var(--card);padding:0 6px}.row button{margin-left:auto;height:34px;padding:0 10px;border:0;border-radius:7px;background:none;color:#b3261e}.row button:hover{background:#fdecea}
+#add{width:100%}
+@media(max-width:1100px){body{grid-template:56px 46vh minmax(0,1fr)/170px minmax(0,1fr)}nav{grid-row:2/4}aside{border-left:0;border-top:1px solid var(--line)}}
+</style></head><body>
+<header><h1>Spectranox OS screens</h1><span id="st" role="status"></span></header>
+<nav aria-label="Screens"></nav>
+<main><div class="bar"><h2 id="t"></h2><button id="prev">Previous</button><button id="next">Next</button></div><div id="view"><img id="pic" alt="" title="Click for full size"></div></main>
+<aside><h2>Changes for this screen</h2><p>One change in each box. It saves by itself.</p><div id="rows"></div><button id="add">Add another change</button></aside>
+<script>
+const $=s=>document.querySelector(s),mk=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};
+let S=[],R={},at=0,timer=null,dirty=false,saving=false;
+const say=(t,bad)=>{$('#st').textContent=t;$('#st').className=bad?'bad':''};
+const count=i=>(R[i]||[]).filter(r=>r.text.trim()).length;
+function nav(){$('nav').replaceChildren(...S.map((s,i)=>{const n=count(s.id),b=mk('button',{onclick:()=>go(i)},mk('img',{src:'/image/'+s.id,alt:''}),mk('span',{},(i+1)+'. '+s.title));if(n)b.lastChild.append(mk('b',{textContent:n,title:n+' written'}));b.setAttribute('aria-current',i===at);return b}))}
+function go(i){at=i;const s=S[i];$('#t').textContent=(i+1)+'. '+s.title;$('#pic').src='/image/'+s.id;$('#pic').alt=s.title;$('#view').className='';$('#prev').disabled=i===0;$('#next').disabled=i===S.length-1;const y=$('nav').scrollTop;nav();$('nav').scrollTop=y;$('nav').children[i].scrollIntoView({block:'nearest'});rows()}
+function rows(focus){const L=R[S[at].id]??=[];if(!L.length)L.push({text:'',priority:''});
+  $('#rows').replaceChildren(...L.map((r,i)=>{const a=mk('textarea',{value:r.text,placeholder:'What should change?'}),fit=()=>{a.style.height='auto';a.style.height=a.scrollHeight+'px'};a.setAttribute('aria-label','Change '+(i+1));
+    a.oninput=()=>{const n=count(S[at].id);r.text=a.value;fit();if(n!==count(S[at].id)){const y=$('nav').scrollTop;nav();$('nav').scrollTop=y}save()};
+    const p=mk('select',{},...['','High','Medium','Low'].map(v=>mk('option',{value:v,textContent:v||'No priority'})));p.value=r.priority;p.setAttribute('aria-label','Priority of change '+(i+1));p.onchange=()=>{r.priority=p.value;save()};
+    const d=mk('button',{textContent:'Remove',onclick:()=>{if(r.text.trim()&&!confirm('Remove this change?'))return;L.splice(i,1);nav();rows();save()}});
+    setTimeout(fit);return mk('div',{className:'row'},a,mk('div',{},'Change '+(i+1),p,d))}));
+  if(focus)$('#rows').lastChild.querySelector('textarea').focus()}
+function save(){dirty=true;say('Saving');clearTimeout(timer);timer=setTimeout(send,700)}
+async function send(){if(saving)return;saving=true;dirty=false;let again=0;try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(R)});const d=await r.json();if(!r.ok)throw 0;if(d.excel)say('Saved, Excel file updated');else{say('Saved here. Close the Excel file so it can be updated.',true);again=5000}}catch{dirty=true;again=3000;say('Not saved. Start "Open review page" again and keep this page open.',true)}
+  saving=false;if(dirty||again){clearTimeout(timer);timer=setTimeout(send,again||700)}}
+$('#add').onclick=()=>{R[S[at].id].push({text:'',priority:''});rows(true)};$('#prev').onclick=()=>go(at-1);$('#next').onclick=()=>go(at+1);$('#pic').onclick=()=>$('#view').classList.toggle('big');
+addEventListener('beforeunload',e=>{if(dirty||saving)e.preventDefault()});
+fetch('/data').then(r=>r.json()).then(d=>{S=d.screens;R=d.rows;go(0);say('Everything is saved')}).catch(()=>say('The page could not load.',true));
+</script></body></html>

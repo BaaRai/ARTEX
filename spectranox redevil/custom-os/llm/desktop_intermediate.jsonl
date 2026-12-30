@@ -1,0 +1,44 @@
+{"turns": ["I'd like to hear a tune"], "action": "clarify", "value": ""}
+{"turns": ["play \"Hallelujah\""], "action": "play", "value": "Hallelujah"}
+{"turns": ["could you do a quick web search for me?"], "action": "clarify", "value": ""}
+{"turns": ["look up \"window seats\""], "action": "search", "value": "window seats"}
+{"turns": ["can you start a song for me"], "action": "clarify", "value": ""}
+{"turns": ["can we do a web search?"], "action": "clarify", "value": ""}
+{"turns": ["open an application please"], "action": "clarify", "value": ""}
+{"turns": ["take me to a web page"], "action": "clarify", "value": ""}
+{"turns": ["bring up the app we picked"], "action": "clarify", "value": ""}
+{"turns": ["I need a website opened"], "action": "clarify", "value": ""}
+{"turns": ["can you bring up my editor?"], "action": "open_app", "value": "text editor"}
+{"turns": ["bring up a website for me"], "action": "clarify", "value": ""}
+{"turns": ["play me something"], "action": "clarify", "value": ""}
+{"turns": ["open a site for me"], "action": "clarify", "value": ""}
+{"turns": ["could you launch an app?"], "action": "clarify", "value": ""}
+{"turns": ["look something up for me"], "action": "clarify", "value": ""}
+{"turns": ["open the browser and play some music"], "action": "clarify", "value": ""}
+{"turns": ["go to google"], "action": "visit", "value": "google.com"}
+{"turns": ["play a song for me"], "action": "clarify", "value": ""}
+{"turns": ["search for music lessons"], "action": "search", "value": "music lessons"}
+{"turns": ["start the calculator"], "action": "open_app", "value": "calculator"}
+{"turns": ["play something on youtube for me"], "action": "clarify", "value": ""}
+{"turns": ["open a program for me"], "action": "clarify", "value": ""}
+{"turns": ["open a program for me", "actually never mind"], "action": "cancel", "value": ""}
+{"turns": ["let's hear a song"], "action": "clarify", "value": ""}
+{"turns": ["let's hear a song", "someone like you"], "action": "play", "value": "someone like you"}
+{"turns": ["open browser and play song in youtube"], "action": "clarify", "value": ""}
+{"turns": ["can you play some music?"], "action": "clarify", "value": ""}
+{"turns": ["play a song on youtube"], "action": "clarify", "value": ""}
+{"turns": ["play a song on youtube", "let it be"], "action": "play", "value": "let it be"}
+{"turns": ["play a track"], "action": "clarify", "value": ""}
+{"turns": ["could you open a website?"], "action": "clarify", "value": ""}
+{"turns": ["open an app for me"], "action": "clarify", "value": ""}
+{"turns": ["open the website I mentioned"], "action": "clarify", "value": ""}
+{"turns": ["look something up on the web"], "action": "clarify", "value": ""}
+{"turns": ["search online for indoor plants"], "action": "search", "value": "indoor plants"}
+{"turns": ["could you open that program?"], "action": "clarify", "value": ""}
+{"turns": ["play a song"], "action": "clarify", "value": ""}
+{"turns": ["could you start the music?"], "action": "clarify", "value": ""}
+{"turns": ["could you start the music?", "forget it"], "action": "cancel", "value": ""}
+{"turns": ["open that app"], "action": "clarify", "value": ""}
+{"turns": ["go to a website"], "action": "clarify", "value": ""}
+{"turns": ["play something on youtube"], "action": "clarify", "value": ""}
+{"turns": ["open the browser"], "action": "open_app", "value": "browser"}

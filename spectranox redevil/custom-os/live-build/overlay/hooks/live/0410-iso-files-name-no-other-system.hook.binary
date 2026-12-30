@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+# =============================================================================
+# Hook 0410 (Binary): the ISO's own files a user sees name no other system
+# =============================================================================
+# The owner, 2026-12-23 (see hook 0610 for the system inside). debrand_iso.py points the
+# boot menus at /live/vmlinuz and /live/initrd.img and leaves out the versioned copies
+# whose names carry the base system's suffix, drops that suffix from GRUB's version text
+# (the EFI loader, its copy in efi.img, the modules), gives the graphical installer
+# Spectranox's banner and the medium Spectranox's label, and makes every installer ask for
+# the account's name and password (the owner, 2026-12-23). It runs here, in the ISO's tree,
+# after hook 0400 has written the menus and before live-build makes the checksum lists.
+# patch-iso-packages.sh does the same for a patched image (iso_maps).
+SCRIPT="${SPECTRANOX_SCRIPTS:-/workspace/live-build/scripts}/debrand_iso.py"
+ASSETS="${SPECTRANOX_HOME_UI:-/workspace/live-build/home-ui}"
+VERSION="$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' ../chroot/etc/os-release 2>/dev/null || true)"
+VERSION="${VERSION:-1.0}"
+if [ ! -f "$SCRIPT" ] || [ ! -d "$ASSETS/installer" ]; then
+  echo "ERROR: $SCRIPT or $ASSETS/installer is missing" >&2
+  exit 1
+fi
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+python3 "$SCRIPT" . "$OUT" "$ASSETS" "$VERSION"
+while IFS= read -r rel; do
+  [ -n "$rel" ] && cp "$OUT/$rel" "./$rel"
+done < "$OUT/.changed"
+while IFS= read -r rel; do
+  [ -n "$rel" ] && rm -f "./$rel"
+done < "$OUT/.remove"
+LEFT="$(python3 "$SCRIPT" --check .)"
+if [ -n "$LEFT" ]; then
+  echo "ERROR: the ISO's own files are not as they must be (another system's name, or an installer that does not ask for the account):" >&2
+  printf '%s\n' "$LEFT" | sed 's/^/  /' >&2
+  exit 1
+fi
+echo "[spectranox-hook] The ISO's own files name no other system, and the installer asks for the account."

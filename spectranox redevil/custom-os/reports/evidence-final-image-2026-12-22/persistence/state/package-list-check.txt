@@ -1,0 +1,2 @@
+-rw-r--r-- 1 root root 118027 Dec 22 20:46 /run/live/medium/live/filesystem.packages
+SAME: the medium's package list is what dpkg lists in the running system (4212 lines)

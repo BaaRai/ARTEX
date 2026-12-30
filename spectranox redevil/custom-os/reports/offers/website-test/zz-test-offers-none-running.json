@@ -1,0 +1,30 @@
+{
+ "format": 1,
+ "made": "2026-12-26T07:33:31+00:00",
+ "today": "2026-12-26",
+ "timezone_minutes": 330,
+ "prices": {
+  "security": 749900,
+  "enterprise": 1649900
+ },
+ "offers": [
+  {
+   "id": "zz-test-expired",
+   "label": "ZZ Test old offer",
+   "price_paise": 399900,
+   "scope": "all",
+   "ends": "2026-12-25",
+   "edition": "security",
+   "starts": null
+  },
+  {
+   "id": "zz-test-future",
+   "label": "ZZ Test later offer",
+   "price_paise": 299900,
+   "scope": "all",
+   "edition": "security",
+   "starts": "2026-12-27",
+   "ends": null
+  }
+ ]
+}

@@ -1,0 +1,272 @@
+=== 1. ISO File, Size & Checksums ===
+-rw-r--r-- 1 root root 13G Dec 22 20:52 /lb-work/pkg-patch/new.iso
+  (no .sha256 / .sha512 beside this ISO)
+/lb-work/pkg-patch/new.iso: ISO 9660 CD-ROM filesystem data (DOS/MBR boot sector) 'Spectranox Security OS 1.0' (bootable)
+
+=== 2. ISO9660 Volume & Hybrid Boot Metadata ===
+Volume Id    : Spectranox Security OS 1.0
+Publisher Id : SPECTRANOX SECURITY OS
+System Id    : 
+
+=== 3. Extracting Bootloader Configs & Checking Credentials / Branding ===
+--- isolinux/menu.cfg title ---
+menu title Spectranox Security OS 1.0  (BIOS Boot)
+        menu title Utilities
+--- boot/grub/theme/theme.txt branding ---
+desktop-color: "#000000"
+  text = "Spectranox Security OS 1.0  (UEFI Boot)"
+  text = "Booting automatically in %d seconds  (press any arrow key to pause)"
+  text = "Enter: Boot Selected   |   E: Edit Options   |   C: GRUB Console"
+--- initrd.img Plymouth Boot Sequence Verification ---
+-rw-r--r-- 1 root root 254M Dec 22 20:46 /lb-work/iso-verify/initrd.img
+  Total files in initrd.img                     : 4534
+  Spectranox Plymouth theme files in initrd.img : 364
+  Animated boot-XXXX.png frames in initrd.img   : 360
+  Plymouth script.so in initrd.img              : 1
+  Legacy Kali Plymouth files in initrd.img      : 0
+  Old progress overlay files in initrd.img      : 0
+  cryptsetup program in initrd.img              : 1
+  dm-crypt kernel module in initrd.img          : 1
+--- isolinux/live.cfg ---
+label live-amd64
+        menu label ^Spectranox Security OS 1.0 Live (amd64)
+        menu default
+        linux /live/vmlinuz
+        initrd /live/initrd.img
+        append boot=live components username=spectranox hostname=spectranox quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject
+
+label live-amd64-failsafe
+        menu label Spectranox Security OS 1.0 Live (amd64 fail-safe mode)
+        linux /live/vmlinuz
+        initrd /live/initrd.img
+        append boot=live components username=spectranox hostname=spectranox noeject memtest noapic noapm nodma nomce nolapic nomodeset nosmp nosplash vga=normal
+
+label live-forensic
+        menu label Spectranox Security OS 1.0 Live (amd64 ^forensic mode)
+        linux /live/vmlinuz
+        initrd /live/initrd.img
+        append boot=live username=spectranox hostname=spectranox systemd.swap=no noautomount
+
+label live-persistence
+        menu label Spectranox Security OS 1.0 Live with ^USB persistence
+        linux /live/vmlinuz
+        initrd /live/initrd.img
+        append boot=live username=spectranox hostname=spectranox persistence
+
+label live-encrypted-persistence
+        menu label Spectranox Security OS 1.0 Live with USB ^Encrypted persistence
+        linux /live/vmlinuz
+        initrd /live/initrd.img
+        append boot=live persistent=cryptsetup persistence-encryption=luks username=spectranox hostname=spectranox persistence
+
+--- boot/grub/grub.cfg (Spectranox / username lines) ---
+5:menuentry "Spectranox Security OS 1.0 Live (amd64)" --hotkey=l {
+6:	linux	/live/vmlinuz-7.2.15+kali-amd64 boot=live components username=spectranox hostname=spectranox quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject findiso=${iso_path}
+9:menuentry "Spectranox Security OS 1.0 Live (amd64 fail-safe mode)" {
+10:	linux	/live/vmlinuz-7.2.15+kali-amd64 boot=live components username=spectranox hostname=spectranox noeject memtest noapic noapm nodma nomce nolapic nomodeset nosmp nosplash vga=normal
+14:menuentry "Spectranox Security OS 1.0 Live (amd64 forensic mode)" {
+15:        linux /live/vmlinuz-7.2.15+kali-amd64 boot=live components username=spectranox hostname=spectranox quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject findiso=${iso_path} noswap noautomount
+18:menuentry "Spectranox Security OS 1.0 Live with USB persistence" {
+19:        linux /live/vmlinuz-7.2.15+kali-amd64 boot=live components username=spectranox hostname=spectranox quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject findiso=${iso_path} persistence
+22:menuentry "Spectranox Security OS 1.0 Live with USB Encrypted persistence" {
+23:        linux /live/vmlinuz-7.2.15+kali-amd64 boot=live components username=spectranox hostname=spectranox quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject findiso=${iso_path} persistent=cryptsetup persistence-encryption=luks persistence
+33:menuentry "Start installer with speech synthesis" {
+59:                menuentry "UEFI Firmware Settings" --hotkey=f {
+--- Encrypted persistence: boot menu entry against initrd.img ---
+  [OK]    the menu offers encrypted persistence and initrd.img holds cryptsetup
+
+=== 4. Inspecting SquashFS Root Filesystem Contents ===
+--- /etc/os-release ---
+PRETTY_NAME="Spectranox Security OS 1.0 (Redevil)"
+NAME="Spectranox Security OS"
+VERSION_ID="1.0"
+VERSION="1.0 (redevil)"
+VERSION_CODENAME=redevil
+ID=spectranox
+ID_LIKE=debian
+ANSI_COLOR="1;31"
+HOME_URL="https://spectranox.in/securityos"
+DOCUMENTATION_URL="https://spectranox.in/securityos/documentation"
+SUPPORT_URL="https://spectranox.in/securityos/support"
+BUG_REPORT_URL="https://spectranox.in/securityos/support"
+PRIVACY_POLICY_URL="https://spectranox.in/securityos/privacy"
+--- /etc/hostname ---
+spectranox
+--- /etc/live/config.conf.d/* ---
+==> /lb-work/iso-verify/squash/etc/live/config.conf.d/99-spectranox-user.conf <==
+LIVE_HOSTNAME="spectranox"
+LIVE_USERNAME="spectranox"
+LIVE_USER_FULLNAME="Spectranox Security OS User"
+LIVE_USER_DEFAULT_GROUPS="adm dialout cdrom floppy sudo audio dip video plugdev users netdev powerdev scanner bluetooth wireshark"
+
+==> /lb-work/iso-verify/squash/etc/live/config.conf.d/zzz-hostname.conf <==
+LIVE_HOSTNAME="spectranox"
+--- /usr/lib/live/config/0031-kali-user-setup ---
+#!/bin/sh
+if [ -e /var/lib/live/config/kali-user-setup ]; then
+    exit 0
+fi
+
+TARGET_USER="spectranox"
+TARGET_PASS="spectranox"
+TARGET_SHELL="/bin/zsh"
+
+if id "${TARGET_USER}" >/dev/null 2>&1; then
+    echo "${TARGET_USER}:${TARGET_PASS}" | chpasswd
+    if [ -x "${TARGET_SHELL}" ]; then
+        chsh --shell "${TARGET_SHELL}" "${TARGET_USER}" || true
+    fi
+    EXTRA_GRPS=""
+    for grp in adm dialout kaboxer vboxsf wireshark sudo; do
+        if getent group "$grp" >/dev/null 2>&1; then
+            EXTRA_GRPS="${EXTRA_GRPS:+${EXTRA_GRPS},}${grp}"
+        fi
+    done
+    [ -n "$EXTRA_GRPS" ] && usermod -a -G "$EXTRA_GRPS" "${TARGET_USER}" || true
+fi
+
+touch /var/lib/live/config/kali-user-setup
+--- /usr/lib/live/config/9990-spectranox-password ---
+#!/bin/sh
+# Skip redundant chpasswd/chsh when 0031-kali-user-setup already configured spectranox
+if [ -e /var/lib/live/config/kali-user-setup ]; then
+    exit 0
+fi
+if id "spectranox" >/dev/null 2>&1; then
+    echo "spectranox:spectranox" | chpasswd
+    [ -x "/bin/zsh" ] && chsh -s "/bin/zsh" "spectranox" || true
+fi
+--- /etc/skel/Desktop ---
+total 28
+drwxr-xr-x 2 root root 4096 Dec 22 05:58 .
+drwxr-xr-x 3 root root 4096 Dec 22 05:57 ..
+-rwxr-xr-x 1 root root 1072 Dec 22 05:58 org.torproject.torbrowser-launcher.desktop
+-rwxr-xr-x 1 root root  214 Dec 22 05:58 rocket.desktop
+-rwxr-xr-x 1 root root  234 Dec 22 05:58 skillsuprise-portal.desktop
+-rwxr-xr-x 1 root root  341 Dec 22 05:58 spectranox-ai-chat.desktop
+-rwxr-xr-x 1 root root  374 Dec 22 05:58 spectranox-ai-recon.desktop
+--- Custom wallpaper ---
+-rw-r--r-- 1 root root 1.6M Dec 22 05:57 /lb-work/iso-verify/squash/usr/share/backgrounds/spectranox/spectranox-wallpaper.png
+--- Ollama systemd service ---
+[Unit]
+Description=Ollama Local LLM Service (Spectranox OS)
+After=network-online.target lightdm.service
+
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+User=ollama
+Group=ollama
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=70%
+Restart=on-failure
+RestartSec=5
+Environment="HOME=/var/lib/ollama"
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+
+=== 5. Checking Key Binaries Inside SquashFS (Ollama, DeepSeek, Parrot Tools) ===
+Total files in squashfs: 796003
+  [IN ISO]  /usr/local/bin/ollama
+  [IN ISO]  /usr/local/bin/deepseek-ctl
+  [IN ISO]  /usr/local/bin/spectranox-ai
+  [IN ISO]  /usr/local/bin/spectranox-guard
+  [IN ISO]  /usr/local/bin/spectranox-update
+  [IN ISO]  /usr/local/bin/spectranox-activation
+  [IN ISO]  /usr/local/bin/spectranox-activate-screen
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_guard.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_update.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox-activation.py
+  [IN ISO]  /usr/local/share/spectranox-activation/background.png
+  [IN ISO]  /usr/local/share/spectranox-activation/wordmark.png
+  [IN ISO]  /usr/local/share/spectranox-activation/shield.png
+  [IN ISO]  /etc/systemd/system/spectranox-activation.service
+  [IN ISO]  /etc/systemd/system/spectranox-update.timer
+  [IN ISO]  /etc/spectranox/guard.json
+  [IN ISO]  /etc/spectranox/guard-public.pem
+  [IN ISO]  /etc/spectranox/integrity-manifest.json
+  [IN ISO]  /etc/spectranox/integrity-manifest.json.sig
+  [IN ISO]  /etc/systemd/system/spectranox-guard-gate.service
+  [IN ISO]  /etc/NetworkManager/dispatcher.d/90-spectranox-guard
+  [IN ISO]  /usr/local/bin/spectranox-control
+  [IN ISO]  /usr/local/bin/spectranox-scope
+  [IN ISO]  /usr/local/bin/spectranox-ai-settings
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_control.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_policy.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_hardware.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_ai_providers.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_ai_settings.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox_models.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox-settings.py
+  [IN ISO]  /usr/local/lib/spectranox/spectranox-notifier.py
+  [IN ISO]  /usr/local/lib/spectranox/control.json
+  [IN ISO]  /usr/local/lib/spectranox/scope-shims.list
+  [IN ISO]  /etc/systemd/system/spectranox-control.service
+  [IN ISO]  /etc/xdg/autostart/spectranox-notifier.desktop
+  [IN ISO]  /usr/share/applications/spectranox-settings.desktop
+  [IN ISO]  /usr/bin/anonsurf
+  [IN ISO]  /usr/bin/anonsurf-gui
+  [IN ISO]  /usr/bin/dnstool
+  [IN ISO]  /usr/bin/zuluCrypt-cli
+  [IN ISO]  /usr/bin/zuluCrypt-gui
+  [IN ISO]  /usr/bin/zuluMount-gui
+  [IN ISO]  /usr/bin/encryptpad
+  [IN ISO]  /usr/bin/encryptcli
+  [IN ISO]  /usr/bin/hcidump
+  [IN ISO]  /usr/bin/s3backer
+  [IN ISO]  /usr/bin/rtlsdr-scanner
+  [IN ISO]  /usr/bin/rocket
+  [IN ISO]  /usr/bin/logseq
+  [IN ISO]  /usr/bin/codium
+  [IN ISO]  /usr/bin/zed
+  [IN ISO]  /usr/bin/afl-fuzz
+  [IN ISO]  /usr/bin/readpe
+  [IN ISO]  /usr/bin/apktool
+  [IN ISO]  /usr/bin/tor
+  [IN ISO]  /usr/bin/nyx
+  [IN ISO]  /usr/bin/onionshare
+  [IN ISO]  /usr/bin/mat2
+  [IN ISO]  /usr/bin/gocryptfs
+  [IN ISO]  /usr/bin/cryfs
+  [IN ISO]  /usr/bin/aws
+  [IN ISO]  /usr/bin/rclone
+  [IN ISO]  /usr/bin/candump
+  [IN ISO]  /usr/bin/yara
+  [IN ISO]  /usr/bin/rizin
+  [IN ISO]  /usr/bin/cutter
+  [IN ISO]  /usr/bin/ghidra
+  [IN ISO]  /usr/bin/zaproxy
+  [IN ISO]  /usr/bin/caido
+  [IN ISO]  /usr/sbin/lynis
+  [IN ISO]  /usr/bin/nuclei
+  [IN ISO]  /usr/bin/bettercap
+  [IN ISO]  /usr/bin/trufflehog
+  [IN ISO]  /usr/bin/syft
+  [IN ISO]  /usr/bin/chisel
+  [IN ISO]  /usr/bin/gdb
+  [IN ISO]  /usr/bin/nmap
+  [IN ISO]  /usr/bin/wireshark
+  [IN ISO]  /usr/bin/binwalk
+  [IN ISO]  /usr/bin/ffuf
+  [IN ISO]  /usr/bin/gobuster
+  [IN ISO]  /usr/bin/nikto
+  [IN ISO]  /usr/bin/sqlmap
+  [IN ISO]  /usr/bin/hydra
+  [IN ISO]  /usr/bin/hashcat
+  [IN ISO]  /usr/bin/mitmproxy
+  [IN ISO]  /usr/bin/sslscan
+  [IN ISO]  /usr/bin/theHarvester
+  [IN ISO]  /usr/bin/startxfce4
+  [IN ISO]  /usr/sbin/lightdm
+
+=== 6. Package List of the ISO Against the Packages Inside the SquashFS ===
+  packages inside the squashfs: 4212; lines in /live/filesystem.packages: 4212
+  [OK]    the ISO's package list is the list of the packages inside it
+
+=== 7. What the Installer on the ISO Would Leave Out of an Installed System ===
+  [OK]    the list is empty: an installed system keeps every package of the image
+  [OK]    no package of the image is needed by nothing: the installer's "apt-get autoremove" takes nothing out
+  [OK]    the kernel's files in /boot are files of their own: an installation with /boot on its own partition copies them all
+
+=== 8. A Live Boot and the Disks of the Machine ===
+  [OK]    LVM rule switches nothing on at a live boot
+=== ISO FORENSIC VERIFICATION COMPLETE ===

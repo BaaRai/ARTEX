@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Spectranox Security OS
+Description=Spectranox Security OS loading animation drawn from a few sharp pieces
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/spectranox
+ScriptFile=/usr/share/plymouth/themes/spectranox/spectranox.script

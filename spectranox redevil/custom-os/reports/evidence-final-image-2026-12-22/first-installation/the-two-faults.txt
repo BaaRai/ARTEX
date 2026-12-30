@@ -1,0 +1,89 @@
+System installed from the run-5 image (15:41 UTC), collected at 17:53 UTC (folder I4 of the report disk).
+
+== the installer's log: tar, and the packages it named as no longer required
+1227:Dec 22 17:21:24 main-menu[2256]: (process:14663): tar: ./usr/lib/modules/7.2.15+kali-amd64/config: Cannot hard link to ‘./boot/config-7.2.15+kali-amd64’: Invalid cross-device link
+1228:Dec 22 17:21:24 main-menu[2256]: (process:14663): tar: ./usr/lib/modules/7.2.15+kali-amd64/vmlinuz: Cannot hard link to ‘./boot/vmlinuz-7.2.15+kali-amd64’: Invalid cross-device link
+1229:Dec 22 17:21:24 main-menu[2256]: (process:14663): tar: Exiting with failure status due to previous errors
+1131-Dec 22 17:21:08 in-target: 
+1132:Dec 22 17:21:08 in-target: The following packages were automatically installed and are no longer required:
+1133-Dec 22 17:21:08 in-target:   libada-url0-3 libsimdjson33
+1134-Dec 22 17:21:08 in-target: Use 'apt autoremove' to remove them.
+--
+1150-Dec 22 17:21:14 in-target: 
+1151:Dec 22 17:21:14 in-target: The following packages were automatically installed and are no longer required:
+1152-Dec 22 17:21:14 in-target:   libada-url0-3 libsimdjson33
+1153-Dec 22 17:21:14 in-target: Use 'apt autoremove' to remove them.
+--
+1164-Dec 22 17:21:16 in-target: 
+1165:Dec 22 17:21:16 in-target: The following packages were automatically installed and are no longer required:
+1166-Dec 22 17:21:16 in-target:   libada-url0-3 libsimdjson33
+1167-Dec 22 17:21:16 in-target: Use 'apt autoremove' to remove them.
+--
+1179-Dec 22 17:21:18 in-target: 
+1180:Dec 22 17:21:18 in-target: The following packages were automatically installed and are no longer required:
+1181-Dec 22 17:21:18 in-target:   libada-url0-3 libsimdjson33
+1182-Dec 22 17:21:18 in-target: Use 'apt autoremove' to remove them.
+--
+1194-Dec 22 17:21:20 in-target: 
+1195:Dec 22 17:21:20 in-target: The following packages were automatically installed and are no longer required:
+1196-Dec 22 17:21:20 in-target:   libada-url0-3 libsimdjson33
+1197-Dec 22 17:21:20 in-target: Use 'apt autoremove' to remove them.
+--
+1208-Dec 22 17:21:21 in-target: 
+1209:Dec 22 17:21:21 in-target: The following packages were automatically installed and are no longer required:
+1210-Dec 22 17:21:21 in-target:   libada-url0-3 libsimdjson33
+1211-Dec 22 17:21:21 in-target: Use 'apt autoremove' to remove them.
+--
+1222-Dec 22 17:21:23 in-target: 
+1223:Dec 22 17:21:23 in-target: The following packages were automatically installed and are no longer required:
+1224-Dec 22 17:21:23 in-target:   libada-url0-3 libsimdjson33
+1225-Dec 22 17:21:23 in-target: Use 'apt autoremove' to remove them.
+--
+1269-Dec 22 17:21:29 in-target: 
+1270:Dec 22 17:21:29 in-target: The following packages were automatically installed and are no longer required:
+1271-Dec 22 17:21:29 in-target:   libada-url0-3 libsimdjson33
+1272-Dec 22 17:21:29 in-target: Use 'apt autoremove' to remove them.
+--
+1325-Dec 22 17:21:40 in-target: 
+1326:Dec 22 17:21:41 in-target: The following packages were automatically installed and are no longer required:
+1327-Dec 22 17:21:41 in-target:   libada-url0-3 libsimdjson33
+1328-Dec 22 17:21:41 in-target: Use 'apt autoremove' to remove them.
+--
+1352-Dec 22 17:21:43 in-target: 
+1353:Dec 22 17:21:43 in-target: The following packages were automatically installed and are no longer required:
+1354-Dec 22 17:21:43 in-target:   libada-url0-3 libsimdjson33
+1355-Dec 22 17:21:43 in-target: Use 'apt autoremove' to remove them.
+--
+1426-Dec 22 17:21:48 in-target: 
+1427:Dec 22 17:21:48 in-target: The following packages were automatically installed and are no longer required:
+1428-Dec 22 17:21:48 in-target:   libada-url0-3 libsimdjson33
+1429-Dec 22 17:21:48 in-target: Use 'apt autoremove' to remove them.
+--
+1475-Dec 22 17:21:53 in-target: 
+1476:Dec 22 17:21:53 in-target: The following packages were automatically installed and are no longer required:
+1477-Dec 22 17:21:53 in-target:   libada-url0-3 libsimdjson33
+1478-Dec 22 17:21:53 in-target: Use 'apt autoremove' to remove them.
+--
+1555-Dec 22 17:22:00 in-target: 
+1556:Dec 22 17:22:00 in-target: The following packages were automatically installed and are no longer required:
+1557-Dec 22 17:22:00 in-target:   libada-url0-3 libsimdjson33
+1558-Dec 22 17:22:00 in-target: Use 'apt autoremove' to remove them.
+--
+1640-Dec 22 17:22:08 in-target: 
+1641:Dec 22 17:22:08 in-target: The following packages were automatically installed and are no longer required:
+1642-Dec 22 17:22:08 in-target:   libada-url0-3 libsimdjson33
+1643-Dec 22 17:22:08 in-target: Use 'apt autoremove' to remove them.
+--
+1718-Dec 22 17:23:28 in-target: 
+1719:Dec 22 17:23:28 in-target: The following packages were automatically installed and are no longer required:
+1720-Dec 22 17:23:28 in-target:   libada-url0-3 libsimdjson33
+1721-Dec 22 17:23:28 in-target: Use 'apt autoremove' to remove them.
+
+== dpkg --verify on that installed system, lines about the kernel
+missing     /usr/lib/modules/7.2.15+kali-amd64/vmlinuz
+missing     /usr/lib/modules/7.2.15+kali-amd64/config
+
+== the two libraries in its linker cache
+## programs that name the two libraries the installer took out
+libada.so.3: 0 in the linker cache
+libsimdjson.so.33: 0 in the linker cache

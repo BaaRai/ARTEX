@@ -1,0 +1,23 @@
+check_built_iso (the full build's step 6a) on three real images, 2026-12-22T23:36:35Z
+
+== the final image (run 7; the same bytes as D:\SpectranoxOS-Images\run7)
+   passed
+   rule 1: LVM rule switches nothing on at a live boot
+   rule 4: the kernel's files in /boot are files of their own
+   installer: no package of the image is needed by nothing
+
+== the original image, before any package patch
+   STOPPED:
+     ERROR: files in /boot of the image are hard links to the packaged files under /usr/lib/modules: /boot/config-7.2.15+kali-amd64 /boot/vmlinuz-7.2.15+kali-amd64 
+            An installation with /boot on its own partition would lose the other name (apply-image-rules.sh, rule 4).
+   rule 1: no LVM in it
+   rule 4: 
+   installer: no package of the image is needed by nothing
+
+== the first patched image (13:16 UTC), in the output folder on C:
+   STOPPED:
+     ERROR: files in /boot of the image are hard links to the packaged files under /usr/lib/modules: /boot/config-7.2.15+kali-amd64 /boot/vmlinuz-7.2.15+kali-amd64 
+            An installation with /boot on its own partition would lose the other name (apply-image-rules.sh, rule 4).
+   rule 1: LVM rule switches nothing on at a live boot
+   rule 4: 
+   installer: WARNING: 2 packages of the image are needed by nothing; the installer takes them out of an installed system: libada-url0-3 libsimdjson33 

@@ -1,0 +1,567 @@
+// ============================================================================
+// Spectranox Security OS: loading animation drawn from a few sharp pieces.
+//
+// The pictures in this folder are cut by live-build/scripts/build-boot-animation.py
+// for a 1920x1080 screen (the face for 1280x720). They are scaled once, here, to the
+// real screen; after that the script only moves, fades and uncovers them.
+//
+// Timeline in seconds (the same order as the 360-picture version it replaces):
+//    0.0  face, falling digits          1.8  blink
+//    3.5  face fades                    4.0  light runs along the red lines
+//    5.2  ring                          5.6  shield
+//    6.4  SPECTRANOX                    7.0  SECURITY OS, progress bar
+//   11.1  bar full                     11.5  SYSTEM READY          12.0  end
+// spectranox-plymouth-wait.sh keeps the login screen back until second 12.
+// ============================================================================
+
+Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
+Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+
+// 16:9 picture area, centred on black
+target_w = screen_w;
+target_h = Math.Int(screen_w * 9 / 16);
+if (target_h > screen_h) {
+    target_h = screen_h;
+    target_w = Math.Int(screen_h * 16 / 9);
+}
+offset_x = Math.Int((screen_w - target_w) / 2);
+offset_y = Math.Int((screen_h - target_h) / 2);
+k = target_w / 1920;      // pieces drawn for 1920x1080
+kf = target_w / 1280;     // face drawn for 1280x720
+
+fun piece(name, factor) {
+    img = Image(name);
+    if (factor > 0.999 && factor < 1.001) return img;
+    w = Math.Int(img.GetWidth() * factor + 0.5);
+    h = Math.Int(img.GetHeight() * factor + 0.5);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    return img.Scale(w, h);
+}
+fun sx(x) { return offset_x + Math.Int(x * k + 0.5); }
+fun sy(y) { return offset_y + Math.Int(y * k + 0.5); }
+fun clamp01(v) { if (v < 0) return 0; if (v > 1) return 1; return v; }
+fun ease(v) { v = clamp01(v); return v * v * (3 - 2 * v); }
+fun put(img, x, y, z) {
+    s = Sprite(img);
+    s.SetX(sx(x));
+    s.SetY(sy(y));
+    s.SetZ(z);
+    return s;
+}
+
+mode = Plymouth.GetMode();
+tiny = Image("black.png");     // put in place of a big picture that is no longer needed
+asking = 0;                    // 1 while the disk password is being asked
+animate = 0;
+if (mode == "boot" || mode == "resume") animate = 1;
+
+// ---- layout (1920x1080), printed by build-boot-animation.py ------------------------
+ring_cx = 958.6;  ring_cy = 330.5;  ring_r = 259.6;
+ring_x = 608;     ring_y = 0;       ring_w = 700;   ring_h = 682;
+shield_x = 758;   shield_y = 130;   shield_w = 402; shield_h = 402;
+word_x = 440;     word_y = 640;
+sub_x = 440;      sub_y = 746;
+trl_x = 0;        trr_x = 1260;     tr_y = 96;      tr_w = 660;
+bar_x = 751;      bar_y = 952;      bar_w = 420;    label_y = 919;
+
+// ---- the logo part ------------------------------------------------------------------
+board_img = piece("board.png", k);
+trl_img = piece("trace-left.png", k);
+trr_img = piece("trace-right.png", k);
+ring_img = piece("ring.png", k);
+shield_img = piece("shield.png", k);
+word_img = piece("wordmark.png", k);
+sub_img = piece("subtitle.png", k);
+
+board_s = put(board_img, 0, 0, 20);
+trl_s = put(trl_img, trl_x, tr_y, 21);
+trr_s = put(trr_img, trr_x, tr_y, 21);
+shield_s = put(shield_img, shield_x, shield_y, 23);
+ring_s = put(ring_img, ring_x, ring_y, 24);
+word_s = put(word_img, word_x, word_y, 25);
+sub_s = put(sub_img, sub_x, sub_y, 25);
+
+// black bars for screens that are not 16:9, so nothing shows outside the picture area
+if (offset_y > 0 || offset_x > 0) {
+    black = Image("black.png");
+    if (offset_y > 0) {
+        bar_img = black.Scale(screen_w, offset_y);
+        top_bar = Sprite(bar_img);     top_bar.SetX(0);     top_bar.SetY(0);                      top_bar.SetZ(90);
+        low_bar = Sprite(black.Scale(screen_w, screen_h - offset_y - target_h));
+        low_bar.SetX(0);               low_bar.SetY(offset_y + target_h);                         low_bar.SetZ(90);
+    }
+    if (offset_x > 0) {
+        left_bar = Sprite(black.Scale(offset_x, screen_h));
+        left_bar.SetX(0);              left_bar.SetY(0);                                          left_bar.SetZ(90);
+        right_bar = Sprite(black.Scale(screen_w - offset_x - target_w, screen_h));
+        right_bar.SetX(offset_x + target_w);  right_bar.SetY(0);                                  right_bar.SetZ(90);
+    }
+}
+
+if (animate == 0) {
+    // shutting down, restarting, updating: the finished picture and one line of text
+    shut_text = "";
+    if (mode == "shutdown") shut_text = "Shutting down Spectranox Security OS...";
+    if (mode == "reboot") shut_text = "Rebooting Spectranox Security OS...";
+    if (shut_text != "") {
+        shut_img = Image.Text(shut_text, 0.92, 0.94, 0.98, 1.0, "Sans 13");
+        if (shut_img) {
+            shut_sprite = Sprite(shut_img);
+            shut_sprite.SetX(Math.Int((screen_w - shut_img.GetWidth()) / 2));
+            shut_sprite.SetY(offset_y + Math.Int(target_h * 0.86));
+            shut_sprite.SetZ(100);
+        }
+    }
+}
+
+// ---- everything below only matters while starting ----------------------------------
+if (animate == 1) {
+    board_s.SetOpacity(0);
+    trl_s.SetOpacity(0);
+    trr_s.SetOpacity(0);
+    shield_s.SetOpacity(0);
+    ring_s.SetOpacity(0);
+    for (i = 0; i < 6; i++) {
+        ring_part_s[i] = put(piece("ring-" + (i + 1) + ".png", k), ring_x, ring_y, 24);
+        ring_part_s[i].SetOpacity(0);
+    }
+    word_s.SetOpacity(0);
+    sub_s.SetOpacity(0);
+
+    // face
+    face_s = Sprite(piece("face.png", kf));
+    face_s.SetX(offset_x);  face_s.SetY(offset_y);  face_s.SetZ(10);
+    eyes_s = Sprite();
+    eyes_s.SetX(offset_x + Math.Int(392 * kf + 0.5));
+    eyes_s.SetY(offset_y + Math.Int(222 * kf + 0.5));
+    eyes_s.SetZ(11);
+    eyes_s.SetOpacity(0);
+    for (i = 1; i <= 8; i++) eyes_img[i] = piece("eyes-" + i + ".png", kf);
+    eyes_state = 0;
+
+    // falling digits
+    rain_kind[0] = "r"; rain_kind[1] = "r"; rain_kind[2] = "r"; rain_kind[3] = "r"; rain_kind[4] = "r";
+    rain_kind[5] = "r"; rain_kind[6] = "w"; rain_kind[7] = "w"; rain_kind[8] = "b"; rain_kind[9] = "b";
+    for (v = 1; v <= 3; v++) {
+        rain_img["r" + v] = piece("rain-r" + v + ".png", k);
+        rain_img["w" + v] = piece("rain-w" + v + ".png", k);
+        rain_img["b" + v] = piece("rain-b" + v + ".png", k);
+    }
+    seed = 4711;
+    fun rnd() {
+        global.seed = (global.seed * 9301 + 49297) % 233280;
+        return global.seed / 233280;
+    }
+    rain_n = 72;
+    for (i = 0; i < rain_n; i++) {
+        kind = rain_kind[Math.Int(rnd() * 10)];
+        variant = 1 + Math.Int(rnd() * 3);
+        // spread evenly over the width, so no two columns read as one number
+        rain_x[i] = Math.Int(((i * 37) % rain_n) * (1900 / rain_n) + rnd() * 4);
+        rain_dim[i] = 0.7 + rnd() * 0.3;
+        // over the face only small faint digits fall, and fewer: the eyes stay clear
+        if (rain_x[i] > 600 && rain_x[i] < 1320) {
+            variant = 3;
+            rain_dim[i] = 0.5;
+            if (i % 2 == 1) rain_dim[i] = 0;
+        }
+        img = rain_img[kind + variant];
+        rain_len[i] = img.GetHeight();
+        rain_phase[i] = rnd() * 1500;
+        rain_speed[i] = 170 + rnd() * 330;
+        if (variant == 3) rain_speed[i] = 110 + rnd() * 120;
+        rain_s[i] = Sprite(img);
+        rain_s[i].SetX(sx(rain_x[i]));
+        rain_s[i].SetZ(12);
+        rain_s[i].SetOpacity(rain_dim[i]);
+    }
+    rain_on = 1;
+
+    // light points
+    spark_img = piece("spark.png", k);
+    flare_img = piece("flare.png", k);
+    spark_half = spark_img.GetWidth() / 2;
+    flare_hw = flare_img.GetWidth() / 2;
+    flare_hh = flare_img.GetHeight() / 2;
+    for (i = 0; i < 4; i++) {
+        spark_s[i] = Sprite(spark_img);  spark_s[i].SetZ(30);  spark_s[i].SetOpacity(0);
+        flare_s[i] = Sprite(flare_img);  flare_s[i].SetZ(31);  flare_s[i].SetOpacity(0);
+    }
+    orbit_s = Sprite(spark_img);   orbit_s.SetZ(32);   orbit_s.SetOpacity(0);
+    roam_s = Sprite(spark_img);    roam_s.SetZ(30);    roam_s.SetOpacity(0);
+    scan_img = piece("scan.png", k);
+    scan_s = Sprite(scan_img);     scan_s.SetZ(33);    scan_s.SetOpacity(0);
+
+    // the four red lines, as points from the screen edge to the ring (1920x1080)
+    // 0 and 1 come from the left, 2 and 3 from the right
+    path_n[0] = 6;
+    path_px[0][0] = 0;    path_py[0][0] = 196;   path_px[0][1] = 140;  path_py[0][1] = 196;
+    path_px[0][2] = 205;  path_py[0][2] = 260;   path_px[0][3] = 455;  path_py[0][3] = 256;
+    path_px[0][4] = 518;  path_py[0][4] = 318;   path_px[0][5] = 640;  path_py[0][5] = 319;
+    path_n[1] = 4;
+    path_px[1][0] = 0;    path_py[1][0] = 426;   path_px[1][1] = 190;  path_py[1][1] = 426;
+    path_px[1][2] = 272;  path_py[1][2] = 346;   path_px[1][3] = 640;  path_py[1][3] = 343;
+    path_n[2] = 6;
+    path_px[2][0] = 1919; path_py[2][0] = 165;   path_px[2][1] = 1818; path_py[2][1] = 165;
+    path_px[2][2] = 1717; path_py[2][2] = 266;   path_px[2][3] = 1505; path_py[2][3] = 266;
+    path_px[2][4] = 1455; path_py[2][4] = 320;   path_px[2][5] = 1280; path_py[2][5] = 321;
+    path_n[3] = 6;
+    path_px[3][0] = 1919; path_py[3][0] = 328;   path_px[3][1] = 1590; path_py[3][1] = 328;
+    path_px[3][2] = 1512; path_py[3][2] = 398;   path_px[3][3] = 1405; path_py[3][3] = 398;
+    path_px[3][4] = 1355; path_py[3][4] = 348;   path_px[3][5] = 1280; path_py[3][5] = 348;
+
+    // height of line p at distance d (0..640) from its screen edge
+    fun path_y(p, d) {
+        x = d;
+        if (p >= 2) x = 1919 - d;
+        for (j = 1; j < path_n[p]; j++) {
+            x0 = path_px[p][j - 1];  x1 = path_px[p][j];
+            lo = x0;  hi = x1;
+            if (lo > hi) { lo = x1; hi = x0; }
+            if (x >= lo && x <= hi) {
+                if (x1 == x0) return path_py[p][j];
+                return path_py[p][j - 1] + (path_py[p][j] - path_py[p][j - 1]) * (x - x0) / (x1 - x0);
+            }
+        }
+        return path_py[p][path_n[p] - 1];
+    }
+    fun spark_at(s, p, d) {
+        x = d;
+        if (p >= 2) x = 1919 - d;
+        s.SetX(sx(x) - spark_half);
+        s.SetY(sy(path_y(p, d)) - spark_half);
+    }
+
+    // progress bar
+    track_s = put(piece("bar-track.png", k), bar_x, bar_y - 1, 26);   track_s.SetOpacity(0);
+    fill_img = piece("bar-fill.png", k);
+    fill_s = put(fill_img, bar_x, bar_y - 8, 27);                     fill_s.SetOpacity(0);
+    head_img = piece("bar-head.png", k);
+    head_s = Sprite(head_img);   head_s.SetZ(28);   head_s.SetOpacity(0);
+    head_s.SetY(sy(bar_y) - head_img.GetHeight() / 2);
+    for (i = 1; i <= 6; i++) stage_img[i] = piece("stage-" + i + ".png", k);
+    for (i = 0; i <= 9; i++) digit_img[i] = piece("pct-" + i + ".png", k);
+    pct_sign_img = piece("pct-x.png", k);
+    digit_w = Math.Int(pct_sign_img.GetWidth() * 0.88);
+    stage_s = Sprite();  stage_s.SetX(sx(bar_x));  stage_s.SetY(sy(label_y));  stage_s.SetZ(26);  stage_s.SetOpacity(0);
+    for (i = 0; i < 4; i++) {
+        pct_s[i] = Sprite();
+        pct_s[i].SetX(sx(bar_x + bar_w) - (i + 1) * digit_w);
+        pct_s[i].SetY(sy(label_y));
+        pct_s[i].SetZ(26);
+        pct_s[i].SetOpacity(0);
+    }
+    pct_s[0].SetImage(pct_sign_img);
+    stage_now = 0;
+    pct_now = -1;
+    fill_px = -1;
+
+    // which steps are finished (each is set to its end state exactly once)
+    face_gone = 0;  traces_done = 0;  ring_done = 0;  shield_done = 0;  word_done = 0;  sub_done = 0;
+    bar_done = 0;
+
+    // ---- clock: real seconds from the boot-progress callback, ticks as a fallback ---
+    tick = 0;
+    clock = -1;
+    clock_start = -1;
+    clock_tick = 0;
+    t = 0;
+    t_skip = 0;
+    fun progress_callback(duration, progress) {
+        if (global.clock_start < 0) global.clock_start = duration;
+        global.clock = duration - global.clock_start;
+        global.clock_tick = global.tick;
+    }
+    Plymouth.SetBootProgressFunction(progress_callback);
+
+    fun set_percent(p) {
+        if (p == global.pct_now) return;
+        global.pct_now = p;
+        d1 = p % 10;
+        d2 = Math.Int(p / 10) % 10;
+        d3 = Math.Int(p / 100);
+        pct_s[1].SetImage(digit_img[d1]);
+        pct_s[2].SetImage(digit_img[d2]);
+        pct_s[3].SetImage(digit_img[d3]);
+        pct_s[1].SetOpacity(1);
+        if (p >= 10) pct_s[2].SetOpacity(1); else pct_s[2].SetOpacity(0);
+        if (p >= 100) pct_s[3].SetOpacity(1); else pct_s[3].SetOpacity(0);
+    }
+
+    parked = 0;
+    fun refresh_callback() {
+        // The animation is over: nothing moves any more, and nothing is worked out.
+        // (The start-up still has the processor to itself to use; a point of light
+        // that kept circling cost a quarter of one for as long as the picture stood.)
+        if (t >= 12.6 && asking == 0) {
+            if (parked == 0) {
+                global.parked = 1;
+                roam_s.SetOpacity(0);
+            }
+            return;
+        }
+        global.tick++;
+        now = tick * 0.02;
+        if (clock >= 0) {
+            ahead = (tick - clock_tick) * 0.02;
+            if (ahead > 0.05) ahead = 0.05;
+            now = clock + ahead;
+        }
+        now = now + t_skip;
+        if (asking == 1) {
+            // time stands still while the disk password is asked
+            if (now > t) global.t_skip = t_skip - (now - t);
+        } else {
+            if (now > t) global.t = now;
+        }
+
+        // ---- face, blink, falling digits ------------------------------------------
+        if (face_gone == 0) {
+            f = t * 30;
+            state = 0;
+            if (f >= 54) state = 1;
+            if (f >= 56) state = 2;
+            if (f >= 58) state = 3;
+            if (f >= 60) state = 4;
+            if (f >= 66) state = 5;
+            if (f >= 68) state = 6;
+            if (f >= 70) state = 7;
+            if (f >= 73) state = 8;
+            fade = 1 - clamp01((t - 3.53) / 0.67);
+            if (state != eyes_state) {
+                global.eyes_state = state;
+                eyes_s.SetImage(eyes_img[state]);
+            }
+            if (state > 0) eyes_s.SetOpacity(fade);
+            face_s.SetOpacity(fade);
+            span = 1080;
+            for (i = 0; i < rain_n; i++) {
+                y = (rain_phase[i] + rain_speed[i] * t) % (span + rain_len[i] / k) - rain_len[i] / k;
+                rain_s[i].SetY(sy(y));
+                if (fade < 1) rain_s[i].SetOpacity(rain_dim[i] * fade);
+            }
+            if (fade <= 0) {
+                global.face_gone = 1;
+                face_s.SetOpacity(0);
+                eyes_s.SetOpacity(0);
+                for (i = 0; i < rain_n; i++) rain_s[i].SetOpacity(0);
+                // let go of the face pictures: they are not shown again
+                face_s.SetImage(tiny);
+                eyes_s.SetImage(tiny);
+                for (i = 1; i <= 8; i++) global.eyes_img[i] = tiny;
+            }
+        }
+
+        // ---- board comes up, light runs along the red lines -----------------------
+        if (t >= 3.9 && traces_done == 0) {
+            board_s.SetOpacity(clamp01((t - 4.4) / 1.0));
+            p = clamp01((t - 4.0) / 1.2);
+            d = p * 640;
+            w = Math.Int(d * k);
+            if (w >= 1) {
+                trl_s.SetImage(trl_img.Crop(0, 0, w, trl_img.GetHeight()));
+                trl_s.SetOpacity(1);
+                full = trr_img.GetWidth();
+                trr_s.SetImage(trr_img.Crop(full - w, 0, w, trr_img.GetHeight()));
+                trr_s.SetX(sx(trr_x) + full - w);
+                trr_s.SetOpacity(1);
+            }
+            for (i = 0; i < 4; i++) {
+                spark_at(spark_s[i], i, d);
+                spark_s[i].SetOpacity(1 - clamp01((p - 0.9) / 0.1));
+            }
+            if (t >= 5.4) {
+                global.traces_done = 1;
+                board_s.SetOpacity(1);
+                trl_s.SetImage(trl_img);
+                trr_s.SetImage(trr_img);
+                trr_s.SetX(sx(trr_x));
+                for (i = 0; i < 4; i++) spark_s[i].SetOpacity(0);
+            }
+        }
+
+        // ---- ring: two arcs grow from the sides and close at top and bottom --------
+        if (t >= 5.2 && ring_done == 0) {
+            q = clamp01((t - 5.2) / 0.8);
+            for (i = 0; i < 6; i++) ring_part_s[i].SetOpacity(clamp01(q * 6.4 - i));
+            tip = q * 1.5708;
+            dx = ring_r * Math.Cos(tip);
+            dy = ring_r * Math.Sin(tip);
+            glow = 1 - clamp01((q - 0.85) / 0.15);
+            for (i = 0; i < 4; i++) {
+                fx = ring_cx - dx;   if (i == 1 || i == 3) fx = ring_cx + dx;
+                fy = ring_cy - dy;   if (i >= 2) fy = ring_cy + dy;
+                flare_s[i].SetX(sx(fx) - flare_hw);
+                flare_s[i].SetY(sy(fy) - flare_hh);
+                flare_s[i].SetOpacity(glow);
+            }
+            if (q >= 1) {
+                global.ring_done = 1;
+                ring_s.SetOpacity(1);
+                for (i = 0; i < 6; i++) {
+                    ring_part_s[i].SetOpacity(0);
+                    ring_part_s[i].SetImage(tiny);
+                }
+                for (i = 0; i < 4; i++) flare_s[i].SetOpacity(0);
+            }
+        }
+
+        // ---- shield: uncovered from the bottom behind a blue line ------------------
+        if (t >= 5.6 && shield_done == 0) {
+            q = ease((t - 5.6) / 0.7);
+            full = shield_img.GetHeight();
+            top = Math.Int(full * (1 - q));
+            if (full - top >= 1) {
+                shield_s.SetImage(shield_img.Crop(0, top, shield_img.GetWidth(), full - top));
+                shield_s.SetY(sy(shield_y) + top);
+                shield_s.SetOpacity(1);
+            }
+            scan_s.SetX(sx(ring_cx) - scan_img.GetWidth() / 2);
+            scan_s.SetY(sy(shield_y) + top - scan_img.GetHeight() / 2);
+            scan_s.SetOpacity(1 - clamp01((q - 0.85) / 0.15));
+            if (q >= 1) {
+                global.shield_done = 1;
+                shield_s.SetImage(shield_img);
+                shield_s.SetY(sy(shield_y));
+                scan_s.SetOpacity(0);
+            }
+        }
+
+        // ---- SPECTRANOX: uncovered from the left -----------------------------------
+        if (t >= 6.4 && word_done == 0) {
+            q = clamp01((t - 6.4) / 0.8);
+            w = Math.Int(word_img.GetWidth() * q);
+            if (w >= 1) {
+                word_s.SetImage(word_img.Crop(0, 0, w, word_img.GetHeight()));
+                word_s.SetOpacity(1);
+            }
+            if (q >= 1) {
+                global.word_done = 1;
+                word_s.SetImage(word_img);
+            }
+        }
+
+        // ---- SECURITY OS ------------------------------------------------------------
+        if (t >= 7.0 && sub_done == 0) {
+            q = clamp01((t - 7.0) / 0.6);
+            sub_s.SetOpacity(q);
+            if (q >= 1) global.sub_done = 1;
+        }
+
+        // ---- progress bar -----------------------------------------------------------
+        if (t >= 7.0 && bar_done == 0 && asking == 0) {
+            show = clamp01((t - 7.0) / 0.3);
+            track_s.SetOpacity(show);
+            stage_s.SetOpacity(show);
+            pct_s[0].SetOpacity(show);
+            p = clamp01((t - 6.57) / 4.55);
+            pct = Math.Int(p * 100 + 0.5);
+            stage = 1;
+            if (pct >= 24) stage = 2;
+            if (pct >= 42) stage = 3;
+            if (pct >= 70) stage = 4;
+            if (pct >= 86) stage = 5;
+            if (t >= 11.5) stage = 6;
+            if (stage != stage_now) {
+                global.stage_now = stage;
+                stage_s.SetImage(stage_img[stage]);
+            }
+            set_percent(pct);
+            w = Math.Int(fill_img.GetWidth() * p);
+            if (w != fill_px && w >= 1) {
+                global.fill_px = w;
+                fill_s.SetImage(fill_img.Crop(0, 0, w, fill_img.GetHeight()));
+                head_s.SetX(sx(bar_x) + w - head_img.GetWidth() / 2);
+            }
+            if (fill_px >= 1) {
+                fill_s.SetOpacity(1);
+                head_s.SetOpacity(1);
+            }
+            if (t >= 11.5) global.bar_done = 1;
+        }
+
+        // ---- a point of light circles the ring, another runs along a line ----------
+        if (t >= 6.0) {
+            a = -1.5708 + (t - 6.0) * 0.6;
+            orbit_s.SetX(sx(ring_cx + ring_r * Math.Cos(a)) - spark_half);
+            orbit_s.SetY(sy(ring_cy + ring_r * Math.Sin(a)) - spark_half);
+            orbit_s.SetOpacity(clamp01((t - 6.0) / 0.3));
+            lap = Math.Int((t - 6.2) / 1.4);
+            u = ((t - 6.2) - lap * 1.4) / 1.1;
+            if (t >= 6.2 && u < 1) {
+                spark_at(roam_s, lap % 4, u * 640);
+                glow = 1;
+                if (u < 0.1) glow = u / 0.1;
+                if (u > 0.9) glow = (1 - u) / 0.1;
+                roam_s.SetOpacity(glow);
+            } else {
+                roam_s.SetOpacity(0);
+            }
+        }
+    }
+    Plymouth.SetRefreshFunction(refresh_callback);
+
+    // the bar is taken away while the disk password is asked, and put back afterwards
+    fun bar_shown(on) {
+        track_s.SetOpacity(on);
+        stage_s.SetOpacity(on);
+        fill_s.SetOpacity(on);
+        head_s.SetOpacity(on);
+        for (i = 0; i < 4; i++) pct_s[i].SetOpacity(on);
+        if (on == 1) {
+            if (pct_now < 10) pct_s[2].SetOpacity(0);
+            if (pct_now < 100) pct_s[3].SetOpacity(0);
+            if (fill_px < 1) { fill_s.SetOpacity(0); head_s.SetOpacity(0); }
+        }
+    }
+}
+
+// ---- password for an encrypted disk --------------------------------------------------
+pw_prompt_sprite = Sprite();
+pw_prompt_sprite.SetZ(100);
+pw_bullets_sprite = Sprite();
+pw_bullets_sprite.SetZ(101);
+
+fun display_password_callback(prompt, bullets) {
+    // the logo part is where the question is shown: skip the face if it is still on
+    if (animate == 1) {
+        if (t < 7.6) {
+            global.t_skip = t_skip + (7.6 - t);
+            global.t = 7.6;
+        }
+        global.asking = 1;
+        bar_shown(0);
+    }
+    p_img = Image.Text(prompt, 0.95, 0.96, 0.99, 1.0, "Sans Bold 13");
+    if (p_img) {
+        pw_prompt_sprite.SetImage(p_img);
+        pw_prompt_sprite.SetX(Math.Int((screen_w - p_img.GetWidth()) / 2));
+        pw_prompt_sprite.SetY(offset_y + Math.Int(target_h * 0.775));
+        pw_prompt_sprite.SetOpacity(1);
+    }
+    dots = "";
+    for (i = 0; i < bullets; i++) dots += "* ";
+    if (bullets == 0) dots = "_";
+    b_img = Image.Text(dots, 0.92, 0.16, 0.32, 1.0, "Monospace Bold 16");
+    if (b_img) {
+        pw_bullets_sprite.SetImage(b_img);
+        pw_bullets_sprite.SetX(Math.Int((screen_w - b_img.GetWidth()) / 2));
+        pw_bullets_sprite.SetY(offset_y + Math.Int(target_h * 0.815));
+        pw_bullets_sprite.SetOpacity(1);
+    }
+}
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+fun display_normal_callback() {
+    pw_prompt_sprite.SetOpacity(0);
+    pw_bullets_sprite.SetOpacity(0);
+    if (animate == 1 && asking == 1) {
+        global.asking = 0;
+        if (pct_now >= 0) bar_shown(1);
+    }
+}
+Plymouth.SetDisplayNormalFunction(display_normal_callback);

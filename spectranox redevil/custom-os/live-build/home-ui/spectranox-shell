@@ -1,0 +1,28 @@
+#!/bin/sh
+# Spectranox OS home screen (top bar, clock widget, dock). Takes the place of xfce4-panel
+# in the session and is started again if it stops unexpectedly.
+# ":0" and ":0.0" are the same display: leave the screen number out of the lock name
+DISP_KEY=$(printf '%s' "${DISPLAY:-x}" | sed 's/\.[0-9]*$//' | tr -c 'A-Za-z0-9' '_')
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/spectranox-shell-$(id -u)-${DISP_KEY}.lock"
+exec 9>"$LOCK" || exit 0
+flock -n 9 || exit 0          # one shell per display
+
+if pgrep -u "$(id -u)" -x xfce4-panel >/dev/null 2>&1; then
+  xfce4-panel -q >/dev/null 2>&1 || true
+fi
+
+fails=0
+while :; do
+  start=$(date +%s)
+  python3 /usr/local/share/spectranox-shell/shell.py
+  code=$?
+  [ "$code" -eq 0 ] && exit 0
+  xset q >/dev/null 2>&1 || exit 0      # the display is gone: the session is ending
+  now=$(date +%s)
+  if [ $((now - start)) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
+  if [ "$fails" -ge 5 ]; then
+    # the shell cannot start: give the user a working panel instead of an empty screen
+    exec xfce4-panel
+  fi
+  sleep 1
+done

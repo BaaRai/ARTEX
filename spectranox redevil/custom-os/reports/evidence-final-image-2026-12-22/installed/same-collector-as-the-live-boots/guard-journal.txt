@@ -1,0 +1,17 @@
+Dec 22 22:26:11 sx-installed kernel: integrity: Platform Keyring initialized
+Dec 22 22:26:11 sx-installed kernel: integrity: Machine keyring initialized
+Dec 22 22:26:15 sx-installed systemd[1]: Started spectranox-guard-flush.timer - Spectranox Guard: periodic delivery of queued reports.
+Dec 22 22:26:15 sx-installed systemd[1]: Starting spectranox-guard-gate.service - Spectranox Guard start-up checks (integrity and license)...
+Dec 22 22:26:16 sx-installed systemd[1]: Starting spectranox-guard-online.service - Spectranox Guard: send queued reports and re-check the license...
+Dec 22 22:26:16 sx-installed spectranox-guard[619]: Spectranox Guard 1.1.0 - start-up checks (machine d8a578bc75153ac8ac7df0b3)
+Dec 22 22:26:16 sx-installed spectranox-guard[671]: telemetry: sent 0, queued 1; license: unlicensed
+Dec 22 22:26:16 sx-installed spectranox-guard[619]:   integrity : OK (76 files, signature verified)
+Dec 22 22:26:16 sx-installed spectranox-guard[619]:   license   : unlicensed - no license activated
+Dec 22 22:26:16 sx-installed systemd[1]: spectranox-guard-online.service: Deactivated successfully.
+Dec 22 22:26:16 sx-installed systemd[1]: Finished spectranox-guard-online.service - Spectranox Guard: send queued reports and re-check the license.
+Dec 22 22:26:16 sx-installed systemd[1]: Finished spectranox-guard-gate.service - Spectranox Guard start-up checks (integrity and license).
+Dec 22 22:26:26 sx-installed systemd[1]: spectranox-guard-locked.service - Spectranox Guard access-locked notice skipped, unmet condition check ConditionPathExists=/run/spectranox-guard-locked
+Dec 22 22:27:56 sx-installed systemd[1]: Starting spectranox-guard-flush.service - Spectranox Guard: send queued reports and re-check the license...
+Dec 22 22:27:56 sx-installed spectranox-guard[2289]: telemetry: sent 0, queued 1; license: unlicensed
+Dec 22 22:27:56 sx-installed systemd[1]: spectranox-guard-flush.service: Deactivated successfully.
+Dec 22 22:27:56 sx-installed systemd[1]: Finished spectranox-guard-flush.service - Spectranox Guard: send queued reports and re-check the license.

@@ -1,0 +1,7 @@
+OK     r0a: as expected, the update stops at dpkg's question and fails (apt status 100): /etc/cryptsetup-initramfs/conf-hook /etc/default/earlyoom /etc/skel/.zshrc /etc/tor/torrc /etc/xdg/autostart/vmware-user.desktop /etc/xdg/menus/applications-merged/kali-applications.menu /etc/xdg/tumbler/tumbler.rc /etc/zsh/zshenv 
+OK     r0b: as expected, two more updates fail in the image as it is: xrdp (its link to the certificate the image does not carry) and kali-desktop-base (the wallpaper the build deleted)
+FAULT  r0b: kali-desktop-base: every update of the kali-themes source fails at 'update-alternatives ... /usr/share/backgrounds/kali-16x9/default does not exist' (not a configuration file; not fixed here)
+OK     r0b: dpkg would ask about exactly the eleven files: /etc/cryptsetup-initramfs/conf-hook /etc/default/earlyoom /etc/default/grub.d/kali-themes.cfg /etc/skel/.face /etc/skel/.zshrc /etc/tor/torrc /etc/xdg/autostart/vmware-user.desktop /etc/xdg/menus/applications-merged/kali-applications.menu /etc/xdg/tumbler/tumbler.rc /etc/xdg/xdg-kali-purple/menus/applications-merged/kali-applications.menu /etc/zsh/zshenv 
+OK     package_settings.py settled the image: 15 lines
+OK     r1: with the Kali menus as the package ships them, the menu is the same
+NOTE   r1: a stand-in picture at /usr/share/backgrounds/kali-16x9/kali-cubes.jpg (the separate kali-desktop-base fault of round 0b)

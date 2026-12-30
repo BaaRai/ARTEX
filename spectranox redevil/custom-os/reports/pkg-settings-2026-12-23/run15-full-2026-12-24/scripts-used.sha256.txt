@@ -1,0 +1,3 @@
+9dd1172bcd8a5d85bdada181212f7b3135ea9895a9ad2857da49128ee4489d81  package_settings.py
+73de288fd9b8071609595d0ab1db20fe4b4d6212d34f0c1e7aa42c7d6272b034  debrand_image.py
+ad862ed15a200f87fc0bacc2a2c262fd9fa867171c76ac24ce81c3f6804d1c27  test-package-settings-update.sh

@@ -1,0 +1,33 @@
+[21:08:22] drive D: has 35738 MB free; the image is 12543 MB
+  memory care is on for the copy (the builder keeps 524288 kB free and its file cache small)
+[21:08:22] copying the checked image to drive D: (try 1)
+[21:10:04] copied: 13153140736 bytes (the note says 13153140736)
+=== Signing /dout/spectranox-1.0-amd64.iso (the step an earlier run could not finish) ===
+  memory care is on for the copy (the builder keeps 524288 kB free and its file cache small)
+=== Checksum lists inside the ISO ===
+  sha256sum.txt: 0 stale entries
+  md5sum.txt: 0 stale entries
+  all entries match
+[sign-iso] computing the SHA-512 of spectranox-1.0-amd64.iso (reads the whole ISO)
+[sign-iso] signing the checksum with the vendor key
+[sign-iso] done:
+   /dout/spectranox-1.0-amd64.iso.sha512.sig
+   /dout/spectranox-1.0-amd64.iso.guard-public.pem
+   /dout/spectranox-1.0-amd64.iso.VERIFY.txt
+[sign-iso] vendor key fingerprint (publish it at https://spectranox.in/securityos/verify):
+   e846ecb7c258f9650798929c4b207dad1a596b65816dbe41816ead642ccbe1f6
+=== Signed: /dout/spectranox-1.0-amd64.iso ===
+[21:19:02] SHA-256 of the copy on D: f82cf57fd8a74f96f2f8abf027b4eedb26379990aa9dfe98243f51f3cb27c554
+[21:19:02] SHA-256 in the note:     f82cf57fd8a74f96f2f8abf027b4eedb26379990aa9dfe98243f51f3cb27c554
+RESULT: the copy on drive D: is the checked image, bit for bit, and it is signed
+4096 .
+4096 ..
+1363 copy-and-sign.log
+13153140736 spectranox-1.0-amd64.iso
+1532 spectranox-1.0-amd64.iso.VERIFY.txt
+263 spectranox-1.0-amd64.iso.checked-note.txt
+113 spectranox-1.0-amd64.iso.guard-public.pem
+13098 spectranox-1.0-amd64.iso.packages-patch.txt
+91 spectranox-1.0-amd64.iso.sha256
+155 spectranox-1.0-amd64.iso.sha512
+64 spectranox-1.0-amd64.iso.sha512.sig

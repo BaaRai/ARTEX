@@ -1,0 +1,113 @@
+# Spectranox — Apache config for Hostinger (and most shared Apache hosts).
+# This file is copied into the build output (dist/) and should live at the web root.
+
+# --- SPA routing: send all non-file, non-API requests to index.html ---
+<IfModule mod_dir.c>
+  DirectorySlash Off
+</IfModule>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # sitemap.xml and robots.txt are the only outputs that must carry an
+  # absolute URL, so they are generated per request from the host the visitor
+  # actually used. Both rules sit above the real-file rule on purpose: the
+  # static files exist, and without this they would be served as-is with the
+  # origin that happened to be current when the site was built.
+  RewriteRule ^sitemap\.xml$ /sitemap.php [L]
+  RewriteRule ^robots\.txt$ /robots.php [L]
+
+  # Security OS update files: a missing one must answer 404, not the website,
+  # and latest.json must not be cached. See api/os-updates.php.
+  RewriteRule ^securityos/updates/([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)$ /api/os-updates.php?file=$1 [L]
+
+  # Let real files through.
+  RewriteCond %{REQUEST_FILENAME} -f
+  RewriteRule ^ - [L]
+
+  # Let the PHP API through untouched.
+  RewriteCond %{REQUEST_URI} ^/api/ [NC]
+  RewriteRule ^ - [L]
+
+  # The build writes a prerendered index.html per route (see
+  # scripts/prerender-static.mjs), so crawlers get the right <title>,
+  # description, canonical and Open Graph tags without running JavaScript.
+  # Serve it directly rather than letting mod_dir 301 to a trailing slash,
+  # which would split every page across two URLs.
+  RewriteCond %{DOCUMENT_ROOT}%{REQUEST_URI}/index.html -f
+  RewriteRule ^(.*?)/?$ /$1/index.html [L]
+
+  # Everything else -> SPA entry point.
+  RewriteRule ^ index.html [L]
+</IfModule>
+
+# --- Compression ---
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json image/svg+xml
+</IfModule>
+
+# --- Caching -----------------------------------------------------------
+#
+# The rule that matters: the DOCUMENT must never be cached. Vite fingerprints
+# every JS and CSS filename, so those can be cached forever — a changed module
+# gets a new name. What goes stale is index.html, and a stale document names
+# the old bundle, which is why a visitor keeps seeing the previous version of
+# the site until they hard-refresh or open an incognito tab.
+#
+# "access plus 0 seconds" alone emits max-age=0, which merely permits
+# revalidation; browsers and intermediaries are still free to serve a stored
+# copy. no-store is the instruction that actually forbids keeping one.
+
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/css "access plus 1 year"
+  ExpiresByType application/javascript "access plus 1 year"
+  ExpiresByType font/woff2 "access plus 1 year"
+  # Media keeps its own name across deploys, so it cannot be fingerprinted.
+  # A day, not a month: long enough to be worth caching, short enough that a
+  # replaced photograph is not wrong for weeks.
+  ExpiresByType image/svg+xml "access plus 1 day"
+  ExpiresByType image/png "access plus 1 day"
+  ExpiresByType image/jpeg "access plus 1 day"
+  ExpiresByType image/webp "access plus 1 day"
+  ExpiresByType video/mp4 "access plus 1 day"
+  ExpiresByType text/html "access plus 0 seconds"
+</IfModule>
+
+<IfModule mod_headers.c>
+  # Documents: never stored. This is the whole fix for "the update does not
+  # show up until I clear my cache".
+  <FilesMatch "\.html$">
+    Header always set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header always set Pragma "no-cache"
+    Header always unset ETag
+  </FilesMatch>
+
+  # The file the running site polls to notice it has been redeployed. If this
+  # were cached the site could not detect its own update.
+  <FilesMatch "^version\.json$">
+    Header always set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+  </FilesMatch>
+
+  # Content-addressed filenames: safe to keep forever, and immutable stops
+  # browsers revalidating them at all.
+  <FilesMatch "\.(js|css|woff2)$">
+    Header always set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+</IfModule>
+
+# --- Basic security headers ---
+<IfModule mod_headers.c>
+  Header set X-Content-Type-Options "nosniff"
+  Header set X-Frame-Options "SAMEORIGIN"
+  Header set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
+# --- Release packages ---
+# A production package is uploaded into this folder and extracted here. It
+# holds the database password and a copy of the data, so it must never be
+# downloadable, even in the moments before the installer deletes it.
+<FilesMatch "^spectranox-production-.*\.zip$">
+  Require all denied
+</FilesMatch>

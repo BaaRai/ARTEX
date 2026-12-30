@@ -1,0 +1,172 @@
+# Full XFCE desktop + core system + developer & network tooling
+kali-linux-core
+kali-desktop-xfce
+# Kali's own live variant lists kali-desktop-live under "Live images always want these".
+# It brings cryptsetup-initramfs and lvm2. Without cryptsetup in the initramfs the boot menu
+# entry "Live with USB Encrypted persistence" cannot open its volume.
+kali-desktop-live
+cryptsetup
+cryptsetup-initramfs
+# Kali's complete default tool set (kali-linux-headless and the graphical tools). The
+# tools named one by one further down are a part of it; until 2026-12-22 the image had
+# only those, and 445 packages of the default set were missing.
+kali-linux-default
+systemd-zram-generator
+earlyoom
+pulseaudio-utils
+# The screen-recording button in the top bar records the whole screen with ffmpeg
+# (x11grab). Named here so the recorder is always present on the image.
+ffmpeg
+mesa-va-drivers
+pipewire-alsa
+# Offline voice assistant (spectranox-voice): espeak-ng reads answers aloud; alsa-utils
+# (arecord/aplay) and PortAudio let it capture the microphone. The Vosk speech model and
+# the vosk Python package are added by the voice bootstrap at build time (owner picks the
+# model size: small/fast or large/accurate).
+espeak-ng
+alsa-utils
+libportaudio2
+python3-sounddevice
+btrfs-progs
+xfsprogs
+unrar-free
+irqbalance
+dbus-broker
+mesa-utils
+nvme-cli
+ethtool
+rfkill
+nftables
+# The cover switch ("spectranox opsec on") closes the machine with iptables and ip6tables.
+# Named here so that it never depends on another package happening to bring it.
+iptables
+thermald
+plymouth
+plymouth-label
+lightdm
+lightdm-gtk-greeter
+xinit
+xfce4-terminal
+xfce4-whiskermenu-plugin
+# The Spectranox browser (Redevil) draws its window with this library.
+libwebkit2gtk-4.1-0
+thunar
+thunar-archive-plugin
+network-manager-applet
+nm-connection-editor
+gvfs
+gvfs-backends
+firefox-esr
+papirus-icon-theme
+fonts-jetbrains-mono
+fonts-noto-color-emoji
+systemd-sysv
+sudo
+zsh
+bash-completion
+curl
+wget
+git
+jq
+nano
+vim
+tmux
+htop
+fastfetch
+ca-certificates
+gnupg
+zstd
+xz-utils
+unzip
+openssh-client
+python3
+python3-pip
+build-essential
+nmap
+tcpdump
+netcat-traditional
+wireshark-common
+wireshark
+
+# --- Unified Kali Linux Default Core Toolset ---
+aircrack-ng
+arp-scan
+arping
+autopsy
+binwalk
+bully
+burpsuite
+cewl
+chntpw
+crunch
+dirb
+dirbuster
+dmitry
+dns2tcp
+dnschef
+dnsenum
+enum4linux
+ffuf
+fping
+gobuster
+guymager
+hashcat
+hashdeep
+hashid
+hping3
+hydra
+ike-scan
+impacket-scripts
+iodine
+lbd
+magicrescue
+masscan
+mitmproxy
+nbtscan
+ncrack
+netdiscover
+netexec
+netsed
+netsniff-ng
+ngrep
+nikto
+onesixtyone
+ophcrack-cli
+pdf-parser
+pdfid
+pipal
+pixiewps
+proxytunnel
+ptunnel
+reaver
+recon-ng
+rsmangler
+samdump2
+scalpel
+scrounge-ntfs
+skipfish
+sleuthkit
+smbmap
+snmpcheck
+socat
+sqlmap
+ssldump
+sslh
+sslscan
+sslsplit
+sslyze
+stunnel4
+swaks
+tcpreplay
+theharvester
+traceroute
+unix-privesc-check
+wafw00f
+wfuzz
+whatweb
+whois
+wifite
+wmctrl
+wordlists
+wpscan
+xdotool

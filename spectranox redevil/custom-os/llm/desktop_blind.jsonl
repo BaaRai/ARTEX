@@ -1,0 +1,60 @@
+{"request":"launch the calculator","plan":{"action":"open_app","value":"calculator"}}
+{"request":"please play dancing queen","plan":{"action":"play","value":"dancing queen"}}
+{"request":"find recipes for vegetable dumplings using a web search","plan":{"action":"search","value":"recipes for vegetable dumplings"}}
+{"request":"visit www.smithsonianmag.com","plan":{"action":"visit","value":"smithsonianmag.com"}}
+{"request":"could you play that track from the cafe?","plan":{"action":"clarify","value":""}}
+{"request":"leave my browser closed","plan":{"action":"other","value":""}}
+{"request":"open a new tab at https://www.noaa.gov/","plan":{"action":"visit","value":"noaa.gov"}}
+{"request":"could you change my keyboard layout to French?","plan":{"action":"other","value":""}}
+{"request":"I'm ready to type, please start the text editor","plan":{"action":"open_app","value":"text editor"}}
+{"request":"search online for used folding bicycles","plan":{"action":"search","value":"used folding bicycles"}}
+{"request":"can we listen to some reggae on youtube?","plan":{"action":"play","value":"reggae"}}
+{"request":"please open the other app","plan":{"action":"clarify","value":""}}
+{"request":"I forgot the address, but take me to that website","plan":{"action":"clarify","value":""}}
+{"request":"put on some music by stevie wonder","plan":{"action":"play","value":"stevie wonder"}}
+{"request":"would you take me to youtube in a new browser tab?","plan":{"action":"visit","value":"youtube.com"}}
+{"request":"what's the capital of Iceland?","plan":{"action":"other","value":""}}
+{"request":"google ferries to santorini","plan":{"action":"search","value":"ferries to santorini"}}
+{"request":"I need to check my appointments, bring up my calendar","plan":{"action":"open_app","value":"calendar"}}
+{"request":"could you get the browser started for me?","plan":{"action":"open_app","value":"browser"}}
+{"request":"I want you to look up vintage camera repair shops online","plan":{"action":"search","value":"vintage camera repair shops"}}
+{"request":"pause the song for a moment","plan":{"action":"other","value":""}}
+{"request":"go directly to artsandculture.google.com","plan":{"action":"visit","value":"artsandculture.google.com"}}
+{"request":"open my browser and play some song on YouTube","plan":{"action":"clarify","value":""}}
+{"request":"start playing take me home country roads","plan":{"action":"play","value":"take me home country roads"}}
+{"request":"open the website for Wikipedia","plan":{"action":"visit","value":"wikipedia.org"}}
+{"request":"fire up that program I used on Monday","plan":{"action":"clarify","value":""}}
+{"request":"in the browser, play a song by nina simone on youtube","plan":{"action":"play","value":"nina simone"}}
+{"request":"open Audacity for me","plan":{"action":"open_app","value":"audacity"}}
+{"request":"is a calculator the same thing as a spreadsheet?","plan":{"action":"other","value":""}}
+{"request":"run a google search for a4 paper dimensions in mm","plan":{"action":"search","value":"a4 paper dimensions in mm"}}
+{"request":"draft a thank you note to my teacher","plan":{"action":"other","value":""}}
+{"request":"please search the web for public libraries in toronto","plan":{"action":"search","value":"public libraries in toronto"}}
+{"request":"I'd like to hear the song life on mars","plan":{"action":"play","value":"life on mars"}}
+{"request":"could you open https://www.kew.org/ in firefox?","plan":{"action":"visit","value":"kew.org"}}
+{"request":"bring up Thunderbird so I can check my inbox","plan":{"action":"open_app","value":"thunderbird"}}
+{"request":"load that page again, the one from my last session","plan":{"action":"clarify","value":""}}
+{"request":"play me the tune I was humming earlier","plan":{"action":"clarify","value":""}}
+{"request":"I need the homepage of example.org in a tab","plan":{"action":"visit","value":"example.org"}}
+{"request":"show me web search results for noise cancelling headphones","plan":{"action":"search","value":"noise cancelling headphones"}}
+{"request":"please launch the file manager in a new window","plan":{"action":"open_app","value":"file manager"}}
+{"request":"play classical piano","plan":{"action":"play","value":"classical piano"}}
+{"request":"what's a good alternative to YouTube?","plan":{"action":"other","value":""}}
+{"request":"find out what time it is on my computer","plan":{"action":"other","value":""}}
+{"request":"open the painting application called GIMP","plan":{"action":"open_app","value":"gimp"}}
+{"request":"pull up www.nationalgeographic.com in the browser","plan":{"action":"visit","value":"nationalgeographic.com"}}
+{"request":"use youtube to play the song midnight city","plan":{"action":"play","value":"midnight city"}}
+{"request":"open the app we talked about over lunch","plan":{"action":"clarify","value":""}}
+{"request":"look up how to repot an orchid using google","plan":{"action":"search","value":"how to repot an orchid"}}
+{"request":"search for solar powered garden lights","plan":{"action":"search","value":"solar powered garden lights"}}
+{"request":"launch Firefox in a fresh window","plan":{"action":"open_app","value":"firefox"}}
+{"request":"open the browser and head to that site","plan":{"action":"clarify","value":""}}
+{"request":"tell me how to launch a music player without actually opening it","plan":{"action":"other","value":""}}
+{"request":"in a new window load weather.gov","plan":{"action":"visit","value":"weather.gov"}}
+{"request":"play some rock and roll for me","plan":{"action":"play","value":"rock and roll"}}
+{"request":"I'd like you to play something on youtube","plan":{"action":"clarify","value":""}}
+{"request":"get the clock app running","plan":{"action":"open_app","value":"clock"}}
+{"request":"use a browser to go to www.loc.gov","plan":{"action":"visit","value":"loc.gov"}}
+{"request":"sign me out of the computer","plan":{"action":"other","value":""}}
+{"request":"on YouTube could you play the song dreams?","plan":{"action":"play","value":"dreams"}}
+{"request":"open firefox and google 3d printing for beginners","plan":{"action":"search","value":"3d printing for beginners"}}

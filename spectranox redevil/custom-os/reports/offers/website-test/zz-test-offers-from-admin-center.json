@@ -1,0 +1,63 @@
+{
+ "format": 1,
+ "made": "2026-12-26T07:38:57Z",
+ "offers": [
+  {
+   "edition": "security",
+   "ends": null,
+   "id": "zz-test-later-offer",
+   "label": "ZZ Test later offer",
+   "price_paise": 299900,
+   "scope": "all",
+   "starts": "2027-01-05"
+  },
+  {
+   "edition": "security",
+   "ends": "2026-12-31",
+   "id": "zz-test-new-year-offer",
+   "label": "ZZ Test New Year offer",
+   "price_paise": 499900,
+   "scope": "all",
+   "starts": null
+  },
+  {
+   "devices": [
+    "0123456789abcdef01234567"
+   ],
+   "edition": "enterprise",
+   "ends": null,
+   "id": "zz-test-this-computer",
+   "label": "ZZ Test this computer",
+   "licences": [],
+   "price_paise": 999900,
+   "scope": "user",
+   "starts": null
+  },
+  {
+   "edition": "enterprise",
+   "ends": null,
+   "id": "zz-test-ultimate-offer",
+   "label": "ZZ Test Ultimate offer",
+   "price_paise": 1299900,
+   "scope": "all",
+   "starts": null
+  },
+  {
+   "devices": [],
+   "edition": "security",
+   "ends": "2026-12-28",
+   "id": "zz-test-offer-for-you",
+   "label": "ZZ Test offer for you",
+   "licences": [],
+   "price_paise": 449900,
+   "scope": "user",
+   "starts": null
+  }
+ ],
+ "prices": {
+  "enterprise": 1649900,
+  "security": 749900
+ },
+ "timezone_minutes": 330,
+ "today": "2026-12-26"
+}

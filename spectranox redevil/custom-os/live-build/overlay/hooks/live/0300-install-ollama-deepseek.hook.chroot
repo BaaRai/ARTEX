@@ -1,0 +1,136 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0300: Install Ollama Runtime + DeepSeek-R1 Multi-Tier Switcher into OS
+# =============================================================================
+
+if [ -f /etc/spectranox/os-config.env ]; then
+  # shellcheck disable=SC1091
+  . /etc/spectranox/os-config.env
+fi
+
+BUNDLE_OLLAMA_BINARY="${BUNDLE_OLLAMA_BINARY:-true}"
+
+echo "[spectranox-hook] Configuring DeepSeek-R1 controller & Ollama service..."
+
+if [ -f /usr/local/bin/deepseek-ctl ]; then
+  chmod +x /usr/local/bin/deepseek-ctl
+  ln -sf /usr/local/bin/deepseek-ctl /usr/local/bin/spectranox-ai
+fi
+
+# /etc/spectranox/os-config.env is the build computer's settings file, and every user of the
+# OS can read it. The hooks have read it by now (0100, 0200 and this one, above). What only
+# the build needs is taken out here: the build computer's folders and the first password.
+# The engine's address becomes this computer's own (in the file it is the name of a build
+# container, which no installed system knows).
+if [ -f /etc/spectranox/os-config.env ]; then
+  sed -i \
+    -e 's|^OLLAMA_HOST_URL=.*|OLLAMA_HOST_URL="http://127.0.0.1:11434"|' \
+    -e '/^[[:space:]]*BUILD_ROOT=/d' \
+    -e '/^[[:space:]]*OLLAMA_MODELS_DIR=/d' \
+    -e '/^[[:space:]]*OS_PASSWORD=/d' \
+    -e '/^# --- Host Storage Paths/d' \
+    /etc/spectranox/os-config.env
+fi
+
+if [ "$BUNDLE_OLLAMA_BINARY" = "true" ]; then
+  echo "[spectranox-hook] Installing official Ollama Linux amd64 release..."
+  mkdir -p /usr/local/bin /var/lib/ollama/.ollama
+  if ! id ollama >/dev/null 2>&1; then
+    useradd -r -s /bin/false -U -m -d /var/lib/ollama ollama || true
+  fi
+  chown -R ollama:ollama /var/lib/ollama || true
+
+  # spectranox_fetch_ollama URL SHA256 PREFIX
+  # Downloads the Ollama .tar.zst archive at URL, checks that its SHA-256 equals
+  # SHA256 and only then unpacks it into PREFIX. Returns non-zero, with nothing
+  # unpacked, when the download fails, SHA256 is empty or the checksum differs.
+  spectranox_fetch_ollama() {
+    _fo_url="$1"
+    _fo_want="$(printf '%s' "$2" | tr 'A-F' 'a-f')"
+    _fo_prefix="$3"
+    _fo_tmp="$(mktemp -d)"
+    if ! curl -fL --retry 3 -o "$_fo_tmp/ollama.tar.zst" "$_fo_url"; then
+      echo "[spectranox-hook] ERROR: could not download ${_fo_url}" >&2
+      rm -rf "$_fo_tmp"
+      return 1
+    fi
+    _fo_got="$(sha256sum "$_fo_tmp/ollama.tar.zst" | cut -d' ' -f1)"
+    if [ -z "$_fo_want" ] || [ "$_fo_got" != "$_fo_want" ]; then
+      echo "[spectranox-hook] ERROR: checksum mismatch for ${_fo_url}: expected ${_fo_want:-(no OLLAMA_SHA256 set)}, got ${_fo_got}" >&2
+      rm -rf "$_fo_tmp"
+      return 1
+    fi
+    if ! tar --zstd -xf "$_fo_tmp/ollama.tar.zst" -C "$_fo_prefix"; then
+      echo "[spectranox-hook] ERROR: could not unpack ${_fo_url} into ${_fo_prefix}" >&2
+      rm -rf "$_fo_tmp"
+      return 1
+    fi
+    rm -rf "$_fo_tmp"
+    echo "[spectranox-hook] Ollama archive verified (sha256 ${_fo_got}) and unpacked into ${_fo_prefix}."
+  }
+
+  if [ -n "${OLLAMA_VERSION:-}" ]; then
+    # Pinned: the exact release archive from GitHub, checked against OLLAMA_SHA256.
+    OLLAMA_URL="https://github.com/ollama/ollama/releases/download/v${OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
+    echo "[spectranox-hook] Installing Ollama ${OLLAMA_VERSION} from ${OLLAMA_URL} (sha256 checked)..."
+    if ! spectranox_fetch_ollama "$OLLAMA_URL" "${OLLAMA_SHA256:-}" /usr/local; then
+      echo "[spectranox-hook] ERROR: Ollama ${OLLAMA_VERSION} is required (BUNDLE_OLLAMA_BINARY=true) but was not installed; stopping the build." >&2
+      exit 1
+    fi
+    if [ ! -x /usr/local/bin/ollama ]; then
+      echo "[spectranox-hook] ERROR: the Ollama ${OLLAMA_VERSION} archive did not contain bin/ollama; stopping the build." >&2
+      exit 1
+    fi
+  else
+    echo "[spectranox-hook] WARN: OLLAMA_VERSION is empty, so the Ollama download is NOT pinned: whatever ollama.com serves as the latest release is installed, with no checksum check. Set OLLAMA_VERSION and OLLAMA_SHA256 in os-config.env to pin it."
+    # Download official Linux amd64 archive (.tar.zst or .tgz)
+    TMP_DIR="$(mktemp -d)"
+    if curl -fL --retry 3 "https://ollama.com/download/ollama-linux-amd64.tar.zst" -o "$TMP_DIR/ollama.tar.zst" 2>/dev/null; then
+      tar --zstd -xf "$TMP_DIR/ollama.tar.zst" -C /usr/local
+    elif curl -fL --retry 3 "https://ollama.com/download/ollama-linux-amd64.tgz" -o "$TMP_DIR/ollama.tgz" 2>/dev/null; then
+      tar -xzf "$TMP_DIR/ollama.tgz" -C /usr/local
+    else
+      echo "[spectranox-hook] WARN: Could not download Ollama binary during chroot build; install on first boot with: curl -fsSL https://ollama.com/install.sh | sh"
+    fi
+    rm -rf "$TMP_DIR"
+  fi
+
+  if [ -x /usr/local/bin/ollama ]; then
+    cat > /etc/systemd/system/ollama.service <<'EOF'
+[Unit]
+Description=AI engine
+After=network-online.target lightdm.service
+
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+User=ollama
+Group=ollama
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=70%
+Restart=on-failure
+RestartSec=5
+Environment="HOME=/var/lib/ollama"
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+Environment="OLLAMA_KEEP_ALIVE=5m"
+Environment="OLLAMA_MAX_LOADED_MODELS=2"
+Environment="OLLAMA_NUM_PARALLEL=1"
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+
+[Install]
+WantedBy=graphical.target
+EOF
+    rm -f /etc/systemd/system/multi-user.target.wants/ollama.service
+    mkdir -p /etc/systemd/system/graphical.target.wants
+    ln -sf /etc/systemd/system/ollama.service /etc/systemd/system/graphical.target.wants/ollama.service
+    echo "[spectranox-hook] Ollama systemd service enabled (graphical.target)."
+  fi
+fi
+
+# If offline models were staged into /var/lib/ollama/.ollama, fix ownership
+if [ -d /var/lib/ollama/.ollama/models ]; then
+  chown -R ollama:ollama /var/lib/ollama || true
+fi

@@ -1,0 +1,24 @@
+{"turns":["open youtube"],"action":"visit","value":"youtube.com"}
+{"turns":["open browser"],"action":"open_app","value":"browser"}
+{"turns":["open browser and play song in youtube"],"action":"clarify","value":""}
+{"turns":["open browser and play youtube songs"],"action":"clarify","value":""}
+{"turns":["open browser and play song in youtube","here comes the sun"],"action":"play","value":"here comes the sun"}
+{"turns":["can you play some music?","something by ella fitzgerald"],"action":"play","value":"ella fitzgerald"}
+{"turns":["play a song on youtube","let it be","actually play hey jude instead"],"action":"play","value":"hey jude"}
+{"turns":["play a track","never mind"],"action":"cancel","value":""}
+{"turns":["could you open a website?","https://www.nasa.gov/"],"action":"visit","value":"nasa.gov"}
+{"turns":["open an app for me","calculator"],"action":"open_app","value":"calculator"}
+{"turns":["open the website I mentioned","sorry, I meant open firefox instead"],"action":"open_app","value":"firefox"}
+{"turns":["look something up on the web","vegetarian pasta recipes"],"action":"search","value":"vegetarian pasta recipes"}
+{"turns":["search online for indoor plants","actually search for pet friendly houseplants"],"action":"search","value":"pet friendly houseplants"}
+{"turns":["could you open that program?","cancel that request"],"action":"cancel","value":""}
+{"turns":["play a song","what is the capital of Portugal?"],"action":"other","value":""}
+{"turns":["could you start the music?","forget it","open my file manager"],"action":"open_app","value":"file manager"}
+{"turns":["opne youtube please"],"action":"visit","value":"youtube.com"}
+{"turns":["paly some jazz on youtube"],"action":"play","value":"jazz"}
+{"turns":["seach the web for vintage postcards"],"action":"search","value":"vintage postcards"}
+{"turns":["what does a browser do?"],"action":"other","value":""}
+{"turns":["open that app","the one I was using before"],"action":"clarify","value":""}
+{"turns":["go to a website","actually don't open anything"],"action":"cancel","value":""}
+{"turns":["play something on youtube","instead find web results for local piano lessons"],"action":"search","value":"local piano lessons"}
+{"turns":["open the browser","now go to wikipedia"],"action":"visit","value":"wikipedia.org"}

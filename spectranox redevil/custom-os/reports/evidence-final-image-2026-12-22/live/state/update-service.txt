@@ -1,0 +1,9 @@
+ActiveState=inactive
+SubState=dead
+Result=success
+ExecMainCode=0
+ExecMainStatus=0
+○ spectranox-update.service - Spectranox OS signed update check
+     Loaded: loaded (/etc/systemd/system/spectranox-update.service; static)
+     Active: inactive (dead)
+TriggeredBy: ● spectranox-update.timer

@@ -1,0 +1,137 @@
+# =============================================================================
+# Pack "forensics": Kali's forensic tool set plus the forensic and malware
+# analysis tools of CAINE and REMnux that exist in Kali's own repositories.
+# Included in the image when OS_PACKS in os-config.env names "forensics".
+# =============================================================================
+
+# --- Every member of the metapackage kali-tools-forensics (2026-12-22), listed
+#     one by one so that THREE members can be left out:
+#       ollydbg     it needs Wine (about 1.2 GB installed) and is a 32-bit Windows
+#                   program, which the 64-bit Wine of this image cannot start
+#       chkrootkit  both "recommend" a mail server. Installed on the real image on
+#       rkhunter    2026-12-22 they brought exim4 (a set-uid mail daemon), a daily
+#                   chkrootkit timer and three cron jobs. To use them later without
+#                   that:  apt install --no-install-recommends chkrootkit rkhunter
+#     (md5deep, which the metapackage also names, is not a package of its own:
+#     hashdeep provides it.)
+#     llm/test_build_wiring.py compares this block with the metapackage, so a
+#     member Kali adds later is noticed.
+7zip
+afflib-tools
+apktool
+autopsy
+binwalk
+binwalk3
+bulk-extractor
+bytecode-viewer
+cabextract
+creddump7
+dc3dd
+dcfldd
+ddrescue
+dumpzilla
+edb-debugger
+ewf-tools
+exifprobe
+exiv2
+ext3grep
+ext4magic
+extundelete
+fcrackzip
+firmware-mod-kit
+foremost
+forensic-artifacts
+forensics-colorize
+galleta
+gdb
+gpart
+gparted
+grokevt
+guymager
+hashdeep
+jadx
+javasnoop
+libhivex-bin
+libsmali-java
+lvm2
+lynis
+mac-robber
+magicrescue
+mdbtools
+memdump
+metacam
+missidentify
+myrescue
+nasm
+nasty
+parted
+pasco
+pdf-parser
+pdfid
+plaso
+polenum
+pst-utils
+python3-capstone
+python3-dfdatetime
+python3-dfvfs
+python3-dfwinreg
+python3-distorm3
+radare2
+readpe
+recoverdm
+recoverjpeg
+reglookup
+regripper
+rephrase
+rifiuti
+rifiuti2
+rizin-cutter
+rsakeyfind
+rz-ghidra
+safecopy
+samdump2
+scalpel
+scrounge-ntfs
+sleuthkit
+sqlitebrowser
+ssdeep
+tcpdump
+tcpflow
+tcpick
+tcpreplay
+truecrack
+unar
+undbx
+unhide
+unrar
+upx-ucl
+vinetto
+wce
+winregfs
+wireshark
+xmount
+xplico
+yara
+
+# --- CAINE and REMnux tools that are Kali packages but not in the metapackage.
+# Disk imaging and image formats
+gddrescue
+ddrescueview
+libvhdi-utils
+libbde-utils
+libfvde-utils
+libvshadow-utils
+libfsapfs-utils
+dislocker
+# Windows artefacts and documents
+chainsaw
+oletools
+# Files and binaries
+imhex
+detect-it-easy
+hexyl
+stegseek
+# Phones
+libimobiledevice-utils
+adb
+scrcpy

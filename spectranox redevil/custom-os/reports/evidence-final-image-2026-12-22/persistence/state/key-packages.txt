@@ -1,0 +1,17 @@
+geoclue-2.0                un 
+exim4-base                 not installed
+exim4-daemon-light         not installed
+chkrootkit                 not installed
+rkhunter                   un 
+usbguard                   not installed
+ferm                       not installed
+memlockd                   not installed
+clamav-daemon              un 
+clamav-freshclam           not installed
+cryptsetup                 ii 2:2.8.9-1
+cryptsetup-initramfs       ii 2:2.8.9-1
+cryptsetup-nuke-password   ii 9
+kali-linux-default         ii 2026.4.6
+kali-desktop-live          ii 2026.4.6
+plaso                      ii 20260119-2kali1
+wireshark                  ii 4.6.10-1

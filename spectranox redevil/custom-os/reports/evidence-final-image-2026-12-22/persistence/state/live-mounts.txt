@@ -1,0 +1,5 @@
+
+total 4
+drwxr-xr-x 3 root root   60 Dec 22 21:37 .
+drwxr-xr-x 6 root root  120 Dec 22 21:37 ..
+drwxr-xr-x 5 root root 4096 Dec 22 21:37 sda

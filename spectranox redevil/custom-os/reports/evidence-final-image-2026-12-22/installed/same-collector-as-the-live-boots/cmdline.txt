@@ -1,0 +1,1 @@
+BOOT_IMAGE=/vmlinuz-7.2.15+kali-amd64 root=/dev/mapper/sxvg-root ro quiet splash nowatchdog nmi_watchdog=0 zswap.enabled=0 spectranox-noactivate

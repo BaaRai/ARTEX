@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+# =============================================================================
+# Hook 0610 (Chroot): nothing a user sees names the base system
+# =============================================================================
+# The owner, 2026-12-23: "not mention kali in any part of our os, it should be like a
+# custom built os"; asked how far: everything users see. debrand_image.py hides the base
+# system's own menu entries and folders, renames its themes and colour schemes (and every
+# setting that names them), gives the browsers Spectranox's start page and bookmarks,
+# names Spectranox in the messages its programs print, themes an installed system's boot
+# menu and names its entries, and installs the apt hook that keeps all of it so after an
+# update. It stops the build (status 1) if anything a user sees still names the base.
+#
+# After hook 0600, so that the themes and settings it wrote are renamed too; before the
+# guard signs the image (apply-guard-to-iso.sh, after the build). build-iso.sh stages the
+# script, the start page and artwork, and the ISO's GRUB theme in /opt/spectranox-names (a
+# folder of its own: hook 0600 takes /opt/spectranox-desktop away before this hook runs).
+# patch-iso-packages.sh runs the same script on a patched image (step 5).
+D=/opt/spectranox-names
+if [ ! -f "$D/debrand_image.py" ] || [ ! -f "$D/debrand-assets/web/homepage.html" ]; then
+  echo "ERROR: $D/debrand_image.py or its assets are missing: build-iso.sh did not stage them" >&2
+  exit 1
+fi
+THEME=""
+[ -f "$D/grub-theme/theme.txt" ] && THEME="$D/grub-theme"
+python3 "$D/debrand_image.py" / "$D/debrand-assets" $THEME
+# The staged files are not part of the image.
+rm -rf "$D"

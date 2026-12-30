@@ -1,0 +1,13 @@
+Spectranox backend - deploy on Hostinger
+========================================
+1. Extract this zip into public_html so you get:  public_html/api/...
+2. Create an EMPTY MySQL database + user (hPanel); give the user ALL privileges.
+   Do NOT import any SQL - the backend builds its own tables on the first request.
+3. In public_html/api/ copy config.local.example.php -> config.local.php and fill:
+   host=localhost ; name/user/pass = your MySQL db ; site_url=https://spectranox.in ;
+   security_os_web_key = your Firebase web apiKey (from firebase-web.json) ;
+   licence_api_base / key_id / secret = make a key in the Admin Center.
+4. Make sure public_html/api/ is WRITABLE (PHP writes a vault file there).
+5. In the Admin Center, connect Firebase: upload service-account.json.
+6. Test: POST https://spectranox.in/api/device-remote.php  {}  -> JSON, not 500.
+Full details: BACKEND-DEPLOY-CHECKLIST.md

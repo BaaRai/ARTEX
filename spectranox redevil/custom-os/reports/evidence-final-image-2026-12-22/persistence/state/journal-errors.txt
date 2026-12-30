@@ -1,0 +1,9 @@
+Dec 22 21:37:41 spectranox kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* vmwgfx seems to be running on an unsupported hypervisor.
+Dec 22 21:37:41 spectranox kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* This configuration is likely broken.
+Dec 22 21:37:41 spectranox kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* Please switch to a supported graphics device to avoid problems.
+Dec 22 21:37:53 spectranox (systemd)[1944]: PAM (systemd-user) /usr/lib/pam.d is not supported on this system; see /usr/share/doc/libpam0g/Debian-PAM-MiniPolicy.gz
+Dec 22 21:37:54 spectranox login[1866]: gkr-pam: couldn't unlock the login keyring.
+Dec 22 21:37:54 spectranox lightdm[1973]: gkr-pam: couldn't unlock the login keyring.
+Dec 22 21:37:54 spectranox su[2123]: gkr-pam: couldn't unlock the login keyring.
+Dec 22 21:37:54 spectranox su[2187]: gkr-pam: couldn't unlock the login keyring.
+Dec 22 21:38:04 spectranox obexd[2777]: Unable to acquire registry: Cannot connect to D-Bus service “org.gnome.evolution.dataserver.Sources5” with object path “/org/gnome/evolution/dataserver/SourceManager”, no owner found

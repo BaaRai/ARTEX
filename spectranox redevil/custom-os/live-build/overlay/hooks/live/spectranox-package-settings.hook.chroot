@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+# =============================================================================
+# Hook (Chroot, after every other chroot hook): updates never stop or fail
+# =============================================================================
+# package_settings.py tells dpkg about the package settings files the build changed (so no
+# update stops to ask "keep your version?"), holds the three artwork packages whose install
+# scripts need pictures the build took out (the owner, 2026-12-23), takes out the links to
+# the certificate live-build's hook 8090 removed and the xrdp key every machine would share
+# (each machine makes its own). It stops the build if an update would still stop or fail.
+# Its name sorts after Kali's kali-hacks.chroot, which changes a settings file too.
+# build-iso.sh stages the tool and debrand_image.py (which it imports) in its own folder;
+# patch-iso-packages.sh runs the same tool on a patched image (step 5c).
+D=/opt/spectranox-package-settings
+if [ ! -f "$D/package_settings.py" ] || [ ! -f "$D/debrand_image.py" ]; then
+  echo "ERROR: $D/package_settings.py or debrand_image.py is missing: build-iso.sh did not stage them" >&2
+  exit 1
+fi
+python3 -B "$D/package_settings.py" /
+LEFT="$(python3 -B "$D/package_settings.py" --check /)"
+if [ -n "$LEFT" ]; then
+  echo "ERROR: an update would still stop or fail on these:" >&2
+  printf '%s\n' "$LEFT" | sed 's/^/  /' >&2
+  exit 1
+fi
+# The staged files are not part of the image.
+rm -rf "$D"
+echo "[spectranox-hook] No update stops to ask about a settings file, or fails on what the build took out."

@@ -1,0 +1,35 @@
+## lsblk
+NAME     SIZE TYPE FSTYPE      LABEL                      RO MOUNTPOINTS
+loop0   11.3G loop squashfs                                1 /run/live/rootfs/filesystem.squashfs
+sda      1.5G disk                                         0 
+├─sda1   300M part ext4        EVIDENCE                    0 
+├─sda2   200M part swap        EVSWAP                      0 
+└─sda3     1G part LVM2_member                             0 
+sdb       64M disk ext4        SXREPORT                    0 /mnt
+sr0    332.2M rom  iso9660     ISOIMAGE                    1 
+sr1     12.2G rom  iso9660     Spectranox Security OS 1.0  1 /run/live/medium
+sr2     79.5M rom  iso9660     SXTOOLS                     1 
+zram0    1.9G disk swap        zram0                       0 [SWAP]
+## device-mapper
+No devices found
+control 
+## lvm: volume groups and volumes (active column: 'active' when switched on)
+  evidencevg   1   2
+  evidencevg data            owi---s---
+  evidencevg datasnap        swi---s---
+## lvm config that differs from the defaults
+## swap in use
+NAME       TYPE      SIZE USED
+/dev/zram0 partition 1.9G   0B
+Filename				Type		Size		Used		Priority
+/dev/zram0                              partition	1995772		0		100
+## mounted from disks (not the live medium)
+/dev/sdb /mnt ext4 rw,relatime
+## md arrays
+cat: /proc/mdstat: No such file or directory
+## what lvm did at boot (journal)
+Dec 22 21:30:59 spectranox systemd[1]: Listening on dm-event.socket - Device-mapper event daemon FIFOs.
+Dec 22 21:30:59 spectranox systemd[1]: Listening on lvm2-lvmpolld.socket - LVM2 poll daemon socket.
+Dec 22 21:34:53 spectranox kernel: device-mapper: core: CONFIG_IMA_DISABLE_HTABLE is disabled. Duplicate IMA measurements will not be recorded in the IMA log.
+Dec 22 21:34:53 spectranox kernel: device-mapper: uevent: version 1.0.3
+Dec 22 21:34:53 spectranox kernel: device-mapper: ioctl: 4.50.0-ioctl (2025-04-28) initialised: dm-devel@lists.linux.dev

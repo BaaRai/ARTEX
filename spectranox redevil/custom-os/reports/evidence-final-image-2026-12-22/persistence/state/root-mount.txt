@@ -1,0 +1,1 @@
+overlay / overlay rw,noatime,lowerdir=/run/live/rootfs/filesystem.squashfs/,upperdir=/run/live/persistence/sda/rw,workdir=/run/live/persistence/sda/work,redirect_dir=on,uuid=on

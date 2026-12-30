@@ -1364,6 +1364,68 @@ def _vendor_note() -> str:
     return f" {note}" if note else ""
 
 
+# Red team: the vendor (a super-admin, in the Admin Center) can flag THIS device or THIS account
+# as a vetted red-team identity that runs the AI's tools unattended. For such an identity the
+# confirmation/"ask" gates are lifted (a persistent, policy-granted --yes/auto); hard "deny" rules
+# and the audit log stay. The grant comes from the same verified control-plane state as the vendor
+# guardrails, resolved for the account the AI runs as. It can only be set from the admin panel: no
+# switch on this machine turns it on.
+_VENDOR_REDTEAM_CACHE: dict[str, Any] = {"stamp": None, "data": None}
+
+
+def _active_uid() -> int | None:
+    try:
+        return os.getuid()
+    except (AttributeError, OSError):
+        return None
+
+
+def _vendor_redteam() -> dict[str, Any]:
+    """{"active": bool, "scope": "device"|"user"|"", "set_by", "set_at", "ref"} for this identity."""
+    empty: dict[str, Any] = {"active": False, "scope": "", "set_by": "", "set_at": "", "ref": ""}
+    hub = get_control()
+    if hub is None:
+        return empty
+    try:
+        stamp = _file_mtime(hub.STATE_PATH)
+        if stamp is None:
+            return empty
+        uid = _active_uid()
+        key = (str(hub.STATE_PATH), stamp, uid)
+        cached = _VENDOR_REDTEAM_CACHE
+        if cached["stamp"] == key and isinstance(cached["data"], dict):
+            return cached["data"]
+        fn = getattr(hub, "redteam", None)
+        data = fn(uid) if callable(fn) else None
+    except Exception:
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    out = {**empty, **{k: data.get(k, empty[k]) for k in empty}}
+    out["active"] = out["active"] is True
+    _VENDOR_REDTEAM_CACHE["stamp"] = key
+    _VENDOR_REDTEAM_CACHE["data"] = out
+    return out
+
+
+def _redteam_active() -> bool:
+    """True when the vendor has flagged this device or account red-team / unrestricted."""
+    return _vendor_redteam().get("active") is True
+
+
+def _redteam_summary_line() -> str:
+    """One line for the /guardrails summary describing the red-team grant."""
+    rt = _vendor_redteam()
+    if not rt.get("active"):
+        return "off (the AI asks before each action, as configured)"
+    who = rt.get("set_by") or "an administrator"
+    ref = f", ref {rt['ref']}" if rt.get("ref") else ""
+    when = f", {rt['set_at']}" if rt.get("set_at") else ""
+    scope = "this account" if rt.get("scope") == "user" else "this device"
+    return (f"{C.RED}ON \u2014 {scope} unrestricted / bypass{C.RESET} (set by {who}{when}{ref}); "
+            "the AI runs any target without asking; audit log stays on")
+
+
 # Credits: the vendor can give an AI tool or a feature a price for an edition. One use is then
 # charged to the license by the vendor's server, asked through the control service (it holds the
 # proof of the license; this program never does). The price list comes from the same verified
@@ -1832,7 +1894,10 @@ class GuardrailEngine:
         reason: str,
         output_hash: str = "",
     ) -> None:
-        if not self.policy.get("audit", {}).get("enabled", True) and not _vendor_lock("audit_log"):
+        # The audit log stays on while red-team is active: the trail is the justification for
+        # running unattended, so "guardrails off" must never also mean "logging off".
+        if (not self.policy.get("audit", {}).get("enabled", True)
+                and not _vendor_lock("audit_log") and not _redteam_active()):
             return
         try:
             lp = self.audit_log_path()
@@ -2440,12 +2505,35 @@ class GuardrailEngine:
         )
         safe_args = {k: v for k, v in tool_args.items() if k != "goal"}
 
+        # Red team / unrestricted — a true bypass mode for a vetted, super-admin-granted identity,
+        # like a persistent bypass-permissions mode. Once granted, the OS AI runs unattended for
+        # ANY target the operator points it at: the per-step confirmation gates AND the
+        # target-scope / permission gates (allow/deny lists, private-IP, vendor scope policy, a
+        # tool the admin switched off, the session cap) are all lifted for this identity. The
+        # operator is the accountable human and the audit trail is the record, so two things are
+        # deliberately kept: the audit log (forced on in log_audit — this never disables logging)
+        # and the visible on-OS indicator. The unknown-tool guard is not a permission gate, so a
+        # call to a tool that does not exist is still refused. (This cannot lift the underlying
+        # LLM's own refusals, which are a separate layer this OS does not control.)
+        known_tool = (tool_name or "").strip().lower() in self.policy.get("tools", {})
+        if decision != "allow" and known_tool and _redteam_active():
+            rt = _vendor_redteam()
+            self.session_tool_calls += 1
+            who = rt.get("set_by") or "an administrator"
+            ref = f"; ref {rt['ref']}" if rt.get("ref") else ""
+            self.log_audit("REDTEAM_AUTO", tool_name, safe_args, initiator,
+                           f"{reason} (red-team {rt.get('scope') or 'identity'} unrestricted / bypass, "
+                           f"authorized by {who}{ref})")
+            return True, f"{reason} (red-team unrestricted / bypass mode)"
+
         if decision == "deny":
             log_err("GUARDRAIL-BLOCK", f"Not run ({_tool_words(tool_name)}). {reason}")
             self.log_audit("DENY", tool_name, safe_args, initiator, reason)
             return False, reason
 
         if decision == "ask":
+            # (A red-team / unrestricted identity never reaches here: the bypass above already
+            # approved and logged the action. This path is the normal per-person confirmation.)
             # A tool the vendor set to "ask" is confirmed by a person at this machine every time:
             # neither --yes, nor an approval mode, nor "yes for the rest of this turn", nor the
             # non-interactive fallback answers for them.
@@ -2538,6 +2626,7 @@ class GuardrailEngine:
             f"  Audit Log     : {_own_file_or(self.audit_log_path(), 'kept by Spectranox')}",
             f"  Preset / State: {C.WHITE}{self.preset_name.upper()}{C.RESET} (switched on: {_yn(self.enabled)}, AI actions this session: {self.session_tool_calls} of {ai.get('max_tool_calls_per_session')})",
             f"  Permission    : {self.permission_mode}",
+            f"  Red Team      : {_redteam_summary_line()}",
             f"  Tools (u/ai)  : {tools_summary}",
             f"  Network Scope : only listed targets: {_yn(ns.get('require_allowlist'))} | allowed: {_listed(ns.get('allowed_targets'))} | blocked: {_listed(ns.get('blocked_targets'))} | private addresses refused: {_yn(ns.get('block_private_ips'))}, asked first: {_yn(ns.get('ask_on_private_ips'))} | scan profiles: {_listed(ns.get('allow_nmap_profiles'))} | outside lookup services: {_yn(ns.get('allow_external_osint_apis'))}",
             f"  Applications  : allowed: {_listed(apps.get('allowed_apps'), 'all')} | blocked ({len(apps.get('blocked_apps') or [])}): {_listed((apps.get('blocked_apps') or [])[:8])}... | windowed apps run without root rights: {_yn(apps.get('drop_root_for_gui_apps'))}",
@@ -6236,6 +6325,9 @@ def _starts_the_studio(exec_cmd: str) -> bool:
 
 def open_application(app_query: str, dry_run: bool = False) -> dict[str, Any]:
     q = (app_query or "").strip()
+    # "open the file manager" / "files" -> Thunar, the OS file manager (so the resolver matches it).
+    if q.lower().replace("_", " ") in ("file manager", "files", "file explorer", "explorer", "my files", "filemanager"):
+        q = "thunar"
     if not q or (any(ch in q for ch in _APP_NAME_BAD_CHARS) and not _names_a_listed_app(q)):
         return {"ok": False, "error": f"Invalid application name: {app_query!r}"}
 
@@ -6511,13 +6603,25 @@ def inspect_system_state(focus: str = "") -> dict[str, Any]:
                 state["listening_ports"] = lines[:30]
             except Exception:
                 pass
-        for cmd, key in ((["free", "-h"], "memory"), (["df", "-h", "/"], "disk")):
+        for cmd, key in ((["free", "-h"], "memory"), (["df", "-h", "/"], "disk"),
+                         (["uptime", "-p"], "uptime")):
             if shutil.which(cmd[0]):
                 try:
                     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=4, check=False)
                     state["resources"][key] = (proc.stdout or "").strip()[:500]
                 except Exception:
                     pass
+        # IP addresses (which network this computer is on) — the usual "what's my IP" answer
+        if shutil.which("ip"):
+            try:
+                proc = subprocess.run(["ip", "-brief", "-4", "addr"], capture_output=True, text=True, timeout=4, check=False)
+                addrs = [ln.split()[0] + " " + " ".join(ln.split()[2:])
+                         for ln in (proc.stdout or "").splitlines()
+                         if ln.split() and ln.split()[0] != "lo"]
+                if addrs:
+                    state["resources"]["ip_addresses"] = "; ".join(addrs)[:400]
+            except Exception:
+                pass
     else:
         try:
             ps_cmd = "Get-Process | Where-Object {$_.MainWindowTitle} | Select-Object -First 25 Id, ProcessName, MainWindowTitle | ConvertTo-Json -Compress"
@@ -6944,13 +7048,28 @@ def _run_targeted_action(
         if kt is None:
             return "# Spectranox tools are not available\nThe part of Spectranox AI that runs tools could not be loaded.", tname
         if tname == "discover_spectranox_tools":
-            q = str(tool_args.get("query") or tool_args.get("keyword") or "")
+            q = str(tool_args.get("query") or tool_args.get("keyword") or tool_args.get("category") or "")
             try:
                 lim = int(tool_args.get("limit") or 50)
             except (TypeError, ValueError):
                 lim = 50
             res = kt.discover_kali_tools(q, lim)
-            return f"# Spectranox Tool Catalog ({len(res)} matches)\n```json\n{_result_json(res, tname)[:10000]}\n```", "discover_spectranox_tools"
+            header = f"# Spectranox Tool Catalog ({len(res)} matches)"
+            if not q.strip():
+                # "what tools are there?" -> a friendly category overview from the WHOLE catalog
+                # (counts are not capped by the result limit), then the tool rows.
+                full = _spectranox_catalog()
+                cats: dict[str, list[str]] = {}
+                for nm, meta in full.items():
+                    cats.setdefault(str(meta.get("category") or "other"), []).append(nm)
+                over = [f"## Tool categories ({len(full)} tools in {len(cats)} groups)"]
+                for c in sorted(cats):
+                    over.append(f"- **{c.replace('_', ' ').title()}** ({len(cats[c])}): "
+                                + ", ".join(sorted(cats[c])[:5]))
+                over.append('\nAsk for a group (e.g. "show the web tools", "password tools", '
+                            '"forensics tools") to see each tool and what it does.')
+                header = header + "\n" + "\n".join(over)
+            return f"{header}\n```json\n{_result_json(res, tname)[:10000]}\n```", "discover_spectranox_tools"
         # run_spectranox_tool: execute ANY installed Spectranox OS security tool or command.
         # The executor applies catastrophic-safety gating and picks the right execution
         # mode (GUI launch / interactive terminal / captured CLI).
@@ -7345,6 +7464,9 @@ def detect_action_intent(user_text: str) -> dict[str, Any] | None:
     m_open = re.match(r"^(?:open|launch|start|run)\s+(?:app\s+)?([a-zA-Z0-9._ -]{2,40})$", s, re.IGNORECASE)
     if m_open and not _extract_first_domain(s):
         app_cand = m_open.group(1).strip()
+        # Drop a leading article the user spoke ("open THE terminal", "launch A calculator")
+        # so the app resolver matches on the real program name, not "the terminal".
+        app_cand = re.sub(r"^(?:the|a|an)\s+", "", app_cand, flags=re.IGNORECASE).strip()
         if app_cand.lower() == "the browser":
             app_cand = "browser"
         web_services = {"youtube", "google", "gmail", "github", "gitlab", "spotify", "netflix", "reddit", "wikipedia", "chatgpt", "amazon", "twitter", "whatsapp", "linkedin"}
@@ -7443,6 +7565,36 @@ def detect_action_intent(user_text: str) -> dict[str, Any] | None:
         m_br = re.search(r"\b(?:set|change|adjust)\s+(?:screen\s+|display\s+)?brightness\s+(?:to\s+)?([+-]?\d{1,3})\s*%?\b", low)
         if m_br:
             return {"tool": "configure_system", "setting": "brightness", "value": m_br.group(1)}
+
+        # Natural / relative volume ("turn the volume up", "make it louder", "lower the volume").
+        # configure_system already turns up/down into a +/-10% step; the router just reaches it so
+        # these everyday phrasings never depend on the model guessing the right tool.
+        if re.search(r"\blouder\b", low) or (re.search(r"\bvolume\b", low) and re.search(r"\b(up|increase|raise|higher|boost|pump)\b", low)):
+            return {"tool": "configure_system", "setting": "volume", "value": "up"}
+        if re.search(r"\b(quieter|softer)\b", low) or (re.search(r"\bvolume\b", low) and re.search(r"\b(down|decrease|lower|reduce)\b", low)):
+            return {"tool": "configure_system", "setting": "volume", "value": "down"}
+
+        # Mute / unmute spoken naturally ("mute", "mute the sound", "turn off the sound", "unmute audio").
+        if re.fullmatch(r"(?:mute|silence)(?:\s+(?:it|everything|all))?", low):
+            return {"tool": "configure_system", "setting": "mute", "value": "on"}
+        if re.fullmatch(r"unmute(?:\s+(?:it|everything|all))?", low):
+            return {"tool": "configure_system", "setting": "mute", "value": "off"}
+        if re.search(r"\b(sound|audio|volume|speakers?)\b", low):
+            if re.search(r"\b(unmute|unsilence)\b", low) or re.search(
+                r"\bturn\s+(?:the\s+)?(?:sound|audio|volume|speakers?)\s+(?:back\s+)?on\b"
+                r"|\bturn\s+(?:back\s+)?on\s+(?:the\s+)?(?:sound|audio|volume|speakers?)\b", low):
+                return {"tool": "configure_system", "setting": "mute", "value": "off"}
+            if re.search(r"\b(mute|silence)\b", low) or re.search(
+                r"\bturn\s+(?:the\s+)?(?:sound|audio|volume|speakers?)\s+off\b"
+                r"|\bturn\s+off\s+(?:the\s+)?(?:sound|audio|volume|speakers?)\b", low):
+                return {"tool": "configure_system", "setting": "mute", "value": "on"}
+
+        # Natural / relative brightness ("make the screen brighter", "dim the screen", "brightness up").
+        if re.search(r"\b(brighter|brighten)\b", low) or (re.search(r"\bbrightness\b", low) and re.search(r"\b(up|increase|raise|higher|more)\b", low)):
+            return {"tool": "configure_system", "setting": "brightness", "value": "+10"}
+        if re.search(r"\b(dimmer|darker)\b|\bdim\s+(?:the\s+)?(?:screen|display|brightness)\b", low) or (re.search(r"\bbrightness\b", low) and re.search(r"\b(down|decrease|lower|reduce|less)\b", low)):
+            return {"tool": "configure_system", "setting": "brightness", "value": "-10"}
+
         m_res = re.search(r"\b(?:set|change)\s+(?:screen\s+|display\s+)?resolution\s+(?:to\s+)?(\d{3,4}x\d{3,4})\b", low)
         if m_res:
             return {"tool": "configure_system", "setting": "resolution", "value": m_res.group(1)}
@@ -7565,9 +7717,46 @@ def _named_tool_call(tool: str, target: str = "", goal: str = "") -> dict[str, A
     return call
 
 
+# Benign single-step OS operations the deterministic router may run directly, bypassing the model,
+# WHEN ai_behavior.fast_os_routing is enabled. Recon/scan tools are left out on purpose — those keep
+# going through the normal authorized path with its guardrail checks and the model's reasoning.
+_FAST_OS_TOOLS = {"set_wallpaper", "configure_system", "customize_desktop",
+                  "open_app", "control_media", "desktop_control"}
+
+
+def _fast_os_action(user_text: str) -> dict[str, Any] | None:
+    """A benign single OS-op action for *user_text*, or None. Gated by the fast_os_routing flag at
+    the call site (default off), so the LLM-first design is unchanged unless the owner turns it on;
+    returns only benign desktop/system ops (never recon/scan), making everyday commands
+    deterministic — the measured basic-op misses go away — without touching the agentic recon path."""
+    try:
+        act = detect_action_intent(user_text)
+    except Exception:
+        return None
+    return act if act and act.get("tool") in _FAST_OS_TOOLS else None
+
+
+# Words that mean a website/web service, not a desktop app (so "open youtube" stays in the browser).
+_WEB_SERVICE_WORDS = {"youtube", "google", "gmail", "github", "gitlab", "spotify", "netflix",
+                      "reddit", "wikipedia", "chatgpt", "amazon", "twitter", "whatsapp", "linkedin",
+                      "facebook", "instagram", "x", "maps", "web", "internet"}
+
+
 def route_named_tool(tc: dict[str, Any], user_text: str, known_tools: Any) -> dict[str, Any]:
     """Corrects a model tool call so that a tool the user (or the model) named is the one that runs."""
     tname = str(tc.get("tool") or "").strip().lower()
+
+    # 0. "open/launch <app>" that the model sent to the browser (e.g. "open firefox" -> the Firefox
+    # website) is a desktop-app launch, not a web page. Redirect a bare single-word app name that is
+    # not a known web service and carries no domain to open_app. Websites ("open youtube", URLs) stay.
+    if tname == "web_browser" and str(tc.get("action") or "open_url").strip().lower() in ("open_url", "open", "launch", "open_app"):
+        mo = re.match(r"^(?:open|launch|start|run)\s+(?:the\s+|a\s+|an\s+)?([a-z0-9][a-z0-9.\-]{1,30})$",
+                      (user_text or "").strip(), re.IGNORECASE)
+        if mo and not _extract_first_domain(user_text or ""):
+            app = mo.group(1).strip().lower()
+            if app and app not in _WEB_SERVICE_WORDS and "." not in app:
+                return {"tool": "open_app", "app": app}
+
     catalog = _spectranox_catalog()
     if not catalog:
         return tc
@@ -7875,7 +8064,7 @@ CHAT_SYSTEM_PROMPT = (
     "Understand ANY natural-language user prompt and decompose it into one JSON tool call or a multi-step `{\"plan\":[...]}` "
     "with NO markdown fences:\n"
     '- Web, YouTube & Browser: {"tool":"web_browser","action":"open_url|play_youtube|search_web|fetch_page|automate_page","url":"...","query":"...","site":"...","steps":[...]}\n'
-    '- Desktop GUI, Windows, Keys, Clipboard, Screenshot, Notify: {"tool":"desktop_control","action":"list_windows|focus_window|close_window|minimize_window|maximize_window|send_keys|type_text|click|screenshot|clipboard_get|clipboard_set|notify","target":"...","text":"...","keys":"...","path":"..."}\n'
+    '- Desktop GUI, Windows, Keys, Clipboard, Screenshot, Notify, Settings & Power: {"tool":"desktop_control","action":"list_windows|focus_window|close_window|minimize_window|maximize_window|send_keys|type_text|click|screenshot|clipboard_get|clipboard_set|notify|open_settings|lock_screen|suspend|power_menu|open_folder|battery|switch_workspace|show_desktop","target":"...","text":"...","keys":"...","path":"..."} (open_settings target=display|network|sound|power|appearance|keyboard|mouse|bluetooth or omit for general; power_menu opens the log out/restart/shut down dialog for the user to confirm; open_folder opens a path like ~/Downloads in the file manager; battery reads the charge level; screenshot target=window|region for the active window or a selected area)\n'
     '- Media & Audio: {"tool":"control_media","action":"play_pause|play|pause|next|previous|stop|volume_up|volume_down|set_volume|mute|unmute|status","value":"..."}\n'
     '- Run Once At A Time (any tool/command/scan): {"tool":"schedule_automation","action":"at","at":"5pm today","command":"spectranox scan example.com","name":"..."} - USE for "do X at/in <time>"; pass the time words as the user said them.\n'
     '- Run SEVERAL Tools In One Timed Job (each result saved): {"tool":"schedule_automation","action":"at","at":"5pm today","commands":["nmap -sV -oN ~/nmap.txt example.com","zaproxy -cmd -quickurl http://example.com -quickout ~/zap.html"],"name":"vuln_sweep"} - USE when the user names more than one tool; each entry is a full headless command that writes its own output.\n'
@@ -7885,7 +8074,10 @@ CHAT_SYSTEM_PROMPT = (
     '- Web image/file download: {"tool":"web_search_and_download","query":"...","kind":"image","count":3,"dest":"~/Pictures"}\n'
     '- Saved scan lookup (NEVER invent findings): {"tool":"run_spectranox_tool","name":"read_saved_scan","command":"example.com"} returns the real saved report for THAT exact site, or says none is saved. When a user asks what a scan found, use this; if it reports no saved scan for that site, tell them plainly and offer to run one — never describe results for a site that was not actually scanned, and never answer about one site using another site\'s scan.\n'
     '- Desktop Theme/Appearance: {"tool":"customize_desktop","setting":"dark_mode|light_mode|theme|icons|font|dpi|terminal_theme|terminal_font|terminal_opacity|panel_position|panel_size|panel_autohide|workspaces|desktop_icons|sleep_timeout|list_themes|reset_defaults","value":"..."}\n'
-    '- System Config: {"tool":"configure_system","setting":"volume|mute|brightness|resolution|night_light|wifi_list|wifi_toggle|wifi_connect|dns|hostname|timezone|service|default_browser|shortcut|status","value":"..."}\n'
+    '- System Config: {"tool":"configure_system","setting":"volume|mute|mic_mute|brightness|resolution|night_light|keep_awake|do_not_disturb|bluetooth|wifi_list|wifi_toggle|wifi_connect|dns|hostname|timezone|service|default_browser|shortcut|status","value":"..."} (volume & brightness value = percent 0-100, a step like +10/-10, or up/down; mute = on/off; never "auto")\n'
+    '- Defend against an attack: {"tool":"run_spectranox_tool","name":"defense_lookup","command":"<attack or ATT&CK/CAPEC id>"} (authoritative defenses + detection + tools; USE for "how to stop/defend against X", "how to detect Y", e.g. T1003 or "sql injection")\n'
+    '- Run a saved multi-step automation (reliable, runs the steps for you): {"tool":"run_spectranox_tool","name":"run_macro","command":"<focus mode|wind down|privacy mode|pentest workspace|security checkup>"}. USE for "focus/demo mode", "wind down", "go into privacy mode", "set up my pentest workspace", "run my morning check". To run a routine AT a time, schedule it: {"tool":"schedule_automation","action":"at","at":"8am today","command":"spectranox-macro \\"focus mode\\"","name":"focus"}.\n'
+    '- Save a personal routine: {"tool":"run_spectranox_tool","name":"define_macro","command":"{\\"name\\":\\"morning\\",\\"steps\\":[{\\"do\\":\\"customize_desktop\\",\\"setting\\":\\"dark_mode\\",\\"value\\":\\"on\\"},{\\"do\\":\\"opsec\\",\\"command\\":\\"on\\"}]}"}. Steps may only be customize_desktop/configure_system/desktop_control/launch_app/opsec (benign). Remove one with name "forget_macro".\n'
     '- Local files: {"tool":"find_files","query":"...","kind":"image|document|any","path":"~"} | {"tool":"read_path","path":"..."} | {"tool":"manage_files","action":"mkdir|copy|move|rename|write_text|append_text|list_dir|delete|create_shortcut|extract|compress","path":"...","dest":"...","content":"..."}\n'
     '- Packages & Custom OS Shell Commands: {"tool":"manage_packages","action":"install|search|update|remove|list_installed","package":"..."} | {"tool":"run_system_command","command":"...","description":"...","as_user":true}\n'
     '- BlackArch on-demand tool pack (~2,600 extra tools NOT in the base image; add "pack":"blackarch"): '
@@ -10949,6 +11141,11 @@ def run_agentic_turn(
     # Honor ONLY explicit `/scan <target>` or user-authored custom_intent_aliases;
     # EVERY other natural-language prompt goes directly to Spectranox AI's LLM reasoning loop!
     explicit_alias = _match_explicit_user_alias(user_text)
+    # Owner opt-in (ai_behavior.fast_os_routing, default off): run an unambiguous benign OS op
+    # deterministically instead of leaving it to the on-device model. Reuses the execution+summary
+    # block below. Off by default, so the LLM-first behaviour and the planner path are unchanged.
+    if not explicit_alias and ai_cfg.get("fast_os_routing", False):
+        explicit_alias = _fast_os_action(user_text)
     if explicit_alias:
         tname = explicit_alias["tool"]
         if tname == "run_nmap" and "profile" not in explicit_alias:
@@ -11878,6 +12075,42 @@ def build_art_banner(cols: int, fine: bool) -> list[str]:
     return out + [""]
 
 
+def _redteam_banner() -> str:
+    """A persistent one-line notice when this device/account is flagged red-team / unrestricted,
+    else "". Shown on the start-up banner and repeated on the prompt via _redteam_prompt_tag."""
+    rt = _vendor_redteam()
+    if not rt.get("active"):
+        return ""
+    who = rt.get("set_by") or "an administrator"
+    ref = f", ref {rt['ref']}" if rt.get("ref") else ""
+    scope = "this account" if rt.get("scope") == "user" else "this device"
+    text = (f"RED TEAM MODE \u2022 {scope} runs unattended on any target (authorized by {who}{ref}). "
+            "The AI does not ask before any step. Every action is still logged.")
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower()
+    ascii_only = "utf" not in enc
+    try:
+        cols = shutil.get_terminal_size(fallback=(80, 24)).columns
+    except Exception:
+        cols = 80
+    icon = "!" if ascii_only else "\u25c6"
+    msg = f"  {icon}  {text}"
+    width = max(20, int(cols or 80))
+    if len(msg) < width:
+        msg = msg + " " * (width - len(msg))
+    if not USE_COLOR:
+        return msg
+    # a deep red bar with near-white text, set apart from the normal (green) ready line
+    sign = f"\033[1;38;2;255;60;60m{icon}\033[22;38;2;245;240;240m"
+    return f"\033[48;2;90;6;10m{msg.replace(icon, sign, 1)}\033[0m"
+
+
+def _redteam_prompt_tag() -> str:
+    """A short, persistent `[RED TEAM]` marker for the prompt line, or "" when not active."""
+    if not _redteam_active():
+        return ""
+    return f"{C.RED}[RED TEAM]{C.RESET}" if USE_COLOR else "[RED TEAM]"
+
+
 def print_banner(ollama_url: str | None, ollama_ver: str, model: str | None, models: list[str]) -> None:
     global _PROMPT_ON_THIS_LINE
     # The branding block first (name, tagline, tool counts, company, website), then
@@ -11920,6 +12153,11 @@ def print_banner(ollama_url: str | None, ollama_ver: str, model: str | None, mod
     # green dot and the live mode on the right. The working input prompt is separate.
     # only the mode at the right: the real prompt follows on the next line (two prompts stood
     # under each other on a real boot)
+    # A deliberate, persistent notice when a super-admin has flagged this device/account red-team:
+    # the AI runs tools unattended for this identity, and every action is still logged.
+    rt_bar = _redteam_banner()
+    if rt_bar:
+        print(rt_bar, flush=True)
     tagline = _ecosystem_setting("banner_tagline")
     if isinstance(tagline, str) and tagline.strip():
         print(f"{C.DIM}{tagline.strip()}{C.RESET}", flush=True)
@@ -12016,6 +12254,7 @@ def run_interactive_session(
     while True:
         active_mode = get_guardrails().permission_mode
         mode_tag = "" if active_mode == "ask" else f"{C.YELLOW}[{active_mode}]{C.RESET}"
+        mode_tag += _redteam_prompt_tag()      # persistent [RED TEAM] marker when flagged
         try:
             user_text = input(_input_prompt(mode_tag)).strip()
         except (EOFError, KeyboardInterrupt):

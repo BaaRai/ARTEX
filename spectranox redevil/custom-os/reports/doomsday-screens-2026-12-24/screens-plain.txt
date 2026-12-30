@@ -1,0 +1,1231 @@
+
+######## help  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  PROTOCOL                                                           HELP │
+│    Spectranox OS network lockdown / doomsday control.                      │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  How to run it
+    sudo protocol <command> [options]
+
+  ▲ Lockdown: reversible
+    sudo protocol lockdown         Cut every network and port, wired and
+                                   wireless. It ends with "lockdown stop" or a
+                                   restart.
+    sudo protocol lockdown stop    Put back exactly what was on before.
+                                   Nothing that was off is switched on.
+    sudo protocol lockdown status  Show whether a lockdown is in force.
+
+  ■ Doomsday: permanent
+    sudo protocol doomsday         Cut this machine off for good, across
+                                   restarts. A recovery code is shown first:
+                                   write it down.
+    sudo protocol doomsday stop    Owner recovery. It asks for the recovery
+                                   code and puts back the drivers and what was
+                                   on before.
+
+  ◆ State
+    sudo protocol status           Show the current state.
+
+  Options
+    -h, --help            show this help message and exit
+    --dry-run             show exactly what would happen; change nothing, run
+                          nothing
+    -y, --yes             skip the confirmation prompts
+    --force               allow a real run on a computer that is not running
+                          Spectranox OS, or inside a container
+    --recovery-pass CODE  recovery code (for scripts; `doomsday stop` asks for
+                          it otherwise)
+    -v, --verbose         log each step as it runs, and list the steps that
+                          did not apply
+
+  Good to know
+    • Try it first: with --dry-run nothing is changed and nothing is run.
+    • The command says "active" only when the cut is in place, and lists what
+      failed when it is not.
+    • More about one command: protocol lockdown --help,
+      protocol doomsday --help
+
+######## status_normal  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✓  state: normal                                                           │
+│    No lockdown, networking is under the usual control.                     │
+└────────────────────────────────────────────────────────────────────────────┘
+
+######## lockdown_ask_and_done  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+
+  Proceed? [y/N]: y
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✓  Lockdown active                                                         │
+│    All networks and ports are down.                                        │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  Next
+    → Restore with: sudo protocol lockdown stop
+
+######## lockdown_cancelled  (exit code 1)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+
+  Proceed? [y/N]: n
+  ○ cancelled.
+
+######## lockdown_again  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+
+  • A lockdown is already in force; it will be applied again.
+
+  Proceed? [y/N]: yes
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✓  Lockdown active                                                         │
+│    All networks and ports are down.                                        │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  Next
+    → Restore with: sudo protocol lockdown stop
+  (2 step(s) did not apply on this machine; -v lists them)
+
+######## status_lockdown  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  state: LOCKDOWN active                                                  │
+│    A lockdown is in force.                                                 │
+└────────────────────────────────────────────────────────────────────────────┘
+    since  2026-12-24T08:19:01Z
+    ends   reversible with: sudo protocol lockdown stop
+
+######## lockdown_stop_done  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✓  Lockdown lifted                                                         │
+│    What was on before is on again; what was off stays off.                 │
+└────────────────────────────────────────────────────────────────────────────┘
+  • Networks of containers, virtual machines and VPNs may need a restart of
+    their own service.
+
+######## lockdown_stop_nothing  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  No lockdown is in force                                                 │
+│    Nothing was changed.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+######## lockdown_incomplete  (exit code 1)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✗  LOCKDOWN INCOMPLETE                                                     │
+│    Do not rely on it:                                                      │
+└────────────────────────────────────────────────────────────────────────────┘
+  ✗ failed: No firewall block could be set up: network traffic is NOT blocked
+            at the firewall.
+  ○ skipped: The firewall block could not be switched.
+  Run it again with -v to see each step.
+
+######## lockdown_incomplete_steps  (exit code 1)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+[state] OK write /tmp/tmpasb_8oar/var/doomsday/lockdown.json — 570 bytes
+[state] OK write /tmp/tmpasb_8oar/run/spectranox/doomsday.locked — 51 bytes
+[firewall] OK write /tmp/tmpasb_8oar/var/doomsday/doomsday.nft — 375 bytes
+[firewall] -- nft -f /tmp/tmpasb_8oar/var/doomsday/doomsday.nft — rc=1 refused
+[firewall] OK write /tmp/tmpasb_8oar/var/doomsday/iptables.before — 33 bytes
+[firewall] -- iptables -P INPUT DROP — rc=127 not found
+[firewall] -- iptables -P OUTPUT DROP — rc=127 not found
+[firewall] -- iptables -P FORWARD DROP — rc=127 not found
+[firewall] -- iptables -I INPUT 1 -i lo -j ACCEPT — rc=127 not found
+[firewall] -- iptables -I OUTPUT 1 -o lo -j ACCEPT — rc=127 not found
+[firewall] OK write /tmp/tmpasb_8oar/var/doomsday/ip6tables.before — 33 bytes
+[firewall] -- ip6tables -P INPUT DROP — rc=127 not found
+[firewall] -- ip6tables -P OUTPUT DROP — rc=127 not found
+[firewall] -- ip6tables -P FORWARD DROP — rc=127 not found
+[firewall] -- ip6tables -I INPUT 1 -i lo -j ACCEPT — rc=127 not found
+[firewall] -- ip6tables -I OUTPUT 1 -o lo -j ACCEPT — rc=127 not found
+[firewall] !! install a drop-all firewall — neither nftables nor iptables accepted it: traffic is NOT blocked at the firewall
+[radios] OK nmcli networking off
+[radios] OK nmcli radio all off
+[services] OK systemctl stop NetworkManager.service
+[services] OK systemctl stop wpa_supplicant.service
+[radios] OK rfkill block all
+[interfaces] OK ip link set dev eth0 down
+[interfaces] OK ip link set dev wlan0 down
+[interfaces] OK ip link set dev docker0 down
+[state] OK write /tmp/tmpasb_8oar/var/doomsday/lockdown.json — 570 bytes
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✗  LOCKDOWN INCOMPLETE                                                     │
+│    Do not rely on it:                                                      │
+└────────────────────────────────────────────────────────────────────────────┘
+  ✗ failed: install a drop-all firewall: neither nftables nor iptables accepted it: traffic is NOT blocked at the firewall
+  ○ skipped: nft -f /tmp/tmpasb_8oar/var/doomsday/doomsday.nft: rc=1 refused
+  ○ skipped: iptables -P INPUT DROP: rc=127 not found
+  ○ skipped: iptables -P OUTPUT DROP: rc=127 not found
+  ○ skipped: iptables -P FORWARD DROP: rc=127 not found
+  ○ skipped: iptables -I INPUT 1 -i lo -j ACCEPT: rc=127 not found
+  ○ skipped: iptables -I OUTPUT 1 -o lo -j ACCEPT: rc=127 not found
+  ○ skipped: ip6tables -P INPUT DROP: rc=127 not found
+  ○ skipped: ip6tables -P OUTPUT DROP: rc=127 not found
+  ○ skipped: ip6tables -P FORWARD DROP: rc=127 not found
+  ○ skipped: ip6tables -I INPUT 1 -i lo -j ACCEPT: rc=127 not found
+  ○ skipped: ip6tables -I OUTPUT 1 -o lo -j ACCEPT: rc=127 not found
+
+######## lockdown_dry_run_root  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  WHAT A REAL RUN WOULD DO                                        DRY RUN │
+│    This is a dry run: nothing was changed and nothing was run.             │
+└────────────────────────────────────────────────────────────────────────────┘
+[state]
+  (would) write /tmp/tmpe3y36jj4/var/doomsday/lockdown.json
+  (would) write /tmp/tmpe3y36jj4/run/spectranox/doomsday.locked
+
+[firewall]
+  (would) write /tmp/tmpe3y36jj4/var/doomsday/doomsday.nft  # 375 bytes
+  (would) nft -f /tmp/tmpe3y36jj4/var/doomsday/doomsday.nft
+
+[radios]
+  (would) nmcli networking off
+  (would) nmcli radio all off
+
+[services]
+  (would) systemctl stop NetworkManager-wait-online.service  # if it is running
+  (would) systemctl stop NetworkManager.service  # if it is running
+  (would) systemctl stop networking.service  # if it is running
+  (would) systemctl stop wpa_supplicant.service  # if it is running
+  (would) systemctl stop ModemManager.service  # if it is running
+  (would) systemctl stop systemd-networkd.socket  # if it is running
+  (would) systemctl stop systemd-networkd.service  # if it is running
+  (would) systemctl stop bluetooth.service  # if it is running
+  (would) systemctl stop avahi-daemon.socket  # if it is running
+  (would) systemctl stop avahi-daemon.service  # if it is running
+  (would) systemctl stop connman.service  # if it is running
+  (would) systemctl stop dnsmasq.service  # if it is running
+  (would) systemctl stop ssh.socket  # if it is running
+  (would) systemctl stop ssh.service  # if it is running
+  (would) systemctl stop sshd.service  # if it is running
+
+[radios]
+  (would) rfkill block all
+
+[interfaces]
+  (would) ip link set dev eth0 down
+  (would) ip link set dev wlan0 down
+  (would) ip link set dev docker0 down
+
+######## lockdown_dry_run_user  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  WHAT A REAL RUN WOULD DO                                        DRY RUN │
+│    This is a dry run: nothing was changed and nothing was run.             │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  A real run would change:
+    - the record of what was on before (2 steps)
+    - the firewall block for all traffic (2 steps)
+    - the wireless radios (Wi-Fi, Bluetooth, mobile) (3 steps)
+    - the network services (15 steps)
+    - every network connection (3 steps)
+
+    Run it with sudo to see each step.
+
+######## status_carried_over  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  state: a lockdown was in force when this computer was last shut down.   │
+│    The start-up clears it by itself; if the network is still off, run:     │
+│    sudo protocol lockdown stop                                             │
+└────────────────────────────────────────────────────────────────────────────┘
+
+######## doomsday_ask_code_and_armed  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  Type DOOMSDAY to proceed (anything else cancels): DOOMSDAY
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+  Type the last 4 characters of the code to confirm you have it: 8ZPA
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  Doomsday armed                                                          ┃
+┃    This machine is cut off from all networks and devices.                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  The way back
+    Recovery code (again):  4X7K-9QW2-M3TD-8ZPA
+    Recover with:           sudo protocol doomsday stop
+
+  ▲ Before you restart, read this:
+    After a restart this computer stops at the activation screen, with no
+    network to pass it and no login. To get back in:
+    1. At the boot menu press e, add spectranox-noactivate to the end of the
+       line that starts with 'linux', and start with Ctrl+X.
+    2. Open the Spectranox Root Terminal.
+    3. Run: sudo protocol doomsday stop (it asks for the recovery code)
+    4. Restart once more.
+    Recovering now, before a restart, needs only step 3.
+
+######## doomsday_cancelled  (exit code 1)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  Type DOOMSDAY to proceed (anything else cancels): doomsday
+  ○ cancelled — nothing was changed.
+
+######## doomsday_code_not_typed_back  (exit code 1)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  Type DOOMSDAY to proceed (anything else cancels): DOOMSDAY
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+  Type the last 4 characters of the code to confirm you have it: 0000
+  ○ That does not match. cancelled — nothing was changed.
+
+######## doomsday_live_system  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                       UNTIL A RESTART ┃
+┃    Until this computer restarts it cuts this machine off from every        ┃
+┃    network and device:                                                     ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  ▲ This system runs from a live medium WITHOUT persistence: nothing written
+    to it survives a restart. Doomsday will hold only until this computer
+    restarts.
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. A restart of
+      this live system ends it too.
+
+  Type DOOMSDAY to proceed (anything else cancels): DOOMSDAY
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+  Type the last 4 characters of the code to confirm you have it: 8ZPA
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  Doomsday armed                                                          ┃
+┃    This machine is cut off from all networks and devices.                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  The way back
+    Recovery code (again):  4X7K-9QW2-M3TD-8ZPA
+    Recover with:           sudo protocol doomsday stop
+
+  ▲ Before you restart, read this:
+    This system runs from a live medium without persistence. A restart starts
+    it fresh, so the lock ends there and nothing has to be recovered.
+
+######## doomsday_live_system_one_way  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                       UNTIL A RESTART ┃
+┃    Until this computer restarts it cuts this machine off from every        ┃
+┃    network and device:                                                     ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  ▲ This system runs from a live medium WITHOUT persistence: nothing written
+    to it survives a restart. Doomsday will hold only until this computer
+    restarts.
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+
+  The way back
+    ✗ Recovery is DISABLED in config: there will be no recovery code. Only a
+      restart of this live system ends it.
+
+  Type DOOMSDAY to proceed (anything else cancels): DOOMSDAY
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  Doomsday armed                                                          ┃
+┃    This machine is cut off from all networks and devices.                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  ✗ Armed without a recovery code: networking comes back only with a restart
+    of this live system.
+
+  ▲ Before you restart, read this:
+    This system runs from a live medium without persistence. A restart starts
+    it fresh, so the lock ends there and nothing has to be recovered.
+
+######## doomsday_one_way  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ✗ Recovery is DISABLED in config: this will be ONE-WAY (reinstall only).
+
+  Type DOOMSDAY to proceed (anything else cancels): DOOMSDAY
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  Doomsday armed                                                          ┃
+┃    This machine is cut off from all networks and devices.                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  ✗ Armed ONE-WAY: networking can only be restored by reinstalling the OS.
+
+  ▲ Before you restart, read this:
+    After a restart this computer stops at the activation screen, with no
+    network to pass it and no login. There is no recovery code for a one-way
+    lock: the way back is to reinstall the OS.
+
+######## doomsday_not_every_step  (exit code 1)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  Doomsday is armed, but NOT every step succeeded                         ┃
+┃    Do not rely on it fully:                                                ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+  ✗ failed: No firewall block could be set up: network traffic is NOT blocked
+            at the firewall.
+  ○ skipped: The firewall block could not be switched.
+  Run it again with -v to see each step.
+
+  The way back
+    Recovery code (again):  4X7K-9QW2-M3TD-8ZPA
+    Recover with:           sudo protocol doomsday stop
+
+  ▲ Before you restart, read this:
+    After a restart this computer stops at the activation screen, with no
+    network to pass it and no login. To get back in:
+    1. At the boot menu press e, add spectranox-noactivate to the end of the
+       line that starts with 'linux', and start with Ctrl+X.
+    2. Open the Spectranox Root Terminal.
+    3. Run: sudo protocol doomsday stop (it asks for the recovery code)
+    4. Restart once more.
+    Recovering now, before a restart, needs only step 3.
+
+######## doomsday_dry_run_root  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  WHAT A REAL RUN WOULD DO                                        DRY RUN │
+│    This is a dry run: nothing was changed and nothing was run.             │
+└────────────────────────────────────────────────────────────────────────────┘
+[state]
+  (would) write /tmp/tmpca9w18i2/etc/spectranox/doomsday.armed
+
+[firewall]
+  (would) write /tmp/tmpca9w18i2/var/doomsday/doomsday.nft  # 375 bytes
+  (would) nft -f /tmp/tmpca9w18i2/var/doomsday/doomsday.nft
+
+[radios]
+  (would) nmcli networking off
+  (would) nmcli radio all off
+
+[services]
+  (would) systemctl stop NetworkManager-wait-online.service  # if it is running
+  (would) systemctl stop NetworkManager.service  # if it is running
+  (would) systemctl stop networking.service  # if it is running
+  (would) systemctl stop wpa_supplicant.service  # if it is running
+  (would) systemctl stop ModemManager.service  # if it is running
+  (would) systemctl stop systemd-networkd.socket  # if it is running
+  (would) systemctl stop systemd-networkd.service  # if it is running
+  (would) systemctl stop bluetooth.service  # if it is running
+  (would) systemctl stop avahi-daemon.socket  # if it is running
+  (would) systemctl stop avahi-daemon.service  # if it is running
+  (would) systemctl stop connman.service  # if it is running
+  (would) systemctl stop dnsmasq.service  # if it is running
+  (would) systemctl stop ssh.socket  # if it is running
+  (would) systemctl stop ssh.service  # if it is running
+  (would) systemctl stop sshd.service  # if it is running
+  (would) systemctl stop ollama.service  # if it is running
+  (would) systemctl stop spectranox-control.service  # if it is running
+
+[radios]
+  (would) rfkill block all
+
+[interfaces]
+  (would) ip link set dev eth0 down
+  (would) ip addr flush dev eth0
+  (would) ip link set dev wlan0 down
+  (would) ip addr flush dev wlan0
+  (would) ip link set dev docker0 down
+  (would) ip addr flush dev docker0
+
+[services]
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/NetworkManager-wait-online.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/NetworkManager.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/networking.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/wpa_supplicant.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/ModemManager.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/systemd-networkd.socket.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/systemd-networkd.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/bluetooth.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/avahi-daemon.socket.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/avahi-daemon.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/connman.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/dnsmasq.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/ssh.socket.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/ssh.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/sshd.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/ollama.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) write /tmp/tmpca9w18i2/etc/systemd/system/spectranox-control.service.d/90-spectranox-doomsday.conf  # 224 bytes
+  (would) systemctl daemon-reload
+
+[devices]
+  (would) echo card0 > /tmp/tmpca9w18i2/sys/devices/card0/driver/unbind
+  (would) echo card1 > /tmp/tmpca9w18i2/sys/devices/card1/driver/unbind
+
+[modules]
+  (would) modprobe -r btusb
+  (would) modprobe -r e1000e
+  (would) modprobe -r iwlwifi
+  (would) modprobe -r mac80211
+  (would) modprobe -r cfg80211
+  (would) write /tmp/tmpca9w18i2/etc/modprobe.d/spectranox-doomsday.conf  # 3069 bytes
+
+[drivers]
+  (would) mkdir /tmp/tmpca9w18i2/var/doomsday/driver-backup
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/drivers/net -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/drivers/net
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/drivers/bluetooth -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/drivers/bluetooth
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/drivers/nfc -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/drivers/nfc
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/wireless -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/net/wireless
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/mac80211 -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/net/mac80211
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/bluetooth -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/net/bluetooth
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/nfc -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/net/nfc
+  (would) copy /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/wwan -> /tmp/tmpca9w18i2/var/doomsday/driver-backup/6.8.0-spectranox/kernel/net/wwan
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/drivers/net
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/drivers/bluetooth
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/drivers/nfc
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/wireless
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/mac80211
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/bluetooth
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/nfc
+  (would) delete /tmp/tmpca9w18i2/lib/modules/6.8.0-spectranox/kernel/net/wwan
+  (would) depmod -a
+  (would) update-initramfs -u -k all  # on a system installed to disk
+
+[license]
+  (would) move /tmp/tmpca9w18i2/var/guard/license.json -> /tmp/tmpca9w18i2/var/guard/license.json.doomsday-revoked
+
+[persistence]
+  (would) udevadm control --reload
+  (would) udevadm trigger --subsystem-match=net --action=add
+  (would) systemctl enable spectranox-doomsday-enforce.service
+
+######## doomsday_dry_run_user  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  WHAT A REAL RUN WOULD DO                                        DRY RUN │
+│    This is a dry run: nothing was changed and nothing was run.             │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  A real run would change:
+    - the record of what was on before (1 step)
+    - the firewall block for all traffic (2 steps)
+    - the wireless radios (Wi-Fi, Bluetooth, mobile) (3 steps)
+    - the network services (35 steps)
+    - every network connection (6 steps)
+    - the network devices (2 steps)
+    - the network drivers in memory (6 steps)
+    - the network driver files on the disk (19 steps)
+    - the license on this computer (1 step)
+    - the lock that holds after a restart (3 steps)
+
+    Run it with sudo to see each step.
+
+######## status_doomsday  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  state: DOOMSDAY ARMED                                                   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+    armed                       2026-12-24T08:19:03Z
+    drivers deleted on kernels  6.8.0-spectranox
+    driver backup               kept
+    recoverable                 yes — needs the recovery code
+
+######## status_doomsday_live_system  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  state: DOOMSDAY ARMED                                                   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+    armed                       2026-12-24T08:19:03Z
+    drivers deleted on kernels  6.8.0-spectranox
+    driver backup               kept
+    recoverable                 yes — needs the recovery code
+    ▲ live system without persistence: this ends with the next restart
+
+######## status_doomsday_without_details  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  state: DOOMSDAY ARMED                                                   ┃
+┃    The details can be read by root only: sudo protocol status              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+######## status_doomsday_arming  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  state: DOOMSDAY ARMING                                                  ┃
+┃    (not finished; the next start completes it)                             ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+    armed                       2026-12-24T08:19:03Z
+    drivers deleted on kernels  6.8.0-spectranox
+    driver backup               kept
+    recoverable                 yes — needs the recovery code
+
+######## status_doomsday_recovery_not_finished  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  state: DOOMSDAY RECOVERY NOT FINISHED                                   ┃
+┃    (run: sudo protocol doomsday stop)                                      ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+    armed                       2026-12-24T08:19:03Z
+    drivers deleted on kernels  6.8.0-spectranox
+    driver backup               kept
+    recoverable                 yes — needs the recovery code
+
+######## doomsday_stop_asks_and_done  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  PROTOCOL DOOMSDAY                                              RECOVERY │
+│    Owner recovery. Type the recovery code that was shown when doomsday was │
+│    armed. It is not shown while you type.                                  │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  Recovery code: 
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✓  Doomsday disarmed                                                       │
+│    The drivers are restored from the backup, the services are no longer    │
+│    held off, and what was on before is on again.                           │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  Next
+    → Restart now so every driver loads cleanly: sudo reboot
+
+######## doomsday_stop_wrong_code  (exit code 1)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  PROTOCOL DOOMSDAY                                              RECOVERY │
+│    Owner recovery. Type the recovery code that was shown when doomsday was │
+│    armed. It is not shown while you type.                                  │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  Recovery code: 
+
+  ✗ protocol doomsday stop: Recovery code is wrong; nothing changed.
+
+######## doomsday_stop_not_typed  (exit code 1)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ◆  PROTOCOL DOOMSDAY                                              RECOVERY │
+│    Owner recovery. Type the recovery code that was shown when doomsday was │
+│    armed. It is not shown while you type.                                  │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  Recovery code: 
+  ○ cancelled — nothing was changed.
+
+######## doomsday_stop_not_armed  (exit code 1)
+  ✗ protocol doomsday stop: This machine is not under doomsday lockdown.
+
+######## doomsday_stop_one_way  (exit code 1)
+  ✗ protocol doomsday stop: This doomsday lock was armed one-way (no
+    recovery). Networking can only be restored by reinstalling the OS.
+
+######## refused_not_root  (exit code 2)
+  ✗ protocol: must be run as root (try: sudo protocol ...)
+
+######## refused_container  (exit code 3)
+  ✗ protocol: this is a container, not a computer.
+    A real run here would cut the container's own network. Use --dry-run to
+    see the plan, or --force if that is what you want.
+
+######## refused_other_system  (exit code 3)
+  ✗ protocol: this computer does not seem to be running Spectranox OS.
+    Refusing to cut this machine's networking for real. Use --dry-run to see
+    the plan, or --force if you are certain you want to run it here.
+
+######## refused_no_terminal  (exit code 1)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ▲  PROTOCOL LOCKDOWN                                            REVERSIBLE │
+│    This will cut EVERY network and port on this machine (wired and         │
+│    wireless) right now.                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+  What is switched off
+    ✗ All traffic       everything in and out is blocked
+    ✗ Connections       every wired and wireless connection is taken down
+    ✗ Radios            Wi-Fi, Bluetooth and mobile are blocked
+    ✗ Network services  the ones that are running are stopped
+
+  What stays
+    ✓ your files, and the programs that do not need a network
+    ✓ whatever was off before: it is not switched on when the lockdown ends
+
+  How it ends
+    → It is reversible with sudo protocol lockdown stop.
+    → It also ends with a restart.
+  ✗ protocol: refusing to proceed without a terminal; pass -y to confirm.
+  ○ cancelled.
+
+######## refused_doomsday_no_terminal  (exit code 1)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+  ✗ protocol: refusing to proceed without a terminal; pass -y to confirm.
+  ○ cancelled — nothing was changed.
+
+######## refused_already_armed  (exit code 0)
+  ▲ This machine is already under doomsday lockdown. See: protocol status
+
+######## refused_lockdown_while_armed  (exit code 0)
+  ▲ This machine is under doomsday lockdown; `protocol lockdown` adds nothing.
+
+######## refused_lockdown_stop_while_armed  (exit code 1)
+  ✗ protocol lockdown stop: This machine is under doomsday lockdown. `lockdown
+    stop` does not lift it; use: sudo protocol doomsday stop
+
+######## refused_short_code  (exit code 2)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+  ✗ protocol doomsday: a recovery code of your own must have at least 12
+    letters and digits. Nothing was changed.
+
+######## refused_unknown_action  (exit code 2)
+  ✗ protocol lockdown: unknown action 'pause' (use: stop | status)
+
+######## stopped_by_an_error  (exit code 1)
+  ✗ protocol: something went wrong and the command stopped. Run it again with
+    -v to see the steps.
+
+######## lockdown_stop_services_not_recorded  (exit code 0)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✓  Lockdown lifted                                                         │
+│    What was on before is on again; what was off stays off.                 │
+└────────────────────────────────────────────────────────────────────────────┘
+  ▲ It was not recorded which services ran before the lockdown, so none was
+    started. Start your network service yourself.
+  • Networks of containers, virtual machines and VPNs may need a restart of
+    their own service.
+  (2 step(s) did not apply on this machine; -v lists them)
+
+######## lockdown_stop_not_lifted  (exit code 1)
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✗  The lockdown could NOT be lifted completely:                            │
+└────────────────────────────────────────────────────────────────────────────┘
+  ✗ failed: The firewall block could not be switched.
+  Run it again with -v to see each step.
+
+######## doomsday_not_armed  (exit code 1)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✗  Doomsday was NOT armed:                                                 │
+│    The arming record could not be written, so nothing was changed.         │
+└────────────────────────────────────────────────────────────────────────────┘
+
+######## doomsday_driver_files_kept  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  Doomsday armed                                                          ┃
+┃    This machine is cut off from all networks and devices.                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+  (2 step(s) did not apply on this machine; -v lists them)
+  ▲ Some driver files were kept because their backup failed; they are blocked
+    from loading instead.
+
+  The way back
+    Recovery code (again):  4X7K-9QW2-M3TD-8ZPA
+    Recover with:           sudo protocol doomsday stop
+
+  ▲ Before you restart, read this:
+    After a restart this computer stops at the activation screen, with no
+    network to pass it and no login. To get back in:
+    1. At the boot menu press e, add spectranox-noactivate to the end of the
+       line that starts with 'linux', and start with Ctrl+X.
+    2. Open the Spectranox Root Terminal.
+    3. Run: sudo protocol doomsday stop (it asks for the recovery code)
+    4. Restart once more.
+    Recovering now, before a restart, needs only step 3.
+
+######## doomsday_built_in_driver  (exit code 0)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  Doomsday armed                                                          ┃
+┃    This machine is cut off from all networks and devices.                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+  ▲ Built into the kernel, so they cannot be removed: builtnic. Their
+    interfaces are down and detached and the firewall blocks their traffic.
+
+  The way back
+    Recovery code (again):  4X7K-9QW2-M3TD-8ZPA
+    Recover with:           sudo protocol doomsday stop
+
+  ▲ Before you restart, read this:
+    After a restart this computer stops at the activation screen, with no
+    network to pass it and no login. To get back in:
+    1. At the boot menu press e, add spectranox-noactivate to the end of the
+       line that starts with 'linux', and start with Ctrl+X.
+    2. Open the Spectranox Root Terminal.
+    3. Run: sudo protocol doomsday stop (it asks for the recovery code)
+    4. Restart once more.
+    Recovering now, before a restart, needs only step 3.
+
+######## doomsday_code_question_closed  (exit code 1)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  Type DOOMSDAY to proceed (anything else cancels): DOOMSDAY
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+
+  Type the last 4 characters of the code to confirm you have it: 
+  ○ cancelled — nothing was changed.
+
+######## doomsday_stop_services_not_recorded  (exit code 0)
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✓  Doomsday disarmed                                                       │
+│    The drivers are restored from the backup, the services are no longer    │
+│    held off, and what was on before is on again.                           │
+└────────────────────────────────────────────────────────────────────────────┘
+  ▲ It was not recorded which services ran before, so none was started.
+
+  Next
+    → Restart now so every driver loads cleanly: sudo reboot
+  (2 step(s) did not apply on this machine; -v lists them)
+
+######## doomsday_stop_not_complete  (exit code 1)
+
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ✗  Recovery is NOT complete:                                               │
+│    Not everything could be put back (see the list). The machine is no      │
+│    longer being locked down; run the same command again to finish.         │
+└────────────────────────────────────────────────────────────────────────────┘
+  ✗ failed: The firewall block could not be switched.
+  Run it again with -v to see each step.
+
+######## refused_terminal_closed_after_the_code  (exit code 1)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ■  PROTOCOL DOOMSDAY                                             PERMANENT ┃
+┃    This PERMANENTLY cuts this machine off from every network and device:   ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  What it does
+    ✗ Network   all traffic in and out blocked, every connection down, all
+                radios blocked
+    ✗ Services  network and local-AI services stopped and held off
+    ✗ Drivers   network drivers unloaded, blocked from loading, and their
+                files DELETED from disk
+    ✗ License   the Spectranox license on this machine is deactivated
+    ▲ Restarts  a lock set again at every start keeps it cut off across
+                restarts and will bring down any network card installed later
+
+  The way back
+    ▲ It is OWNER-RECOVERABLE with a recovery code, shown next. Without the
+      code (or the vendor master code) there is no supported way back.
+
+  Type DOOMSDAY to proceed (anything else cancels): DOOMSDAY
+
+  ╔═══════════════ RECOVERY CODE ════════════════╗
+  ║                                              ║
+  ║             4X7K-9QW2-M3TD-8ZPA              ║
+  ║                                              ║
+  ╚══════════════════════════════════════════════╝
+  ▲ WRITE THIS DOWN NOW, ON PAPER
+    It is shown only this once and is not stored anywhere in readable form.
+  ✗ protocol: refusing to proceed without a terminal; pass -y to confirm.
+
+######## refused_doomsday_unknown_action  (exit code 2)
+  ✗ protocol doomsday: unknown action 'pause' (use: stop)

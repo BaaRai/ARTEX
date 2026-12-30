@@ -1,0 +1,16 @@
+## default for a file of unknown type
+No default applications for “application/octet-stream”
+io.github.horsicq.detect-it-easy.desktop
+(xdg-mime answer above; empty = no default)
+Default application for “text/html”: default-browser.desktop
+Registered applications:
+	chromium.desktop
+[Default Applications]
+text/html=default-browser.desktop
+x-scheme-handler/about=default-browser.desktop
+x-scheme-handler/http=default-browser.desktop
+x-scheme-handler/https=default-browser.desktop
+x-scheme-handler/unknown=default-browser.desktop
+
+[Removed Associations]
+application/octet-stream=io.github.horsicq.detect-it-easy.desktop;

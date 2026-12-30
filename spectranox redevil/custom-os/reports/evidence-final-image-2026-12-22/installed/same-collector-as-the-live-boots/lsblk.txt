@@ -1,0 +1,11 @@
+NAME            TYPE FSTYPE      LABEL    RO MOUNTPOINTS
+sda             disk                       0 
+├─sda1          part vfat                  0 /boot/efi
+├─sda2          part ext4                  0 /boot
+└─sda3          part LVM2_member           0 
+  ├─sxvg-root   lvm  ext4                  0 /
+  └─sxvg-swap_1 lvm  swap                  0 [SWAP]
+sdb             disk ext4        SXREPORT  0 /mnt
+sr0             rom                        1 
+sr1             rom                        1 
+zram0           disk swap        zram0     0 [SWAP]

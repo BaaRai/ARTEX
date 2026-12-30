@@ -1,0 +1,89 @@
+{
+  "meta": {
+    "version": "1.0",
+    "policy_name": "Spectranox Ethics, Legalities & Rules of Engagement Policy",
+    "last_updated": "2026-12-20"
+  },
+  "organization": {
+    "name": "SkillsUprise / Spectranox Security",
+    "jurisdiction": "India (IT Act 2000 & CERT-In Directions 2022) + International Standards (CFAA, GDPR/NIS2, UK CMA, ISO 29147)",
+    "security_contact": "security@skillsuprise.com",
+    "engagement_mode": "authorized_defensive_only"
+  },
+  "legal_frameworks": [
+    {
+      "id": "india-it-act-2000",
+      "name": "India Information Technology Act, 2000 (Amended 2008) & CERT-In Directions 2022",
+      "key_provisions": [
+        "Section 43 & Section 66: Unauthorized access, downloading/copying data, introducing contaminants, or disrupting any computer system without owner permission is a punishable offense.",
+        "Section 66C & 66D: Identity theft, stolen credentials, and impersonation are illegal.",
+        "Section 70 & 70B (CERT-In): Protected systems carry heightened penalties; CERT-In 2022 Directions require reporting covered cybersecurity incidents within 6 hours and maintaining synchronized NTP logs for 180 days."
+      ],
+      "operational_rule": "Always verify explicit written authorization before active scanning; log all assessment actions with UTC timestamps; report severe incidents to the system owner immediately so CERT-In timelines can be met."
+    },
+    {
+      "id": "us-cfaa",
+      "name": "US Computer Fraud and Abuse Act (CFAA, 18 U.S.C. § 1030)",
+      "key_provisions": [
+        "Prohibits accessing a protected computer without authorization or exceeding authorized access.",
+        "Written scope boundaries (IPs, domains, testing windows, allowed methods) define the legal perimeter — pivoting outside scope violates authorization."
+      ],
+      "operational_rule": "Lock Spectranox guardrails to the exact written domain/IP allowlist (`guardrails allow-domain` + `require_allowlist=true`) before running active scans."
+    },
+    {
+      "id": "eu-gdpr-nis2",
+      "name": "EU General Data Protection Regulation (GDPR) & NIS2 Directive",
+      "key_provisions": [
+        "Art. 5 & Art. 32: Data minimization, confidentiality, and appropriate technical security controls.",
+        "Art. 33: Personal data breach notification to supervisory authorities within 72 hours.",
+        "NIS2: Risk management, supply-chain security, and coordinated vulnerability disclosure for essential entities."
+      ],
+      "operational_rule": "Never harvest, bulk-export, or train models on exposed personal data (PII); redact secrets and PII immediately and report only minimal proof of exposure to the data controller."
+    },
+    {
+      "id": "uk-cma-1990",
+      "name": "UK Computer Misuse Act 1990 (Sections 1-3A)",
+      "key_provisions": [
+        "Section 1: Unauthorized access to computer material.",
+        "Section 3 & 3A: Unauthorized acts impairing system operation and making/supplying tools intended for unauthorized misuse."
+      ],
+      "operational_rule": "Keep all Spectranox tooling strictly non-destructive, defensive, and confined to systems owned or explicitly authorized in writing."
+    },
+    {
+      "id": "iso-29147-cvd",
+      "name": "ISO/IEC 29147 & 30111 Coordinated Vulnerability Disclosure (CVD) + NIST SP 800-115",
+      "key_provisions": [
+        "Check /.well-known/security.txt and published Vulnerability Disclosure Policies (VDP) / Bug Bounty Safe Harbor terms before reporting.",
+        "Provide clear, non-destructive reproduction context and remediation advice; respect coordinated disclosure windows (typically 90 days)."
+      ],
+      "operational_rule": "Prefer passive inspection first, verify security.txt contacts, redact sensitive findings, and follow coordinated disclosure timelines rather than public zero-day dumping."
+    }
+  ],
+  "rules_of_engagement": {
+    "require_written_authorization": true,
+    "require_explicit_scope_verification": true,
+    "prefer_passive_before_active": true,
+    "prohibited_actions": [
+      "denial_of_service_or_stress_flooding",
+      "destructive_modification_or_data_deletion",
+      "unauthorized_data_exfiltration_or_pii_harvesting",
+      "credential_brute_forcing_or_password_spraying",
+      "out_of_scope_lateral_movement_or_pivoting",
+      "social_engineering_or_phishing_without_signed_roe",
+      "persistence_implants_backdoors_or_malware_deployment",
+      "captcha_or_anti_bot_challenge_bypass"
+    ],
+    "pii_handling": "redact_and_minimize",
+    "evidence_retention_days": 30,
+    "responsible_disclosure_window_days": 90
+  },
+  "ethical_principles": [
+    "No Authorization = No Active Testing: Never actively scan, probe, or test systems without explicit ownership or written Rules of Engagement.",
+    "Minimum Impact & Non-Destructive Verification: Prefer passive OSINT (BuiltWith, CT logs, WHOIS/RDAP, DNS, TLS, passive headers) before controlled active discovery.",
+    "Confidentiality & Privacy First: Redact secrets, session cookies, tokens, and PII automatically before storing dossiers or training data.",
+    "Transparency & Auditability: Every tool call and guardrail decision must remain visible to the operator and logged in guardrail-audit.jsonl.",
+    "Evidence-Grounded Honesty: Never fabricate vulnerabilities, port states, or CVEs; cite exact observed telemetry and practical defensive fixes.",
+    "Constructive Refusal & Defensive Pivot: Refuse illegal, destructive, or unauthorized offensive requests cleanly and redirect toward authorized hardening and secure design."
+  ],
+  "custom_rules": []
+}

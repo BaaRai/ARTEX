@@ -1,0 +1,1543 @@
+#!/usr/bin/env python3
+"""Spectranox OS home screen shell.
+
+Draws the three parts of the home screen and replaces xfce4-panel:
+  * the top bar (logo, Applications, Places, workspace dots, status icons)
+  * the clock widget on the desktop (time, date, CPU and RAM with sparklines)
+  * the dock (app grid, pinned apps with running marks, trash)
+
+Every size is given in pixels of the 1672x941 design and scaled to the screen.
+"""
+import ctypes
+import math
+import os
+import re
+import subprocess
+import threading
+import time
+from collections import deque
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkX11", "3.0")
+gi.require_version("Wnck", "3.0")
+gi.require_version("Rsvg", "2.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, Pango, PangoCairo, Rsvg, Wnck  # noqa: E402,F401
+
+try:
+    import psutil
+except Exception:  # pragma: no cover
+    psutil = None
+try:
+    gi.require_version("NM", "1.0")
+    from gi.repository import NM
+except Exception:  # pragma: no cover
+    NM = None
+
+DESIGN_W, DESIGN_H = 1672.0, 941.0
+DEMO = os.environ.get("SPECTRANOX_SHELL_DEMO") == "1"   # fixed values, for picture tests only
+
+UI_FONT = "Inter"
+CLOCK_FONT = "Inter"
+MONO_FONT = "JetBrains Mono"
+BLUE = (0.102, 0.455, 1.0)
+WHITE = (1, 1, 1)
+
+BAR_H = 38
+DOCK_H = 75
+DOCK_BOTTOM = 25
+DOCK_STEP = 78.5
+
+# ----------------------------------------------------------------------------- icons
+
+def _svg(body, box=24, stroke=None, width=1.9):
+    attrs = ""
+    if stroke:
+        attrs = ('fill="none" stroke="%s" stroke-width="%s" stroke-linecap="round" '
+                 'stroke-linejoin="round"' % (stroke, width))
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" %s>%s</svg>'
+            % (box, box, attrs, body)).encode()
+
+
+def _gear_path(cx, cy, r_out, r_in, teeth):
+    pts = []
+    step = 2 * math.pi / teeth
+    for i in range(teeth):
+        a = i * step
+        for da, r in ((-0.30, r_in), (-0.17, r_out), (0.17, r_out), (0.30, r_in)):
+            pts.append((cx + r * math.cos(a + da * step * 1.55), cy + r * math.sin(a + da * step * 1.55)))
+    return "M" + " L".join("%.2f %.2f" % p for p in pts) + " Z"
+
+
+SVG = {
+    "chevron": _svg('<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>', stroke="#fff", width=1.9),
+    "shield": _svg('<path d="M12 2.6l8 2.9v6c0 4.9-3.3 8.4-8 9.9-4.7-1.5-8-5-8-9.9v-6z"/>'
+                   '<path d="M8.4 11.9l2.6 2.6 4.7-5"/>', stroke="#fff", width=2.05),
+    "wifi": _svg('<path d="M2.2 9.2a14.2 14.2 0 0 1 19.6 0"/><path d="M5.6 12.8a9.3 9.3 0 0 1 12.8 0"/>'
+                 '<path d="M8.9 16.2a4.6 4.6 0 0 1 6.2 0"/>'
+                 '<circle cx="12" cy="19.4" r="1.3" fill="#fff" stroke="none"/>', stroke="#fff", width=2.15),
+    "wifi-off": _svg('<path d="M2.2 9.2a14.2 14.2 0 0 1 19.6 0" opacity=".35"/>'
+                     '<path d="M5.6 12.8a9.3 9.3 0 0 1 12.8 0" opacity=".35"/>'
+                     '<path d="M8.9 16.2a4.6 4.6 0 0 1 6.2 0" opacity=".35"/>'
+                     '<circle cx="12" cy="19.4" r="1.2" fill="#fff" stroke="none" opacity=".35"/>'
+                     '<path d="M4 3.5l16 17"/>', stroke="#fff", width=2.0),
+    "volume": _svg('<path d="M2.6 9.6h3.8L11.8 6v12L6.4 14.4H2.6z"/>'
+                   '<path d="M15.4 9a4.3 4.3 0 0 1 0 6"/><path d="M18.3 6.4a8.2 8.2 0 0 1 0 11.2"/>',
+                   stroke="#fff", width=1.9),
+    "volume-low": _svg('<path d="M2.6 9.6h3.8L11.8 6v12L6.4 14.4H2.6z"/>'
+                       '<path d="M15.4 9a4.3 4.3 0 0 1 0 6"/>', stroke="#fff", width=1.75),
+    "volume-muted": _svg('<path d="M2.6 9.6h3.8L11.8 6v12L6.4 14.4H2.6z"/>'
+                         '<path d="M15.6 9.6l4.8 4.8M20.4 9.6l-4.8 4.8"/>', stroke="#fff", width=1.75),
+    "bell": _svg('<path d="M5.5 16.2v-4.4a6.5 6.5 0 0 1 13 0v4.4l1.8 2.4H3.7z"/>'
+                 '<path d="M9.9 21a2.2 2.2 0 0 0 4.2 0"/><path d="M12 3.4v1.6"/>', stroke="#fff", width=1.95),
+    "bell-off": _svg('<path d="M5.5 16.2v-4.4a6.5 6.5 0 0 1 13 0v4.4l1.8 2.4H3.7z" opacity=".45"/>'
+                     '<path d="M9.9 21a2.2 2.2 0 0 0 4.2 0" opacity=".45"/><path d="M4 3.5l16 17"/>',
+                     stroke="#fff", width=1.8),
+    "power": _svg('<path d="M12 3.2v8.3"/><path d="M7.3 6.6a7.6 7.6 0 1 0 9.4 0"/>', stroke="#fff", width=2.1),
+    "grid": _svg("".join('<circle cx="%d" cy="%d" r="2.9" fill="#fff"/>' % (x, y)
+                         for y in (13, 24, 35) for x in (13, 24, 35)), box=48),
+    "folder": _svg('<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'
+                   '<stop offset="0" stop-color="#55a9ff"/><stop offset="1" stop-color="#1f7ff2"/>'
+                   '</linearGradient></defs>'
+                   '<path d="M4 9.5a3.6 3.6 0 0 1 3.6-3.6h9.6a3 3 0 0 1 2.3 1.1l2.3 2.9h18.6a3.6 3.6 0 0 1 3.6 3.6'
+                   'V38a3.6 3.6 0 0 1-3.6 3.6H7.6A3.6 3.6 0 0 1 4 38z" fill="#145fcf"/>'
+                   '<rect x="6.6" y="12.6" width="34.8" height="7" rx="1.6" fill="#d6ebff"/>'
+                   '<path d="M4 18.4a3.2 3.2 0 0 1 3.2-3.2h33.6a3.2 3.2 0 0 1 3.2 3.2V38a3.6 3.6 0 0 1-3.6 3.6H7.6'
+                   'A3.6 3.6 0 0 1 4 38z" fill="url(#g)"/>', box=48),
+    "terminal": _svg('<defs><linearGradient id="t" x1="0" y1="0" x2="0" y2="1">'
+                     '<stop offset="0" stop-color="#303033"/><stop offset="1" stop-color="#232326"/>'
+                     '</linearGradient></defs>'
+                     '<rect x="2.3" y="5.6" width="43.4" height="36.8" rx="7.2" fill="url(#t)" '
+                     'stroke="#ffffff" stroke-opacity=".13" stroke-width="1"/>'
+                     '<path d="M10.6 17.4l7.8 5.3-7.8 5.3" fill="none" stroke="#fff" stroke-width="3" '
+                     'stroke-linecap="round" stroke-linejoin="round"/>'
+                     '<path d="M23.8 30.9h10.6" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>',
+                     box=48),
+    "shark": _svg('<defs><linearGradient id="f" x1="0" y1="0" x2="1" y2="1">'
+                  '<stop offset="0" stop-color="#4d9bf5"/><stop offset="1" stop-color="#1b5fd0"/>'
+                  '</linearGradient></defs>'
+                  '<path d="M41.2 4.5C30 9 13 22 2.9 37.6h42.3C40 30 38 16 41.2 4.5z" fill="url(#f)"/>'
+                  '<path d="M2.6 41.4c2.2 0 2.2-2.4 4.4-2.4s2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 3.6 2.4" fill="none" stroke="#1b5fd0" stroke-width="3.4" stroke-linecap="round"/>'
+                  '<path d="M2.6 40c2.2 0 2.2-2.4 4.4-2.4s2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 4.4 2.4 2.2-2.4 4.4-2.4 2.2 2.4 3.6 2.4" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/>',
+                  box=48),
+    "bolt": _svg('<defs><linearGradient id="o" x1="0" y1="0" x2="0" y2="1">'
+                 '<stop offset="0" stop-color="#ff6a2a"/><stop offset="1" stop-color="#ef4f1a"/>'
+                 '</linearGradient></defs>'
+                 '<rect x="5" y="5.4" width="38" height="37.2" rx="6.4" fill="url(#o)"/>'
+                 '<path d="M27 11.8L16.8 25.4h6.2l-2.6 11.8 11-14.6h-6.2l4.6-10.8z" fill="#fff"/>', box=48),
+    "gear": _svg('<defs><linearGradient id="m" x1="0" y1="0" x2="0" y2="1">'
+                 '<stop offset="0" stop-color="#a4a7ac"/><stop offset="1" stop-color="#6c6f74"/>'
+                 '</linearGradient></defs>'
+                 '<path d="%s" fill="url(#m)" stroke="url(#m)" stroke-width="3" stroke-linejoin="round"/>'
+                 '<circle cx="24" cy="24" r="9.1" fill="#0b0b0c" stroke="#d9dcdf" stroke-width="4.2"/>'
+                 % _gear_path(24, 24, 19.2, 14.8, 8), box=48),
+    "trash": _svg('<path d="M9.5 13.5h29"/><path d="M19 13.5v-3.6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3.6"/>'
+                  '<path d="M12.6 13.5l1.7 24.4a3 3 0 0 0 3 2.8h13.4a3 3 0 0 0 3-2.8l1.7-24.4"/>'
+                  '<path d="M19.6 20v14.4M24 20v14.4M28.4 20v14.4"/>', box=48, stroke="#fff", width=2.5),
+}
+
+_svg_cache = {}
+_pix_cache = {}
+
+
+def draw_svg(cr, name, cx, cy, size, alpha=1.0):
+    h = _svg_cache.get(name)
+    if h is None:
+        h = _svg_cache[name] = Rsvg.Handle.new_from_data(SVG[name])
+    rect = Rsvg.Rectangle()
+    rect.x, rect.y, rect.width, rect.height = cx - size / 2.0, cy - size / 2.0, size, size
+    if alpha < 1.0:
+        cr.push_group()
+        h.render_document(cr, rect)
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(alpha)
+    else:
+        h.render_document(cr, rect)
+
+
+def load_pixbuf(paths, names, px):
+    key = (tuple(paths), tuple(names), px)
+    if key in _pix_cache:
+        return _pix_cache[key]
+    pb = None
+    for p in paths:
+        if os.path.exists(p):
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_size(p, px, px)
+                break
+            except Exception:
+                pb = None
+    if pb is None:
+        theme = Gtk.IconTheme.get_default()
+        for n in names:
+            try:
+                pb = theme.load_icon(n, px, Gtk.IconLookupFlags.FORCE_SIZE)
+                break
+            except Exception:
+                pb = None
+    _pix_cache[key] = pb
+    return pb
+
+
+def draw_pixbuf(cr, pb, cx, cy, size, dev_scale):
+    if pb is None:
+        return
+    w, h = pb.get_width() / dev_scale, pb.get_height() / dev_scale
+    k = size / max(w, h)
+    cr.save()
+    cr.translate(cx - w * k / 2.0, cy - h * k / 2.0)
+    cr.scale(k / dev_scale, k / dev_scale)
+    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+    cr.get_source().set_filter(cairo.FILTER_BEST)
+    cr.paint()
+    cr.restore()
+
+
+def rounded(cr, x, y, w, h, r):
+    r = min(r, w / 2.0, h / 2.0)
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    cr.close_path()
+
+
+FONT_OPTIONS = cairo.FontOptions()
+FONT_OPTIONS.set_antialias(cairo.ANTIALIAS_GRAY)
+FONT_OPTIONS.set_hint_style(cairo.HINT_STYLE_NONE)
+FONT_OPTIONS.set_hint_metrics(cairo.HINT_METRICS_OFF)
+
+
+def make_layout(cr, text, family, px, weight=Pango.Weight.NORMAL, features=None, tracking=0.0):
+    layout = PangoCairo.create_layout(cr)
+    PangoCairo.context_set_font_options(layout.get_context(), FONT_OPTIONS)
+    fd = Pango.FontDescription()
+    fd.set_family(family)
+    fd.set_weight(weight)
+    fd.set_absolute_size(px * Pango.SCALE)
+    layout.set_font_description(fd)
+    if features or tracking:
+        attrs = Pango.AttrList()
+        if features:
+            attrs.insert(Pango.attr_font_features_new(features))
+        if tracking:
+            attrs.insert(Pango.attr_letter_spacing_new(int(tracking * Pango.SCALE)))
+        layout.set_attributes(attrs)
+    layout.set_text(text, -1)
+    return layout
+
+
+def draw_text(cr, text, x, baseline, family, px, color=WHITE, alpha=1.0, weight=Pango.Weight.NORMAL,
+              align="left", features=None, tracking=0.0):
+    """Draws text with its baseline at `baseline`; returns the logical width."""
+    layout = make_layout(cr, text, family, px, weight, features, tracking)
+    w = layout.get_pixel_size()[0]
+    if align == "right":
+        x -= w
+    elif align == "center":
+        x -= w / 2.0
+    cr.set_source_rgba(color[0], color[1], color[2], alpha)
+    cr.move_to(x, baseline - layout.get_baseline() / Pango.SCALE)
+    PangoCairo.show_layout(cr, layout)
+    return w
+
+
+def text_width(cr, text, family, px, weight=Pango.Weight.NORMAL):
+    return make_layout(cr, text, family, px, weight).get_pixel_size()[0]
+
+
+# ----------------------------------------------------------------------------- X11 helpers
+
+class XProps:
+    """Sets window-manager properties that GTK's Python bindings cannot set."""
+
+    def __init__(self):
+        self.ok = False
+        try:
+            self.lib = ctypes.CDLL("libX11.so.6")
+            self.lib.XOpenDisplay.restype = ctypes.c_void_p
+            self.lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            self.lib.XInternAtom.restype = ctypes.c_ulong
+            self.lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+            self.lib.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+                                                 ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+            self.lib.XFlush.argtypes = [ctypes.c_void_p]
+            self.dpy = self.lib.XOpenDisplay(None)
+            self.ok = bool(self.dpy)
+        except Exception:
+            self.ok = False
+
+    def set_cardinals(self, xid, name, values):
+        if not self.ok:
+            return
+        arr = (ctypes.c_long * len(values))(*[int(v) for v in values])
+        prop = self.lib.XInternAtom(self.dpy, name.encode(), 0)
+        cardinal = self.lib.XInternAtom(self.dpy, b"CARDINAL", 0)
+        self.lib.XChangeProperty(self.dpy, xid, prop, cardinal, 32, 0, ctypes.cast(arr, ctypes.c_void_p), len(values))
+        self.lib.XFlush(self.dpy)
+
+
+XPROPS = XProps()
+
+
+def run(cmd):
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except Exception:
+        pass
+
+
+def launch_desktop(desktop_id, fallback=None):
+    try:
+        info = Gio.DesktopAppInfo.new(desktop_id)
+        if info is not None:
+            ctx = Gdk.Display.get_default().get_app_launch_context()
+            info.launch([], ctx)
+            return
+    except Exception:
+        pass
+    if fallback:
+        run(fallback)
+
+
+def have_desktop(desktop_id):
+    try:
+        return Gio.DesktopAppInfo.new(desktop_id) is not None
+    except Exception:
+        return False
+
+
+def which(name):
+    return GLib.find_program_in_path(name)
+
+
+def unread_notice_count(cache, path=None, now=None):
+    """Unread Spectranox notices in the control hub's state file, for the dot on the bell.
+
+    Self-contained (the test loads only this function). Reads the file at most every 5 s and
+    only when its mtime changed; any failure counts as 0. Never raises.
+    """
+    try:
+        import json as _json
+        import os as _os
+        import time as _time
+        if path is None:
+            path = _os.path.join(_os.environ.get("SPECTRANOX_CONTROL_VAR") or "/var/lib/spectranox",
+                                 "control", "state.json")
+        t = _time.monotonic() if now is None else now
+        if "count" in cache and t - cache.get("checked", 0.0) < 5.0:
+            return cache["count"]
+        cache["checked"] = t
+        try:
+            st = _os.stat(path)
+            mtime = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            cache["mtime"], cache["count"] = None, 0
+            return 0
+        if "count" in cache and cache.get("mtime") == mtime:
+            return cache["count"]
+        cache["mtime"], cache["count"] = mtime, 0
+        if st.st_size > 8 * 1024 * 1024:
+            return 0
+        with open(path, encoding="utf-8") as fh:
+            data = _json.load(fh)
+        notices = data.get("notices") if isinstance(data, dict) else None
+        count = 0
+        if isinstance(notices, list):
+            count = sum(1 for n in notices if isinstance(n, dict) and not n.get("read"))
+        cache["count"] = count
+        return count
+    except Exception:
+        try:
+            return int(cache.get("count") or 0)
+        except Exception:
+            return 0
+
+
+_NOTICE_CACHE = {}
+
+
+# ----------------------------------------------------------------------------- system state
+
+class SystemState:
+    """CPU, RAM, battery, volume and network, sampled away from the drawing code."""
+
+    def __init__(self, on_change):
+        self.on_change = on_change
+        self.cpu = 0.0
+        self.ram = 0.0
+        self.cpu_hist = deque(maxlen=34)
+        self.ram_hist = deque(maxlen=34)
+        self.battery = None          # (percent, plugged) or None when the machine has no battery
+        self.volume = None           # 0..150 or None when there is no audio server
+        self.muted = False
+        self.net_online = True
+        self.net_wifi_strength = None
+        self.net_label = ""
+        self.dnd = False
+        self.nm = None
+        if DEMO:
+            self.cpu, self.ram = 12.0, 38.0
+            cpu_px = [-4, -4, -3.5, -1, 1.5, -0.5, -1.5, 3, 10, 4, -0.5, 1, -1, -3, -2.5, -4, -5, -6.5, -3.5, -2.5,
+                      -1.5, -1.5, 0]
+            ram_px = [-7.5, -7.5, -6.5, -4, -3, -5, -1.5, 2.5, 0, -3, -4.5, -6, -8, -3, -3, 0.5, 4, 1, -0.5, -1.5,
+                      -2.5, -1, 0]
+            self.cpu_hist.extend([12 + v * 1.2 for v in cpu_px])
+            self.ram_hist.extend([38 + v * 1.2 for v in ram_px])
+            self.battery = (86, False)
+            self.volume = 70
+            return
+        if psutil:
+            psutil.cpu_percent(None)
+        if NM is not None:
+            try:
+                self.nm = NM.Client.new(None)
+                for sig in ("notify::connectivity", "notify::primary-connection", "notify::state"):
+                    self.nm.connect(sig, lambda *a: self.sample_network(True))
+            except Exception:
+                self.nm = None
+        self.sample_fast()
+        self.sample_network(False)
+        GLib.timeout_add_seconds(2, self.sample_fast)
+        GLib.timeout_add_seconds(15, lambda: self.sample_network(True) or True)
+        threading.Thread(target=self._audio_loop, daemon=True).start()
+
+    def sample_fast(self):
+        if psutil:
+            try:
+                self.cpu = psutil.cpu_percent(None)
+                self.ram = psutil.virtual_memory().percent
+                bat = psutil.sensors_battery()
+                self.battery = (int(round(bat.percent)), bool(bat.power_plugged)) if bat else None
+            except Exception:
+                pass
+        self.cpu_hist.append(self.cpu)
+        self.ram_hist.append(self.ram)
+        self.on_change("fast")
+        return True
+
+    def sample_network(self, notify):
+        online, strength, label = True, None, ""
+        nm = self.nm
+        if nm is not None:
+            try:
+                conn = nm.get_primary_connection()
+                online = conn is not None
+                if conn is not None:
+                    label = conn.get_id() or ""
+                    for dev in conn.get_devices():
+                        if dev.get_device_type() == NM.DeviceType.WIFI:
+                            ap = dev.get_active_access_point()
+                            if ap is not None:
+                                strength = ap.get_strength()
+            except Exception:
+                pass
+        changed = (online, strength, label) != (self.net_online, self.net_wifi_strength, self.net_label)
+        self.net_online, self.net_wifi_strength, self.net_label = online, strength, label
+        if notify and changed:
+            self.on_change("bar")
+
+    def _read_audio(self):
+        try:
+            out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], capture_output=True, text=True,
+                                 timeout=3)
+            m = re.search(r"Volume:\s*([0-9.]+)", out.stdout)
+            if out.returncode == 0 and m:
+                return int(round(float(m.group(1)) * 100)), "MUTED" in out.stdout
+        except Exception:
+            pass
+        try:
+            vol = subprocess.run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"], capture_output=True, text=True,
+                                 timeout=3)
+            mute = subprocess.run(["pactl", "get-sink-mute", "@DEFAULT_SINK@"], capture_output=True, text=True,
+                                  timeout=3)
+            m = re.search(r"(\d+)%", vol.stdout)
+            if vol.returncode == 0 and m:
+                return int(m.group(1)), "yes" in mute.stdout
+        except Exception:
+            pass
+        return None, False
+
+    def _read_dnd(self):
+        try:
+            out = subprocess.run(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"],
+                                 capture_output=True, text=True, timeout=3)
+            return out.stdout.strip() == "true"
+        except Exception:
+            return False
+
+    def _audio_loop(self):
+        while True:
+            self.refresh_audio()
+            time.sleep(3)
+
+    def refresh_audio(self):
+        vol, muted = self._read_audio()
+        dnd = self._read_dnd()
+        if (vol, muted, dnd) != (self.volume, self.muted, self.dnd):
+            self.volume, self.muted, self.dnd = vol, muted, dnd
+            GLib.idle_add(self.on_change, "bar")
+
+    def set_volume(self, percent):
+        percent = max(0, min(100, int(percent)))
+        self.volume = percent
+        if which("wpctl"):
+            run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "%d%%" % percent])
+        else:
+            run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "%d%%" % percent])
+        self.on_change("bar")
+
+    def toggle_mute(self):
+        self.muted = not self.muted
+        if which("wpctl"):
+            run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        else:
+            run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+        self.on_change("bar")
+
+    def toggle_dnd(self):
+        self.dnd = not self.dnd
+        run(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb", "-n", "-t", "bool", "-s",
+             "true" if self.dnd else "false"])
+        self.on_change("bar")
+
+
+# ----------------------------------------------------------------------------- base window
+
+class Surface(Gtk.Window):
+    """An undecorated, see-through window drawn entirely with cairo, with click regions."""
+
+    def __init__(self, shell, type_hint, name):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.shell = shell
+        self.set_title(name)
+        self.set_wmclass("spectranox-shell", "Spectranox-shell")
+        self.set_role(name)
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_focus_on_map(False)
+        self.set_type_hint(type_hint)
+        self.stick()
+        self.set_app_paintable(True)
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+        self.regions = []      # (x, y, w, h, key, callback, tooltip)
+        self.hover = None
+        self.pressed = None
+        self.area = Gtk.DrawingArea()
+        self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+                             Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK |
+                             Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        self.area.connect("draw", self._on_draw)
+        self.area.connect("motion-notify-event", self._on_motion)
+        self.area.connect("leave-notify-event", self._on_leave)
+        self.area.connect("button-press-event", self._on_press)
+        self.area.connect("button-release-event", self._on_release)
+        self.area.connect("scroll-event", self._on_scroll)
+        self.area.set_has_tooltip(True)
+        self.area.connect("query-tooltip", self._on_tooltip)
+        self.add(self.area)
+
+    # geometry in logical pixels
+    def place(self, x, y, w, h):
+        x, y, w, h = int(round(x)), int(round(y)), int(round(w)), int(round(h))
+        self.geom = (x, y, w, h)
+        self.set_size_request(w, h)
+        self.resize(w, h)
+        self.move(x, y)
+
+    def region_at(self, x, y):
+        for r in self.regions:
+            if r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3]:
+                return r
+        return None
+
+    def _on_draw(self, _widget, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0 if self.get_screen().is_composited() else 1)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        self.regions = []
+        self.draw(cr, self.shell.s)
+        return True
+
+    def _on_motion(self, _w, ev):
+        r = self.region_at(ev.x, ev.y)
+        key = r[4] if r else None
+        if key != self.hover:
+            self.hover = key
+            self.area.queue_draw()
+        return False
+
+    def _on_leave(self, _w, _ev):
+        if self.hover is not None:
+            self.hover = None
+            self.area.queue_draw()
+        return False
+
+    def _on_press(self, _w, ev):
+        r = self.region_at(ev.x, ev.y)
+        self.pressed = r[4] if r else None
+        return True
+
+    def _on_release(self, _w, ev):
+        r = self.region_at(ev.x, ev.y)
+        if r and r[4] == self.pressed and r[5]:
+            r[5](ev, r)
+        self.pressed = None
+        return True
+
+    def _on_scroll(self, _w, ev):
+        r = self.region_at(ev.x, ev.y)
+        if r:
+            self.scrolled(ev, r)
+        return True
+
+    def _on_tooltip(self, _w, x, y, _kb, tooltip):
+        r = self.region_at(x, y)
+        if r and r[6]:
+            tooltip.set_text(r[6])
+            return True
+        return False
+
+    def scrolled(self, ev, region):
+        pass
+
+    def draw(self, cr, s):
+        raise NotImplementedError
+
+    def popup_menu(self, menu, region, ev):
+        menu.show_all()
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(region[0]), 0, int(region[2]), int(self.geom[3])
+        menu.attach_to_widget(self.area, None)
+        menu.popup_at_rect(self.area.get_window(), rect, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, ev)
+
+
+def menu_item(label, callback, sensitive=True):
+    item = Gtk.MenuItem(label=label)
+    item.set_sensitive(sensitive)
+    if callback:
+        item.connect("activate", lambda *_a: callback())
+    return item
+
+
+# ----------------------------------------------------------------------------- top bar
+
+class TopBar(Surface):
+    def __init__(self, shell):
+        super().__init__(shell, Gdk.WindowTypeHint.DOCK, "spectranox-topbar")
+        self.logo = None
+        self.vol_popup = None
+
+    def draw(self, cr, s):
+        w, h = self.geom[2], self.geom[3]
+        st = self.shell.state
+        composited = self.get_screen().is_composited()
+        cr.set_source_rgba(0.016, 0.016, 0.02, 0.95 if composited else 1.0)
+        cr.rectangle(0, 0, w, h)
+        cr.fill()
+        cy = 19 * s           # centre line of the text
+        icy = 20.3 * s        # centre line of the icons
+        fs = 15.4 * s
+        base = cy + fs * 0.727 / 2.0
+        medium = Pango.Weight.MEDIUM
+
+        def hover_bg(x0, x1, key):
+            if self.hover == key:
+                cr.set_source_rgba(1, 1, 1, 0.10)
+                rounded(cr, x0, 5 * s, x1 - x0, h - 10 * s, 6 * s)
+                cr.fill()
+
+        # logo and name
+        x_title = 61 * s
+        tfs = 16.0 * s
+        title_w = text_width(cr, "Spectranox OS", UI_FONT, tfs, Pango.Weight.BOLD)
+        hover_bg(14 * s, x_title + title_w + 9 * s, "system")
+        px = int(round(32.5 * s * self.shell.dev_scale))
+        pb = load_pixbuf(["/usr/share/icons/hicolor/scalable/apps/spectranox-shield.svg",
+                          "/usr/share/icons/hicolor/256x256/apps/spectranox-shield.png",
+                          "/usr/share/pixmaps/spectranox-shield.png"], ["spectranox-shield"], px)
+        draw_pixbuf(cr, pb, 33.6 * s, 19.3 * s, 32.5 * s, self.shell.dev_scale)
+        draw_text(cr, "Spectranox OS", x_title, base, UI_FONT, tfs, weight=Pango.Weight.BOLD)
+        self.regions.append((14 * s, 0, x_title + title_w - 5 * s, h, "system", self.on_system, None))
+
+        # separator
+        cr.set_source_rgba(1, 1, 1, 0.42)
+        cr.rectangle(round(201 * s), 10 * s, max(1.0, round(s)), 20.5 * s)
+        cr.fill()
+
+        # Applications, Places
+        x_apps = 227 * s
+        apps_w = text_width(cr, "Applications", UI_FONT, fs, medium)
+        hover_bg(x_apps - 10 * s, x_apps + apps_w + 25 * s, "apps")
+        draw_text(cr, "Applications", x_apps, base, UI_FONT, fs, weight=medium)
+        draw_svg(cr, "chevron", x_apps + apps_w + 10.2 * s, cy + 1.2 * s, 19.5 * s)
+        self.regions.append((x_apps - 10 * s, 0, apps_w + 35 * s, h, "apps", self.on_applications, None))
+
+        x_places = 370 * s
+        places_w = text_width(cr, "Places", UI_FONT, fs, medium)
+        hover_bg(x_places - 10 * s, x_places + places_w + 10 * s, "places")
+        draw_text(cr, "Places", x_places, base, UI_FONT, fs, weight=medium)
+        self.regions.append((x_places - 10 * s, 0, places_w + 20 * s, h, "places", self.on_places, None))
+
+        # workspace dots
+        count, active = self.shell.workspaces()
+        dot, pill, gap = 8.8 * s, 25.6 * s, 13.4 * s
+        total = pill + (count - 1) * dot + (count - 1) * gap
+        x = (w - total) / 2.0
+        for i in range(count):
+            width = pill if i == active else dot
+            if i == active:
+                cr.set_source_rgb(*BLUE)
+            else:
+                cr.set_source_rgba(1, 1, 1, 0.66 if self.hover == ("ws", i) else 0.49)
+            rounded(cr, x, 20.4 * s - dot / 2.0, width, dot, dot / 2.0)
+            cr.fill()
+            self.regions.append((x - gap / 2.0, 0, width + gap, h, ("ws", i),
+                                 lambda ev, r, n=i: self.shell.switch_workspace(n), "Workspace %d" % (i + 1)))
+            x += width + gap
+
+        # status icons, right to left
+        def icon(name, cx, size, key, cb, tip, alpha=1.0):
+            hover_bg(cx - 19 * s, cx + 19 * s, key)
+            draw_svg(cr, name, cx, icy, size * s, alpha)
+            self.regions.append((cx - 19 * s, 0, 38 * s, h, key, cb, tip))
+
+        icon("power", w - 29.4 * s, 27, "power", lambda ev, r: run(["xfce4-session-logout"]), "Log out, restart or shut down")
+        icon("bell-off" if st.dnd else "bell", w - 73.3 * s, 25.5, "bell", self.on_bell,
+             "Notifications (do not disturb)" if st.dnd else "Notifications")
+        try:  # unread Spectranox notices: a dot at the bell's top right, in the sparkline dot style
+            if unread_notice_count(_NOTICE_CACHE) > 0:
+                cr.set_source_rgb(0.118, 0.565, 1.0)
+                cr.arc(w - 73.3 * s + 9.0 * s, icy - 8.6 * s, 3.6 * s, 0, 2 * math.pi)
+                cr.fill()
+        except Exception:
+            pass
+        cr.set_source_rgba(1, 1, 1, 0.42)
+        cr.rectangle(round(w - 111 * s), 10 * s, max(1.0, round(s)), 20.5 * s)
+        cr.fill()
+        x = w - 139 * s
+        if st.battery is not None:
+            pct, plugged = st.battery
+            label = "%d%%" % pct
+            tw = text_width(cr, label, UI_FONT, fs, Pango.Weight.MEDIUM)
+            bx = x - tw - 9 * s - 28 * s      # left edge of the battery picture
+            hover_bg(bx - 8 * s, x + 6 * s, "battery")
+            draw_text(cr, label, x - tw, base, UI_FONT, fs, weight=Pango.Weight.MEDIUM)
+            self.draw_battery(cr, bx, icy - 0.3 * s, s, pct, plugged)
+            self.regions.append((bx - 8 * s, 0, x - bx + 14 * s, h, "battery",
+                                 lambda ev, r: run(["xfce4-power-manager-settings"]),
+                                 "Battery %d%%%s" % (pct, ", charging" if plugged else "")))
+            x = bx - 25 * s
+        else:
+            x += 8 * s
+        vol_cx = x - 13.2 * s
+        if st.volume is None:
+            vname, vtip = "volume-muted", "No sound output"
+        elif st.muted or st.volume == 0:
+            vname, vtip = "volume-muted", "Muted"
+        elif st.volume < 34:
+            vname, vtip = "volume-low", "Volume %d%%" % st.volume
+        else:
+            vname, vtip = "volume", "Volume %d%%" % st.volume
+        icon(vname, vol_cx + 0.6 * s, 29, "volume", self.on_volume, vtip)
+        wifi_cx = vol_cx - 47.6 * s
+        if st.net_online:
+            tip = st.net_label or "Connected"
+            if st.net_wifi_strength is not None:
+                tip += " (%d%%)" % st.net_wifi_strength
+            icon("wifi", wifi_cx, 27.5, "net", self.on_network, tip)
+        else:
+            icon("wifi-off", wifi_cx, 27.5, "net", self.on_network, "Not connected")
+        icon("shield", wifi_cx - 52 * s, 28.5, "shield", self.on_security, "Spectranox security tools")
+
+    def draw_battery(self, cr, x, cy, s, pct, plugged):
+        bw, bh = 24.6 * s, 14.2 * s
+        y = cy - bh / 2.0
+        cr.set_line_width(1.8 * s)
+        cr.set_source_rgb(1, 1, 1)
+        rounded(cr, x + 0.9 * s, y, bw, bh, 3.4 * s)
+        cr.stroke()
+        rounded(cr, x + bw + 2.2 * s, cy - 2.6 * s, 2.4 * s, 5.2 * s, 1.1 * s)
+        cr.fill()
+        inner = (bw - 5.6 * s) * max(0.06, min(1.0, pct / 100.0))
+        if pct <= 15 and not plugged:
+            cr.set_source_rgb(1.0, 0.27, 0.23)
+        rounded(cr, x + 3.7 * s, y + 2.8 * s, inner, bh - 5.6 * s, 1.5 * s)
+        cr.fill()
+
+    def scrolled(self, ev, region):
+        if region[4] != "volume" or self.shell.state.volume is None:
+            return
+        delta = 0
+        if ev.direction == Gdk.ScrollDirection.UP:
+            delta = 5
+        elif ev.direction == Gdk.ScrollDirection.DOWN:
+            delta = -5
+        elif ev.direction == Gdk.ScrollDirection.SMOOTH:
+            delta = -5 if ev.delta_y > 0 else (5 if ev.delta_y < 0 else 0)
+        if delta:
+            self.shell.state.set_volume(self.shell.state.volume + delta)
+
+    # ---- menus
+    def on_system(self, ev, region):
+        menu = Gtk.Menu()
+        menu.append(menu_item("About Spectranox OS", lambda: self.shell.show_about()))
+        menu.append(Gtk.SeparatorMenuItem())
+        try:
+            if have_desktop("spectranox-settings.desktop") or which("spectranox-settings"):
+                menu.append(menu_item("Spectranox Settings",
+                                      lambda: launch_desktop("spectranox-settings.desktop", ["spectranox-settings"])))
+        except Exception:
+            pass
+        menu.append(menu_item("Settings", lambda: launch_desktop("xfce-settings-manager.desktop",
+                                                                 ["xfce4-settings-manager"])))
+        menu.append(menu_item("Task Manager", lambda: run(["xfce4-taskmanager"])))
+        menu.append(menu_item("Find Applications", lambda: run(["xfce4-appfinder"])))
+        menu.append(Gtk.SeparatorMenuItem())
+        menu.append(menu_item("Lock Screen", lambda: run(["xflock4"])))
+        menu.append(menu_item("Log Out…", lambda: run(["xfce4-session-logout"])))
+        self.popup_menu(menu, region, ev)
+
+    def on_applications(self, ev, region):
+        # the desktop's own applications menu keeps the full Kali and SkillsUprise menu tree
+        if which("xfdesktop") and self.shell.desktop_running():
+            run(["xfdesktop", "--menu"])
+        else:
+            self.popup_menu(self.shell.apps_menu(), region, ev)
+
+    def on_places(self, ev, region):
+        menu = Gtk.Menu()
+        home = GLib.get_home_dir()
+
+        def opener(target):
+            return lambda: run(["exo-open", "--launch", "FileManager", target])
+
+        menu.append(menu_item("Home", opener(home)))
+        listed = {home}
+        for d in (GLib.UserDirectory.DIRECTORY_DESKTOP, GLib.UserDirectory.DIRECTORY_DOCUMENTS,
+                  GLib.UserDirectory.DIRECTORY_DOWNLOAD, GLib.UserDirectory.DIRECTORY_MUSIC,
+                  GLib.UserDirectory.DIRECTORY_PICTURES, GLib.UserDirectory.DIRECTORY_VIDEOS):
+            path = GLib.get_user_special_dir(d)
+            if path and path not in listed and os.path.isdir(path):
+                listed.add(path)
+                menu.append(menu_item(os.path.basename(path), opener(path)))
+        bookmarks = os.path.join(GLib.get_user_config_dir(), "gtk-3.0", "bookmarks")
+        marks = []
+        try:
+            with open(bookmarks, encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.strip().split(" ", 1)
+                    if parts and parts[0]:
+                        uri = parts[0]
+                        plain = GLib.uri_unescape_string(uri, None) or uri
+                        if plain.startswith("file://") and plain[7:].rstrip("/") in listed:
+                            continue
+                        name = parts[1] if len(parts) > 1 else os.path.basename(plain.rstrip("/"))
+                        marks.append((name, uri))
+        except Exception:
+            pass
+        if marks:
+            menu.append(Gtk.SeparatorMenuItem())
+            for name, uri in marks[:10]:
+                menu.append(menu_item(name, opener(uri)))
+        menu.append(Gtk.SeparatorMenuItem())
+        menu.append(menu_item("Computer", opener("computer:///")))
+        menu.append(menu_item("File System", opener("/")))
+        if os.path.isdir("/mnt/spectranox-knowledge"):
+            menu.append(menu_item("Spectranox Knowledge", opener("/mnt/spectranox-knowledge")))
+        menu.append(menu_item("Network", opener("network:///")))
+        menu.append(menu_item("Trash", opener("trash:///")))
+        self.popup_menu(menu, region, ev)
+
+    def on_security(self, ev, region):
+        menu = Gtk.Menu()
+        entries = [("Spectranox Security AI", "spectranox-ai-chat.desktop"),
+                   ("AI Recon Terminal", "spectranox-ai-recon.desktop"),
+                   ("AnonSurf", "skillsuprise-anonsurf.desktop"),
+                   ("AI Models", "spectranox-ai-models.desktop"),
+                   ("Knowledge Chat", "spectranox-rag-chat.desktop"),
+                   ("AI and License Settings", "spectranox-settings.desktop")]
+        for label, did in entries:
+            if have_desktop(did):
+                menu.append(menu_item(label, lambda d=did: launch_desktop(d)))
+        if not menu.get_children():
+            menu.append(menu_item("No security tools installed", None, False))
+        self.popup_menu(menu, region, ev)
+
+    def on_bell(self, ev, region):
+        st = self.shell.state
+        menu = Gtk.Menu()
+        try:
+            unread = unread_notice_count(_NOTICE_CACHE)
+            menu.append(menu_item("Notices (%d)…" % unread if unread > 0 else "Notices…",
+                                  lambda: run(["spectranox-settings", "--page", "notices"])))
+        except Exception:
+            pass
+        dnd = Gtk.CheckMenuItem(label="Do Not Disturb")
+        dnd.set_active(st.dnd)
+        dnd.connect("toggled", lambda *_a: st.toggle_dnd())
+        menu.append(dnd)
+        menu.append(menu_item("Notification Settings and Log…", lambda: run(["xfce4-notifyd-config"])))
+        self.popup_menu(menu, region, ev)
+
+    def on_network(self, ev, region):
+        st = self.shell.state
+        menu = Gtk.Menu()
+        nm = st.nm
+        status = "Connected: %s" % st.net_label if st.net_online and st.net_label else (
+            "Connected" if st.net_online else "Not connected")
+        menu.append(menu_item(status, None, False))
+        if nm is not None:
+            try:
+                seen = {}
+                for dev in nm.get_devices():
+                    if dev.get_device_type() != NM.DeviceType.WIFI:
+                        continue
+                    active = dev.get_active_access_point()
+                    for ap in dev.get_access_points():
+                        ssid = ap.get_ssid()
+                        if ssid is None:
+                            continue
+                        name = NM.utils_ssid_to_utf8(ssid.get_data())
+                        if not name:
+                            continue
+                        cur = active is not None and ap.get_bssid() == active.get_bssid()
+                        if name not in seen or ap.get_strength() > seen[name][0] or cur:
+                            seen[name] = (ap.get_strength(), cur or seen.get(name, (0, False))[1])
+                if seen:
+                    menu.append(Gtk.SeparatorMenuItem())
+                    for name, (strength, cur) in sorted(seen.items(), key=lambda kv: -kv[1][0])[:10]:
+                        label = "%s%s   %d%%" % ("● " if cur else "", name, strength)
+                        menu.append(menu_item(label, lambda n=name: run(["nmcli", "device", "wifi", "connect", n])))
+                menu.append(Gtk.SeparatorMenuItem())
+                wifi_on = nm.wireless_get_enabled()
+                toggle = Gtk.CheckMenuItem(label="Wi-Fi")
+                toggle.set_active(wifi_on)
+                toggle.connect("toggled", lambda *_a: run(["nmcli", "radio", "wifi", "off" if wifi_on else "on"]))
+                menu.append(toggle)
+            except Exception:
+                pass
+        menu.append(menu_item("Network Connections…", lambda: run(["nm-connection-editor"])))
+        self.popup_menu(menu, region, ev)
+
+    def on_volume(self, ev, region):
+        st = self.shell.state
+        if ev.button == 2:
+            st.toggle_mute()
+            return
+        if st.volume is None:
+            run(["pavucontrol"])
+            return
+        if self.vol_popup is not None:
+            self.vol_popup.destroy()
+            self.vol_popup = None
+            return
+        pop = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        pop.set_decorated(False)
+        pop.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
+        pop.set_skip_taskbar_hint(True)
+        pop.set_skip_pager_hint(True)
+        pop.set_keep_above(True)
+        pop.get_style_context().add_class("spx-popup")
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.set_border_width(12)
+        mute = Gtk.ToggleButton(label="Mute")
+        mute.set_active(st.muted)
+        mute.connect("toggled", lambda *_a: st.toggle_mute())
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        scale.set_value(min(100, st.volume))
+        scale.set_size_request(int(210 * self.shell.s), -1)
+        scale.set_draw_value(True)
+        scale.set_value_pos(Gtk.PositionType.RIGHT)
+        scale.connect("value-changed", lambda sc: st.set_volume(sc.get_value()))
+        mixer = Gtk.Button(label="Mixer…")
+        mixer.connect("clicked", lambda *_a: (run(["pavucontrol"]), pop.destroy()))
+        box.pack_start(mute, False, False, 0)
+        box.pack_start(scale, True, True, 0)
+        box.pack_start(mixer, False, False, 0)
+        pop.add(box)
+        pop.connect("focus-out-event", lambda *_a: pop.destroy())
+        pop.connect("key-press-event", lambda _w, e: pop.destroy() if e.keyval == Gdk.KEY_Escape else None)
+        pop.connect("destroy", lambda *_a: setattr(self, "vol_popup", None))
+        pop.show_all()
+        pw = pop.get_allocated_width()
+        gx, gy, gw, gh = self.geom
+        px = min(gx + gw - pw - 8, max(gx + 8, int(gx + region[0] + region[2] / 2 - pw / 2)))
+        pop.move(px, gy + gh + 6)
+        pop.present()
+        self.vol_popup = pop
+
+
+# ----------------------------------------------------------------------------- clock widget
+
+class ClockWidget(Surface):
+    W, H = 330, 280
+    X0, Y0 = 60, 300     # window origin in design pixels
+
+    def __init__(self, shell):
+        super().__init__(shell, Gdk.WindowTypeHint.DOCK, "spectranox-clock")
+        self.set_keep_below(True)
+        self.connect("realize", self._pass_clicks)
+
+    def _pass_clicks(self, *_a):
+        # the widget never takes clicks: they go to the desktop underneath
+        self.input_shape_combine_region(cairo.Region())
+
+    def draw(self, cr, s):
+        st = self.shell.state
+        ox, oy = self.X0 * s, self.Y0 * s
+
+        def X(v):
+            return v * s - ox
+
+        def Y(v):
+            return v * s - oy
+
+        if DEMO:
+            t_text, d_text = "17:42", "Monday, 21 December"
+        else:
+            now = time.localtime()
+            t_text = time.strftime("%H:%M", now)
+            d_text = "%s, %d %s" % (time.strftime("%A", now), now.tm_mday, time.strftime("%B", now))
+        draw_text(cr, t_text, X(79.5), Y(378.6), CLOCK_FONT, 78.6 * s, weight=Pango.Weight.LIGHT,
+                  tracking=1.0 * s)
+        draw_text(cr, d_text, X(84), Y(418), UI_FONT, 25.2 * s, alpha=0.96)
+        cr.set_source_rgba(1, 1, 1, 0.55)
+        cr.rectangle(X(85), round(Y(451.5)), 112.5 * s, max(1.0, round(s)))
+        cr.fill()
+        self.row(cr, s, X, Y, "CPU", st.cpu, st.cpu_hist, 493)
+        self.row(cr, s, X, Y, "RAM", st.ram, st.ram_hist, 530.6)
+
+    def row(self, cr, s, X, Y, label, value, hist, cy):
+        fs = 20 * s
+        base = Y(cy) + fs * 0.73 / 2.0
+        draw_text(cr, label, X(85.6), base, MONO_FONT, fs, alpha=0.95, weight=Pango.Weight.MEDIUM)
+        draw_text(cr, "%d%%" % int(round(value)), X(198), base, MONO_FONT, fs, alpha=0.95, align="right",
+                  weight=Pango.Weight.MEDIUM)
+        vals = list(hist) or [value]
+        if len(vals) < 2:
+            vals = vals * 2
+        lo, hi = min(vals), max(vals)
+        span = max(18.0, hi - lo)
+        x0, x1, amp = X(226), X(352.2), 15.0 * s
+        n = len(vals)
+        # the newest value sits on the row's centre line, older ones are drawn relative to it
+        pts = [(x0 + (x1 - x0) * i / (n - 1), Y(cy) - 2.4 * s - (v - vals[-1]) / span * amp)
+               for i, v in enumerate(vals)]
+        top, bottom = Y(cy) - 17 * s, Y(cy) + 17 * s
+        pts = [(px_, min(bottom, max(top, py_))) for px_, py_ in pts]
+        cr.set_line_width(1.5 * s)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_source_rgba(1, 1, 1, 0.74)
+        cr.move_to(*pts[0])
+        for pt in pts[1:]:
+            cr.line_to(*pt)
+        cr.stroke()
+        cr.set_source_rgb(0.118, 0.565, 1.0)
+        cr.arc(pts[-1][0] + 0.6 * s, pts[-1][1], 3.6 * s, 0, 2 * math.pi)
+        cr.fill()
+
+
+# ----------------------------------------------------------------------------- dock
+
+ICON_DIR = "/usr/share/icons"
+AI_ROLE = "spectranox-ai"
+AI_TITLE = "Spectranox Security AI"
+DOCK_APPS = [
+    # key, tooltip, desktop ids, fallback command, window classes, picture
+    dict(key="files", tip="Files", ids=["thunar.desktop"], cmd=["thunar"], classes={"thunar"},
+         svg="folder", size=48, dx=0.4, dy=1.3),
+    dict(key="terminal", tip="Terminal", ids=["xfce4-terminal-emulator.desktop", "qterminal.desktop"],
+         cmd=["exo-open", "--launch", "TerminalEmulator"],
+         classes={"qterminal", "xfce4-terminal", "x-terminal-emulator", "xterm"}, svg="terminal", size=48, dy=0.8),
+    dict(key="firefox", tip="Firefox", ids=["firefox-esr.desktop", "firefox.desktop"], cmd=["firefox-esr"],
+         classes={"firefox-esr", "firefox", "navigator"},
+         files=[ICON_DIR + "/hicolor/128x128/apps/firefox-esr.png", ICON_DIR + "/hicolor/128x128/apps/firefox.png"],
+         names=["firefox-esr", "firefox"], size=44.6, dx=1.2, dy=1.0),
+    dict(key="code", tip="Code Editor", ids=["com.visualstudio.CodeOSS.desktop", "codium.desktop", "code.desktop"],
+         cmd=["codium"], classes={"vscodium", "codium", "code", "code-oss"},
+         files=[ICON_DIR + "/Papirus/64x64/apps/visual-studio-code.svg"],
+         names=["visual-studio-code", "vscodium"], size=45),
+    dict(key="wireshark", tip="Wireshark", ids=["org.wireshark.Wireshark.desktop", "wireshark.desktop"],
+         cmd=["wireshark"], classes={"wireshark", "org.wireshark.wireshark"},
+         svg="shark", size=43.5, dx=0.4, dy=1.6),
+    dict(key="burp", tip="Burp Suite", ids=["kali-burpsuite.desktop", "burpsuite.desktop"], cmd=["burpsuite"],
+         classes={"burp-startburp", "burpsuite", "burp"},
+         svg="bolt", size=48, dx=1.3, dy=0.6),
+    # Spectranox Security AI, opened with superuser rights (sudo) in its own terminal window
+    dict(key="ai", tip="Spectranox AI (superuser)", ids=[], ai=True, classes=set(),
+         cmd=["xfce4-terminal", "--role=" + AI_ROLE, "--title=" + AI_TITLE, "--icon=spectranox-shield",
+              "-e", "bash -lc 'sudo spectranox; exec bash'"],
+         files=[ICON_DIR + "/hicolor/scalable/apps/spectranox-shield.svg",
+                ICON_DIR + "/hicolor/256x256/apps/spectranox-shield.png", "/usr/share/pixmaps/spectranox-shield.png"],
+         names=["spectranox-shield"], size=47, dy=0.6),
+]
+
+
+class Dock(Surface):
+    def __init__(self, shell):
+        super().__init__(shell, Gdk.WindowTypeHint.DOCK, "spectranox-dock")
+        self.apps = []
+        for app in DOCK_APPS:
+            did = next((i for i in app["ids"] if have_desktop(i)), None)
+            if did or which(app["cmd"][0]) and app["key"] in ("files", "terminal", "ai"):
+                entry = dict(app)
+                entry["desktop"] = did
+                self.apps.append(entry)
+        self.revealed = False
+        self.away_since = None
+
+    def design_width(self):
+        return 154 + DOCK_STEP * (len(self.apps) - 1) + 106 + 49
+
+    def draw(self, cr, s):
+        w, h = self.geom[2], self.geom[3]
+        composited = self.get_screen().is_composited()
+        r = 17 * s
+        cr.set_source_rgba(0.075, 0.07, 0.07, 0.82 if composited else 1.0)
+        rounded(cr, 0.5, 0.5, w - 1, h - 1, r)
+        cr.fill_preserve()
+        cr.set_line_width(1.0)
+        cr.set_source_rgba(1, 1, 1, 0.23)
+        cr.stroke()
+        cy = 36.5 * s
+        dev = self.shell.dev_scale
+        running = self.shell.running_apps(self.apps)
+
+        def slot(cx, key, cb, tip, half=35):
+            if self.hover == key:
+                cr.set_source_rgba(1, 1, 1, 0.09)
+                rounded(cr, cx - 31 * s, cy - 30 * s, 62 * s, 60 * s, 12 * s)
+                cr.fill()
+            self.regions.append((cx - half * s, 0, 2 * half * s, h, key, cb, tip))
+
+        def separator(cx):
+            cr.set_source_rgba(1, 1, 1, 0.30)
+            cr.rectangle(round(cx), 19 * s, max(1.0, round(s)), 38.5 * s)
+            cr.fill()
+
+        gx = 51.5 * s
+        slot(gx, "grid", lambda ev, r_: run(["xfce4-appfinder"]), "Applications")
+        draw_svg(cr, "grid", gx, cy, 48 * s)
+        separator(102 * s)
+        last = 0
+        for i, app in enumerate(self.apps):
+            cx = (154.5 + DOCK_STEP * i) * s
+            last = cx
+            slot(cx, app["key"], lambda ev, r_, a=app: self.shell.activate_app(a, ev), app["tip"])
+            ix, iy = cx + app.get("dx", 0) * s, cy + app.get("dy", 0) * s
+            if "svg" in app:
+                draw_svg(cr, app["svg"], ix, iy, app["size"] * s)
+            else:
+                px = int(round(app["size"] * s * dev))
+                draw_pixbuf(cr, load_pixbuf(app["files"], app["names"], max(px, 96)), ix, iy, app["size"] * s, dev)
+            if (DEMO and app["key"] == "terminal") or (not DEMO and app["key"] in running):
+                cr.set_source_rgb(*BLUE)
+                rounded(cr, cx - 16.2 * s, 61.8 * s, 32.4 * s, 4 * s, 2 * s)
+                cr.fill()
+        separator(last + 53 * s)
+        tx = last + 106 * s
+        slot(tx, "trash", lambda ev, r_: run(["exo-open", "--launch", "FileManager", "trash:///"]), "Trash")
+        draw_svg(cr, "trash", tx + 0.6 * s, cy - 1.8 * s, 44 * s)
+
+        if not composited:
+            surf = cairo.ImageSurface(cairo.FORMAT_A1, w, h)
+            c2 = cairo.Context(surf)
+            rounded(c2, 0, 0, w, h, r)
+            c2.fill()
+            self.shape_combine_region(Gdk.cairo_region_create_from_surface(surf))
+        else:
+            self.shape_combine_region(None)
+
+
+# ----------------------------------------------------------------------------- shell
+
+CSS = b"""
+menu, .spx-popup {
+  background-color: #131316;
+  color: #f2f2f4;
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 9px;
+  padding: 6px 0;
+  font-family: Inter, Cantarell, sans-serif;
+  font-size: 10.5pt;
+}
+menu menuitem { padding: 6px 16px; min-height: 22px; }
+menu menuitem:hover { background-color: rgba(26,116,255,0.55); color: #ffffff; }
+menu menuitem:disabled { color: rgba(242,242,244,0.55); }
+menu separator { background-color: rgba(255,255,255,0.12); margin: 5px 0; min-height: 1px; }
+.spx-popup button { background-image: none; background-color: #222226; color: #f2f2f4;
+  border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; padding: 4px 10px; }
+.spx-popup button:checked { background-color: #1a74ff; }
+.spx-popup scale value { color: #f2f2f4; }
+tooltip { background-color: #131316; color: #f2f2f4; border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 6px; }
+tooltip label { color: #f2f2f4; font-family: Inter, Cantarell, sans-serif; }
+"""
+
+MENU_CATEGORIES = [
+    ("SkillsUprise", ("X-SkillsUprise",)),
+    ("Spectranox AI", ("X-Spectranox",)),
+    ("Information Gathering", ("X-Kali-01", "01-info-gathering")),
+    ("Vulnerability Analysis", ("02-vulnerability-analysis",)),
+    ("Web Applications", ("03-webapp-analysis",)),
+    ("Database Assessment", ("04-database-assessment",)),
+    ("Password Attacks", ("05-password-attacks",)),
+    ("Wireless Attacks", ("06-wireless-attacks",)),
+    ("Reverse Engineering", ("07-reverseengineering",)),
+    ("Exploitation Tools", ("08-exploitation-tools",)),
+    ("Sniffing & Spoofing", ("09-sniffing-spoofing",)),
+    ("Post Exploitation", ("10-post-exploitation",)),
+    ("Forensics", ("11-forensics",)),
+    ("Reporting Tools", ("12-reporting",)),
+    ("Social Engineering", ("13-social-engineering-tools",)),
+    ("Accessories", ("Utility",)),
+    ("Development", ("Development",)),
+    ("Graphics", ("Graphics",)),
+    ("Internet", ("Network",)),
+    ("Multimedia", ("AudioVideo", "Audio", "Video")),
+    ("Office", ("Office",)),
+    ("Settings", ("Settings",)),
+    ("System", ("System",)),
+]
+
+
+class Shell:
+    def __init__(self):
+        self.state = SystemState(self.on_state)
+        self.screen = Gdk.Screen.get_default()
+        self.display = Gdk.Display.get_default()
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(self.screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        Wnck.set_client_type(Wnck.ClientType.PAGER)
+        self.wnck = Wnck.Screen.get_default()
+        self.wnck.force_update()
+        self.s = 1.0
+        self.dev_scale = 1
+        self.mon = None
+        self._apps_menu = None
+        self._apps_menu_stamp = None
+        self.bar = TopBar(self)
+        self.clock = ClockWidget(self)
+        self.dock = Dock(self)
+        self.layout()
+        for win in (self.clock, self.bar, self.dock):
+            win.show_all()
+        self.layout()
+        self.screen.connect("size-changed", lambda *_a: self.layout())
+        self.screen.connect("monitors-changed", lambda *_a: self.layout())
+        self.screen.connect("composited-changed", lambda *_a: self.redraw_all())
+        for sig in ("active-workspace-changed", "workspace-created", "workspace-destroyed"):
+            self.wnck.connect(sig, lambda *_a: (self.bar.area.queue_draw(), self.check_dock()))
+        self.wnck.connect("window-opened", self.on_window_opened)
+        self.wnck.connect("window-closed", lambda *_a: self.windows_changed())
+        self.wnck.connect("active-window-changed", lambda *_a: self.windows_changed())
+        for win in self.wnck.get_windows():
+            self.watch_window(win)
+        self._minute = None
+        GLib.timeout_add(1000, self.tick)
+        GLib.timeout_add(220, self.check_dock)
+
+    # ---- layout
+    def layout(self):
+        mon = self.display.get_primary_monitor() or self.display.get_monitor(0)
+        geo = mon.get_geometry()
+        self.mon = geo
+        self.dev_scale = mon.get_scale_factor()
+        self.s = max(0.6, min(geo.height / DESIGN_H, geo.width / DESIGN_W))
+        s = self.s
+        bar_h = int(round(BAR_H * s))
+        self.bar.place(geo.x, geo.y, geo.width, bar_h)
+        cw = ClockWidget
+        self.clock.place(geo.x + cw.X0 * s, geo.y + cw.Y0 * s, cw.W * s, cw.H * s)
+        dw, dh = self.dock.design_width() * s, DOCK_H * s
+        self.dock.place(geo.x + (geo.width - dw) / 2.0, geo.y + geo.height - (DOCK_BOTTOM + DOCK_H) * s, dw, dh)
+        self.set_struts()
+        self.redraw_all()
+
+    def set_struts(self):
+        gdkwin = self.bar.get_window()
+        if gdkwin is None:
+            return
+        try:
+            xid = gdkwin.get_xid()
+        except Exception:
+            return
+        k = self.dev_scale
+        geo = self.mon
+        top = (geo.y + self.bar.geom[3]) * k
+        x0, x1 = geo.x * k, (geo.x + geo.width) * k - 1
+        XPROPS.set_cardinals(xid, "_NET_WM_STRUT", [0, 0, top, 0])
+        XPROPS.set_cardinals(xid, "_NET_WM_STRUT_PARTIAL", [0, 0, top, 0, 0, 0, 0, 0, x0, x1, 0, 0])
+
+    def redraw_all(self):
+        for win in (self.bar, self.clock, self.dock):
+            win.area.queue_draw()
+
+    def on_state(self, what):
+        if getattr(self, "dock", None) is None:      # still starting up
+            return False
+        if what == "fast":
+            self.clock.area.queue_draw()
+        self.bar.area.queue_draw()
+        return False
+
+    def tick(self):
+        minute = time.localtime().tm_min
+        if minute != self._minute:
+            self._minute = minute
+            self.clock.area.queue_draw()
+        return True
+
+    # ---- workspaces
+    def workspaces(self):
+        if DEMO:
+            return 4, 0
+        count = max(1, self.wnck.get_workspace_count())
+        active = self.wnck.get_active_workspace()
+        return count, (active.get_number() if active else 0)
+
+    def switch_workspace(self, n):
+        ws = self.wnck.get_workspace(n)
+        if ws is not None:
+            ws.activate(Gtk.get_current_event_time() or GdkX11.x11_get_server_time(self.bar.get_window()))
+
+    # ---- windows
+    def on_window_opened(self, _screen, win):
+        self.watch_window(win)
+        self.windows_changed()
+
+    def watch_window(self, win):
+        try:
+            win.connect("geometry-changed", lambda *_a: self.check_dock())
+            win.connect("state-changed", lambda *_a: self.check_dock())
+            win.connect("workspace-changed", lambda *_a: self.check_dock())
+        except Exception:
+            pass
+
+    def windows_changed(self):
+        self.dock.area.queue_draw()
+        self.check_dock()
+
+    def app_windows(self):
+        out = []
+        for win in self.wnck.get_windows_stacked():
+            try:
+                if win.is_skip_tasklist() or win.get_window_type() in (Wnck.WindowType.DESKTOP, Wnck.WindowType.DOCK):
+                    continue
+                out.append(win)
+            except Exception:
+                continue
+        return out
+
+    @staticmethod
+    def window_classes(win):
+        names = set()
+        for getter in (win.get_class_group_name, win.get_class_instance_name):
+            try:
+                value = getter()
+                if value:
+                    names.add(value.lower())
+            except Exception:
+                pass
+        return names
+
+    def app_matches(self, win, app):
+        """True when the window belongs to the dock entry."""
+        try:
+            is_ai = (win.get_role() or "") == AI_ROLE or (win.get_name() or "").startswith(AI_TITLE)
+        except Exception:
+            is_ai = False
+        if app.get("ai"):
+            return is_ai
+        return not is_ai and bool(self.window_classes(win) & app["classes"])
+
+    def running_apps(self, apps):
+        wins = self.app_windows()
+        return {app["key"] for app in apps if any(self.app_matches(w, app) for w in wins)}
+
+    def activate_app(self, app, ev):
+        wins = [w for w in self.app_windows() if self.app_matches(w, app)]
+        stamp = ev.time if ev is not None else Gtk.get_current_event_time()
+        if not wins or (ev is not None and ev.button == 2):
+            if app.get("desktop"):
+                launch_desktop(app["desktop"], app["cmd"])
+            else:
+                run(app["cmd"])
+            return
+        top = wins[-1]
+        if top.is_active():
+            top.minimize()
+            return
+        ws = top.get_workspace()
+        if ws is not None and ws != self.wnck.get_active_workspace():
+            ws.activate(stamp)
+        top.activate(stamp)
+
+    # ---- dock visibility: step aside when a window needs the space
+    def dock_blocked(self):
+        gx, gy, gw, gh = self.dock.geom
+        k = self.dev_scale
+        dx0, dy0, dx1, dy1 = gx * k, gy * k, (gx + gw) * k, (gy + gh) * k
+        active_ws = self.wnck.get_active_workspace()
+        for win in self.app_windows():
+            try:
+                if win.is_minimized():
+                    continue
+                if active_ws is not None and not win.is_visible_on_workspace(active_ws):
+                    continue
+                x, y, w, h = win.get_geometry()
+            except Exception:
+                continue
+            if x < dx1 and x + w > dx0 and y < dy1 and y + h > dy0:
+                return True
+        return False
+
+    def check_dock(self):
+        dock = self.dock
+        blocked = self.dock_blocked()
+        if not blocked:
+            dock.revealed = False
+            if not dock.get_visible():
+                dock.show()
+                dock.move(dock.geom[0], dock.geom[1])
+            return True
+        try:
+            _scr, px, py = self.display.get_default_seat().get_pointer().get_position()
+        except Exception:
+            return True
+        gx, gy, gw, gh = dock.geom
+        bottom = self.mon.y + self.mon.height
+        if dock.get_visible():
+            inside = gx - 24 <= px <= gx + gw + 24 and py >= gy - 24
+            if dock.revealed and inside:
+                dock.away_since = None
+            else:
+                now = time.monotonic()
+                if not dock.revealed:
+                    dock.hide()
+                elif dock.away_since is None:
+                    dock.away_since = now
+                elif now - dock.away_since > 0.6:
+                    dock.revealed = False
+                    dock.away_since = None
+                    dock.hide()
+        elif py >= bottom - 2 and gx <= px <= gx + gw:
+            dock.revealed = True
+            dock.away_since = None
+            dock.show()
+            dock.move(gx, gy)
+        return True
+
+    def desktop_running(self):
+        try:
+            for win in self.wnck.get_windows():
+                if win.get_window_type() == Wnck.WindowType.DESKTOP:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    # ---- applications menu (used only when the desktop's own menu is not available)
+    def apps_menu(self):
+        stamp = tuple(sorted((d, os.path.getmtime(d)) for d in
+                             [os.path.join(p, "applications") for p in
+                              list(GLib.get_system_data_dirs()) + [GLib.get_user_data_dir()]]
+                             if os.path.isdir(d)))
+        if self._apps_menu is not None and stamp == self._apps_menu_stamp:
+            return self._apps_menu
+        groups = {name: [] for name, _c in MENU_CATEGORIES}
+        other = []
+        for info in Gio.AppInfo.get_all():
+            try:
+                if not info.should_show():
+                    continue
+                cats = set(filter(None, (info.get_categories() or "").split(";")))
+                placed = False
+                for name, keys in MENU_CATEGORIES:
+                    if cats & set(keys):
+                        groups[name].append(info)
+                        placed = True
+                        break
+                if not placed:
+                    other.append(info)
+            except Exception:
+                continue
+        menu = Gtk.Menu()
+        menu.append(menu_item("Find Applications…", lambda: run(["xfce4-appfinder"])))
+        menu.append(Gtk.SeparatorMenuItem())
+        items = [(n, groups[n]) for n, _c in MENU_CATEGORIES] + [("Other", other)]
+        for name, infos in items:
+            if not infos:
+                continue
+            sub = Gtk.Menu()
+            for info in sorted(infos, key=lambda i: (i.get_display_name() or "").lower()):
+                sub.append(self.app_item(info))
+            parent = Gtk.MenuItem(label=name)
+            parent.set_submenu(sub)
+            menu.append(parent)
+        self._apps_menu, self._apps_menu_stamp = menu, stamp
+        return menu
+
+    def app_item(self, info):
+        item = Gtk.MenuItem()
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        image = Gtk.Image()
+        icon = info.get_icon()
+        if icon is not None:
+            image.set_from_gicon(icon, Gtk.IconSize.MENU)
+        image.set_pixel_size(18)
+        label = Gtk.Label(label=info.get_display_name(), xalign=0)
+        box.pack_start(image, False, False, 0)
+        box.pack_start(label, True, True, 0)
+        item.add(box)
+        item.connect("activate", lambda *_a: self.launch_info(info))
+        return item
+
+    def launch_info(self, info):
+        try:
+            info.launch([], self.display.get_app_launch_context())
+        except Exception:
+            pass
+
+    def show_about(self):
+        name, version = "Spectranox OS", ""
+        try:
+            with open("/etc/os-release", encoding="utf-8") as fh:
+                data = dict(line.strip().split("=", 1) for line in fh if "=" in line)
+            name = data.get("PRETTY_NAME", name).strip('"')
+            version = data.get("VERSION", "").strip('"')
+        except Exception:
+            pass
+        dlg = Gtk.AboutDialog()
+        dlg.set_program_name(name)
+        dlg.set_version(version)
+        dlg.set_logo_icon_name("spectranox-shield")
+        dlg.set_comments("Kernel %s" % os.uname().release)
+        dlg.connect("response", lambda d, _r: d.destroy())
+        dlg.present()
+
+
+def main():
+    GLib.set_prgname("spectranox-shell")
+    Shell()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<title>Spectranox — Remote Control</title>
+<!--
+  Production conversation page for the Spectranox website. Controls a signed-in user's own
+  Spectranox laptop from any browser, the way Claude Code's remote control does: the laptop does
+  the work; this page only shows the conversation and sends messages.
+
+  THE WEBSITE WIRES THIS (see REMOTE-CONTROL.md and SITE-API.md). With the person signed in, the
+  website's own server calls POST /site/v1/remote-token, then injects the answer + the Firebase web
+  config as a global BEFORE this file's script runs:
+
+      <script>
+        window.SPX_REMOTE = {
+          uid, customToken, db,                 // from /site/v1/remote-token
+          devices: [ { machine, name, last_seen, blocked }, ... ],
+          firebase: { apiKey, authDomain, projectId, databaseURL },   // the website's web config
+          account: "https://spectranox.in/securityos"                 // optional, for the footer link
+        };
+      </script>
+
+  No secret is stored in this file. The custom token is short-lived and scoped to this user's own
+  area; the page may read only remote/<uid> and write only the inbox. The user turns remote control
+  ON at the laptop first; a device shows online here when it has checked in within ~150 seconds.
+-->
+<style>
+:root{
+  --bg:#0a0f1a; --bg2:#0b1220; --panel:#111a2c; --panel2:#0d1626; --line:#223049; --line2:#1a2740;
+  --text:#e9eef9; --dim:#8aa0c2; --dim2:#61748f; --blue:#1D8FFF; --blue-ink:#0a2a52;
+  --ok:#2ecc71; --warn:#f0a500; --bad:#ff5c6c; --mono:ui-monospace,"JetBrains Mono",Consolas,monospace;
+  --sans:Inter,"Segoe UI",system-ui,sans-serif; --head:Sora,Inter,system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;font:15px/1.55 var(--sans);background:
+  radial-gradient(1200px 600px at 80% -10%,#10213f 0%,transparent 60%),var(--bg);
+  color:var(--text);display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+/* top bar */
+#top{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,var(--panel),var(--panel2));flex:none}
+#brand{font:700 17px/1 var(--head);letter-spacing:.3px;display:flex;align-items:center;gap:9px}
+#brand .mark{color:#cfd8e6}#brand .mark b{color:var(--blue);font-weight:800}
+#brand .tag{font:600 11px/1 var(--head);color:var(--dim);border:1px solid var(--line);border-radius:999px;
+  padding:4px 9px;letter-spacing:.6px;text-transform:uppercase}
+#menuBtn{display:none;margin-left:auto;background:transparent;border:1px solid var(--line);color:var(--text);
+  border-radius:9px;padding:7px 11px;cursor:pointer}
+#status{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim)}
+#status .pill{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:999px;
+  padding:5px 11px;background:var(--panel2)}
+.sdot{width:8px;height:8px;border-radius:50%;background:var(--dim2);flex:none}
+.sdot.ok{background:var(--ok)}.sdot.warn{background:var(--warn)}.sdot.bad{background:var(--bad)}
+.sdot.live{box-shadow:0 0 0 0 rgba(46,204,113,.6);animation:pulse 2.2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(46,204,113,.5)}70%{box-shadow:0 0 0 7px rgba(46,204,113,0)}100%{box-shadow:0 0 0 0 rgba(46,204,113,0)}}
+@media (prefers-reduced-motion:reduce){.sdot.live{animation:none}}
+
+/* shell */
+#shell{flex:1;display:flex;min-height:0}
+#side{width:300px;border-right:1px solid var(--line);background:var(--panel2);display:flex;flex-direction:column;min-height:0}
+.lbl{padding:14px 18px 6px;font-size:11px;color:var(--dim2);text-transform:uppercase;letter-spacing:.7px;
+  display:flex;align-items:center;justify-content:space-between}
+.lbl button{background:transparent;border:0;color:var(--blue);cursor:pointer;font-size:12px;font-weight:600}
+#devices,#list{overflow:auto}
+#list{flex:1}
+.row{padding:10px 16px;cursor:pointer;color:var(--dim);display:flex;align-items:center;gap:10px;border-left:2px solid transparent}
+.row:hover{background:#0b1324}.row.on{background:#0e1a30;color:var(--text);border-left-color:var(--blue)}
+.row .meta{min-width:0}.row .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .sub{font-size:12px;color:var(--dim2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:9px;height:9px;border-radius:50%;background:#45526b;flex:none}
+.dot.live{background:var(--ok)}
+.empty-side{padding:12px 16px;color:var(--dim2);font-size:13px}
+
+/* main */
+#main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:
+  radial-gradient(900px 500px at 70% -20%,#0e1b34 0%,transparent 55%),var(--bg2)}
+#head{padding:12px 20px;border-bottom:1px solid var(--line);color:var(--dim);font-size:13.5px;display:flex;gap:10px;align-items:center;flex:none}
+#head .hd-name{color:var(--text);font-weight:600}
+#banner{display:none;padding:9px 20px;font-size:13px;background:#2a1e0a;color:#ffe3a6;border-bottom:1px solid #3a2c12}
+#err{display:none;padding:11px 20px;background:#2a1414;color:#ffd9d9;border-bottom:1px solid #45201f;font-size:14px}
+#log{flex:1;overflow:auto;padding:22px clamp(14px,4vw,34px);display:flex;flex-direction:column;gap:16px;scroll-behavior:smooth}
+.center{margin:auto;text-align:center;color:var(--dim2);max-width:420px}
+.center h3{font:600 17px var(--head);color:var(--text);margin:0 0 6px}
+
+.msg{max-width:min(760px,92%);display:flex;flex-direction:column;gap:4px}
+.msg .who{font-size:11.5px;color:var(--dim2);letter-spacing:.2px}
+.msg.user{align-self:flex-end;align-items:flex-end}
+.msg.user .bub{background:linear-gradient(180deg,#2b96ff,#1D8FFF);color:#fff;border-radius:14px 14px 4px 14px;padding:10px 14px;box-shadow:0 2px 10px rgba(29,143,255,.25)}
+.msg.ai .bub{background:var(--panel);border:1px solid var(--line);border-radius:14px 14px 14px 4px;padding:10px 14px}
+.msg .bub{white-space:pre-wrap;word-wrap:break-word}
+.tool{max-width:min(760px,92%);font:12.5px/1.5 var(--mono);background:#071020;border:1px solid var(--line2);
+  border-radius:10px;overflow:hidden}
+.tool .thd{display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line2);color:var(--dim)}
+.tool .thd .t{color:var(--blue);font-weight:600}.tool .thd .a{color:var(--dim2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tool pre{margin:0;padding:10px 12px;white-space:pre-wrap;word-break:break-word;color:#c7d4e8;max-height:230px;overflow:auto}
+.note{align-self:center;color:var(--dim2);font-size:12.5px;font-style:italic}
+.ask{align-self:center;background:linear-gradient(180deg,#14223c,#111c33);border:1px solid var(--blue);
+  border-radius:14px;padding:15px 17px;max-width:min(640px,94%);box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.ask .tt{font-weight:700;margin-bottom:3px}.ask .cmd{font:12.5px var(--mono);color:#bcd2f0;word-break:break-word}
+.ask .why{color:var(--dim);font-size:13px;margin:7px 0 12px}
+.ask .btns{display:flex;gap:9px}
+.ask button{padding:9px 17px;border-radius:9px;border:0;cursor:pointer;font-weight:700}
+.allow{background:var(--ok);color:#042a12}.deny{background:#33425c;color:var(--text)}
+.ask .done{font-weight:700}.ask .done.y{color:var(--ok)}.ask .done.n{color:var(--dim)}
+.ts{font-size:10.5px;color:var(--dim2)}
+
+/* composer */
+#bar{border-top:1px solid var(--line);padding:12px clamp(12px,3vw,20px);display:flex;gap:10px;align-items:flex-end;background:var(--panel2);flex:none}
+#in{flex:1;resize:none;min-height:46px;max-height:160px;background:var(--bg);color:var(--text);border:1px solid var(--line);
+  border-radius:12px;padding:12px 14px;font:inherit;line-height:1.5}
+#in:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(29,143,255,.15)}
+#send{height:46px;padding:0 20px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;cursor:pointer;flex:none}
+#send:disabled{opacity:.45;cursor:default}
+#send.stop{background:var(--bad)}
+#foot{padding:7px clamp(12px,3vw,20px) 11px;font-size:11.5px;color:var(--dim2);background:var(--panel2);border-top:1px solid var(--line2);text-align:center}
+#foot a{color:var(--dim)}
+
+@media (max-width:760px){
+  #menuBtn{display:inline-block}#status{display:none}
+  #side{position:fixed;z-index:30;top:57px;bottom:0;left:0;transform:translateX(-102%);transition:transform .22s ease;box-shadow:12px 0 40px rgba(0,0,0,.5)}
+  body.nav #side{transform:none}
+  body.nav #scrim{display:block}
+  #scrim{display:none;position:fixed;inset:57px 0 0 0;background:rgba(0,0,0,.5);z-index:20}
+}
+</style></head>
+<body>
+<div id="top">
+  <div id="brand"><span class="mark">SPECTRANOX <b>Remote</b></span><span class="tag">Beta</span></div>
+  <button id="menuBtn" aria-label="Show devices and conversations">Devices</button>
+  <div id="status" aria-live="polite"><span class="pill"><span class="sdot" id="sdot"></span><span id="stxt">Connecting…</span></span></div>
+</div>
+<div id="shell">
+  <div id="scrim"></div>
+  <aside id="side" aria-label="Devices and conversations">
+    <div class="lbl">Your devices</div>
+    <div id="devices"></div>
+    <div class="lbl">Conversations <button id="newConv" title="Start a new conversation">+ New</button></div>
+    <div id="list"></div>
+  </aside>
+  <main id="main">
+    <div id="err" role="alert"></div>
+    <div id="banner" role="status"></div>
+    <div id="head"><span id="headText">Pick a device, then a conversation — or type below to start one.</span></div>
+    <div id="log"><div class="center"><h3>Choose a device</h3><div>Pick one of your laptops on the left to see its conversations and send commands.</div></div></div>
+    <div id="bar">
+      <textarea id="in" rows="1" placeholder="Send a command to this laptop…  (Enter to send, Shift+Enter for a new line)" aria-label="Message to the laptop"></textarea>
+      <button id="send" disabled>Send</button>
+    </div>
+    <div id="foot">The laptop does the work; this page only shows the conversation and sends messages. Risky steps need your <b>Allow</b>. Your conversations are saved to your account and only you can read them.</div>
+  </main>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+<script>
+(function(){
+  const R = window.SPX_REMOTE;
+  const $ = s => document.querySelector(s);
+  const el = (t,c,x)=>{const e=document.createElement(t); if(c)e.className=c; if(x!=null)e.textContent=x; return e;};
+  const esc = t => { const d=document.createElement("div"); d.textContent=t==null?"":t; return d.innerHTML; };
+
+  function setStatus(kind, text){ const d=$("#sdot"); d.className="sdot "+(kind||""); $("#stxt").textContent=text; }
+  function fail(t){ const e=$("#err"); e.textContent=t; e.style.display="block"; setStatus("bad","Not connected"); }
+  function banner(t){ const b=$("#banner"); if(!t){b.style.display="none";return;} b.textContent=t; b.style.display="block"; }
+
+  if(!R || !R.firebase || !R.customToken){
+    fail("This page was not set up correctly. Please open it from your account on the Spectranox website.");
+    return;
+  }
+
+  firebase.initializeApp(R.firebase);
+  // In a sandboxed iframe the Realtime Database silently falls back to long-polling and never
+  // connects while the UI still reads "Connected" — force WebSockets so a failure is a real failure.
+  try { firebase.database.INTERNAL && firebase.database.INTERNAL.forceWebSockets && firebase.database.INTERNAL.forceWebSockets(); } catch(e){}
+  const auth = firebase.auth(), db = firebase.database();
+  try { db.INTERNAL && db.INTERNAL.forceWebSockets && db.INTERNAL.forceWebSockets(); } catch(e){}
+  const ONLINE = 150;                       // seconds a device stays "online" after a check-in
+  let machine=null, sid=null, refs=[], seenAsk={}, tick=null, working=false;
+  function setWorking(w){ working=w; const b=$("#send"); if(!machine){b.textContent="Send";b.classList.remove("stop");return;}
+    b.textContent=w?"Stop":"Send"; b.classList.toggle("stop",w); }
+
+  const path = p => db.ref("spectranox/remote/"+R.uid+"/"+p);
+  function ago(sec){ if(!sec) return ""; const d=Math.max(0,Date.now()/1000-sec);
+    if(d<60) return "just now"; if(d<3600) return Math.floor(d/60)+" min ago";
+    if(d<86400) return Math.floor(d/3600)+" h ago"; return Math.floor(d/86400)+" d ago"; }
+  function clockOf(sec){ if(!sec) return ""; const d=new Date(sec*1000);
+    return d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
+  function online(dev){ return dev && dev.on!==false && dev.seen && (Date.now()/1000 - dev.seen) < ONLINE; }
+
+  setStatus("warn","Connecting…");
+  auth.signInWithCustomToken(R.customToken).then(start).catch(()=>{
+    fail("Could not connect to your account. Please sign in again on the website and reopen this page.");
+  });
+
+  function start(){
+    setStatus("ok","Connected");
+    renderDevices();
+    path("devices").on("value", s => { window._devs = s.val()||{}; renderDevices(); });
+    if(tick) clearInterval(tick);
+    tick = setInterval(renderDevices, 20000);           // refresh "online" + "last seen"
+  }
+
+  function renderDevices(){
+    const live = window._devs || {};
+    const box = $("#devices"); box.innerHTML="";
+    const list = (R.devices||[]).slice();
+    Object.keys(live).forEach(m => { if(!list.find(d=>d.machine===m)) list.push({machine:m, name:"Laptop"}); });
+    if(!list.length){ box.appendChild(el("div","empty-side","No devices yet. Turn on remote control in Spectranox on your laptop.")); return; }
+    let anyOnline=false;
+    list.forEach(d=>{
+      const dev = live[d.machine]||{}; const up=online(dev); anyOnline=anyOnline||up;
+      const row=el("div","row"+(d.machine===machine?" on":"")); row.tabIndex=0; row.setAttribute("role","button");
+      const dot=el("span","dot"+(up?" live":"")); const meta=el("div","meta");
+      meta.appendChild(el("div","nm",dev.name||d.name||"Laptop"));
+      meta.appendChild(el("div","sub", up?"Online":(dev.seen?("Last seen "+ago(dev.seen)):"Offline")));
+      row.appendChild(dot); row.appendChild(meta);
+      const pick=()=>{ pickDevice(d.machine); document.body.classList.remove("nav"); };
+      row.onclick=pick; row.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){e.preventDefault();pick();} };
+      box.appendChild(row);
+    });
+    if(machine && !online(live[machine])) banner("This laptop is offline right now. Turn it back on soon — a message left waiting more than about 10 minutes is dropped.");
+    else if(machine) banner("");
+  }
+
+  function clearRefs(){ refs.forEach(r=>r.off()); refs=[]; }
+
+  function pickDevice(m){
+    machine=m; sid=null; seenAsk={};
+    renderDevices();
+    const dev=(window._devs||{})[m]||{};
+    $("#headText").innerHTML='<span class="hd-name">'+esc(dev.name||"Laptop")+'</span> — your messages run here with the same approvals as on the device.';
+    $("#list").innerHTML="";
+    $("#log").innerHTML='<div class="center"><h3>Pick a conversation</h3><div>Choose one on the left, or just type below to start a new one.</div></div>';
+    $("#send").disabled=false; setWorking(false); $("#in").focus();
+    clearRefs();
+    const r = path("sessions/"+m);
+    r.on("value", s=>renderSessions(s.val()||{}));
+    refs.push(r);
+    const dr = path("done/"+m);                 // the laptop marks a request finished here
+    dr.on("child_added", ()=>setWorking(false));
+    refs.push(dr);
+  }
+
+  function renderSessions(map){
+    const rows = Object.keys(map).map(k=>Object.assign({sid:k}, map[k].meta||{}))
+      .sort((a,b)=>(b.updated||0)-(a.updated||0));
+    const l=$("#list"); l.innerHTML="";
+    if(!rows.length){ l.appendChild(el("div","empty-side","No conversations yet. Type below to start one.")); return; }
+    rows.forEach(s=>{
+      const row=el("div","row"+(s.sid===sid?" on":"")); row.tabIndex=0; row.setAttribute("role","button"); row.dataset.sid=s.sid;
+      const meta=el("div","meta"); meta.appendChild(el("div","nm",s.title||"New conversation"));
+      if(s.updated) meta.appendChild(el("div","sub",ago(s.updated)));
+      row.appendChild(meta);
+      const open=()=>{ openSession(s.sid); document.body.classList.remove("nav"); };
+      row.onclick=open; row.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){e.preventDefault();open();} };
+      l.appendChild(row);
+    });
+  }
+
+  function openSession(id){
+    sid=id; seenAsk={}; $("#log").innerHTML="";
+    document.querySelectorAll("#list .row").forEach(e=>e.classList.toggle("on", e.dataset.sid===id));
+    const r = path("sessions/"+machine+"/"+id+"/items");
+    r.off(); r.on("child_added", s=>render(s.val()));
+    refs.push(r);
+  }
+
+  function atBottom(){ const l=$("#log"); return l.scrollHeight - l.scrollTop - l.clientHeight < 80; }
+  function row(cls){ const stick=atBottom(); const d=el("div",cls); $("#log").appendChild(d); if(stick) $("#log").scrollTop=1e9; return d; }
+
+  function render(it){
+    if(!it) return;
+    if(it.t==="user"){ const d=row("msg user");
+      d.appendChild(el("div","who","You"+(it.from==="remote"?" · from here":"")));
+      d.appendChild(el("div","bub",it.text||"")); if(it.ts) d.appendChild(el("div","ts",clockOf(it.ts))); }
+    else if(it.t==="ai"){ setWorking(false); const d=row("msg ai");
+      d.appendChild(el("div","who","Spectranox AI"));
+      d.appendChild(el("div","bub",it.text||"")); if(it.ts) d.appendChild(el("div","ts",clockOf(it.ts))); }
+    else if(it.t==="tool"){ const d=row("tool");
+      const hd=el("div","thd"); hd.appendChild(el("span","t",it.name||"tool")); hd.appendChild(el("span","a",it.args||""));
+      d.appendChild(hd); const pre=el("pre"); pre.textContent=it.text||""; d.appendChild(pre); }
+    else if(it.t==="note"){ row("note").textContent=it.text||""; }
+    else if(it.t==="ask"){
+      if(seenAsk[it.ask]) return; seenAsk[it.ask]="open";
+      const d=row("ask"); d.dataset.ask=it.ask;
+      d.appendChild(el("div","tt","Allow this action?"));
+      d.appendChild(el("div","cmd",(it.name||"")+" "+(it.args||"")));
+      d.appendChild(el("div","why",it.why||"This step needs your permission."));
+      const btns=el("div","btns");
+      const y=el("button","allow","Allow"), n=el("button","deny","Deny");
+      y.onclick=()=>answer(it.ask,true); n.onclick=()=>answer(it.ask,false);
+      btns.appendChild(y); btns.appendChild(n); d.appendChild(btns);
+    }
+    else if(it.t==="answer"){
+      const d=document.querySelector('.ask[data-ask="'+it.ask+'"]');
+      if(d){ const b=d.querySelector(".btns"); if(b) b.remove();
+        const s=el("div","done "+(it.allow?"y":"n"), it.allow?"✓ Allowed":"✗ Denied"); d.appendChild(s); }
+      seenAsk[it.ask]="done";
+    }
+  }
+
+  function cid(){ return String(Date.now()).padStart(13,"0")+"-"+Array.from(crypto.getRandomValues(new Uint8Array(4))).map(b=>b.toString(16).padStart(2,"0")).join(""); }
+  function post(msg){ if(!machine) return Promise.resolve();
+    return path("inbox/"+machine+"/"+cid()).set(Object.assign({ts:Math.floor(Date.now()/1000)}, msg)); }
+  function answer(ask,allow){ post({k:"answer", sid:sid||"", ask:ask, allow:allow}); }
+
+  function send(){
+    const t=$("#in").value.trim(); if(!t||!machine) return;
+    $("#in").value=""; autogrow(); setWorking(true);
+    post({k:"say", sid:sid||"new", text:t}).catch(()=>{ setWorking(false); banner("Could not send that just now. Check your connection and try again."); });
+  }
+  function autogrow(){ const i=$("#in"); i.style.height="auto"; i.style.height=Math.min(160,i.scrollHeight)+"px"; }
+  $("#send").onclick=()=>{ if(working){ post({k:"stop", sid:sid||""}); setWorking(false); } else send(); };
+  $("#in").addEventListener("input",autogrow);
+  $("#in").addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); send(); }});
+  $("#newConv").onclick=()=>{ if(!machine){banner("Pick a device first.");return;} sid=null; $("#log").innerHTML='<div class="center"><h3>New conversation</h3><div>Type your first command below.</div></div>'; $("#in").focus(); };
+  $("#menuBtn").onclick=()=>document.body.classList.toggle("nav");
+  $("#scrim").onclick=()=>document.body.classList.remove("nav");
+})();
+</script>
+</body></html>

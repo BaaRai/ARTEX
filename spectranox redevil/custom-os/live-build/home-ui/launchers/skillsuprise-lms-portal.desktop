@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Skills Uprise LMS portal
+GenericName=Learning portal
+Comment=Open the Skills Uprise learning portal in the browser
+Exec=exo-open --launch WebBrowser https://skillsuprise.com/lms
+TryExec=exo-open
+Icon=skillsuprise
+X-Spectranox-IconFallback=spectranox-shield;web-browser;
+Terminal=false
+Categories=Network;X-SkillsUprise;
+Keywords=skillsuprise;lms;learning;courses;training;portal;

@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spectranox Security OS: admin panel</title>
+<style>
+:root{
+  --bg:#00020e; --side:#04071a; --card:#0a0f26; --card2:#0f1634; --line:#1c2650; --text:#f2f5ff; --dim:#9aa6cf;
+  --blue:#0a3cff; --blue2:#3d66ff; --cyan:#19d3da; --red:#ff4d5e; --amber:#ffb020; --green:#2fd27a;
+  --r:10px; --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:232px 1fr;min-height:100%}
+.side{background:var(--side);border-right:1px solid var(--line);padding:18px 12px;position:sticky;top:0;height:100vh;overflow:auto}
+.brand{padding:4px 10px 16px}
+.brand b{display:block;letter-spacing:.2em;font-size:17px}
+.brand b i{font-style:normal;color:var(--blue2)}
+.brand span{display:block;color:var(--dim);font-size:11px;letter-spacing:.28em;margin-top:3px}
+.nav button{display:block;width:100%;text-align:left;background:none;border:0;padding:9px 12px;border-radius:8px;cursor:pointer;color:var(--dim);margin:1px 0}
+.nav button:hover{background:var(--card);color:var(--text)}
+.nav button.on{background:var(--blue);color:#fff}
+.nav .sep{height:1px;background:var(--line);margin:10px 6px}
+.main{padding:22px 28px 60px;min-width:0}
+h1{font-size:24px;margin:0 0 4px}
+.sub{color:var(--dim);margin:0 0 18px;max-width:860px}
+h2{font-size:16px;margin:0 0 12px}
+.banner{border:1px solid var(--line);border-left-width:4px;border-radius:var(--r);padding:10px 14px;margin:0 0 18px;background:var(--card)}
+.banner.export{border-left-color:var(--amber)} .banner.live{border-left-color:var(--green)}
+.banner.test{border-left-color:var(--cyan)} .banner.bad{border-left-color:var(--red)}
+.banner b{margin-right:6px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;min-width:0}
+.card.wide{grid-column:1/-1}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.stat b{display:block;font-size:24px} .stat span{color:var(--dim);font-size:13px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+tr.pick{cursor:pointer} tr.pick:hover td{background:var(--card2)} tr.sel td{background:#101b4a}
+.scroll{overflow:auto}
+.mono{font-family:var(--mono);font-size:13px} td.mono{white-space:nowrap}
+.pill{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.pill.ok{color:var(--green);border-color:#1f6a45} .pill.warn{color:var(--amber);border-color:#7a5a16}
+.pill.bad{color:var(--red);border-color:#7c2a35} .pill.blue{color:#9db3ff;border-color:#2a3f9c}
+label{display:block;color:var(--dim);font-size:13px;margin:10px 0 4px}
+input[type=text],input[type=number],input[type=date],select,textarea{width:100%;background:#050a1e;border:1px solid var(--line);border-radius:8px;padding:8px 10px;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--blue2)}
+textarea{min-height:84px;resize:vertical}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
+.row>*{flex:1 1 120px;min-width:0} .row>.fit{flex:0 0 auto} .row>button.fit{margin-top:33px} .row>label.fit{margin-top:6px}
+.check{display:flex;gap:8px;align-items:center;color:var(--text);margin:10px 0 0}
+.check input{width:16px;height:16px}
+.btn{background:var(--blue);border:0;color:#fff;border-radius:8px;padding:8px 14px;cursor:pointer;font-weight:600;white-space:nowrap}
+.btn:hover{background:var(--blue2)} .btn:disabled{opacity:.5;cursor:default}
+.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--text);font-weight:500}
+.btn.ghost:hover{background:var(--card2)}
+.btn.danger{background:transparent;border:1px solid #7c2a35;color:var(--red)} .btn.danger:hover{background:#2a0d14}
+.btn.small{padding:4px 10px;font-size:13px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:2px 4px 2px 10px;font-family:var(--mono);font-size:13px}
+.chip button{background:none;border:0;color:var(--dim);cursor:pointer;border-radius:99px;width:20px;height:20px;line-height:1}
+.chip button:hover{background:#2a0d14;color:var(--red)}
+.empty{color:var(--dim);font-style:italic;padding:6px 0}
+pre:empty{display:none}
+pre{background:#030616;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-family:var(--mono);font-size:13px;white-space:pre-wrap;word-break:break-word;margin:8px 0 0;max-height:420px}
+.help{color:var(--dim);font-size:13px;margin:6px 0 0}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:4px 12px} .kv span{color:var(--dim)} .kv>div{min-width:0;overflow-wrap:anywhere}
+.modal{position:fixed;inset:0;background:rgba(0,2,14,.78);display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
+.modal.on{display:flex}
+.dialog{background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(760px,100%);max-height:90vh;overflow:auto;padding:20px}
+.dialog h2{font-size:18px}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--card2);border:1px solid var(--line);border-left:4px solid var(--green);border-radius:10px;padding:10px 14px;max-width:420px;display:none;z-index:20}
+.toast.bad{border-left-color:var(--red)} .toast.on{display:block}
+@media (max-width:820px){.app{grid-template-columns:1fr}.side{position:static;height:auto}.main{padding:16px}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><b>SPECTRA<i>NOX</i></b><span>ADMIN PANEL</span></div>
+    <nav class="nav" id="nav"></nav>
+  </aside>
+  <main class="main" id="main"></main>
+</div>
+<div class="modal" id="modal"><div class="dialog" id="dialog"></div></div>
+<div class="toast" id="toast"></div>
+<script>
+"use strict";
+const TOKEN = "__PANEL_TOKEN__";
+const PAGES = [
+  ["overview", "Overview"], ["licenses", "Licenses"], ["policy", "Scan targets"], ["notices", "Notices"],
+  ["models", "AI models"], ["updates", "OS updates & links"], ["settings", "Addresses & switches"],
+  ["reports", "Device reports"], null, ["console", "Console & history"],
+];
+const FEATURES = ["ai.offline", "ai.local_server", "ai.byo", "ai.cloud", "ai.cap_custom_local", "models.download", "ctf", "updates"];
+const TIERS = ["1.5b", "2b", "4b", "8b", "16b", "24b", "48b", "72b", "92b"];
+const S = { state: null, page: "overview", sel: null, filter: "" };
+
+// ---- small helpers -------------------------------------------------------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else if (k === "checked" || k === "disabled" || k === "selected") el[k] = !!v;
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $ = (id) => document.getElementById(id);
+function field(label, input, help) { return h("div", {}, h("label", {}, label), input, help ? h("div", { class: "help" }, help) : null); }
+function text(ph, value) { return h("input", { type: "text", placeholder: ph || "", value: value || "", spellcheck: "false", autocomplete: "off" }); }
+function select(options, value) {
+  const el = h("select", {});
+  for (const o of options) { const [v, t] = Array.isArray(o) ? o : [o, o]; el.append(h("option", { value: v, selected: v === value }, t)); }
+  return el;
+}
+function when(t) { return String(t || "").replace("T", " ").replace(/(:\d\d)?Z$/, ""); }
+function win(p) { return String(p || "").replace(/^\/build\//, "C:\\SpectranoxOS-Build\\").replace(/\//g, "\\"); }
+function words(s) { return String(s || "").split(/[\s,]+/).filter(Boolean); }
+function quote(a) { return /^[A-Za-z0-9_\-.,:=\/@*+]+$/.test(a) ? a : '"' + a.replace(/"/g, '\\"') + '"'; }
+function line(argv) { return "spectranox-admin " + argv.map(quote).join(" "); }
+function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.className = "toast on" + (bad ? " bad" : ""); clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "toast", 5200); }
+
+async function api(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Panel-Token": TOKEN }, body: JSON.stringify(body || {}) });
+  let data; try { data = await res.json(); } catch (e) { data = { error: "the panel server gave no answer" }; }
+  if (!res.ok && !data.error) data.error = "request failed (" + res.status + ")";
+  return data;
+}
+async function refresh(quiet) {
+  const data = await api("/api/state").catch(() => ({ error: "the panel server is not running: start panel.py again" }));
+  if (data.error && !data.mode) { S.state = { fatal: data.error }; } else { S.state = data; }
+  render();
+  if (!quiet && data.errors && data.errors.length) toast(data.errors[0], true);
+}
+
+// ---- dialogs: every change is shown before it is made ---------------------
+function closeModal() { $("modal").className = "modal"; $("dialog").replaceChildren(); }
+function openModal(...kids) { $("dialog").replaceChildren(...kids.filter(k => k instanceof Node)); $("modal").className = "modal on"; }
+
+/** Ask, show what the console would write, then run. opts: {title, note, danger, preview:false} */
+async function change(argv, opts) {
+  opts = opts || {};
+  const out = h("pre", {}, opts.preview === false ? "(no preview for this command)" : "checking what this would write...");
+  const apply = h("button", { class: "btn" + (opts.danger ? " danger" : ""), disabled: opts.preview !== false }, opts.danger ? "Yes, do it" : "Apply");
+  const cancel = h("button", { class: "btn ghost", onclick: closeModal }, "Cancel");
+  openModal(h("h2", {}, opts.title || "Confirm this change"),
+    opts.note ? h("p", { class: "sub" }, opts.note) : null,
+    h("label", {}, "Command"), h("pre", {}, line(argv)),
+    h("label", {}, "What it would write"), out, h("div", { class: "acts" }, apply, cancel));
+  if (opts.preview !== false) {
+    const dry = await api("/api/run", { argv, dry: true });
+    if (dry.error) { out.textContent = dry.error; return; }
+    out.textContent = dry.out || "(nothing printed)";
+    if (dry.code !== 0) { out.textContent += "\n\nThe console refused this (status " + dry.code + "). Nothing was changed."; return; }
+    apply.disabled = false;
+  }
+  apply.addEventListener("click", async () => {
+    apply.disabled = true; cancel.disabled = true; apply.textContent = "Working...";
+    const res = await api("/api/run", { argv });
+    const ok = !res.error && res.code === 0;
+    openModal(h("h2", {}, ok ? "Done" : "Not done"), h("label", {}, "Command"), h("pre", {}, line(argv)),
+      h("label", {}, "The console's answer"), h("pre", {}, res.error || res.out || "(nothing printed)"),
+      ok && S.state.mode === "export" ? h("p", { class: "help" }, "Export mode: this is saved in the import files, not yet in the live database.") : null,
+      h("div", { class: "acts" }, h("button", { class: "btn", onclick: closeModal }, "Close")));
+    await refresh(true);
+    if (ok && opts.after) opts.after(res);
+  });
+}
+/** Run a command that only reads, and put its text into `into`. */
+async function read(argv, into) {
+  into.textContent = "reading...";
+  const res = await api("/api/run", { argv });
+  into.textContent = res.error || ((res.out || "(nothing)") + (res.code ? "\n(status " + res.code + ")" : ""));
+}
+
+// ---- data helpers ---------------------------------------------------------
+function licState(rec) {
+  if (rec.revoked) return ["revoked", "bad"];
+  if (rec.status === "suspended") return ["suspended", "warn"];
+  if (rec.expires && rec.expires < new Date().toISOString().slice(0, 10)) return ["expired", "bad"];
+  if ((rec.plan || {}).status === "cancelled" || rec.status === "cancelled") return ["cancelled", "warn"];
+  return ["active", "ok"];
+}
+function credits(h_, rec) {
+  const live = (S.state.licenses || {})[h_];
+  const c = (live && live.credits) || rec.credits || {};
+  return typeof c.balance === "number" ? c.balance : 0;
+}
+function sortedLedger() {
+  return Object.entries(S.state.ledger || {}).sort((a, b) => String(b[1].created || "").localeCompare(String(a[1].created || "")));
+}
+
+// ---- pages ---------------------------------------------------------------
+function banner() {
+  const st = S.state;
+  if (st.fatal) return h("div", { class: "banner bad" }, h("b", {}, "The console cannot be reached."), st.fatal);
+  const loop = /^http:\/\/(127\.0\.0\.1|localhost)/.test(st.db_url || "");
+  if (st.mode === "export") return h("div", { class: "banner export" }, h("b", {}, "Export mode."),
+    "Changes are saved to files and are NOT sent to the live database. To make them live, load the files in ",
+    h("span", { class: "mono" }, win(st.export_dir)), " with the Firebase console's Import JSON, or add a service-account key (Overview explains).");
+  if (loop) return h("div", { class: "banner test" }, h("b", {}, "Test database."), "Connected to " + st.db_url + ". Nothing here reaches real machines.");
+  if (st.mode === "live") return h("div", { class: "banner live" }, h("b", {}, "Live."), "Changes go straight to " + st.db_url + " and reach machines within seconds.");
+  return h("div", { class: "banner bad" }, h("b", {}, "Read only."), "No credentials: the console can read public data but cannot write.");
+}
+
+function pageOverview() {
+  const st = S.state, led = Object.values(st.ledger || {});
+  const count = (f) => led.filter(f).length;
+  const stats = h("div", { class: "stats" },
+    ...[["Licenses", led.length], ["Active", count(r => licState(r)[0] === "active")], ["Suspended", count(r => licState(r)[0] === "suspended")],
+       ["Revoked", count(r => r.revoked)], ["Notices", Object.keys(st.notices || {}).length],
+       ["AI models", Object.keys(((st.catalog || {}).body || {}).models || {}).length]].map(([t, n]) => h("div", { class: "stat" }, h("b", {}, n), h("span", {}, t))));
+  const byEd = h("table", {}, h("tr", {}, h("th", {}, "Edition"), h("th", {}, "Largest model"), h("th", {}, "Devices"), h("th", {}, "Licenses")),
+    ...Object.entries(st.editions || {}).map(([id, e]) => h("tr", {}, h("td", {}, e.label || id), h("td", {}, String(e.max_tier || "").toUpperCase()), h("td", {}, e.max_devices), h("td", {}, count(r => (r.edition || "student") === id)))));
+  const out = h("pre", {}, "Press a button.");
+  const force = h("input", { type: "checkbox" });
+  return [h("h1", {}, "Overview"), h("p", { class: "sub" }, "Everything Spectranox Security OS reads after it has shipped is managed from here. Every change is shown to you before it is made."),
+    stats,
+    h("div", { class: "grid" },
+      h("div", { class: "card" }, h("h2", {}, "Connection"), h("div", { class: "kv" },
+        h("span", {}, "Database"), h("div", { class: "mono" }, st.db_url || "-"),
+        h("span", {}, "Writes"), h("div", {}, st.where || st.mode),
+        h("span", {}, "Signing key"), h("div", { class: "mono" }, st.fingerprint ? "sha256:" + st.fingerprint : "not found"),
+        h("span", {}, "Key folder"), h("div", { class: "mono" }, win(st.keydir) || "-")),
+        st.mode === "export" ? h("p", { class: "help" }, "To go live: in the Firebase console open Project settings, Service accounts, generate a new private key, and save it as C:\\SpectranoxOS-Build\\keys\\service-account.json. Then start the panel again.") : null),
+      h("div", { class: "card" }, h("h2", {}, "Editions"), byEd),
+      h("div", { class: "card" }, h("h2", {}, "Published versions"),
+        Object.keys(st.rev || {}).length ? h("div", { class: "kv" }, ...Object.entries(st.rev).flatMap(([k, v]) => [h("span", {}, k), h("div", {}, "revision " + v)]))
+          : h("div", { class: "empty" }, "Nothing published yet. Use \"First set-up\" to publish the first config and an empty model list."),
+        h("label", { class: "check" }, force, "Replace an existing config with the defaults"),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: () => change(force.checked ? ["init", "--force"] : ["init"], { title: "First set-up", note: "Signs and publishes the first config, an empty model list and the revision map.", danger: force.checked }) }, "First set-up"))),
+      h("div", { class: "card wide" }, h("h2", {}, "Checks"),
+        h("div", { class: "acts" },
+          h("button", { class: "btn ghost", onclick: () => read(["doctor"], out) }, "Check the database rules from outside"),
+          h("button", { class: "btn ghost", onclick: () => read(["rules", "print"], out) }, "Show the database rules")),
+        h("p", { class: "help" }, "The rules check writes and removes random probe records in the live database; it cannot run in export mode."), out))];
+}
+
+function policyEditor(scope, pol, title, help) {
+  pol = pol || {};
+  const base = ["policy", ...scope];
+  const mode = select([["open", "open: anything may be scanned"], ["blocklist", "blocklist: anything but the block list"], ["allowlist", "allowlist: only the allow list"]], pol.mode || "open");
+  const enf = select([["ai", "ai: the AI assistant only"], ["tools", "tools: also scanning tools in a terminal"], ["network", "network: also the machine's firewall"]], pol.enforcement || "ai");
+  const priv = h("input", { type: "checkbox", checked: pol.allow_private !== false });
+  const rep = h("input", { type: "checkbox", checked: !!pol.report_violations });
+  const note = text("Shown to the user, for example: scan only the client site in your letter", pol.note);
+  const list = (name) => {
+    const add = text("example.com  *.example.com  =host.example.com  10.0.0.0/8");
+    const items = pol[name] || [];
+    return h("div", {}, h("label", {}, name === "allow" ? "Allow list" : "Block list (always wins)"),
+      items.length ? h("div", { class: "chips" }, ...items.map(r => h("span", { class: "chip" }, r, h("button", { title: "Remove", onclick: () => change([...base, name, "remove", r]) }, "\u00d7")))) : h("div", { class: "empty" }, "empty"),
+      h("div", { class: "row" }, add, h("button", { class: "btn fit", onclick: () => { const w = words(add.value); if (!w.length) return toast("Type at least one site or address.", true); change([...base, name, "add", ...w]); } }, "Add")));
+  };
+  return h("div", { class: "card wide" }, h("h2", {}, title), help ? h("p", { class: "help" }, help) : null,
+    h("div", { class: "row" }, field("Mode", mode), h("button", { class: "btn fit", onclick: () => change([...base, "mode", mode.value]) }, "Set mode")),
+    list("allow"), list("block"),
+    h("div", { class: "row" }, field("How deep it is enforced", enf), field("Note to the user", note)),
+    h("label", { class: "check" }, priv, "Keep the user's own lab network reachable in allowlist mode"),
+    h("label", { class: "check" }, rep, "Report every refused attempt to me"),
+    h("div", { class: "acts" },
+      h("button", { class: "btn", onclick: () => { const a = [...base, "set", "enforcement=" + enf.value, "allow_private=" + priv.checked, "report_violations=" + rep.checked]; if (note.value.trim()) a.push("note=" + note.value.trim()); change(a); } }, "Save these settings"),
+      h("button", { class: "btn danger", onclick: () => change([...base, "clear"], { danger: true, title: "Remove this policy" }) }, "Remove the policy")),
+    h("p", { class: "help" }, "Revision " + (pol.rev || 0) + ". A user with administrator rights on their own machine can remove a local restriction; reports and revoking the license are the real protection."));
+}
+function pagePolicy() {
+  return [h("h1", {}, "Scan targets"), h("p", { class: "sub" }, "Which sites and addresses machines may scan. This is the policy for every machine; a license can have its own on top of it (open the license under Licenses)."),
+    h("div", { class: "grid" }, policyEditor(["global"], S.state.policy, "Policy for every machine"))];
+}
+
+function pageLicenses() {
+  const st = S.state, ed = st.choices ? st.choices.editions : ["student", "security", "enterprise"];
+  // new
+  const nCount = h("input", { type: "number", min: "1", max: "500", value: "1" }), nEd = select(ed, "student");
+  const nCred = h("input", { type: "number", min: "0", placeholder: "0" }), nDev = h("input", { type: "number", min: "1", placeholder: "edition's default" });
+  const nExp = h("input", { type: "date" }), nLabel = text("order number or customer, for your records");
+  const create = () => {
+    const a = ["license", "new", String(Math.max(1, parseInt(nCount.value || "1", 10))), "--edition", nEd.value];
+    if (nCred.value) a.push("--credits", nCred.value); if (nDev.value) a.push("--max-devices", nDev.value);
+    if (nExp.value) a.push("--expires", nExp.value); if (nLabel.value.trim()) a.push("--label", nLabel.value.trim());
+    change(a, { title: "Create license keys", preview: false, note: "The new keys are shown once in the answer and are kept in the ledger." });
+  };
+  const newCard = h("div", { class: "card wide" }, h("h2", {}, "New licenses"),
+    h("div", { class: "row" }, field("How many", nCount), field("Edition", nEd), field("Cloud credits", nCred), field("Devices", nDev), field("Last valid day", nExp)),
+    h("div", { class: "row" }, field("Label", nLabel), h("button", { class: "btn fit", onclick: create }, "Create")));
+  // list
+  const filter = text("Search key, label, edition or state", S.filter);
+  filter.addEventListener("input", () => { S.filter = filter.value; drawRows(); });
+  const tbody = h("tbody", {});
+  function drawRows() {
+    const q = S.filter.trim().toLowerCase();
+    const rows = sortedLedger().filter(([hh, r]) => !q || [r.key, r.label, r.edition, licState(r)[0], hh].join(" ").toLowerCase().includes(q));
+    tbody.replaceChildren(...rows.map(([hh, r]) => {
+      const [stt, cls] = licState(r);
+      return h("tr", { class: "pick" + (S.sel === hh ? " sel" : ""), onclick: () => { S.sel = hh; render(); } },
+        h("td", { class: "mono" }, r.key || hh), h("td", {}, r.edition || "student"), h("td", {}, h("span", { class: "pill " + cls }, stt)),
+        h("td", {}, credits(hh, r)), h("td", {}, r.max_devices || "-"), h("td", {}, r.expires || "no end"), h("td", {}, r.label || ""));
+    }));
+    if (!rows.length) tbody.append(h("tr", {}, h("td", { colspan: "7", class: "empty" }, Object.keys(st.ledger || {}).length ? "No license matches." : "No licenses yet.")));
+  }
+  drawRows();
+  const listCard = h("div", { class: "card wide" }, h("h2", {}, "All licenses"), filter,
+    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ...["Key", "Edition", "State", "Credits", "Devices", "Expires", "Label"].map(t => h("th", {}, t)))), tbody)),
+    h("div", { class: "acts" },
+      h("button", { class: "btn ghost", onclick: () => change(["license", "enforce-devices"], { title: "Block machines over the device limit" }) }, "Block machines over the limit (all licenses)"),
+      h("button", { class: "btn ghost", onclick: () => change(["license", "publish"], { title: "Write the ledger's licenses to the database again" }) }, "Publish the ledger again")));
+  const parts = [h("h1", {}, "Licenses"), h("p", { class: "sub" }, "Create keys, change edition, credits and limits, pause or revoke, and manage each license's machines. Click a license to open it."), h("div", { class: "grid" }, newCard, listCard)];
+  if (S.sel && (st.ledger || {})[S.sel]) parts.push(licenseDetail(S.sel, st.ledger[S.sel]));
+  return parts;
+}
+
+function licenseDetail(hh, rec) {
+  const st = S.state, live = (st.licenses || {})[hh] || {};
+  const [stt, cls] = licState(rec);
+  const copy = h("button", { class: "btn ghost small", onclick: () => navigator.clipboard.writeText(rec.key || "").then(() => toast("Key copied."), () => toast("Copy failed.", true)) }, "Copy key");
+  // change
+  const ed = select(st.choices.editions, rec.edition || "student"), tier = select([["", "edition's default"], ...TIERS], rec.max_tier || "");
+  const dev = h("input", { type: "number", min: "1", value: rec.max_devices || "" }), exp = h("input", { type: "date", value: rec.expires || "" });
+  const saveSet = () => {
+    const a = [];
+    if (ed.value !== (rec.edition || "student")) a.push("edition=" + ed.value);
+    if (tier.value !== (rec.max_tier || "")) a.push("max_tier=" + (tier.value || "null"));
+    if (dev.value && String(dev.value) !== String(rec.max_devices || "")) a.push("max_devices=" + dev.value);
+    if (exp.value !== (rec.expires || "")) a.push("expires=" + (exp.value || "null"));
+    if (!a.length) return toast("Nothing was changed.", true);
+    change(["license", "set", hh, ...a]);
+  };
+  // credits
+  const cAmt = h("input", { type: "number", min: "0", placeholder: "amount" });
+  const cred = (op) => { if (cAmt.value === "") return toast("Type an amount.", true); change(["license", "credits", hh, op, cAmt.value]); };
+  // state
+  const reason = text("reason, kept with the license (optional)");
+  const stateBtn = (name, label, danger, note) => h("button", { class: "btn " + (danger ? "danger" : "ghost"), onclick: () => { const a = ["license", name, hh]; if (reason.value.trim()) a.push("--reason", reason.value.trim()); change(a, { danger, title: label, note }); } }, label);
+  const pEnd = h("input", { type: "date" });
+  // features
+  const defaults = ((st.editions || {})[rec.edition || "student"] || {}).features || {};
+  const over = rec.features || {};
+  const featRows = FEATURES.map(f => {
+    const cur = Object.prototype.hasOwnProperty.call(over, f) ? String(over[f]) : "null";
+    const sel = select([["null", "default (" + (defaults[f] === false ? "off" : "on") + ")"], ["true", "on"], ["false", "off"]], cur);
+    sel.addEventListener("change", () => change(["license", "feature", hh, f + "=" + sel.value], { title: "Change a feature for this license" }));
+    return h("tr", {}, h("td", { class: "mono" }, f), h("td", {}, sel));
+  });
+  // devices
+  const devOut = h("pre", {}, "Press \"List machines\"."), mach = text("machine id, as the list prints it");
+  const devAct = (op) => { if (!mach.value.trim()) return toast("Type the machine id.", true); change(["license", "devices", hh, op, mach.value.trim()], { danger: op === "block" }); };
+  const showOut = h("pre", {}, "");
+  return h("div", { class: "grid", style: "margin-top:16px" },
+    h("div", { class: "card wide" }, h("h2", {}, "License ", h("span", { class: "mono" }, rec.key || hh), " ", h("span", { class: "pill " + cls }, stt)),
+      h("div", { class: "kv" }, h("span", {}, "Database id"), h("div", { class: "mono" }, hh), h("span", {}, "Created"), h("div", {}, when(rec.created) || "-"),
+        h("span", {}, "Label"), h("div", {}, rec.label || "-"), h("span", {}, "Credits"), h("div", {}, credits(hh, rec) + " left" + (live.credits ? ", " + (live.credits.used || 0) + " used" : "")),
+        rec.status_reason ? h("span", {}, "Reason") : null, rec.status_reason ? h("div", {}, rec.status_reason) : null,
+        (rec.plan || {}).period_end ? h("span", {}, "Paid until") : null, (rec.plan || {}).period_end ? h("div", {}, rec.plan.period_end) : null),
+      h("div", { class: "acts" }, copy, h("button", { class: "btn ghost small", onclick: () => read(["license", "show", hh], showOut) }, "Show the full record"),
+        h("button", { class: "btn ghost small", onclick: () => { S.sel = null; render(); } }, "Close")), showOut),
+    h("div", { class: "card" }, h("h2", {}, "Edition and limits"),
+      h("div", { class: "row" }, field("Edition", ed), field("Largest model", tier)),
+      h("div", { class: "row" }, field("Devices", dev), field("Last valid day", exp)),
+      h("div", { class: "acts" }, h("button", { class: "btn", onclick: saveSet }, "Save"))),
+    h("div", { class: "card" }, h("h2", {}, "Spectranox Cloud credits"), field("Amount", cAmt),
+      h("div", { class: "acts" }, h("button", { class: "btn", onclick: () => cred("add") }, "Add"), h("button", { class: "btn ghost", onclick: () => cred("remove") }, "Remove"), h("button", { class: "btn ghost", onclick: () => cred("set") }, "Set to this"))),
+    h("div", { class: "card" }, h("h2", {}, "Pause, revoke, cancel"), field("Reason", reason),
+      h("div", { class: "acts" }, stateBtn("suspend", "Suspend", false, "The AI stops until the license is resumed."), stateBtn("resume", "Resume"),
+        stateBtn("revoke", "Revoke for good", true, "Machines lock within seconds. Undoing it later makes the user enter the key again."), stateBtn("unrevoke", "Undo revoke")),
+      field("Subscription cancelled: last paid day", pEnd),
+      h("div", { class: "acts" }, h("button", { class: "btn ghost", onclick: () => { if (!pEnd.value) return toast("Choose the last paid day.", true); change(["license", "cancel", hh, "--period-end", pEnd.value]); } }, "Mark as cancelled"))),
+    h("div", { class: "card" }, h("h2", {}, "Features for this license"), h("table", {}, ...featRows)),
+    h("div", { class: "card" }, h("h2", {}, "Machines"),
+      h("div", { class: "acts" }, h("button", { class: "btn ghost", onclick: () => read(["license", "devices", hh, "list"], devOut) }, "List machines"),
+        h("button", { class: "btn ghost", onclick: () => change(["license", "enforce-devices", hh]) }, "Block those over the limit")), devOut,
+      field("Machine", mach), h("div", { class: "acts" }, h("button", { class: "btn danger", onclick: () => devAct("block") }, "Block"), h("button", { class: "btn ghost", onclick: () => devAct("unblock") }, "Unblock"))),
+    policyEditor(["license", hh], live.policy, "Scan targets for this license", "Applies on top of the policy for every machine."));
+}
+
+function pageNotices() {
+  const st = S.state;
+  const title = text("up to 120 characters"), body = h("textarea", { placeholder: "up to 2000 characters, plain text" });
+  const sev = select(st.choices.severities, "info"), days = h("input", { type: "number", min: "1", placeholder: "no end" }), until = h("input", { type: "date" });
+  const eds = st.choices.editions.map(e => [e, h("input", { type: "checkbox" })]);
+  const lic = select([["", "everyone"], ...sortedLedger().map(([hh, r]) => [hh, (r.key || hh) + (r.label ? "  (" + r.label + ")" : "")])], "");
+  const url = text("https://spectranox.in/securityos/updates"), urlLabel = text("Read more"), noPop = h("input", { type: "checkbox" }), id = text("leave empty for a new notice");
+  const post = () => {
+    if (!title.value.trim() || !body.value.trim()) return toast("A notice needs a title and a text.", true);
+    const a = ["notice", "post", "--title", title.value.trim(), "--body", body.value.trim(), "--severity", sev.value];
+    const chosen = eds.filter(([, c]) => c.checked).map(([e]) => e);
+    if (chosen.length) a.push("--edition", ...chosen);
+    if (lic.value) a.push("--license", lic.value);
+    if (until.value) a.push("--expires", until.value); else if (days.value) a.push("--days", days.value);
+    if (url.value.trim()) a.push("--url", url.value.trim()); if (urlLabel.value.trim()) a.push("--url-label", urlLabel.value.trim());
+    if (noPop.checked) a.push("--no-popup"); if (id.value.trim()) a.push("--id", id.value.trim());
+    change(a, { title: "Post this notice" });
+  };
+  const rows = Object.entries(st.notices || {}).sort((a, b) => String(b[1].created || "").localeCompare(String(a[1].created || "")));
+  const sevCls = { info: "blue", warning: "warn", critical: "bad" };
+  return [h("h1", {}, "Notices"), h("p", { class: "sub" }, "Messages to users. A notice pops up on connected machines within seconds and stays under Settings, Notices."),
+    h("div", { class: "grid" },
+      h("div", { class: "card wide" }, h("h2", {}, "Notices for everyone"),
+        rows.length ? h("div", { class: "scroll" }, h("table", {}, h("tr", {}, ...["Title", "Severity", "For", "Created", "Until", ""].map(t => h("th", {}, t))),
+          ...rows.map(([nid, n]) => h("tr", {}, h("td", {}, h("div", {}, n.title || ""), h("div", { class: "help" }, n.body || "")), h("td", {}, h("span", { class: "pill " + (sevCls[n.severity] || "") }, n.severity || "info")),
+            h("td", {}, ((n.audience || {}).editions || []).join(", ") || "everyone"), h("td", {}, when(n.created)), h("td", {}, when(n.expires) || "no end"),
+            h("td", {}, h("button", { class: "btn danger small", onclick: () => change(["notice", "remove", nid], { danger: true, title: "Remove this notice" }) }, "Remove"))))))
+          : h("div", { class: "empty" }, "No notices."),
+        h("p", { class: "help" }, "Notices sent to one license are not in this list: use Console, \"notice list --license KEY\".")),
+      h("div", { class: "card wide" }, h("h2", {}, "Post a notice"), field("Title", title), field("Text", body),
+        h("div", { class: "row" }, field("Severity", sev, "critical stays on screen until opened"), field("Show for (days)", days), field("or until", until), field("Only this license", lic)),
+        h("div", { class: "row" }, ...eds.map(([e, c]) => h("label", { class: "check fit" }, c, "Only " + e))),
+        h("div", { class: "row" }, field("Link", url, "shown as a button only for hosts in the config's trusted_link_hosts"), field("Link button text", urlLabel), field("Replace notice id", id)),
+        h("label", { class: "check" }, noPop, "No pop-up: list it under Settings only"),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: post }, "Post"))))];
+}
+
+function pageModels() {
+  const st = S.state, models = ((st.catalog || {}).body || {}).models || {};
+  const f = { id: text("spectranox-security-ai-4b"), tier: select(TIERS, "4b"), version: text("1.0.0"), gguf: text("/models/knowledge/trained-model/NAME.gguf"),
+    ollama: text("spectranox-security-ai:4b-v1.0.0"), title: text("Spectranox Security AI 4B"), urls: text("https://files.example.com/model.gguf  (several = mirrors)"),
+    system: text("/build/keys/system-prompt.txt (optional)"), params: text("temperature=0.35 top_p=0.9 (optional)"), edmin: select([["", "student (default)"], "security", "enterprise"], ""),
+    context: h("input", { type: "number", placeholder: "6144" }), gated: h("input", { type: "checkbox" }), latest: h("input", { type: "checkbox" }) };
+  const add = () => {
+    for (const k of ["id", "version", "gguf", "ollama"]) if (!f[k].value.trim()) return toast("Model id, version, file and engine name are needed.", true);
+    const a = ["catalog", "add", f.id.value.trim(), "--tier", f.tier.value, "--version", f.version.value.trim(), "--gguf", f.gguf.value.trim(), "--ollama-name", f.ollama.value.trim()];
+    if (f.title.value.trim()) a.push("--title", f.title.value.trim()); if (f.system.value.trim()) a.push("--system-file", f.system.value.trim());
+    if (words(f.params.value).length) a.push("--param", ...words(f.params.value)); if (words(f.urls.value).length) a.push("--url", ...words(f.urls.value));
+    if (f.gated.checked) a.push("--gated"); if (f.edmin.value) a.push("--edition-min", f.edmin.value);
+    if (f.context.value) a.push("--context", f.context.value); if (f.latest.checked) a.push("--alias-latest");
+    change(a, { title: "Add this model to the signed list", note: "The console reads the whole file to hash it; a large file takes minutes, twice (once for the preview)." });
+  };
+  const out = h("pre", {}, "");
+  const rows = Object.entries(models);
+  return [h("h1", {}, "AI models"), h("p", { class: "sub" }, "The signed list of models that machines can download. The file itself is not uploaded from here: put it on any https host and name the address."),
+    h("div", { class: "grid" },
+      h("div", { class: "card wide" }, h("h2", {}, "Published models", st.catalog && st.catalog.body ? "  (revision " + st.catalog.body.rev + ")" : ""),
+        rows.length ? h("div", { class: "scroll" }, h("table", {}, h("tr", {}, ...["Model", "Size", "Version", "Lowest edition", "Download", ""].map(t => h("th", {}, t))),
+          ...rows.map(([mid, m]) => h("tr", {}, h("td", {}, h("div", {}, m.title || mid), h("div", { class: "help mono" }, mid)), h("td", {}, String(m.tier || "").toUpperCase()), h("td", {}, m.version || ""),
+            h("td", {}, m.edition_min || "student"), h("td", {}, m.gated ? "through the gateway" : ((m.files || []).reduce((n, f) => n + (f.urls || []).length, 0) + " address(es)")),
+            h("td", {}, h("button", { class: "btn danger small", onclick: () => change(["catalog", "remove", mid], { danger: true, title: "Remove this model from the list" }) }, "Remove"))))))
+          : h("div", { class: "empty" }, st.catalog ? "The list is published and empty." : "No list published yet: run First set-up on the Overview page."),
+        h("div", { class: "acts" }, h("button", { class: "btn ghost", onclick: () => read(["catalog", "show"], out) }, "Show the signed list"),
+          h("button", { class: "btn ghost", onclick: () => change(["catalog", "publish"], { title: "Sign and publish the list again" }) }, "Publish again")), out),
+      h("div", { class: "card wide" }, h("h2", {}, "Add or update a model"),
+        h("div", { class: "row" }, field("Model id", f.id), field("Size", f.tier), field("Version", f.version, "a newer version shows as Update available")),
+        h("div", { class: "row" }, field("Model file, as the builder sees it", f.gguf), field("Name in the AI engine", f.ollama)),
+        h("div", { class: "row" }, field("Name shown to users", f.title), field("Download addresses", f.urls)),
+        h("div", { class: "row" }, field("System prompt file", f.system), field("Parameters", f.params), field("Lowest edition", f.edmin), field("Context length", f.context)),
+        h("label", { class: "check" }, f.gated, "Gated: only the cloud gateway hands out the addresses, to licensed machines"),
+        h("label", { class: "check" }, f.latest, "Make it the default model on machines that install it"),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: add }, "Add to the list"))))];
+}
+
+function pageUpdates() {
+  const st = S.state;
+  const ch = text("stable"), dir = text("/build/output/updates/stable"), urls = text("https://... (several = mirrors)"), notes = h("textarea", { placeholder: "What changed, shown to users" });
+  const roll = h("input", { type: "number", min: "0", max: "100", placeholder: "100" }), mand = h("input", { type: "checkbox" });
+  const pub = () => {
+    if (!ch.value.trim() || !dir.value.trim()) return toast("Channel and bundle folder are needed.", true);
+    const a = ["release", "publish", "--channel", ch.value.trim(), "--dir", dir.value.trim()];
+    if (words(urls.value).length) a.push("--url", ...words(urls.value)); if (notes.value.trim()) a.push("--notes", notes.value.trim());
+    if (mand.checked) a.push("--mandatory"); if (roll.value !== "") a.push("--rollout", roll.value);
+    change(a, { title: "Announce this OS update" });
+  };
+  const art = text("file id, for example os--1_0_1 (write . as _)"), aUrls = text("https://... (several = mirrors)"), out = h("pre", {}, "");
+  const rel = Object.entries(st.releases || {});
+  return [h("h1", {}, "OS updates & links"), h("p", { class: "sub" }, "Announce a signed update bundle, and change where files are downloaded from without signing anything again."),
+    h("div", { class: "grid" },
+      h("div", { class: "card wide" }, h("h2", {}, "Announced updates"),
+        rel.length ? h("table", {}, h("tr", {}, ...["Channel", "Version", "Rollout", "Mandatory", "Notes"].map(t => h("th", {}, t))),
+          ...rel.map(([c, r]) => { const b = (r && r.body) || {}; return h("tr", {}, h("td", {}, c), h("td", {}, b.version || "-"), h("td", {}, (b.rollout === undefined ? 100 : b.rollout) + " %"), h("td", {}, b.mandatory ? "yes" : "no"), h("td", {}, b.notes || "")); }))
+          : h("div", { class: "empty" }, "No update announced.")),
+      h("div", { class: "card wide" }, h("h2", {}, "Announce an update"),
+        h("div", { class: "row" }, field("Channel", ch), field("Bundle folder, as the builder sees it", dir, "made by build-update-bundle.sh"), field("Offer to (% of machines)", roll)),
+        field("Download addresses", urls), field("Notes", notes), h("label", { class: "check" }, mand, "Mandatory: machines install it without asking"),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: pub }, "Announce"))),
+      h("div", { class: "card wide" }, h("h2", {}, "Download addresses (mirrors)"),
+        Object.keys(st.links || {}).length ? h("pre", {}, JSON.stringify(st.links, null, 2)) : h("div", { class: "empty" }, "No addresses set."),
+        h("div", { class: "row" }, field("File", art), field("Addresses", aUrls)),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: () => { if (!art.value.trim() || !words(aUrls.value).length) return toast("File id and at least one address are needed.", true); change(["links", "set", art.value.trim(), ...words(aUrls.value)]); } }, "Set addresses"),
+          h("button", { class: "btn danger", onclick: () => { if (!art.value.trim()) return toast("Type the file id.", true); change(["links", "remove", art.value.trim()], { danger: true }); } }, "Remove"),
+          h("button", { class: "btn ghost", onclick: () => read(["links", "show"], out) }, "Show all")), out))];
+}
+
+function pageSettings() {
+  const st = S.state, cfg = (st.config || {}).body, kill = (cfg || {}).kill || {};
+  const name = select(st.choices.endpoints, st.choices.endpoints[0]), url = text("https://spectranox.in/securityos/...");
+  const cloud = text("https://ai.example.com (several allowed)"), ckey = text("/build/keys/gateway-public.pem (optional)");
+  const key = text("for example min_version or poll_interval_sec"), val = text('JSON value: 600, "1.0.2", true');
+  const sw = (n, label) => h("tr", {}, h("td", {}, label), h("td", {}, h("span", { class: "pill " + (kill[n] ? "bad" : "ok") }, kill[n] ? "SWITCHED OFF" : "working")),
+    h("td", {}, h("button", { class: "btn small " + (kill[n] ? "ghost" : "danger"), onclick: () => change(["config", "set", "kill." + n + "=" + (!kill[n])], { danger: !kill[n], title: (kill[n] ? "Switch back on: " : "Emergency switch off: ") + label }) }, kill[n] ? "Switch on" : "Switch off")));
+  return [h("h1", {}, "Addresses & switches"), h("p", { class: "sub" }, "The signed config every machine reads: addresses that may change, emergency switches and timings. Machines pick a change up within seconds."),
+    !cfg ? h("div", { class: "banner bad" }, h("b", {}, "No config published yet."), "Run First set-up on the Overview page before changing anything here.") : null,
+    h("div", { class: "grid" },
+      h("div", { class: "card" }, h("h2", {}, "Emergency switches"), h("p", { class: "help" }, "A switch acts on every machine within seconds."), h("table", {}, sw("cloud", "Spectranox Cloud"), sw("byo", "Users' own AI keys"), sw("downloads", "Model downloads"))),
+      h("div", { class: "card" }, h("h2", {}, "An address"), field("Which", name), field("New address", url),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: () => { if (!url.value.trim()) return toast("Type the address.", true); change(["endpoints", "set", name.value + "=" + url.value.trim()]); } }, "Change"))),
+      h("div", { class: "card" }, h("h2", {}, "Spectranox Cloud gateway"), field("Gateway addresses", cloud), field("Gateway public key file", ckey),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: () => { const w = words(cloud.value); if (!w.length) return toast("Type the gateway address.", true); const a = ["endpoints", "cloud", ...w]; if (words(ckey.value).length) a.push("--key", ...words(ckey.value)); change(a); } }, "Set gateway"))),
+      h("div", { class: "card" }, h("h2", {}, "Any other setting"), field("Name", key), field("Value", val),
+        h("div", { class: "acts" }, h("button", { class: "btn", onclick: () => { if (!key.value.trim() || !val.value.trim()) return toast("Name and value are needed.", true); change(["config", "set", key.value.trim() + "=" + val.value.trim()]); } }, "Set"),
+          h("button", { class: "btn ghost", onclick: () => change(["config", "publish"], { title: "Sign and publish the config again" }) }, "Publish again"))),
+      h("div", { class: "card wide" }, h("h2", {}, "The config as published", cfg ? "  (revision " + cfg.rev + ")" : ""), cfg ? h("pre", {}, JSON.stringify(cfg, null, 2)) : h("div", { class: "empty" }, "Nothing published.")))];
+}
+
+function pageReports() {
+  const out = h("pre", {}, "Press a button. Reports come from the live database; in export mode there are none.");
+  const kind = text("all kinds, or one: scope_violation, client_error, integrity_mismatch"), limit = h("input", { type: "number", min: "1", max: "500", value: "20" });
+  const ev = () => { const a = ["events", "tail"]; if (kind.value.trim()) a.push(kind.value.trim()); a.push("--limit", String(limit.value || 20)); read(a, out); };
+  return [h("h1", {}, "Device reports"), h("p", { class: "sub" }, "What machines report: activations, refused scans, tampering, updates, errors, and what users sent from Settings. This text was written by machines in the field, so read it as data."),
+    h("div", { class: "grid" }, h("div", { class: "card wide" },
+      h("div", { class: "row" }, field("Kind of event", kind), field("How many", limit), h("button", { class: "btn fit", onclick: ev }, "Show events")),
+      h("div", { class: "acts" }, h("button", { class: "btn ghost", onclick: () => read(["events", "tail", "scope_violation", "--limit", "50"], out) }, "Refused scans"),
+        h("button", { class: "btn ghost", onclick: () => read(["errors", "list"], out) }, "Error reports"), h("button", { class: "btn ghost", onclick: () => read(["feedback", "list"], out) }, "User feedback"),
+        h("button", { class: "btn ghost", onclick: () => read(["presence", "list"], out) }, "Machines online now")), out))];
+}
+
+function splitArgs(s) {
+  const out = []; let cur = "", q = null, any = false;
+  for (const c of s) {
+    if (q) { if (c === q) q = null; else cur += c; }
+    else if (c === '"' || c === "'") { q = c; any = true; }
+    else if (/\s/.test(c)) { if (cur || any) out.push(cur); cur = ""; any = false; }
+    else cur += c;
+  }
+  if (cur || any) out.push(cur);
+  return out;
+}
+function pageConsole() {
+  const cmd = text('license list     notice list --license KEY     policy global show'), out = h("pre", {}, "");
+  const READS = /^(license (list|show)|notice list|policy .* show|config show|catalog show|links show|events|errors|feedback|presence|rules|doctor)/;
+  const go = () => { const a = splitArgs(cmd.value.trim()); if (!a.length) return; if (READS.test(a.join(" "))) read(a, out); else change(a, { title: "Run this console command" }); };
+  cmd.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  const hist = (S.state.history || []).slice().reverse();
+  return [h("h1", {}, "Console & history"), h("p", { class: "sub" }, "Anything the vendor console can do, typed as its own command (without the leading \"spectranox-admin\"). Commands that change something are shown to you first."),
+    h("div", { class: "grid" },
+      h("div", { class: "card wide" }, h("div", { class: "row" }, field("Command", cmd), h("button", { class: "btn fit", onclick: go }, "Run")), out),
+      h("div", { class: "card wide" }, h("h2", {}, "Commands run since the panel started"),
+        hist.length ? hist.map(x => h("div", { style: "margin-bottom:12px" }, h("div", {}, h("span", { class: "pill " + (x.code === 0 ? "ok" : "bad") }, x.code === 0 ? "done" : "failed"), " ", h("span", { class: "help" }, x.at)), h("pre", {}, line(x.argv) + "\n\n" + (x.out || "")))) : h("div", { class: "empty" }, "Nothing yet."),
+        h("p", { class: "help" }, "This list is kept in memory only and is empty again when the panel is restarted.")))];
+}
+
+const DRAW = { overview: pageOverview, licenses: pageLicenses, policy: pagePolicy, notices: pageNotices, models: pageModels, updates: pageUpdates, settings: pageSettings, reports: pageReports, console: pageConsole };
+function render() {
+  $("nav").replaceChildren(...PAGES.map(p => p ? h("button", { class: S.page === p[0] ? "on" : "", onclick: () => { S.page = p[0]; render(); window.scrollTo(0, 0); } }, p[1]) : h("div", { class: "sep" })),
+    h("div", { class: "sep" }), h("button", { onclick: () => refresh().then(() => toast("Reloaded.")) }, "Reload data"));
+  const main = $("main");
+  if (!S.state) { main.replaceChildren(h("p", { class: "sub" }, "Loading...")); return; }
+  if (S.state.fatal) { main.replaceChildren(banner(), h("div", { class: "acts" }, h("button", { class: "btn", onclick: () => refresh() }, "Try again"))); return; }
+  main.replaceChildren(banner(), ...DRAW[S.page]().flat().filter(Boolean));
+}
+$("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+render(); refresh();
+</script>
+</body>
+</html>

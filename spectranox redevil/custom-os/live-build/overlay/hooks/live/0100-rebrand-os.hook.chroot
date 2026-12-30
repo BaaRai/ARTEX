@@ -1,0 +1,151 @@
+#!/bin/sh
+set -eu
+
+# =============================================================================
+# Hook 0100: Complete Standalone OS Rebranding, Hostname, Live User & Shell
+# =============================================================================
+
+if [ -f /etc/spectranox/os-config.env ]; then
+  # shellcheck disable=SC1091
+  . /etc/spectranox/os-config.env
+fi
+
+OS_NAME="${OS_NAME:-Spectranox OS}"
+OS_ID="${OS_ID:-spectranox}"
+OS_PRETTY_NAME="${OS_PRETTY_NAME:-Spectranox OS 1.0 (Redevil)}"
+OS_VERSION="${OS_VERSION:-1.0}"
+OS_CODENAME="${OS_CODENAME:-redevil}"
+OS_HOSTNAME="${OS_HOSTNAME:-spectranox}"
+OS_HOMEPAGE="${OS_HOMEPAGE:-https://spectranox.in/securityos}"
+OS_HOMEPAGE="${OS_HOMEPAGE%/}"
+OS_USER="${OS_USER:-spectranox}"
+OS_PASSWORD="${OS_PASSWORD:-spectranox}"
+OS_SHELL="${OS_SHELL:-/bin/zsh}"
+
+echo "[spectranox-hook] Rebranding OS identity to: ${OS_PRETTY_NAME}"
+
+cat > /etc/os-release <<EOF
+PRETTY_NAME="${OS_PRETTY_NAME}"
+NAME="${OS_NAME}"
+VERSION_ID="${OS_VERSION}"
+VERSION="${OS_VERSION} (${OS_CODENAME})"
+VERSION_CODENAME=${OS_CODENAME}
+ID=${OS_ID}
+ID_LIKE=debian
+HOME_URL="${OS_HOMEPAGE}"
+DOCUMENTATION_URL="${OS_HOMEPAGE}/documentation"
+SUPPORT_URL="${OS_HOMEPAGE}/support"
+BUG_REPORT_URL="${OS_HOMEPAGE}/support"
+PRIVACY_POLICY_URL="${OS_HOMEPAGE}/privacy"
+ANSI_COLOR="1;31"
+EOF
+
+mkdir -p /usr/lib
+cp /etc/os-release /usr/lib/os-release
+
+cat > /etc/lsb-release <<EOF
+DISTRIB_ID=${OS_NAME}
+DISTRIB_RELEASE=${OS_VERSION}
+DISTRIB_CODENAME=${OS_CODENAME}
+DISTRIB_DESCRIPTION="${OS_PRETTY_NAME}"
+EOF
+
+cat > /etc/issue <<EOF
+${OS_PRETTY_NAME} \n \l
+
+EOF
+cp /etc/issue /etc/issue.net
+
+echo "${OS_HOSTNAME}" > /etc/hostname
+cat > /etc/hosts <<EOF
+127.0.0.1       localhost
+127.0.1.1       ${OS_HOSTNAME}
+::1             localhost ip6-localhost ip6-loopback
+ff02::1         ip6-allnodes
+ff02::2         ip6-allrouters
+EOF
+
+# Configure default live-boot user & hostname (99- sorts after kali.conf)
+mkdir -p /etc/live/config.conf.d
+rm -f /etc/live/config.conf.d/kali.conf
+cat > /etc/live/config.conf.d/99-spectranox-user.conf <<EOF
+LIVE_HOSTNAME="${OS_HOSTNAME}"
+LIVE_USERNAME="${OS_USER}"
+LIVE_USER_FULLNAME="${OS_NAME} User"
+LIVE_USER_DEFAULT_GROUPS="adm dialout cdrom floppy sudo audio dip video plugdev users netdev powerdev scanner bluetooth wireshark"
+EOF
+
+# Set live user password via live-config hook at boot (runs after 0031-kali-user-setup)
+mkdir -p /usr/lib/live/config /lib/live/config
+cat > /usr/lib/live/config/9990-spectranox-password <<EOF
+#!/bin/sh
+if id "${OS_USER}" >/dev/null 2>&1; then
+  echo "${OS_USER}:${OS_PASSWORD}" | chpasswd
+  if [ -x "${OS_SHELL}" ]; then
+    chsh -s "${OS_SHELL}" "${OS_USER}" || true
+  fi
+fi
+EOF
+chmod +x /usr/lib/live/config/9990-spectranox-password
+cp /usr/lib/live/config/9990-spectranox-password /lib/live/config/9990-spectranox-password 2>/dev/null || true
+
+# Custom MOTD
+cat > /etc/motd <<EOF
+====================================================================
+  ${OS_PRETTY_NAME}
+  A security workstation with its own AI assistant
+--------------------------------------------------------------------
+  AI commands:
+    spectranox                          Start the AI assistant
+    deepseek-ctl status                 See whether the AI engine is running
+    deepseek-ctl list                   List the model sizes (1.5b, 7b, 8b)
+    deepseek-ctl pull 7b                Download the 7b model
+    deepseek-ctl use 1.5b|7b|8b         Choose the model size
+    deepseek-ctl chat                   Chat with the AI in this terminal
+--------------------------------------------------------------------
+  Documentation: ${OS_HOMEPAGE#https://}/documentation
+  Support:       ${OS_HOMEPAGE#https://}/support
+====================================================================
+EOF
+
+# Clean interactive shell defaults for /etc/skel
+mkdir -p /etc/skel
+cat > /etc/skel/.bashrc <<'EOF'
+# Spectranox OS default bash configuration
+case $- in
+  *i*) ;;
+    *) return;;
+esac
+HISTCONTROL=ignoreboth
+HISTSIZE=5000
+HISTFILESIZE=10000
+shopt -s histappend checkwinsize
+export OLLAMA_HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}"
+export PS1='\[\033[1;31m\]\u@\h\[\033[0m\]:\[\033[1;36m\]\w\[\033[0m\]\$ '
+alias ll='ls -alF --color=auto'
+alias ls='ls --color=auto'
+alias ai='deepseek-ctl'
+EOF
+
+cat > /etc/skel/.zshrc <<'EOF'
+# Spectranox OS default zsh configuration
+setopt HIST_IGNORE_DUPS SHARE_HISTORY AUTO_CD
+HISTSIZE=5000
+SAVEHIST=10000
+HISTFILE=~/.zsh_history
+export OLLAMA_HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}"
+PROMPT='%B%F{red}%n@%m%f%b:%B%F{cyan}%~%f%b%# '
+alias ll='ls -alF --color=auto'
+alias ls='ls --color=auto'
+alias ai='deepseek-ctl'
+EOF
+
+mkdir -p /etc/profile.d /etc/zsh
+cat > /etc/profile.d/spectranox-env.sh <<'EOF'
+export OLLAMA_HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}"
+export OS_CONFIG_FILE="/etc/spectranox/os-config.env"
+EOF
+chmod +x /etc/profile.d/spectranox-env.sh
+if [ -f /etc/zsh/zshenv ]; then
+  grep -q 'spectranox-env.sh' /etc/zsh/zshenv || echo '[ -r /etc/profile.d/spectranox-env.sh ] && . /etc/profile.d/spectranox-env.sh' >> /etc/zsh/zshenv
+fi

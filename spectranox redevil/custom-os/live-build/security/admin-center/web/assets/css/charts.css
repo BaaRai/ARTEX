@@ -1,0 +1,143 @@
+/* Graphs (lib/charts.js).
+ *
+ * Colours are set by class, because the content-security policy blocks inline style attributes.
+ * Each part's class sets --c and every mark of that part (column, line, swatch) reads it.
+ * The eight series colours, in this order, and the three severity colours were checked with the
+ * dataviz palette validator for colour-blind separation, for two neighbours told apart with full
+ * colour vision, and for contrast: light on #ffffff, dark on #121b2e (the card surfaces). Where a
+ * colour is below 3:1 on white (orange, green, amber, pink) every graph also has its numbers on
+ * hover, in the keyboard reading and in its table view.
+ */
+:root {
+  --series-1: #2d6fe3; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+  --series-other: #94a3b8;
+  --chart-urgent: #c62828; --chart-medium: #f2a600; --chart-low: #2d6fe3;
+}
+[data-mode="dark"] {
+  --series-1: #3d82f0; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+  --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  --series-other: #6b7c99;
+  --chart-urgent: #d8363a; --chart-medium: #c58f05; --chart-low: #3d82f0;
+}
+.c-1 { --c: var(--series-1); } .c-2 { --c: var(--series-2); } .c-3 { --c: var(--series-3); } .c-4 { --c: var(--series-4); }
+.c-5 { --c: var(--series-5); } .c-6 { --c: var(--series-6); } .c-7 { --c: var(--series-7); } .c-8 { --c: var(--series-8); }
+.c-other { --c: var(--series-other); }
+.c-urgent { --c: var(--chart-urgent); } .c-medium { --c: var(--chart-medium); } .c-low { --c: var(--chart-low); }
+
+/* ---------- the day chart ---------- */
+.chart { position: relative; min-width: 0; }
+.chart.loading .plot, .chart.loading .charttable { opacity: .45; transition: opacity var(--speed); }
+/* The legend wraps inside its own box; the Table button stays at the top right. */
+.charttop { display: flex; align-items: flex-start; gap: 6px 12px; min-height: 28px; margin-bottom: 6px; }
+.chart .legend { display: flex; flex-wrap: wrap; gap: 2px 14px; min-width: 0; flex: 1 1 auto; }
+.chart .key {
+  display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 3px 0; min-height: 24px;
+  color: var(--text-2); font: inherit; font-size: var(--fs-xs); font-weight: 700; cursor: pointer; border-radius: 4px;
+}
+.chart .key:hover { color: var(--text); }
+.chart .key[aria-pressed=false] { color: var(--text-4); }
+.chart .key[aria-pressed=false] .sw { background: transparent; box-shadow: inset 0 0 0 2px var(--c); }
+.chart .sw, .ranked .sw { width: 10px; height: 10px; border-radius: 2px; background: var(--c); flex: none; display: inline-block; }
+.chart .sw.none { background: transparent; }
+.chart .viewswap { gap: 6px; flex: none; margin-left: auto; }
+.chart .viewswap + .viewswap { margin-left: 0; }
+.chart .plot { position: relative; outline: none; border-radius: var(--r-md); touch-action: pan-y; }
+.chart .plot:focus-visible { box-shadow: 0 0 0 2px var(--primary); }
+.chart svg { display: block; overflow: visible; }
+.chart svg text { font-family: var(--font, inherit); font-size: 11px; font-weight: 600; fill: var(--text-3); font-variant-numeric: tabular-nums; }
+.chart .grid { stroke: var(--divider); stroke-width: 1; shape-rendering: crispEdges; }
+.chart .base { stroke: var(--line-2); stroke-width: 1; shape-rendering: crispEdges; }
+.chart .band { fill: var(--surface-3); }
+.chart .bar { fill: var(--c); }
+/* On first drawing every part of a column grows from the baseline, so a stack rises as one piece. */
+.chart svg.rise .bar { transform-box: view-box; transform-origin: 0 var(--base, 100%); animation: chart-grow .42s cubic-bezier(.2, .7, .2, 1) both; }
+@keyframes chart-grow { from { transform: scaleY(0); } }
+.chart .emptynote { font-size: 13px; font-weight: 600; fill: var(--text-3); }
+.chart .tip {
+  position: absolute; z-index: 4; pointer-events: none; min-width: 156px; max-width: 280px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 10px;
+  box-shadow: var(--shadow-lg); font-size: var(--fs-xs); line-height: 1.35;
+}
+.chart .tip .d { color: var(--text-3); font-weight: 800; margin-bottom: 5px; white-space: nowrap; }
+.chart .tip .r { display: flex; align-items: center; gap: 7px; padding: 1px 0; }
+.chart .tip .r b { color: var(--text); font-weight: 800; min-width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
+.chart .tip .r span { color: var(--text-2); font-weight: 600; }
+.chart .tip .r.zero b, .chart .tip .r.zero span { color: var(--text-4); font-weight: 600; }
+.chart .tip .sum { border-top: 1px solid var(--divider); margin-top: 4px; padding-top: 5px; }
+.charttable .tablewrap.flat { margin-top: 0; box-shadow: none; max-height: 320px; }
+.chart.compact .charttop { min-height: 24px; margin-bottom: 4px; }
+
+/* ---------- the small trend line in a figure tile ---------- */
+.spark { height: 34px; margin-top: 6px; min-width: 0; }
+.spark svg { display: block; overflow: visible; }
+.spark .sline { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.spark .sarea { fill: var(--c); opacity: .1; }
+.spark .sdot { fill: var(--c); stroke: var(--surface); stroke-width: 2; }
+:where(.spark) { --c: var(--text-4); }            /* a part's own class (c-1...) wins */
+.spark.k-ok { --c: var(--ok); } .spark.k-warn { --c: var(--warn); } .spark.k-bad { --c: var(--bad); }
+.spark.k-info { --c: var(--primary); } .spark.k-teal { --c: var(--teal); } .spark.k-violet { --c: var(--violet); }
+/* A tile with a trend line keeps the line and its words at the bottom, level with its neighbours. */
+.tile:has(.spark) { display: flex; flex-direction: column; }
+.tile .spark { margin-top: auto; padding-top: 8px; height: 42px; }
+.tile em.trend { margin-top: 1px; }
+
+/* ---------- ranked bars ----------
+   Each row: the name (up to two lines) and its number, the bar under them. */
+.ranked { display: grid; gap: 12px; }
+.ranked .rank { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "what num" "track track"; gap: 5px 12px; align-items: end; }
+.ranked .what { grid-area: what; min-width: 0; display: grid; }
+.ranked .track { grid-area: track; }
+.ranked .rank > b { grid-area: num; }
+.ranked .what a, .ranked .what span {
+  font-size: var(--fs-sm); font-weight: 700; color: var(--text); text-decoration: none; line-height: 1.3;
+  overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.ranked .what a:hover { color: var(--primary); text-decoration: underline; }
+.ranked .what small { color: var(--text-3); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ranked .track { height: 8px; border-radius: 0 4px 4px 0; background: var(--surface-3); overflow: hidden; }
+.ranked .fill { display: block; height: 100%; width: var(--w, 0%); background: var(--c, var(--series-1)); border-radius: 0 4px 4px 0; }
+.ranked b { font-family: var(--display); font-weight: 800; font-size: var(--fs-sm); color: var(--text); min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------- the period control and graph cards ---------- */
+.seg.period { flex-wrap: nowrap; }
+.seg.period button { padding: 0 11px; }
+/* A narrow card puts the period control under its title rather than breaking it in two. */
+.graphcard > header, .card:has(> header .seg.period) > header { flex-wrap: wrap; row-gap: 10px; }
+.chartgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 22px; }
+.chartgrid > .cell { min-width: 0; }
+.chartgrid .cell h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 2px; font-family: var(--display); font-size: 1em; font-weight: 700; color: var(--text); }
+.chartgrid .cell h3 .total { margin-left: auto; font-size: 1.2em; font-weight: 800; font-variant-numeric: tabular-nums; }
+.chartgrid .cell h3 a { color: inherit; text-decoration: none; }
+.chartgrid .cell h3 a:hover { color: var(--primary); }
+.chartgrid .cell p.sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 0 0 6px; color: var(--text-3); font-size: var(--fs-xs); }
+.graphhead { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.graphhead .total { font-family: var(--display); font-size: 1.4667em; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.graphhead .what { color: var(--text-3); font-size: var(--fs-sm); font-weight: 600; }
+.graphhead .grow { flex: 1 1 0; }
+.delta { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); font-weight: 700; color: var(--text-3); white-space: nowrap; }
+.delta.good { color: var(--ok-text); } .delta.bad { color: var(--bad-text); }
+.graphhead .delta { padding: 2px 8px; border-radius: var(--pill); background: var(--surface-2); border: 1px solid var(--line); }
+/* A graph card right under a page's title keeps the same distance as the page's other blocks. */
+.page > .graphcard { margin-top: var(--gap); }
+.graphsplit { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(220px, 1fr); gap: 18px 28px; align-items: start; }
+.graphsplit.one { grid-template-columns: minmax(0, 1fr); }
+.graphsplit .rankside { border-left: 1px solid var(--divider); padding-left: 24px; min-width: 0; }
+.graphsplit .rankside h3 { margin: 4px 0 12px; font-family: var(--display); font-size: 1em; font-weight: 700; color: var(--text); }
+.graphnote { margin: 0 0 8px; color: var(--text-3); font-size: var(--fs-xs); }
+.graphcard.folded > header { border-bottom: 0; }
+.graphcard.folded > .body { display: none; }
+@media (max-width: 860px) {
+  .chartgrid { grid-template-columns: minmax(0, 1fr); }
+  .graphsplit { grid-template-columns: minmax(0, 1fr); }
+  .graphsplit .rankside { border-left: 0; padding-left: 0; border-top: 1px solid var(--divider); padding-top: 14px; }
+}
+
+/* Windows high contrast: colours are replaced, so the parts are told apart by the gaps, the
+   legend's words and the table view. */
+@media (forced-colors: active) {
+  .chart .bar, .spark .sarea { fill: CanvasText; }
+  .spark .sline { stroke: CanvasText; }
+  .chart .sw, .ranked .fill { background: CanvasText; forced-color-adjust: none; }
+  .chart .band { fill: Highlight; opacity: .3; }
+}

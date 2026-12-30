@@ -1,0 +1,108 @@
+{"turns": ["Give me a hand and open calculator please"], "action": "open_app", "value": "calculator"}
+{"turns": ["Can I have the calculator open?"], "action": "open_app", "value": "calculator"}
+{"turns": ["get the calculator going"], "action": "open_app", "value": "calculator"}
+{"turns": ["Could we use the calculator now?"], "action": "open_app", "value": "calculator"}
+{"turns": ["Start calculator."], "action": "open_app", "value": "calculator"}
+{"turns": ["I don't want you to open the calculator"], "action": "other", "value": ""}
+{"turns": ["Tell me how to open calculator"], "action": "other", "value": ""}
+{"turns": ["I already have the calculator open"], "action": "other", "value": ""}
+{"turns": ["Can you explain what the calculator does?"], "action": "other", "value": ""}
+{"turns": ["My friend told me to open calculator yesterday"], "action": "other", "value": ""}
+{"turns": ["Give me a hand and open text editor please"], "action": "open_app", "value": "text editor"}
+{"turns": ["Can I have the text editor open?"], "action": "open_app", "value": "text editor"}
+{"turns": ["get the text editor going"], "action": "open_app", "value": "text editor"}
+{"turns": ["Could we use the text editor now?"], "action": "open_app", "value": "text editor"}
+{"turns": ["Start text editor."], "action": "open_app", "value": "text editor"}
+{"turns": ["I don't want you to open the text editor"], "action": "other", "value": ""}
+{"turns": ["Tell me how to open text editor"], "action": "other", "value": ""}
+{"turns": ["I already have the text editor open"], "action": "other", "value": ""}
+{"turns": ["Can you explain what the text editor does?"], "action": "other", "value": ""}
+{"turns": ["My friend told me to open text editor yesterday"], "action": "other", "value": ""}
+{"turns": ["Give me a hand and open browser please"], "action": "open_app", "value": "browser"}
+{"turns": ["Can I have the browser open?"], "action": "open_app", "value": "browser"}
+{"turns": ["get the browser going"], "action": "open_app", "value": "browser"}
+{"turns": ["Could we use the browser now?"], "action": "open_app", "value": "browser"}
+{"turns": ["Start browser."], "action": "open_app", "value": "browser"}
+{"turns": ["I don't want you to open the browser"], "action": "other", "value": ""}
+{"turns": ["Tell me how to open browser"], "action": "other", "value": ""}
+{"turns": ["I already have the browser open"], "action": "other", "value": ""}
+{"turns": ["Can you explain what the browser does?"], "action": "other", "value": ""}
+{"turns": ["My friend told me to open browser yesterday"], "action": "other", "value": ""}
+{"turns": ["Give me a hand and open file manager please"], "action": "open_app", "value": "file manager"}
+{"turns": ["Can I have the file manager open?"], "action": "open_app", "value": "file manager"}
+{"turns": ["get the file manager going"], "action": "open_app", "value": "file manager"}
+{"turns": ["Could we use the file manager now?"], "action": "open_app", "value": "file manager"}
+{"turns": ["Start file manager."], "action": "open_app", "value": "file manager"}
+{"turns": ["I don't want you to open the file manager"], "action": "other", "value": ""}
+{"turns": ["Tell me how to open file manager"], "action": "other", "value": ""}
+{"turns": ["I already have the file manager open"], "action": "other", "value": ""}
+{"turns": ["Can you explain what the file manager does?"], "action": "other", "value": ""}
+{"turns": ["My friend told me to open file manager yesterday"], "action": "other", "value": ""}
+{"turns": ["Please play \"Here, There and Everywhere\" on YouTube"], "action": "play", "value": "Here, There and Everywhere"}
+{"turns": ["I want to listen to “Here, There and Everywhere”"], "action": "play", "value": "Here, There and Everywhere"}
+{"turns": ["Please play \"L’été indien\" on YouTube"], "action": "play", "value": "L’été indien"}
+{"turns": ["I want to listen to “L’été indien”"], "action": "play", "value": "L’été indien"}
+{"turns": ["Please play \"Naatu Naatu\" on YouTube"], "action": "play", "value": "Naatu Naatu"}
+{"turns": ["I want to listen to “Naatu Naatu”"], "action": "play", "value": "Naatu Naatu"}
+{"turns": ["Please play \"光年之外\" on YouTube"], "action": "play", "value": "光年之外"}
+{"turns": ["I want to listen to “光年之外”"], "action": "play", "value": "光年之外"}
+{"turns": ["Please play \"ऐ दिल है मुश्किल\" on YouTube"], "action": "play", "value": "ऐ दिल है मुश्किल"}
+{"turns": ["I want to listen to “ऐ दिल है मुश्किल”"], "action": "play", "value": "ऐ दिल है मुश्किल"}
+{"turns": ["Please play \"Don’t Start Now\" on YouTube"], "action": "play", "value": "Don’t Start Now"}
+{"turns": ["I want to listen to “Don’t Start Now”"], "action": "play", "value": "Don’t Start Now"}
+{"turns": ["Please play \"Sweet Child O’ Mine\" on YouTube"], "action": "play", "value": "Sweet Child O’ Mine"}
+{"turns": ["I want to listen to “Sweet Child O’ Mine”"], "action": "play", "value": "Sweet Child O’ Mine"}
+{"turns": ["Please play \"A Sky Full of Stars\" on YouTube"], "action": "play", "value": "A Sky Full of Stars"}
+{"turns": ["I want to listen to “A Sky Full of Stars”"], "action": "play", "value": "A Sky Full of Stars"}
+{"turns": ["search the web for \"C++ vs C#\""], "action": "search", "value": "C++ vs C#"}
+{"turns": ["look up “C++ vs C#” online"], "action": "search", "value": "C++ vs C#"}
+{"turns": ["search the web for \"東京 駅\""], "action": "search", "value": "東京 駅"}
+{"turns": ["look up “東京 駅” online"], "action": "search", "value": "東京 駅"}
+{"turns": ["search the web for \"पनीर की रेसिपी\""], "action": "search", "value": "पनीर की रेसिपी"}
+{"turns": ["look up “पनीर की रेसिपी” online"], "action": "search", "value": "पनीर की रेसिपी"}
+{"turns": ["search the web for \"café prices in Zürich\""], "action": "search", "value": "café prices in Zürich"}
+{"turns": ["look up “café prices in Zürich” online"], "action": "search", "value": "café prices in Zürich"}
+{"turns": ["search the web for \"2 + 2 = 4?\""], "action": "search", "value": "2 + 2 = 4?"}
+{"turns": ["look up “2 + 2 = 4?” online"], "action": "search", "value": "2 + 2 = 4?"}
+{"turns": ["search the web for \"F# guitar chord\""], "action": "search", "value": "F# guitar chord"}
+{"turns": ["look up “F# guitar chord” online"], "action": "search", "value": "F# guitar chord"}
+{"turns": ["search the web for \"A/B testing basics\""], "action": "search", "value": "A/B testing basics"}
+{"turns": ["look up “A/B testing basics” online"], "action": "search", "value": "A/B testing basics"}
+{"turns": ["search the web for \"Paella (vegetarian)\""], "action": "search", "value": "Paella (vegetarian)"}
+{"turns": ["look up “Paella (vegetarian)” online"], "action": "search", "value": "Paella (vegetarian)"}
+{"turns": ["please take me to https://python.org/"], "action": "visit", "value": "python.org"}
+{"turns": ["please take me to https://example.com/"], "action": "visit", "value": "example.com"}
+{"turns": ["please take me to https://en.wikipedia.org/"], "action": "visit", "value": "en.wikipedia.org"}
+{"turns": ["please take me to https://openstreetmap.org/"], "action": "visit", "value": "openstreetmap.org"}
+{"turns": ["please take me to https://www.khanacademy.org/"], "action": "visit", "value": "khanacademy.org"}
+{"turns": ["please take me to https://www.nasa.gov/"], "action": "visit", "value": "nasa.gov"}
+{"turns": ["open a web page", "cancel please"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "no thanks"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "actually, forget it"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "sorry I changed my mind"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "cancel my previous command"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "no, cancel that"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "hold on, scratch that"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "please do not proceed"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "wait, never mind"], "action": "cancel", "value": ""}
+{"turns": ["open a web page", "/cancel"], "action": "cancel", "value": ""}
+{"turns": ["How would I say “open a song” in Spanish?"], "action": "other", "value": ""}
+{"turns": ["do not open a song"], "action": "other", "value": ""}
+{"turns": ["How would I say “open the calculator” in Spanish?"], "action": "other", "value": ""}
+{"turns": ["do not open the calculator"], "action": "other", "value": ""}
+{"turns": ["How would I say “open my web browser” in Spanish?"], "action": "other", "value": ""}
+{"turns": ["do not open my web browser"], "action": "other", "value": ""}
+{"turns": ["How would I say “open YouTube” in Spanish?"], "action": "other", "value": ""}
+{"turns": ["do not open YouTube"], "action": "other", "value": ""}
+{"turns": ["youtube pe Ninnu Kori baja do"], "action": "play", "value": "Ninnu Kori"}
+{"turns": ["youtube pe मेरे सपनों की रानी baja do"], "action": "play", "value": "मेरे सपनों की रानी"}
+{"turns": ["youtube pe Vennela Vennela baja do"], "action": "play", "value": "Vennela Vennela"}
+{"turns": ["youtube lo Ninnu Kori paata play cheyyi"], "action": "play", "value": "Ninnu Kori"}
+{"turns": ["youtube lo मेरे सपनों की रानी paata play cheyyi"], "action": "play", "value": "मेरे सपनों की रानी"}
+{"turns": ["youtube lo Vennela Vennela paata play cheyyi"], "action": "play", "value": "Vennela Vennela"}
+{"turns": ["यूट्यूब पर Ninnu Kori चलाओ"], "action": "play", "value": "Ninnu Kori"}
+{"turns": ["यूट्यूब पर मेरे सपनों की रानी चलाओ"], "action": "play", "value": "मेरे सपनों की रानी"}
+{"turns": ["यूट्यूब पर Vennela Vennela चलाओ"], "action": "play", "value": "Vennela Vennela"}
+{"turns": ["youtube par Ninnu Kori chala do"], "action": "play", "value": "Ninnu Kori"}
+{"turns": ["youtube par मेरे सपनों की रानी chala do"], "action": "play", "value": "मेरे सपनों की रानी"}
+{"turns": ["youtube par Vennela Vennela chala do"], "action": "play", "value": "Vennela Vennela"}

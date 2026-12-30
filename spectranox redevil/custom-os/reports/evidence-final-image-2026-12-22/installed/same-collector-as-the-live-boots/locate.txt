@@ -1,0 +1,4 @@
+1
+/usr/bin/plaso-log2timeline
+17
+-rw-r----- 1 root plocate 12433991 Dec 22 20:46 /var/lib/plocate/plocate.db

@@ -1,0 +1,46 @@
+## room
+Filesystem 1M-blocks Used Available Use% Mounted
+/dev/sda2 944 283 596 33% /boot
+/dev/sda1 975 1 974 1% /boot/efi
+/dev/mapper/sxvg-root 55219 30201 22181 58% /
+## /boot
+4096 .
+4096 ..
+297789 config-7.2.15+kali-amd64
+4096 efi
+4096 grub
+265917677 initrd.img-7.2.15+kali-amd64
+16384 lost+found
+14545408 vmlinuz-7.2.15+kali-amd64
+## boot loader entry
+144:menuentry 'Spectranox Security OS GNU/Linux' --class spectranox --class gnu-linux --class gnu --class os $menuentry_id_option 'gnulinux-simple-68e5866d-c8a3-4ce3-83c1-9b25a6faa4f9' {
+163:	menuentry 'Spectranox Security OS GNU/Linux, with Linux 7.2.15+kali-amd64' --class spectranox --class gnu-linux --class gnu --class os $menuentry_id_option 'gnulinux-7.2.15+kali-amd64-advanced-68
+181:	menuentry 'Spectranox Security OS GNU/Linux, with Linux 7.2.15+kali-amd64 (recovery mode)' --class spectranox --class gnu-linux --class gnu --class os $menuentry_id_option 'gnulinux-7.2.15+kali-a
+220:		menuentry 'UEFI Firmware Settings' $menuentry_id_option 'uefi-firmware' {
+## grub defaults
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=5
+GRUB_DISTRIBUTOR=`( . /etc/os-release && echo ${NAME} )`
+GRUB_CMDLINE_LINUX_DEFAULT="quiet"
+GRUB_CMDLINE_LINUX=""
+99-spectranox.cfg 
+## efi entries
+BootCurrent: 0001
+Timeout: 0 seconds
+BootOrder: 0000,0001,0002
+Boot0000* UiApp	FvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)
+Boot0001* UEFI VBOX HARDDISK VB96c85e6f-ee5ad5a5 	PciRoot(0x0)/Pci(0xd,0x0)/Sata(2,65535,0){auto_created_boot_option}
+Boot0002* UEFI VBOX HARDDISK VBf8878324-45bfa3d1 	PciRoot(0x0)/Pci(0xd,0x0)/Sata(3,65535,0){auto_created_boot_option}
+## ssh host keys
+-rw------- 513 /etc/ssh/ssh_host_ecdsa_key
+-rw-r--r-- 179 /etc/ssh/ssh_host_ecdsa_key.pub
+-rw------- 411 /etc/ssh/ssh_host_ed25519_key
+-rw-r--r-- 99 /etc/ssh/ssh_host_ed25519_key.pub
+-rw------- 3982 /etc/ssh/ssh_host_mldsa44_ed25519_key
+-rw-r--r-- 1867 /etc/ssh/ssh_host_mldsa44_ed25519_key.pub
+-rw------- 2602 /etc/ssh/ssh_host_rsa_key
+-rw-r--r-- 571 /etc/ssh/ssh_host_rsa_key.pub
+## machine id and host name
+33
+sx-installed
+6

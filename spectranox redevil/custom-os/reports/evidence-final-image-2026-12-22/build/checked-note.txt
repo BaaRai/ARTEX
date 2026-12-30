@@ -1,0 +1,7 @@
+size=13153140736
+sha256=f82cf57fd8a74f96f2f8abf027b4eedb26379990aa9dfe98243f51f3cb27c554
+iso=/build/output/spectranox-1.0-amd64.iso
+keydir=/build/keys
+base=/build/output/spectranox-1.0-amd64.iso.previous
+iso_stamp=13152485376.1797945172
+written=2026-12-22T20:53Z

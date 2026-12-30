@@ -1,0 +1,156 @@
+{"turns": ["could you bring up the calculator for a second?"], "action": "open_app", "value": "calculator"}
+{"turns": ["I need a browser window, please"], "action": "open_app", "value": "browser"}
+{"turns": ["launh firefox"], "action": "open_app", "value": "firefox"}
+{"turns": ["start the text editor so I can jot something down"], "action": "open_app", "value": "text editor"}
+{"turns": ["would you mind opening my file manager?"], "action": "open_app", "value": "file manager"}
+{"turns": ["VLC please, just open it"], "action": "open_app", "value": "vlc"}
+{"turns": ["take me straight to YouTube"], "action": "visit", "value": "youtube.com"}
+{"turns": ["open the browser and head over to wikipedia"], "action": "visit", "value": "wikipedia.org"}
+{"turns": ["can we go to https://www.nasa.gov/ in a fresh tab?"], "action": "visit", "value": "nasa.gov"}
+{"turns": ["opne youtube in firefox"], "action": "visit", "value": "youtube.com"}
+{"turns": ["pull up the Google homepage for me"], "action": "visit", "value": "google.com"}
+{"turns": ["I'd like to browse archive.org"], "action": "visit", "value": "archive.org"}
+{"turns": ["look up how to tune a violin on the web"], "action": "search", "value": "how to tune a violin"}
+{"turns": ["could you google train times from pune to mumbai?"], "action": "search", "value": "train times from pune to mumbai"}
+{"turns": ["seach online for sourdough starter ratios"], "action": "search", "value": "sourdough starter ratios"}
+{"turns": ["open a browser and search for affordable drawing tablets"], "action": "search", "value": "affordable drawing tablets"}
+{"turns": ["find me some web results for beginner origami"], "action": "search", "value": "beginner origami"}
+{"turns": ["do a web search for 4k monitors under $300"], "action": "search", "value": "4k monitors under $300"}
+{"turns": ["open the browser and play yellow submarine on youtube"], "action": "play", "value": "yellow submarine"}
+{"turns": ["could you put on a little jazz?"], "action": "play", "value": "jazz"}
+{"turns": ["I want to hear something by norah jones"], "action": "play", "value": "norah jones"}
+{"turns": ["paly bohemian rhapsody for me"], "action": "play", "value": "bohemian rhapsody"}
+{"turns": ["on youtube, play some lo-fi hip hop please"], "action": "play", "value": "lo-fi hip hop"}
+{"turns": ["start playing the song called take five"], "action": "play", "value": "take five"}
+{"turns": ["open browser and play a song in youtube"], "action": "clarify", "value": ""}
+{"turns": ["hey, launch that app"], "action": "clarify", "value": ""}
+{"turns": ["take me to the website please"], "action": "clarify", "value": ""}
+{"turns": ["can you play it again?"], "action": "clarify", "value": ""}
+{"turns": ["I'd like to open a program but I forget its name"], "action": "clarify", "value": ""}
+{"turns": ["go to that site I mentioned earlier"], "action": "clarify", "value": ""}
+{"turns": ["what is a web browser?"], "action": "other", "value": ""}
+{"turns": ["write a four line poem about autumn"], "action": "other", "value": ""}
+{"turns": ["make the desktop wallpaper dark blue"], "action": "other", "value": ""}
+{"turns": ["how do I play guitar?"], "action": "other", "value": ""}
+{"turns": ["please close all the calculator windows"], "action": "other", "value": ""}
+{"turns": ["don't open YouTube, just explain what it does"], "action": "other", "value": ""}
+{"turns": ["open calendar"], "action": "open_app", "value": "calendar"}
+{"turns": ["start Chromium"], "action": "open_app", "value": "chromium"}
+{"turns": ["fire up the calculator please"], "action": "open_app", "value": "calculator"}
+{"turns": ["would you get libreoffice writer running for me?"], "action": "open_app", "value": "libreoffice writer"}
+{"turns": ["please open a new browser window for me"], "action": "open_app", "value": "browser"}
+{"turns": ["I have a sketch to finish, can you launch Krita?"], "action": "open_app", "value": "krita"}
+{"turns": ["bring up the music player without starting a track"], "action": "open_app", "value": "music player"}
+{"turns": ["could u start my image viewer"], "action": "open_app", "value": "image viewer"}
+{"turns": ["get the file manager open"], "action": "open_app", "value": "file manager"}
+{"turns": ["I'd like a blank window in the text editor, please open one"], "action": "open_app", "value": "text editor"}
+{"turns": ["visit mozilla.org"], "action": "visit", "value": "mozilla.org"}
+{"turns": ["go to www.bbc.co.uk"], "action": "visit", "value": "bbc.co.uk"}
+{"turns": ["please load the youtube home page in my browser"], "action": "visit", "value": "youtube.com"}
+{"turns": ["I need the page at https://docs.python.org/ open"], "action": "visit", "value": "docs.python.org"}
+{"turns": ["navigate to openstreetmap.org in a new tab"], "action": "visit", "value": "openstreetmap.org"}
+{"turns": ["can you bring up the Wikipedia website?"], "action": "visit", "value": "wikipedia.org"}
+{"turns": ["open www.gutenberg.org for me when you get a chance"], "action": "visit", "value": "gutenberg.org"}
+{"turns": ["point the browser at lichess.org"], "action": "visit", "value": "lichess.org"}
+{"turns": ["take me over to https://www.metmuseum.org/"], "action": "visit", "value": "metmuseum.org"}
+{"turns": ["open a tab for news.ycombinator.com"], "action": "visit", "value": "news.ycombinator.com"}
+{"turns": ["search for lunar eclipses"], "action": "search", "value": "lunar eclipses"}
+{"turns": ["google ceramic glazes"], "action": "search", "value": "ceramic glazes"}
+{"turns": ["can you run a web search for wildflowers of the western ghats?"], "action": "search", "value": "wildflowers of the western ghats"}
+{"turns": ["please find results online for cheap 35mm film"], "action": "search", "value": "cheap 35mm film"}
+{"turns": ["use the browser to look up train museums near london"], "action": "search", "value": "train museums near london"}
+{"turns": ["I need a google search for how to replace a bike chain"], "action": "search", "value": "how to replace a bike chain"}
+{"turns": ["search the internet for beginner's guide to pottery"], "action": "search", "value": "beginner's guide to pottery"}
+{"turns": ["look online for quiet mechanical keyboards under $90"], "action": "search", "value": "quiet mechanical keyboards under $90"}
+{"turns": ["please do a search for 2027 solar calendar"], "action": "search", "value": "2027 solar calendar"}
+{"turns": ["could u look up oat milk pancake recipe on google"], "action": "search", "value": "oat milk pancake recipe"}
+{"turns": ["play bluegrass"], "action": "play", "value": "bluegrass"}
+{"turns": ["play here comes the sun"], "action": "play", "value": "here comes the sun"}
+{"turns": ["put on something by ravi shankar, please"], "action": "play", "value": "ravi shankar"}
+{"turns": ["I'd love to listen to some bossa nova"], "action": "play", "value": "bossa nova"}
+{"turns": ["can you start the song fast car on YouTube?"], "action": "play", "value": "fast car"}
+{"turns": ["bring up youtube and play clair de lune"], "action": "play", "value": "clair de lune"}
+{"turns": ["let me hear a track by daft punk"], "action": "play", "value": "daft punk"}
+{"turns": ["play some 90s hip hop while I work"], "action": "play", "value": "90s hip hop"}
+{"turns": ["would you mind playing the song stand by me?"], "action": "play", "value": "stand by me"}
+{"turns": ["open my browser, go to youtube and play sweet child o' mine"], "action": "play", "value": "sweet child o' mine"}
+{"turns": ["play a track"], "action": "clarify", "value": ""}
+{"turns": ["open an app"], "action": "clarify", "value": ""}
+{"turns": ["could you load the page we were discussing?"], "action": "clarify", "value": ""}
+{"turns": ["launch that program from yesterday"], "action": "clarify", "value": ""}
+{"turns": ["I want to listen to that tune on youtube"], "action": "clarify", "value": ""}
+{"turns": ["go to the same website as last time"], "action": "clarify", "value": ""}
+{"turns": ["could you start the desktop application I told you about?"], "action": "clarify", "value": ""}
+{"turns": ["open youtube and play that one song"], "action": "clarify", "value": ""}
+{"turns": ["please navigate to a website"], "action": "clarify", "value": ""}
+{"turns": ["put on a song for me"], "action": "clarify", "value": ""}
+{"turns": ["good morning"], "action": "other", "value": ""}
+{"turns": ["what is 28 times 14?"], "action": "other", "value": ""}
+{"turns": ["please mute the speakers"], "action": "other", "value": ""}
+{"turns": ["don't play any music"], "action": "other", "value": ""}
+{"turns": ["explain the difference between firefox and chromium"], "action": "other", "value": ""}
+{"turns": ["how do I open the calendar myself?"], "action": "other", "value": ""}
+{"turns": ["can you make my browser the default?"], "action": "other", "value": ""}
+{"turns": ["tell me why the sky is blue without searching the web"], "action": "other", "value": ""}
+{"turns": ["what does it mean to play by ear?"], "action": "other", "value": ""}
+{"turns": ["stop, I changed my mind about opening that site"], "action": "other", "value": ""}
+{"turns": ["launch the calculator"], "action": "open_app", "value": "calculator"}
+{"turns": ["please play dancing queen"], "action": "play", "value": "dancing queen"}
+{"turns": ["find recipes for vegetable dumplings using a web search"], "action": "search", "value": "recipes for vegetable dumplings"}
+{"turns": ["visit www.smithsonianmag.com"], "action": "visit", "value": "smithsonianmag.com"}
+{"turns": ["could you play that track from the cafe?"], "action": "clarify", "value": ""}
+{"turns": ["leave my browser closed"], "action": "other", "value": ""}
+{"turns": ["open a new tab at https://www.noaa.gov/"], "action": "visit", "value": "noaa.gov"}
+{"turns": ["could you change my keyboard layout to French?"], "action": "other", "value": ""}
+{"turns": ["I'm ready to type, please start the text editor"], "action": "open_app", "value": "text editor"}
+{"turns": ["search online for used folding bicycles"], "action": "search", "value": "used folding bicycles"}
+{"turns": ["can we listen to some reggae on youtube?"], "action": "play", "value": "reggae"}
+{"turns": ["please open the other app"], "action": "clarify", "value": ""}
+{"turns": ["I forgot the address, but take me to that website"], "action": "clarify", "value": ""}
+{"turns": ["put on some music by stevie wonder"], "action": "play", "value": "stevie wonder"}
+{"turns": ["would you take me to youtube in a new browser tab?"], "action": "visit", "value": "youtube.com"}
+{"turns": ["what's the capital of Iceland?"], "action": "other", "value": ""}
+{"turns": ["google ferries to santorini"], "action": "search", "value": "ferries to santorini"}
+{"turns": ["I need to check my appointments, bring up my calendar"], "action": "open_app", "value": "calendar"}
+{"turns": ["could you get the browser started for me?"], "action": "open_app", "value": "browser"}
+{"turns": ["I want you to look up vintage camera repair shops online"], "action": "search", "value": "vintage camera repair shops"}
+{"turns": ["pause the song for a moment"], "action": "other", "value": ""}
+{"turns": ["go directly to artsandculture.google.com"], "action": "visit", "value": "artsandculture.google.com"}
+{"turns": ["open my browser and play some song on YouTube"], "action": "clarify", "value": ""}
+{"turns": ["start playing take me home country roads"], "action": "play", "value": "take me home country roads"}
+{"turns": ["open the website for Wikipedia"], "action": "visit", "value": "wikipedia.org"}
+{"turns": ["fire up that program I used on Monday"], "action": "clarify", "value": ""}
+{"turns": ["in the browser, play a song by nina simone on youtube"], "action": "play", "value": "nina simone"}
+{"turns": ["open Audacity for me"], "action": "open_app", "value": "audacity"}
+{"turns": ["is a calculator the same thing as a spreadsheet?"], "action": "other", "value": ""}
+{"turns": ["run a google search for a4 paper dimensions in mm"], "action": "search", "value": "a4 paper dimensions in mm"}
+{"turns": ["draft a thank you note to my teacher"], "action": "other", "value": ""}
+{"turns": ["please search the web for public libraries in toronto"], "action": "search", "value": "public libraries in toronto"}
+{"turns": ["I'd like to hear the song life on mars"], "action": "play", "value": "life on mars"}
+{"turns": ["could you open https://www.kew.org/ in firefox?"], "action": "visit", "value": "kew.org"}
+{"turns": ["bring up Thunderbird so I can check my inbox"], "action": "open_app", "value": "thunderbird"}
+{"turns": ["load that page again, the one from my last session"], "action": "clarify", "value": ""}
+{"turns": ["play me the tune I was humming earlier"], "action": "clarify", "value": ""}
+{"turns": ["I need the homepage of example.org in a tab"], "action": "visit", "value": "example.org"}
+{"turns": ["show me web search results for noise cancelling headphones"], "action": "search", "value": "noise cancelling headphones"}
+{"turns": ["please launch the file manager in a new window"], "action": "open_app", "value": "file manager"}
+{"turns": ["play classical piano"], "action": "play", "value": "classical piano"}
+{"turns": ["what's a good alternative to YouTube?"], "action": "other", "value": ""}
+{"turns": ["find out what time it is on my computer"], "action": "other", "value": ""}
+{"turns": ["open the painting application called GIMP"], "action": "open_app", "value": "gimp"}
+{"turns": ["pull up www.nationalgeographic.com in the browser"], "action": "visit", "value": "nationalgeographic.com"}
+{"turns": ["use youtube to play the song midnight city"], "action": "play", "value": "midnight city"}
+{"turns": ["open the app we talked about over lunch"], "action": "clarify", "value": ""}
+{"turns": ["look up how to repot an orchid using google"], "action": "search", "value": "how to repot an orchid"}
+{"turns": ["search for solar powered garden lights"], "action": "search", "value": "solar powered garden lights"}
+{"turns": ["launch Firefox in a fresh window"], "action": "open_app", "value": "firefox"}
+{"turns": ["open the browser and head to that site"], "action": "clarify", "value": ""}
+{"turns": ["tell me how to launch a music player without actually opening it"], "action": "other", "value": ""}
+{"turns": ["in a new window load weather.gov"], "action": "visit", "value": "weather.gov"}
+{"turns": ["play some rock and roll for me"], "action": "play", "value": "rock and roll"}
+{"turns": ["I'd like you to play something on youtube"], "action": "clarify", "value": ""}
+{"turns": ["get the clock app running"], "action": "open_app", "value": "clock"}
+{"turns": ["use a browser to go to www.loc.gov"], "action": "visit", "value": "loc.gov"}
+{"turns": ["sign me out of the computer"], "action": "other", "value": ""}
+{"turns": ["on YouTube could you play the song dreams?"], "action": "play", "value": "dreams"}
+{"turns": ["open firefox and google 3d printing for beginners"], "action": "search", "value": "3d printing for beginners"}

@@ -1,0 +1,75 @@
+=== [packages 1/8] Disk space, then opening the ISO ===
+  drive C: has 17389 MB free (the work stops by itself below 8000 MB)
+  building on /build/output/spectranox-1.0-amd64.iso.previous (it is /build/output/spectranox-1.0-amd64.iso that gets replaced at the end)
+  kernel 7.2.15+kali-amd64; the ISO's initramfs: 4358 entries, 360 boot animation frames
+=== [packages 2/8] Unpacking ===
+=== [packages 3/8] Installing what the build lists name ===
+  lists: spectranox-default.list.chroot parrot-compat-core.list.chroot pack-features.list.chroot pack-forensics.list.chroot 
+  397 names asked; the image has 3578 packages
+  noting how the build left the system (every packaged file is read once)...
+  575 files are as the build changed them or took them out; they stay that way
+  never installed (live-build/apt): geoclue-2.0 
+E: Some index files failed to download. They have been ignored, or old ones used instead.
+  apt: 39 upgraded, 636 newly installed, 0 to remove and 117 not upgraded.
+  left needed by nothing by the upgrades, taken out as a build would not have them: libada-url0-3 libsimdjson33 
+  packages: 3578 before, 4212 now; 39 that were there got a newer version; 2 left unneeded by that and taken out
+=== [packages 4/8] What the build changed stays changed; rebuilding and checking the initramfs ===
+  put back or taken out again after the install: 0; boot themes of new packages taken out: 0
+  [rules] LVM: on a live boot no volume group is switched on by itself (initramfs hook and boot script installed; an installed system is not affected)
+  [rules] unknown files: no program opens them by itself ([Removed Associations] added to /etc/xdg/mimeapps.list)
+  [rules] boot theme: writable by root only (1 files or folders were writable by others)
+  [rules] /boot: /boot/config-7.2.15+kali-amd64 was a hard link to a file elsewhere; it is a file of its own now
+  [rules] /boot: /boot/vmlinuz-7.2.15+kali-amd64 was a hard link to a file elsewhere; it is a file of its own now
+  update-initramfs: Generating /boot/initrd.img-7.2.15+kali-amd64
+  live-boot: core filesystems dm-verity devices utils udev blockdev dns.
+  LVM rule switches nothing on at a live boot
+  initrd.img-7.2.15+kali-amd64: 254M, 4534 entries, 360 boot animation frames, cryptsetup 1, dm-crypt module 1
+=== [packages 5/8] Leaving the system as a build leaves it ===
+  switched off again, as the build does: 0
+  newly switched on by the packages: 4 (enabled units, desktop autostart entries, cron jobs)
+    unit   system/multi-user.target.wants/console-setup.service
+    unit   system/sockets.target.wants/dm-event.socket
+    unit   system/sysinit.target.wants/keyboard-setup.service
+    unit   system/sysinit.target.wants/lvm2-lvmpolld.socket
+  cleared, as a build clears it: 3 (host keys, identity, backup copies, caches, temporary files)
+    var/lib/apt/listchanges
+    var/lib/apt/listchanges-old
+    var/lib/dpkg/statoverride-old
+  compiled Python files the install made, deleted as a build deletes them: 10311
+  the locate database was made again
+  the installer's remove list: 140 packages (an install would have purged 154 with what depends on them); none in the new ISO
+  files of /etc changed by the install: 12; record: /lb-work/pkg-patch/packages-patch.txt
+=== [packages 6/8] Installing the guard and signing the manifest ===
+  drive C: has 16616 MB free (the work stops by itself below 8000 MB)
+=== Spectranox Guard: installing and signing the integrity manifest ===
+  [guard] installing into /lb-work/pkg-patch/squashfs-root
+  [control] installing into /lb-work/pkg-patch/squashfs-root
+  [control] installed (17 files, 33 scope shims)
+  [guard] installed (display manager unit: lightdm.service)
+  [sign] hashing 76 files
+  [sign] check: integrity verified (signature_ok=True, files=76, changed=0, missing=0)
+  [sign] manifest signed and verified. Vendor key fingerprint (SHA-256): e846ecb7c258f9650798929c4b207dad1a596b65816dbe41816ead642ccbe1f6
+=== [packages 7/8] Repacking (zstd level 6, 256K blocks), writing and checking the new ISO ===
+  squashfs: 12G (the ISO's was 11G)
+  sha256sum.txt: 5 stale entries refreshed
+  md5sum.txt: 5 stale entries refreshed
+  Added to ISO image: file '/live/filesystem.squashfs'='/lb-work/pkg-patch/new.squashfs'
+  Added to ISO image: file '/live/initrd.img'='/lb-work/pkg-patch/new-initrd.img'
+  Added to ISO image: file '/live/initrd.img-7.2.15+kali-amd64'='/lb-work/pkg-patch/new-initrd.img'
+  Added to ISO image: file '/live/filesystem.packages'='/lb-work/pkg-patch/filesystem.packages'
+  Added to ISO image: file '/live/filesystem.packages-remove'='/lb-work/pkg-patch/filesystem.packages-remove'
+  Added to ISO image: file '/sha256sum.txt'='/lb-work/pkg-patch/sha256sum.txt'
+  Added to ISO image: file '/md5sum.txt'='/lb-work/pkg-patch/md5sum.txt'
+  xorriso : NOTE : Copying to System Area: 32768 bytes from file '--interval:imported_iso:0s-15s:zero_mbrpt:/build/output/spectranox-1.0-amd64.iso.previous'
+  libisofs: NOTE : Automatically adjusted MBR geometry to 1599/255/63
+  ISO image produced: 6422210 sectors
+  Written to medium : 6422384 sectors at LBA 48
+  Writing to '/lb-work/pkg-patch/new.iso' completed successfully.
+  sha256sum.txt: 0 stale entries
+  md5sum.txt: 0 stale entries
+  new ISO: written completely, boot records intact, squashfs and initramfs identical to what was built, checksum lists true
+  noted as checked: 13153140736 bytes, SHA-256 f82cf57fd8a74f96f2f8abf027b4eedb26379990aa9dfe98243f51f3cb27c554
+=== [packages 8/8] Replacing the ISO and signing it ===
+  not replaced, as asked (SPECTRANOX_PATCH_KEEP=1): the checked image is kept at /lb-work/pkg-patch/new.iso,
+  its record at /lb-work/pkg-patch/packages-patch.txt. /build/output/spectranox-1.0-amd64.iso is unchanged. Put the image in place with:
+    bash /workspace/live-build/scripts/patch-iso-packages.sh --finish "/build/output/spectranox-1.0-amd64.iso" "/build/keys"

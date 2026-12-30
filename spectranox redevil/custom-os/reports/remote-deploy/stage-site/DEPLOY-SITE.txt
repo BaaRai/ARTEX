@@ -1,0 +1,15 @@
+Spectranox site fixes - upload to public_html on Hostinger
+==========================================================
+Extract the CONTENTS of this zip into public_html (your site's web root), overwriting .htaccess.
+You will then have:
+  public_html/.htaccess                                  <- SPA routing + /api passthrough + update-file rule
+  public_html/securityos/updates/stable/latest.json
+  public_html/securityos/updates/stable/spectranox-1.0.0.tar.zst
+  public_html/securityos/updates/stable/spectranox-1.0.0.tar.zst.sig
+
+This fixes:
+  - /securityos/license and /portal/.../buy/* deep links (were 404) -> now the single-page app loads.
+  - /securityos/updates/stable/latest.json -> now served by os-updates.php as the real signed file (404 if missing).
+
+If the SITE CONTENT also looks out of date after this, re-upload the whole current frontend build
+(frontend/dist/*) into public_html too - this bundle only fixes routing + the update files.

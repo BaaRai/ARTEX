@@ -1,0 +1,248 @@
+<!doctype html>
+<html data-theme="dark" lang="en" class="scroll-smooth">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Site icon = the Spectranox logo (public/images/spectranox-technologies-dashboard-story-spectranox.webp), cut to
+         sizes. New file names (and ?v= on favicon.ico) so no browser or CDN
+         edge can serve the old gradient-hexagon icon it already holds. -->
+    <link rel="icon" href="/favicon.ico?v=20261130" sizes="16x16 32x32 48x48" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070b16" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+
+    <!--
+      Clickjacking guard (2026-12-11). The live host ignores .htaccess, so no
+      X-Frame-Options / frame-ancestors header reaches the HTML. The sign-in,
+      sign-up, password and portal pages therefore refuse to run inside
+      another site's frame: the page is hidden and, where allowed, the top
+      window is sent to the real address. Public marketing pages are left
+      embeddable.
+    -->
+    <!-- The visitor's theme, before the first paint (src/lib/theme.js). -->
+    <script>
+      try { var t = localStorage.getItem('sx-theme') === 'light' ? 'light' : 'dark'; document.documentElement.setAttribute('data-theme', t); if (t === 'light') { document.querySelector('meta[name="theme-color"]').content = '#f4f7fd'; } } catch (e) {}
+    </script>
+    <!-- The portal marks itself before the first paint too. -->
+    <script>
+      try { if (/^\/portal(\/|$)/.test(location.pathname)) document.documentElement.className += ' sx-portal'; } catch (e) {}
+    </script>
+    <script>
+      (function () {
+        try {
+          if (window.top === window.self) return;
+          var p = location.pathname;
+          if (!/^\/(portal|login|signup|forgot-password|reset-password|messaging)(\/|$)/.test(p)) return;
+          var sameOrigin = false;
+          try { sameOrigin = window.top.location.host === location.host; } catch (e) {}
+          if (sameOrigin) return;
+          document.documentElement.style.display = 'none';
+          try { window.top.location = location.href; } catch (e) {}
+        } catch (e) {}
+      })();
+    </script>
+
+    <!--
+      Hard reload onto the current build: clear cache and cookies, then load a
+      fresh copy of this page. Inline on purpose, so it works even when the
+      site's JavaScript files cannot load (an out-of-date copy of this page,
+      kept by a CDN or browser, naming files the server no longer has).
+      Used by src/lib/versionWatch.js when a new release is detected, and by
+      the error listeners below when the page's own files fail to load.
+        - cookies: removed here and, with HttpOnly ones and the HTTP cache, by
+          /api/clear-site.php (Clear-Site-Data header).
+        - cache: Cache Storage and service workers here; HTTP cache by the
+          header; and the reload goes to ?_v=<time>, a new address no browser
+          or CDN has a copy of, so it is fresh even where the header is not
+          supported. The parameter is taken off the address bar on arrival.
+        - localStorage is kept: it holds the client login.
+      At most 3 hard reloads per tab in 5 minutes, so a broken release can
+      never trap a visitor in a reload loop.
+    -->
+    <script>
+      (function () {
+        var P = '_v', KEY = 'sx:hard-reloads';
+        try {
+          var here = new URL(location.href);
+          if (here.searchParams.has(P)) {
+            here.searchParams.delete(P);
+            history.replaceState(history.state, '', here.pathname + here.search + here.hash);
+          }
+        } catch (e) {}
+
+        function allowed() {
+          try {
+            var now = Date.now();
+            var list = JSON.parse(sessionStorage.getItem(KEY) || '[]').filter(function (t) { return now - t < 300000; });
+            if (list.length >= 3) return false;
+            list.push(now);
+            sessionStorage.setItem(KEY, JSON.stringify(list));
+          } catch (e) {}
+          return true;
+        }
+
+        function clearCookies() {
+          var parts = location.hostname.split('.'), domains = [''];
+          for (var i = 0; i < parts.length - 1; i++) domains.push('; domain=.' + parts.slice(i).join('.'));
+          document.cookie.split(';').forEach(function (c) {
+            var name = c.split('=')[0].trim();
+            if (!name) return;
+            domains.forEach(function (d) {
+              document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/' + d;
+            });
+          });
+        }
+
+        function quietly(p) { return Promise.resolve(p).then(null, function () {}); }
+
+        window.__sxHardReload = function (reason) {
+          if (window.__sxReloading) return true;
+          if (!allowed()) return false;
+          window.__sxReloading = reason || 'reload';
+          var gone = false;
+          function go() {
+            if (gone) return;
+            gone = true;
+            var u = new URL(location.href);
+            u.searchParams.set(P, Date.now().toString(36));
+            location.replace(u.toString());
+          }
+          setTimeout(go, 5000); // never wait longer than this for the clean-up
+          try { clearCookies(); } catch (e) {}
+          var jobs = [];
+          try {
+            if (navigator.serviceWorker) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+              return Promise.all(rs.map(function (r) { return r.unregister(); }));
+            }));
+          } catch (e) {}
+          try {
+            if (window.caches) jobs.push(caches.keys().then(function (ks) {
+              return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+            }));
+          } catch (e) {}
+          try {
+            jobs.push(fetch('/api/clear-site.php', { method: 'POST', cache: 'no-store', credentials: 'same-origin' }));
+          } catch (e) {}
+          Promise.all(jobs.map(quietly)).then(function () {
+            // Replace the browser's copy of this exact address too, so coming
+            // back to it later without ?_v does not bring the old page back.
+            return quietly(fetch(location.href, { cache: 'reload', credentials: 'same-origin' }));
+          }).then(go, go);
+          return true;
+        };
+
+        /* Is this copy of the page still the current release? Asked at once, in
+           parallel with everything else, because a browser or CDN may have kept
+           an old copy (this host tells them to, for a year). An old copy stays
+           hidden for at most 1.5s while the answer comes, then is replaced by a
+           fresh one, so a visitor does not see the previous version first. Later
+           releases, while the page is open, are versionWatch.js's job. */
+        try {
+          var mine = document.querySelector('meta[name="app-build"]');
+          if (mine && window.fetch) {
+            fetch('/version.json?t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .then(function (v) {
+                if (!v || !v.build || v.build === mine.content) return;
+                var tried = null;
+                try { tried = sessionStorage.getItem('sx:reloaded-for-build'); } catch (e) {}
+                if (tried === v.build) return;
+                /* Never take away something the visitor has begun to type. */
+                var el = document.activeElement;
+                if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.value) return;
+                try { sessionStorage.setItem('sx:reloaded-for-build', v.build); } catch (e) {}
+                document.documentElement.style.visibility = 'hidden';
+                setTimeout(function () { document.documentElement.style.visibility = ''; }, 1500);
+                window.__sxHardReload('new build ' + v.build);
+              })
+              .then(null, function () {});
+          }
+        } catch (e) {}
+
+        function ownAsset(url) { return typeof url === 'string' && url.indexOf(location.origin + '/assets/') === 0; }
+        window.addEventListener('error', function (e) {
+          var t = e.target;
+          if (!t || t === window || !t.tagName) return;
+          // One of the site's own images failed: retry it once through a fresh
+          // address. A browser or CDN edge can hold a broken copy under the old
+          // one (this host answers a not-yet-uploaded file with the home page and
+          // a one-year cache header), and a new address bypasses both.
+          if (t.tagName === 'IMG') {
+            var src = t.currentSrc || t.src || '';
+            if (src.indexOf(location.origin + '/') === 0 && !t.getAttribute('data-sx-retried')) {
+              t.setAttribute('data-sx-retried', '1');
+              t.removeAttribute('srcset');
+              t.src = src + (src.indexOf('?') < 0 ? '?' : '&') + 'r=' + Date.now().toString(36);
+            }
+            return;
+          }
+          if ((t.tagName === 'SCRIPT' && ownAsset(t.src)) || (t.tagName === 'LINK' && ownAsset(t.href))) {
+            window.__sxHardReload('missing ' + (t.src || t.href));
+          }
+        }, true);
+        window.addEventListener('vite:preloadError', function (e) {
+          if (window.__sxHardReload('chunk') && e.preventDefault) e.preventDefault();
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+          var m = String((e.reason && e.reason.message) || e.reason || '');
+          if (/dynamically imported module|Importing a module script failed|Failed to load module script/i.test(m)) {
+            window.__sxHardReload('import');
+          }
+        });
+      })();
+    </script>
+
+    <!-- Default SEO (per-page values are set with react-helmet-async) -->
+
+    <!-- Hero art is rendered by React, so the browser can't discover it from
+         the HTML. Preloading makes its requests start immediately, at the
+         density the <img> srcset will pick.
+         The backdrop and the laptop (2026-12-20); keep in step with
+         HeroShowcase.jsx.
+           - Home page only: this one file is served for every route
+             (prerendered copies and the SPA fallback), and a plain <link>
+             made every other page download the hero too (325KB on a phone)
+             while its own script and images waited. Added from an inline
+             script so it still starts before the app's script runs. -->
+    <script>
+      try {
+        if (location.pathname === '/' || location.pathname === '/index.html') {
+          ['background', 'laptop-security-os'].forEach(function (f) {
+            var l = document.createElement('link');
+            l.rel = 'preload';
+            l.as = 'image';
+            l.setAttribute('fetchpriority', 'high');
+            l.href = '/images/hero/spectranox-technologies-home-' + f + '.webp';
+            if (f === 'background') {
+              l.setAttribute('imagesrcset', '/images/hero/spectranox-technologies-home-background-small.webp 1200w, /images/hero/spectranox-technologies-home-background.webp 2160w');
+              l.setAttribute('imagesizes', '(max-width: 1023.98px) 1200px, 100vw');
+            }
+            document.head.appendChild(l);
+          });
+        }
+      } catch (e) {}
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!--
+      display=optional instead of swap: swap re-flows the fluid headline once
+      the webfont arrives, which was the single largest layout shift on the
+      homepage. With optional the browser keeps the fallback for that first
+      paint and picks the webfont up from cache on the next navigation.
+      The stylesheet is loaded non-blocking so it never delays first paint.
+    -->
+    <!-- Added by script, not with an onload attribute, which the page policy
+         (scripts/page-policy.mjs) forbids. It does not hold up the first paint. -->
+    <script>
+      (function () { var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=optional'; l.media = 'print'; l.onload = function () { l.media = 'all'; }; document.head.appendChild(l); })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
