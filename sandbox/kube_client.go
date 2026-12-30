@@ -147,18 +147,18 @@ func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out a
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-    ae, _ := newKubeAPIError(resp.StatusCode, resp.Body)
+		ae, _ := newKubeAPIError(resp.StatusCode, resp.Body)
 
-    if ae.Code != http.StatusNotFound && ae.Code != http.StatusConflict {
-        log.Printf(
-            "[runner] kubernetes API %s %s: HTTP %d",
-            method,
-            apiPath,
-            ae.Code,
-        )
-    }
+		if ae.Code != http.StatusNotFound && ae.Code != http.StatusConflict {
+			log.Printf(
+				"[runner] kubernetes API %s %s: HTTP %d",
+				method,
+				apiPath,
+				ae.Code,
+			)
+		}
 
-    return ae
+		return ae
 	}
 	if out != nil {
 		return json.NewDecoder(resp.Body).Decode(out)
