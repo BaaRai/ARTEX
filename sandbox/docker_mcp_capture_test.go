@@ -59,7 +59,7 @@ func TestMCPCaptureDoesNotReplaceRecoveredWorker(t *testing.T) {
 		t.Fatalf("MCP proxy env = %v, want the capture chain", proxies)
 	}
 
-	if _, err := b.ensureTaskCapture(context.Background(), "t1", nil, nil, nil, &captureRequest{on: true, token: "capture-token"}); err != nil {
+	if _, err := b.ensureTaskCapture(context.Background(), "t1", nil, nil, nil, &captureRequest{on: true, token: "capture-token", caPEM: ca}); err != nil {
 		t.Fatal(err)
 	}
 	_, workers, removed = f.snapshot()
@@ -68,10 +68,14 @@ func TestMCPCaptureDoesNotReplaceRecoveredWorker(t *testing.T) {
 	}
 }
 
+const captureMCPContainerID = "acacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacac"
+
 type captureMCPDocker struct {
 	captureDocker
 	mu            sync.Mutex
 	bridgePayload []byte
+	labels        map[string]string
+	limit         int64
 	stream        []byte
 }
 
@@ -79,8 +83,23 @@ func (f *captureMCPDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
 	case r.Method == http.MethodPost && p == "/containers/create" && strings.HasPrefix(r.URL.Query().Get("name"), "artex-mcp-"):
-		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "mcp-1"})
-	case r.Method == http.MethodPost && p == "/containers/mcp-1/exec":
+		var spec struct {
+			Labels     map[string]string
+			HostConfig struct{ Memory int64 }
+		}
+		if json.NewDecoder(r.Body).Decode(&spec) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		f.labels, f.limit = spec.Labels, spec.HostConfig.Memory
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": captureMCPContainerID})
+	case r.Method == http.MethodGet && p == "/containers/"+captureMCPContainerID+"/json":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		writeMCPInspect(w, captureMCPContainerID, f.labels, f.limit)
+	case r.Method == http.MethodPost && p == "/containers/"+captureMCPContainerID+"/exec":
 		var spec struct {
 			Cmd []string
 		}
@@ -120,10 +139,19 @@ func (f *captureMCPDocker) payload() []byte {
 
 func TestMCPRouteCaptureStartsChainedProxyAndStripsBridgeState(t *testing.T) {
 	f := &captureMCPDocker{stream: mcpFrame(t, MCPResponse{Tools: []MCPTool{}})}
-	b, _ := newCaptureBackend(t, f, "artex:8788")
-	b.cfg.MCPProfiles = map[string]MCPProfile{
-		"fixture": {Image: "test:local", Command: "/usr/bin/fixture", MemoryMiB: 512},
-	}
+	ws, au := t.TempDir(), t.TempDir()
+	b := NewDockerBackend(DockerConfig{
+		WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
+		CaptureUpstream: "artex:8788",
+		MCPProfiles: map[string]MCPProfile{
+			"fixture": {Image: "test:local", Command: "/usr/bin/fixture", MemoryMiB: 512},
+		},
+	})
+	b.http.Transport = mcpTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, r)
+		return w.Result(), nil
+	})
 	rs, err := NewRunnerServer("token", "test", b)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +208,7 @@ func TestMCPRouteCaptureStartsChainedProxyAndStripsBridgeState(t *testing.T) {
 	body, _ = json.Marshal(map[string]any{
 		"server": "fixture", "method": "list", "timeout_ms": 5000,
 		"scope_domains": []string{"example.com"},
-		"capture":       nil,
+		"CaPtUrE":       nil,
 	})
 	r = httptest.NewRequest(http.MethodPost, "/v1/tasks/t1/mcp", strings.NewReader(string(body)))
 	r.Header.Set("Authorization", "Bearer token")
@@ -212,8 +240,9 @@ func TestMCPCaptureDoesNotWriteCAWhileTaskLifecycleIsLocked(t *testing.T) {
 	ca, _ := testCert(t, true)
 	done := make(chan error, 1)
 	go func() {
-		_, err := b.ensureTaskState(context.Background(), tc, nil, nil, nil, &epoch,
-			&captureRequest{on: true, token: "capture-token"}, ca)
+		_, err := b.ensureTaskStateCaptureAdmitted(context.Background(), tc, nil, nil, nil, &epoch,
+			&captureRequest{on: true, token: "capture-token", caPEM: ca, preserveWorker: true},
+			WorkerMemoryProfileStandard, nil)
 		done <- err
 	}()
 
@@ -251,9 +280,10 @@ func TestMCPPlaywrightCapturePinsCA(t *testing.T) {
 	tc.capture = true
 	m := &mcpContainer{}
 	tc.mcps = map[string]*mcpContainer{"browser": m}
-	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.mcpEpoch); err != nil {
+	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.admissionSnapshot()); err != nil {
 		t.Fatal(err)
 	}
+	browserID := m.id
 	proxies, _, _ := f.snapshot()
 	var mcpEnv []string
 	for _, env := range proxies {
@@ -301,7 +331,7 @@ func TestMCPPlaywrightCapturePinsCA(t *testing.T) {
 	b.cfg.MCPProfiles["other"] = other
 	om := &mcpContainer{}
 	tc.mcps["other"] = om
-	if _, err := b.ensureMCP(context.Background(), tc, "other", om, other, tc.mcpEpoch); err != nil {
+	if _, err := b.ensureMCP(context.Background(), tc, "other", om, other, tc.admissionSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	proxies, _, _ = f.snapshot()
@@ -321,13 +351,13 @@ func TestMCPPlaywrightCapturePinsCA(t *testing.T) {
 	if err := b.writeCaptureCA("t1", ca2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.mcpEpoch); err != nil {
+	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.admissionSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	_, _, removed := f.snapshot()
 	foundRemoved := false
 	for _, id := range removed {
-		if id == "proxy-1" {
+		if id == browserID {
 			foundRemoved = true
 		}
 	}

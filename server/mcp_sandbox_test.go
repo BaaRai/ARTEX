@@ -65,6 +65,7 @@ type testTaskMCPRunner struct {
 }
 
 func TestTaskMCPRefreshesScopeOnEveryRequest(t *testing.T) {
+	t.Parallel()
 	r := &testTaskMCPRunner{}
 	domains, cidrs := []string{"approved.test"}, []string{"198.51.100.7/32"}
 	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{
@@ -253,6 +254,7 @@ func TestTaskMCPUsesOnlyAdministratorRuntimeIdentity(t *testing.T) {
 // Every MCP request carries the task's current block rules, read on the same
 // path as its scope, and none is sent when they cannot be read.
 func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
+	t.Parallel()
 	r := &testTaskMCPRunner{}
 	rules := []sandbox.DenyRule{{Kind: "exact_domain", Pattern: "admin.example.test"}}
 	var readErr error
@@ -295,7 +297,7 @@ func TestTaskMCPCarriesCurrentCaptureState(t *testing.T) {
 	old := agent.CurrentSandboxExecutor()
 	ex := &agent.SandboxExecutor{
 		Mode: sandbox.ModeRequired, Runner: r,
-		CaptureState: func() (string, string) {
+		CaptureSnapshot: func() (string, string) {
 			calls++
 			if !captureOn {
 				return "", ""
@@ -346,8 +348,8 @@ func TestTaskMCPRejectsInvalidCaptureBeforeRunner(t *testing.T) {
 			old := agent.CurrentSandboxExecutor()
 			ex := &agent.SandboxExecutor{
 				Mode: sandbox.ModeRequired, Runner: r,
-				CaptureState:  func() (string, string) { return tc.path, tc.token },
-				OnUnavailable: func(string, error) { unavailable = true },
+				CaptureSnapshot: func() (string, string) { return tc.path, tc.token },
+				OnUnavailable:   func(string, error) { unavailable = true },
 			}
 			agent.SetSandboxExecutor(ex)
 			t.Cleanup(func() { agent.SetSandboxExecutor(old) })

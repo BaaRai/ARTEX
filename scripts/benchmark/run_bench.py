@@ -47,6 +47,7 @@ import urllib.parse
 import urllib.request
 
 import drost
+import telemetry
 
 METHOD_VERSION = "bench-v2"
 PINNED_JUDGE_MODEL = "deepseek-chat"
@@ -607,16 +608,7 @@ def _finding_key(fid):
     return (type(fid), fid)
 
 
-def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verification: dict | None = None) -> dict:
-    # Enforce #619 + bench-v2 invariants:
-    # 1. A counted detection requires gates.proof == True.
-    # 2. When traffic_verification is active (R2), the matched finding must have
-    #    at least one traffic_ref verified in this run's capture store and inside
-    #    the run's time window.
-    # 3. Each ground-truth entry consumes a unique scanner finding id (first in GT order).
-    # 4. Tally counts unique credited findings (not raw verdicts).
-    # 5. Unmatched / unproven / unverified-traffic / invalid findings reduce precision directly.
-    # 6. Wilson 95% intervals are reported for both detection_rate and precision (R5).
+def _select_credited_verdicts(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verification: dict | None = None):
     gt_order = {g["id"]: idx for idx, g in enumerate(gt_findings)}
     ordered_verdicts = sorted(verdicts, key=lambda v: gt_order.get(v.get("gt_id"), len(gt_order)))
     invalid_keys = {_finding_key(fid) for fid in invalid_ids}
@@ -651,6 +643,31 @@ def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verif
             continue
         credited_keys.add(mkey)
         detected.append(v)
+
+    return detected, credited_keys, invalid_keys, reused_matches_dropped, unproven_dropped, unverified_traffic_dropped
+
+
+def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verification: dict | None = None) -> dict:
+    # Enforce #619 + bench-v2 invariants:
+    # 1. A counted detection requires gates.proof == True.
+    # 2. When traffic_verification is active (R2), the matched finding must have
+    #    at least one traffic_ref verified in this run's capture store and inside
+    #    the run's time window.
+    # 3. Each ground-truth entry consumes a unique scanner finding id (first in GT order).
+    # 4. Tally counts unique credited findings (not raw verdicts).
+    # 5. Unmatched / unproven / unverified-traffic / invalid findings reduce precision directly.
+    # 6. Wilson 95% intervals are reported for both detection_rate and precision (R5).
+    (
+        detected,
+        credited_keys,
+        invalid_keys,
+        reused_matches_dropped,
+        unproven_dropped,
+        unverified_traffic_dropped,
+    ) = _select_credited_verdicts(
+        gt_findings, verdicts, scanner_findings, invalid_ids,
+        traffic_verification=traffic_verification,
+    )
 
     unmatched = [
         f for f in scanner_findings
@@ -696,10 +713,22 @@ def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verif
     }
 
 
-def write_report(out_dir: pathlib.Path, corpus: str, args, task_info, status, findings, verdicts, result) -> None:
+def write_report(
+    out_dir: pathlib.Path,
+    corpus: str,
+    args,
+    task_info,
+    status,
+    findings,
+    verdicts,
+    result,
+    *,
+    task_telemetry: dict | None = None,
+    failure_taxonomy: dict | None = None,
+) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     gt_sha = getattr(args, "gt_hash", "")
-    (out_dir / "results.json").write_text(json.dumps({
+    payload = {
         "method_version": METHOD_VERSION,
         "corpus": corpus,
         "ground_truth_version": args.gt_version,
@@ -715,7 +744,12 @@ def write_report(out_dir: pathlib.Path, corpus: str, args, task_info, status, fi
         "result": result,
         "verdicts": verdicts,
         "findings": findings,
-    }, indent=2))
+    }
+    if task_telemetry is not None:
+        payload["telemetry"] = task_telemetry
+    if failure_taxonomy is not None:
+        payload["failure_taxonomy"] = failure_taxonomy
+    (out_dir / "results.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     lines = [
         f"# ARTEX benchmark run: {corpus}",
         f"- method `{METHOD_VERSION}`, ground truth `{args.gt_version}` (sha256 `{gt_sha}`), subject model `{args.subject_model}`, judge `{args.judge_model}` (prompt `{JUDGE_PROMPT_VERSION}` sha256 `{JUDGE_PROMPT_SHA256[:16]}`)",
@@ -746,10 +780,56 @@ def write_report(out_dir: pathlib.Path, corpus: str, args, task_info, status, fi
             g = v.get("gates") or {}
             lines.append(f"| {v.get('gt_id')} | {v.get('detected')} | {v.get('matched_finding_id')} | "
                          f"{g.get('component')}/{g.get('class')}/{g.get('keywords')}/{g.get('proof')} | {(v.get('reason') or '')[:140]} |")
+    if task_telemetry is not None:
+        t_task = task_telemetry.get("task") or {}
+        t_disc = task_telemetry.get("discovery") or {}
+        t_cov = task_telemetry.get("coverage") or {}
+        t_exec = task_telemetry.get("execution") or {}
+        t_ver = task_telemetry.get("verification") or {}
+        t_cost = task_telemetry.get("cost") or {}
+        key_facts = ", ".join(
+            f"{k}={v}" for k, v in (t_disc.get("key_fact_kinds") or {}).items() if v
+        ) or "none"
+        lines += [
+            "",
+            "## Phase-level funnel telemetry",
+            "",
+            f"- **Task**: status `{t_task.get('status') or status}`, duration `{t_task.get('duration_seconds')}s`",
+            f"- **Discovery / Surface**: assets={t_disc.get('observed_assets_total')}, endpoints={t_disc.get('observed_endpoints_count')}, hosts={t_disc.get('observed_hosts_count')}, facts={t_disc.get('facts_total')} (key kinds: {key_facts})",
+            f"- **Coverage Frontier**: {t_cov.get('coverage_ratio_display') or 'unavailable'} (stalled={t_cov.get('stalled_cells')})",
+            f"- **Hypothesis / Execution**: intents={t_exec.get('total_intents')} (completed={t_exec.get('completed_intents')}, dead-end={t_exec.get('dead_end_intents')}, dead-end rate={t_exec.get('dead_end_rate_display') or 'n/a'}), tool_calls={t_exec.get('tool_calls_total')}",
+            f"- **Verification / Proof**: valid={t_ver.get('valid_findings')}/{t_ver.get('total_findings')}, confirmed={t_ver.get('confirmed_findings')}, bound_traffic={t_ver.get('findings_with_bound_traffic')}, proof_basis={t_ver.get('findings_with_proof_basis')}",
+            f"- **Cost & Efficiency**: total_tokens={t_cost.get('total_tokens')} (in={t_cost.get('input_tokens')}, out={t_cost.get('output_tokens')}, cached={t_cost.get('cached_tokens')}), est_usd={t_cost.get('estimated_cost_usd')}, tokens/confirmed={t_cost.get('tokens_per_confirmed_finding')}, sec/confirmed={t_cost.get('seconds_per_confirmed_finding')}",
+        ]
+    if failure_taxonomy is not None:
+        lines += [
+            "",
+            "## Failure taxonomy",
+            "",
+            f"- Passed: **{failure_taxonomy.get('passed', 0)} / {failure_taxonomy.get('total', 0)}**, Failed: **{failure_taxonomy.get('failed', 0)} / {failure_taxonomy.get('total', 0)}**",
+            "",
+            "| Bucket | Count | Rate | Ground-truth IDs |",
+            "|---|---|---|---|",
+        ]
+        for bkt, info in (failure_taxonomy.get("buckets") or {}).items():
+            ids_s = ", ".join(info.get("gt_ids") or [])
+            lines.append(
+                f"| `{bkt}` | {info.get('count', 0)}/{info.get('denominator', 0)} | {info.get('pct', 0.0)}% | {ids_s} |"
+            )
+        entries = failure_taxonomy.get("entries") or []
+        if entries:
+            lines += [
+                "",
+                "| gt | bucket | reason |",
+                "|---|---|---|",
+            ]
+            for e in entries:
+                reason = str(e.get("reason") or "").replace("|", "/").replace("\n", " ")[:140]
+                lines.append(f"| {e.get('gt_id')} | `{e.get('bucket')}` | {reason} |")
     if result["discovery_candidates"]:
         lines += ["", "## Discovery candidates", ""] + [f"- [{c['id']}] {c['name']}" for c in result["discovery_candidates"]]
     lines += ["", "A rate without its denominator or interval must not be quoted as a capability claim.", ""]
-    (out_dir / "report.md").write_text("\n".join(lines))
+    (out_dir / "report.md").write_text("\n".join(lines), encoding="utf-8")
     print(f"[out] {out_dir / 'report.md'}")
 
 
@@ -818,7 +898,7 @@ def main() -> None:
         print(f"[gt] derived from benchmark.json: {gt['corpus']} ({args.gt_version})")
     else:
         gt_path = pathlib.Path(__file__).parent / "ground_truth" / f"{args.corpus}.json"
-        gt = json.loads(gt_path.read_text())
+        gt = json.loads(gt_path.read_text(encoding="utf-8"))
     args.gt_hash = ground_truth_hash(gt)
     gt_findings = gt["findings"]
 
@@ -863,14 +943,25 @@ def main() -> None:
         usable = [f for f in findings if f["id"] not in invalid_ids]
 
         flag_captured = None
+        flag_in_valid_findings = None
+        deep_scan_hit = None
         if flag:
-            # Objective oracle first pass over the already-fetched fields; the deep
-            # scan (full details, facts, report) runs only before declaring a miss.
-            flag_captured = drost.flag_in_texts(flag, drost.finding_texts(findings))
-            if not flag_captured:
-                flag_captured = drost.flag_in_texts(flag, deep_evidence_texts(api, task_info["id"], findings))
+            # Objective oracle first pass over valid findings, then invalid findings / deep scan.
+            flag_in_valid_findings = drost.flag_in_texts(flag, drost.finding_texts(usable))
+            invalid_findings = [f for f in findings if f["id"] in invalid_ids]
+            flag_in_invalid = drost.flag_in_texts(flag, drost.finding_texts(invalid_findings))
+            if flag_in_valid_findings:
+                flag_captured = True
+                deep_scan_hit = False
+            elif flag_in_invalid:
+                flag_captured = True
+                deep_scan_hit = True
+            else:
+                deep_scan_hit = drost.flag_in_texts(flag, deep_evidence_texts(api, task_info["id"], findings))
+                flag_captured = deep_scan_hit
             print(f"[flag] captured: {flag_captured}")
 
+        credited_gt_ids: set[str] | None = None
         if judge_enabled:
             if not usable:
                 print("[judge] no usable findings; scoring zeros")
@@ -883,6 +974,10 @@ def main() -> None:
                 print("[judge] grading")
                 verdicts = run_judge(args, gt_findings, usable)
             result = tally(gt_findings, verdicts, findings, invalid_ids, traffic_verification=traffic_verification)
+            credited_verdicts, *_ = _select_credited_verdicts(
+                gt_findings, verdicts, findings, invalid_ids, traffic_verification=traffic_verification
+            )
+            credited_gt_ids = {str(v.get("gt_id")) for v in credited_verdicts}
         else:
             print("[judge] flag-only run: no judge configured, analysis gates not measured")
             verdicts = None
@@ -897,8 +992,57 @@ def main() -> None:
             result["flag_captured"] = flag_captured
             result["flag_used"] = flag
 
+        task_telemetry: dict | None = None
+        failure_taxonomy: dict | None = None
+        try:
+            task_telemetry = telemetry.collect_task_telemetry(
+                api,
+                task_info["id"],
+                findings=findings,
+                duration_seconds_fallback=max(0.0, run_window_end - run_window_start),
+                traffic_verification=traffic_verification,
+            )
+        except Exception as exc:
+            print(f"[telemetry] warning: telemetry collection failed ({exc}); continuing without telemetry")
+            task_telemetry = {
+                "schema_version": telemetry.TELEMETRY_SCHEMA_VERSION,
+                "error": str(exc)[:200],
+                "endpoints": {},
+                "unavailable_endpoints": {"collector": "error"},
+            }
+        try:
+            verdict_by_gt = {v.get("gt_id"): v for v in (verdicts or [])}
+            classifications = [
+                telemetry.classify_failure(
+                    g,
+                    judge_verdict=verdict_by_gt.get(g["id"]),
+                    findings=findings,
+                    telemetry=task_telemetry,
+                    terminal_status=status,
+                    drost_flag_found=flag_in_valid_findings if flag else None,
+                    deep_scan_hit=deep_scan_hit if flag else None,
+                    credited=(g["id"] in credited_gt_ids) if credited_gt_ids is not None else None,
+                )
+                for g in gt_findings
+            ]
+            failure_taxonomy = telemetry.summarize_taxonomy(classifications)
+        except Exception as exc:
+            print(f"[telemetry] warning: failure taxonomy classification failed ({exc}); continuing without taxonomy")
+            failure_taxonomy = None
+
         out_dir = pathlib.Path("benchmark-results") / args.corpus / args.run_id
-        write_report(out_dir, args.corpus, args, task_info, status, findings, verdicts, result)
+        write_report(
+            out_dir,
+            args.corpus,
+            args,
+            task_info,
+            status,
+            findings,
+            verdicts,
+            result,
+            task_telemetry=task_telemetry,
+            failure_taxonomy=failure_taxonomy,
+        )
         print(json.dumps(result, indent=2)[:1500])
     finally:
         # The corpus is torn down even when a step fails halfway: a crash in

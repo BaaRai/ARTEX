@@ -1178,17 +1178,51 @@ func (s *ExplorationStore) GetNodeContext(ctx context.Context, id int64) (*Node,
 	return n, err
 }
 
-// Nodes lists all nodes (for graph viz).
+// Small ordered pages let PostgreSQL stop at the limit without sorting an
+// entire graph of potentially large payloads.
+const nodesReadPageSize = 2000
+
+// Nodes lists nodes in ascending ID order (for graph viz).
 func (s *ExplorationStore) Nodes(limit int) ([]*Node, error) {
 	if limit <= 0 {
-		limit = 2000
+		limit = nodesReadPageSize
 	}
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2`, s.expID, limit)
+	const first = `SELECT ` + nodeCols + ` FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2`
+	const next = `SELECT ` + nodeCols + ` FROM exploration_nodes WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`
+	ctx := context.Background()
+	read := func(q contextQuerier, query string, args ...any) ([]*Node, error) {
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		return scanNodes(rows)
+	}
+	if limit <= nodesReadPageSize {
+		return read(s.db, first, s.expID, limit)
+	}
+	// All pages must see the same nodes and payloads as a single SELECT.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanNodes(rows)
+	defer tx.Rollback()
+	out, err := read(tx, first, s.expID, nodesReadPageSize)
+	if err != nil {
+		return nil, err
+	}
+	for n := len(out); n == nodesReadPageSize && len(out) < limit; {
+		page, err := read(tx, next, s.expID, out[len(out)-1].ID, min(nodesReadPageSize, limit-len(out)))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		n = len(page)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // NodeFilter narrows a NodesPage query. Empty fields include every value.
@@ -2974,23 +3008,7 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit in
 // ActivityTraceSearchTerminalIntentsContext is ActivityTraceSearchTerminalIntents
 // with a caller-controlled context deadline and summary-only option.
 func (s *ExplorationStore) ActivityTraceSearchTerminalIntentsContext(ctx context.Context, q string, limit int, includeDetail bool) ([]Activity, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	like := likeContains(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
-	FROM activity a
-	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
-	WHERE a.exploration_id=$1 AND n.kind='intent'
-	  AND n.state IN ('done','blocked','exhausted','stopped')
-	  AND a.kind NOT IN ('thinking','usage')
-	  AND `+traceSearchWhere("a.", includeDetail, "$2")+`
-	ORDER BY a.id LIMIT $3`, s.expID, like, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
+	return (traceScope{expID: s.expID, inherited: true}).search(ctx, s.db, q, limit, includeDetail, 0)
 }
 
 // AssetRef is a compact exploration node (intent/fact/finding) that references an
@@ -3087,22 +3105,7 @@ func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q s
 // ActivityTraceSearchExcludingContext is ActivityTraceSearchExcluding with a
 // caller-controlled context deadline and summary-only option.
 func (s *ExplorationStore) ActivityTraceSearchExcludingContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool) ([]Activity, error) {
-	if excludeNodeID <= 0 {
-		return s.activityTraceSearch(ctx, nil, q, limit, includeDetail)
-	}
-	if limit <= 0 {
-		limit = 100
-	}
-	like := likeContains(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+traceCols+`
-FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
-AND kind NOT IN ('thinking','usage')
-AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
+	return (traceScope{expID: s.expID, excludeNodeID: excludeNodeID}).search(ctx, s.db, q, limit, includeDetail, 0)
 }
 
 // ActivityByIDs loads full detail for specific step ids (the trace drill-down),

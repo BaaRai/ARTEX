@@ -131,6 +131,7 @@ func TestNotifyStuckChannelDoesNotDelayOthers(t *testing.T) {
 // Run returns only after the rounds it started, so nothing sends or writes to the
 // database after it.
 func TestNotifyRunWaitsForRunningRounds(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		n := &Notifier{pg: &db.DB{}, running: map[int64]bool{}}
 		ctx, cancel := context.WithCancel(t.Context())

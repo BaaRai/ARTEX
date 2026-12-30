@@ -14,6 +14,7 @@ import (
 )
 
 func TestCheckSpawnTaskPlaceholderScope(t *testing.T) {
+	t.Parallel()
 	swapcardScope := []string{"swapcard.com"}
 	ipScope := []string{"203.0.113.10/32"}
 	exampleApproved := []string{"example.com"}
@@ -207,6 +208,7 @@ func TestCheckSpawnTaskPlaceholderScope(t *testing.T) {
 }
 
 func TestCheckSpawnTaskPlaceholderDomainFailsClosedOnLookupError(t *testing.T) {
+	t.Parallel()
 	// Cancelled context forces taskSandboxRunInfoCheckedContext to fail before
 	// querying Postgres, verifying checkSpawnTaskPlaceholderDomain fails closed
 	// instead of silently bypassing the placeholder refusal.

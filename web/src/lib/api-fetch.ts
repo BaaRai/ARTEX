@@ -6,9 +6,7 @@ export function getToken(): string | null {
   return localStorage.getItem("artex_token");
 }
 
-// ApiError is what http() throws for a non-2xx response: the message is the
-// server's {error} (or "METHOD path: status"), and status lets callers tell
-// failures apart.
+// ApiError is what http() throws for a non-2xx response.
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -18,9 +16,7 @@ export class ApiError extends Error {
   }
 }
 
-// ForbiddenError is thrown for a 403: the session is valid but may not do this.
-// It is an ApiError with status 403, so existing status checks keep working,
-// and its message is ready to show in a toast.
+// ForbiddenError is thrown for a 403.
 export class ForbiddenError extends ApiError {
   constructor(message: string) {
     super(message, 403);
@@ -28,8 +24,7 @@ export class ForbiddenError extends ApiError {
   }
 }
 
-// errorMessage returns the server's {error} text, or fallback for an empty or
-// non-JSON error response.
+// Return the server's error message, or the fallback.
 export async function errorMessage(r: Response, fallback: string): Promise<string> {
   try {
     const payload = (await r.json()) as { error?: unknown };
@@ -40,43 +35,42 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
   return fallback;
 }
 
-// apiFetch sends a request to /api<path> with the session token. Every API
-// call goes through it, so a 401 and a 403 are handled in one place:
-//   - 401: the session is gone. clearSession() sends the browser to /login
-//     and the call throws. /auth/login is the exception: its 401 means bad
-//     credentials, so the caller gets the server message and the session stays.
-//   - 403: throws ForbiddenError with the server's message.
-// Any other response is returned for the caller to read.
+// All API calls go through this function.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
+
+  // Normalize HeadersInit so Headers, tuple arrays, and plain objects work.
+  const headers = new Headers(init?.headers);
+
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
   const r = await fetch(`/api${path}`, {
     ...init,
     credentials: "same-origin",
     redirect: "error",
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
+    headers,
   });
+
   if (r.status === 401) {
-    // /auth/login answers 401 for bad credentials; every other 401 is an
-    // expired session. A wrong current password on change-password is a 403.
     if (path === "/auth/login") {
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
-    clearSession();
-    throw new Error(t("Unauthorized"));
+
+    // Do not clear a newer session created in another tab.
+    if (getToken() === token) clearSession();
+    throw new ApiError(t("Unauthorized"), r.status);
   }
+
   if (r.status === 403) {
     throw new ForbiddenError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`));
   }
+
   return r;
 }
 
-// signOut revokes the server session (POST /api/auth/logout), then drops the
-// token and the route-guard cookie and goes to /login. A failed or slow logout
-// (given up after SIGN_OUT_TIMEOUT_MS) still signs out here: the token leaves
-// this browser either way.
+// Sign out locally even if the server request fails or times out.
 const SIGN_OUT_TIMEOUT_MS = 5000;
 
 export async function signOut(): Promise<void> {
@@ -85,7 +79,7 @@ export async function signOut(): Promise<void> {
   try {
     await apiFetch("/auth/logout", { method: "POST", signal: ctl.signal });
   } catch {
-    // Ignored, see above.
+    // Ignored: local sign-out still happens.
   } finally {
     clearTimeout(timer);
   }

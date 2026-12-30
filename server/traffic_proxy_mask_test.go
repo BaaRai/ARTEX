@@ -34,6 +34,7 @@ func TestManagerProxyCaptureState(t *testing.T) {
 // GET /api/settings. With capture on it is the local recording proxy, shown
 // as is.
 func TestGetTrafficMasksGlobalProxy(t *testing.T) {
+	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), ":0")
 	if err != nil {
 		t.Fatal(err)

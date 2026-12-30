@@ -27,11 +27,12 @@ var mcpNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 // MCPProfile is read only from the runner administrator's file. It is never
 // accepted from the panel, a task, or a tool invocation.
 type MCPProfile struct {
-	Image     string            `json:"image"`
-	Command   string            `json:"command"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	MemoryMiB int64             `json:"memory_mib"`
+	Image          string            `json:"image"`
+	Command        string            `json:"command"`
+	Args           []string          `json:"args,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	MemoryMiB      int64             `json:"memory_mib"`
+	HeavyMemoryMiB int64             `json:"heavy_memory_mib,omitempty"`
 }
 
 func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
@@ -59,6 +60,9 @@ func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
 		if !mcpNameRE.MatchString(name) || p.Image == "" || !filepath.IsAbs(p.Command) || p.MemoryMiB < 128 || p.MemoryMiB > 32768 {
 			return nil, fmt.Errorf("invalid MCP profile: require name, image, absolute command and memory_mib (128..32768)")
 		}
+		if n := p.HeavyMemoryMiB; n != 0 && (n <= p.MemoryMiB || n > 32768) {
+			return nil, fmt.Errorf("MCP profile %s: heavy_memory_mib must exceed memory_mib and be at most 32768", name)
+		}
 		for _, value := range append([]string{p.Image, p.Command}, p.Args...) {
 			if strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
 				return nil, errors.New("MCP profile contains control characters")
@@ -82,34 +86,23 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
-	// Capture is the same traffic capture state an exec request carries.
-	Capture    *ExecCapture `json:"capture,omitempty"`
-	captureSet bool
-}
-
-type mcpRequestWire struct {
-	Server       string          `json:"server"`
-	Method       string          `json:"method"`
-	Name         string          `json:"name,omitempty"`
-	Input        json.RawMessage `json:"input,omitempty"`
-	TimeoutMS    int             `json:"timeout_ms"`
-	ScopeDomains []string        `json:"scope_domains,omitempty"`
-	ScopeCIDRs   []string        `json:"scope_cidrs,omitempty"`
-	DenyRules    []DenyRule      `json:"deny_rules,omitempty"`
-	Capture      json.RawMessage `json:"capture,omitempty"`
+	// Capture carries the recording proxy CA/token while traffic capture is on.
+	// Use SetCaptureState(nil) to turn capture off. Omit the field to keep the current state.
+	Capture *ExecCapture `json:"capture,omitempty"`
+	// WorkerMemoryProfile selects the task's worker memory profile; empty is standard.
+	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
+	captureSet          bool
 }
 
 func (r MCPRequest) MarshalJSON() ([]byte, error) {
-	var capture json.RawMessage
-	if r.Capture != nil {
-		capture, _ = json.Marshal(r.Capture)
-	} else if r.captureSet {
-		capture = json.RawMessage("null")
+	type wireRequest MCPRequest
+	if r.Capture != nil || !r.captureSet {
+		return json.Marshal(wireRequest(r))
 	}
-	return json.Marshal(mcpRequestWire{
-		Server: r.Server, Method: r.Method, Name: r.Name, Input: r.Input, TimeoutMS: r.TimeoutMS,
-		ScopeDomains: r.ScopeDomains, ScopeCIDRs: r.ScopeCIDRs, DenyRules: r.DenyRules, Capture: capture,
-	})
+	return json.Marshal(struct {
+		wireRequest
+		Capture *ExecCapture `json:"capture"`
+	}{wireRequest: wireRequest(r)})
 }
 
 // SetCaptureState sends capture on or an explicit capture off.
@@ -136,8 +129,13 @@ type MCPRunner interface {
 }
 
 func (c *Client) MCP(ctx context.Context, taskID string, req MCPRequest) (MCPResponse, error) {
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		return MCPResponse{}, err
+	}
+	req.WorkerMemoryProfile = WireWorkerMemoryProfile(profile)
 	var out MCPResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/mcp", req, &out)
+	err = c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/mcp", req, &out)
 	return out, err
 }
 
@@ -169,6 +167,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 	for name := range fields {
 		if strings.EqualFold(name, "capture") {
 			req.captureSet = true
+			break
 		}
 	}
 	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
@@ -176,6 +175,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
 	}
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		writeRunnerErr(w, 400, "invalid MCP worker memory profile")
+		return
+	}
+	req.WorkerMemoryProfile = profile
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {

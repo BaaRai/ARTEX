@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 )
 
 func TestHARRoundTripPlainBase64BinaryEmptyAndLargeBlob(t *testing.T) {
+	t.Parallel()
 	src, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -332,6 +335,7 @@ func TestHARRoundTripPlainBase64BinaryEmptyAndLargeBlob(t *testing.T) {
 }
 
 func TestHARImportValidationDuplicatesAndPartialErrors(t *testing.T) {
+	t.Parallel()
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -443,6 +447,7 @@ func TestHARImportValidationDuplicatesAndPartialErrors(t *testing.T) {
 // The recorder stores a WebSocket handshake under a ws:// or wss:// URL, so an
 // export of captured traffic holds such entries and an import must take them.
 func TestHARImportWebSocketExchanges(t *testing.T) {
+	t.Parallel()
 	src, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -498,6 +503,7 @@ func TestHARImportWebSocketExchanges(t *testing.T) {
 }
 
 func TestHARExportFiltersAndTruncationCaps(t *testing.T) {
+	t.Parallel()
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -559,6 +565,7 @@ VALUES(?,?,?,?,?)`, id, "GET /"+id+" HTTP/1.1\nHost: "+host, []byte{}, "HTTP/1.1
 }
 
 func TestHARTwoIdenticalExchangesRoundTripPreservesBoth(t *testing.T) {
+	t.Parallel()
 	src, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -637,6 +644,7 @@ VALUES(?,'POST /ping HTTP/1.1\nHost: same.example\n',?,'HTTP/1.1 200 OK\n',?)`, 
 }
 
 func TestHARExportBinaryNearCapFitsUnderImportLimit(t *testing.T) {
+	t.Parallel()
 	src, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -700,6 +708,7 @@ func TestHARExportBinaryNearCapFitsUnderImportLimit(t *testing.T) {
 }
 
 func TestHARImportPostDataParamsAndCookies(t *testing.T) {
+	t.Parallel()
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -794,6 +803,7 @@ func TestHARImportPostDataParamsAndCookies(t *testing.T) {
 }
 
 func TestHARImportStripsAndRedactsURLUserinfo(t *testing.T) {
+	t.Parallel()
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -880,6 +890,7 @@ func TestHARImportStripsAndRedactsURLUserinfo(t *testing.T) {
 // Company host filters above SQLite's 32766 bound-variable limit must succeed
 // in both Page and ExportHAR without hitting "too many SQL variables".
 func TestHARExportLargeCompanyHostFilter(t *testing.T) {
+	t.Parallel()
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -929,6 +940,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1700000000, host, "GET", "/"+id, "https://"+
 // fallback used to cut the authority at that slash, so the credential before it
 // stayed in the exported HAR.
 func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ in, want string }{
 		// The credential is dropped, the host and path survive.
 		{"https://user:s3cr/et@host.example/x", "https://host.example/x"},
@@ -964,6 +976,7 @@ func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
 // carries those bytes, so the import must index the decoded text as the
 // recorder does.
 func TestHARRoundTripKeepsCompressedBodySearchable(t *testing.T) {
+	t.Parallel()
 	var gz bytes.Buffer
 	zw := gzip.NewWriter(&gz)
 	if _, err := io.WriteString(zw, compressedPage); err != nil {
@@ -1002,6 +1015,7 @@ func TestHARRoundTripKeepsCompressedBodySearchable(t *testing.T) {
 
 // Browsers export the decoded text and keep the Content-Encoding header.
 func TestHARImportIndexesTextUnderContentEncoding(t *testing.T) {
+	t.Parallel()
 	for _, enc := range []string{"gzip", "deflate", "br"} {
 		t.Run(enc, func(t *testing.T) {
 			raw, err := json.Marshal(HAR{Log: &HARLog{Version: HARVersion, Entries: []HAREntry{{
@@ -1056,6 +1070,7 @@ func importedBodyHits(t *testing.T, raw []byte, text string) int {
 // A short raw deflate stream can be valid UTF-8, which the export writes as
 // text, not base64.
 func TestIndexHARBodySkipsStackedEncodings(t *testing.T) {
+	t.Parallel()
 	body, err := hex.DecodeString("730c0e7477c48201")
 	if err != nil {
 		t.Fatal(err)
@@ -1071,6 +1086,7 @@ func TestIndexHARBodySkipsStackedEncodings(t *testing.T) {
 }
 
 func TestHARRoundTripKeepsTextLikeDeflateSearchable(t *testing.T) {
+	t.Parallel()
 	body, err := hex.DecodeString("730c0e7477c48201")
 	if err != nil {
 		t.Fatal(err)
@@ -1099,6 +1115,7 @@ func TestHARRoundTripKeepsTextLikeDeflateSearchable(t *testing.T) {
 // Plain text can start with a complete raw deflate stream: the first bytes of
 // this one inflate to other text.
 func TestHARImportKeepsTextThatInflates(t *testing.T) {
+	t.Parallel()
 	const text = "[]byte(`{\"command\":\"cat"
 	headers := []HARHeader{{Name: "Content-Encoding", Value: "deflate"}}
 	if _, ok := indexBody(harHeadersToHTTP(headers), []byte(text)); !ok {
@@ -1111,6 +1128,7 @@ func TestHARImportKeepsTextThatInflates(t *testing.T) {
 }
 
 func TestHARImportBinaryMimeTypeWithoutHeader(t *testing.T) {
+	t.Parallel()
 	var gz bytes.Buffer
 	zw := gzip.NewWriter(&gz)
 	if _, err := io.WriteString(zw, "%PDF-1.4 marker-in-pdf"); err != nil {
@@ -1139,5 +1157,52 @@ func TestHARImportBinaryMimeTypeWithoutHeader(t *testing.T) {
 		if n := importedBodyHits(t, raw, "marker-in-pdf"); n != want {
 			t.Errorf("request %s: %d hits, want %d", mime, n, want)
 		}
+	}
+}
+
+// ts has a resolution of one second, and an id says nothing about the order inside
+// it: an imported entry has a hash, and the counter of a recorded one rolls over
+// after 9999. The export must keep the order in which the store got them.
+func TestExportHARKeepsOrderWithinOneSecond(t *testing.T) {
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	const n = 12
+	var entries, want []string
+	for i := range n {
+		url := fmt.Sprintf("https://app.example/step/%d", i)
+		want = append(want, url)
+		entries = append(entries, fmt.Sprintf(`{"startedDateTime":"2026-01-02T03:04:05.%03dZ","time":1,
+"request":{"method":"GET","url":%q,"httpVersion":"HTTP/1.1","headers":[],"queryString":[],"cookies":[],"headersSize":-1,"bodySize":0},
+"response":{"status":200,"statusText":"OK","httpVersion":"HTTP/1.1","headers":[],"cookies":[],"content":{"size":0,"mimeType":"text/plain"},"redirectURL":"","headersSize":-1,"bodySize":0},
+"cache":{},"timings":{"send":0,"wait":1,"receive":0}}`, i, url))
+	}
+	res, err := src.ImportHAR([]byte(`{"log":{"version":"1.2","creator":{"name":"browser","version":"1"},"entries":[`+
+		strings.Join(entries, ",")+`]}}`), HARImportOptions{})
+	if err != nil || res.Imported != n {
+		t.Fatalf("import = %+v, %v, want %d entries", res, err, n)
+	}
+	for _, id := range []string{"1767323045-9999", "1767323045-0000"} {
+		url := "https://app.example/recorded/" + id
+		want = append(want, url)
+		if err := src.insertExchange(id, 1767323045, "app.example", "GET", "/recorded", url, 200, "text/plain", 0, 0,
+			"GET /recorded HTTP/1.1\n", storedBody{}, "HTTP/1.1 200 OK\n", storedBody{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	exported, _, err := src.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range exported.Log.Entries {
+		got = append(got, e.Request.URL)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("export order:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

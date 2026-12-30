@@ -58,6 +58,39 @@ func writeCaptureTestFile(t *testing.T, contents string) string {
 	return path
 }
 
+func TestExecInSandboxCarriesCaptureCA(t *testing.T) {
+	ca, _ := captureTestCert(t, true)
+	path, token := writeCaptureTestFile(t, ca), "capture-token"
+	runner := &captureRunner{}
+	old := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(old) })
+	SetSandboxExecutor(&SandboxExecutor{
+		Mode: sandbox.ModeRequired, Runner: runner,
+		CaptureSnapshot: func() (string, string) { return path, token },
+	})
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "cap-exec"})
+	if _, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err != nil {
+		t.Fatal(err)
+	}
+	token = ""
+	if _, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err == nil {
+		t.Fatal("capture on without a token succeeded")
+	}
+	path = ""
+	if _, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.got) != 2 {
+		t.Fatalf("runner received %d requests, want 2", len(runner.got))
+	}
+	if got := runner.got[0].Capture; got == nil || got.CACertPEM != ca || got.Token != "capture-token" {
+		t.Fatalf("capture on: state = %+v, want CA and token", got)
+	}
+	if got := runner.got[1].Capture; got != nil {
+		t.Fatalf("capture off: state = %+v, want nil", got)
+	}
+}
+
 // Each exec reads one capture snapshot. The callback toggles capture off after
 // the first snapshot, so the next request must carry explicit off rather than a
 // CA and token assembled from separate reads.
@@ -66,7 +99,7 @@ func TestExecInSandboxCarriesCaptureSnapshot(t *testing.T) {
 	caPath := writeCaptureTestFile(t, ca)
 	captureOn, calls := true, 0
 	runner := &captureRunner{}
-	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner, CaptureState: func() (string, string) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner, CaptureSnapshot: func() (string, string) {
 		calls++
 		if !captureOn {
 			return "", ""
@@ -118,8 +151,8 @@ func TestExecInSandboxRejectsInvalidCaptureBeforeRunner(t *testing.T) {
 			unavailable := false
 			SetSandboxExecutor(&SandboxExecutor{
 				Mode: sandbox.ModeRequired, Runner: runner,
-				CaptureState:  func() (string, string) { return tc.path, tc.token },
-				OnUnavailable: func(string, error) { unavailable = true },
+				CaptureSnapshot: func() (string, string) { return tc.path, tc.token },
+				OnUnavailable:   func(string, error) { unavailable = true },
 			})
 			ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "cap-invalid"})
 			if _, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err == nil {
