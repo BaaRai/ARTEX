@@ -62,9 +62,10 @@ func TestDeferredBuiltinTools(t *testing.T) {
 		env, agentKey string
 		on            bool
 	}{
-		{"", "worker", false}, {"off", "worker", false}, {"0", "worker", false}, {"ctf", "worker", false},
+		{"", "worker", true}, {"ctf", "worker", true},
+		{"off", "worker", false}, {" OFF ", "worker", false}, {"0", "worker", false}, {"false", "worker", false}, {"no", "worker", false},
 		{"1", "worker", true}, {"true", "worker", true}, {" ON ", "worker", true}, {"yes", "worker", true},
-		{"on", "planner", false}, {"on", "mainagent", false}, {"on", "auto", false},
+		{"", "planner", false}, {"on", "planner", false}, {"on", "mainagent", false}, {"on", "auto", false},
 	} {
 		t.Run(tc.agentKey+" "+tc.env, func(t *testing.T) {
 			t.Setenv("ARTEX_DEFERRED_BUILTIN_TOOLS", tc.env)
@@ -98,9 +99,10 @@ func TestDeferredBuiltinTools(t *testing.T) {
 }
 
 // An agent without an augment hook has no unlock set; Norma then unlocks every
-// deferred tool by itself.
+// deferred tool by itself. Default (unset env) enables deferred built-in tools.
 func TestDeferredBuiltinToolsWithoutAugment(t *testing.T) {
-	t.Setenv("ARTEX_DEFERRED_BUILTIN_TOOLS", "on")
+	t.Setenv("ARTEX_DEFERRED_BUILTIN_TOOLS", "")
+	t.Setenv(toolRAGEnv, "")
 	oldResolve, oldAugment := ToolResolve(), ToolAugment()
 	t.Cleanup(func() { SetToolResolve(oldResolve); SetToolAugment(oldAugment) })
 	SetToolResolve(nil)
@@ -110,7 +112,15 @@ func TestDeferredBuiltinToolsWithoutAugment(t *testing.T) {
 	if def.Unlock != nil || !slices.Equal(def.Deferred, []string{"knowledge_lookup"}) || !slices.Equal(def.GlobalNames, def.Deferred) {
 		t.Fatalf("deferred %v, listed %v, unlock set %v", def.Deferred, def.GlobalNames, def.Unlock)
 	}
+	// Explicit opt-out disables deferred built-in tools.
+	t.Setenv("ARTEX_DEFERRED_BUILTIN_TOOLS", "off")
+	_, defOff, cleanup := AugmentTools(t.Context(), "worker", []actool.CoreTool{ragTool("knowledge_lookup", "x"), ragTool("Bash", "x")})
+	cleanup()
+	if len(defOff.Deferred) != 0 || len(defOff.GlobalNames) != 0 {
+		t.Fatalf("off: deferred %v, listed %v, want empty", defOff.Deferred, defOff.GlobalNames)
+	}
 	// Nothing to defer: Norma must not add its two access tools, nor the prompt a note.
+	t.Setenv("ARTEX_DEFERRED_BUILTIN_TOOLS", "")
 	_, def, cleanup = AugmentTools(t.Context(), "worker", []actool.CoreTool{ragTool("Bash", "x")})
 	cleanup()
 	if system, _ := deferredSystem("SYS", def); len(def.Deferred) != 0 || strings.Contains(strings.Join(system, ""), "Specialised built-in tools") {
@@ -118,8 +128,9 @@ func TestDeferredBuiltinToolsWithoutAugment(t *testing.T) {
 	}
 }
 
-// The projection picks tools by the words of the intent, which would make the
-// list of the workers differ again.
+// Explicit ARTEX_TOOL_RAG=on still projects worker tools when
+// ARTEX_DEFERRED_BUILTIN_TOOLS is unset or off; forcing deferred built-in tools
+// on replaces tool RAG for workers so the tool list stays identical across intents.
 func TestDeferredBuiltinToolsReplaceToolRAGForTheWorker(t *testing.T) {
 	t.Setenv(toolRAGEnv, "on")
 	t.Setenv(toolRAGTopKEnv, "1")
@@ -129,6 +140,7 @@ func TestDeferredBuiltinToolsReplaceToolRAGForTheWorker(t *testing.T) {
 		projected     bool
 	}{
 		{"", "worker", deferTestTools(), true},
+		{"off", "worker", deferTestTools(), true},
 		{"on", "worker", deferTestTools(), false},
 		{"on", "worker", ragCatalog(25), false}, // nothing to defer
 		{"on", "planner", deferTestTools(), true},
@@ -176,11 +188,20 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 		OperatorTool(ragTool("ghidra_acme", "operator ghidra")),
 	}
 
+	t.Setenv(toolRAGEnv, "")
 	t.Setenv(deferredBuiltinEnv, "off")
 	_, defOff, cleanupOff := AugmentTools(t.Context(), "worker", base)
 	cleanupOff()
 	if len(defOff.Deferred) != 0 || len(defOff.GlobalNames) != 0 {
 		t.Fatalf("off: deferred=%v global=%v, want empty", defOff.Deferred, defOff.GlobalNames)
+	}
+
+	// Default (unset/empty) defers the same target-bearing verifiers as explicit "on".
+	t.Setenv(deferredBuiltinEnv, "")
+	_, defDefault, cleanupDefault := AugmentTools(t.Context(), "worker", base)
+	cleanupDefault()
+	if !slices.Equal(defDefault.Deferred, verifiers) || !slices.Equal(defDefault.GlobalNames, verifiers) {
+		t.Fatalf("default: deferred=%v global=%v, want %v", defDefault.Deferred, defDefault.GlobalNames, verifiers)
 	}
 
 	t.Setenv(deferredBuiltinEnv, "on")
