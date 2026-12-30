@@ -1331,25 +1331,37 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 		ws   = `(?:\s|\\[nrt])`
 		sp   = ws + `+`
 		word = `(?:[^\s"'\\;|&()<>` + "`" + `]|\\[^nrt])+`
+		// Single-quoted, JSON-escaped double-quoted, or bare double-quoted
+		// shell token so wrapper assignments and options with spaces
+		// (env FOO="a b" reboot, sudo FOO='a b' reboot) stay bounded.
+		quotedVal = `(?:'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*")`
+		argWord   = `(?:` + quotedVal + `|` + word + `)+`
 		// Executable path prefix without ":" so normalized or relative binary
 		// paths (/sbin/../sbin/reboot, /usr/local/sbin/reboot, ./reboot) match
 		// while URL schemes (http://host/reboot) cannot match as a binary path.
 		dir    = `(?:[^\s"'\\;|&()<>:` + "`" + `]*/)?`
-		dash   = `-` + word
-		assign = `[a-zA-Z_][a-zA-Z0-9_]*=` + word + `?`
+		dash   = `-` + argWord
+		assign = `[a-zA-Z_][a-zA-Z0-9_]*=(?:` + quotedVal + `|` + word + `)*`
 	)
 	opts := func(alts ...string) string {
 		return `(?:` + sp + `(?:` + strings.Join(alts, `|`) + `))*`
 	}
-	valued := func(flags string) string { return flags + sp + word }
+	valued := func(flags string) string { return flags + sp + argWord }
 	// Shell command position: start of input, start of a JSON command/text/paste
-	// value, after a shell separator (;, &&, ||, |&, spaced | or &, line break,
-	// subshell/group opener, backtick), or after a shell control keyword.
-	// Single unspaced & and | are excluded so URL query strings (?a=1&reboot)
-	// and regex alternations (grep -E 'foo|reboot') do not trigger; in Bash,
-	// true&reboot and true|reboot still match via the decoded AST view where
-	// every simple command is separated by "; ".
-	cmdPos := `(?:^|(?i:"(?:command|text|paste)")\s*:\s*"|;|&&|\\u0026\\u0026|\|\||\|(?:&|\\u0026)|(?:[|&]|\\u0026)` + sp + `|\r?\n|\\[nr]|\$\(|\(|` + "`" + `|\{` + sp + `|\b(?:then|do|else|elif)` + sp + `)`
+	// value, after a shell separator (;, &&, ||, |&, spaced | or &, real line
+	// break, subshell/group opener, backtick), after a shell control keyword, or
+	// at the start of an interpreter command-execution call (os.system,
+	// subprocess.run, execSync, etc.).
+	//
+	// JSON-escaped newlines require an odd run of backslashes so literal "\n"
+	// inside request payloads (encoded in JSON as \\n) is not treated as a line
+	// break. Single unspaced & and | are excluded so URL query strings
+	// (?a=1&reboot) and regex alternations (grep -E 'foo|reboot') do not trigger;
+	// in Bash, true&reboot and true|reboot still match via the decoded AST view
+	// where every simple command is separated by "; ".
+	jsonNewline := `(?:^|[^\\])(?:\\\\)*\\[nr]`
+	execCall := `\b(?:system|popen|shell_exec|passthru|execSync|execFile|execFileSync|spawn|spawnSync|os\.exec[lv]p?e?|subprocess\.(?:run|call|check_call|check_output|Popen))\s*\(\s*(?:\[\s*)?(?:\\?["'])`
+	cmdPos := `(?:^|(?i:"(?:command|text|paste)")\s*:\s*"|;|&&|\\u0026\\u0026|\|\||\|(?:&|\\u0026)|(?:[|&]|\\u0026)` + sp + `|\r?\n|` + jsonNewline + `|\$\(|\(|` + "`" + `|\{` + sp + `|\b(?:then|do|else|elif)` + sp + `|` + execCall + `)`
 	optQuote := `(?:` + sp + `(?:\\?["'])?|(?:\\?["']))` + ws + `*`
 	wrappers := []string{
 		assign + sp,
@@ -1368,7 +1380,14 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 		dir + `nice` + opts(valued(`-n`), dash) + sp,
 		dir + `timeout` + opts(valued(`-[ks]`), dash) + sp + `\d[\d.]*[smhd]?` + sp,
 		dir + `systemctl` + opts(valued(`-H`), valued(`--host`), dash) + sp,
-		dir + `(?:su|runuser)` + opts(valued(`-[a-zA-Z]*[ugs]`), valued(`--(?:user|group|shell)`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
+		dir + `chroot` + opts(valued(`--(?:userspec|groups)`), dash) + sp + argWord + sp,
+		dir + `nsenter` + opts(valued(`-[a-zA-Z]*[tmuinUpCrwWSG]`), valued(`--(?:target|mount|uts|ipc|net|pid|cgroup|user|root|wd|setuid|setgid)`), dash) + sp,
+		dir + `unshare` + opts(valued(`-[a-zA-Z]*[SR]`), valued(`--(?:setgroups|root|wd|map-user|map-group)`), dash) + sp,
+		dir + `flock` + opts(valued(`-[wE]`), valued(`--(?:wait|conflict-exit-code)`), dash) + sp + argWord + sp,
+		dir + `ssh` + opts(valued(`-[a-zA-Z]*[bcDEeFIiJLlmOopQRSWw]`), dash) + sp + argWord + optQuote,
+		dir + `(?:docker|podman|nerdctl)` + opts(valued(`-H`), valued(`--(?:host|context)`), dash) + sp + `(?:exec|run)` + opts(valued(`-[a-zA-Z]*[euwpv]`), valued(`--(?:env|env-file|user|workdir|entrypoint|name|network|volume)`), dash) + sp + argWord + sp,
+		dir + `kubectl` + opts(valued(`-[nc]`), valued(`--(?:namespace|context|kubeconfig)`), dash) + sp + `exec` + opts(valued(`-[nc]`), valued(`--(?:namespace|container)`), dash) + sp + argWord + opts(`--`) + sp,
+		dir + `(?:su|runuser)` + opts(valued(`-[a-zA-Z]*[ugs]`), valued(`--(?:user|group|shell)`), dash) + `(?:` + sp + `-)?(?:` + sp + argWord + `)?` + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
 		dir + `(?:sh|bash|dash|ash|zsh|ksh)` + opts(valued(`[-+][a-zA-Z]*[oO]`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
 	}
 	wrap := `(?:` + strings.Join(wrappers, `|`) + `)*`

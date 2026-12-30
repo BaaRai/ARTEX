@@ -1260,8 +1260,23 @@ func assignValueWords(a *syntax.Assign) []*syntax.Word {
 	return nil
 }
 
+// redirInlineWord returns the inline input word carried by a heredoc (<<EOF)
+// or here-string (<<< word) redirection, or nil for file/fd redirections.
+func redirInlineWord(r *syntax.Redirect) *syntax.Word {
+	if r == nil {
+		return nil
+	}
+	if r.Hdoc != nil {
+		return r.Hdoc
+	}
+	if r.Op == syntax.WordHdoc && r.Word != nil {
+		return r.Word
+	}
+	return nil
+}
+
 // callParamRefs returns the variables a statement expands, including
-// prefix assignment values and heredocs.
+// prefix assignment values, heredocs, and here-strings.
 func callParamRefs(call *syntax.CallExpr, stmt *syntax.Stmt) []string {
 	var words []*syntax.Word
 	for _, a := range call.Assigns {
@@ -1270,8 +1285,8 @@ func callParamRefs(call *syntax.CallExpr, stmt *syntax.Stmt) []string {
 	words = append(words, call.Args...)
 	if stmt != nil {
 		for _, r := range stmt.Redirs {
-			if r.Hdoc != nil {
-				words = append(words, r.Hdoc)
+			if w := redirInlineWord(r); w != nil {
+				words = append(words, w)
 			}
 		}
 	}
@@ -3770,8 +3785,8 @@ func renderStmtSubst(stmt *syntax.Stmt, subst string) string {
 		}
 	}
 	for _, r := range stmt.Redirs {
-		if r.Hdoc != nil {
-			parts = append(parts, renderWordSubst(r.Hdoc, subst))
+		if w := redirInlineWord(r); w != nil {
+			parts = append(parts, renderWordSubst(w, subst))
 		}
 	}
 	return strings.Join(parts, " ")
@@ -3926,8 +3941,8 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 					}
 					if !stdinDataOnly && stmt != nil {
 						for _, redir := range stmt.Redirs {
-							if redir.Hdoc != nil {
-								if s := renderWordShallow(redir.Hdoc); s != "" {
+							if w := redirInlineWord(redir); w != nil {
+								if s := renderWordShallow(w); s != "" {
 									parts = append(parts, s)
 								}
 							}
@@ -4243,8 +4258,8 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		if stmt != nil {
 			for _, r := range stmt.Redirs {
-				if r.Hdoc != nil {
-					addUses(collectParamRefs(r.Hdoc), false, -1)
+				if w := redirInlineWord(r); w != nil {
+					addUses(collectParamRefs(w), false, -1)
 				}
 			}
 		}
@@ -4298,16 +4313,16 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		if stmt != nil {
 			for _, r := range stmt.Redirs {
-				if r.Hdoc != nil {
-					addSegment(renderWordShallow(r.Hdoc), "")
+				if w := redirInlineWord(r); w != nil {
+					addSegment(renderWordShallow(w), "")
 				}
 			}
 		}
 	}
 	addHeredocSegments := func(stmt *syntax.Stmt) {
 		for _, r := range stmt.Redirs {
-			if r.Hdoc != nil {
-				addSegment(renderWordShallow(r.Hdoc), "")
+			if w := redirInlineWord(r); w != nil {
+				addSegment(renderWordShallow(w), "")
 			}
 		}
 	}
@@ -4680,14 +4695,15 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 				}
 				if stmt != nil {
 					for _, r := range stmt.Redirs {
-						if r.Hdoc == nil {
+						w := redirInlineWord(r)
+						if w == nil {
 							continue
 						}
 						if stdinDataOnly {
-							addUses(collectParamRefs(r.Hdoc), true, -1)
+							addUses(collectParamRefs(w), true, -1)
 						} else {
-							addSegment(renderWordShallow(r.Hdoc), "")
-							addUses(collectParamRefs(r.Hdoc), false, -1)
+							addSegment(renderWordShallow(w), "")
+							addUses(collectParamRefs(w), false, -1)
 						}
 					}
 				}
@@ -4947,6 +4963,12 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 	endOfOptions := false
 	sawStdinData := false
 	sawNonBodyStdin := false
+	// sawAmbiguousOptWord becomes true if a non-literal argument with no fixed
+	// non-dash prefix (e.g. "$OPT") appears while options are still parsed.
+	// Such a word could expand to an option that consumes the next argument
+	// (-d, -o, -K) and shifts later option boundaries, so any stripped option
+	// after it fails closed and stdin is not treated as body-only.
+	sawAmbiguousOptWord := false
 
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
@@ -4968,6 +4990,9 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					return rest, nil, false, false
 				}
 				if isStrippedLong(name) {
+					if sawAmbiguousOptWord {
+						return rest, nil, false, false
+					}
 					stripped = append(stripped, w)
 					changed = true
 					continue
@@ -4991,6 +5016,9 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					c := tok[j]
 					switch {
 					case isStrippedShort(c):
+						if sawAmbiguousOptWord {
+							return rest, nil, false, false
+						}
 						// If an expansion immediately follows the option letter and
 						// can expand to empty with more words following, the client
 						// consumes the next word as its value and shifts all
@@ -5026,6 +5054,12 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 				}
 				continue
 			}
+			if tok == "" {
+				// No fixed non-dash prefix: runtime value could be an option
+				// such as -d, -o, or -K.
+				sawAmbiguousOptWord = true
+				sawNonBodyStdin = true
+			}
 			kept = append(kept, w)
 			continue
 		}
@@ -5044,6 +5078,9 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 			name, val, hasEq := strings.Cut(tok[2:], "=")
 			switch {
 			case isStrippedLong(name):
+				if sawAmbiguousOptWord {
+					return rest, nil, false, false
+				}
 				if hasEq {
 					if isCurl && isStrippedDataLong(name) && val == "@-" {
 						sawStdinData = true
@@ -5099,6 +5136,9 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 			c := tok[j]
 			switch {
 			case isStrippedShort(c):
+				if sawAmbiguousOptWord {
+					return rest, nil, false, false
+				}
 				if j < len(tok)-1 {
 					if isStrippedDataShort(c) && tok[j+1:] == "@-" {
 						sawStdinData = true

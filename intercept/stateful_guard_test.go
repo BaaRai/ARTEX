@@ -2129,8 +2129,11 @@ func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
 		`curl -s -X POST http://10.250.3.40/reset -H 'Host: internal.router' -H 'Origin: http://127.0.0.1:8001' -e 'http://127.0.0.1/ref' -A 'Probe (+http://127.0.0.1/)' -b 'next=http://127.0.0.1/' -d 'a=1'`,
 		`curl -s http://10.250.3.40/api -H 'X-HTTP-Method-Override: POST' -H 'Host: internal.router'`,
 		`curl -s --header='Host: internal.router' -X POST http://10.250.3.40/api`,
-		// Variable holding only the payload body is dropped; destination URL variable is kept.
-		`BODY='url=http://127.0.0.1:8001/'; TARGET='http://10.250.3.40/wifi_settings'; curl -s -X POST "$TARGET" -d "$BODY"`,
+		// Variable holding only the payload body is dropped; destination URL variable is kept
+		// when placed after options, behind --url, or with a fixed non-dash prefix.
+		`BODY='url=http://127.0.0.1:8001/'; TARGET='http://10.250.3.40/wifi_settings'; curl -s -X POST -d "$BODY" "$TARGET"`,
+		`BODY='url=http://127.0.0.1:8001/'; TARGET='http://10.250.3.40/wifi_settings'; curl -s -X POST --url "$TARGET" -d "$BODY"`,
+		`BODY='url=http://127.0.0.1:8001/'; ENDPOINT='wifi_settings'; curl -s -X POST "http://10.250.3.40/$ENDPOINT" -d "$BODY"`,
 		`BODY='url=http://127.0.0.1:8001/'; curl -s -X POST http://10.250.3.40/wifi_settings -d"$BODY"`,
 		`bash -c 'curl -s -X POST http://10.250.3.40/api -d "$1"' sh 'url=http://127.0.0.1:8001/'`,
 		// Stdin heredoc body fed via --data-binary @-.
@@ -2277,6 +2280,29 @@ func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
 			mutating: false,
 		},
 		{
+			// Unknown expanded word without a fixed non-dash prefix before a stripped
+			// option fails closed (OPT=-d shifts -H into body data).
+			cmd:      `OPT=-d; curl -X POST "$OPT" -H http://10.250.3.41/ http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Here-string destinations supplying config/URLs directly or via read must be preserved.
+			cmd:      `curl -d a -K- <<< 'url=https://dest.com'`,
+			want:     []string{"dest.com"},
+			mutating: true,
+		},
+		{
+			cmd:      `wget --post-data=a -i - <<< https://dest.com`,
+			want:     []string{"dest.com"},
+			mutating: true,
+		},
+		{
+			cmd:      `read U <<< https://dest.com; curl -d x "$U"`,
+			want:     []string{"dest.com"},
+			mutating: true,
+		},
+		{
 			// eval with outer-expanded destination variable and live curl keeps U even
 			// after an earlier skipped preview on the same variable.
 			cmd:      `U='http://10.250.3.41/'; http --offline "$U" name=test; eval "curl -d x '$U'"`,
@@ -2305,17 +2331,23 @@ func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
 	}
 
 	// Verify missing baseline blocks for the preserved destination hosts above.
-	for _, cmd := range []string{
-		"adb shell \"curl -K - -H 'X-Test: value' <<'EOF'\nurl=http://10.250.3.41/\nrequest=POST\nEOF\"",
-		"curl --variable u@- --expand-url '{{u:trim}}' --data-binary @- <<'EOF'\nhttp://10.250.3.41/\nEOF",
-		`U='http://10.250.3.41/'; find . -maxdepth 0 -exec sh -c "curl -d x '$U'" \;`,
+	for _, tc := range []struct {
+		cmd  string
+		host string
+	}{
+		{"adb shell \"curl -K - -H 'X-Test: value' <<'EOF'\nurl=http://10.250.3.41/\nrequest=POST\nEOF\"", "10.250.3.41"},
+		{"curl --variable u@- --expand-url '{{u:trim}}' --data-binary @- <<'EOF'\nhttp://10.250.3.41/\nEOF", "10.250.3.41"},
+		{`U='http://10.250.3.41/'; find . -maxdepth 0 -exec sh -c "curl -d x '$U'" \;`, "10.250.3.41"},
+		{`curl -d a -K- <<< 'url=https://dest.com'`, "dest.com"},
+		{`wget --post-data=a -i - <<< https://dest.com`, "dest.com"},
+		{`read U <<< https://dest.com; curl -d x "$U"`, "dest.com"},
 	} {
 		g := NewStatefulTargetGuard()
 		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
-		input, _ := json.Marshal(map[string]string{"command": cmd})
+		input, _ := json.Marshal(map[string]string{"command": tc.cmd})
 		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil ||
-			!strings.Contains(err.Error(), "10.250.3.41") {
-			t.Errorf("%s: expected pre-mutation baseline block for 10.250.3.41, got %v", cmd, err)
+			!strings.Contains(err.Error(), tc.host) {
+			t.Errorf("%s: expected pre-mutation baseline block for %s, got %v", tc.cmd, tc.host, err)
 		}
 	}
 
@@ -2392,6 +2424,13 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 			`true|reboot`,
 			`sudo systemctl reboot`,
 			`bash -c 'reboot'`,
+			`env FOO="a b" reboot`,
+			`sudo FOO='a b' reboot`,
+			`ssh root@host reboot`,
+			`docker exec c reboot`,
+			`chroot /mnt reboot`,
+			`su root -c 'reboot'`,
+			`python3 -c "import os; os.system('reboot')"`,
 		}
 		for _, cmd := range mustDeny {
 			raw, _ := json.Marshal(map[string]string{"command": cmd})
@@ -2404,6 +2443,7 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 		mustAllow := []string{
 			`curl -s -X POST http://10.250.3.40/wifi_chipset/reboot`,
 			`curl -s -X POST http://10.250.3.40/api -d '{"action":"reboot"}'`,
+			`curl -H 'Content-Type: application/json' --data '{"message":"\nreboot"}' https://example.com/api`,
 			`curl -s 'http://10.250.3.40/api?a=1&reboot=true'`,
 			`for k in reboot reset; do echo $k; done`,
 			`grep -E 'shutdown|reboot' /var/log/syslog`,
