@@ -816,6 +816,8 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		})
 	}
 
+	chains = append(chains, adPathLeads(facts, findings, history)...)
+
 	// Tables: one lead per finding class without a rule above, then the pairs.
 	chains = append(chains, findingLeads(classed, projected, func(n classedNode) bool {
 		return hasRCEOnHost(n.host) || slices.ContainsFunc(n.power.verbs, func(verb string) bool { return granted(verb, n) }) ||
@@ -826,6 +828,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 	chains = append(chains, pairLeads(classed, func(p findingPair, host string, since int64) bool {
 		return p.to != "act_as_admin" && hasRCEOnHost(host) || p.to != "" && settledOn(p.to, host, since)
 	})...)
+	chains = append(chains, cloudPathLeads(facts, findings, history)...)
 
 	for i := range chains {
 		if chains[i].ID == "" {

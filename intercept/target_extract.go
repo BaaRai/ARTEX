@@ -21,6 +21,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
 	"dnslog",
+	"oob_probe", "oob_check",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -34,6 +35,8 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
+	// exports of cloud accounts and clusters are read from files, and nothing is sent
+	"ingest_cloud_surface", "cloud_attack_paths",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
 	"ingest_binary_surface",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
@@ -48,6 +51,11 @@ var noTargetTools = strSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"set_finding_status",
+	// the tunnel registry: the ranges behind a tunnel are described, and nothing is
+	// sent there. The egress proxy checks each later connection.
+	"register_pivot", "list_pivots", "remove_pivot",
+	// exports of a directory are read from files, and nothing is sent
+	"ingest_ad_surface", "ad_attack_paths",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
@@ -61,8 +69,15 @@ var noTargetTools = strSet(
 	// it mentions are the ones the task already worked with, not a request.
 	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals", "traffic_state_twin",
 )
+
+// IsNoTargetTool reports whether name is a built-in tool whose input never
+// names a network target (file, session, coordination, inspection, or platform
+// record tools).
+func IsNoTargetTool(name string) bool {
+	return noTargetTools[name]
+}
 
 // ExtractTargets returns the network targets a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.

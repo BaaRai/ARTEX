@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -619,7 +620,7 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	// instead of re-registering, and so accounts this run registers get saved back.
 	if creds := t.taskCredentialOverview(); creds != nil {
 		out["task_credentials"] = creds
-		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false and no secret_kinds mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
 	return out
 }
@@ -1133,7 +1134,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			} else {
 				withOlderCaps = t.withOlderCapabilities(factNodes)
 			}
-			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded), history)
+			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded, t.olderSurfaceFacts(factNodes)), history)
 		}
 		chains, allChains := selectUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history, func(room int) []UnlockedChain {
 			return variantSweeps(chainFacts, vulnNodes, activeIntents, history, room,
@@ -2394,6 +2395,10 @@ func (t *ToolSet) validTaskAssetsHint() string {
 	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
 }
 
+// Match private workspace directory names in prose, including quoted paths.
+// A URL path or a longer filename such as /workspace/main.go is not the directory.
+var privateIntentWorkspace = regexp.MustCompile(`(^|[\s\x60'"([{=])/workspace/(main|i[0-9]+)(/|[.,:;!?]?($|[\s\x60'"\])}]))`)
+
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
 // Constraint: an intent may anchor only on confirmed knowledge — every parent_id must
 // be an existing fact/finding node (cannot attach to other intents/goals/hints). Leave
@@ -2403,6 +2408,9 @@ func (t *ToolSet) validTaskAssetsHint() string {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	if privateIntentWorkspace.MatchString(it.Summary) {
+		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use ../shared/<file> for shared task files or remove the private path from the worker instructions")
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {
@@ -3735,14 +3743,19 @@ func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, sco
 // intent, set by SetOwnerNode), or 0 when the owner node is not an intent
 // (planner: the task root) or unknown.
 func (t *ToolSet) runningIntent() int64 {
+	id, _ := t.runningIntentContext(context.Background())
+	return id
+}
+
+func (t *ToolSet) runningIntentContext(ctx context.Context) (int64, error) {
 	if t.ts == nil || t.ownerNode <= 0 {
-		return 0
+		return 0, nil
 	}
-	node, err := t.ts.GetNode(t.ownerNode)
+	node, err := t.ts.GetNodeContext(ctx, t.ownerNode)
 	if err != nil || node == nil || node.Kind != db.KindIntent {
-		return 0
+		return 0, err
 	}
-	return node.ID
+	return node.ID, nil
 }
 
 func (t *ToolSet) recordFact() actool.CoreTool {

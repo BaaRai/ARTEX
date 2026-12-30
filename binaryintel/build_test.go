@@ -375,34 +375,36 @@ func (s elfSpec) build() []byte {
 }
 
 type peImport struct {
-	dll   string
-	names []string // "#5" is an ordinal
-	delay bool
+	dll     string
+	names   []string // "#5" is an ordinal
+	delay   bool
+	delayVA bool // legacy v1 delay-load descriptor using VAs (Attributes & 1 == 0)
 }
 
 type peSpec struct {
-	pe32       bool
-	machine    uint16 // of the bits when zero
-	flags      uint16
-	dllFlags   uint16
-	subsystem  uint16 // console when zero
-	entry      uint32
-	imports    []peImport
-	exports    []string
-	unnamed    int // exported functions without a name
-	pdb        string
-	exFlags    uint32
-	config     bool
-	cookie     uint64
-	handlers   uint64
-	guard      uint32
-	cert       []byte
-	clr        uint32 // flags of the runtime header
-	rich       bool
-	coff       []string // long section names, in a COFF string table
-	extra      []extraSection
-	data       []byte
-	smallAlign bool // sections at places that are no multiple of 512
+	pe32           bool
+	machine        uint16 // of the bits when zero
+	flags          uint16
+	dllFlags       uint16
+	subsystem      uint16 // console when zero
+	entry          uint32
+	imports        []peImport
+	exports        []string
+	unnamed        int // exported functions without a name
+	pdb            string
+	exFlags        uint32
+	config         bool
+	cookie         uint64
+	handlers       uint64
+	noHandlerTable bool // keep SEHandlerTable zero even when handlers != 0
+	guard          uint32
+	cert           []byte
+	clr            uint32 // flags of the runtime header
+	rich           bool
+	coff           []string // long section names, in a COFF string table
+	extra          []extraSection
+	data           []byte
+	smallAlign     bool // sections at places that are no multiple of 512
 }
 
 const (
@@ -450,13 +452,21 @@ func (s peSpec) build() []byte {
 					}
 					thunks.ptr(ord | 1<<(w.bits-1))
 				} else {
-					thunks.ptr(uint64(rva(d.add([]byte("\x00\x00" + name + "\x00")))))
+					addr := uint64(rva(d.add([]byte("\x00\x00" + name + "\x00"))))
+					if im.delayVA {
+						addr += peBase
+					}
+					thunks.ptr(addr)
 				}
 			}
 			thunks.ptr(0)
 			lookup, name := rva(d.add(thunks.b)), rva(d.add([]byte(im.dll+"\x00")))
 			if delay {
-				table.u32(1, name, 0, 0, lookup, 0, 0, 0)
+				if im.delayVA {
+					table.u32(0, peBase+name, 0, 0, peBase+lookup, 0, 0, 0)
+				} else {
+					table.u32(1, name, 0, 0, lookup, 0, 0, 0)
+				}
 			} else {
 				table.u32(lookup, 0, 0, name, 0)
 			}
@@ -491,14 +501,18 @@ func (s peSpec) build() []byte {
 	if s.config {
 		c := w.sub()
 		at := func(n int) { c.b = append(c.b, make([]byte, n-len(c.b))...) }
+		handlerTable := uint64(0)
+		if s.handlers != 0 && !s.noHandlerTable {
+			handlerTable = peBase + 0x3100
+		}
 		c.u32(0)
 		if s.pe32 {
 			at(60)
-			c.ptr(s.cookie, 0, s.handlers)
+			c.ptr(s.cookie, handlerTable, s.handlers)
 			at(88)
 		} else {
 			at(88)
-			c.ptr(s.cookie, 0, s.handlers)
+			c.ptr(s.cookie, handlerTable, s.handlers)
 			at(144)
 		}
 		c.u32(s.guard)
@@ -660,6 +674,7 @@ type machoSpec struct {
 	signed   bool
 	second   bool // another code directory, without flags
 	plist    string
+	der      []byte // CSSLOT_DER_ENTITLEMENTS (0xfade7172)
 	data     []byte
 }
 
@@ -683,6 +698,9 @@ func (s machoSpec) signature() []byte {
 	}
 	if s.plist != "" {
 		blobs = append(blobs, machoBlob(0xfade7171, []byte(s.plist)))
+	}
+	if s.der != nil {
+		blobs = append(blobs, machoBlob(0xfade7172, s.der))
 	}
 	index := be.AppendUint32(nil, uint32(len(blobs)))
 	var body []byte

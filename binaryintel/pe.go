@@ -27,11 +27,13 @@ type peFacts struct {
 	linker    string
 	rich      bool
 
-	loadConfig bool
-	configRead bool // false when the directory is there but cannot be read
-	cookie     uint64
-	handlers   uint64
-	guardFlags uint32
+	loadConfig   bool
+	configRead   bool // false when the directory is there but cannot be read
+	debugRead    bool // false when the debug directory cannot be read completely
+	cookie       uint64
+	handlerTable uint64
+	handlers     uint64
+	guardFlags   uint32
 
 	managed bool
 	ilOnly  bool
@@ -88,9 +90,9 @@ func (im *image) openPE() bool {
 	im.a.part("optional header", func() { im.peOptional(start+24, optSize) })
 	im.a.part("section headers", func() { im.peSections(start+24+optSize, sections) })
 	im.a.part("rich header", func() { im.peRich(start) })
-	im.a.part("import directory", func() { im.peImports(im.pe.dirs[pe.IMAGE_DIRECTORY_ENTRY_IMPORT], 20, 12, 0, 16) })
+	im.a.part("import directory", func() { im.peImports(im.pe.dirs[pe.IMAGE_DIRECTORY_ENTRY_IMPORT], 20, 12, 0, 16, false) })
 	im.a.part("delayed import directory", func() {
-		im.peImports(im.pe.dirs[pe.IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT], 32, 4, 16, 12)
+		im.peImports(im.pe.dirs[pe.IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT], 32, 4, 16, 12, true)
 	})
 	im.a.part("export directory", im.peExports)
 	im.a.part("load configuration", im.peLoadConfig)
@@ -200,8 +202,8 @@ func (im *image) nameRVA(rva uint64) string {
 
 // peImports reads an import directory. The descriptors of delayed imports have
 // other places for the same fields: the name, the lookup table and the address
-// table.
-func (im *image) peImports(dir region, size, nameAt, lookupAt, addressAt uint64) {
+// table, and v1 descriptors (Attributes bit 0 clear) carry VAs instead of RVAs.
+func (im *image) peImports(dir region, size, nameAt, lookupAt, addressAt uint64, delay bool) {
 	if dir.addr == 0 {
 		return
 	}
@@ -213,15 +215,35 @@ func (im *image) peImports(dir region, size, nameAt, lookupAt, addressAt uint64)
 			im.a.warn("import directory")
 			return
 		}
-		nameRVA := uint64(im.order.Uint32(d[nameAt:]))
-		if nameRVA == 0 {
+		rawName := uint64(im.order.Uint32(d[nameAt:]))
+		if rawName == 0 {
 			return
+		}
+		va := delay && im.order.Uint32(d)&1 == 0
+		toRVA := func(addr uint64) (uint64, bool) {
+			if !va {
+				return addr, true
+			}
+			if addr < im.pe.imageBase {
+				return 0, false
+			}
+			return addr - im.pe.imageBase, true
+		}
+		nameRVA, ok := toRVA(rawName)
+		if !ok || nameRVA == 0 {
+			im.a.warn("import directory")
+			continue
 		}
 		library := strings.ToLower(im.nameRVA(nameRVA))
 		im.addLibrary(library)
-		table := uint64(im.order.Uint32(d[lookupAt:]))
-		if table == 0 {
-			table = uint64(im.order.Uint32(d[addressAt:]))
+		rawTable := uint64(im.order.Uint32(d[lookupAt:]))
+		if rawTable == 0 {
+			rawTable = uint64(im.order.Uint32(d[addressAt:]))
+		}
+		table, ok := toRVA(rawTable)
+		if rawTable == 0 || !ok || table == 0 {
+			im.a.warn("imported functions")
+			continue
 		}
 		for ; ; table += step {
 			b := im.atRVA(table, step)
@@ -240,7 +262,22 @@ func (im *image) peImports(dir region, size, nameAt, lookupAt, addressAt uint64)
 			if v>>(im.Bits-1) == 1 {
 				im.addOrdinal(library, uint16(v))
 			} else {
-				im.addImport(im.nameRVA(v&0x7fffffff + 2))
+				rva, ok := toRVA(v)
+				if !ok || rva == 0 || rva > 0x7fffffff {
+					im.a.warn("imported functions")
+					break
+				}
+				off, ok := im.offset(rva + 2)
+				if !ok || off >= uint64(im.size) {
+					im.a.warn("imported functions")
+					break
+				}
+				name := im.name(off)
+				if name == "" {
+					im.a.warn("imported functions")
+					break
+				}
+				im.addImport(name)
 			}
 		}
 	}
@@ -289,7 +326,12 @@ func (im *image) peLoadConfig() {
 		im.a.warn("load configuration")
 		return
 	}
-	b := im.atRVA(dir.addr, min(uint64(im.order.Uint32(head)), 512))
+	size := uint64(im.order.Uint32(head))
+	if size < 4 {
+		im.a.warn("load configuration")
+		return
+	}
+	b := im.atRVA(dir.addr, min(size, 512))
 	if b == nil {
 		im.a.warn("load configuration")
 		return
@@ -303,6 +345,9 @@ func (im *image) peLoadConfig() {
 	if len(b) >= cookie+step {
 		im.pe.cookie = im.word(b[cookie:])
 	}
+	if table := cookie + step; len(b) >= table+step {
+		im.pe.handlerTable = im.word(b[table:])
+	}
 	if len(b) >= handlers+step {
 		im.pe.handlers = im.word(b[handlers:])
 	}
@@ -314,7 +359,12 @@ func (im *image) peLoadConfig() {
 func (im *image) peDebug() {
 	const codeView, exCharacteristics = 2, 20
 	dir := im.pe.dirs[pe.IMAGE_DIRECTORY_ENTRY_DEBUG]
-	if dir.addr == 0 || dir.size < 28 {
+	if dir.addr == 0 || dir.size == 0 {
+		im.pe.debugRead = true
+		return
+	}
+	if dir.size < 28 {
+		im.a.warn("debug directory")
 		return
 	}
 	table := im.atRVA(dir.addr, min(dir.size, 64*28))
@@ -322,20 +372,40 @@ func (im *image) peDebug() {
 		im.a.warn("debug directory")
 		return
 	}
+	complete := dir.size <= 64*28 && dir.size%28 == 0
+	if !complete {
+		im.a.warn("debug directory")
+	}
 	for ; len(table) >= 28; table = table[28:] {
-		size, off := uint64(im.order.Uint32(table[16:])), uint64(im.order.Uint32(table[24:]))
+		size := uint64(im.order.Uint32(table[16:]))
+		rva := uint64(im.order.Uint32(table[20:]))
+		off := uint64(im.order.Uint32(table[24:]))
 		switch im.order.Uint32(table[12:]) {
 		case codeView:
-			if b := im.at(off, min(size, 24+maxName)); len(b) > 24 && string(b[:4]) == "RSDS" {
-				path := cstr(b, 24)
-				im.Build.PDB = clean(path[strings.LastIndexAny(path, `/\`)+1:])
+			if off != 0 {
+				if b := im.at(off, min(size, 24+maxName)); len(b) > 24 && string(b[:4]) == "RSDS" {
+					path := cstr(b, 24)
+					im.Build.PDB = clean(path[strings.LastIndexAny(path, `/\`)+1:])
+				}
 			}
 		case exCharacteristics:
-			if b := im.at(off, 4); b != nil && size >= 4 {
-				im.pe.exFlags = im.order.Uint32(b)
+			var b []byte
+			if size >= 4 {
+				if off != 0 {
+					b = im.at(off, 4)
+				} else if rva != 0 {
+					b = im.atRVA(rva, 4)
+				}
+			}
+			if b == nil {
+				complete = false
+				im.a.warn("debug directory")
+			} else {
+				im.pe.exFlags |= im.order.Uint32(b)
 			}
 		}
 	}
+	im.pe.debugRead = complete
 }
 
 func (im *image) peManaged() {
@@ -444,6 +514,8 @@ func (im *image) peChecks() {
 		im.check("cet", NotApplicable, "shadow stacks need an x86 processor")
 	case im.pe.exFlags&1 != 0:
 		im.check("cet", Present, "CET_COMPAT in the debug directory")
+	case !im.pe.debugRead:
+		im.check("cet", Unknown, "the debug directory could not be read")
 	default:
 		im.check("cet", Absent, "no CET_COMPAT entry in the debug directory")
 	}
@@ -454,7 +526,7 @@ func (im *image) peChecks() {
 		im.check("safe_seh", Present, "NO_SEH: the image has no exception handlers")
 	case !im.pe.configRead:
 		im.check("safe_seh", Unknown, "the load configuration could not be read")
-	case im.pe.handlers != 0:
+	case im.pe.handlerTable != 0 && im.pe.handlers != 0:
 		im.check("safe_seh", Present, fmt.Sprintf("%d handlers registered in the load configuration", im.pe.handlers))
 	default:
 		im.check("safe_seh", Absent, "no handler table in the load configuration")

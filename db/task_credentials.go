@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,15 +18,16 @@ import (
 // agent tools read them decrypted. Anything injected into agent context transits to the LLM
 // provider, so only dedicated test accounts belong here.
 type TaskCredential struct {
-	ID        int64     `json:"id"`
-	TaskID    int64     `json:"task_id"`
-	Domain    string    `json:"domain"`
-	Username  string    `json:"username"`
-	Password  string    `json:"password"`
-	Source    string    `json:"source"` // "user" | "agent"
-	Note      string    `json:"note,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        int64        `json:"id"`
+	TaskID    int64        `json:"task_id"`
+	Domain    string       `json:"domain"`
+	Username  string       `json:"username"`
+	Password  string       `json:"password"`
+	Secrets   []TaskSecret `json:"secrets,omitempty"` // every secret, when there is more than a password
+	Source    string       `json:"source"`            // "user" | "agent"
+	Note      string       `json:"note,omitempty"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
 }
 
 // TaskCredentialInput validates and normalizes one upsert. Empty username or
@@ -33,13 +36,17 @@ type TaskCredential struct {
 type TaskCredentialInput struct {
 	Domain   string
 	Username string
-	Password string
+	Password string // the value of the secret, whatever its kind
 	Source   string
 	Note     string
-	// PreserveSource keeps the stored row's source when an update targets an
-	// existing account (main-agent operator updates), while a new row still takes
-	// Source. Worker writes leave it false so a guessed password can never promote
-	// an agent-recorded account into a predefined operator account.
+
+	SecretKind string // one of TaskSecretKinds; empty means a password
+	SPN        string
+	ExpiresAt  *time.Time
+	// PreserveSource lets the main agent update an operator-provided account on
+	// the operator's behalf, keeping the row and secret source operator-owned.
+	// Worker writes leave it false so a guessed secret can never promote or
+	// overwrite an operator credential.
 	PreserveSource bool
 }
 
@@ -62,6 +69,9 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	if in.Password == "" && in.Source == "agent" {
 		return in, errors.New("agent-recorded credentials need the password that was set")
 	}
+	if err := in.normalizeSecret(); err != nil {
+		return in, fmt.Errorf("%w: %w", ErrTaskSecretInvalid, err)
+	}
 	return in, nil
 }
 
@@ -74,14 +84,17 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	if in.Source != "user" && !in.PreserveSource {
-		return upsertTaskCredential(context.Background(), d, taskID, in)
-	}
+	// The row is read and sealed again: see CreateTaskWithContext for a key rotation
+	// that runs at the same time.
+	secretKeyMu.RLock()
+	defer secretKeyMu.RUnlock()
 	tx, err := d.Begin()
 	if err != nil {
 		return TaskCredential{}, err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	// For an agent too: the row of a new account refers to the task, and an operator who
+	// saves the same account has the task locked and waits for that row.
 	if err := lockTaskForEpochs(tx, taskID); err != nil {
 		return TaskCredential{}, err
 	}
@@ -89,10 +102,8 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	// Source-preserving main-agent writes keep an existing operator row's
-	// source=user; reset persisted epochs whenever the resulting row is an
-	// operator credential. New agent-created rows and worker writes stay agent
-	// and leave the epochs alone.
+	// A write that leaves the row operator-owned resets persisted coverage epochs,
+	// including a source-preserving main-agent update whose incoming Source is agent.
 	if c.Source == "user" {
 		if err := deleteCoverageEpochs(tx, taskID); err != nil {
 			return TaskCredential{}, err
@@ -104,54 +115,62 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	return c, nil
 }
 
+// upsertTaskCredential adds one secret to an account inside the transaction q. The row is
+// locked while its secrets are merged, so that two writers never lose one.
 func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	in, err := in.normalize()
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	pass, err := sealSecret(colCredPass, in.Password)
-	if err != nil {
-		return TaskCredential{}, err
-	}
+	// The row is found or made and locked by one statement: a delete between two would
+	// lose the secret. It also takes the table lock that a key rotation waits for.
 	var c TaskCredential
-	query := `
-		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (task_id, domain, username) DO UPDATE
-		SET password = EXCLUDED.password,
-		    source   = CASE WHEN $7 THEN task_credentials.source ELSE EXCLUDED.source END,
-		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
-		    updated_at = now()
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
-	if in.Source == "agent" && !in.PreserveSource {
-		// An agent may fill an empty-password operator placeholder or update an
-		// agent-recorded account, but must never overwrite a populated
-		// operator-provided credential. Main-agent PreserveSource updates are
-		// explicit operator actions and use the source-preserving query above.
-		query = `
-		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (task_id, domain, username) DO UPDATE
-		SET password = EXCLUDED.password,
-		    source   = EXCLUDED.source,
-		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
-		    updated_at = now()
-		WHERE task_credentials.source <> 'user' OR task_credentials.password = ''
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
-	}
-	args := []any{taskID, in.Domain, in.Username, pass, in.Source, in.Note, in.PreserveSource}
-	if in.Source == "agent" && !in.PreserveSource {
-		args = args[:6]
-	}
-	err = q.QueryRowContext(ctx, query, args...).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
-	if err != nil {
-		if in.Source == "agent" && !in.PreserveSource && errors.Is(err, sql.ErrNoRows) {
-			return TaskCredential{}, ErrTaskCredentialProtected
-		}
+	var sealed string
+	if err := q.QueryRowContext(ctx, `
+		INSERT INTO task_credentials AS c (task_id, domain, username, source) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (task_id, domain, username) DO UPDATE SET source = c.source
+		RETURNING id, password, source, note`,
+		taskID, in.Domain, in.Username, in.Source).Scan(&c.ID, &sealed, &c.Source, &c.Note); err != nil {
 		return TaskCredential{}, err
 	}
-	c.Password = in.Password
+	stored, err := openSecret(colCredPass, sealed)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	// An agent may fill an empty-password operator placeholder or update an
+	// agent-recorded secret, but must never overwrite a populated
+	// operator-provided one.
+	secrets, err := withSecret(unpackTaskSecrets(stored, c.Source), in, c.Source)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	// The account stays the operator's, with the operator's note, as long as it holds
+	// one secret of theirs or waits for the password they asked for: the note of such an
+	// account is shown as their words.
+	source, note := in.Source, in.Note
+	if in.Source == "agent" && (c.Source == "user" && in.SecretKind != SecretPassword ||
+		slices.ContainsFunc(secrets, func(s TaskSecret) bool { return s.Source != "agent" })) {
+		source, note = "user", ""
+	}
+	if note == "" && (source == "agent" || c.Source == "user") { // what an agent noted is no word of the operator
+		note = c.Note
+	}
+	text, err := packTaskSecrets(secrets)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	if sealed, err = sealSecret(colCredPass, text); err != nil {
+		return TaskCredential{}, err
+	}
+	if err := q.QueryRowContext(ctx, `
+		UPDATE task_credentials SET password = $2, source = $3, note = $4, updated_at = now()
+		WHERE id = $1
+		RETURNING task_id, domain, username, source, note, created_at, updated_at`,
+		c.ID, sealed, source, note).
+		Scan(&c.TaskID, &c.Domain, &c.Username, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		return TaskCredential{}, err
+	}
+	c.setSecrets(secrets)
 	return c, nil
 }
 
@@ -175,9 +194,11 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 		if err := rows.Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
-		if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
+		text, err := openSecret(colCredPass, c.Password)
+		if err != nil {
 			return nil, err
 		}
+		c.setSecrets(unpackTaskSecrets(text, c.Source))
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -222,8 +243,6 @@ func (s *ExplorationStore) TaskCredentials(taskID int64) ([]TaskCredential, erro
 	return s.db.TaskCredentials(taskID)
 }
 
-// TaskCredentialsContext lists a task's credentials with a caller-supplied
-// context so a cancelled turn or chat stops waiting on the database.
 func (s *ExplorationStore) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCredential, error) {
 	return s.db.TaskCredentialsContext(ctx, taskID)
 }
