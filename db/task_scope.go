@@ -680,9 +680,9 @@ func (s *AssetStore) DeclineTaskScopeWithPort(taskID int64, kind, value string, 
 		WHERE task_id=$1 AND approved_by_operator=false AND (
 		  (kind=$2 AND COALESCE(domain,'')=$3
 		   AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'')
-		   AND COALESCE(company_id,0)=$5 AND COALESCE(value,'')=$6 AND port=$7)
+		   AND COALESCE(company_id,0)=$5 AND COALESCE(value,'')=$6 AND ($7=0 OR port=$7))
 		  OR ($2 IN ('ip','cidr') AND kind IN ('ip','cidr')
-		   AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'') AND port=$7)
+		   AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'') AND ($7=0 OR port=$7))
 		  OR ($2='root_domain' AND $3<>'' AND kind IN ('root_domain','subdomain','exact_host')
 		   AND domain IS NOT NULL
 		   AND (domain=$3 OR right(domain, length($3)+1)='.' || $3)
@@ -691,6 +691,23 @@ func (s *AssetStore) DeclineTaskScopeWithPort(taskID int64, kind, value string, 
 		taskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value, ts.Port)
 	if err != nil {
 		return ts, err
+	}
+	// Report the persisted state, not the intended one: a concurrent approval
+	// can win between addScopeInternal's read and the UPDATE above (which then
+	// skips the approved row), and the caller must not be told the target was
+	// declined while the stored row remains approved.
+	if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
+		return ts, err
+	} else if found {
+		ts.Source = persistedSrc
+		ts.ApprovedByOperator = persistedApproved
+		ts.Expanded = persistedExpanded
+		if persistedSrc == "declined" {
+			ts.Reason = "declined by operator"
+		} else {
+			ts.Reason = ""
+		}
+		return ts, nil
 	}
 	ts.Source = "declined"
 	ts.Reason = "declined by operator"

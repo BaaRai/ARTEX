@@ -11,9 +11,13 @@ import (
 
 // operatorConfigScopeTargets extracts approved-scope targets from explicit
 // operator configuration supplied at task creation: enabled allow intercept
-// rules and credential domains. A wildcard allow rule (*.example.com)
-// approves the root domain; any other host approves only itself. Free-text
-// task name/description/goal are deliberately not mined here —
+// rules and credential domains. Each rule keeps its match kind: an
+// exact_domain rule (or a credential domain) approves only that host, a
+// domain_suffix rule approves the suffix, a cidr rule approves the whole
+// network, and an exact_ip rule approves that address. URL and fuzzy rules
+// seed nothing: they match narrower (or differently) than a host grant, so
+// converting them would widen egress beyond what the operator configured.
+// Free-text task name/description/goal are deliberately not mined here —
 // seedInitialOperatorScope already seeds the goal host narrowly, and
 // auto-approving every domain mentioned in prose would widen egress beyond
 // what the operator asked for.
@@ -28,7 +32,10 @@ func operatorConfigScopeTargets(rules []db.TaskInterceptRuleInput, creds []taskC
 		seen[key] = true
 		out = append(out, [2]string{kind, value})
 	}
-	addHost := func(host string, wildcard bool) {
+	// addHost seeds one configured host under the given scope kind
+	// ("exact_host" for a single host, "root_domain" for a suffix). An IP
+	// literal seeds as ip scope either way.
+	addHost := func(host, kind string) {
 		if i := strings.Index(host, "://"); i >= 0 {
 			host = host[i+3:]
 		}
@@ -43,22 +50,33 @@ func operatorConfigScopeTargets(rules []db.TaskInterceptRuleInput, creds []taskC
 			add("ip", host)
 			return
 		}
-		if wildcard {
-			add("root_domain", host)
-			return
-		}
-		// An explicitly configured host approves only itself, matching the
-		// exact-host seeding of the goal target.
-		add("subdomain", host)
+		add(kind, host)
 	}
 	for _, r := range rules {
-		if r.Enabled && r.Action == "allow" {
-			pattern := strings.TrimSpace(r.Pattern)
-			addHost(strings.TrimPrefix(pattern, "*."), strings.HasPrefix(pattern, "*."))
+		if !r.Enabled || r.Action != "allow" {
+			continue
+		}
+		pattern := strings.TrimSpace(r.Pattern)
+		switch r.Kind {
+		case "exact_domain":
+			// Only the configured host, not its children: a subdomain scope
+			// row exports as a suffix grant (db/task_scope_egress.go).
+			addHost(pattern, "exact_host")
+		case "domain_suffix":
+			addHost(db.DomainOfSuffix(pattern), "root_domain")
+		case "cidr":
+			// Keep the prefix: seeding only the network address would leave
+			// the rest of the configured range without a grant.
+			add("cidr", pattern)
+		case "exact_ip":
+			add("ip", pattern)
+		default:
+			// exact_url / fuzzy_*: no host-level grant preserves the rule's
+			// restriction, so seed nothing and let the banner ask.
 		}
 	}
 	for _, c := range creds {
-		addHost(c.Domain, false)
+		addHost(c.Domain, "exact_host")
 	}
 	return out
 }

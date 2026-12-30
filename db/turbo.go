@@ -866,7 +866,7 @@ DO UPDATE SET
 	approved_by_operator = TRUE,
 	source = ` + turboPromotedSourceSQL("task_scope.source", "task_scope.approved_by_operator", "task_scope.expanded") + `,
 	expanded = FALSE
-WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
+WHERE (NOT task_scope.approved_by_operator OR task_scope.expanded) AND task_scope.source <> 'declined'`
 	_, err := tx.ExecContext(ctx, query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Port, src, ts.Reason)
 	return err
 }

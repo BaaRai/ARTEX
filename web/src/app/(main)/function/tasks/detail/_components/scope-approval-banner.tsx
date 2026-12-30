@@ -114,8 +114,13 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const decline = async (target: ScopeApproval) => {
     setBusy(true);
     try {
-      await api.declineTaskScope(taskId, target.kind, target.value, target.port);
-      toast.info(t("Scope declined. It grants nothing and will not ask again."));
+      const result = await api.declineTaskScope(taskId, target.kind, target.value, target.port);
+      if (result.approved_by_operator) {
+        // Another operator approved it first; a decline never revokes a grant.
+        toast.info(t("Scope was already approved or is no longer pending."));
+      } else {
+        toast.info(t("Scope declined. It grants nothing and will not ask again."));
+      }
     } catch {
       toast.error(t("Failed to decline scope."));
     } finally {
