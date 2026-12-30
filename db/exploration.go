@@ -2333,7 +2333,19 @@ const evidenceMaxToolInputs = 500
 // is true when no result qualified and one that was not refused as an echo
 // lacked a quoted line.
 func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, lines, quoted []string) (id int64, createdAt time.Time, ok, echoed, incomplete bool, err error) {
-	if nodeID <= 0 || len(lines) == 0 {
+	return s.toolResultActivityContainingEvidence(nodeID, lines, quoted)
+}
+
+// ToolResultActivityContainingEvidenceInExploration is the task-wide variant used
+// by the planner, whose observations are not attached to an intent: the fact is
+// linked to the task root, so the activity is looked up across the whole
+// exploration instead of one intent node.
+func (s *ExplorationStore) ToolResultActivityContainingEvidenceInExploration(lines, quoted []string) (id int64, createdAt time.Time, ok, echoed, incomplete bool, err error) {
+	return s.toolResultActivityContainingEvidence(0, lines, quoted)
+}
+
+func (s *ExplorationStore) toolResultActivityContainingEvidence(nodeID int64, lines, quoted []string) (id int64, createdAt time.Time, ok, echoed, incomplete bool, err error) {
+	if len(lines) == 0 {
 		return 0, time.Time{}, false, false, false, nil
 	}
 	type result struct {
@@ -2346,7 +2358,7 @@ func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, li
                              WHERE strpos(COALESCE(a.detail,''), line) > 0
                                 OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
 FROM activity a
-WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+`
+WHERE exploration_id=$1 AND ($2 = 0 OR node_id=$2) AND `+authoritativeToolResultFilter+`
   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS line
               WHERE strpos(COALESCE(a.detail,''), line) > 0
                  OR strpos(COALESCE(a.summary,''), line) > 0)
