@@ -1,0 +1,15 @@
+services:
+  artex:
+    environment:
+      ARTEX_EGRESS_PROXY: http://impersonate:8080
+    depends_on:
+      impersonate:
+        condition: service_started
+
+  impersonate:
+    image: ${ARTEX_IMPERSONATE_IMAGE:-your-impersonating-proxy:replace-me}
+    environment:
+      IMPERSONATE_PROFILE: ${ARTEX_IMPERSONATE_PROFILE:-chrome}
+    expose:
+      - "8080"
+    restart: unless-stopped
