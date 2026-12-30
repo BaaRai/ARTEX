@@ -32,6 +32,10 @@ var (
 	// a handshake with the per-task egress proxy itself (distinct from target
 	// policy denials or target upstream failures).
 	ErrPanelDialUnavailable = errors.New("panel egress proxy unavailable")
+
+	// ErrPanelDialRateLimited reports that the task egress proxy refused the
+	// panel dial because the run's rate or connection cap was exceeded (429).
+	ErrPanelDialRateLimited = errors.New("panel egress dial rate cap exceeded")
 )
 
 // IsValidPanelDialToken reports whether token is a valid per-task panel-dial
@@ -401,6 +405,8 @@ func DialPanelProxyPinned(ctx context.Context, proxyAddr, token, tool, targetAdd
 			return nil, deniedf("CONNECT %s: %s", resp.Status, msg)
 		case http.StatusServiceUnavailable:
 			return nil, fmt.Errorf("%w: %s", ErrEgressUpstream, msg)
+		case http.StatusTooManyRequests:
+			return nil, fmt.Errorf("%w: %s", ErrPanelDialRateLimited, resp.Status)
 		default:
 			return nil, fmt.Errorf("%w: CONNECT %s: %s", ErrPanelDialUnavailable, resp.Status, msg)
 		}

@@ -475,22 +475,6 @@ func (s *sink) Request(f *mproxy.Flow) {
 		f.Response = refused
 		return
 	}
-	// The mutation cap judges the verb and path that will be forwarded, so it
-	// runs here, after the request rewrite rules have set the final method (a
-	// set_method rule can turn a safe verb into a mutating one). The rate cap
-	// already ran at Requestheaders. Same route guard as there.
-	if f.ConnContext != nil && f.ConnContext.ClientConn != nil {
-		if route, ok := s.t.routes.Load(f.ConnContext.ClientConn.Id); ok {
-			if r, _ := route.(*upstreamRoute); r != nil && !r.bypassRewrites && r.taskID != "" {
-				if e := s.t.runEnforcerFor(r.taskID); e != nil {
-					if resp := e.enforceMutation(f.Request.Method, f.Request.URL); resp != nil {
-						f.Response = resp
-						return
-					}
-				}
-			}
-		}
-	}
 	if refusal := s.t.holdLogin(f); refusal != nil {
 		s.t.snaps.take(keyOf(f))
 		s.t.forgetFlowTask(f)

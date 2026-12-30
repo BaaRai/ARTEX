@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -17,8 +18,9 @@ import (
 // panelDialCapHarness starts a raw TCP target that records how many bytes it
 // receives, an egress policy routed to it, and a panel-dial proxy over httptest.
 // The caller sets ep.Rate / ep.Mutation before dialing. received() returns the
-// byte count the target got; targetAddr is the CONNECT target string.
-func panelDialCapHarness(t *testing.T) (ep *EgressProxy, proxyAddr, token, targetAddr string, received func() int) {
+// byte count the target got; readDone receives once each accepted connection's
+// first read returns, so a test can wait for the target rather than sleep.
+func panelDialCapHarness(t *testing.T) (ep *EgressProxy, proxyAddr, token, targetAddr string, received func() int, readDone <-chan struct{}) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -29,6 +31,7 @@ func panelDialCapHarness(t *testing.T) (ep *EgressProxy, proxyAddr, token, targe
 
 	var mu sync.Mutex
 	got := 0
+	done := make(chan struct{}, 8)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -45,6 +48,10 @@ func panelDialCapHarness(t *testing.T) (ep *EgressProxy, proxyAddr, token, targe
 					got += n
 					mu.Unlock()
 					_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nPONG")
+				}
+				select {
+				case done <- struct{}{}:
+				default:
 				}
 			}(c)
 		}
@@ -75,7 +82,7 @@ func panelDialCapHarness(t *testing.T) (ep *EgressProxy, proxyAddr, token, targe
 	srv := httptest.NewServer(ep)
 	t.Cleanup(srv.Close)
 	received = func() int { mu.Lock(); defer mu.Unlock(); return got }
-	return ep, srv.Listener.Addr().String(), token, "target.example.test:" + strconv.Itoa(targetPort), received
+	return ep, srv.Listener.Addr().String(), token, "target.example.test:" + strconv.Itoa(targetPort), received, done
 }
 
 // TestPanelDialMutationCapScanOnly checks that, with a mutation cap set, a
@@ -83,7 +90,7 @@ func panelDialCapHarness(t *testing.T) (ep *EgressProxy, proxyAddr, token, targe
 // open) but a client payload never reaches the target. A raw tunnel shows no
 // verb, so the cap keeps it connection-only, the same shape SOCKS5 takes.
 func TestPanelDialMutationCapScanOnly(t *testing.T) {
-	ep, proxyAddr, token, targetAddr, received := panelDialCapHarness(t)
+	ep, proxyAddr, token, targetAddr, received, readDone := panelDialCapHarness(t)
 	ep.Mutation = ratecap.NewMutationGuard(ratecap.MutationCap{Window: time.Minute, Max: 1, Pause: time.Minute}, nil)
 
 	conn, err := DialPanelProxy(context.Background(), proxyAddr, token, "rawhttp", targetAddr)
@@ -101,18 +108,26 @@ func TestPanelDialMutationCapScanOnly(t *testing.T) {
 	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
 		t.Fatalf("scan-only tunnel should close, not hang: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Wait for the target's read to return rather than sleeping: the proxy dialed
+	// the target (the scan), so its reader runs and must see no payload bytes.
+	select {
+	case <-readDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("target reader never completed")
+	}
 	if n := received(); n != 0 {
 		t.Fatalf("target received %d payload bytes over a mutation-capped panel-dial tunnel, want 0", n)
 	}
 }
 
 // TestPanelDialConnRateGatesOpens checks that the connection rate caps panel-dial
-// opens: with a burst of 1 and no refill, the second open is refused before any
-// dial. The limiter is the run's; panel-dial shares it with the front proxy.
+// opens: with a burst of 1 and a frozen clock (no refill), the second open is
+// refused before any dial, with a rate-limit error. The limiter is the run's;
+// panel-dial shares it with the front proxy.
 func TestPanelDialConnRateGatesOpens(t *testing.T) {
-	ep, proxyAddr, token, targetAddr, _ := panelDialCapHarness(t)
-	ep.Rate = ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 1, ConnBurst: 1, MaxWait: 0}, nil)
+	ep, proxyAddr, token, targetAddr, _, _ := panelDialCapHarness(t)
+	frozen := func() time.Time { return time.Unix(0, 0) }
+	ep.Rate = ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 1, ConnBurst: 1, MaxWait: 0}, frozen)
 
 	c1, err := DialPanelProxy(context.Background(), proxyAddr, token, "rawhttp", targetAddr)
 	if err != nil {
@@ -123,5 +138,8 @@ func TestPanelDialConnRateGatesOpens(t *testing.T) {
 	if err == nil {
 		c2.Close()
 		t.Fatal("second open should be refused by the connection rate cap")
+	}
+	if !errors.Is(err, ErrPanelDialRateLimited) {
+		t.Fatalf("second open error = %v, want ErrPanelDialRateLimited", err)
 	}
 }

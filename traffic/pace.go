@@ -65,19 +65,20 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 				}
 			}
 		}
-		// The run's per-request rate cap, for every connection of the run. The
-		// mutation cap is not applied here: a set_method rewrite rule runs in the
-		// Request hook, after this one, so the verb the cap must judge is not
-		// final yet. enforceMutation runs there instead, on the forwarded verb.
-		// A refused request is answered here and never forwarded. Fingerprint
-		// flows keep their own short deadline and are left alone.
+		// The run's enforced caps: the per-request rate cap for every connection
+		// of the run, and the pause for loops of state-changing requests. This is
+		// Requestheaders, which runs for every request (the Request hook is
+		// skipped for a streamed body of 5 MiB or more), so a large-body request
+		// cannot slip the mutation cap. A refused request is answered here and
+		// never forwarded. Fingerprint flows keep their own short deadline and are
+		// left alone.
 		if r != nil && !r.bypassRewrites && r.taskID != "" {
 			if e := s.t.runEnforcerFor(r.taskID); e != nil {
 				ctx := context.Background()
 				if raw := f.Request.Raw(); raw != nil {
 					ctx = raw.Context()
 				}
-				if resp := e.enforceRate(ctx, f.Request.URL); resp != nil {
+				if resp := e.enforce(ctx, f.Request.Method, f.Request.URL); resp != nil {
 					f.Response = resp
 					return
 				}

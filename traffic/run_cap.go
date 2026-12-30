@@ -88,42 +88,31 @@ func (t *Traffic) ForgetRun(taskID string) {
 // honors it. The per-host bucket is keyed by the target host without the port,
 // so a scan of ports cannot multiply the rate.
 func (e *runEnforcer) enforce(ctx context.Context, method string, u *url.URL) *mproxy.Response {
-	if resp := e.enforceRate(ctx, u); resp != nil {
-		return resp
-	}
-	return e.enforceMutation(method, u)
-}
-
-// enforceRate applies the per-run and per-host request rate cap. It is the
-// verb-independent half of enforce: the recorder runs it at Requestheaders,
-// before rewrite rules. The per-host bucket is keyed by the target host without
-// the port, so a scan of ports cannot multiply the rate.
-func (e *runEnforcer) enforceRate(ctx context.Context, u *url.URL) *mproxy.Response {
-	if e == nil || u == nil || e.rate == nil {
+	if e == nil || u == nil {
 		return nil
 	}
-	key := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if retry, err := e.rate.Acquire(ctx, key); err != nil {
-		if errors.Is(err, ratecap.ErrRateLimited) {
-			return runCapRefusal("[ARTEX-PROXY: run rate cap exceeded, retry later]", retry)
+	if e.rate != nil {
+		key := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if retry, err := e.rate.Acquire(ctx, key); err != nil {
+			if errors.Is(err, ratecap.ErrRateLimited) {
+				return runCapRefusal("[ARTEX-PROXY: run rate cap exceeded, retry later]", retry)
+			}
+			// The request's context ended while the cap held it: the caller is
+			// gone, so the request is not forwarded.
+			return runCapRefusal("[ARTEX-PROXY: request stopped while the rate cap held it]", 0)
 		}
-		// The request's context ended while the cap held it: the caller is
-		// gone, so the request is not forwarded.
-		return runCapRefusal("[ARTEX-PROXY: request stopped while the rate cap held it]", 0)
 	}
-	return nil
-}
-
-// enforceMutation applies the per-run pause for loops of state-changing
-// requests. It keys on the verb and path, so the recorder runs it after the
-// request rewrite rules (a set_method rule can turn a safe verb into a mutating
-// one); the method and path passed here must be the ones that will be forwarded.
-func (e *runEnforcer) enforceMutation(method string, u *url.URL) *mproxy.Response {
-	if e == nil || u == nil || e.mut == nil {
-		return nil
-	}
-	if retry, ok := e.mut.Check(u.Hostname(), method, u.Path); !ok {
-		return runCapRefusal("[ARTEX-PROXY: this endpoint is paused after a loop of state-changing requests, retry later]", retry)
+	if e.mut != nil {
+		// The mutation cap judges the verb as the client sends it. This runs at
+		// Requestheaders, which runs for every request (the Request hook is
+		// skipped for a streamed body of 5 MiB or more), so a large-body request
+		// cannot slip the cap. A set_method rewrite rule applies later, in the
+		// Request hook, so a rule that turns a safe verb into a mutating one is
+		// not reflected in the count; that is operator-set config, not agent
+		// input, and is a documented limitation rather than an agent bypass.
+		if retry, ok := e.mut.Check(u.Hostname(), method, u.Path); !ok {
+			return runCapRefusal("[ARTEX-PROXY: this endpoint is paused after a loop of state-changing requests, retry later]", retry)
+		}
 	}
 	return nil
 }
