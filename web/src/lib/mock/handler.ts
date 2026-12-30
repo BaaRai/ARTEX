@@ -255,6 +255,74 @@ const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
 let mockActiveTask = D.ACTIVE_TASK;
 
+// The files of each demo skill with their content. A folder is an entry of its own
+// and ends in "/", as in the file list of the server.
+const mockSkillFiles = new Map<string, Map<string, string>>();
+for (const skill of D.skills) {
+  const files = new Map<string, string>();
+  for (const file of skill.files) {
+    mockMakeSkillFolder(files, file.split("/").slice(0, -1));
+    files.set(file, "# SKILL.md\n\n(demo) This is a sample description file for this skill.");
+  }
+  mockSkillFiles.set(skill.name, files);
+}
+
+// Makes a folder and the folders above it, unless a file has one of these names.
+function mockMakeSkillFolder(files: Map<string, string>, segments: string[]): void {
+  const folders = segments.map((_, i) => segments.slice(0, i + 1).join("/"));
+  if (folders.some((folder) => files.has(folder))) throw new ApiError("a file exists where a folder is needed", 409);
+  for (const folder of folders) files.set(`${folder}/`, "");
+}
+
+// A folder, then everything in it, then the next name, as the server walks them.
+function mockSkillFileList(skill: string): string[] {
+  const key = (path: string) => path.replaceAll("/", "\0");
+  return [...(mockSkillFiles.get(skill)?.keys() ?? [])].sort((a, b) => (key(a) < key(b) ? -1 : 1));
+}
+
+// The rules of skillRelPath on the server that a typed name can break.
+function mockCheckSkillPath(path: string): void {
+  if (!path) throw new ApiError("invalid path: empty or too long", 400);
+  const illegal = [...path].find((char) => '\\%#?*:"<>|'.includes(char));
+  if (illegal) throw new ApiError(`invalid path: illegal character '${illegal === "\\" ? "\\\\" : illegal}'`, 400);
+  if (path.includes("..")) throw new ApiError("invalid path: '..' not allowed", 400);
+  if (path.startsWith("/") || path.includes("//"))
+    throw new ApiError("invalid path: must be relative with no empty segments", 400);
+}
+
+// /skills/{name}/files, /skills/{name}/files/{file...} and /skills/{name}/dirs
+function mockSkillPath(m: string, seg: string[], b: Record<string, unknown>): unknown {
+  const files = mockSkillFiles.get(seg[1]);
+  if (!files) throw new ApiError("skill not found", 404);
+  if (seg[2] === "dirs") {
+    const path = String(b.path ?? "");
+    mockCheckSkillPath(path);
+    const folder = path.split("/").filter(Boolean);
+    mockMakeSkillFolder(files, folder);
+    return { dir: folder.join("/") };
+  }
+  const segments = seg.slice(3).map(decodeURIComponent);
+  if (segments.length === 0) return { files: mockSkillFileList(seg[1]) };
+  const file = segments.join("/");
+  mockCheckSkillPath(file);
+  if (m === "PUT") {
+    if (b.create && b.content) throw new ApiError("create makes an empty file, save the content afterwards", 400);
+    if (files.has(`${file}/`) || (b.create && files.has(file))) throw new ApiError("file already exists", 409);
+    mockMakeSkillFolder(files, segments.slice(0, -1));
+    files.set(file, String(b.content ?? ""));
+    return { ok: true };
+  }
+  if (m === "DELETE") {
+    const deleted = [...files.keys()].filter((path) => path === file || path.startsWith(`${file}/`));
+    if (deleted.length === 0) throw new ApiError("not found", 404);
+    for (const path of deleted) files.delete(path);
+    return { deleted: file };
+  }
+  const content = files.get(file);
+  if (content === undefined) throw new ApiError("file not found", 404);
+  return { content, file };
+}
+
 function mockTaskAssetSourceKey(taskID: string, assetID: number): string {
   return JSON.stringify([taskID, assetID]);
 }
@@ -2618,20 +2686,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/sync/scopesentry/sync") return { synced: {}, companies: null, warnings: null, errors: null };
 
   // ── skills ──
-  if (path === "/skills" && m === "GET") return { skills: D.skills };
+  if (path === "/skills" && m === "GET")
+    return { skills: D.skills.map((skill) => ({ ...skill, files: mockSkillFileList(skill.name) })) };
   if (path === "/skills/missing") return { missing: D.missingSkills };
   if (seg[0] === "skills" && seg[2] === "usage") return { calls: D.skillCalls };
   if (path === "/skills" && m === "POST") return { name: String(b.name ?? "new-skill") };
-  if (seg[0] === "skills" && seg[2] === "files" && seg.length === 3) return { files: ["SKILL.md"] };
-  if (seg[0] === "skills" && seg[2] === "files" && seg.length >= 4) {
-    const file = seg.slice(3).map(decodeURIComponent).join("/");
-    // The mock keeps no files. SKILL.md is the only one it lists, so only that name is taken.
-    if (m === "PUT" && b.create && file === "SKILL.md") throw new ApiError("file already exists", 409);
-    return {
-      content: "# SKILL.md\n\n(demo) This is a sample description file for this skill.",
-      file,
-    };
-  }
+  if (seg[0] === "skills" && (seg[2] === "files" || seg[2] === "dirs")) return mockSkillPath(m, seg, b);
 
   // ── visibility ──
   if (seg[0] === "visibility" && m === "GET") return { agents: [] };
