@@ -30,7 +30,10 @@ func specialisedTools() []string {
 		"ingest_android_surface", "ingest_bbot", "ingest_scan_output", "ingest_source_surface",
 		"ingest_binary_surface",
 		"knowledge_lookup", "probe_body_contract", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow", "traffic_state_twin",
+		"ingest_cloud_surface", "cloud_attack_paths",
 		"ingest_openapi_surface",
+		"ingest_ad_surface", "ad_attack_paths",
+		"register_pivot", "list_pivots", "remove_pivot",
 		"verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing",
 	}
 	for _, tool := range agent.NewToolSet(nil, "").WorkerTools() {

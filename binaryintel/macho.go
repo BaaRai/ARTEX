@@ -28,10 +28,12 @@ type machoFacts struct {
 	encryptInfo bool
 	encrypted   bool
 
-	signature bool // there is one
-	signed    bool // and its code directory was read
-	csFlags   uint32
-	team      string
+	signature          bool // there is one
+	signed             bool // and its code directory was read
+	csFlags            uint32
+	team               string
+	entitlementsUnread bool            // entitlements or signature slots could not be read
+	weakening          map[string]bool // weakening entitlements set to true, even past maxListed
 }
 
 // Load commands and values debug/macho has no name for.
@@ -366,7 +368,7 @@ func (im *image) machoSymbols(off, count, strOff, strSize uint64) {
 // machoSignature reads the code directory and the entitlements. It does not
 // verify anything.
 func (im *image) machoSignature(off, size uint64) {
-	const superBlob, codeDirectory, entitlements = 0xfade0cc0, 0xfade0c02, 0xfade7171
+	const superBlob, codeDirectory, entitlements, entitlementsDER = 0xfade0cc0, 0xfade0c02, 0xfade7171, 0xfade7172
 	be := binary.BigEndian // whatever the image uses
 	b := im.at(off, size)
 	if len(b) < 12 || be.Uint32(b) != superBlob {
@@ -374,19 +376,29 @@ func (im *image) machoSignature(off, size uint64) {
 		return
 	}
 	im.sigOff, im.sigEnd = off, off+size
-	for i := range min(uint64(be.Uint32(b[8:])), 64) {
+	count := uint64(be.Uint32(b[8:]))
+	if count > 64 {
+		im.a.warn("code signature")
+		im.macho.entitlementsUnread = true
+	}
+	xmlEntitlements, hasDER := false, false
+	for i := range min(count, 64) {
 		if 12+8*i+8 > uint64(len(b)) {
+			im.a.warn("code signature")
+			im.macho.entitlementsUnread = true
 			break
 		}
 		at := uint64(be.Uint32(b[12+8*i+4:]))
 		if at+8 > uint64(len(b)) {
 			im.a.warn("code signature")
+			im.macho.entitlementsUnread = true
 			continue
 		}
 		blob := b[at:]
 		n := uint64(be.Uint32(blob[4:]))
 		if n < 8 || n > uint64(len(blob)) {
 			im.a.warn("code signature")
+			im.macho.entitlementsUnread = true
 			continue
 		}
 		blob = blob[:n]
@@ -402,9 +414,18 @@ func (im *image) machoSignature(off, size uint64) {
 			}
 		case entitlements:
 			if len(blob) > maxMachO || !im.machoEntitlements(blob[8:]) {
+				im.macho.entitlementsUnread = true
 				im.a.warn("entitlements")
+			} else {
+				xmlEntitlements = true
 			}
+		case entitlementsDER:
+			hasDER = true
 		}
+	}
+	if hasDER && !xmlEntitlements {
+		im.macho.entitlementsUnread = true
+		im.a.warn("entitlements")
 	}
 }
 
@@ -413,39 +434,96 @@ func (im *image) machoSignature(off, size uint64) {
 func (im *image) machoEntitlements(plist []byte) bool {
 	const maxDepth = 32
 	d := xml.NewDecoder(bytes.NewReader(plist))
-	var list []string
-	depth, inKey, key := 0, false, ""
+	list := im.Entitlements
+	depth := 0
+	inPlist, inRootDict, sawRootDict := false, false, false
+	inKey, key, keyCut := false, "", false
+	pendingKey, pendingIdx, expectVal := "", -1, false
+	finish := func() {
+		slices.Sort(list)
+		im.Entitlements = list
+	}
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			slices.Sort(list)
-			im.Entitlements = list
-			return err == io.EOF
+			finish()
+			return err == io.EOF && sawRootDict
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if depth++; depth > maxDepth {
+			if depth++; depth > maxDepth || inKey {
+				finish()
 				return false
 			}
 			// plist, dict, then the keys and values of the outer dictionary
-			if inKey = depth == 3 && t.Name.Local == "key"; inKey {
-				key = ""
-			}
-			if depth == 3 && t.Name.Local == "true" && len(list) > 0 && !strings.HasSuffix(list[len(list)-1], "=true") {
-				list[len(list)-1] += "=true"
+			switch depth {
+			case 1:
+				inPlist = t.Name.Local == "plist"
+			case 2:
+				if inPlist && t.Name.Local == "dict" {
+					inRootDict = true
+					sawRootDict = true
+				}
+			case 3:
+				if !inRootDict {
+					continue
+				}
+				if t.Name.Local == "key" {
+					if expectVal {
+						finish()
+						return false
+					}
+					inKey, key, keyCut = true, "", false
+					pendingIdx = -1
+					continue
+				}
+				if expectVal && t.Name.Local == "true" {
+					if pendingIdx >= 0 {
+						list[pendingIdx] += "=true"
+					}
+					if !keyCut && slices.Contains(weakening, pendingKey) {
+						if im.macho.weakening == nil {
+							im.macho.weakening = map[string]bool{}
+						}
+						im.macho.weakening[pendingKey] = true
+					}
+				}
+				expectVal, pendingIdx = false, -1
 			}
 		case xml.CharData:
-			if inKey && len(key) < maxName {
-				key += string(t[:min(len(t), maxName)])
+			if inKey {
+				if rem := maxName - len(key); rem > 0 {
+					if len(t) > rem {
+						keyCut = true
+					}
+					key += string(t[:min(len(t), rem)])
+				} else if len(t) > 0 {
+					keyCut = true
+				}
 			}
 		case xml.EndElement:
-			if inKey {
+			if inKey && depth == 3 {
+				pendingKey = key
 				if len(list) == maxListed {
 					im.a.cut("entitlements")
+					pendingIdx = -1
 				} else {
+					pendingIdx = len(list)
 					list = append(list, clean(key))
 				}
+				expectVal = true
 				inKey = false
+			}
+			switch depth {
+			case 2:
+				if inRootDict && expectVal {
+					finish()
+					return false
+				}
+				inRootDict = false
+				expectVal, pendingIdx = false, -1
+			case 1:
+				inPlist = false
 			}
 			depth--
 		}
@@ -464,7 +542,9 @@ var weakening = []string{
 	"get-task-allow",
 }
 
-func (im *image) entitled(key string) bool { return slices.Contains(im.Entitlements, key+"=true") }
+func (im *image) entitled(key string) bool {
+	return im.macho.weakening[key] || slices.Contains(im.Entitlements, key+"=true")
+}
 
 func (im *image) machoChecks() {
 	if im.Type == "object" || im.Type == "core" || im.Type == "debug_symbols" {
@@ -569,6 +649,8 @@ func (im *image) signatureChecks() {
 			im.check("library_validation", Absent, "neither CS_REQUIRE_LV nor the hardened runtime")
 		case disabled:
 			im.check("library_validation", Absent, "switched off by an entitlement")
+		case im.macho.entitlementsUnread:
+			im.check("library_validation", Unknown, "the entitlements could not be read")
 		default:
 			im.check("library_validation", Present, "only libraries of Apple or of the same team are loaded")
 		}
@@ -578,9 +660,12 @@ func (im *image) signatureChecks() {
 				weak = append(weak, key)
 			}
 		}
-		if len(weak) > 0 {
+		switch {
+		case len(weak) > 0:
 			im.check("safe_entitlements", Absent, "weakened by "+strings.Join(weak, ", "))
-		} else {
+		case im.macho.entitlementsUnread:
+			im.check("safe_entitlements", Unknown, "the entitlements could not be read")
+		default:
 			im.check("safe_entitlements", Present, "none of the entitlements that weaken the process")
 		}
 	}

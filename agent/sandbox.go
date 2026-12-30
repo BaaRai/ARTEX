@@ -782,6 +782,9 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
 	}
+	if notifyUnavailable && bashSandboxExecMetaFrom(ctx).tunnels == nil {
+		repairPivots(ctx, info.TaskID)
+	}
 	var scopeErr error
 	info, scopeErr = CurrentSandboxRunInfo(ctx)
 	if scopeErr != nil {
@@ -808,6 +811,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeDomains:        info.ScopeDomains,
 		ScopeCIDRs:          info.ScopeCIDRs,
 		DenyRules:           info.DenyRules,
+		Tunnels:             meta.tunnels,
 		Capture:             capCfg,
 		WorkerMemoryProfile: sandbox.WireWorkerMemoryProfile(info.WorkerMemoryProfile),
 	}

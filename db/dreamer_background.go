@@ -20,6 +20,20 @@ const dreamerReplayToolNames = `'graph_overview','list_facts','node_detail','lis
 // may be used as Dreamer input or trigger a pass. Keep it shared by the
 // snapshot and due/claim queries so every path excludes the same feedback.
 func DreamerEligibleActivitySQL(alias string) string {
+	return dreamerEligibleActivitySQL(alias, "exploration_nodes")
+}
+
+// DreamerEligibleActivityByIDSQL is the same predicate for a query that looks
+// up single activities. PostgreSQL expects one row of a task that its
+// statistics do not know yet, and could look for the node of an activity by
+// reading the whole task. It moves no condition into a sub-select with OFFSET 0,
+// so only the id is left to find the node. A query over many activities keeps
+// the predicate above, which PostgreSQL can turn into a hash join.
+func DreamerEligibleActivityByIDSQL(alias string) string {
+	return dreamerEligibleActivitySQL(alias, "(SELECT * FROM exploration_nodes WHERE id="+alias+".node_id OFFSET 0)")
+}
+
+func dreamerEligibleActivitySQL(alias, nodes string) string {
 	// Older wrappers lack a reliable inner name. Leave them in the trace but
 	// exclude them from consolidation rather than guessing from result text.
 	tool := "CASE WHEN " + alias + ".tool='ExecuteExtraTool' THEN NULLIF(" + alias + ".metadata->>'inner_tool','') ELSE COALESCE(" + alias + ".tool,'') END"
@@ -27,7 +41,7 @@ func DreamerEligibleActivitySQL(alias string) string {
 		" AND COALESCE(" + alias + ".worker,'') NOT IN ('dreamer','token-ledger')" +
 		" AND " + tool + " NOT IN (" + dreamerReplayToolNames + ")" +
 		" AND COALESCE(" + alias + ".metadata->>'coordination_error','')<>'true'" +
-		" AND NOT EXISTS(SELECT 1 FROM exploration_nodes n WHERE n.id=" + alias + ".node_id AND n.exploration_id=" + alias + ".exploration_id AND n.origin='dreamer')"
+		" AND NOT EXISTS(SELECT 1 FROM " + nodes + " n WHERE n.id=" + alias + ".node_id AND n.exploration_id=" + alias + ".exploration_id AND n.origin='dreamer')"
 }
 
 func normalizeDreamerIntentSummary(summary string) string {

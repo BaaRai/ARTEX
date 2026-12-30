@@ -25,9 +25,14 @@
 ## Checking the web app
 
 Use Node 22 and run `bash scripts/verify.sh --web-only --keep-going` from the
-repository root. This checks TypeScript and runs every `test:*` script in
-`web/package.json`. The failure summary gives the command to rerun each
-failed check. Omit `--keep-going` to stop at the first failure.
+repository root. This checks TypeScript and runs the web tests. The summary
+shows how to rerun each failed step. Omit `--keep-going` to stop at the
+first failed step or pre-test validator.
+
+CI and `scripts/verify.sh` both use `web/scripts/run-tests.mjs`, which
+automatically discovers all `test:*` scripts in `web/package.json`. From
+`web/`, run `node scripts/run-tests.mjs` to run just the web tests in
+parallel, or `npm run test:i18n` to rerun a single suite, for example.
 
 Add `--full` for Biome and the static build. Use a checkout with LF line
 endings for Biome and a POSIX shell for the static build. To reproduce a
@@ -35,12 +40,11 @@ clean CI install, run `(cd web && npm ci)` first. The verifier reuses an
 existing `web/node_modules` unless the lockfile is newer.
 
 On memory-constrained hosts (< 4 GiB RAM), cap build workers with
-`NEXT_BUILD_CPUS=1 npm run build:static` in `web/`; for fast local parallel
-execution of all web unit test suites, run `node scripts/run-tests.mjs` in `web/`.
+`NEXT_BUILD_CPUS=1 npm run build:static` in `web/`.
 
-For each new `test:*` script, add a matching `npm run test:…` step to the
-`web` job in `.github/workflows/ci.yml`. Run `bash scripts/test-verify.sh`
-to check that the local and CI commands agree without installing dependencies.
+From the repository root, run `bash scripts/test-verify.sh` to check that
+the verifier and CI use the same commands. This neither installs dependencies
+nor runs the web tests.
 
 ## Checking Go dependencies
 

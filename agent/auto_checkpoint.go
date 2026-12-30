@@ -238,6 +238,10 @@ func platformRecordTools() map[string]bool {
 			out[name] = true
 		}
 	}
+	// These change the list of tunnels. list_pivots and ad_attack_paths only answer questions.
+	for _, name := range []string{"register_pivot", "remove_pivot"} {
+		delete(out, name)
+	}
 	return out
 }
 

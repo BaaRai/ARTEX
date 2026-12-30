@@ -790,6 +790,84 @@ Enforcement and semantics:
   closed) when exporting to `egress-guard`, while remaining enforced by
   `artex-egress-<id>`.
 
+### Tunnels of a task
+
+A worker can open a tunnel into a network that has no direct route, for example with `ssh -D` through a
+host of the engagement. When it registers the listener of that tunnel, the egress proxy of the task sends
+the connections to the address ranges behind it into the listener. There is nothing to configure.
+
+| Tool | What it does |
+|---|---|
+| `register_pivot` | Records a tunnel that is already open, checks that its listener answers, and hands the list of tunnels to the runner. It opens no tunnel. |
+| `list_pivots` | Lists the tunnels of the task. With `check=true` it tries each listener, hands the list to the runner again and records whether the tunnels are routed. |
+| `remove_pivot` | Removes a tunnel from the list. The listener itself stays open. |
+
+A tunnel is `socks5` (without a login), `http` (a proxy that takes `CONNECT`) or `forward` (a plain port
+that leads to one `address:port`). The first two name the ranges behind them, up to 16 for each tunnel,
+and a task has up to 16 tunnels. When several lead to an address, the most exact entry is used, and of
+equal ones the first in the list, which is the newest.
+
+- **The listener has to accept connections on the address of the worker container**, for example
+  `ssh -D 0.0.0.0:1080`. The egress proxy is another container and cannot reach `127.0.0.1` of the worker;
+  `register_pivot` refuses such a listener and says so. Commands connect to the addresses behind the
+  tunnel as to any other target, not to the listener.
+- **A tunnel changes the route and never what is allowed.** Scope, block rules, the check of the `Host`
+  header, the never-list and the pinned address come first and are as without a tunnel. `register_pivot`
+  takes only ranges that lie inside one approved range of the task. The ranges of a tunnel have no port:
+  one that is approved [for a single port](#port-level-task-scope) can be named, and connections to its
+  other ports stay refused (`deny_port`). The listener is asked for the pinned
+  `address:port`, never for a name. What it does with the request is outside the control of the egress
+  proxy: it is a program in the worker.
+- **The runner writes the list**, with the address of the worker from the Docker API, to
+  `/app/data/egress-audit/<id>/tunnels.json` next to the audit log. The worker does not mount that
+  directory. The egress proxy reads the file for each connection, so a change needs no restart. Each
+  command of the task updates the address of the worker in it. After a pause or a stop of the task the
+  runner writes no list for a command that began before.
+- **The record of the task and the list of the runner are kept equal.** A change is stored as a whole or not
+  at all. When it fails, the runner gets the recorded list again, and if it does not take it, once more
+  before each following command until it does. A restart of the panel forgets that this is still to be done:
+  `list_pivots` with `check=true` hands over the recorded list at any time.
+- **Panel tools take the same way.** `RawHTTP`, `WebFetch` and the other tools that the panel runs itself
+  go through the egress proxy of the task ([list](#upstream-proxy-for-task-egress)) and therefore into its
+  tunnels. They need no running worker, but a tunnel does: without one, connections to the addresses
+  behind it are refused, and all others work.
+- **The audit log** gets one more entry per connection, `tunnel`, written before the listener is asked; the
+  entry with the outcome follows. For recorded traffic these entries have a protocol that begins with
+  `capture-`, and for panel tools with `panel-`.
+- **It fails closed.** If the listener cannot be reached, refuses the connection, does not speak its
+  protocol or gives no answer within 12 seconds, the worker gets a `502` (SOCKS5 reply 1) and the log has
+  the decision `tunnel_error`. No other way is tried, and target health does not count it, except for a
+  recorded `WebFetch` and for a panel tool that stops waiting before those 12 seconds end (`RawHTTP`
+  waits 5 seconds unless `timeout_ms` says otherwise; the log then has `cancelled`). A list that cannot be
+  read refuses every connection of the task the same way, and commands still start.
+  Four answers of a SOCKS5 listener speak of the target and are passed on as such, as with the
+  [upstream proxy](#upstream-proxy-for-task-egress).
+- **It comes before the upstream proxy.** With `ARTEX_EGRESS_UPSTREAM_PROXY` set, connections to addresses
+  behind a tunnel go into the tunnel, and all others to the upstream proxy.
+
+What it does not cover:
+
+- Only listeners in the worker container of the task can be registered, not those on other hosts. A tunnel
+  that is a network interface with routes, as `ligolo` makes it, has no listener.
+- What comes out of a tunnel is only as trustworthy as the listener, a program that the agent started. This
+  holds for the answers that panel tools get as well; the audit entry `tunnel` tells them apart.
+- With the Kubernetes backend or an older runner a tunnel is recorded and not routed, and the answer of
+  `register_pivot` says so. The `artex-egress-proxy` image has to be as new as the runner: an older one
+  ignores the list and connects directly.
+- Names of the network behind the tunnel do not resolve, because the egress proxy asks its own resolver.
+  Use addresses.
+- Ranges behind a tunnel that overlap the networks of Docker stay refused: those of the egress, capture
+  and task networks, and the gateways of all bridge networks.
+- A listener ends with the worker container, which a command over its time limit replaces, and with a pause
+  of the task. The record stays, and connections get `tunnel_error` until the tunnel is open again;
+  `list_pivots` with `check=true` shows which listeners are gone. The connection of the tunnel itself runs
+  through the egress proxy, which is replaced when the scope, the block rules or the recording of the task
+  change and when the runner restarts: the tunnel then has to be opened again as well.
+- The egress proxy connects to the IPv4 address of the worker only.
+- A `forward` listener is open as soon as it accepts. When the tunnel behind it is broken, the connection
+  ends without data and the log says `allow` or `error`, not `tunnel_error`.
+- UDP and ICMP are not relayed, as without a tunnel.
+
 ### Operator Scope Writers & Archive Restore Semantics
 
 | Write path | Sets `approved_by_operator` | Notes |

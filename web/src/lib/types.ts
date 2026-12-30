@@ -1632,6 +1632,7 @@ export type TaskCredential = TaskCredentialInput & {
   task_id: number;
   source: "user" | "agent";
   note: string;
+  secrets?: { secret_kind: string; secret: string; spn?: string; expires_at?: string; source: "user" | "agent" }[]; // only when there is more than a password
   created_at: string;
   updated_at: string;
 };
