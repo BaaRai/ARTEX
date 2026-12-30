@@ -22,12 +22,24 @@ ROOT="${ROOT%/}"
 run_in_root() {
   if [[ -z "$ROOT" ]]; then
     bash -c "$1"
-  else
+  elif [[ -x "${ROOT}/bin/bash" || -x "${ROOT}/usr/bin/bash" ]]; then
     chroot "$ROOT" bash -c "$1"
+  else
+    return 0
   fi
 }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /workspace/live-build/scripts)"
+PARAMS_SRC="${SCRIPT_DIR}/build-params.sh"
+for _cand_p in "$PARAMS_SRC" "/workspace/live-build/scripts/build-params.sh" "/opt/spectranox-desktop/build-params.sh"; do
+  if [[ -f "$_cand_p" ]]; then
+    # shellcheck source=build-params.sh
+    source <(sed 's/\r$//' "$_cand_p")
+    break
+  fi
+done
+: "${SPECTRANOX_INITRD_COMP:=zstd}"
+: "${SPECTRANOX_INITRD_LEVEL:=19}"
 THRESHOLDS_SRC="${SCRIPT_DIR}/hw-thresholds.env"
 if [[ ! -f "$THRESHOLDS_SRC" && -f "/workspace/live-build/scripts/hw-thresholds.env" ]]; then
   THRESHOLDS_SRC="/workspace/live-build/scripts/hw-thresholds.env"
@@ -1407,16 +1419,16 @@ PY
 fi
 
 # -----------------------------------------------------------------------------
-# 15b. Compact Zstd-19 Initramfs Compression (smaller boot image, fast boot)
+# 15b. Compact Zstd Initramfs Compression (smaller boot image, fast boot)
 # -----------------------------------------------------------------------------
 if [[ -d "${ROOT}/etc/initramfs-tools/conf.d" ]] || [[ -d "${ROOT}/etc/initramfs-tools" ]]; then
   mkdir -p "${ROOT}/etc/initramfs-tools/conf.d"
-  cat > "${ROOT}/etc/initramfs-tools/conf.d/spectranox-zstd" <<'EOF'
+  cat > "${ROOT}/etc/initramfs-tools/conf.d/spectranox-zstd" <<EOF
 # Spectranox OS high-ratio zstd initramfs compression (faster ISO/USB read, zero decompression penalty)
-COMPRESS=zstd
-COMPRESSLEVEL=19
+COMPRESS=${SPECTRANOX_INITRD_COMP}
+COMPRESSLEVEL=${SPECTRANOX_INITRD_LEVEL}
 EOF
-  echo "  [OK] Configured /etc/initramfs-tools/conf.d/spectranox-zstd (COMPRESS=zstd, COMPRESSLEVEL=19)"
+  echo "  [OK] Configured /etc/initramfs-tools/conf.d/spectranox-zstd (COMPRESS=${SPECTRANOX_INITRD_COMP}, COMPRESSLEVEL=${SPECTRANOX_INITRD_LEVEL})"
 fi
 
 # -----------------------------------------------------------------------------

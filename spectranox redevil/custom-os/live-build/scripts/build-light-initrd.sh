@@ -22,7 +22,16 @@ set -euo pipefail
 
 IN_INITRD="${1:?usage: build-light-initrd.sh IN_INITRD OUT_INITRD_LIGHT}"
 OUT_INITRD="${2:?usage: build-light-initrd.sh IN_INITRD OUT_INITRD_LIGHT}"
-SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /workspace/live-build/scripts)"
+PARAMS_SRC="${SCRIPTS_DIR}/build-params.sh"
+if [[ ! -f "$PARAMS_SRC" && -f "/workspace/live-build/scripts/build-params.sh" ]]; then
+  PARAMS_SRC="/workspace/live-build/scripts/build-params.sh"
+fi
+if [[ -f "$PARAMS_SRC" ]]; then
+  # shellcheck source=build-params.sh
+  source <(sed 's/\r$//' "$PARAMS_SRC")
+fi
+: "${SPECTRANOX_INITRD_LEVEL:=19}"
 
 [[ -s "$IN_INITRD" ]] || { echo "ERROR: input initramfs not found: $IN_INITRD" >&2; exit 1; }
 for tool in python3 cpio zstd depmod; do
@@ -164,7 +173,7 @@ fi
 
 ( cd "$WORK/main" && find . | LC_ALL=C sort | cpio -o -H newc --quiet > "$WORK/main.cpio" )
 MAIN_RAW_BYTES="$(stat -c %s "$WORK/main.cpio")"
-zstd -19 -T0 -q -f "$WORK/main.cpio" -o "$WORK/main.cpio.zst"
+zstd -"${SPECTRANOX_INITRD_LEVEL}" -T0 -q -f "$WORK/main.cpio" -o "$WORK/main.cpio.zst"
 rm -f "$WORK/main.cpio"
 
 mkdir -p "$(dirname "$OUT_INITRD")"

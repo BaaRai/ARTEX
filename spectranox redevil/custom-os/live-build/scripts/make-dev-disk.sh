@@ -153,9 +153,10 @@ DEV_FILES=(changes.img boot.iso manifest.txt)
 # The project's scripts and settings a run works with (beside the build lists, the rules of
 # live-build/apt and os-config.env): asked for before a run starts, and named by the check
 # when one of them has changed since.
-DEV_USED_SCRIPTS=(make-dev-disk.sh patch-iso-packages.sh image-checks.sh apply-boot-animation.sh install-plymouth-boot-sync.sh apply-on-demand-services.sh
-                  apply-image-rules.sh apply-home-ui.sh apply-doomsday.sh debrand_image.py package_settings.py apply-guard.sh
-                  apply-control.sh sign-manifest.sh debrand_iso.py)
+DEV_USED_SCRIPTS=(make-dev-disk.sh patch-iso-packages.sh image-checks.sh build-params.sh hw-thresholds.env
+                  apply-os-optimizations.sh build-light-initrd.sh apply-boot-animation.sh install-plymouth-boot-sync.sh
+                  apply-on-demand-services.sh apply-image-rules.sh apply-home-ui.sh apply-doomsday.sh
+                  debrand_image.py package_settings.py apply-guard.sh apply-control.sh sign-manifest.sh debrand_iso.py)
 DEV_USED_SECURITY=(space-guard.sh guard.json control.json)
 DEV_STEPS=9
 DEV_FUSE_PID=""
@@ -1142,6 +1143,9 @@ dev_build_inner() {     # dev_build_inner BASE_ISO      (the settings come in DE
   check_initramfs "${WORK}/initrd-old.list" "${WORK}/initrd-new.list" "$KVER"
   check_live_disks_rule "$NEW_INITRD" "${WORK}/initrd-new.list" "$WORK" "$SQ"
   dev_say "  ${LVM_NOTE}"
+  if grep -q 'drivers/gpu/drm/i915' "${WORK}/initrd-new.list"; then
+    bash <(sed 's/\r$//' "${SCRIPTS}/build-light-initrd.sh") "$NEW_INITRD" "$NEW_INITRD_LIGHT" | tee -a "${WORK}/initramfs.log" | dev_note
+  fi
   NEW_FRAMES="$(count_in 'plymouth/themes/spectranox/frames/boot-' "${WORK}/initrd-new.list")"
   NEW_THEME="$(count_in 'plymouth/themes/spectranox/spectranox\.script$' "${WORK}/initrd-new.list")"
   NEW_PIECES="$(count_in 'plymouth/themes/spectranox/[^/]+\.png$' "${WORK}/initrd-new.list")"

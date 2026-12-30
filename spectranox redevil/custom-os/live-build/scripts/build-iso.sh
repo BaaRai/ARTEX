@@ -23,6 +23,9 @@ fi
 
 # shellcheck disable=SC1090
 source <(sed 's/\r$//' "$CONFIG_FILE")
+# shellcheck source=build-params.sh
+source <(sed 's/\r$//' /workspace/live-build/scripts/build-params.sh)
+export MKSQUASHFS_OPTIONS="${SPECTRANOX_MKSQUASHFS_OPTS}"
 
 OS_NAME="${OS_NAME:-Spectranox OS}"
 OS_ID="${OS_ID:-spectranox}"
@@ -361,6 +364,7 @@ if [[ -f "${BRAND_COMPILED}/plymouth/spectranox/spectranox.plymouth" ]]; then
     chmod +x "$VARIANT_DIR/includes.chroot/opt/spectranox-desktop/apply-desktop-branding.sh"
   fi
   mkdir -p "$VARIANT_DIR/includes.chroot/opt/spectranox-desktop"
+  sed 's/\r$//' /workspace/live-build/scripts/build-params.sh > "$VARIANT_DIR/includes.chroot/opt/spectranox-desktop/build-params.sh"
   sed 's/\r$//' /workspace/live-build/scripts/hw-thresholds.env > "$VARIANT_DIR/includes.chroot/opt/spectranox-desktop/hw-thresholds.env"
   sed 's/\r$//' /workspace/live-build/scripts/apply-os-optimizations.sh > "$VARIANT_DIR/includes.chroot/opt/spectranox-desktop/apply-os-optimizations.sh"
   sed 's/\r$//' /workspace/live-build/scripts/apply-hacker-terminal.sh > "$VARIANT_DIR/includes.chroot/opt/spectranox-desktop/apply-hacker-terminal.sh"

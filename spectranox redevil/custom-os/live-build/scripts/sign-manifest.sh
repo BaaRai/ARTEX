@@ -38,9 +38,18 @@ covered_files() {
     list usr/local/share/spectranox-shell -type f -name '*.py'
     list usr/local/share/spectranox-activation -maxdepth 1 -type f
     list usr/local/libexec -maxdepth 1 -type f -name 'spectranox-*'
-    list etc/spectranox -maxdepth 1 -type f \( -name 'guard.json' -o -name 'guard-public.pem' \)
+    list etc/spectranox -maxdepth 1 -type f \( -name 'guard.json' -o -name 'guard-public.pem' -o -name 'hw-thresholds.env' \)
     list etc/systemd/system -maxdepth 1 -type f -name 'spectranox-*'
     list etc/systemd/system -mindepth 2 -maxdepth 2 -type f -name '*spectranox*.conf'
+    list etc/systemd/system-generators -maxdepth 1 -type f -name 'spectranox-*'
+    list etc/systemd/user -maxdepth 1 -type f -name 'spectranox-*'
+    list etc/systemd/oomd.conf.d -maxdepth 1 -type f -name '*spectranox*.conf'
+    list etc/sysctl.d -maxdepth 1 -type f -name '*spectranox*.conf'
+    list etc/X11/Xsession.d -maxdepth 1 -type f -name '*spectranox*'
+    list etc/profile.d -maxdepth 1 -type f -name '*spectranox*'
+    list etc/chromium.d -maxdepth 1 -type f -name '*spectranox*'
+    list etc/firefox-esr -maxdepth 1 -type f -name '*spectranox*'
+    list etc/initramfs-tools/conf.d -maxdepth 1 -type f -name '*spectranox*'
     list etc/NetworkManager/dispatcher.d -maxdepth 1 -type f -name '*spectranox*'
     list etc/udev/rules.d -maxdepth 1 -type f -name '*spectranox*'
     list etc/xdg/autostart -maxdepth 1 -type f -name 'spectranox-*'

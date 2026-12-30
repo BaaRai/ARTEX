@@ -511,7 +511,7 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
         self.assertTrue(builder.is_file())
         b_txt = read_lf(builder)
         for kept in ("drivers/gpu/drm/i915", "drivers/gpu/drm/amd/amdgpu", "drivers/gpu/drm/radeon",
-                     "cryptsetup", "dm-crypt", "spectranox\\.script", "zstd -19"):
+                     "cryptsetup", "dm-crypt", "spectranox\\.script", "SPECTRANOX_INITRD_LEVEL"):
             self.assertIn(kept, b_txt)
         for trimmed in ("drivers/gpu/drm/nouveau", "$FWDIR/nvidia", "$FWDIR/netronome", "depmod -a -b"):
             self.assertIn(trimmed, b_txt)
@@ -691,6 +691,109 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
             self.assertEqual(r_local["where"], "local")
             self.assertEqual(r_local["tier"], "2b")
             self.assertIn("processor", r_local["reason"].lower())
+
+    def test_single_sourced_build_params_with_zero_duplicated_mksquashfs_levels(self):
+        params_path = OS_DIR / "live-build" / "scripts" / "build-params.sh"
+        self.assertTrue(params_path.is_file(), "build-params.sh must exist")
+        params_txt = params_path.read_text(encoding="utf-8")
+        for sym in (
+            "SPECTRANOX_SQUASHFS_COMP",
+            "SPECTRANOX_SQUASHFS_LEVEL",
+            "SPECTRANOX_SQUASHFS_BLOCK",
+            "SPECTRANOX_INITRD_COMP",
+            "SPECTRANOX_INITRD_LEVEL",
+            "spectranox_mksquashfs()",
+        ):
+            self.assertIn(sym, params_txt)
+
+        live_build = OS_DIR / "live-build"
+        offenders = []
+        for sh in sorted(live_build.rglob("*.sh")):
+            if sh.resolve() == params_path.resolve():
+                continue
+            txt = sh.read_text(encoding="utf-8", errors="replace")
+            for idx, line in enumerate(txt.splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    continue
+                if "-Xcompression-level" in stripped or "-b 262144" in stripped:
+                    offenders.append(f"{sh.relative_to(OS_DIR)}:{idx}: {stripped}")
+        self.assertEqual(offenders, [], f"Duplicated mksquashfs level/block found outside build-params.sh: {offenders}")
+
+    def test_guard_sign_manifest_covers_all_new_low_spec_files(self):
+        sign_sh = OS_DIR / "live-build" / "scripts" / "sign-manifest.sh"
+        txt = sign_sh.read_text(encoding="utf-8")
+        for required_rule in (
+            "hw-thresholds.env",
+            "etc/systemd/system-generators",
+            "etc/systemd/user",
+            "etc/systemd/oomd.conf.d",
+            "etc/sysctl.d",
+            "etc/X11/Xsession.d",
+            "etc/profile.d",
+            "etc/chromium.d",
+            "etc/firefox-esr",
+            "etc/initramfs-tools/conf.d",
+        ):
+            self.assertIn(required_rule, txt)
+        self.assertNotIn("'os-config.env'", txt, "os-config.env must remain excluded from integrity-manifest.json")
+
+        if shutil.which("bash"):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                created = [
+                    "etc/spectranox/guard.json",
+                    "etc/spectranox/hw-thresholds.env",
+                    "etc/spectranox/os-config.env",
+                    "etc/systemd/system-generators/spectranox-hw-generator",
+                    "etc/systemd/user/spectranox-heavy.slice",
+                    "etc/systemd/oomd.conf.d/99-spectranox.conf",
+                    "etc/sysctl.d/99-spectranox-perf.conf",
+                    "etc/X11/Xsession.d/40spectranox-compat",
+                    "etc/profile.d/spectranox-compat.sh",
+                    "etc/chromium.d/99-spectranox-compat",
+                    "etc/firefox-esr/spectranox-perf.js",
+                    "etc/initramfs-tools/conf.d/spectranox-zstd",
+                    "usr/local/bin/spectranox-heavy-tool",
+                    "usr/local/bin/spectranox-oom-notice",
+                    "usr/local/bin/spectranox-oom-watch",
+                    "usr/local/bin/spectranox-hw-tune",
+                ]
+                for rel in created:
+                    fp = root / rel
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text("x\n", encoding="utf-8")
+                lf_sign = Path(td) / "sign-manifest-lf.sh"
+                lf_sign.write_text(txt.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+                out = subprocess.check_output(["bash", str(lf_sign), "--list", str(root)], text=True)
+                covered = set(out.splitlines())
+                for rel in created:
+                    if rel.endswith("os-config.env"):
+                        self.assertNotIn("/" + rel, covered)
+                    else:
+                        self.assertIn("/" + rel, covered)
+
+    def test_both_build_paths_and_ci_low_ram_gate_present(self):
+        build_iso = (OS_DIR / "live-build" / "scripts" / "build-iso.sh").read_text(encoding="utf-8")
+        patch_pkg = (OS_DIR / "live-build" / "scripts" / "patch-iso-packages.sh").read_text(encoding="utf-8")
+        hook_0600 = (OS_DIR / "live-build" / "overlay" / "hooks" / "live" / "0600-spectranox-optimize.hook.chroot").read_text(encoding="utf-8")
+        hook_0405 = (OS_DIR / "live-build" / "overlay" / "hooks" / "live" / "0405-light-initrd.hook.binary").read_text(encoding="utf-8")
+
+        for item in ("build-params.sh", "hw-thresholds.env", "apply-os-optimizations.sh"):
+            self.assertIn(item, build_iso)
+        self.assertIn("apply-os-optimizations.sh", hook_0600)
+        self.assertIn("build-light-initrd.sh", hook_0405)
+        for item in ("build-params.sh", "apply-os-optimizations.sh", "build-light-initrd.sh", "spectranox_mksquashfs"):
+            self.assertIn(item, patch_pkg)
+
+        gate_ps1 = OS_DIR / "live-build" / "scripts" / "ci-low-ram-gate.ps1"
+        gate_sh = OS_DIR / "live-build" / "scripts" / "ci-low-ram-gate.sh"
+        self.assertTrue(gate_ps1.is_file())
+        self.assertTrue(gate_sh.is_file())
+        for gate_txt in (gate_ps1.read_text(encoding="utf-8"), gate_sh.read_text(encoding="utf-8")):
+            self.assertIn("1536", gate_txt)
+            self.assertIn("2048", gate_txt)
+            self.assertIn("1024", gate_txt)
 
 
 if __name__ == "__main__":

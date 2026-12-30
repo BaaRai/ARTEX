@@ -102,6 +102,8 @@ if [[ ! -f "${SCRIPTS}/image-checks.sh" ]]; then
 fi
 # shellcheck source=image-checks.sh
 source <(sed 's/\r$//' "${SCRIPTS}/image-checks.sh")
+# shellcheck source=build-params.sh
+source <(sed 's/\r$//' "${SCRIPTS}/build-params.sh")
 
 # --- which lists, which names: the same choice build-iso.sh makes --------------
 load_config() {
@@ -2053,9 +2055,9 @@ if [[ -f "${SQ}/etc/spectranox/os-config.env" ]]; then
   fi
 fi
 
-echo "=== [packages 7/8] Repacking (zstd level 6, 256K blocks), writing and checking the new ISO ==="
+echo "=== [packages 7/8] Repacking (${SPECTRANOX_SQUASHFS_COMP} level ${SPECTRANOX_SQUASHFS_LEVEL}, ${SPECTRANOX_SQUASHFS_BLOCK}B blocks), writing and checking the new ISO ==="
 PHASE="repack"
-mksquashfs "$SQ" "$NEW_SQ" -comp zstd -Xcompression-level 6 -b 262144 -processors "$(nproc)" -noappend >/dev/null
+spectranox_mksquashfs "$SQ" "$NEW_SQ" >/dev/null
 echo "  squashfs: $(du -h "$NEW_SQ" | awk '{print $1}') (the ISO's was $(du -h "${MNT}/live/filesystem.squashfs" | awk '{print $1}'))"
 [[ "$(unsquashfs -cat "$NEW_SQ" usr/local/share/spectranox-shell/shell.py 2>/dev/null | sha256sum | awk '{print $1}')" == "$HOME_UI_SUM" ]] \
   || { echo "ERROR: the new squashfs does not hold the project's home screen" >&2; exit 1; }

@@ -1450,7 +1450,7 @@ class TheCheckFindsWhatIsWrongTests(WholeRunCase):
                       "boot.iso starts the image's kernel with the initramfs of the system"):
             with self.subTest(check=start):
                 self.assertEqual(self.result(lines, start)[0], "OK", "\n".join(self.result(lines, start)))
-        self.assertRegex(res.stdout, r"(?m)^OK     the AI command, its parts and the protocol command are the project's files \(22 files; ")
+        self.assertRegex(res.stdout, r"(?m)^OK     the AI command, its parts and the protocol command are the project's files \(25 files; ")
         # A made-up system has no guard, so that check finds a fault, and the status says so.
         self.assertEqual(self.result(lines, "the guard's signed manifest verifies")[0], "FAULT")
         self.assertEqual(res.returncode, 1)

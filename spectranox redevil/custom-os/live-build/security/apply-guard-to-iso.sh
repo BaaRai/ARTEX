@@ -41,6 +41,8 @@ PHASE="start"
 
 # shellcheck source=space-guard.sh
 source "${SECURITY}/space-guard.sh"
+# shellcheck source=../scripts/build-params.sh
+source <(sed 's/\r$//' "${SCRIPTS}/build-params.sh")
 
 for t in xorriso unsquashfs mksquashfs openssl sha256sum md5sum flock; do
   command -v "$t" >/dev/null || { echo "ERROR: $t required" >&2; exit 1; }
@@ -110,9 +112,9 @@ bash "${SCRIPTS}/apply-guard.sh" "$SQ"
 bash "${SCRIPTS}/sign-manifest.sh" "$SQ" "$KEYDIR"
 touch "${SQ}/etc/.updated" "${SQ}/var/.updated"
 
-echo "=== [guard 4/6] Repacking (zstd level 6, 256K blocks) ==="
+echo "=== [guard 4/6] Repacking (${SPECTRANOX_SQUASHFS_COMP} level ${SPECTRANOX_SQUASHFS_LEVEL}, ${SPECTRANOX_SQUASHFS_BLOCK}B blocks) ==="
 PHASE="repack"
-mksquashfs "$SQ" "$NEW_SQ" -comp zstd -Xcompression-level 6 -b 262144 -processors "$(nproc)" -noappend >/dev/null
+spectranox_mksquashfs "$SQ" "$NEW_SQ" >/dev/null
 echo "  squashfs: $(du -h "$NEW_SQ" | awk '{print $1}')"
 find "$SQ" -mindepth 1 -delete 2>/dev/null || true
 trim_work                                   # the unpacked system is the biggest piece: give it back now

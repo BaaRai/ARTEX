@@ -107,8 +107,10 @@ python3 -B /workspace/live-build/scripts/package_settings.py "$SQ"
 # Last change to the root: the guard and its signed manifest (see guard-root.sh).
 bash /workspace/live-build/security/guard-root.sh "$SQ"
 
-echo "=== [5/6] Repacking filesystem.squashfs (zstd L6, 256K blocks) ==="
-mksquashfs "$SQ" "${WORK}/new-filesystem.squashfs" -comp zstd -Xcompression-level 6 -b 262144 -processors "$(nproc)" -noappend >/dev/null
+# shellcheck source=build-params.sh
+source <(sed 's/\r$//' /workspace/live-build/scripts/build-params.sh)
+echo "=== [5/6] Repacking filesystem.squashfs (${SPECTRANOX_SQUASHFS_COMP} L${SPECTRANOX_SQUASHFS_LEVEL}, ${SPECTRANOX_SQUASHFS_BLOCK}B blocks) ==="
+spectranox_mksquashfs "$SQ" "${WORK}/new-filesystem.squashfs" >/dev/null
 echo "  New squashfs size: $(du -h "${WORK}/new-filesystem.squashfs" | awk '{print $1}')"
 rm -rf "$SQ"
 
