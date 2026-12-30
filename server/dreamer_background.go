@@ -644,7 +644,7 @@ AND (
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
       END OFFSET 0) pa
-    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivitySQL("pa") + `)
+    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivityByIDSQL("pa") + `)
 )
 ORDER BY newest.id DESC LIMIT 20`
 
