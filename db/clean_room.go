@@ -147,6 +147,14 @@ type ApplyReportVerificationResult struct {
 //     stale machine-verified evidence atomically and concurrent report saves on
 //     sibling findings cannot restore withdrawn evidence from a stale snapshot.
 func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, reserve *CleanRoomRecord)) (*ApplyReportVerificationResult, error) {
+	return d.applyReportVerification(ctx, findingID, expectedVersion, status, poe, note, decideCleanRoom, nil)
+}
+
+// applyReportVerification is ApplyReportVerification plus an optional guard
+// evaluated on the locked finding row before any write, so a caller-side
+// invariant (e.g. the finding_admin severity gate) cannot be raced by a
+// concurrent severity change between its read and this write.
+func (d *DB) applyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, reserve *CleanRoomRecord), guard func(current *DBFinding) error) (*ApplyReportVerificationResult, error) {
 	if !ValidVerificationStatus(status) {
 		return nil, fmt.Errorf("invalid verification status %q", status)
 	}
@@ -169,6 +177,11 @@ func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expec
 	}
 	if expectedVersion != nil && current.EvidenceVersion != *expectedVersion {
 		return nil, ErrEvidenceVersionMismatch
+	}
+	if guard != nil {
+		if err := guard(&current); err != nil {
+			return nil, err
+		}
 	}
 	out := &ApplyReportVerificationResult{
 		Status:          status,

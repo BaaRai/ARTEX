@@ -172,6 +172,23 @@ func ValidSeverity(s string) bool {
 	return false
 }
 
+// SeverityRank orders severities for raise/downgrade comparisons
+// (critical > high > medium > low; unknown/legacy values rank lowest),
+// matching severityRankSQL.
+func SeverityRank(s string) int {
+	switch NormalizeSeverity(s) {
+	case SeverityCritical:
+		return 4
+	case SeverityHigh:
+		return 3
+	case SeverityMedium:
+		return 2
+	case SeverityLow:
+		return 1
+	}
+	return 0
+}
+
 // NormalizeSeverity canonicalizes ARTEX's four public severities and common
 // aliases. Unknown values are preserved so legacy findings remain visible and
 // exports can keep their existing "Other" handling without overstating them.

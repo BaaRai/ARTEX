@@ -284,19 +284,24 @@ func (s *Server) toolFindingAdmin() actool.CoreTool {
 				if !db.ValidSeverity(a.Value) {
 					return actool.Errorf("bad severity: " + a.Value), nil
 				}
-				// Severity gate: raising to high/critical requires verified
-				// proof already on the finding (POE>=3 + verbatim quotes via
-				// update_finding_report). Downgrades are always allowed.
-				if (a.Value == db.SeverityHigh || a.Value == db.SeverityCritical) && f.VerificationStatus != db.VerificationVerified {
-					return actool.Errorf("severity gate: cannot set " + a.Value + " on an unverified finding (verification=" + f.VerificationStatus + "); high/critical requires verified proof — actual PII/auth-bypass/RCE/extraction data quoted verbatim from bound traffic via update_finding_report"), nil
-				}
-				if _, err := s.m.pg.SetFindingSeverity(id, a.Value); err != nil {
+				// Severity gate, enforced on the locked row at write time
+				// (not on the read above, which a concurrent
+				// set_verification could race): raising to high/critical
+				// requires verified proof already on the finding
+				// (POE>=3 + verbatim quotes via update_finding_report).
+				// Downgrades are always allowed, incl. critical -> high.
+				if err := s.m.pg.SetFindingSeverityGated(ctx, id, a.Value); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
 			case "set_status":
 				if !db.ValidFindingStatus(a.Value) {
 					return actool.Errorf("bad status: " + a.Value), nil
 				}
+				// No per-call operator approval here, unlike
+				// set_finding_status: the finding_admin_task_ids grant is
+				// itself the operator's approval for this sweep task to
+				// change severity/status and delete duplicates; a
+				// per-finding ask would stall the sweep it granted.
 				// PatchFinding (not the low-level SetFindingStatus) so the
 				// status-change notification and goal-reopening side
 				// effects still run.
@@ -310,17 +315,17 @@ func (s *Server) toolFindingAdmin() actool.CoreTool {
 				if !db.ValidVerificationStatus(a.Value) {
 					return actool.Errorf("bad verification status: " + a.Value), nil
 				}
-				// Keep the severity gate's invariant in the other
-				// direction too: a high/critical finding must not be
-				// left unverified. Downgrade severity first.
-				if f.Severity == db.SeverityHigh || f.Severity == db.SeverityCritical {
-					return actool.Errorf("severity gate: finding is " + f.Severity + "; downgrade severity below high before setting verification to " + a.Value), nil
-				}
 				poe := 0
 				if a.PoELevel != nil {
 					poe = *a.PoELevel
 				}
-				if err := s.m.pg.SetFindingVerification(id, a.Value, poe, a.Reason); err != nil {
+				// Transactional lifecycle write (supersedes unsettled
+				// clean-room runs, syncs lessons) with the severity
+				// gate's other direction checked on the locked row: a
+				// high/critical finding must not be left unverified —
+				// downgrade severity first. Checking the read above
+				// would race a concurrent set_severity.
+				if err := s.m.pg.ApplyAdminVerification(ctx, id, a.Value, poe, a.Reason); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
 			case "rename":
