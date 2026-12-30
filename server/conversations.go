@@ -577,7 +577,31 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			return
 		}
 		if r != nil {
-			ctx = agent.WithTrafficTaskID(ctx, "retest-"+strconv.FormatInt(c.ID, 10))
+			retestID := "retest-" + strconv.FormatInt(c.ID, 10)
+			ctx = agent.WithTrafficTaskID(ctx, retestID)
+			// Pace the retest's recording leg like its source run, in every sandbox
+			// mode and on every turn: resolve the source task's caps where the
+			// traffic id is set and hold them for runCaps. Fail closed if a source
+			// task's caps cannot be read (a deleted source included); a retest with
+			// no source task has nothing to cap and runs as before.
+			//
+			// The read uses a bounded background context, NOT the turn ctx: a turn
+			// stop cancels the turn ctx, and a canceled caps read is not a "cannot
+			// read caps" security condition. Using the turn ctx would turn a normal
+			// stop into a spurious fail-closed (the retest marked failed with a caps
+			// error instead of stopping). The read is one fast row; the timeout only
+			// bounds a stuck pool.
+			capsCtx, capsCancel := context.WithTimeout(context.Background(), capsReadTimeout)
+			clearCaps, capErr := s.m.applyRetestTrafficCaps(capsCtx, retestID)
+			capsCancel()
+			if capErr != nil {
+				log.Printf("[conv %d] retest source caps: %v", c.ID, capErr)
+				if ferr := s.m.pg.FailPendingRetestForConversation(c.ID, "cannot read the retest's source caps; please start it again"); ferr != nil {
+					log.Printf("[conv %d] seal retest: %v", c.ID, ferr)
+				}
+				return
+			}
+			defer clearCaps()
 		}
 		if r != nil && r.Status == "pending" {
 			defer func() {

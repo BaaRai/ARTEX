@@ -10,13 +10,22 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
+
+// capsReadTimeout bounds a caps database read that must not use a caller's
+// cancelable context: the browser start falls back to it when a run's caps are
+// not in memory (so a slow or exhausted pool cannot block the start, which holds
+// proxyMu), and the retest turn uses it so a turn stop does not turn the caps
+// read into a spurious fail-closed.
+const capsReadTimeout = 3 * time.Second
 
 // browserLookupNetIP resolves one browser target host to its addresses. It is a
 // variable so tests can exercise a DNS answer that rebinds to a local address.
@@ -82,6 +91,37 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 	captureOn := s.m.traffic != nil && s.m.TrafficEnabled()
 	if !captureOn && !sandboxReq {
 		return nil, nil
+	}
+	if !captureOn && s.m.pg != nil {
+		// sandboxReq is true here. With capture off the browser proxy is policy-only
+		// and dials direct with no rate limiter, so a capped run's browser leg would
+		// run unpaced out of band from the run's caps. Refuse it: a capped run's
+		// browser needs capture. A proxy started while capture was on keeps its
+		// recorder and stays capped. An uncapped run (no cap record) starts as
+		// before. For a retest the caps resolve from its source task. With no task
+		// store there are no caps to read, so the check is skipped.
+		//
+		// Caps come from memory first: a live task holds them (runCaps reads
+		// Manager.Task) and a retest holds them in retestCaps from its turn start,
+		// so the common path takes no database read and cannot block the browser
+		// start (which holds proxyMu) on an exhausted connection pool. Only a task
+		// not in memory falls to one bounded database read; a real read error fails
+		// closed, task-not-found is treated as uncapped.
+		rate, mut, known := s.m.runCaps(taskID)
+		if !known {
+			ctx, cancel := context.WithTimeout(context.Background(), capsReadTimeout)
+			r, m2, found, capErr := s.m.resolveRunCaps(ctx, taskID)
+			cancel()
+			switch {
+			case capErr != nil && !errors.Is(capErr, db.ErrTaskNotFound):
+				return nil, fmt.Errorf("the browser needs traffic capture on this run; its caps could not be read: %w", capErr)
+			case capErr == nil && found:
+				rate, mut = r, m2
+			}
+		}
+		if !rate.Off() || !mut.Off() {
+			return nil, fmt.Errorf("the browser needs traffic capture on a run with caps; capture is off")
+		}
 	}
 	cfg := traffic.BrowserProxyConfig{
 		TaskID:             taskID,

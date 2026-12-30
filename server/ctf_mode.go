@@ -1,6 +1,11 @@
 package server
 
 import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/ratecap"
 )
@@ -28,6 +33,21 @@ func (m *Manager) runCaps(taskID string) (ratecap.RateCap, ratecap.MutationCap, 
 	if m == nil {
 		return rc, mc, false
 	}
+	// A retest runs under a "retest-<conv>" traffic id, not a known task, but it
+	// is agent-triggered and must be paced like the run it retests. Its caps are
+	// resolved from the source task where the traffic id is set (conversations.go,
+	// via applyRetestTrafficCaps, which fails the turn closed if the source cannot
+	// be read) and held in retestCaps, so the recording leg reads them here without
+	// a hot-path DB read. An absent entry means no running retest under this id, so
+	// it is unknown, not uncapped.
+	if _, ok := parseRetestTaskID(taskID); ok {
+		v, ok := m.retestCaps.Load(taskID)
+		if !ok {
+			return rc, mc, false
+		}
+		c := v.(retestRunCaps)
+		return c.rate, c.mutation, true
+	}
 	t, ok := m.Task(taskID)
 	if !ok || t == nil {
 		return rc, mc, false // task not known: the recording proxy must not cache it as off
@@ -39,4 +59,99 @@ func (m *Manager) runCaps(taskID string) (ratecap.RateCap, ratecap.MutationCap, 
 		mc = *t.MutationCap
 	}
 	return rc, mc, true
+}
+
+// retestRunCaps is a running retest's caps, resolved from its source task at
+// setup and held in Manager.retestCaps for the recording leg to read.
+type retestRunCaps struct {
+	rate     ratecap.RateCap
+	mutation ratecap.MutationCap
+}
+
+// setRetestCaps records a running retest's caps under its traffic id
+// ("retest-<conv>"), resolved from the source task where the retest's traffic id
+// is set, so the recording leg reads them without a hot-path DB read. Off caps
+// still record a known entry so the recorder does not treat the retest as
+// unknown.
+func (m *Manager) setRetestCaps(trafficID string, rate ratecap.RateCap, mutation ratecap.MutationCap) {
+	if m == nil || trafficID == "" {
+		return
+	}
+	m.retestCaps.Store(trafficID, retestRunCaps{rate: rate, mutation: mutation})
+}
+
+// clearRetestCaps drops a finished retest's caps entry.
+func (m *Manager) clearRetestCaps(trafficID string) {
+	if m == nil || trafficID == "" {
+		return
+	}
+	m.retestCaps.Delete(trafficID)
+}
+
+// applyRetestTrafficCaps resolves a retest's caps from its source task and holds
+// them under the retest traffic id for the recording leg's runCaps. It is called
+// where the traffic id is set, so it runs on every turn and in every sandbox
+// mode. It returns a cleanup that drops the entry, and an error if the source
+// caps cannot be read, so the caller fails the turn closed rather than let the
+// retest run uncapped. A retest with no source task stores nothing and returns a
+// no-op cleanup.
+func (m *Manager) applyRetestTrafficCaps(ctx context.Context, retestID string) (func(), error) {
+	rate, mut, found, err := m.resolveRunCaps(ctx, retestID)
+	if err != nil {
+		return func() {}, err
+	}
+	if !found {
+		return func() {}, nil
+	}
+	m.setRetestCaps(retestID, rate, mut)
+	return func() { m.clearRetestCaps(retestID) }, nil
+}
+
+// resolveRunCaps reads a traffic id's enforced caps from the task record, for a
+// normal task directly and for a "retest-<conv>" id from its source task. The
+// third return is true when a source task was found and its caps read; false
+// with a nil error means there is nothing to cap (a retest with no source task).
+// A non-nil error (including db.ErrTaskNotFound for a deleted source) means the
+// caps could not be read, and a caller that must cap has to fail closed rather
+// than treat it as uncapped.
+func (m *Manager) resolveRunCaps(ctx context.Context, trafficID string) (ratecap.RateCap, ratecap.MutationCap, bool, error) {
+	var rc ratecap.RateCap
+	var mc ratecap.MutationCap
+	if m == nil || m.pg == nil {
+		return rc, mc, false, fmt.Errorf("task store unavailable")
+	}
+	srcID := strings.TrimSpace(trafficID)
+	if convID, ok := parseRetestTaskID(trafficID); ok {
+		retest, err := m.pg.FindingRetestForConversation(ctx, convID)
+		if err != nil {
+			return rc, mc, false, fmt.Errorf("load retest %s: %w", trafficID, err)
+		}
+		if retest == nil {
+			return rc, mc, false, fmt.Errorf("retest %s not found", trafficID)
+		}
+		finding, err := m.pg.GetFindingContext(ctx, retest.FindingID)
+		if err != nil {
+			return rc, mc, false, fmt.Errorf("load retest finding: %w", err)
+		}
+		if finding == nil || finding.TaskID == nil || *finding.TaskID <= 0 {
+			// A retest with no source task has no caps to inherit.
+			return rc, mc, false, nil
+		}
+		srcID = strconv.FormatInt(*finding.TaskID, 10)
+	}
+	id, err := strconv.ParseInt(srcID, 10, 64)
+	if err != nil || id <= 0 {
+		return rc, mc, false, fmt.Errorf("invalid task id %q", srcID)
+	}
+	rate, mutation, err := m.pg.TaskCapsContext(ctx, id)
+	if err != nil {
+		return rc, mc, false, err
+	}
+	if rate != nil {
+		rc = *rate
+	}
+	if mutation != nil {
+		mc = *mutation
+	}
+	return rc, mc, true, nil
 }

@@ -649,7 +649,13 @@ func (s *Server) buildVerifyReplayTransport(
 	preflight func(ctx context.Context, step evidence.PoCStep, targetURL string) error,
 	err error,
 ) {
-	info := taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)
+	// The live builder (callbacks + error): a replay must not fall back to an
+	// uncapped proxy if the task row (its caps included) cannot be read, and it
+	// keeps the live scope/deny reload a reused policy needs.
+	info, ierr := taskSandboxRunInfoLiveContext(ctx, s.m.pg, s.m.dir, taskID)
+	if ierr != nil {
+		return nil, nil, nil, fmt.Errorf("task egress policy unavailable: %w", ierr)
+	}
 	pctx := agent.WithSandboxRunInfo(ctx, info)
 	pol := agent.SandboxEgressPolicy(pctx)
 	if pol == nil {

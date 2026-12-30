@@ -915,6 +915,39 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 	return t, nil
 }
 
+// TaskCapsContext returns a task's enforced egress caps from its row (nil = off).
+// An existing task with no cap configured returns nil caps and no error; a
+// missing or deleted task returns ErrTaskNotFound, so a caller that must cap
+// fails closed instead of treating absence as uncapped. Caps are set once at
+// create and never updated, so this row read matches the live task.
+func (d *DB) TaskCapsContext(ctx context.Context, id int64) (*ratecap.RateCap, *ratecap.MutationCap, error) {
+	var rawRate, rawMutation []byte
+	err := d.QueryRowContext(ctx, `SELECT rate_cap, mutation_cap FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id).Scan(&rawRate, &rawMutation)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, ErrTaskNotFound
+		}
+		return nil, nil, err
+	}
+	var rate *ratecap.RateCap
+	if len(rawRate) > 0 {
+		var rc ratecap.RateCap
+		if err := json.Unmarshal(rawRate, &rc); err != nil {
+			return nil, nil, fmt.Errorf("unmarshal rate_cap: %w", err)
+		}
+		rate = &rc
+	}
+	var mutation *ratecap.MutationCap
+	if len(rawMutation) > 0 {
+		var mc ratecap.MutationCap
+		if err := json.Unmarshal(rawMutation, &mc); err != nil {
+			return nil, nil, fmt.Errorf("unmarshal mutation_cap: %w", err)
+		}
+		mutation = &mc
+	}
+	return rate, mutation, nil
+}
+
 // SetPaused persists a task's paused flag.
 func (d *DB) SetPaused(id int64, paused bool) error {
 	_, err := d.Exec(`UPDATE tasks SET paused=$1 WHERE id=$2`, paused, id)

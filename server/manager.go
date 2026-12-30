@@ -418,6 +418,14 @@ type Manager struct {
 	oob         *oobLink               // opt-in task-scoped OOB callback listener (oob.go); nil while off
 	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
+	// retestCaps holds a running clean-room retest's caps, keyed by its traffic
+	// id ("retest-<conv>"), resolved from the source task where the traffic id is
+	// set (the turn fails closed if the source cannot be read). The recording-leg
+	// runCaps reads this in-memory entry instead of a hot-path DB read, so a read
+	// error never falls back to no caps; an absent entry means no running retest.
+	// Set by applyRetestTrafficCaps in conversations.go, cleared by its cleanup.
+	retestCaps sync.Map // string -> retestRunCaps
+
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
 
 	// Capture-proxy rewrite rules: rewriteMu serializes reloads, rewriteSet is
