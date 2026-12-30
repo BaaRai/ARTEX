@@ -50,7 +50,7 @@ var errTelegramBodyTooLarge = fmt.Errorf("the response is larger than %d bytes",
 // telegramClient is shared by every Telegram call of the bridge. It carries
 // notify's dial guard and refuses cross-host redirects: the bot token is in
 // the URL path, so following a redirect to another host would hand it over.
-var telegramClient = notify.NewGuardedClient(telegramClientWindow)
+var telegramClient = notify.NewSameOriginGuardedClient(telegramClientWindow)
 
 // A bot token is "<bot id>:<secret>". Rejecting anything else keeps a pasted
 // value with a slash or whitespace from changing the request path.
