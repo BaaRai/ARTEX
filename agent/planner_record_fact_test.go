@@ -14,7 +14,7 @@ import (
 // to an intent) and must be able to prove a planner-only goal.
 func TestPlannerRecordFactWithoutIntentUsesTaskToolResult(t *testing.T) {
 	store := guardTaskStore(t)
-	root := addGuardNode(t, store, db.KindFact, map[string]any{"summary": "task root"}, "done")
+	root := addGuardNode(t, store, db.KindGoal, map[string]any{"text": "read the uploaded file"}, "open")
 	step, err := store.AppendActivity(db.Activity{
 		NodeID: &root, Worker: "planner", Kind: "tool_result", Tool: "Read", Detail: "Hello ARTEX",
 	})
