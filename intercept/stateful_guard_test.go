@@ -1691,10 +1691,19 @@ func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.
 		}
 	}
 
-	// Non-default positive timeout_ms on top-level conflicts with requests, while nonpositive default does not.
-	conflictTimeout := json.RawMessage(`{"timeout_ms":100,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
-	if err := CheckStatefulTool(ctx, "RawHTTP", conflictTimeout, "", ""); err == nil || !strings.Contains(err.Error(), "not both") {
-		t.Fatalf("non-default timeout_ms with requests = %v", err)
+	// Top-level timeout_ms is allowed as a shared default alongside requests/desync_probe,
+	// while a real top-level request field (such as url) still conflicts.
+	sharedTimeoutReqs := json.RawMessage(`{"timeout_ms":100,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", sharedTimeoutReqs, "", ""); err != nil {
+		t.Fatalf("top-level timeout_ms with requests rejected: %v", err)
+	}
+	sharedTimeoutDesync := json.RawMessage(`{"timeout_ms":20000,"desync_probe":{"carrier":{"method":"GET","url":"http://app.example.test/x"},"smuggled":{"method":"GET","url":"http://app.example.test/y"},"follower":{"method":"GET","url":"http://app.example.test/z"}}}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", sharedTimeoutDesync, "", ""); err == nil || strings.Contains(err.Error(), "not both") {
+		t.Fatalf("top-level timeout_ms with desync_probe should hit baseline check, not shape conflict: %v", err)
+	}
+	conflictURL := json.RawMessage(`{"url":"http://app.example.test/other","requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", conflictURL, "", ""); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("top-level url with requests = %v", err)
 	}
 	defaultNegTimeout := json.RawMessage(`{"timeout_ms":-1,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
 	if err := CheckStatefulTool(ctx, "RawHTTP", defaultNegTimeout, "", ""); err != nil {

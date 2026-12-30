@@ -4917,14 +4917,16 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 		if err := json.Unmarshal(input, &raw); err != nil {
 			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
 		}
-		isPlaceholderItem := func(r wireRequestShape) bool {
+		hasRequestFields := func(r wireRequestShape) bool {
 			if strings.TrimSpace(r.URL) != "" || strings.TrimSpace(r.RawWire) != "" ||
-				r.Body != "" || len(r.Headers) > 0 || strings.TrimSpace(r.TLSServerName) != "" ||
-				(r.TimeoutMS > 0 && r.TimeoutMS != 5000) {
-				return false
+				r.Body != "" || len(r.Headers) > 0 || strings.TrimSpace(r.TLSServerName) != "" {
+				return true
 			}
 			m := strings.ToUpper(strings.TrimSpace(r.Method))
-			return m == "" || m == "GET"
+			return m != "" && m != "GET"
+		}
+		isPlaceholderItem := func(r wireRequestShape) bool {
+			return !hasRequestFields(r) && (r.TimeoutMS <= 0 || r.TimeoutMS == 5000)
 		}
 		var hasNestedModes func(wireRequestShape) bool
 		hasNestedModes = func(r wireRequestShape) bool {
@@ -4979,7 +4981,7 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			TimeoutMS:             raw.TimeoutMS,
 			AllowAmbiguousFraming: raw.AllowAmbiguousFraming,
 		}
-		hasTopLevel := !isPlaceholderItem(topLevel)
+		hasTopLevel := hasRequestFields(topLevel)
 		var reqList []wireRequestShape
 		hasRequests := false
 		if len(raw.Requests) > 0 && string(raw.Requests) != "null" {
