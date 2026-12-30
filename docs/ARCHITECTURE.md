@@ -59,6 +59,47 @@ numbers may differ. Missing prerequisites, cycles, invalid history and changed
 checksums stop migration before any pending file runs. An older binary still
 refuses a database with applied files it does not ship.
 
+#### Upgrading a large exploration graph
+
+The first build of the graph paging index at startup blocks writes to
+`exploration_nodes`. To keep writers running, prebuild it on the application
+database before upgrading. Run each statement outside a transaction.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_expnodes_exp_id_kind
+    ON exploration_nodes (exploration_id, id, kind);
+SELECT i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid)
+FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid
+WHERE i.indrelid = 'exploration_nodes'::regclass
+    AND idx.relname = 'idx_expnodes_exp_id_kind';
+```
+
+Startup requires a valid, ready B-tree covering all rows with the three
+key columns in the order shown. Expect one row with both flags true.
+If the index is missing or its definition differs, investigate the name
+conflict before removing anything.
+
+Both running and failed builds can leave `indisvalid` false. The prebuild
+command skips an existing index by name. Check for active builds as the
+build owner or a role with `pg_read_all_stats`.
+
+```sql
+SELECT pid, phase FROM pg_stat_progress_create_index
+WHERE datname = current_database() AND relid = 'exploration_nodes'::regclass;
+```
+
+If any rows appear, wait for the builds to finish and repeat both checks.
+Only drop the index if the build failed, the definition matches and the
+index is still invalid.
+Run the drop outside a transaction using the schema from the definition
+(`public` in this example).
+
+```sql
+DROP INDEX CONCURRENTLY public.idx_expnodes_exp_id_kind;
+```
+
+Repeat the prebuild and validity check before restarting.
+
 ## 2. Package map
 
 | Package | Responsibility | Notes |
