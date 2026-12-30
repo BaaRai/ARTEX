@@ -12,6 +12,7 @@ var deferrableNoTargetBuiltins = strSet(
 	"traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_state_twin", "diff_identity",
 	"ingest_binary_surface",
 	"cve_lookup", "knowledge_lookup",
+	"ingest_cloud_surface", "cloud_attack_paths",
 	"ingest_openapi_surface",
 	"ingest_ad_surface", "ad_attack_paths",
 	"register_pivot", "list_pivots", "remove_pivot",

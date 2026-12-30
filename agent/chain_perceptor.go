@@ -828,6 +828,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 	chains = append(chains, pairLeads(classed, func(p findingPair, host string, since int64) bool {
 		return p.to != "act_as_admin" && hasRCEOnHost(host) || p.to != "" && settledOn(p.to, host, since)
 	})...)
+	chains = append(chains, cloudPathLeads(facts, findings, history)...)
 
 	for i := range chains {
 		if chains[i].ID == "" {

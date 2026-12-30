@@ -516,3 +516,18 @@ func TestFactOnlyBlockIgnoresAutomaticCheckpoints(t *testing.T) {
 		}
 	}
 }
+
+// Questions about the stored graph of the cloud do not push the work out of the checkpoint.
+func TestCloudQuestionsLeaveTheCheckpointPG(t *testing.T) {
+	f := newCheckpointFixture(t)
+	in := f.intent("exhausted")
+	f.call(in, "Bash", map[string]any{"command": "aws iam get-role --role-name r"}, "ok")
+	f.call(in, ingestCloudTool, map[string]any{"exports": []map[string]any{{"path": "role.json"}}}, "ok")
+	for range 2 * autoCheckpointMaxCalls {
+		f.call(in, cloudPathsTool, map[string]any{"from": "user dana"}, "ok")
+	}
+	cp, _ := f.payload(f.checkpoint(in))["checkpoint"].(string)
+	if !strings.Contains(cp, "- Bash: aws iam get-role --role-name r\n- "+ingestCloudTool) || strings.Contains(cp, cloudPathsTool) {
+		t.Errorf("the checkpoint is:\n%s", cp)
+	}
+}

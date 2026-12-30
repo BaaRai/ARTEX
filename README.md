@@ -399,6 +399,9 @@ worker remains confined to the intent it claimed.
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
+- **Cloud and Kubernetes exports**: `ingest_cloud_surface` reads permission exports of AWS, Google
+  Cloud, Azure and Kubernetes offline and computes who reaches administrator rights, also from a
+  cluster into a cloud; see [`docs/cloud-graph.md`](docs/cloud-graph.md).
 - **Single binary**: the Next.js UI is embedded with `go:embed`; PostgreSQL is the only external
   dependency.
 
