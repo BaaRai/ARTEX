@@ -2395,11 +2395,11 @@ func (t *ToolSet) validTaskAssetsHint() string {
 var workspacePathPrefix = regexp.MustCompile(`/workspace/(?:main|i[0-9]+)`)
 
 func isWorkspaceLeftDelim(c byte) bool {
-	return strings.IndexByte(" \t\r\n\f\v`'\"([{=,;|", c) >= 0
+	return strings.IndexByte(" \t\r\n\f\v`'\"([{=,;|:>", c) >= 0
 }
 
 func isWorkspaceRightDelim(c byte) bool {
-	return strings.IndexByte(" \t\r\n\f\v`'\"])},;|", c) >= 0
+	return strings.IndexByte(" \t\r\n\f\v`'\"])},;|:>", c) >= 0
 }
 
 func isWorkspaceTrailPunct(c byte) bool {
@@ -2418,12 +2418,15 @@ func isTaskUploadWorkspacePath(raw string) bool {
 }
 
 func containsPrivateIntentWorkspace(summary string) bool {
-	matches := workspacePathPrefix.FindAllStringIndex(summary, -1)
+	rawMatches := workspacePathPrefix.FindAllStringIndex(summary, -1)
+	matches := make([][2]int, 0, len(rawMatches))
+	for _, loc := range rawMatches {
+		if loc[0] == 0 || isWorkspaceLeftDelim(summary[loc[0]-1]) {
+			matches = append(matches, [2]int{loc[0], loc[1]})
+		}
+	}
 	for i, loc := range matches {
 		start, prefixEnd := loc[0], loc[1]
-		if start > 0 && !isWorkspaceLeftDelim(summary[start-1]) {
-			continue
-		}
 		if prefixEnd == len(summary) || summary[prefixEnd] != '/' {
 			// Bare /workspace/main or /workspace/i<N>: require a right boundary
 			// so /workspace/main.go or /workspace/i42.bak are not treated as dirs.
