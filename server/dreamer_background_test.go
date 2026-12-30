@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,6 +26,7 @@ type dreamerFixtureProvider struct {
 }
 
 func TestDreamerWorkerStartupContext(t *testing.T) {
+	t.Parallel()
 	for _, canceledAtStart := range []bool{true, false} {
 		t.Run(fmt.Sprintf("canceled_at_start=%t", canceledAtStart), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -123,6 +126,7 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 }
 
 func TestDreamerRequestConfig(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		cfg            agent.Config
@@ -162,6 +166,36 @@ func TestDreamerRequestConfig(t *testing.T) {
 			4096, "", "", false,
 		},
 		{
+			"deepseek default thinking disabled for reflection",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com", Model: "deepseek-flash"},
+			4096, "disabled", "", true,
+		},
+		{
+			"deepseek larger profile output cap preserved",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://API.DeepSeek.com/v1", Model: "deepseek-flash", MaxTokens: 8192},
+			8192, "disabled", "", true,
+		},
+		{
+			"deepseek explicit thinking enabled is respected",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com", Model: "deepseek-flash", ThinkingType: "enabled"},
+			4096, "enabled", "", false,
+		},
+		{
+			"deepseek model on another gateway is untouched",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://gateway.example/v1", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
+			"deepseek lookalike host is untouched",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com.gateway.example/v1", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
+			"deepseek anthropic format is untouched",
+			agent.Config{Format: llm.FormatAnthropic, BaseURL: "https://api.deepseek.com/anthropic", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
 			"anthropic profile settings are untouched",
 			agent.Config{Format: llm.FormatAnthropic, ReasoningEffort: "high"},
 			4096, "", "high", false,
@@ -184,6 +218,14 @@ func TestDreamerRequestConfig(t *testing.T) {
 					got.MaxTokens, got.ThinkingType, got.ReasoningEffort, overridden, tc.wantTokens, tc.wantThinking, tc.wantEffort, tc.wantOverridden)
 			}
 		})
+	}
+}
+
+func TestDreamerRequestConfigResolvesDeepSeekBaseURL(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "https://api.deepseek.com")
+	got, added := dreamerRequestConfig(agent.Config{Format: llm.FormatOpenAI, Model: "deepseek-flash"})
+	if got.ThinkingType != "disabled" || !added {
+		t.Fatalf("thinking = %q added = %v, want the provider's resolved base URL to be used", got.ThinkingType, added)
 	}
 }
 
@@ -304,9 +346,20 @@ func TestDreamerStrictGatewayRejectsThinkingField(t *testing.T) {
 			if err != nil || claim == nil {
 				t.Fatal(claim, err)
 			}
+			var logBuf bytes.Buffer
+			oldLog := log.Writer()
+			log.SetOutput(&logBuf)
+			defer log.SetOutput(oldLog)
 			s.runDreamerPass(ctx, task, *claim, nil)
+			log.SetOutput(oldLog)
 			if rejected.Load() != 1 || accepted.Load() != 1 {
 				t.Fatalf("strict gateway requests: rejected=%d accepted=%d", rejected.Load(), accepted.Load())
+			}
+			summary := logBuf.String()
+			for _, want := range []string{"outcome=published", "failure=none", "fallback=true", "1:provider_rejected/", "2:ok/end_turn/"} {
+				if !strings.Contains(summary, want) {
+					t.Fatalf("strict gateway diagnostic summary missing %q: %s", want, summary)
+				}
 			}
 			batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
 			if err != nil || len(batches) != 1 {
@@ -364,9 +417,26 @@ func TestDreamerStrictGatewayFallbackFailure(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatal(claim, err)
 	}
+	var logBuf bytes.Buffer
+	oldLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLog)
 	s.runDreamerPass(ctx, task, *claim, nil)
+	log.SetOutput(oldLog)
 	if rejected.Load() != 1 || fallback.Load() != 1 {
 		t.Fatalf("fallback failure requests: rejected=%d fallback=%d", rejected.Load(), fallback.Load())
+	}
+	fallbackLogs := logBuf.String()
+	if !strings.Contains(fallbackLogs, "fallback=true") ||
+		!strings.Contains(fallbackLogs, "provider_rejected") ||
+		!strings.Contains(fallbackLogs, "provider_transport") ||
+		!strings.Contains(fallbackLogs, "outcome=reflection_failed") {
+		t.Fatalf("fallback diagnostic summary missing expected fields: %s", fallbackLogs)
+	}
+	for _, forbidden := range []string{"unknown field", "backend unavailable"} {
+		if strings.Contains(fallbackLogs, forbidden) {
+			t.Fatalf("fallback diagnostic log leaked %q: %s", forbidden, fallbackLogs)
+		}
 	}
 	batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
 	if err != nil || len(batches) != 0 {
@@ -523,6 +593,7 @@ func TestDreamerRepairProviderThinkingErrorDoesNotFallback(t *testing.T) {
 }
 
 func TestDreamerClaimUsageCombinesFallbackAttempts(t *testing.T) {
+	t.Parallel()
 	claim := db.DreamerClaim{}
 	setDreamerClaimUsage(&claim, llm.Usage{InputTokens: 11, OutputTokens: 13}, llm.Usage{InputTokens: 17, OutputTokens: 19})
 	if claim.InputTokens != 28 || claim.OutputTokens != 32 {
@@ -535,6 +606,7 @@ func TestDreamerClaimUsageCombinesFallbackAttempts(t *testing.T) {
 }
 
 func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -1688,6 +1760,7 @@ func TestDreamerCutLeavesNoPartOfASecret(t *testing.T) {
 }
 
 func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
+	t.Parallel()
 	multiline := "fixture-first-line\nfixture-second-line"
 	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", []string{multiline}, true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated multiline secret = %q, want %q", got, "safe\n[redacted]")
@@ -1731,6 +1804,7 @@ func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
 }
 
 func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
+	t.Parallel()
 	sqlLeft := func(s string, n int) string {
 		r := []rune(s)
 		if len(r) <= n {

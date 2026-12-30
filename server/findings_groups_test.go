@@ -17,6 +17,7 @@ import (
 )
 
 func TestFindingPaginationParam(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		raw, name             string
 		fallback, upper, want int
@@ -255,6 +256,7 @@ func TestDeepenFindingCreatesAuditedIntentAndRevivesTask(t *testing.T) {
 }
 
 func TestDeepenFindingValidatesDescription(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	tooLong, _ := json.Marshal(map[string]string{"description": strings.Repeat("x", maxFindingFollowUpRunes+1)})
 	for _, body := range []string{`{}`, `{"description":"   "}`, string(tooLong)} {

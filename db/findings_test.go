@@ -16,6 +16,7 @@ import (
 // TestDeleteFinding verifies that deleting a finding removes both the findings
 // row and its originating exploration node (kind='finding').
 func TestValidFindingReportState(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{
 		FindingReportNone, FindingReportSubmitted, FindingReportAccepted,
 		FindingReportRejected, FindingReportDuplicate,
@@ -77,60 +78,6 @@ func TestDeleteFinding(t *testing.T) {
 	// deleting a non-existent finding is a no-op (0 rows), not an error
 	if n, err := d.DeleteFinding(fid); err != nil || n != 0 {
 		t.Fatalf("re-delete: want (0,nil), got (%d,%v)", n, err)
-	}
-}
-
-func TestRecordFindingTxParentFinding(t *testing.T) {
-	d, err := Open(testDSN(t))
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
-	defer d.Close()
-
-	task, err := d.CreateTask("parent finding", "record derived finding", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.DeleteTask(task.ID)
-
-	parent, err := d.Exploration(task.ExplorationID).RecordFinding(t.Context(), RecordFindingInput{
-		TaskID: task.ID, ExplorationID: task.ExplorationID, Worker: "test",
-		VulnClass: "sqli", Name: "parent", Severity: "high", Summary: "parent", Evidence: "proof",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var child *RecordedFinding
-	err = d.WithEvidenceTx(t.Context(), func(tx *sql.Tx) error {
-		var err error
-		child, err = RecordFindingTx(t.Context(), tx, RecordFindingInput{
-			TaskID: task.ID, ExplorationID: task.ExplorationID, ParentFindingID: parent.FindingID,
-			Worker: "test", VulnClass: "sqli", Name: "derived", Severity: "high",
-			Summary: "derived", Evidence: "proof",
-		}, nil)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got int64
-	if err := d.QueryRow(`SELECT parent_finding_id FROM findings WHERE id=$1`, child.FindingID).Scan(&got); err != nil {
-		t.Fatal(err)
-	}
-	if got != parent.FindingID {
-		t.Fatalf("parent_finding_id = %d, want %d", got, parent.FindingID)
-	}
-
-	err = d.WithEvidenceTx(t.Context(), func(tx *sql.Tx) error {
-		_, err := RecordFindingTx(t.Context(), tx, RecordFindingInput{
-			TaskID: task.ID, ExplorationID: task.ExplorationID, ParentFindingID: 922337203685477,
-			Worker: "test", VulnClass: "sqli", Name: "orphan", Severity: "high", Summary: "orphan", Evidence: "proof",
-		}, nil)
-		return err
-	})
-	if err == nil || !strings.Contains(err.Error(), "parent_finding_id does not exist") {
-		t.Fatalf("missing parent error = %v", err)
 	}
 }
 
@@ -264,6 +211,111 @@ func TestClearMissingArchivedParents(t *testing.T) {
 	}
 	if byID[1004] != nil {
 		t.Fatalf("missing parent should be cleared, got %v", byID[1004])
+	}
+}
+
+func TestRecordFindingTxParentFinding(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTask("parent finding", "record derived finding", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+
+	parent, err := d.Exploration(task.ExplorationID).RecordFinding(t.Context(), RecordFindingInput{
+		TaskID: task.ID, ExplorationID: task.ExplorationID, Worker: "test",
+		VulnClass: "sqli", Name: "parent", Severity: "high", Summary: "parent", Evidence: "proof",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var child *RecordedFinding
+	err = d.WithEvidenceTx(t.Context(), func(tx *sql.Tx) error {
+		var err error
+		child, err = RecordFindingTx(t.Context(), tx, RecordFindingInput{
+			TaskID: task.ID, ExplorationID: task.ExplorationID, ParentFindingID: parent.FindingID,
+			Worker: "test", VulnClass: "sqli", Name: "derived", Severity: "high",
+			Summary: "derived", Evidence: "proof",
+		}, nil)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	if err := d.QueryRow(`SELECT parent_finding_id FROM findings WHERE id=$1`, child.FindingID).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != parent.FindingID {
+		t.Fatalf("parent_finding_id = %d, want %d", got, parent.FindingID)
+	}
+
+	err = d.WithEvidenceTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := RecordFindingTx(t.Context(), tx, RecordFindingInput{
+			TaskID: task.ID, ExplorationID: task.ExplorationID, ParentFindingID: 922337203685477,
+			Worker: "test", VulnClass: "sqli", Name: "orphan", Severity: "high", Summary: "orphan", Evidence: "proof",
+		}, nil)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "parent_finding_id does not exist") {
+		t.Fatalf("missing parent error = %v", err)
+	}
+}
+
+func TestDeleteFindings(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	tk, err := d.CreateTask("bulk delete findings test", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(tk.ID)
+
+	es := d.Exploration(tk.ExplorationID)
+	ids := make([]int64, 0, 2)
+	nodeIDs := make([]int64, 0, 2)
+	for i := 0; i < 2; i++ {
+		nodeID, err := es.AddNode(KindFinding, map[string]any{"summary": "x", "severity": "high"}, 5, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fid, err := d.AddFinding(tk.ID, nodeID, "XSS", "reflected XSS", "high", "summary", "poc", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, fid)
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+
+	missingID := ids[1] + 1_000_000
+	results, err := d.DeleteFindings(context.Background(), []int64{ids[0], missingID, ids[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FindingDeleteBatchResult{{ID: ids[0], Found: true}, {ID: missingID}, {ID: ids[1], Found: true}}
+	if !slices.Equal(results, want) {
+		t.Fatalf("results = %+v, want %+v", results, want)
+	}
+	for i, fid := range ids {
+		if f, err := d.GetFinding(fid); err != nil || f != nil {
+			t.Fatalf("finding %d after delete: finding=%+v err=%v", fid, f, err)
+		}
+		var count int
+		if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE id=$1`, nodeIDs[i]).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("originating node %d still exists", nodeIDs[i])
+		}
 	}
 }
 
