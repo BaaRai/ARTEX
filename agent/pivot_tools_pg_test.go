@@ -135,7 +135,7 @@ func (f *pivotTask) given() (lists [][]sandbox.Tunnel) {
 
 func (f *pivotTask) stored() []sandbox.Tunnel {
 	f.t.Helper()
-	list, err := f.tools(f.d, f.task).pivots()
+	list, err := f.tools(f.d, f.task).pivots(f.t.Context())
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -376,6 +376,7 @@ func TestPivotChangeIsOnePG(t *testing.T) {
 		allow := f.refuseUpdate(tc.node)
 		f.refused(tc.tool, tc.in, tc.error)
 		allow()
+		stalePivots.Delete("7") // else the next call stores first what this one could not
 		if got := f.versions(); got != before || edges() != links {
 			t.Errorf("%s: the ledger is %s, want %s, %d edges, want %d", tc.name, got, before, edges(), links)
 		}
@@ -543,6 +544,210 @@ func TestPivotRepairStoresRoutedPG(t *testing.T) {
 			t.Errorf("%s: the ledger has %+v, the runner uses %v", name, list, f.held)
 		}
 	}
+}
+
+// When what the runner says cannot be stored, the list is handed over with the next command again.
+func TestPivotRoutedIsStoredLaterPG(t *testing.T) {
+	for name, fail := range map[string]func(*pivotTask){
+		"a change": func(f *pivotTask) { f.refused(f.ts.registerPivot(), socksIn(1081, ""), "not registered: ") },
+		"a check":  func(f *pivotTask) { f.refused(f.ts.listPivots(), `{"check":true}`, "this node stays as it is") },
+	} {
+		f := newPivotTask(t)
+		f.older = true // when the tunnel was registered
+		kept := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel
+		f.older = false
+		command := func(want bool) {
+			t.Helper()
+			if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil {
+				t.Error(err)
+			}
+			if list := f.ok(f.ts.listPivots(), `{}`).Tunnels; len(list) != 1 || list[0].Routed != want || !reflect.DeepEqual(f.held, f.stored()) {
+				t.Errorf("%s: the ledger has %+v, the runner uses %v", name, list, f.held)
+			}
+		}
+		allow := f.refuseUpdate(kept.ID)
+		fail(f)
+		command(false)
+		lists := len(f.given())
+		allow()
+		command(true)
+		command(true)
+		f.same(lists + 1)
+	}
+}
+
+// Whoever holds a lock in the database holds up neither a command whose time is over nor, for long,
+// a tool here. The list is handed over again after that.
+func TestPivotLedgerIsLockedPG(t *testing.T) {
+	defer func(d time.Duration) { pivotRestoreTime = d }(pivotRestoreTime)
+	pivotRestoreTime = 200 * time.Millisecond
+	f := newPivotTask(t)
+	f.older = true
+	kept := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel
+	f.older = false
+	f.ts.SetOwnerNode(addGuardNode(t, f.ts.ts, db.KindIntent, map[string]any{"summary": "look behind the jump host"}, "running"))
+	stalePivots.Store("7", f.ts)
+	type call = func(ctx context.Context) (string, error)
+	command := func(ctx context.Context) (string, error) {
+		_, err := ExecInSandbox(ctx, []string{"id"}, "", 1000, nil)
+		return context.DeadlineExceeded.Error(), err // this runner takes a command whose time is over
+	}
+	tool := func(tool actool.CoreTool, in string) call {
+		return func(ctx context.Context) (string, error) {
+			res, err := tool.Call(ctx, json.RawMessage(in), nil)
+			return res.Flatten(), err
+		}
+	}
+	register := tool(f.ts.registerPivot(), socksIn(1081, `,"check":false`))
+	const facts = `LOCK TABLE exploration_nodes IN ACCESS EXCLUSIVE MODE`
+	for _, tt := range []struct {
+		name, lock string
+		during     bool // the lock comes when the runner has the list
+		call       call
+	}{
+		{"a command", fmt.Sprintf(`SELECT 1 FROM exploration_nodes WHERE id=%d FOR UPDATE`, kept.ID), false, command},
+		{"a command that reads the ledger", facts, false, command},
+		{"a removal", facts, true, tool(f.ts.removePivot(), fmt.Sprintf(`{"id":%d}`, kept.ID))},
+		{"the saved secrets", `LOCK TABLE task_credentials IN ACCESS EXCLUSIVE MODE`, false, register},
+		{"the intent of a tunnel", facts, false, register},
+		{"a registration", facts, true, register},
+	} {
+		tx, err := f.d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock := func() {
+			if _, err := tx.Exec(tt.lock); err != nil {
+				t.Error(err)
+			}
+		}
+		if tt.during {
+			f.onRoute = sync.OnceFunc(lock)
+		} else {
+			lock()
+		}
+		ctx, cancel := context.WithTimeout(f.ctx, 200*time.Millisecond)
+		late := time.AfterFunc(10*time.Second, func() {
+			t.Errorf("%s waits for the lock", tt.name)
+			_ = tx.Rollback()
+		})
+		if text, err := tt.call(ctx); err != nil || !strings.Contains(text, context.DeadlineExceeded.Error()) {
+			t.Errorf("%s: %s, %v", tt.name, text, err)
+		}
+		cancel()
+		f.onRoute = nil
+		if late.Stop() {
+			_ = tx.Rollback()
+		}
+		if _, stale := stalePivots.Load("7"); !stale {
+			t.Errorf("%s: the ledger counts as the one of the runner", tt.name)
+		}
+	}
+	if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil {
+		t.Error(err)
+	}
+	if list := f.ok(f.ts.listPivots(), `{}`).Tunnels; len(list) != 1 || !list[0].Routed || !reflect.DeepEqual(f.held, f.stored()) {
+		t.Errorf("the ledger has %+v, the runner uses %v", list, f.held)
+	}
+}
+
+// A commit whose answer nobody waits for any more can still take place after the ledger was read
+// again. The next command hands the list over once more, then.
+func TestPivotCommitIsCutOffPG(t *testing.T) {
+	f := newPivotTask(t)
+	f.ok(f.ts.registerPivot(), socksIn(1080, ""))
+	if _, err := f.d.Exec(`CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN LOOP
+	BEGIN PERFORM pg_advisory_xact_lock(2620); RETURN NULL; EXCEPTION WHEN query_canceled THEN NULL; END;
+END LOOP; END $$;
+CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON exploration_nodes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit()`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := f.d.Exec(`DROP FUNCTION slow_commit() CASCADE`); err != nil {
+			t.Error(err)
+		}
+	}()
+	tx, err := f.d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(2620)`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	ended := make(chan string)
+	go func() {
+		res, err := f.ts.registerPivot().Call(ctx, json.RawMessage(socksIn(1081, "")), nil)
+		ended <- fmt.Sprint(res.Flatten(), err)
+	}()
+	for waits := false; !waits; {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=2620 AND NOT granted)`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel()
+	if out := <-ended; !strings.Contains(out, "not registered: ") {
+		t.Error(out)
+	}
+	_ = tx.Rollback()
+	// Only when the commit is done does it give the lock away.
+	if _, err := f.d.Exec(`SELECT pg_advisory_xact_lock(2620)`); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.stored()); n != 2 {
+		t.Fatalf("the ledger has %d tunnels: the test shows nothing", n)
+	}
+	if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil {
+		t.Error(err)
+	}
+	if !reflect.DeepEqual(f.held, f.stored()) {
+		t.Errorf("the runner has %v, the ledger %v", f.held, f.stored())
+	}
+}
+
+type deadlineRunner struct {
+	*fakeShellRunner
+	left []time.Duration // for each list
+}
+
+func (r *deadlineRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	if end, ok := ctx.Deadline(); ok && req.Tunnels != nil {
+		r.left = append(r.left, time.Until(end))
+	}
+	return r.fakeShellRunner.Exec(ctx, taskID, req)
+}
+
+// A command that is cut off costs the task its worker with every tunnel in it: a ledger that gives
+// no answer must not use up the time that the runner has for the old list.
+func TestPivotLedgerLeavesTimeForTheRunnerPG(t *testing.T) {
+	defer func(d time.Duration) { pivotRestoreTime = d }(pivotRestoreTime)
+	pivotRestoreTime = 2 * time.Second
+	f := newPivotTask(t)
+	kept := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel
+	runner := &deadlineRunner{fakeShellRunner: f.runner}
+	CurrentSandboxExecutor().Runner = runner
+	tx, err := f.d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	f.lateErr = errors.New("the answer was lost")
+	f.onRoute = func() {
+		if _, err := tx.Exec(`LOCK TABLE exploration_nodes IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Error(err)
+		}
+		f.onRoute = sync.OnceFunc(func() { _ = tx.Rollback() })
+		late := time.AfterFunc(pivotRestoreTime*3/4, f.onRoute)
+		t.Cleanup(func() { late.Stop() })
+	}
+	f.refused(f.ts.removePivot(), fmt.Sprintf(`{"id":%d}`, kept.ID), "the answer was lost")
+	if len(runner.left) != 1 || runner.left[0] < pivotRestoreTime/2 {
+		t.Errorf("the runner has %v for the old list", runner.left)
+	}
+	_ = tx.Rollback()
+	f.same(3)
 }
 
 // A command whose time is over while another one repairs the list does not wait for that. The tools,
@@ -731,7 +936,7 @@ func TestPivotRemoveOnlyOwnTunnelsPG(t *testing.T) {
 	if n, err := f.ts.ts.GetNode(fact); err != nil || n.State != "confirmed" {
 		t.Errorf("the other fact: %+v, %v", n, err)
 	}
-	if list, err := other.pivots(); err != nil || len(list) != 1 || list[0].ID != foreign {
+	if list, err := other.pivots(t.Context()); err != nil || len(list) != 1 || list[0].ID != foreign {
 		t.Errorf("the other task has %+v, %v", list, err)
 	}
 	f.same(2)
@@ -843,7 +1048,7 @@ func TestPivotScopeWithoutSandboxPG(t *testing.T) {
 	f.refused(ts.registerPivot(), `{"type":"forward","port":1080,"to":"10.65.0.5:22","check":false}`, "10.65.0.5:22 is not inside")
 	f.ok(ts.registerPivot(), `{"type":"forward","port":1080,"to":"10.65.0.5:443","check":false}`)
 	f.ok(ts.registerPivot(), fmt.Sprintf(in, "10.60.4.0/24"))
-	if list, err := ts.pivots(); err != nil || len(list) != 1 {
+	if list, err := ts.pivots(t.Context()); err != nil || len(list) != 1 {
 		t.Errorf("%+v, %v", list, err)
 	}
 	ts.SetAssetStore(nil, nil)

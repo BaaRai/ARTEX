@@ -129,7 +129,7 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 	put("capabilities_required", &brief.CapabilitiesRequired, reqCap)
 
 	brief.ProjectInvariants = t.projectInvariants()
-	brief.Pivots, _ = t.pivots()
+	brief.Pivots, _ = t.pivots(ctx)
 	if facts, err := t.ts.ListByKind(db.KindFact, 100); err == nil {
 		for _, f := range withoutProjectInvariants(facts, brief.ProjectInvariants, nil) {
 			if len(brief.LastFacts) >= taskBriefRecentCap {

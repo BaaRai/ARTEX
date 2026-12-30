@@ -904,9 +904,110 @@ func TestADViewShortensToNothing(t *testing.T) {
 			t.Fatal("it does not end")
 		}
 	}
-	want := []string{"1 9 9 9 1 2 2 2", "1 4 9 9 1 2 2 2", "1 4 4 9 1 2 2 2", "1 4 4 4 1 2 2 2", "1 4 4 4 0 2 2 1", "1 4 4 4 0 1 2 1", "1 4 4 4 0 1 1 1", "1 4 4 4 0 0 1 1", "1 4 4 4 0 0 0 0", "0 4 4 4 0 0 0 0"}
+	want := []string{"1 9 9 9 1 2 2 2", "1 4 9 9 1 2 2 2", "1 4 4 9 1 2 2 2", "1 4 4 4 1 2 2 2", "1 4 4 4 0 2 2 1", "1 4 4 4 0 1 2 1", "1 4 4 4 0 1 1 1", "1 4 4 4 0 0 1 1", "1 4 4 4 0 0 0 0", "0 4 4 4 0 0 0 0",
+		"0 2 2 2 0 0 0 0", "0 1 1 1 0 0 0 0", "0 0 0 0 0 0 0 0"}
 	if !slices.Equal(steps, want) || !v.Shortened {
 		t.Errorf("%q", steps)
+	}
+	for i, v := range []adView{
+		{Surface: adgraph.Surface{Sources: make([]adgraph.Source, 1)}}, {Surface: adgraph.Surface{Domains: make([]adgraph.DomainView, 1)}},
+		{Saved: &adSavedPaths{Accounts: []string{"A"}}}, {Disabled: []string{"A"}},
+	} {
+		if !v.shorten() || v.shorten() {
+			t.Errorf("one entry, %d: %+v", i, v)
+		}
+	}
+}
+
+// The names of a few accounts and the errors of a few files can be too long together.
+func TestADResultsOfFewLongTexts(t *testing.T) {
+	const wide = "\U00020000" // four bytes
+	for _, tt := range []struct {
+		name            string
+		props           func(account string) map[string]any
+		files, keeps    int // the errors that are left
+		accounts, paths int // the accounts of each kind that are left
+	}{
+		{"long names", func(account string) map[string]any {
+			return map[string]any{"name": account + strings.Repeat(wide, 200)}
+		}, 7, 7, 2, 5},
+		{"only the place in the directory", func(account string) map[string]any {
+			return map[string]any{"name": "", "distinguishedname": "CN=" + account + strings.Repeat(wide, 1000)}
+		}, 10, 10, 0, 2},
+	} {
+		c := newADCall(t)
+		var users []adObject
+		for i := range 10 {
+			account := fmt.Sprintf("user%02d", i)
+			c.accounts = append(c.accounts, db.TaskCredential{Domain: "corp.example", Username: account})
+			props := tt.props(account)
+			props["samaccountname"], props["enabled"] = account, i < 5
+			users = append(users, adObject{id: fmt.Sprint(2000 + i), props: props})
+		}
+		c.write("long.json", adExport("users", users...))
+		files := []string{"domains.json", "long.json"}
+		for i := range tt.files {
+			files = append(files, fmt.Sprint(i, strings.Repeat(wide, 400)))
+		}
+		text, failed := c.ingest(map[string]any{"paths": files})
+		var out adIngestResult
+		if err := json.Unmarshal([]byte(adBody(t, ingestADTool, text)), &out); err != nil || failed || len(text) > adMaxResult {
+			t.Fatalf("%s: %d bytes, %v, %v", tt.name, len(text), failed, err)
+		}
+		if !out.adView.Shortened || out.FilesFailed != tt.files || len(out.FileErrors) != tt.keeps || len(out.Saved.Accounts) != tt.accounts || len(out.Disabled) != tt.accounts {
+			t.Errorf("%s: %d of %d errors, %d and %d accounts", tt.name, len(out.FileErrors), out.FilesFailed, len(out.Saved.Accounts), len(out.Disabled))
+		}
+		text, failed = c.ask(nil)
+		var ways adPathsResult
+		if err := json.Unmarshal([]byte(adBody(t, adPathsTool, text)), &ways); err != nil || failed || len(text) > adMaxResult {
+			t.Fatalf("%s: %d bytes of ways, %v, %v", tt.name, len(text), failed, err)
+		}
+		if len(ways.Saved) != tt.paths || len(ways.Disabled) != tt.paths || ways.Shortened != (tt.paths < 5) {
+			t.Errorf("%s: %d and %d accounts with the ways", tt.name, len(ways.Saved), len(ways.Disabled))
+		}
+	}
+
+	// Errors alone and with an export, of names that JSON writes with one character or with six for each.
+	for letter, keeps := range map[string]int{"x": 10, "\x01": 5} {
+		c := newADCall(t)
+		var files []string
+		for i := range 10 {
+			files = append(files, fmt.Sprint(i, strings.Repeat(letter, 400)))
+		}
+		for _, more := range [][]string{nil, {"domains.json"}} {
+			text, failed := c.ingest(map[string]any{"paths": append(files, more...)})
+			var out adIngestResult
+			if err := json.Unmarshal([]byte(adBody(t, ingestADTool, text)), &out); err != nil || failed != (more == nil) || len(text) > adMaxResult || out.FilesFailed != 10 || len(out.FileErrors) != keeps || out.adView.Shortened != (keeps < 10) {
+				t.Errorf("errors with %q and %v: %d bytes, %v, %d of %d, shortened %v", letter, more, len(text), err, len(out.FileErrors), out.FilesFailed, out.adView.Shortened)
+			}
+		}
+	}
+}
+
+// A name that fits several objects gives an error that shows the first five.
+func TestADErrorOfLongNames(t *testing.T) {
+	for _, byDN := range []bool{false, true} { // an object without a SID is shown with its place twice
+		c := newADCall(t)
+		var users []adObject
+		for i := range 5 {
+			users = append(users, adObject{id: fmt.Sprint(2000 + i), props: map[string]any{
+				"name": "", "samaccountname": "dup", "distinguishedname": fmt.Sprint("CN=", i, strings.Repeat("\U00020000", 1000))}})
+		}
+		export := adExport("users", users...)
+		if byDN {
+			export = strings.ReplaceAll(export, `"ObjectIdentifier":"S-1-5-21-1-2-3-200`, `"ObjectIdentifier":"CN=`+strings.Repeat("\U00020000", 1000))
+		}
+		c.write("dup.json", export)
+		c.ingested(map[string]any{"paths": []string{"domains.json", "dup.json"}})
+		text, failed := c.ask(map[string]any{"node": "dup"})
+		var out struct {
+			Error     string
+			Shortened bool `json:"result_shortened"`
+		}
+		err := json.Unmarshal([]byte(adBody(t, adPathsTool, text)), &out)
+		if err != nil || !failed || len(text) > adMaxResult || !strings.HasPrefix(out.Error, `"DUP" fits more than one object: CN=0`) || out.Shortened != byDN || !byDN && strings.Count(out.Error, "(user S-1-5-21") != 5 {
+			t.Errorf("by its place %v: %d bytes, %v, failed %v, shortened %v, %d objects", byDN, len(text), err, failed, out.Shortened, strings.Count(out.Error, "(user "))
+		}
 	}
 }
 
@@ -934,6 +1035,7 @@ func TestADPathsManyLongSavedNames(t *testing.T) {
 				Saved     []string     `json:"saved_accounts"`
 				From      adSavedPaths `json:"from_saved_accounts"`
 				Disabled  []string     `json:"saved_accounts_disabled"`
+				Paths     []any        `json:"paths"`
 				Shortened bool         `json:"result_shortened"`
 			}
 			err := json.Unmarshal([]byte(adBody(t, tool, text)), &out)
@@ -941,8 +1043,8 @@ func TestADPathsManyLongSavedNames(t *testing.T) {
 			if !enabled {
 				names, none = none, names
 			}
-			if err != nil || failed || len(text) > adMaxResult || !out.Shortened || len(names) < 3 || len(none) != 0 {
-				t.Errorf("%s, enabled %v: %d bytes, %d and %d accounts, failed %v, %v", tool, enabled, len(text), len(names), len(none), failed, err)
+			if err != nil || failed || len(text) > adMaxResult || !out.Shortened || len(names) < 3 || len(none) != 0 || len(out.Paths) == 0 {
+				t.Errorf("%s, enabled %v: %d bytes, %d and %d accounts, %d ways, failed %v, %v", tool, enabled, len(text), len(names), len(none), len(out.Paths), failed, err)
 			}
 		}
 	}

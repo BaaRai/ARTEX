@@ -235,3 +235,7 @@ func (s *ExplorationStore) UpsertTaskCredential(taskID int64, in TaskCredentialI
 func (s *ExplorationStore) TaskCredentials(taskID int64) ([]TaskCredential, error) {
 	return s.db.TaskCredentials(taskID)
 }
+
+func (s *ExplorationStore) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCredential, error) {
+	return s.db.TaskCredentialsContext(ctx, taskID)
+}

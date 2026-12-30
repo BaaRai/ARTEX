@@ -3728,14 +3728,19 @@ func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, sco
 // intent, set by SetOwnerNode), or 0 when the owner node is not an intent
 // (planner: the task root) or unknown.
 func (t *ToolSet) runningIntent() int64 {
+	id, _ := t.runningIntentContext(context.Background())
+	return id
+}
+
+func (t *ToolSet) runningIntentContext(ctx context.Context) (int64, error) {
 	if t.ts == nil || t.ownerNode <= 0 {
-		return 0
+		return 0, nil
 	}
-	node, err := t.ts.GetNode(t.ownerNode)
+	node, err := t.ts.GetNodeContext(ctx, t.ownerNode)
 	if err != nil || node == nil || node.Kind != db.KindIntent {
-		return 0
+		return 0, err
 	}
-	return node.ID
+	return node.ID, nil
 }
 
 func (t *ToolSet) recordFact() actool.CoreTool {

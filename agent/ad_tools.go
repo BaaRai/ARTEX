@@ -201,8 +201,12 @@ func (t *ToolSet) runIngestAD(ctx context.Context, in json.RawMessage, tc *actoo
 		}
 	}
 	if len(files) > 0 && out.FilesRead == 0 && !partial {
-		return adResult(ingestADTool, "no export was read, and nothing was stored. ", true,
-			map[string]any{"files_failed": out.FilesFailed, "file_errors": out.FileErrors}, nil), nil
+		failed := map[string]any{"files_failed": out.FilesFailed, "file_errors": out.FileErrors}
+		return adResult(ingestADTool, "no export was read, and nothing was stored. ", true, failed, func() bool {
+			more := out.shortenErrors()
+			failed["file_errors"], failed["result_shortened"] = out.FileErrors, true
+			return more
+		}), nil
 	}
 
 	g, err := c.Graph(ctx)
@@ -689,11 +693,23 @@ func (v *adView) shorten() bool {
 		saved.Paths = saved.Paths[:len(saved.Paths)-1]
 	case len(v.Exposures) > 0:
 		v.Exposures = v.Exposures[:len(v.Exposures)-1]
+	case len(v.Sources)+len(v.Domains)+len(saved.Accounts)+len(v.Disabled) > 0: // long names, five of each
+		v.Sources, v.Domains = v.Sources[:len(v.Sources)/2], v.Domains[:len(v.Domains)/2]
+		saved.Accounts, v.Disabled = saved.Accounts[:len(saved.Accounts)/2], v.Disabled[:len(v.Disabled)/2]
 	default:
 		return false
 	}
 	v.Edges = usedADEdges(v.Edges, v.Paths, v.Exposed, saved.Paths)
 	return true
+}
+
+func (r *adIngestResult) shorten() bool { return r.adView.shorten() || r.shortenErrors() }
+
+// shortenErrors takes off half of the file errors. FilesFailed still counts all of them.
+func (r *adIngestResult) shortenErrors() bool {
+	n := len(r.FileErrors)
+	r.FileErrors = r.FileErrors[:n/2]
+	return n > 0
 }
 
 // usedADEdges gives the texts of the edges that are on the ways.
@@ -806,7 +822,13 @@ func (t *ToolSet) runADPaths(ctx context.Context, in json.RawMessage, accounts [
 	}
 	// A message can have names of the directory in it.
 	fail := func(err error) (actool.Result, error) {
-		return adResult(adPathsTool, "there is no answer. ", true, map[string]string{"error": err.Error()}, nil), nil
+		text := []rune(err.Error())
+		out := map[string]any{"error": string(text)}
+		return adResult(adPathsTool, "there is no answer. ", true, out, func() bool {
+			text = text[:len(text)/2]
+			out["error"], out["result_shortened"] = string(text), true
+			return len(text) > 0
+		}), nil
 	}
 	switch a.View {
 	case "paths", "exposed":
@@ -823,19 +845,19 @@ func (t *ToolSet) runADPaths(ctx context.Context, in json.RawMessage, accounts [
 		return adResult(adPathsTool, adPathsNote, false, &out, func() bool {
 			ways := out.Paths.Paths
 			out.Shortened = true
-			if len(out.Saved) > 5 {
+			switch {
+			case len(out.Saved) > 5:
 				out.Saved = out.Saved[:len(out.Saved)/2]
-				return true
-			}
-			if len(out.Disabled) > 5 {
+			case len(out.Disabled) > 5:
 				out.Disabled = out.Disabled[:len(out.Disabled)/2]
-				return true
-			}
-			if len(ways) == 0 {
+			case len(ways) > 0:
+				out.Paths.Paths = ways[:len(ways)*4/5]
+				out.Edges = usedADEdges(out.Edges, out.Paths.Paths)
+			case len(out.Saved)+len(out.Disabled) > 0:
+				out.Saved, out.Disabled = out.Saved[:len(out.Saved)/2], out.Disabled[:len(out.Disabled)/2]
+			default:
 				return false
 			}
-			out.Paths.Paths = ways[:len(ways)*4/5]
-			out.Edges = usedADEdges(out.Edges, out.Paths.Paths)
 			return true
 		}), nil
 	case "node":
@@ -845,12 +867,15 @@ func (t *ToolSet) runADPaths(ctx context.Context, in json.RawMessage, accounts [
 		}
 		return adResult(adPathsTool, adPathsNote, false, &out, func() bool {
 			out.Shortened = true
-			if len(out.In) >= len(out.Out) {
+			switch {
+			case len(out.In)+len(out.Out) == 0:
+				return false
+			case len(out.In) >= len(out.Out):
 				out.In = out.In[:len(out.In)*4/5]
-			} else {
+			default:
 				out.Out = out.Out[:len(out.Out)*4/5]
 			}
-			return len(out.In)+len(out.Out) > 0
+			return true
 		}), nil
 	case "summary":
 		s, err := g.Surface(ctx)
