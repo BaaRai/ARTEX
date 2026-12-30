@@ -231,3 +231,27 @@ func TestDeferrableTargetBuiltinsKeepTargetExtractionAndGate(t *testing.T) {
 		t.Fatalf("domain block rule on wrapped verify_jwt_oidc issuer: code=%q reason=%q, want %q", res.Code, res.Reason, TargetRuleBlocked)
 	}
 }
+
+func TestIsNoTargetTool(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"task_brief", "sleep", "ask_operator", "TodoWrite", "knowledge_lookup",
+		"cve_lookup", "save_task_credential", "path_access", "lease_status",
+		"wait_for_lease", "node_detail", "oob_probe", "oob_check", "dnslog",
+		"record_fact", "Read", "Write", "traffic_search", "diff_identity",
+		"ingest_scan_output", "ghidra_job", "code_symbols",
+	} {
+		if !IsNoTargetTool(name) {
+			t.Errorf("IsNoTargetTool(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{
+		"Bash", "WebFetch", "py_exec", "RawHTTP", "RaceHTTP",
+		"batch_probe", "probe_body_contract", "AuthMatrix", "verify_sqli",
+		"ExecuteExtraTool", "mcp__browser__browser_navigate",
+	} {
+		if IsNoTargetTool(name) {
+			t.Errorf("IsNoTargetTool(%q) = true, want false", name)
+		}
+	}
+}
