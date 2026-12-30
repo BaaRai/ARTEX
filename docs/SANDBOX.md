@@ -799,7 +799,7 @@ the connections to the address ranges behind it into the listener. There is noth
 | Tool | What it does |
 |---|---|
 | `register_pivot` | Records a tunnel that is already open, checks that its listener answers, and hands the list of tunnels to the runner. It opens no tunnel. |
-| `list_pivots` | Lists the tunnels of the task. With `check=true` it tries each listener and hands the list to the runner again. |
+| `list_pivots` | Lists the tunnels of the task. With `check=true` it tries each listener, hands the list to the runner again and records whether the tunnels are routed. |
 | `remove_pivot` | Removes a tunnel from the list. The listener itself stays open. |
 
 A tunnel is `socks5` (without a login), `http` (a proxy that takes `CONNECT`) or `forward` (a plain port
@@ -821,7 +821,12 @@ equal ones the first in the list, which is the newest.
 - **The runner writes the list**, with the address of the worker from the Docker API, to
   `/app/data/egress-audit/<id>/tunnels.json` next to the audit log. The worker does not mount that
   directory. The egress proxy reads the file for each connection, so a change needs no restart. Each
-  command of the task updates the address of the worker in it.
+  command of the task updates the address of the worker in it. After a pause or a stop of the task the
+  runner writes no list for a command that began before.
+- **The record of the task and the list of the runner are kept equal.** A change is stored as a whole or not
+  at all. When it fails, the runner gets the recorded list again, and if it does not take it, once more
+  before each following command until it does. A restart of the panel forgets that this is still to be done:
+  `list_pivots` with `check=true` hands over the recorded list at any time.
 - **Panel tools take the same way.** `RawHTTP`, `WebFetch` and the other tools that the panel runs itself
   go through the egress proxy of the task ([list](#upstream-proxy-for-task-egress)) and therefore into its
   tunnels. They need no running worker, but a tunnel does: without one, connections to the addresses

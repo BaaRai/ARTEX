@@ -118,6 +118,8 @@ key gets into the snapshot, the fact or the result.
 "ANY HOST ON THE NETWORK" for what needs a place in the network or no account.
 Each way of a start begins with another step, so closing one does not close the
 next. `from_saved_accounts` has the ways of accounts that were saved for the task.
+No way begins with a saved account that the exports show as disabled, because it
+cannot sign in: `saved_accounts_disabled` names those.
 A saved account counts only when its entry names the domain, as `CORP\alice`,
 `alice@corp.example` or in its domain field: a login of a web application can have
 the same name. The domain is its DNS name or the first label of it. A NetBIOS name that
@@ -149,7 +151,8 @@ shorter and the totals still count everything; ask `ad_attack_paths` for the res
 - `view` is `paths` (default), `exposed`, `node` or `summary`. With `node` set it
   is `node`.
 - `from` takes names, SIDs and host names, at most 50. The default is the saved
-  accounts that the directory has, or else the groups of every ordinary account.
+  accounts that the directory has and does not show as disabled, or else the groups
+  of every ordinary account. An account that is named here counts in any case.
   With `exposed` they are the principals to leave out, by default always those
   groups.
 - `to` is one object. The default is everything in tier zero.

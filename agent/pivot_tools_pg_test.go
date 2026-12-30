@@ -34,6 +34,8 @@ type pivotTask struct {
 	routeErr error
 	lateErr  error  // comes once, after the runner has the new list
 	onRoute  func() // runs while the runner has a new list
+
+	held []sandbox.Tunnel // the list that the runner took last
 }
 
 func newPivotTask(t *testing.T) *pivotTask {
@@ -46,6 +48,7 @@ func newPivotTask(t *testing.T) *pivotTask {
 			if f.routeErr != nil {
 				return sandbox.ExecResponse{}, f.routeErr
 			}
+			f.held = *req.Tunnels
 			if f.onRoute != nil {
 				f.onRoute()
 			}
@@ -59,6 +62,7 @@ func newPivotTask(t *testing.T) *pivotTask {
 		}
 		return sandbox.ExecResponse{Stdout: out.String()}, f.checkErr
 	}, "10.20.0.0/16", "10.30.0.0/24", "10.30.1.0/24")
+	t.Cleanup(func() { stalePivots.Delete("7") })
 	f.task = f.newTask("tunnels")
 	if _, err := d.Assets().AddOperatorScope(f.task.ID, "cidr", "10.20.0.0/16", "declared range"); err != nil {
 		t.Fatal(err)
@@ -306,6 +310,311 @@ func TestPivotStoreFailurePG(t *testing.T) {
 			t.Errorf("%s: stored %v", name, got)
 		}
 		f.same(before + 2)
+		// Nobody could read what the ledger has now, so the next command asks again.
+		if _, stale := stalePivots.Load("7"); !stale {
+			t.Errorf("%s: the list of the runner counts as the one of the ledger", name)
+		}
+	}
+}
+
+// refuseUpdate makes the database refuse every change of one node.
+func (f *pivotTask) refuseUpdate(id int64) (allow func()) {
+	f.t.Helper()
+	name := fmt.Sprintf("refuse_update_%d", id)
+	if _, err := f.d.Exec(fmt.Sprintf(`CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'this node stays as it is'; END $$;
+CREATE TRIGGER %[1]s BEFORE UPDATE ON exploration_nodes FOR EACH ROW WHEN (OLD.id = %[2]d) EXECUTE FUNCTION %[1]s()`, name, id)); err != nil {
+		f.t.Fatal(err)
+	}
+	return func() {
+		if _, err := f.d.Exec(fmt.Sprintf(`DROP FUNCTION IF EXISTS %s() CASCADE`, name)); err != nil {
+			f.t.Error(err)
+		}
+	}
+}
+
+// versions gives the state, the routed value and the content version of each tunnel fact.
+func (f *pivotTask) versions() (out string) {
+	f.t.Helper()
+	if err := f.d.QueryRow(`SELECT COALESCE(string_agg(id || ' ' || state || ' ' || (payload->'tunnel'->>'routed') || ' ' || content_version, ', ' ORDER BY id), '')
+FROM exploration_nodes WHERE exploration_id=$1 AND payload->>'subtype'='network_pivot'`, f.task.ExplorationID).Scan(&out); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+// A new tunnel, the end of the one it replaces and the state of the others are one change: when
+// one part fails, the ledger is as before and the runner has the list of the ledger.
+func TestPivotChangeIsOnePG(t *testing.T) {
+	f := newPivotTask(t)
+	f.ts.SetOwnerNode(addGuardNode(t, f.ts.ts, db.KindIntent, map[string]any{"summary": "look behind the jump host"}, "running"))
+	f.older = true
+	first := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel.ID
+	second := f.ok(f.ts.registerPivot(), socksIn(1081, "")).Tunnel.ID
+	f.older = false
+	before, lists := f.versions(), len(f.given())
+	edges := func() (n int) {
+		t.Helper()
+		if err := f.d.QueryRow(`SELECT COUNT(*) FROM exploration_edges WHERE exploration_id=$1`, f.task.ExplorationID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	links := edges()
+	replace, remove := socksIn(1080, `,"via":"jump-2"`), fmt.Sprintf(`{"id":%d}`, first)
+	for _, tc := range []struct {
+		name  string
+		node  int64
+		tool  actool.CoreTool
+		in    string
+		error string
+	}{
+		{"the end of the old one", first, f.ts.registerPivot(), replace, "not registered: "},
+		{"the state of the other one", second, f.ts.registerPivot(), replace, "not registered: "},
+		{"the removal", first, f.ts.removePivot(), remove, "the tunnel stays registered: "},
+		{"the state after a removal", second, f.ts.removePivot(), remove, "the tunnel stays registered: "},
+	} {
+		allow := f.refuseUpdate(tc.node)
+		f.refused(tc.tool, tc.in, tc.error)
+		allow()
+		if got := f.versions(); got != before || edges() != links {
+			t.Errorf("%s: the ledger is %s, want %s, %d edges, want %d", tc.name, got, before, edges(), links)
+		}
+		lists += 2
+		f.same(lists)
+		if !reflect.DeepEqual(f.held, f.stored()) {
+			t.Errorf("%s: the runner has %v, the ledger %v", tc.name, f.held, f.stored())
+		}
+	}
+	// With nothing in the way all of it is stored.
+	third := f.ok(f.ts.registerPivot(), replace)
+	if want := fmt.Sprintf("%d dismissed false 1, %d confirmed true 1, %d confirmed true 0", first, second, third.Tunnel.ID); f.versions() != want || !slices.Equal(third.Replaced, []int64{first}) || edges() != links+1 {
+		t.Errorf("the ledger is %s, want %s", f.versions(), want)
+	}
+	f.ok(f.ts.listPivots(), `{"check":true}`)
+}
+
+// What the runner says about the list holds for every tunnel in it, and the ledger keeps it: the
+// next worker reads it there. A tunnel that has this state already is not written again.
+func TestPivotRoutedIsStoredPG(t *testing.T) {
+	f := newPivotTask(t)
+	f.older = true
+	first := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel.ID
+	second := f.ok(f.ts.registerPivot(), socksIn(1081, "")).Tunnel.ID
+	routed := func(name string, want ...bool) {
+		t.Helper()
+		var list, brief []bool
+		for _, p := range f.ok(f.ts.listPivots(), `{}`).Tunnels {
+			list = append(list, p.Routed)
+		}
+		for _, p := range f.tools(f.d, f.task).taskBriefData(t.Context()).Pivots {
+			brief = append(brief, p.Routed)
+		}
+		if !slices.Equal(list, want) || !slices.Equal(brief, want) {
+			t.Errorf("%s: the list says %v and the brief %v, want %v", name, list, brief, want)
+		}
+	}
+	routed("an older runner", false, false)
+
+	f.older = false
+	f.ok(f.ts.listPivots(), `{"check":true}`)
+	routed("a check", true, true)
+	want := fmt.Sprintf("%d confirmed true 1, %d confirmed true 1", first, second)
+	f.ok(f.ts.listPivots(), `{"check":true}`)
+	if got := f.versions(); got != want {
+		t.Errorf("after two checks: %s, want %s", got, want)
+	}
+
+	f.older = true
+	f.checkErr = errors.New("the listeners cannot be asked")
+	f.refused(f.ts.listPivots(), `{"check":true}`, "the listeners cannot be asked")
+	f.checkErr = nil
+	routed("a check whose second half failed", false, false)
+
+	f.older = false
+	third := f.ok(f.ts.registerPivot(), socksIn(1082, "")).Tunnel.ID
+	routed("a registration", true, true, true)
+	f.older = true
+	f.ok(f.ts.removePivot(), fmt.Sprintf(`{"id":%d}`, third))
+	routed("a removal", false, false)
+
+	// A state that cannot be stored is no success.
+	f.older = false
+	defer f.refuseUpdate(first)()
+	f.refused(f.ts.listPivots(), `{"check":true}`, "this node stays as it is")
+	routed("a check that cannot be stored", false, false)
+}
+
+// When the runner does not take the old list again after a change that failed, the next command of
+// the task brings it the list of the ledger, until it took it.
+func TestPivotListIsRepairedPG(t *testing.T) {
+	f := newPivotTask(t)
+	kept := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel
+	command := func() {
+		t.Helper()
+		before := len(f.runner.recorded())
+		if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil {
+			t.Error(err)
+		}
+		calls := f.runner.recorded()
+		if last := calls[len(calls)-1]; last.Argv[0] != "id" || last.Tunnels != nil {
+			t.Errorf("the last of %d calls is %+v", len(calls)-before, last)
+		}
+	}
+	// diverge ends a change late, and the runner does not take the old list again.
+	diverge := func(tool actool.CoreTool, in string) {
+		t.Helper()
+		f.lateErr = errors.New("the answer was lost")
+		f.onRoute = func() { f.routeErr = errors.New("the runner is busy") }
+		f.refused(tool, in, "the answer was lost")
+		f.onRoute = nil
+		if reflect.DeepEqual(f.held, f.stored()) {
+			t.Fatal("the runner has the list of the ledger: the test shows nothing")
+		}
+	}
+	repaired := func(name string, lists int) {
+		t.Helper()
+		if !reflect.DeepEqual(f.held, f.stored()) {
+			t.Errorf("%s: the runner has %v, the ledger %v", name, f.held, f.stored())
+		}
+		f.same(lists)
+	}
+
+	diverge(f.ts.removePivot(), fmt.Sprintf(`{"id":%d}`, kept.ID)) // 2 and 3
+	command()                                                      // 4: still busy, and the command runs
+	if len(f.held) != 0 {
+		t.Errorf("a busy runner has %v", f.held)
+	}
+	f.routeErr = nil
+	command()
+	repaired("a removal", 5)
+	command()
+	repaired("a command after it", 5)
+
+	diverge(f.ts.registerPivot(), socksIn(1081, "")) // 6 and 7
+	f.routeErr = nil
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	repaired("four commands at once", 8)
+
+	// A tool that hands over the list does it too.
+	diverge(f.ts.removePivot(), fmt.Sprintf(`{"id":%d}`, kept.ID)) // 9 and 10
+	f.routeErr = nil
+	f.ok(f.ts.listPivots(), `{"check":true}`)
+	repaired("a check", 11)
+
+	// Another task has its own list.
+	diverge(f.ts.removePivot(), fmt.Sprintf(`{"id":%d}`, kept.ID)) // 12 and 13
+	f.routeErr = nil
+	other := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "8"})
+	if _, err := ExecInSandbox(other, []string{"id"}, "", 1000, nil); err != nil || len(f.given()) != 13 {
+		t.Errorf("a command of another task: %v, %d lists", err, len(f.given()))
+	}
+	// The look for programs does without: it must not cost the task anything.
+	if _, err := execInSandbox(f.ctx, []string{"id"}, "", 1000, nil, false); err != nil || len(f.given()) != 13 {
+		t.Errorf("a probe: %v, %d lists", err, len(f.given()))
+	}
+	command()
+	repaired("the task itself", 14)
+}
+
+// The runner says whether it uses the list also when it gets the old one again, right after the
+// failure or with the next command, and the ledger keeps that.
+func TestPivotRepairStoresRoutedPG(t *testing.T) {
+	for name, busy := range map[string]error{"at once": nil, "by a command": errors.New("the runner is busy")} {
+		f := newPivotTask(t)
+		f.older = true // when the tunnel was registered
+		f.ok(f.ts.registerPivot(), socksIn(1080, ""))
+		f.older = false
+		f.lateErr = errors.New("the answer was lost")
+		f.onRoute = func() { f.routeErr = busy }
+		f.refused(f.ts.registerPivot(), socksIn(1081, ""), "the answer was lost")
+		f.onRoute, f.routeErr = nil, nil
+		if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil {
+			t.Error(err)
+		}
+		if list := f.ok(f.ts.listPivots(), `{}`).Tunnels; len(list) != 1 || !list[0].Routed || !reflect.DeepEqual(f.held, f.stored()) {
+			t.Errorf("%s: the ledger has %+v, the runner uses %v", name, list, f.held)
+		}
+	}
+}
+
+// A command whose time is over while another one repairs the list does not wait for that. The tools,
+// which take the same lock, do not either.
+func TestPivotWaitEndsWithTheCallPG(t *testing.T) {
+	f := newPivotTask(t)
+	kept := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel
+	stalePivots.Store("7", f.ts)
+	busy, release := make(chan struct{}), make(chan struct{})
+	f.onRoute = sync.OnceFunc(func() { close(busy); <-release })
+	command := func(ctx context.Context) error {
+		_, err := ExecInSandbox(ctx, []string{"id"}, "", 1000, nil)
+		return err
+	}
+	repair := make(chan error, 1)
+	go func() { repair <- command(f.ctx) }()
+	<-busy
+
+	ctx, cancel := context.WithTimeout(f.ctx, 50*time.Millisecond)
+	defer cancel()
+	ended, calls := make(chan string), 1
+	go func() {
+		_ = command(ctx) // this runner takes a command whose time is over, the real one does not
+		ended <- fmt.Sprint("a command: ", ctx.Err())
+	}()
+	for in, tool := range map[string]actool.CoreTool{
+		socksIn(1081, `,"check":false`):   f.ts.registerPivot(),
+		`{"check":true}`:                  f.ts.listPivots(),
+		fmt.Sprintf(`{"id":%d}`, kept.ID): f.ts.removePivot(),
+	} {
+		calls++
+		go func() {
+			res, err := tool.Call(ctx, json.RawMessage(in), nil)
+			ended <- fmt.Sprint(tool.Name(), ": ", res.Flatten(), err)
+		}()
+	}
+	late := time.AfterFunc(20*time.Second, func() {
+		t.Error("a call whose time is over waits for the repair of another one")
+		close(release)
+	})
+	for range calls {
+		if out := <-ended; !strings.Contains(out, context.DeadlineExceeded.Error()) {
+			t.Error(out)
+		}
+	}
+	if late.Stop() {
+		close(release)
+	}
+	if err := <-repair; err != nil {
+		t.Error(err)
+	}
+	f.same(2)
+}
+
+// A repair that fails is no outage of the runner: it must not pause the task whose command follows.
+func TestPivotRepairPausesNoTaskPG(t *testing.T) {
+	f := newPivotTask(t)
+	kept := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel
+	down := 0
+	CurrentSandboxExecutor().OnUnavailable = func(string, error) { down++ }
+	f.lateErr = errors.New("the answer was lost")
+	f.onRoute = func() { f.routeErr = fmt.Errorf("%w: the list cannot be written", sandbox.ErrRunnerUnavailable) }
+	f.refused(f.ts.removePivot(), fmt.Sprintf(`{"id":%d}`, kept.ID), "the answer was lost")
+	f.onRoute = nil
+	lists := len(f.given())
+	if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil || down != 0 || len(f.given()) != lists+1 {
+		t.Errorf("%v, %d outages, %d lists after %d", err, down, len(f.given()), lists)
+	}
+	// The tools themselves say that the runner is down, as every other command does.
+	f.refused(f.ts.listPivots(), `{"check":true}`, "the list cannot be written")
+	if down != 1 {
+		t.Errorf("%d outages, want the one of the tool", down)
 	}
 }
 
@@ -325,6 +634,25 @@ func TestPivotLateErrorPG(t *testing.T) {
 			t.Errorf("%d: stored %v", i, got)
 		}
 		f.same(3 + 2*i)
+	}
+}
+
+// The runner gets what the ledger has after the failure, not what it had before.
+func TestPivotRestoresTheLedgerOfNowPG(t *testing.T) {
+	f := newPivotTask(t)
+	gone := f.ok(f.ts.registerPivot(), socksIn(1080, "")).Tunnel.ID
+	f.ok(f.ts.registerPivot(), socksIn(1081, ""))
+	f.onRoute = func() {
+		if err := f.ts.ts.SetNodeState(gone, "dismissed"); err != nil {
+			t.Error(err)
+		}
+		f.onRoute = nil
+	}
+	f.lateErr = errors.New("the answer was lost")
+	f.refused(f.ts.registerPivot(), socksIn(1082, ""), "the answer was lost")
+	f.same(4)
+	if got := f.stored(); !reflect.DeepEqual(got, []sandbox.Tunnel{socks(1081, "10.20.0.0/16")}) {
+		t.Errorf("stored %v", got)
 	}
 }
 
@@ -374,13 +702,17 @@ func TestPivotOutlivesItsIntentPG(t *testing.T) {
 func TestPivotNoteHidesSavedSecretsPG(t *testing.T) {
 	f := newPivotTask(t)
 	ensureTestSecrets(t, f.d)
-	for name, password := range map[string]string{"alice": "Not-A-Real-1", "short": "abc"} {
+	for name, password := range map[string]string{"alice": "Not-A-Real-1", "bob": "Real-1-Other", "short": "abc"} {
 		if _, err := f.d.UpsertTaskCredential(f.task.ID, db.TaskCredentialInput{Domain: "corp.example", Username: name, Password: password, Source: "user"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	out := f.ok(f.ts.registerPivot(), socksIn(1080, `,"note":"log in as alice / Not-A-Real-1, abc is not enough"`))
-	if want := "log in as alice / [redacted], abc is not enough"; out.Tunnel.Note != want {
+	if _, err := f.d.UpsertTaskCredential(f.task.ID, db.TaskCredentialInput{Domain: "corp.example", Username: "svc", Password: fakeNTHash, SecretKind: db.SecretNTHash, Source: "user"}); err != nil {
+		t.Fatal(err)
+	}
+	mixed := strings.Replace(fakeNTHash, "abc", "aBc", 1)
+	out := f.ok(f.ts.registerPivot(), socksIn(1080, `,"note":"log in as alice / Not-A-Real-1, abc is not enough, or svc_`+mixed+`, Not-A-Real-1-Other is two"`))
+	if want := "log in as alice / [redacted], abc is not enough, or svc_[redacted], [redacted] is two"; out.Tunnel.Note != want {
 		t.Errorf("note %q", out.Tunnel.Note)
 	}
 }

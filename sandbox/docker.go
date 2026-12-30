@@ -189,8 +189,10 @@ type taskContainers struct {
 	// start holds it shared, so concurrent execs can start and run their
 	// lifecycle setup meanwhile, and Kill and Delete hold it exclusively, so
 	// their epoch bump and sweep cannot complete between an exec's final
-	// admission check and its start request returning. Lock order: admitMu,
-	// then cleanupMu, then proxyMu.
+	// admission check and its start request returning. The write of the
+	// task's tunnel list by an exec holds it shared too: after a stop, the
+	// list stays as the panel has it. Lock order: admitMu, then cleanupMu,
+	// then proxyMu.
 	admitMu sync.RWMutex
 	// proxyMu guards the proxy's addresses and start time, which Exec reads once
 	// a command has finished: cleanupMu can be held across Docker requests
@@ -199,8 +201,51 @@ type taskContainers struct {
 	proxyAddr        string
 	proxyCaptureAddr string
 	proxyStarted     int64
-	// tunnelMu serializes the changes of TunnelsFile. No other lock is taken under it.
+	// tunnelMu serializes the changes of TunnelsFile. It comes after admitMu
+	// and cleanupMu, and no other lock is taken under it.
 	tunnelMu sync.Mutex
+	// listMu guards listWrites, the writes of the tunnel list that hold admitMu
+	// shared, and stops, the Kills and Deletes that wait for them. No other
+	// lock is taken under it.
+	listMu     sync.Mutex
+	listWrites map[context.Context]context.CancelFunc
+	stops      int
+}
+
+// untilStop is ctx for a write of the tunnel list. It also ends when a Kill or
+// Delete comes, which must not wait for a Docker API that does not say the
+// address of the worker. done has to be called at the end of the write.
+func (tc *taskContainers) untilStop(ctx context.Context) (_ context.Context, done func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	tc.listMu.Lock()
+	defer tc.listMu.Unlock()
+	if tc.stops > 0 {
+		cancel()
+	}
+	if tc.listWrites == nil {
+		tc.listWrites = map[context.Context]context.CancelFunc{}
+	}
+	tc.listWrites[ctx] = cancel
+	return ctx, func() {
+		cancel()
+		tc.listMu.Lock()
+		defer tc.listMu.Unlock()
+		delete(tc.listWrites, ctx)
+	}
+}
+
+// lockAdmission takes admitMu exclusively, for a Kill or Delete.
+func (tc *taskContainers) lockAdmission() {
+	tc.listMu.Lock()
+	tc.stops++
+	for _, cancel := range tc.listWrites {
+		cancel()
+	}
+	tc.listMu.Unlock()
+	tc.admitMu.Lock()
+	tc.listMu.Lock()
+	tc.stops--
+	tc.listMu.Unlock()
 }
 
 // setProxyAddr records an inspect of the proxy, after retireProxyAddr. The
@@ -2600,12 +2645,13 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	// released before the start request, so a concurrent exec can still run
 	// its lifecycle setup (and replace the proxy) while this command
 	// starts, and a finished command never waits on that setup to report.
+	stopped := fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
 	checkLocked := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if tc.mcpEpoch != epoch || tc.workerID != workerID {
-			return fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
+			return stopped
 		}
 		return nil
 	}
@@ -2629,9 +2675,23 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		},
 	}
 
+	// Like the start of a command: a stop waits for the write, and after a stop
+	// or with another worker nothing is written. It does not wait for Docker to
+	// say the address, see untilStop. cleanupMu is free during the write. Only
+	// a request with a list waits for it after the command.
 	syncTunnels := func(list *[]Tunnel) error {
-		err := b.syncTunnels(ctx, tc, workerID, list)
+		tc.admitMu.RLock()
+		defer tc.admitMu.RUnlock()
+		if err := admit.check(); err != nil {
+			return err
+		}
+		write, done := tc.untilStop(ctx)
+		defer done()
+		err := b.syncTunnels(write, tc, workerID, list)
 		if err != nil {
+			if write.Err() != nil && ctx.Err() == nil {
+				return stopped
+			}
 			// A worker that another command removed meanwhile has no address: that is
 			// not a failure of the runner, which would pause the task.
 			if gone := admit.check(); gone != nil {
@@ -3224,7 +3284,7 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 
 	// Exclusive admitMu waits out any admitted exec start in flight, so the
 	// sweep below sees every command that passed its final admission check.
-	tc.admitMu.Lock()
+	tc.lockAdmission()
 	defer tc.admitMu.Unlock()
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
@@ -3405,6 +3465,9 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation string) error {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
+	if tc != nil && generation != "" && tc.generation != generation {
+		tc = nil // for an older worker: the commands of this one go on
+	}
 	b.mu.Unlock()
 	if tc == nil {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
@@ -3412,7 +3475,7 @@ func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation strin
 
 	// Exclusive admitMu waits out any admitted exec start in flight, so the
 	// removal below cannot race a command that just passed admission.
-	tc.admitMu.Lock()
+	tc.lockAdmission()
 	defer tc.admitMu.Unlock()
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()

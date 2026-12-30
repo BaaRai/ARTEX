@@ -67,19 +67,39 @@ func (t *ToolSet) pivots() ([]pivot, error) {
 	return out, nil
 }
 
-// pivotLocks holds a mutex for each exploration: the list that the runner got last must
-// be the one in the ledger.
+func pivotIDs(list []pivot) []int64 {
+	ids := make([]int64, len(list))
+	for i, p := range list {
+		ids[i] = p.ID
+	}
+	return ids
+}
+
+// pivotLocks holds a lock for each exploration, a channel with one place: the list that the
+// runner got last must be the one in the ledger.
 var pivotLocks sync.Map
 
-func (t *ToolSet) lockPivots() (unlock func()) {
-	mu, _ := pivotLocks.LoadOrStore(t.ts.ID(), new(sync.Mutex))
-	mu.(*sync.Mutex).Lock()
-	return mu.(*sync.Mutex).Unlock
+// lockPivots waits for the lock until ctx ends: whoever has it can wait for a slow runner.
+func (t *ToolSet) lockPivots(ctx context.Context) (unlock func(), err error) {
+	v, _ := pivotLocks.LoadOrStore(t.ts.ID(), make(chan struct{}, 1))
+	lock := v.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		return func() { <-lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
+
+// stalePivots has the tasks whose runner can hold another list than the ledger, because it did
+// not take the old one again after a change that failed: SandboxRunInfo.TaskID to *ToolSet. The
+// next command of the task, or the next tool here that hands over a list, ends that. A restart
+// of the panel forgets it; then list_pivots with check=true gives the runner the right list.
+var stalePivots sync.Map
 
 // routePivots makes list the tunnels that the egress proxy of the task uses. It returns
 // false when there is no such proxy or the runner does not know tunnels.
-func routePivots(ctx context.Context, list []pivot) (bool, error) {
+func routePivots(ctx context.Context, list []pivot, notifyUnavailable bool) (bool, error) {
 	if !SandboxRequired() {
 		return false, nil
 	}
@@ -87,17 +107,60 @@ func routePivots(ctx context.Context, list []pivot) (bool, error) {
 	for i, p := range list {
 		tunnels[i] = p.Tunnel
 	}
-	resp, err := ExecInSandbox(withBashSandboxExecMeta(ctx, bashSandboxExecMeta{tunnels: &tunnels}), []string{"true"}, "", pivotExecTimeout, nil)
+	resp, err := execInSandbox(withBashSandboxExecMeta(ctx, bashSandboxExecMeta{tunnels: &tunnels}), []string{"true"}, "", pivotExecTimeout, nil, notifyUnavailable)
+	if info, ok := SandboxRunInfoFromContext(ctx); ok && err == nil {
+		stalePivots.Delete(info.TaskID)
+	}
 	return resp.TunnelsRouted, err
 }
 
 // restorePivots gives the runner the list of the ledger again after a change that failed: it
 // can have taken the new one when only its answer was lost. A call that was cancelled does
-// this too, but whoever stops the worker does not wait long for it.
-func restorePivots(ctx context.Context, list []pivot) {
+// this too, but whoever stops the worker does not wait long for it. The caller holds the lock.
+func (t *ToolSet) restorePivots(ctx context.Context, list []pivot) {
+	// The answer of the store can be lost as well: what it holds now counts.
+	now, readErr := t.pivots()
+	if readErr == nil {
+		list = now
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = routePivots(ctx, list)
+	if err := t.routeAgain(ctx, list); err != nil || readErr != nil {
+		if info, ok := SandboxRunInfoFromContext(ctx); ok {
+			stalePivots.Store(info.TaskID, &ToolSet{ts: t.ts})
+		}
+	}
+}
+
+// routeAgain gives the runner the list of the ledger and stores there whether it is routed now.
+func (t *ToolSet) routeAgain(ctx context.Context, list []pivot) error {
+	routed, err := routePivots(ctx, list, false)
+	if err == nil {
+		_, _ = t.ts.ChangePivots(db.PivotChange{Keep: pivotIDs(list), Routed: routed})
+	}
+	return err
+}
+
+// repairPivots gives the runner the list of the ledger when it can hold another one. The
+// command that waits for this runs in any case, and a failure does not pause the task. Nobody
+// calls it with the lock held: the tools here run a command only after the runner took their list.
+func repairPivots(ctx context.Context, taskID string) {
+	v, stale := stalePivots.Load(taskID)
+	if !stale {
+		return
+	}
+	t := v.(*ToolSet)
+	unlock, err := t.lockPivots(ctx)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if _, stale = stalePivots.Load(taskID); !stale { // another command was faster
+		return
+	}
+	if list, err := t.pivots(); err == nil {
+		_ = t.routeAgain(ctx, list)
+	}
 }
 
 // pivotProbe says for each pair of type and port in its arguments whether the listener
@@ -293,7 +356,11 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 					return actool.Errorf(fmt.Sprintf("not registered: port %d of the worker %s", p.Port, state)), nil
 				}
 			}
-			defer t.lockPivots()()
+			unlock, err := t.lockPivots(ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			defer unlock()
 			have, err := t.pivots()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -310,30 +377,24 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 			if len(next) > sandbox.MaxTunnels {
 				return actool.Errorf(fmt.Sprintf("not registered: the task has %d tunnels already, remove one that is closed", sandbox.MaxTunnels)), nil
 			}
-			routed, err := routePivots(ctx, next)
+			routed, err := routePivots(ctx, next, true)
 			if err != nil {
-				restorePivots(ctx, have)
+				t.restorePivots(ctx, have)
 				return actool.Errorf("not registered: " + err.Error()), nil
 			}
 			p.ID, p.Routed = 0, routed
-			var links []db.NodeLink
-			if intent := t.runningIntent(); intent > 0 {
-				links = append(links, db.NodeLink{From: intent, Rel: db.RelYields})
-			}
-			id, err := t.ts.AddNodeWithLinks(db.KindFact, map[string]any{
-				"subtype": factSubtypePivot, "summary": p.summary(), "tunnel": p,
-				"source": factSourceInference, "provenance": factProvenanceUnverified, "confidence": "inferred",
-			}, 5, "confirmed", t.worker, nil, links...)
+			id, err := t.ts.ChangePivots(db.PivotChange{
+				New: map[string]any{
+					"subtype": factSubtypePivot, "summary": p.summary(), "tunnel": p,
+					"source": factSourceInference, "provenance": factProvenanceUnverified, "confidence": "inferred",
+				},
+				Origin: t.worker, Intent: t.runningIntent(), End: replaced, Keep: pivotIDs(next[1:]), Routed: routed,
+			})
 			if err != nil {
-				restorePivots(ctx, have)
+				t.restorePivots(ctx, have)
 				return actool.Errorf("not registered: " + err.Error()), nil
 			}
 			t.countWrite(&t.writes.Facts)
-			for _, old := range replaced {
-				if err := t.ts.SetNodeState(old, "dismissed"); err != nil {
-					return actool.Errorf(fmt.Sprintf("registered as %d, but tunnel %d on the same port could not be removed: %v", id, old, err)), nil
-				}
-			}
 			p.ID = id
 			out := map[string]any{"tunnel": p, "use": pivotUse}
 			if !routed {
@@ -359,7 +420,11 @@ func (t *ToolSet) listPivots() actool.CoreTool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			defer t.lockPivots()()
+			unlock, err := t.lockPivots(ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			defer unlock()
 			list, err := t.pivots()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -368,8 +433,11 @@ func (t *ToolSet) listPivots() actool.CoreTool {
 			if !a.Check {
 				return jsonResult(map[string]any{"tunnels": list})
 			}
-			routed, err := routePivots(ctx, list)
+			routed, err := routePivots(ctx, list, true)
 			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if _, err := t.ts.ChangePivots(db.PivotChange{Keep: pivotIDs(list), Routed: routed}); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			states := map[int]string{}
@@ -397,7 +465,11 @@ func (t *ToolSet) removePivot() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			id := pid(a.ID)
-			defer t.lockPivots()()
+			unlock, err := t.lockPivots(ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			defer unlock()
 			list, err := t.pivots()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -406,13 +478,13 @@ func (t *ToolSet) removePivot() actool.CoreTool {
 			if len(rest) == len(list) {
 				return actool.Errorf(fmt.Sprintf("no registered tunnel has the id %d, see list_pivots", id)), nil
 			}
-			if _, err := routePivots(ctx, rest); err != nil {
-				restorePivots(ctx, list)
-				return actool.Errorf("the tunnel stays registered: " + err.Error()), nil
+			routed, err := routePivots(ctx, rest, true)
+			if err == nil {
+				_, err = t.ts.ChangePivots(db.PivotChange{End: []int64{id}, Keep: pivotIDs(rest), Routed: routed})
 			}
-			if err := t.ts.SetNodeState(id, "dismissed"); err != nil {
-				restorePivots(ctx, list)
-				return actool.Errorf(err.Error()), nil
+			if err != nil {
+				t.restorePivots(ctx, list)
+				return actool.Errorf("the tunnel stays registered: " + err.Error()), nil
 			}
 			return jsonResult(map[string]any{"removed": id, "tunnels_left": len(rest)})
 		}))

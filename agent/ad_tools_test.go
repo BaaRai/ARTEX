@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -418,6 +419,55 @@ func TestSavedADAccounts(t *testing.T) {
 	}
 }
 
+// An account that the exports show as disabled cannot sign in: no way begins with it by itself, and
+// the answer names it. Whoever asks for it by name gets its ways.
+func TestSavedADAccountsThatAreDisabled(t *testing.T) {
+	c := newADCall(t)
+	c.accounts = []db.TaskCredential{{Domain: "corp.example", Username: "alice"}, {Domain: "corp.example", Username: "bob"}, {Username: `CORP\alice`}, {Username: `CORP\bob`}}
+	const alice, bob, wayOfBob = "ALICE@CORP.EXAMPLE", "BOB@CORP.EXAMPLE", "BOB in " + adWayOfAll
+	enabled := func(yes any) map[string]any { return map[string]any{"enabled": yes} }
+	for _, tc := range []struct {
+		name            string
+		alice, bob      map[string]any
+		saved, disabled []string
+		ways            string // of the saved accounts
+	}{
+		{"one of two", enabled(false), enabled(true), []string{bob}, []string{alice}, wayOfBob},
+		{"not known", enabled(nil), enabled(false), []string{alice}, []string{bob}, adWayOfAlice},
+		{"both", enabled(false), enabled(false), nil, []string{alice, bob}, ""},
+	} {
+		c.write("users.json", adExport("users", adObject{id: "1101", name: "ALICE", props: tc.alice}, adObject{id: "1103", name: "BOB", props: tc.bob},
+			adObject{id: "1102", name: "SVC_SQL", aces: []string{"1201 ForceChangePassword"}}))
+		var in struct {
+			From     adSavedPaths `json:"from_saved_accounts"`
+			Disabled []string     `json:"saved_accounts_disabled"`
+		}
+		var ask struct {
+			Saved    []string `json:"saved_accounts"`
+			Disabled []string `json:"saved_accounts_disabled"`
+			Paths    []adgraph.Path
+		}
+		text, _ := c.ingest(map[string]any{"replace": true, "paths": adFiles})
+		if err := json.Unmarshal([]byte(adBody(t, ingestADTool, text)), &in); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(in.From.Accounts, tc.saved) || !slices.Equal(in.Disabled, tc.disabled) || adWays(in.From.Paths) != tc.ways {
+			t.Errorf("%s: the ingestion starts at %q and leaves out %q:\n%s", tc.name, in.From.Accounts, in.Disabled, adWays(in.From.Paths))
+		}
+		text, _ = c.ask(nil)
+		if err := json.Unmarshal([]byte(adBody(t, adPathsTool, text)), &ask); err != nil {
+			t.Fatal(err)
+		}
+		// Without a saved account a query starts at the groups of every ordinary account.
+		if !slices.Equal(ask.Saved, tc.saved) || !slices.Equal(ask.Disabled, tc.disabled) || adWays(ask.Paths) != cmp.Or(tc.ways, adWayOfAll) {
+			t.Errorf("%s: the query starts at %q and leaves out %q:\n%s", tc.name, ask.Saved, ask.Disabled, adWays(ask.Paths))
+		}
+	}
+	if got := adWays(c.answer(map[string]any{"from": []string{`CORP\alice`}}).Paths.Paths); got != adWayOfAlice {
+		t.Errorf("asked for by name: %q", got)
+	}
+}
+
 // The ways of the saved accounts bring the texts of their steps, and only so many accounts count.
 func TestSavedADAccountsWaysAndLimit(t *testing.T) {
 	c := newADCall(t)
@@ -454,7 +504,7 @@ func TestSavedADAccountsWaysAndLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids, names := savedADAccounts(g, accounts); len(ids) != adMaxAccounts || len(names) != adMaxAccounts {
+	if ids, names, _ := savedADAccounts(g, accounts); len(ids) != adMaxAccounts || len(names) != adMaxAccounts {
 		t.Errorf("%d accounts, %d names", len(ids), len(names))
 	}
 }
@@ -829,11 +879,11 @@ func TestADResultsAreBoundedAndFramed(t *testing.T) {
 	}
 }
 
-// Their calls are work to resume, and they are offered with the others.
+// Reading exports is work to resume, a question about them is not. Both are offered with the others.
 func TestADToolsAreNoCheckpoints(t *testing.T) {
 	record := platformRecordTools()
 	for _, name := range []string{ingestADTool, adPathsTool} {
-		if record[name] || !slices.ContainsFunc(NewToolSet(nil, "").WorkerTools(), func(o actool.CoreTool) bool { return o.Name() == name }) {
+		if record[name] != (name == adPathsTool) || !slices.ContainsFunc(NewToolSet(nil, "").WorkerTools(), func(o actool.CoreTool) bool { return o.Name() == name }) {
 			t.Error(name)
 		}
 	}
@@ -861,19 +911,40 @@ func TestADViewShortensToNothing(t *testing.T) {
 }
 
 func TestADPathsManyLongSavedNames(t *testing.T) {
-	c := newADCall(t)
-	var users []adObject
-	for i := range adMaxAccounts {
-		account := fmt.Sprintf("user%02d", i)
-		c.accounts = append(c.accounts, db.TaskCredential{Domain: "corp.example", Username: account})
-		users = append(users, adObject{id: fmt.Sprint(2000 + i), name: account + strings.Repeat("\U00020000", 200), props: map[string]any{"samaccountname": account}})
-	}
-	c.write("many.json", adExport("users", users...))
-	c.ingested(map[string]any{"paths": append([]string{"many.json"}, adFiles...)})
-	text, failed := c.ask(nil)
-	var out adPathsResult
-	if err := json.Unmarshal([]byte(adBody(t, adPathsTool, text)), &out); err != nil || failed || len(text) > adMaxResult || !out.Shortened || len(out.Saved) < 3 {
-		t.Errorf("%d bytes, %d accounts, failed %v, %v", len(text), len(out.Saved), failed, err)
+	for _, enabled := range []bool{true, false} {
+		c := newADCall(t)
+		var users []adObject
+		for i := range adMaxAccounts {
+			account := fmt.Sprintf("user%02d", i)
+			c.accounts = append(c.accounts, db.TaskCredential{Domain: "corp.example", Username: account})
+			users = append(users, adObject{id: fmt.Sprint(2000 + i), name: account + strings.Repeat("\U00020000", 200), props: map[string]any{"samaccountname": account, "enabled": enabled}})
+		}
+		c.write("many.json", adExport("users", users...))
+		for tool, call := range map[string]func() (string, bool){
+			ingestADTool: func() (string, bool) {
+				return c.ingest(map[string]any{"replace": true, "paths": append([]string{"many.json"}, adFiles...)})
+			},
+			adPathsTool: func() (string, bool) {
+				c.ingested(map[string]any{"replace": true, "paths": append([]string{"many.json"}, adFiles...)})
+				return c.ask(nil)
+			},
+		} {
+			text, failed := call()
+			var out struct {
+				Saved     []string     `json:"saved_accounts"`
+				From      adSavedPaths `json:"from_saved_accounts"`
+				Disabled  []string     `json:"saved_accounts_disabled"`
+				Shortened bool         `json:"result_shortened"`
+			}
+			err := json.Unmarshal([]byte(adBody(t, tool, text)), &out)
+			names, none := slices.Concat(out.Saved, out.From.Accounts), out.Disabled
+			if !enabled {
+				names, none = none, names
+			}
+			if err != nil || failed || len(text) > adMaxResult || !out.Shortened || len(names) < 3 || len(none) != 0 {
+				t.Errorf("%s, enabled %v: %d bytes, %d and %d accounts, failed %v, %v", tool, enabled, len(text), len(names), len(none), failed, err)
+			}
+		}
 	}
 }
 

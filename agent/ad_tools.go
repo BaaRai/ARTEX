@@ -118,6 +118,7 @@ type adSavedPaths struct {
 // adView is a summary of the directory as a result shows it.
 type adView struct {
 	Saved     *adSavedPaths `json:"from_saved_accounts,omitempty"`
+	Disabled  []string      `json:"saved_accounts_disabled,omitempty"`
 	Shortened bool          `json:"result_shortened,omitempty"`
 	adgraph.Surface
 }
@@ -211,7 +212,9 @@ func (t *ToolSet) runIngestAD(ctx context.Context, in json.RawMessage, tc *actoo
 	if out.Surface, err = g.Surface(ctx); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	if ids, names := savedADAccounts(g, accounts); len(ids) > 0 {
+	ids, names, disabled := savedADAccounts(g, accounts)
+	out.Disabled = disabled
+	if len(ids) > 0 {
 		ways, err := g.Paths(ctx, adgraph.Query{From: ids})
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
@@ -391,8 +394,9 @@ func (c *countWriter) Write(p []byte) (int, error) {
 
 // savedADAccounts gives the IDs and names of the saved accounts that the directory has. An
 // account counts only when what was saved names the domain too: a login of a web
-// application can have the name of somebody in the directory.
-func savedADAccounts(g *adgraph.Graph, accounts []db.TaskCredential) (ids, names []string) {
+// application can have the name of somebody in the directory. One that the exports show as
+// disabled cannot sign in, so it is no start: its name is in disabled.
+func savedADAccounts(g *adgraph.Graph, accounts []db.TaskCredential) (ids, names, disabled []string) {
 	for _, a := range accounts {
 		name := strings.TrimSpace(a.Username)
 		if !strings.ContainsAny(name, `\@`) {
@@ -402,14 +406,19 @@ func savedADAccounts(g *adgraph.Graph, accounts []db.TaskCredential) (ids, names
 			}
 			name = host + `\` + name
 		}
-		if id, label, ok := g.Account(name); ok && !slices.Contains(ids, id) {
+		id, label, ok := g.Account(name)
+		if ok && g.Disabled(id) {
+			if !slices.Contains(disabled, label) {
+				disabled = append(disabled, label)
+			}
+		} else if ok && !slices.Contains(ids, id) {
 			ids, names = append(ids, id), append(names, label)
 		}
 		if len(ids) == adMaxAccounts {
 			break
 		}
 	}
-	return ids, names
+	return ids, names, disabled
 }
 
 // adDomainOf gives the domain in the name of an object as a host name, or nothing.
@@ -670,6 +679,8 @@ func (v *adView) shorten() bool {
 		v.Domains = v.Domains[:len(v.Domains)/2]
 	case len(saved.Accounts) > 5:
 		saved.Accounts = saved.Accounts[:len(saved.Accounts)/2]
+	case len(v.Disabled) > 5:
+		v.Disabled = v.Disabled[:len(v.Disabled)/2]
 	case len(v.Exposed) > 0:
 		v.Exposed = v.Exposed[:len(v.Exposed)-1]
 	case len(v.Paths) > 0 && len(v.Paths) >= len(saved.Paths):
@@ -723,7 +734,7 @@ func (t *ToolSet) adAttackPaths() actool.CoreTool {
 		obj(map[string]any{
 			"view": map[string]any{"type": "string", "enum": []string{"paths", "exposed", "node", "summary"}},
 			"from": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": adMaxAccounts,
-				"description": `principals to start from: NAME@DOMAIN, DOMAIN\name, a host name or an SID; default: the accounts saved for this task that the directory has, or else the groups that hold every ordinary account. view=exposed leaves them out, by default always those groups`},
+				"description": `principals to start from: NAME@DOMAIN, DOMAIN\name, a host name or an SID; default: the accounts saved for this task that the directory has and does not show as disabled, or else the groups that hold every ordinary account. view=exposed leaves them out, by default always those groups`},
 			"to": str("object to reach; default: everything in tier zero"),
 			"categories": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": append(categories, "adcs", "relay")},
 				"description": "use only edges of these categories; on a way memberships always count, with view=node they are the category membership"},
@@ -745,7 +756,8 @@ func (t *ToolSet) adAttackPaths() actool.CoreTool {
 }
 
 type adPathsResult struct {
-	Saved []string `json:"saved_accounts,omitempty"`
+	Saved    []string `json:"saved_accounts,omitempty"`
+	Disabled []string `json:"saved_accounts_disabled,omitempty"`
 	adgraph.Paths
 	Shortened bool `json:"result_shortened,omitempty"`
 }
@@ -803,7 +815,7 @@ func (t *ToolSet) runADPaths(ctx context.Context, in json.RawMessage, accounts [
 		if a.View == "exposed" {
 			ask = g.Exposed
 		} else if len(q.From) == 0 {
-			q.From, out.Saved = savedADAccounts(g, accounts)
+			q.From, out.Saved, out.Disabled = savedADAccounts(g, accounts)
 		}
 		if out.Paths, err = ask(ctx, q); err != nil {
 			return fail(err)
@@ -813,6 +825,10 @@ func (t *ToolSet) runADPaths(ctx context.Context, in json.RawMessage, accounts [
 			out.Shortened = true
 			if len(out.Saved) > 5 {
 				out.Saved = out.Saved[:len(out.Saved)/2]
+				return true
+			}
+			if len(out.Disabled) > 5 {
+				out.Disabled = out.Disabled[:len(out.Disabled)/2]
 				return true
 			}
 			if len(ways) == 0 {

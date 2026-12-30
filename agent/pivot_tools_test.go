@@ -129,11 +129,11 @@ func TestPivotRoute(t *testing.T) {
 	list := []pivot{{ID: 4, Tunnel: socks(1080, "10.20.0.0/16"), Note: "a"}, {ID: 3, Tunnel: forward(8443, "10.20.0.5:443")}}
 	for _, routed := range []bool{true, false} {
 		resp.TunnelsRouted = routed
-		if got, err := routePivots(ctx, list); err != nil || got != routed {
+		if got, err := routePivots(ctx, list, true); err != nil || got != routed {
 			t.Errorf("routed = %v, %v, want %v", got, err, routed)
 		}
 	}
-	if _, err := routePivots(ctx, nil); err != nil {
+	if _, err := routePivots(ctx, nil, true); err != nil {
 		t.Error(err)
 	}
 	calls := runner.recorded()
@@ -145,11 +145,11 @@ func TestPivotRoute(t *testing.T) {
 		t.Errorf("no tunnels: %v", got)
 	}
 	fail = errors.New("runner down")
-	if _, err := routePivots(ctx, list); !errors.Is(err, fail) {
+	if _, err := routePivots(ctx, list, true); !errors.Is(err, fail) {
 		t.Errorf("err = %v", err)
 	}
 	SetSandboxExecutor(nil)
-	if routed, err := routePivots(ctx, list); routed || err != nil || len(runner.recorded()) != 4 {
+	if routed, err := routePivots(ctx, list, true); routed || err != nil || len(runner.recorded()) != 4 {
 		t.Errorf("without a sandbox: %v, %v, %d calls", routed, err, len(runner.recorded()))
 	}
 }
@@ -408,7 +408,8 @@ func TestPivotToolWiring(t *testing.T) {
 			t.Errorf("%s is no worker tool", name)
 			continue
 		}
-		if !intercept.DeferrableBuiltin(name) || records[name] {
+		// Only a call that changes the list is work to resume.
+		if !intercept.DeferrableBuiltin(name) || records[name] != (name == "list_pivots") {
 			t.Errorf("%s: deferrable %v, only bookkeeping %v", name, intercept.DeferrableBuiltin(name), records[name])
 		}
 		if got := intercept.ExtractTargets(name, []byte(in)); len(got) != 0 {

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1016,6 +1017,238 @@ func TestExecCutOffKeepsTheTunnelList(t *testing.T) {
 			t.Errorf("%s: the list is %q", name, got)
 		}
 	}
+}
+
+// atExecEnd runs hook once, after the command has ended and before the runner knows it.
+type atExecEnd struct {
+	next http.RoundTripper
+	hook atomic.Pointer[func()]
+}
+
+func (a *atExecEnd) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && r.URL.Path == "/exec/exec-1/json" {
+		if hook := a.hook.Swap(nil); hook != nil {
+			(*hook)()
+		}
+	}
+	return a.next.RoundTrip(r)
+}
+
+// A stop, or a new worker, that comes between the end of the command and the change of the list:
+// the call fails, so the list stays the one of the panel.
+func TestExecStoppedBeforeTheTunnelListIsWritten(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	b, _, path := newTunnelBackend(t)
+	end := &atExecEnd{next: b.http.Transport}
+	b.http.Transport = end
+	exec := func(ctx context.Context, list ...Tunnel) (ExecResponse, error) {
+		return b.Exec(ctx, "n1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Tunnels: &list})
+	}
+	if _, err := exec(t.Context(), socksTunnel(1080)); err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range [][]Tunnel{{socksTunnel(1081)}, {}} {
+		for name, stop := range map[string]func(cancel func()) error{
+			"pause":      func(func()) error { return b.Kill(t.Context(), "n1") },
+			"new worker": func(func()) error { b.clearWorkerID(b.tasks["n1"], "worker-n1"); return nil },
+			"cancelled":  func(cancel func()) error { cancel(); return nil },
+		} {
+			ctx, cancel := context.WithCancel(t.Context())
+			hook := func() {
+				if err := stop(cancel); err != nil {
+					t.Error(err)
+				}
+			}
+			end.hook.Store(&hook)
+			resp, err := exec(ctx, list...)
+			cancel()
+			if want := map[bool]error{true: context.Canceled, false: ErrNotFound}[name == "cancelled"]; !errors.Is(err, want) || resp.TunnelsRouted {
+				t.Errorf("%s, %d tunnels: routed %t, %v, want %v", name, len(list), resp.TunnelsRouted, err, want)
+			}
+			if got := routes(t, path); got != "172.25.0.7 socks5:1080" {
+				t.Errorf("%s, %d tunnels: the list is %q", name, len(list), got)
+			}
+			// The panel gives the old list again, which a stopped task takes with its next command.
+			if resp, err := exec(t.Context(), socksTunnel(1080)); err != nil || !resp.TunnelsRouted {
+				t.Fatalf("%s: the next command: routed %t, %v", name, resp.TunnelsRouted, err)
+			}
+		}
+	}
+}
+
+// A stop that comes while the list is written waits for it, so the panel gets the answer that is true.
+// Another command can set up its worker and start meanwhile.
+func TestStopWaitsForTheTunnelList(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	b, f, path := newTunnelBackend(t)
+	exec := func(list ...Tunnel) (ExecResponse, error) {
+		return b.Exec(t.Context(), "n1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Tunnels: &list})
+	}
+	if _, err := exec(socksTunnel(1080)); err != nil {
+		t.Fatal(err)
+	}
+	tc, stopped, writes := b.tasks["n1"], make(chan error, 1), 0
+	f.set("172.25.0.7", func(call int) {
+		writes = call
+		if tc.admitMu.TryLock() {
+			tc.admitMu.Unlock()
+			t.Errorf("write %d: a stop does not wait", call)
+		}
+		if !tc.cleanupMu.TryLock() {
+			t.Errorf("write %d: another command cannot set up its worker", call)
+		} else {
+			tc.cleanupMu.Unlock()
+		}
+		if !tc.admitMu.TryRLock() {
+			t.Errorf("write %d: another command cannot start", call)
+		} else {
+			tc.admitMu.RUnlock()
+		}
+		if call == 2 && !t.Failed() { // after the command
+			go func() { stopped <- b.Kill(context.Background(), "n1") }()
+			for tc.admitMu.TryRLock() { // until the stop waits
+				tc.admitMu.RUnlock()
+				runtime.Gosched()
+			}
+		}
+	})
+	resp, err := exec(socksTunnel(1081))
+	if err != nil || !resp.TunnelsRouted || writes != 2 || routes(t, path) != "172.25.0.7 socks5:1081" {
+		t.Errorf("routed %t, %v, %d writes, the list is %q", resp.TunnelsRouted, err, writes, routes(t, path))
+	}
+	if t.Failed() {
+		return
+	}
+	if err := <-stopped; err != nil {
+		t.Error(err)
+	}
+}
+
+// silentWorkerAddr is a Docker API that does not answer when it is asked for the address of the
+// worker, from the call on that is named.
+type silentWorkerAddr struct {
+	next  http.RoundTripper
+	from  int32
+	calls atomic.Int32
+	asked chan struct{}
+}
+
+func (s *silentWorkerAddr) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err // as a real connection does
+	}
+	if r.URL.Path != "/containers/worker-n1/json" || s.calls.Add(1) < s.from {
+		return s.next.RoundTrip(r)
+	}
+	s.asked <- struct{}{}
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// The question for the address of the worker has no time limit of its own. A stop ends it instead of
+// waiting for Docker, before the command and after it, and the list stays the one of the panel.
+func TestStopEndsTheQuestionForTheWorkerAddress(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	for name, tt := range map[string]struct {
+		from     int32
+		commands int
+		stop     func(*DockerBackend, context.Context, string) error
+	}{
+		"pause before the command":         {1, 1, (*DockerBackend).Kill},
+		"pause after the command":          {2, 1, (*DockerBackend).Kill},
+		"pause with commands in the queue": {1, 4, (*DockerBackend).Kill},
+		"delete":                           {2, 1, (*DockerBackend).Delete},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _, path := newTunnelBackend(t)
+			exec := func(ctx context.Context, port int) (ExecResponse, error) {
+				return b.Exec(ctx, "n1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Tunnels: &[]Tunnel{socksTunnel(port)}})
+			}
+			if _, err := exec(t.Context(), 1080); err != nil {
+				t.Fatal(err)
+			}
+			tc := b.tasks["n1"]
+			silent := &silentWorkerAddr{next: b.http.Transport, from: tt.from, asked: make(chan struct{}, tt.commands)}
+			b.http.Transport = silent
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan error, tt.commands)
+			for range tt.commands {
+				go func() {
+					resp, err := exec(ctx, 1081)
+					if resp.TunnelsRouted {
+						err = errors.New("the list counts as taken")
+					}
+					ended <- err
+				}()
+			}
+			<-silent.asked
+			queued := func() int {
+				tc.listMu.Lock()
+				defer tc.listMu.Unlock()
+				return len(tc.listWrites)
+			}
+			for queued() < tt.commands {
+				runtime.Gosched()
+			}
+			// The cleanup of an earlier worker is no stop.
+			if err := b.deleteTask(t.Context(), "n1", "earlier"); !errors.Is(err, ErrNotFound) {
+				t.Errorf("the cleanup of an earlier worker: %v", err)
+			}
+			select {
+			case err := <-ended:
+				t.Fatalf("the cleanup of an earlier worker ends a command: %v", err)
+			default:
+			}
+			stopped := make(chan error, 1)
+			go func() { stopped <- tt.stop(b, t.Context(), "n1") }()
+			select {
+			case err := <-stopped:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Error("the stop waits for an answer of Docker")
+				cancel()
+				<-stopped
+			}
+			for range tt.commands {
+				if err := <-ended; !errors.Is(err, ErrNotFound) {
+					t.Errorf("the command: %v, want %v", err, ErrNotFound)
+				}
+			}
+			if got := routes(t, path); got != "172.25.0.7 socks5:1080" || queued() != 0 {
+				t.Errorf("the list is %q, %d writes go on", got, queued())
+			}
+			silent.from = 1 << 30
+			if resp, err := exec(t.Context(), 1081); err != nil || !resp.TunnelsRouted || routes(t, path) != "172.25.0.7 socks5:1081" {
+				t.Errorf("the next command: routed %t, %v, the list is %q", resp.TunnelsRouted, err, routes(t, path))
+			}
+		})
+	}
+}
+
+// A write that begins while a stop waits already ends at once.
+func TestStopEndsALateWriteOfTheTunnelList(t *testing.T) {
+	tc := &taskContainers{}
+	tc.admitMu.RLock()
+	locked := make(chan struct{})
+	go func() {
+		tc.lockAdmission()
+		tc.admitMu.Unlock()
+		close(locked)
+	}()
+	for tc.admitMu.TryRLock() { // until the stop waits
+		tc.admitMu.RUnlock()
+		runtime.Gosched()
+	}
+	write, done := tc.untilStop(t.Context())
+	if write.Err() == nil {
+		t.Error("the write goes on")
+	}
+	done()
+	tc.admitMu.RUnlock()
+	<-locked
 }
 
 // The browser of an MCP session uses the same proxy. Its call can be the first one after
