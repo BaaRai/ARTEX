@@ -390,7 +390,11 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     queryKey: listKey,
     queryFn: () =>
       dsl ? api.searchTaskAssets(taskId, dsl, tab, size, page * size) : api.taskAssets(taskId, tab, size, page * size),
-    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === taskId ? previous : undefined),
+    placeholderData: (previous, previousQuery) => {
+      const shown = previousQuery?.queryKey;
+      const shownTab = shown?.[0] === "searchTaskAssets" ? shown[3] : shown?.[2];
+      return shown?.[1] === taskId && shownTab === tab ? previous : undefined;
+    },
     refetchInterval: 10_000,
     ...POLL,
   });
