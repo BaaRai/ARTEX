@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -245,6 +244,7 @@ type Server struct {
 	archiveStoreErr  error
 	archiveMutations archiveMutations // nil uses the manager DB
 	side             *sideQuestionState
+	sideRetentionWG  sync.WaitGroup
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -427,6 +427,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		s.startSideQuestionRetention()
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -698,7 +699,7 @@ func (s *Server) restoreTaskRuntimes() {
 }
 
 // Wait blocks until task and conversation runs (including sandbox cleanup),
-// and the archive worker, have finished, or until ctx ends.
+// and the archive and side-question retention workers, have finished, or until ctx ends.
 func (s *Server) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -712,6 +713,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	go func() {
 		s.conversationWG.Wait()
 		s.archiveWG.Wait()
+		s.sideRetentionWG.Wait()
 		if s.dreamer != nil {
 			s.dreamer.wg.Wait()
 		}
@@ -5276,6 +5278,7 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 	return map[string]any{
 		"traffic_capture":                  s.m.TrafficEnabled(),
 		"traffic_retention_days":           trafficRetentionDays(s.m.pg),
+		"side_question_retention_days":     s.m.pg.SideQuestionRetentionDays(),
 		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"triage_profile_id":                s.triageProfileID(),
 		"triage_min_confidence":            s.triageMinConfidence(),
@@ -5363,8 +5366,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
-		TrafficRetentionDays *int  `json:"traffic_retention_days"`
-		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		TrafficRetentionDays      *int  `json:"traffic_retention_days"`
+		SideQuestionRetentionDays *int  `json:"side_question_retention_days"`
+		LLMRecord                 *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -5412,7 +5416,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "the request body is not valid UTF-8")
 		return
 	}
-	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&req); err != nil {
+	if err := json.Unmarshal(raw, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -5492,6 +5496,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
 		return
 	}
+	if days := req.SideQuestionRetentionDays; days != nil && (*days < 0 || *days > db.MaxSideQuestionRetentionDays) {
+		writeErr(w, 400, fmt.Sprintf("side_question_retention_days must be between 0 and %d", db.MaxSideQuestionRetentionDays))
+		return
+	}
 	if req.Workers != nil && *req.Workers <= 0 {
 		writeErr(w, 400, "workers must be >0")
 		return
@@ -5513,6 +5521,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TrafficRetentionDays != nil {
 		values[settingTrafficRetentionDays] = strconv.Itoa(*req.TrafficRetentionDays)
+	}
+	if req.SideQuestionRetentionDays != nil {
+		values[db.SettingSideQuestionRetentionDays] = strconv.Itoa(*req.SideQuestionRetentionDays)
 	}
 	if req.TriageMinConfidence != nil {
 		values[settingTriageMinConfidence] = strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)
