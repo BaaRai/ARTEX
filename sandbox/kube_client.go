@@ -75,13 +75,27 @@ func newKubeClient(apiServer, tokenPath, caPath, namespace string, allowPlainHTT
 	}, nil
 }
 
-func (c *kubeClient) token() (string, error) {
-	raw, err := os.ReadFile(c.tokenPath)
-	if err != nil {
-		return "", fmt.Errorf("%w: read service account token: %v", ErrDockerUnavailable, err)
-	}
-	return strings.TrimSpace(string(raw)), nil
-}
+ func (c *kubeClient) token() (string, error) {
+    raw, err := os.ReadFile(c.tokenPath)
+    if err != nil {
+        return "", fmt.Errorf(
+            "%w: read service account token: %v",
+            ErrDockerUnavailable,
+            err,
+        )
+    }
+
+    token := strings.TrimSpace(string(raw))
+
+    if token == "" {
+        return "", fmt.Errorf(
+            "%w: service account token is empty",
+            ErrDockerUnavailable,
+        )
+    }
+
+    return token, nil
+ }
 
 // kubeAPIError carries the HTTP status and the metav1.Status reason of a failed
 // API call. The response body is never forwarded: it can echo object specs or
