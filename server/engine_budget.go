@@ -14,7 +14,9 @@ import (
 )
 
 // Hierarchical run budgets (agent/budget.go), off unless an ARTEX_*_BUDGET_* env
-// var is set. Every helper here is a no-op when budgetFor returns nil.
+// var is set or the task has its own budget. A task-level budget alone turns
+// enforcement on even when every server default is zero. Every helper here is a
+// no-op when budgetFor returns nil.
 
 const profilePricingCacheTTL = 30 * time.Second
 

@@ -115,13 +115,13 @@ func WrapupMargin(task Budget) Budget {
 		if capacity == Unlimited {
 			return 0
 		}
-		return max(capacity*BudgetMarginPercent/100, floor)
+		return max(marginPercent(capacity), floor)
 	}
 	costMargin := func(capacity, floor int64) int64 {
 		if capacity == Unlimited {
 			return 0
 		}
-		pct := (capacity/100)*BudgetMarginPercent + (capacity%100)*BudgetMarginPercent/100
+		pct := marginPercent(capacity)
 		margin := max(pct, floor)
 		if half := capacity / 2; half > 0 && margin > half {
 			margin = half
@@ -135,6 +135,12 @@ func WrapupMargin(task Budget) Budget {
 		Turns:      m(task.Turns, BudgetMarginMinTurns),
 		CostMicros: costMargin(task.CostMicros, BudgetMarginMinCostMicros),
 	}
+}
+
+// marginPercent returns BudgetMarginPercent of capacity without overflowing
+// for capacities near MaxInt64, which a task-level budget can reach.
+func marginPercent(capacity int64) int64 {
+	return (capacity/100)*BudgetMarginPercent + (capacity%100)*BudgetMarginPercent/100
 }
 
 // BudgetTokens computes the budgeted token count for one LLM call under

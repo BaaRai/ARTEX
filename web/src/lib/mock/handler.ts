@@ -1612,6 +1612,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const created: Task & { target_gate_opt_out?: boolean } = {
       id,
       name: String(b.name ?? ""),
+      // Echo the profile so api.createTask can confirm a heavy create.
+      worker_memory_profile: b.worker_memory_profile === "heavy" ? "heavy" : undefined,
       category_id: category?.id,
       category_name: category?.name,
       description: String(b.description ?? "New task"),

@@ -44,6 +44,7 @@ func testBudgetLedger(t *testing.T, e *Engine, id string) *agent.BudgetLedger {
 }
 
 func TestTaskBudgetRespectsServerCaps(t *testing.T) {
+	clearBudgetEnv(t)
 	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
 	t.Setenv("ARTEX_TASK_BUDGET_TURNS", "100")
 	for _, tc := range []struct {
