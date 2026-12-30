@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
@@ -222,12 +223,32 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		env.wrap("task_brief", string(dbBytes))
 }
 
+const (
+	taskBriefCacheTTL = 15 * time.Second
+	taskBriefBurstMax = 3 // calls per cache window before rate-limiting
+)
+
 func (t *ToolSet) taskBriefTool() actool.CoreTool {
 	return readTool("task_brief",
-		"Read a compact task coordination summary: active goals, open/running intents and holders, live host lease_status, open hypotheses and capabilities, and the latest 5 facts and findings with ids and one-line summaries. Use this instead of reading peer worker traces to coordinate.",
+		"Read a compact task coordination summary: active goals, open/running intents and holders, live host lease_status, open hypotheses and capabilities, and the latest 5 facts and findings with ids and one-line summaries. Use this instead of reading peer worker traces to coordinate. Call at most once per planning round / work step and act on the result; repeated identical calls are rate-limited.",
 		obj(map[string]any{}),
 		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
-			return jsonResult(t.taskBriefData(ctx))
+			now := time.Now()
+			t.briefMu.Lock()
+			defer t.briefMu.Unlock()
+			if t.briefCache != nil && now.Sub(t.briefCachedAt) < taskBriefCacheTTL {
+				t.briefBurstN++
+				if t.briefBurstN > taskBriefBurstMax {
+					return actool.Errorf("task_brief rate-limited: you already have the current brief (cached <15s). Do NOT call task_brief again this round; act on the brief you have (dispatch/steer/prove) or end your turn."), nil
+				}
+				return jsonResult(*t.briefCache)
+			}
+			brief := t.taskBriefData(ctx)
+			t.briefCache = &brief
+			t.briefCachedAt = now
+			t.briefBurstN = 1
+			t.briefBurstFrom = now
+			return jsonResult(brief)
 		})
 }
 
