@@ -1975,6 +1975,29 @@ func capsFingerprint(rate ratecap.RateCap, mutation ratecap.MutationCap) string 
 	return s
 }
 
+// enforceRunCaps applies a request's optional run caps under the run's retention
+// rule, shared by the Docker and Kubernetes panel-dial paths. A nil request cap
+// leaves the current cap unchanged, so an older panel that omits the fields can
+// never drop a cap the run already holds; a present cap may hold or tighten, but
+// an attempt to loosen or drop a live cap is refused and nothing is changed. It
+// returns the caps to store on the task before the proxy is rendered.
+func enforceRunCaps(taskID string, curRate ratecap.RateCap, curMutation ratecap.MutationCap, reqRate *ratecap.RateCap, reqMutation *ratecap.MutationCap) (ratecap.RateCap, ratecap.MutationCap, error) {
+	newRate, newMutation := curRate, curMutation
+	if reqRate != nil {
+		if !curRate.Off() && reqRate.LooserThan(curRate) {
+			return curRate, curMutation, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
+		newRate = *reqRate
+	}
+	if reqMutation != nil {
+		if !curMutation.Off() && reqMutation.LooserThan(curMutation) {
+			return curRate, curMutation, fmt.Errorf("%w: the mutation cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
+		newMutation = *reqMutation
+	}
+	return newRate, newMutation, nil
+}
+
 func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
@@ -2675,6 +2698,16 @@ func (b *DockerBackend) EnsureEgressDial(ctx context.Context, taskID string, req
 	if err := ctx.Err(); err != nil {
 		return EgressDialResponse{}, err
 	}
+	// Apply the run's caps before any state change or the proxy render below, so
+	// a dial that is the first request for a capped task brings the proxy up
+	// capped and a refused loosening mutates nothing. The caps ride on tc and
+	// enter the fingerprint through capsFingerprint, so the rendered proxy reads
+	// them from its environment.
+	newRate, newMutation, err := enforceRunCaps(tc.taskID, tc.rateCap, tc.mutationCap, req.RateCap, req.MutationCap)
+	if err != nil {
+		return EgressDialResponse{}, err
+	}
+	tc.rateCap, tc.mutationCap = newRate, newMutation
 	if req.Capture != nil && b.cfg.CaptureUpstream != "" {
 		if err := b.writeCaptureCA(tc.taskID, req.Capture.CACertPEM); err != nil {
 			return EgressDialResponse{}, fmt.Errorf("write capture CA: %w", err)

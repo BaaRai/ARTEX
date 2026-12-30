@@ -382,6 +382,14 @@ type EgressDialRequest struct {
 	ScopeCIDRs   []string     `json:"scope_cidrs,omitempty"`
 	DenyRules    []DenyRule   `json:"deny_rules,omitempty"`
 	Capture      *ExecCapture `json:"capture,omitempty"`
+	// RateCap and MutationCap are the run's enforced caps, same source and rules
+	// as on ExecRequest. The panel sends them on every dial so a dial that is the
+	// first request to render the task's proxy brings it up capped, instead of
+	// leaving an uncapped window until the first exec. A nil field leaves a cap
+	// the task already holds unchanged (an older panel that omits them cannot
+	// drop a live cap); a present field may hold or tighten but never loosen.
+	RateCap     *ratecap.RateCap     `json:"rate_cap,omitempty"`
+	MutationCap *ratecap.MutationCap `json:"mutation_cap,omitempty"`
 }
 
 // EgressDialResponse is the response body for POST /v1/tasks/{id}/egress-dial.

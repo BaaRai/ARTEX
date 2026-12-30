@@ -1686,6 +1686,14 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 	if captureOn {
 		captureToken = state.token
 	}
+	// Apply the run's caps before the fingerprint and the pod render, so a dial
+	// that is the first request for a capped task renders a pod whose proxy reads
+	// the caps from its environment, and a refused loosening changes nothing.
+	newRate, newMutation, err := enforceRunCaps(taskID, kt.rateCap, kt.mutationCap, req.RateCap, req.MutationCap)
+	if err != nil {
+		return EgressDialResponse{}, err
+	}
+	kt.rateCap, kt.mutationCap = newRate, newMutation
 	rawScope := scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken

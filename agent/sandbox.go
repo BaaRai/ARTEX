@@ -205,6 +205,15 @@ func egressDialPolicyFingerprint(req sandbox.EgressDialRequest) string {
 		b.WriteByte('|')
 		b.WriteString(hex.EncodeToString(sum[:]))
 	}
+	// The caps are part of the policy: a cap that gains or tightens must not be
+	// served a proxy address cached from before it, so a changed cap busts the
+	// cache and forces a fresh dial that renders the proxy capped.
+	if req.RateCap != nil {
+		b.WriteString("|rate=" + req.RateCap.Fingerprint())
+	}
+	if req.MutationCap != nil {
+		b.WriteString("|mutation=" + req.MutationCap.Fingerprint())
+	}
 	return b.String()
 }
 
@@ -235,6 +244,8 @@ func (ex *SandboxExecutor) resolveEgressDial(ctx context.Context, info SandboxRu
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      sandboxCapture(ex),
+		RateCap:      info.RateCap,
+		MutationCap:  info.MutationCap,
 	}
 	fp := egressDialPolicyFingerprint(req)
 
