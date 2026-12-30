@@ -280,14 +280,30 @@ function mockSkillFileList(skill: string): string[] {
   return [...(mockSkillFiles.get(skill)?.keys() ?? [])].sort((a, b) => (key(a) < key(b) ? -1 : 1));
 }
 
-// The rules of skillRelPath on the server that a typed name can break.
-function mockCheckSkillPath(path: string): void {
-  if (!path) throw new ApiError("invalid path: empty or too long", 400);
-  const illegal = [...path].find((char) => '\\%#?*:"<>|'.includes(char));
-  if (illegal) throw new ApiError(`invalid path: illegal character '${illegal === "\\" ? "\\\\" : illegal}'`, 400);
-  if (path.includes("..")) throw new ApiError("invalid path: '..' not allowed", 400);
-  if (path.startsWith("/") || path.includes("//"))
-    throw new ApiError("invalid path: must be relative with no empty segments", 400);
+// Splits a path by the rules of skillRelPath on the server, so that "./a" is "a". The
+// server refuses some visible characters, and all that look like nothing or a space.
+function mockSkillSegments(path: string): string[] {
+  const invalid = (reason: string) => new ApiError(`invalid path${reason}`, 400);
+  if (!path || new TextEncoder().encode(path).length > 512) throw invalid(": empty or too long");
+  const illegal = [...path].find(
+    (char) => /[\\%#?*:"<>|\ufffd\p{Cf}\p{Co}\p{Cs}]|(?! )\p{White_Space}/u.test(char) || char < " " || char === "\x7f",
+  );
+  if (illegal) throw invalid(`: illegal character ${mockQuoteChar(illegal)}`);
+  if (path.includes("..")) throw invalid(": '..' not allowed");
+  if (path.startsWith("/") || path.includes("//")) throw invalid(": must be relative with no empty segments");
+  const segments = path.split("/").filter((segment) => segment && segment !== ".");
+  if (segments.length === 0) throw invalid("");
+  return segments;
+}
+
+// An invisible character is shown by its number, as in Go.
+function mockQuoteChar(char: string): string {
+  if (char === "\\") return "'\\\\'";
+  if (/[!-~\ufffd]/.test(char)) return `'${char}'`;
+  const code = char.codePointAt(0) ?? 0;
+  if (code < 0x80) return `'\\x${code.toString(16).padStart(2, "0")}'`;
+  if (code > 0xffff) return `'\\U${code.toString(16).padStart(8, "0")}'`;
+  return `'\\u${code.toString(16).padStart(4, "0")}'`;
 }
 
 // /skills/{name}/files, /skills/{name}/files/{file...} and /skills/{name}/dirs
@@ -295,16 +311,13 @@ function mockSkillPath(m: string, seg: string[], b: Record<string, unknown>): un
   const files = mockSkillFiles.get(seg[1]);
   if (!files) throw new ApiError("skill not found", 404);
   if (seg[2] === "dirs") {
-    const path = String(b.path ?? "");
-    mockCheckSkillPath(path);
-    const folder = path.split("/").filter(Boolean);
+    const folder = mockSkillSegments(String(b.path ?? ""));
     mockMakeSkillFolder(files, folder);
     return { dir: folder.join("/") };
   }
-  const segments = seg.slice(3).map(decodeURIComponent);
-  if (segments.length === 0) return { files: mockSkillFileList(seg[1]) };
+  if (seg.length === 3) return { files: mockSkillFileList(seg[1]) };
+  const segments = mockSkillSegments(seg.slice(3).map(decodeURIComponent).join("/"));
   const file = segments.join("/");
-  mockCheckSkillPath(file);
   if (m === "PUT") {
     if (b.create && b.content) throw new ApiError("create makes an empty file, save the content afterwards", 400);
     if (files.has(`${file}/`) || (b.create && files.has(file))) throw new ApiError("file already exists", 409);

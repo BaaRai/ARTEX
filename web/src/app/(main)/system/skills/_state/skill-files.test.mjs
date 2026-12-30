@@ -41,6 +41,7 @@ test("skill file requests carry the whole file name", async (t) => {
 const mock = (method, path, body) => mockHandle(method, path, body && JSON.stringify(body));
 const mockFile = (method, file, body) => mock(method, `/skills/api-recon/files/${file}`, body);
 const create = { content: "", create: true };
+const longest = `${`${"é".repeat(63)}/`.repeat(4)}name`; // 512 bytes
 const refused = (status, message) => ({ name: "ApiError", status, message });
 
 // The page reads the files from the list of skills, so both lists must agree.
@@ -122,6 +123,10 @@ test("the mock refuses characters in names that the server refuses", async () =>
     "50%.txt": "illegal character '%'",
     "a\\b.txt": "illegal character '\\\\'",
     "v1..2.txt": "'..' not allowed",
+    "a\u00a0b.txt": "illegal character '\\u00a0'",
+    "a\u200bb.txt": "illegal character '\\u200b'",
+    "a\u001bb.txt": "illegal character '\\x1b'",
+    [`${longest}a`]: "empty or too long",
   };
   const refusals = Object.entries(names).flatMap(([name, message]) => {
     const invalid = refused(400, `invalid path: ${message}`);
@@ -134,7 +139,22 @@ test("the mock refuses characters in names that the server refuses", async () =>
     ];
   });
   await Promise.all(refusals);
+  await assert.rejects(mock("POST", "/skills/api-recon/dirs", { path: "./" }), refused(400, "invalid path"));
   const text = { content: "text", create: true };
   await assert.rejects(mockFile("PUT", "a.txt", text), { status: 400, message: /^create makes an empty file/ });
+  assert.deepEqual(await mockFiles(), before);
+});
+
+test("the mock treats ./a and a as the same path, up to the length that the server allows", async () => {
+  const before = await mockFiles();
+  await assert.rejects(mockFile("PUT", "./SKILL.md", create), refused(409, "file already exists"));
+  assert.deepEqual(await mock("POST", "/skills/api-recon/dirs", { path: "./docs/./a/" }), { dir: "docs/a" });
+  await mockFile("PUT", "docs/./b.txt", { content: "saved" });
+  assert.deepEqual(await mockFile("GET", "./docs/b.txt"), { content: "saved", file: "docs/b.txt" });
+  assert.deepEqual(await mockFile("DELETE", "./docs"), { deleted: "docs" });
+
+  await mockFile("PUT", encodeURIComponent(longest), create);
+  assert.ok((await mockFiles()).includes(longest));
+  await mockFile("DELETE", encodeURIComponent(longest.split("/")[0]));
   assert.deepEqual(await mockFiles(), before);
 });
