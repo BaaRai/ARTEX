@@ -332,7 +332,7 @@ func TestDNSListenerRejectsUnknownAndOutOfZoneWithoutMutatingStore(t *testing.T)
 		"notatoken.oob.example.test",                            // non-token label in zone
 		"oob.example.test",                                      // bare zone apex
 		DNSToken(p.Token) + ".other.example.test",               // valid token but wrong zone
-		"example.com", // unrelated domain
+		"example.com",                                           // unrelated domain
 	}
 	for i, qname := range queries {
 		replyUDP := parseTestDNSReply(t, sendUDPQuery(t, dl.Addr(), buildTestDNSQuery(uint16(0x6000+i), qname, dnsTypeA, dnsClassIN)))
