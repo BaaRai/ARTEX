@@ -1593,7 +1593,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       ids: text ? mockTasks.filter((task) => foldText(task.goal).includes(text)).map((task) => task.id) : [],
     };
   }
-  if (path === "/tasks" && m === "POST") {
+  if ((path === "/tasks" || path === "/tasks/with-budget") && m === "POST") {
     let suffix = 1;
     while (mockTasks.some((item) => item.id === `t-new-${suffix}`)) suffix++;
     const id = `t-new-${suffix}`;
@@ -1612,6 +1612,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const created: Task & { target_gate_opt_out?: boolean } = {
       id,
       name: String(b.name ?? ""),
+      budget_tokens: Number(b.budget_tokens ?? 0),
+      budget_turns: Number(b.budget_turns ?? 0),
+      // Echo the profile so api.createTask can confirm a heavy create.
+      worker_memory_profile: b.worker_memory_profile === "heavy" ? "heavy" : undefined,
       category_id: category?.id,
       category_name: category?.name,
       description: String(b.description ?? "New task"),

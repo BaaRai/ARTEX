@@ -170,7 +170,11 @@ import {
   concurrencySettingsDialogReducer,
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
-import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
+import {
+  createTaskSheetReducer,
+  initialCreateTaskSheetState,
+  parseBudgetInput,
+} from "./_state/create-task-sheet.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 import { loadWorkerMemoryProfiles } from "./_state/worker-memory-profiles";
@@ -3476,6 +3480,8 @@ function CreateTaskSheet({
     llmProfileIDs,
     llmRotate,
     timeoutMin,
+    budgetTokens,
+    budgetTurns,
     heartbeatMin,
     seedFirstIntent,
     coverageEnabled,
@@ -3572,6 +3578,12 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
+    const budgetTok = parseBudgetInput(budgetTokens);
+    const budgetTrn = parseBudgetInput(budgetTurns);
+    if (budgetTok === null || budgetTrn === null) {
+      toast.error(t("Budgets must be whole numbers of 0 or more. Leave a field blank to use the server default."));
+      return;
+    }
     dispatch({ type: "request/started", key: "create" });
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3586,6 +3598,8 @@ function CreateTaskSheet({
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
+        budgetTokens: budgetTok,
+        budgetTurns: budgetTrn,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
@@ -3901,6 +3915,38 @@ function CreateTaskSheet({
                   <p className="text-muted-foreground text-xs">
                     {t(
                       "When the time is up, a graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) and the task enters the timeout terminal state.",
+                    )}
+                  </p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="budget-tokens">{t("Token budget (optional)")}</Label>
+                  <Input
+                    id="budget-tokens"
+                    type="text"
+                    inputMode="numeric"
+                    className="w-40"
+                    placeholder={t("Server default")}
+                    value={budgetTokens}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTokens: e.target.value } })}
+                  />
+                  <Label htmlFor="budget-turns">{t("Turn budget (optional)")}</Label>
+                  <Input
+                    id="budget-turns"
+                    type="text"
+                    inputMode="numeric"
+                    className="w-40"
+                    placeholder={t("Server default")}
+                    value={budgetTurns}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTurns: e.target.value } })}
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.",
+                    )}
+                  </p>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "Budgets under 50,000 tokens or 10 turns normally start no worker; useful runs need considerably more.",
                     )}
                   </p>
                 </div>

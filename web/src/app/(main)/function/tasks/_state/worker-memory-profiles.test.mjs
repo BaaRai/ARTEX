@@ -211,3 +211,22 @@ test("an unreadable or invalid 2xx task response warns before retrying without a
     "/api/tasks",
   ]);
 });
+
+test("createTask sends a budgeted task to its own route, heavy or not", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push([url, body]);
+    return Response.json({ id: String(requests.length), worker_memory_profile: body.worker_memory_profile });
+  });
+  await api.createTask({ description: "example", goal: "example", budgetTokens: 1000 });
+  await api.createTask({ description: "example", goal: "example", budgetTurns: 5, workerMemoryProfile: "heavy" });
+  await api.createTask({ description: "example", goal: "example", budgetTokens: 0, budgetTurns: 0 });
+  assert.deepEqual(
+    requests.map(([url]) => url),
+    ["/api/tasks/with-budget", "/api/tasks/with-budget", "/api/tasks"],
+  );
+  assert.equal(requests[0][1].budget_tokens, 1000);
+  assert.equal(requests[1][1].budget_turns, 5);
+  assert.equal(requests[1][1].worker_memory_profile, "heavy");
+});

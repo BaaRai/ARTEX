@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -764,5 +765,17 @@ func TestBudgetLedgerCacheFactorAccounting(t *testing.T) {
 	// No budget returns nil even with custom cache factor.
 	if NewBudgetLedgerWithCacheFactor(NewBudget(0, 0), NewBudget(0, 0), 0.1) != nil {
 		t.Fatal("expected nil ledger when no budget is configured")
+	}
+}
+
+func TestWrapupMarginDoesNotOverflowLargeTaskBudgets(t *testing.T) {
+	const big int64 = 2_000_000_000_000_000_000
+	got := WrapupMargin(NewBudget(big, big))
+	if want := big / 100 * BudgetMarginPercent; got.Tokens != want || got.Turns != want {
+		t.Fatalf("WrapupMargin(%d) = tokens %d, turns %d; want %d", big, got.Tokens, got.Turns, want)
+	}
+	top := int64(math.MaxInt64 - 1)
+	if got := WrapupMargin(NewBudget(top, top)); got.Tokens <= 0 || got.Tokens > top || got.Turns <= 0 || got.Turns > top {
+		t.Fatalf("WrapupMargin(%d) = %+v; want a positive margin within the budget", top, got)
 	}
 }
