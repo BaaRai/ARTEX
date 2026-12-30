@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -184,5 +185,106 @@ func TestEgressProxyProcessUsesTheUpstreamProxy(t *testing.T) {
 	_ = cmd.Wait()
 	if s := out.String(); !strings.Contains(s, "upstream_proxy=true") || strings.Contains(s, "s3cr3t") || strings.Contains(s, upstream.Addr().String()) {
 		t.Errorf("output of the process:\n%s", s)
+	}
+}
+
+func TestInvalidPanelDialTokenEndsTheProcess(t *testing.T) {
+	for _, env := range [][]string{
+		{sandbox.EnvPanelDialPort + "=3130", sandbox.EnvPanelDialToken + "="},
+		{sandbox.EnvPanelDialPort + "=3130", sandbox.EnvPanelDialToken + "=too-short"},
+		{sandbox.EnvPanelDialToken + "=NOTHEX012345678901234567890123456789"},
+	} {
+		cmd, _ := proxyCommand(t, env...)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState.ExitCode() != 1 {
+			t.Errorf("%v: %v, want exit status 1 (out=%q)", env, err, string(out))
+		}
+	}
+}
+
+func TestEgressProxyProcessServesAuthenticatedPanelDial(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, panelPort, _ := net.SplitHostPort(ln.Addr().String())
+	_ = ln.Close()
+
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	go func() {
+		for {
+			c, err := target.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 256)
+				_, _ = conn.Read(buf)
+				_, _ = io.WriteString(conn, "PANEL-DIAL-BINARY-OK")
+			}(c)
+		}
+	}()
+
+	logPath := filepath.Join(t.TempDir(), "egress.jsonl")
+	token := strings.Repeat("0123456789abcdef", 4)
+	wrong := strings.Repeat("fedcba9876543210", 4)
+	cmd, _ := proxyCommand(t,
+		"ARTEX_EGRESS_LOG_PATH="+logPath,
+		sandbox.EnvPanelDialPort+"="+panelPort,
+		sandbox.EnvPanelDialToken+"="+token,
+	)
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	panelAddr := "127.0.0.1:" + panelPort
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		c, derr := net.DialTimeout("tcp", panelAddr, 500*time.Millisecond)
+		if derr == nil {
+			_ = c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("panel dial listener %s did not start: %v\noutput:\n%s", panelAddr, derr, out.String())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if _, err := sandbox.DialPanelProxy(context.Background(), panelAddr, wrong, "rawhttp", target.Addr().String()); !errors.Is(err, sandbox.ErrPanelDialAuth) {
+		t.Fatalf("wrong token err = %v, want ErrPanelDialAuth", err)
+	}
+	conn, err := sandbox.DialPanelProxy(context.Background(), panelAddr, token, "rawhttp", target.Addr().String())
+	if err != nil {
+		t.Fatalf("DialPanelProxy: %v", err)
+	}
+	_, _ = io.WriteString(conn, "HELLO")
+	got, err := io.ReadAll(conn)
+	_ = conn.Close()
+	if err != nil || string(got) != "PANEL-DIAL-BINARY-OK" {
+		t.Fatalf("reply = %q, err = %v, want PANEL-DIAL-BINARY-OK", string(got), err)
+	}
+
+	logDeadline := time.Now().Add(3 * time.Second)
+	for {
+		raw, _ := os.ReadFile(logPath)
+		if strings.Contains(string(raw), `"protocol":"panel-rawhttp"`) && strings.Contains(string(raw), `"decision":"allow"`) {
+			break
+		}
+		if time.Now().After(logDeadline) {
+			t.Fatalf("egress.jsonl missing panel-rawhttp allow entry: %s", string(raw))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

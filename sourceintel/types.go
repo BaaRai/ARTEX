@@ -700,6 +700,12 @@ func normalizeRoutePath(raw string) string {
 	if p == "" {
 		return "/"
 	}
+	// The ? of an optional parameter does not start a query string.
+	p = reOptionalBraces.ReplaceAllString(p, "{$1}")
+	// A match takes the slash that starts the next one, so /:a?/:b? needs two passes.
+	for range 2 {
+		p = reOptionalColon.ReplaceAllString(p, "$1$2")
+	}
 	// Strip query string or fragment if someone passed a route template with one.
 	if i := strings.IndexAny(p, "?#"); i >= 0 {
 		p = p[:i]

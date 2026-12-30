@@ -424,11 +424,14 @@ jobs:
       - run: bash scripts/test-backup-env.sh
       - run: bash scripts/test-rotate-secrets.sh
       - run: bash scripts/test-reset-password.sh
+      - run: bash scripts/test-reset-password-env.sh
       - run: bash scripts/test-extract-changelog-section.sh
       # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
       - run: bash scripts/test-start-sh.sh
       - run: bash scripts/test-build-packaging.sh
       - run: bash scripts/test-docker-sock.sh
+      - run: shellcheck -S warning scripts/docker-memory-lab.sh scripts/test-docker-memory-lab.sh
+      - run: bash scripts/test-docker-memory-lab.sh
       - run: bash scripts/test-runner-token.sh
       - run: shellcheck -S warning scripts/test-backup-publication.sh
       - run: bash scripts/test-backup-publication.sh
@@ -620,4 +623,5 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
       - run: python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
+      - run: python3 -m unittest discover -s skills/greybox-source/scripts -p 'test_*.py' -v
       - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v

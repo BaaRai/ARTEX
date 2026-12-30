@@ -184,6 +184,11 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 	if st := t.oob.Load(); st != nil {
 		cacheKey += "|oob:" + strconv.FormatUint(st.Generation(), 10)
 	}
+	if v := t.Sessions(); v != nil {
+		if gen := v.Generation(); gen != 0 {
+			cacheKey += "|sess:" + strconv.FormatUint(gen, 10)
+		}
+	}
 
 	t.sigCacheMu.Lock()
 	cacheGen := t.sigCacheGen
@@ -268,7 +273,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	if st := t.oob.Load(); st != nil {
 		oobSignals = oobPassiveSignals(st, taskIDs, hostName, port, includeSub, displayHost)
 	}
-	fold := foldSignalRows(parsed, displayHost, port, timedOut, oobSignals)
+	fold := foldSignalRows(parsed, displayHost, port, timedOut, oobSignals, t.Sessions())
 	signals := fold.signals
 	var marks map[string]string
 	var baselineHosts map[string]bool

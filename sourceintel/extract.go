@@ -460,7 +460,11 @@ var (
 	reJavaPathAttrVal = regexp.MustCompile(`(?:path|value)\s*=\s*(?:\{\s*)?"([^"]*)"`)
 
 	// PHP: Laravel / Slim Route::verb.
-	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
+	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
+	// Route::match(['get', 'post'], '/path', ...): the methods come first.
+	rePHPMatchRoute = regexp.MustCompile(`\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|["'][^"']*["'])\s*,\s*["']([^"']+)["']([^;\n]*)`)
+	// A comment, or a quoted string with the => that makes it an array key.
+	rePHPMethodToken = regexp.MustCompile(`/\*.*?(?:\*/|$)|["']([^"']*)["'](\s*=>)?`)
 	// [UserController::class, 'show']
 	rePHPAction = regexp.MustCompile(`\[\s*(?:\w*\\)*(\w+)::class\s*,\s*["'](\w+)["']\s*\]`)
 	// 'UserController@show'
@@ -476,6 +480,11 @@ var (
 	reParamAngle    = regexp.MustCompile(`<(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)>`)
 	reParamBrackets = regexp.MustCompile(`\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]|\[([A-Za-z_][A-Za-z0-9_]*)\]`)
 	reParamNamedRe  = regexp.MustCompile(`\(\?P<([A-Za-z_][A-Za-z0-9_]*)>`)
+
+	// Optional parameters: {id?} in Laravel and ASP.NET, :id? in Express.
+	reOptionalBraces = regexp.MustCompile(`\{([^{}?]+)\?\}`)
+	// The colon must start a segment: the ? in /urn:note?/x is a query.
+	reOptionalColon = regexp.MustCompile(`((?:^|/):[A-Za-z_][A-Za-z0-9_]*(?:\([^()]*\))?)\?(/|$)`)
 
 	// Auth classification heuristics.
 	reAuthProtected = regexp.MustCompile(`(?i)\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|@secured|@rolesallowed|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)\b`)
@@ -1339,7 +1348,21 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if m := rePHPRoute.FindStringSubmatch(line); m != nil {
+		var methods []string
+		m := rePHPRoute.FindStringSubmatch(line)
+		if m != nil {
+			methods = []string{m[1]}
+		} else if m = rePHPMatchRoute.FindStringSubmatch(line); m != nil {
+			for _, w := range rePHPMethodToken.FindAllStringSubmatch(m[1], -1) {
+				if w[1] != "" && w[2] == "" {
+					methods = append(methods, w[1])
+				}
+			}
+			if len(methods) == 0 { // a constant or a variable
+				methods = []string{"any"}
+			}
+		}
+		if m != nil {
 			rpath := normalizeRoutePath(m[2])
 			ctx := phpRouteAuthContext(lines, i)
 			handler := extractLastHandlerArg(m[3])
@@ -1350,14 +1373,17 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 			} else if a == nil {
 				handler = inlineHandler(handler, m[3])
 			}
-			routes = append(routes, SourceRoute{
-				Method:   normalizeHTTPMethod(m[1]),
-				Path:     rpath,
-				File:     relPath,
-				Line:     i + 1,
-				Handler:  handler,
-				AuthHint: classifyAuthHint(rpath, ctx),
-			})
+			authHint := classifyAuthHint(rpath, ctx)
+			for _, method := range methods {
+				routes = append(routes, SourceRoute{
+					Method:   normalizeHTTPMethod(method),
+					Path:     rpath,
+					File:     relPath,
+					Line:     i + 1,
+					Handler:  handler,
+					AuthHint: authHint,
+				})
+			}
 		}
 	}
 	return routes
