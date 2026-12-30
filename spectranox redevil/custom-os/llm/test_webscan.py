@@ -488,6 +488,46 @@ def test_profile_scans_secrets_in_body_and_scripts():
     assert all(g["evidence_id"] for g in profile["security_gaps"])
 
 
+def test_analyze_tls_weaknesses():
+    f = ws.analyze_tls({"not_after": "Jan 01 00:00:00 2020 GMT",
+                        "signature_algorithm": "sha1WithRSAEncryption",
+                        "key_size": 1024, "protocol": "TLSv1.0"}, "example.com")
+    titles = " ".join(x["title"] for x in f)
+    assert "expired" in titles
+    assert "Weak certificate signature" in titles
+    assert "Weak certificate key size" in titles
+    assert "Old TLS protocol" in titles
+    assert all(x["owasp"] == "A02" for x in f)
+
+
+def test_analyze_tls_healthy_cert_quiet():
+    from datetime import datetime, timezone, timedelta
+    future = (datetime.now(timezone.utc) + timedelta(days=200)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    f = ws.analyze_tls({"not_after": future, "signature_algorithm": "sha256WithRSA",
+                        "key_size": 2048, "protocol": "TLSv1.3", "issuer": "R3", "subject": "example.com"}, "x")
+    assert f == []
+
+
+def test_analyze_email_auth():
+    f = ws.analyze_email_auth({"txt": ["some=thing"], "caa": []}, "example.com")
+    titles = {x["title"] for x in f}
+    assert "No SPF record" in titles and "No DMARC record" in titles and "No CAA record" in titles
+    f2 = ws.analyze_email_auth({"txt": ["v=spf1 include:_spf.google.com +all",
+                                        "v=DMARC1; p=reject"], "caa": ["0 issue letsencrypt.org"]}, "x")
+    assert any("+all" in x["title"] for x in f2)
+    assert not any(x["title"] in ("No SPF record", "No DMARC record", "No CAA record") for x in f2)
+
+
+def test_analyze_cors_and_clickjacking():
+    f = ws.analyze_cors_and_clickjacking(
+        {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Credentials": "true"}, "x")
+    assert any("credentials" in x["title"] for x in f)
+    assert any("clickjacking" in x["title"].lower() for x in f)
+    clean = ws.analyze_cors_and_clickjacking(
+        {"X-Frame-Options": "DENY", "Access-Control-Allow-Origin": "https://trusted.example"}, "x")
+    assert clean == []
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(

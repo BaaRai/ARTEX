@@ -1210,6 +1210,138 @@ def analyze_headers(headers: dict[str, str] | None) -> dict[str, Any]:
     return {"all": low, "security_present": present, "security_missing": missing, "version_leaks": leaks}
 
 
+def _parse_cert_date(value: Any) -> "datetime | None":
+    from datetime import datetime as _dt
+    if not value:
+        return None
+    s = str(value).strip()
+    for fmt in ("%b %d %H:%M:%S %Y %Z", "%b %d %H:%M:%S %Y GMT", "%Y-%m-%dT%H:%M:%S%z",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            d = _dt.strptime(s.replace("Z", "+0000") if fmt.endswith("%z") else s, fmt)
+            return d
+        except ValueError:
+            continue
+    return None
+
+
+def analyze_tls(cert: dict[str, Any], target: str = "") -> list[dict[str, Any]]:
+    """Read a certificate for the common transport weaknesses. Tolerant of the differing field
+    names certificate readers use."""
+    if not isinstance(cert, dict):
+        return []
+    from datetime import datetime, timezone
+    out: list[dict[str, Any]] = []
+    g = lambda *ks: next((cert[k] for k in ks if cert.get(k) not in (None, "")), "")  # noqa: E731
+    not_after = _parse_cert_date(g("not_after", "notAfter", "expires", "valid_until"))
+    now = datetime.now(timezone.utc)
+    if not_after is not None:
+        if not_after.tzinfo is None:
+            not_after = not_after.replace(tzinfo=timezone.utc)
+        days = (not_after - now).days
+        if days < 0:
+            out.append(new_finding(title="TLS certificate has expired", severity="high", tool="tls",
+                       target=target, owasp="A02", description=f"The certificate expired on {not_after.date()}.",
+                       observed=str(g("not_after", "notAfter", "expires")),
+                       remediation="Renew the certificate now; browsers will warn or block visitors until it is valid."))
+        elif days <= 21:
+            out.append(new_finding(title=f"TLS certificate expires soon ({days} days)", severity="low", tool="tls",
+                       target=target, owasp="A02", description="Renew it before it lapses to avoid an outage or warning.",
+                       observed=str(g("not_after", "notAfter", "expires"))))
+    sig = str(g("signature_algorithm", "sig_alg", "signatureAlgorithm")).lower()
+    if any(w in sig for w in ("sha1", "md5")):
+        out.append(new_finding(title=f"Weak certificate signature ({sig})", severity="high", tool="tls",
+                   target=target, owasp="A02", description="SHA-1 and MD5 signatures are broken; browsers distrust them.",
+                   observed=sig, remediation="Reissue the certificate with a SHA-256 (or stronger) signature."))
+    bits = g("key_size", "bits", "key_bits")
+    try:
+        if bits and int(bits) < 2048:
+            out.append(new_finding(title=f"Weak certificate key size ({bits} bits)", severity="high", tool="tls",
+                       target=target, owasp="A02", description="An RSA key under 2048 bits is too weak.",
+                       observed=f"{bits} bits", remediation="Reissue with at least a 2048-bit RSA or a 256-bit EC key."))
+    except (TypeError, ValueError):
+        pass
+    if g("self_signed") is True or str(g("issuer")) and str(g("issuer")) == str(g("subject")):
+        out.append(new_finding(title="Self-signed certificate", severity="medium", tool="tls", target=target,
+                   owasp="A02", description="A self-signed certificate is not trusted by browsers.",
+                   observed=str(g("issuer")), remediation="Use a certificate from a trusted authority (e.g. Let's Encrypt)."))
+    proto = str(g("protocol", "tls_version", "version")).lower().replace(" ", "")
+    if any(w in proto for w in ("tlsv1.0", "tlsv1.1", "tls1.0", "tls1.1", "sslv3", "sslv2")):
+        out.append(new_finding(title=f"Old TLS protocol offered ({proto})", severity="high", tool="tls", target=target,
+                   owasp="A02", description="TLS 1.0/1.1 and SSL are outdated and weak.",
+                   observed=proto, remediation="Offer only TLS 1.2 and TLS 1.3; turn off older protocols."))
+    return out
+
+
+_DANGEROUS_SPF_ALL = re.compile(r"[\s]\+all\b|~all missing", re.I)
+
+
+def analyze_email_auth(dns: dict[str, Any], target: str = "") -> list[dict[str, Any]]:
+    """Check the DNS records that stop others sending email as this domain (SPF, DMARC), and
+    whether certificate issuance is restricted (CAA). Reads records the caller already gathered."""
+    if not isinstance(dns, dict):
+        return []
+    low = {str(k).lower(): v for k, v in dns.items()}
+    txt = low.get("txt") or low.get("TXT") or []
+    if isinstance(txt, str):
+        txt = [txt]
+    txt_blob = " ".join(str(t) for t in txt)
+    out: list[dict[str, Any]] = []
+    has_spf = "v=spf1" in txt_blob.lower()
+    dmarc = low.get("dmarc") or (low.get("_dmarc") or "")
+    dmarc_blob = (str(dmarc) + " " + txt_blob).lower()
+    has_dmarc = "v=dmarc1" in dmarc_blob
+    caa = low.get("caa") or low.get("CAA") or []
+    if not has_spf:
+        out.append(new_finding(title="No SPF record", severity="medium", tool="email-auth", target=target,
+                   owasp="A05", description="Without an SPF record, others can more easily send email that looks like it came from this domain.",
+                   observed="no v=spf1 TXT record found",
+                   remediation="Publish an SPF TXT record listing the servers allowed to send your mail, ending in -all."))
+    elif re.search(r"v=spf1[^\"]*\s\+all", txt_blob, re.I):
+        out.append(new_finding(title="SPF record allows any sender (+all)", severity="high", tool="email-auth",
+                   target=target, owasp="A05", description="An SPF ending in +all lets anyone send mail as this domain.",
+                   observed="+all in SPF", remediation="Change the SPF to end in -all (or ~all) and list only your real senders."))
+    if not has_dmarc:
+        out.append(new_finding(title="No DMARC record", severity="medium", tool="email-auth", target=target,
+                   owasp="A05", description="Without DMARC, there is no policy telling receivers what to do with forged mail.",
+                   observed="no v=DMARC1 record found",
+                   remediation="Publish a _dmarc TXT record, starting at p=none to monitor, then move to p=quarantine or p=reject."))
+    if not caa:
+        out.append(new_finding(title="No CAA record", severity="info", tool="email-auth", target=target,
+                   owasp="A05", description="A CAA record limits which authorities may issue certificates for this domain.",
+                   observed="no CAA record found",
+                   remediation="Add a CAA record naming the certificate authorities you use."))
+    return out
+
+
+def analyze_cors_and_clickjacking(headers: dict[str, str] | None, target: str = "") -> list[dict[str, Any]]:
+    """Read a reply's headers for an over-open CORS policy and for clickjacking exposure."""
+    low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    out: list[dict[str, Any]] = []
+    acao = low.get("access-control-allow-origin", "")
+    acac = low.get("access-control-allow-credentials", "").lower()
+    if acao == "*" and acac == "true":
+        out.append(new_finding(title="CORS allows any site with credentials", severity="high", tool="cors",
+                   target=target, owasp="A05",
+                   description="Allowing any origin together with credentials lets other sites read logged-in responses.",
+                   observed="Access-Control-Allow-Origin: * and Access-Control-Allow-Credentials: true",
+                   remediation="Never send credentials with a wildcard origin; echo back only a checked allow-list of origins."))
+    elif acao == "*":
+        out.append(new_finding(title="CORS open to any site", severity="low", tool="cors", target=target,
+                   owasp="A05", description="Any website can read this response. Fine for public data, risky for anything private.",
+                   observed="Access-Control-Allow-Origin: *",
+                   remediation="Restrict the allowed origins to the sites that actually need the data."))
+    xfo = low.get("x-frame-options", "")
+    csp = low.get("content-security-policy", "").lower()
+    if not xfo and "frame-ancestors" not in csp:
+        out.append(new_finding(title="Page can be framed (clickjacking)", severity="medium", tool="cors",
+                   target=target, owasp="A05",
+                   description="Neither X-Frame-Options nor a CSP frame-ancestors rule is set, so another site can frame this page and trick users.",
+                   observed="no X-Frame-Options and no CSP frame-ancestors",
+                   remediation="Set X-Frame-Options: DENY (or SAMEORIGIN) or a CSP frame-ancestors 'self' rule."))
+    return out
+
+
 def build_site_profile(
     target: str,
     *,
@@ -1282,6 +1414,8 @@ def build_site_profile(
                         observed=f"cookie {c['name']} (SameSite={c['samesite'] or 'not set'})",
                     ), c_ev))
         # Technologies.
+        for f in analyze_cors_and_clickjacking(headers, target):
+            sec_findings.append(attach_evidence(f, ev_id))
         body_text = str(reply.get("body") or "")
         base = hdr.get("final_url") or target
         techs = fingerprint_technologies(headers, body=body_text,
@@ -1311,9 +1445,15 @@ def build_site_profile(
 
     network_data = network or (parse_rdap_ip(ip_rdap) if ip_rdap else None)
     legal_data = parse_legal_entity(legal) if legal else None
+    if tls:
+        tls_ev = _save("tls", tls, f"Certificate for {target}")
+        for f in analyze_tls(tls, target):
+            sec_findings.append(attach_evidence(f, tls_ev))
+    if dns:
+        dns_ev = _save("dns", dns, f"DNS records for {target}")
+        for f in analyze_email_auth(dns, target):
+            sec_findings.append(attach_evidence(f, dns_ev))
     for cat, payload, summ in (
-        ("tls", tls, f"Certificate for {target}"),
-        ("dns", dns, f"DNS records for {target}"),
         ("ownership", whois, f"Ownership and registry for {target}"),
         ("network", network_data, f"Network placement (ASN/subnet) for {target}"),
         ("legal_entity", legal_data, f"Registered legal entity for {target}"),
