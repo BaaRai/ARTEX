@@ -372,7 +372,7 @@ func (im *image) peDebug() {
 		im.a.warn("debug directory")
 		return
 	}
-	complete := dir.size <= 64*28
+	complete := dir.size <= 64*28 && dir.size%28 == 0
 	if !complete {
 		im.a.warn("debug directory")
 	}

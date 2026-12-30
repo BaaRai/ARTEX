@@ -237,6 +237,32 @@ func TestPEDebugAndLoadConfigFailClosed(t *testing.T) {
 		t.Errorf("short debug dir: cet got %s (%s), want %s", got.State, got.Detail, Unknown)
 	}
 
+	// A 28-byte debug directory without CET reports Absent cleanly, whereas a
+	// 29-byte directory has a trailing partial entry and must warn and report
+	// Unknown while still parsing the complete leading entry.
+	b28 := peSpec{pdb: "a.pdb"}.build()
+	peOff28 := bytes.Index(b28, []byte("PE\x00\x00"))
+	s, im = read(t, b28)
+	noWarnings(t, s)
+	if im.Build.PDB != "a.pdb" {
+		t.Errorf("28-byte debug dir: pdb got %q, want a.pdb", im.Build.PDB)
+	}
+	if got := state(t, im, "cet"); got.State != Absent {
+		t.Errorf("28-byte debug dir: cet got %s (%s), want %s", got.State, got.Detail, Absent)
+	}
+	b29 := slices.Clone(b28)
+	le.PutUint32(b29[peOff28+24+112+6*8+4:], 29)
+	s, im = read(t, b29)
+	if !slices.Contains(s.Warnings, "could not read: debug directory") {
+		t.Errorf("29-byte debug dir: warnings %q", s.Warnings)
+	}
+	if im.Build.PDB != "a.pdb" {
+		t.Errorf("29-byte debug dir: pdb got %q, want a.pdb", im.Build.PDB)
+	}
+	if got := state(t, im, "cet"); got.State != Unknown {
+		t.Errorf("29-byte debug dir: cet got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
+
 	// An oversized debug directory (> 64 entries) without CET in the scanned prefix
 	// must fail closed as Unknown rather than falsely reporting Absent.
 	bWide := peSpec{pdb: "a.pdb", data: make([]byte, 65*28)}.build()
