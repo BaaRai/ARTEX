@@ -1085,6 +1085,11 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 	b.cfg.EgressUpstreamProxy = raw
 	b.upstreamGen++
 	gen := b.upstreamGen
+	// Publish the pending state with the value, not after the sweep: a second
+	// caller arriving with the same upstream would otherwise see "already
+	// applied, nothing pending" while the first sweep is still running and the
+	// old proxies are still up.
+	b.egressRemovalPending = true
 	tasks := make([]*taskContainers, 0, len(b.tasks))
 	for _, tc := range b.tasks {
 		tasks = append(tasks, tc)
@@ -1094,7 +1099,23 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 	want := upstreamFingerprint(raw)
 	var kept error
 	for _, tc := range tasks {
-		tc.cleanupMu.Lock()
+		// A sweep that a newer update superseded must not touch the proxies: the
+		// replacement it would remove belongs to the newer upstream. Checked
+		// before and after the wait, since the wait can outlast the update.
+		if b.obsoleteSweep(gen) {
+			break
+		}
+		// Waiting for setup observes the caller's deadline: task setup can hold
+		// cleanupMu across slow Docker I/O, and a cancelled request must not
+		// stay blocked behind it.
+		if err := tc.lockSetup(ctx); err != nil {
+			kept = errors.Join(kept, errEgressRemovalPending)
+			break
+		}
+		if b.obsoleteSweep(gen) {
+			tc.cleanupMu.Unlock()
+			break
+		}
 		// Keep a proxy only when its upstream is known and already matches.
 		// A recovered proxy has no known upstream, including when the runner
 		// is restoring direct egress. A retry must not drop a replacement
@@ -1120,6 +1141,15 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 		log.Printf("[runner] egress upstream updated, but an old task proxy is still present")
 	}
 	return kept
+}
+
+// obsoleteSweep reports whether a newer upstream update has superseded the sweep
+// that carries gen. An older sweep that keeps going would remove proxies built
+// for the upstream that replaced it.
+func (b *DockerBackend) obsoleteSweep(gen uint64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.upstreamGen != gen
 }
 
 // RestoreStartupEgressUpstream puts task egress back on the proxy the runner
@@ -2494,10 +2524,14 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	tc.netName = netName
 	proxyName := ProxyName(taskID)
 	needCaptureNet := tc.capture || needPanelDial
+	// One snapshot of the operator's upstream for this whole call: the reuse
+	// check, the marker, the environment and the recorded fingerprint must all
+	// describe the same value, or a concurrent update can pair them wrongly.
+	upstream := b.egressUpstream()
 	// A proxy created for a different egress upstream cannot serve this one, and
 	// a proxy recovered without a known upstream must be rebuilt. Reusing either
 	// would send task traffic through the route the proxy was born with.
-	upFP := upstreamFingerprint(b.egressUpstream())
+	upFP := upstreamFingerprint(upstream)
 	proxyUpstreamOK := !tc.proxyUpstreamUnknown && tc.proxyUpstream == upFP
 
 	// Prepare per-task workspace directory (owned by 10001:10001 when running as root)
@@ -2567,9 +2601,15 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 
 	// Recreate the proxy: it is missing, its scope/mappings changed, or it must
 	// be rebuilt with CaptureNet in ARTEX_NEVER_CIDRS and a panel-dial token.
-	// The old proxy goes first: it must not outlive a failed replacement.
+	// The old proxy goes first: it must not outlive a failed replacement. When
+	// the removal fails the container keeps running under its name, so the task
+	// keeps the id it has: clearing it here would leave a live proxy the runner
+	// no longer tracks, and task commands would keep using the old upstream.
 	tc.retireProxyAddr()
-	b.removeContainer(ctx, proxyName)
+	if err := b.removeContainer(ctx, proxyName); err != nil {
+		log.Printf("[runner] could not remove the old egress proxy of task %s: %v", taskID, err)
+		return err
+	}
 	tc.proxyID = ""
 	tc.proxyExtraHosts = ""
 	tc.panelDialToken = ""
@@ -2600,7 +2640,10 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 		denyJSON = string(raw)
 	}
 	proxyCIDRs := strings.Join(scopeCIDRs, ",")
-	if b.cfg.EgressUpstreamProxy != "" {
+	// The snapshot taken at the top of the call covers the marker too: reading
+	// b.cfg here would race with SetEgressUpstreamProxy and could pair a
+	// "needs upstream" marker with no URL, which makes the proxy exit at start.
+	if upstream != "" {
 		proxyCIDRs += "," + EgressNeedsUpstream
 	}
 	proxyEnv := []string{
@@ -2619,8 +2662,8 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	if b.cfg.ADBSerial != "" {
 		proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)
 	}
-	if b.cfg.EgressUpstreamProxy != "" {
-		proxyEnv = append(proxyEnv, EnvEgressUpstreamProxy+"="+b.cfg.EgressUpstreamProxy)
+	if upstream != "" {
+		proxyEnv = append(proxyEnv, EnvEgressUpstreamProxy+"="+upstream)
 	}
 	if tc.capture {
 		proxyEnv = append(proxyEnv,
