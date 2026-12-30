@@ -1563,12 +1563,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
 	}
-	if !newRate.Off() {
-		rawScope += "|rate=" + newRate.Fingerprint()
-	}
-	if !newMutation.Off() {
-		rawScope += "|mutation=" + newMutation.Fingerprint()
-	}
+	rawScope += capsFingerprint(newRate, newMutation)
 	// Pods of another level lose the shared volume. Only a set level is added,
 	// so the pods of installations without one keep their hash.
 	if b.cfg.SELinuxLevel != "" {
@@ -1695,6 +1690,10 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
 	}
+	// The task's run caps are part of the fingerprint, as on the execution path,
+	// so a capped task's panel egress dial matches its existing proxy and worker
+	// instead of recreating them (which could kill a running command).
+	rawScope += capsFingerprint(kt.rateCap, kt.mutationCap)
 	if b.cfg.SELinuxLevel != "" {
 		rawScope += "|selinux=" + b.cfg.SELinuxLevel
 	}

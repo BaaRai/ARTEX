@@ -1959,6 +1959,22 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool, proxy
 // are length-prefixed: joining with "," and "|" let two different policies
 // (["a,b"] and ["a","b"], or a pattern containing the separator) hash the same,
 // so a changed scope could keep the old proxy and the change would not apply.
+// capsFingerprint renders the run's rate and mutation caps for a proxy
+// recreation fingerprint. An off cap contributes nothing, so a run without caps
+// keeps its old fingerprint. Both the task-execution and the panel-dial setup
+// paths, on both backends, build their fingerprint through this, so a capped
+// task's two paths agree and neither recreates the other's proxy and worker.
+func capsFingerprint(rate ratecap.RateCap, mutation ratecap.MutationCap) string {
+	s := ""
+	if !rate.Off() {
+		s += "|rate=" + rate.Fingerprint()
+	}
+	if !mutation.Off() {
+		s += "|mutation=" + mutation.Fingerprint()
+	}
+	return s
+}
+
 func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
@@ -2171,6 +2187,17 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if capture != nil {
+		// A run keeps its cap: a later request may hold or tighten it, never
+		// loosen or drop it. Check before the capture CA write or any task-state
+		// change below, so a refused loosening request mutates nothing.
+		if !tc.rateCap.Off() && capture.rate.LooserThan(tc.rateCap) {
+			return nil, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, tc.taskID)
+		}
+		if !tc.mutationCap.Off() && capture.mutation.LooserThan(tc.mutationCap) {
+			return nil, fmt.Errorf("%w: the mutation cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, tc.taskID)
+		}
+	}
 	if capture != nil && capture.on && b.cfg.CaptureUpstream != "" {
 		if err := b.writeCaptureCA(tc.taskID, capture.caPEM); err != nil {
 			return nil, fmt.Errorf("write capture CA: %w", err)
@@ -2182,17 +2209,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	proxyName := ProxyName(taskID)
 	workerName := "artex-worker-" + taskID
 	if capture != nil {
+		// Cap-loosen already refused above, before any state change.
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
 		tc.captureToken = capture.token
-		// A run keeps its cap: a later request may hold or tighten it, never
-		// loosen or drop it. Refusing the loosening request keeps a compromised
-		// or buggy caller from lifting the cap mid-run.
-		if !tc.rateCap.Off() && capture.rate.LooserThan(tc.rateCap) {
-			return nil, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
-		}
-		if !tc.mutationCap.Off() && capture.mutation.LooserThan(tc.mutationCap) {
-			return nil, fmt.Errorf("%w: the mutation cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
-		}
 		tc.rateCap = capture.rate
 		tc.mutationCap = capture.mutation
 	}
@@ -2202,12 +2221,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
 	// The caps are part of the fingerprint, so a run that gains or tightens a cap
 	// gets a new proxy that reads the new cap from its environment.
-	if !tc.rateCap.Off() {
-		sh += "|rate=" + tc.rateCap.Fingerprint()
-	}
-	if !tc.mutationCap.Off() {
-		sh += "|mutation=" + tc.mutationCap.Fingerprint()
-	}
+	sh += capsFingerprint(tc.rateCap, tc.mutationCap)
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
@@ -2680,12 +2694,7 @@ func (b *DockerBackend) EnsureEgressDial(ctx context.Context, taskID string, req
 	// Keep the cap in the fingerprint the same way the task-exec path does, so a
 	// capped task's panel dial does not recompute a different hash and recreate
 	// the proxy. The caps themselves ride on tc and are rendered by ensureProxyLocked.
-	if !tc.rateCap.Off() {
-		sh += "|rate=" + tc.rateCap.Fingerprint()
-	}
-	if !tc.mutationCap.Off() {
-		sh += "|mutation=" + tc.mutationCap.Fingerprint()
-	}
+	sh += capsFingerprint(tc.rateCap, tc.mutationCap)
 	if err := b.ensureProxyLocked(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, sh, extraHostsHash, true); err != nil {
 		return EgressDialResponse{}, err
 	}

@@ -265,7 +265,15 @@ func reserve(b *tokenBucket, now time.Time) time.Duration {
 	if b.tokens >= 0 {
 		return 0
 	}
-	return time.Duration(-b.tokens / b.rps * float64(time.Second))
+	// Guard the float-to-Duration conversion: a pathologically small rps makes
+	// the wait exceed the range of time.Duration, which would wrap to a negative
+	// value and read as immediate admission, silently disabling the cap. Clamp an
+	// unrepresentable wait to the maximum Duration, so it is refused, never admitted.
+	secs := -b.tokens / b.rps
+	if secs >= float64(math.MaxInt64)/float64(time.Second) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(secs * float64(time.Second))
 }
 
 // unreserve gives back the token reserve took, exactly, since no other
@@ -382,7 +390,12 @@ func RetryAfterSeconds(d time.Duration) string {
 	if d <= 0 {
 		return "0"
 	}
-	secs := int64((d + time.Second - 1) / time.Second)
+	// Round up without overflowing: for a d near the maximum Duration, adding
+	// time.Second-1 would wrap. Divide first, then add one only for a remainder.
+	secs := int64(d / time.Second)
+	if d%time.Second != 0 {
+		secs++
+	}
 	if secs < 1 {
 		secs = 1
 	}

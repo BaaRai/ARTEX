@@ -230,6 +230,11 @@ func (p *EgressProxy) rateAcquire(ctx context.Context, host string, addr netip.A
 	key := strings.ToLower(strings.TrimSuffix(host, "."))
 	if addr.IsValid() {
 		key = addr.Unmap().String()
+	} else if ip, err := netip.ParseAddr(key); err == nil {
+		// An IP-literal host with no resolved address: key by its canonical form
+		// so two spellings of one IP (127.0.0.1 and ::ffff:127.0.0.1) share one
+		// per-host bucket rather than getting two allowances for one destination.
+		key = ip.Unmap().String()
 	}
 	return p.Rate.Acquire(ctx, key)
 }
