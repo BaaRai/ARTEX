@@ -4,54 +4,79 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 )
 
+// cveField decodes one field on its own, so a value of an unexpected type costs
+// only itself. Value keeps what could be read; Bad says that some of it could not.
+type cveField[T any] struct {
+	Value T
+	Bad   bool
+}
+
+func (f *cveField[T]) UnmarshalJSON(data []byte) error {
+	f.Bad = json.Unmarshal(data, &f.Value) != nil
+	return nil
+}
+
 // cveRecord is the part of a CVE JSON 5 record that a summary is built from.
 type cveRecord struct {
 	Metadata struct {
-		State     string `json:"state"`
-		Published string `json:"datePublished"`
-		Updated   string `json:"dateUpdated"`
+		State     cveField[string] `json:"state"`
+		Published cveField[string] `json:"datePublished"`
+		Updated   cveField[string] `json:"dateUpdated"`
 	} `json:"cveMetadata"`
-	Containers struct {
-		CNA cveContainer   `json:"cna"`
-		ADP []cveContainer `json:"adp"`
-	} `json:"containers"`
+	Containers cveField[struct {
+		CNA cveField[cveContainer]             `json:"cna"`
+		ADP cveField[[]cveField[cveContainer]] `json:"adp"`
+	}] `json:"containers"`
 }
 
 type cveContainer struct {
-	Provider struct {
-		ShortName string `json:"shortName"`
-	} `json:"providerMetadata"`
-	Title        string `json:"title"`
+	Provider     cveField[cveProvider]                  `json:"providerMetadata"`
+	Title        cveField[string]                       `json:"title"`
+	Descriptions cveField[[]cveDescriptionText]         `json:"descriptions"`
+	Metrics      cveField[[]map[string]json.RawMessage] `json:"metrics"`
+	ProblemTypes cveField[[]cveProblemType]             `json:"problemTypes"`
+	Affected     cveField[[]cveAffected]                `json:"affected"`
+	References   cveField[[]cveReference]               `json:"references"`
+}
+
+type cveProvider struct {
+	OrgID     string `json:"orgId"`
+	ShortName string `json:"shortName"`
+}
+
+type cveDescriptionText struct {
+	Lang  string `json:"lang"`
+	Value string `json:"value"`
+}
+
+type cveProblemType struct {
 	Descriptions []struct {
-		Lang  string `json:"lang"`
-		Value string `json:"value"`
+		CWEID       string `json:"cweId"`
+		Description string `json:"description"`
 	} `json:"descriptions"`
-	Metrics      []map[string]json.RawMessage `json:"metrics"`
-	ProblemTypes []struct {
-		Descriptions []struct {
-			CWEID       string `json:"cweId"`
-			Description string `json:"description"`
-		} `json:"descriptions"`
-	} `json:"problemTypes"`
-	Affected []struct {
-		Vendor        string       `json:"vendor"`
-		Product       string       `json:"product"`
-		PackageName   string       `json:"packageName"`
-		DefaultStatus string       `json:"defaultStatus"`
-		Versions      []cveVersion `json:"versions"`
-	} `json:"affected"`
-	References []struct {
-		URL  string   `json:"url"`
-		Tags []string `json:"tags"`
-	} `json:"references"`
+}
+
+type cveAffected struct {
+	Vendor        string       `json:"vendor"`
+	Product       string       `json:"product"`
+	PackageName   string       `json:"packageName"`
+	DefaultStatus string       `json:"defaultStatus"`
+	Versions      []cveVersion `json:"versions"`
+}
+
+type cveReference struct {
+	URL  string   `json:"url"`
+	Tags []string `json:"tags"`
 }
 
 type cveVersion struct {
 	Version         string             `json:"version,omitempty"`
+	VersionType     string             `json:"versionType,omitempty"`
 	LessThan        string             `json:"lessThan,omitempty"`
 	LessThanOrEqual string             `json:"lessThanOrEqual,omitempty"`
 	Status          string             `json:"status,omitempty"`
@@ -106,12 +131,16 @@ var cveSummaryTiers = []cveSummaryLimits{
 
 var cveMetricKeys = []string{"cvssV4_0", "cvssV3_1", "cvssV3_0", "cvssV2_0"}
 
-// cveSummaryBuilder records what the limits removed, so the agent can tell a
-// field the source lacks from one that was cut.
+// cveSummaryBuilder records what the limits removed and what could not be read,
+// so the agent can tell a field the source lacks from one that was lost here.
 type cveSummaryBuilder struct {
 	limits  cveSummaryLimits
 	omitted map[string]int
 	clipped map[string]bool
+	// unreadable names fields with a value of an unexpected type; opaque says that
+	// a whole container had one, so no field can be called missing.
+	unreadable map[string]bool
+	opaque     bool
 }
 
 func (b *cveSummaryBuilder) clip(field, s string, limit int) string {
@@ -125,6 +154,12 @@ func (b *cveSummaryBuilder) clip(field, s string, limit int) string {
 
 func (b *cveSummaryBuilder) text(field, s string) string { return b.clip(field, s, b.limits.text) }
 
+func (b *cveSummaryBuilder) unread(field string, bad bool) {
+	if bad {
+		b.unreadable[field] = true
+	}
+}
+
 // room reports whether a list may take one more entry and counts it when not.
 func (b *cveSummaryBuilder) room(field string, have, limit int) bool {
 	if have < limit {
@@ -137,21 +172,35 @@ func (b *cveSummaryBuilder) room(field string, have, limit int) bool {
 // summarizeCVERecord extracts the bounded fields of a validated record. ok is
 // false when the record cannot be read as JSON.
 func summarizeCVERecord(record string, limits cveSummaryLimits) (s cveSummary, b *cveSummaryBuilder, ok bool) {
-	b = &cveSummaryBuilder{limits: limits, omitted: map[string]int{}, clipped: map[string]bool{}}
+	b = &cveSummaryBuilder{limits: limits, omitted: map[string]int{}, clipped: map[string]bool{}, unreadable: map[string]bool{}}
 	var r cveRecord
-	// Unmarshal skips a field of an unexpected type and still fills the others.
 	var typeErr *json.UnmarshalTypeError
 	if err := json.Unmarshal([]byte(record), &r); err != nil && !errors.As(err, &typeErr) {
 		return s, b, false
 	}
-	containers := append([]cveContainer{r.Containers.CNA}, r.Containers.ADP...)
-	s.Title = b.text("title", r.Containers.CNA.Title)
-	s.State = b.text("state", r.Metadata.State)
-	s.Published = b.text("published", r.Metadata.Published)
-	s.Updated = b.text("updated", r.Metadata.Updated)
+	parts := r.Containers.Value
+	b.opaque = r.Containers.Bad || parts.ADP.Bad
+	var containers []cveContainer
+	for _, c := range append([]cveField[cveContainer]{parts.CNA}, parts.ADP.Value...) {
+		b.opaque = b.opaque || c.Bad
+		containers = append(containers, c.Value)
+		b.unread("description", c.Value.Descriptions.Bad)
+		b.unread("cvss", c.Value.Metrics.Bad)
+		b.unread("cwes", c.Value.ProblemTypes.Bad)
+		b.unread("affected", c.Value.Affected.Bad)
+		b.unread("references", c.Value.References.Bad)
+	}
+	b.unread("title", parts.CNA.Value.Title.Bad)
+	b.unread("state", r.Metadata.State.Bad)
+	b.unread("published", r.Metadata.Published.Bad)
+	b.unread("updated", r.Metadata.Updated.Bad)
+	s.Title = b.text("title", parts.CNA.Value.Title.Value)
+	s.State = b.text("state", r.Metadata.State.Value)
+	s.Published = b.text("published", r.Metadata.Published.Value)
+	s.Updated = b.text("updated", r.Metadata.Updated.Value)
 	s.Description = b.clip("description", cveDescription(containers), limits.description)
 	for _, c := range containers {
-		source := b.text("source", c.Provider.ShortName)
+		source := b.text("source", cmp.Or(c.Provider.Value.ShortName, c.Provider.Value.OrgID))
 		b.addScores(&s, source, c)
 		b.addCWEs(&s, c)
 		b.addAffected(&s, source, c)
@@ -164,7 +213,7 @@ func summarizeCVERecord(record string, limits cveSummaryLimits) (s cveSummary, b
 func cveDescription(containers []cveContainer) string {
 	fallback := ""
 	for _, c := range containers {
-		for _, d := range c.Descriptions {
+		for _, d := range c.Descriptions.Value {
 			if strings.TrimSpace(d.Value) == "" {
 				continue
 			}
@@ -178,20 +227,24 @@ func cveDescription(containers []cveContainer) string {
 }
 
 func (b *cveSummaryBuilder) addScores(s *cveSummary, source string, c cveContainer) {
-	for _, metric := range c.Metrics {
+	for _, metric := range c.Metrics.Value {
 		for _, key := range cveMetricKeys {
 			raw, found := metric[key]
 			if !found {
 				continue
 			}
 			var m struct {
-				Version  string   `json:"version"`
-				Score    *float64 `json:"baseScore"`
-				Severity string   `json:"baseSeverity"`
-				Vector   string   `json:"vectorString"`
+				Version  string             `json:"version"`
+				Score    cveField[*float64] `json:"baseScore"`
+				Severity string             `json:"baseSeverity"`
+				Vector   string             `json:"vectorString"`
 			}
-			_ = json.Unmarshal(raw, &m)
-			if m.Score == nil && m.Vector == "" {
+			b.unread("cvss", json.Unmarshal(raw, &m) != nil || m.Score.Bad)
+			score := m.Score.Value
+			if m.Score.Bad {
+				score = nil // a failed decode leaves a pointer to zero
+			}
+			if score == nil && m.Vector == "" {
 				continue
 			}
 			if !b.room("cvss", len(s.CVSS), b.limits.scores) {
@@ -203,7 +256,7 @@ func (b *cveSummaryBuilder) addScores(s *cveSummary, source string, c cveContain
 				m.Vector = ""
 			}
 			s.CVSS = append(s.CVSS, cveSummaryScore{
-				Source: source, Version: b.text("cvss", m.Version), Score: m.Score,
+				Source: source, Version: b.text("cvss", m.Version), Score: score,
 				Severity: b.text("cvss", m.Severity), Vector: m.Vector,
 			})
 		}
@@ -211,7 +264,7 @@ func (b *cveSummaryBuilder) addScores(s *cveSummary, source string, c cveContain
 }
 
 func (b *cveSummaryBuilder) addCWEs(s *cveSummary, c cveContainer) {
-	for _, p := range c.ProblemTypes {
+	for _, p := range c.ProblemTypes.Value {
 		for _, d := range p.Descriptions {
 			cwe := b.text("cwes", cmp.Or(d.CWEID, d.Description))
 			if cwe == "" || strings.EqualFold(cwe, "n/a") || slices.Contains(s.CWEs, cwe) {
@@ -225,7 +278,7 @@ func (b *cveSummaryBuilder) addCWEs(s *cveSummary, c cveContainer) {
 }
 
 func (b *cveSummaryBuilder) addAffected(s *cveSummary, source string, c cveContainer) {
-	for _, a := range c.Affected {
+	for _, a := range c.Affected.Value {
 		if !b.room("affected", len(s.Affected), b.limits.products) {
 			continue
 		}
@@ -239,7 +292,7 @@ func (b *cveSummaryBuilder) addAffected(s *cveSummary, source string, c cveConta
 				continue
 			}
 			out := cveVersion{
-				Version: b.text("affected_versions", v.Version), LessThan: b.text("affected_versions", v.LessThan),
+				Version: b.text("affected_versions", v.Version), VersionType: b.text("affected_versions", v.VersionType), LessThan: b.text("affected_versions", v.LessThan),
 				LessThanOrEqual: b.text("affected_versions", v.LessThanOrEqual), Status: b.text("affected_versions", v.Status),
 			}
 			// Changes flip the status inside a range, for example a fixed backport.
@@ -262,7 +315,7 @@ func (b *cveSummaryBuilder) addReferences(s *cveSummary, containers []cveContain
 	seen := map[string]bool{}
 	tagged := map[string]bool{}
 	for _, c := range containers {
-		for _, ref := range c.References {
+		for _, ref := range c.References.Value {
 			for _, tag := range ref.Tags {
 				switch strings.ToLower(tag) {
 				case "vendor-advisory", "patch", "mitigation", "exploit":
@@ -272,7 +325,7 @@ func (b *cveSummaryBuilder) addReferences(s *cveSummary, containers []cveContain
 		}
 	}
 	for _, c := range containers {
-		for _, ref := range c.References {
+		for _, ref := range c.References.Value {
 			if ref.URL == "" || seen[ref.URL] {
 				continue
 			}
@@ -295,7 +348,7 @@ func (b *cveSummaryBuilder) addReferences(s *cveSummary, containers []cveContain
 }
 
 // missingFields names the summary fields the source record does not carry. A
-// field that was only cut for size is not missing.
+// field that was cut for size or could not be read is not missing.
 func (b *cveSummaryBuilder) missingFields(s cveSummary) []string {
 	var missing []string
 	for _, f := range []struct {
@@ -306,7 +359,12 @@ func (b *cveSummaryBuilder) missingFields(s cveSummary) []string {
 		{"description", s.Description == ""}, {"cvss", len(s.CVSS) == 0}, {"cwes", len(s.CWEs) == 0},
 		{"affected", len(s.Affected) == 0}, {"references", len(s.References) == 0},
 	} {
-		if f.empty && b.omitted[f.name] == 0 {
+		if !f.empty || b.omitted[f.name] > 0 || b.unreadable[f.name] {
+			continue
+		}
+		if b.opaque {
+			b.unreadable[f.name] = true
+		} else {
 			missing = append(missing, f.name)
 		}
 	}
@@ -331,13 +389,11 @@ func renderCVESummary(record string, envelope map[string]any, render func(string
 		if len(b.omitted) > 0 {
 			out["omitted_for_size"] = b.omitted
 		}
+		if len(b.unreadable) > 0 {
+			out["unreadable_in_source"] = slices.Sorted(maps.Keys(b.unreadable))
+		}
 		if len(b.clipped) > 0 {
-			fields := make([]string, 0, len(b.clipped))
-			for f := range b.clipped {
-				fields = append(fields, f)
-			}
-			slices.Sort(fields)
-			out["truncated_fields"] = fields
+			out["truncated_fields"] = slices.Sorted(maps.Keys(b.clipped))
 		}
 		body, err := json.Marshal(out)
 		if err != nil {

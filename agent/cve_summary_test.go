@@ -24,7 +24,7 @@ func cveFixture(t *testing.T, pad int, edit func(cna map[string]any)) string {
 			"version": "3.1", "baseScore": 8.1, "baseSeverity": "HIGH", "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"}}},
 		"problemTypes": []any{map[string]any{"descriptions": []any{map[string]any{"cweId": "CWE-502", "description": "CWE-502 Deserialization"}}}},
 		"affected": []any{map[string]any{"vendor": "Acme", "product": "Widget", "defaultStatus": "unaffected", "versions": []any{
-			map[string]any{"version": "2.0", "lessThan": "2.15", "status": "affected", "changes": []any{map[string]any{"at": "2.12.2", "status": "unaffected"}}}}}},
+			map[string]any{"version": "2.0", "versionType": "semver", "lessThan": "2.15", "status": "affected", "changes": []any{map[string]any{"at": "2.12.2", "status": "unaffected"}}}}}},
 		"references": []any{
 			map[string]any{"url": "https://example.test/blog"},
 			map[string]any{"url": "https://example.test/advisory", "tags": []any{"vendor-advisory"}},
@@ -60,6 +60,7 @@ type cveSummaryResult struct {
 	Missing    []string       `json:"missing_in_source"`
 	Omitted    map[string]int `json:"omitted_for_size"`
 	Truncated  []string       `json:"truncated_fields"`
+	Unreadable []string       `json:"unreadable_in_source"`
 }
 
 // summaryOf renders a record and checks what holds for every oversized one: the
@@ -101,14 +102,14 @@ func TestCVESummaryKeepsMetadataOfOversizedRecord(t *testing.T) {
 	if !slices.Equal(s.CWEs, []string{"CWE-502"}) {
 		t.Fatalf("cwes = %v", s.CWEs)
 	}
-	if len(s.Affected) != 1 || len(s.Affected[0].Versions) != 1 || s.Affected[0].Versions[0].LessThan != "2.15" ||
+	if len(s.Affected) != 1 || len(s.Affected[0].Versions) != 1 || s.Affected[0].Versions[0].LessThan != "2.15" || s.Affected[0].Versions[0].VersionType != "semver" ||
 		len(s.Affected[0].Versions[0].Changes) != 1 || s.Affected[0].Versions[0].Changes[0].At != "2.12.2" {
 		t.Fatalf("affected versions are not kept with their changes: %+v", s.Affected)
 	}
 	if !slices.Equal(s.References, []string{"https://example.test/advisory", "https://example.test/blog"}) {
 		t.Fatalf("references are not deduplicated with the advisory first: %v", s.References)
 	}
-	if len(out.Missing)+len(out.Omitted)+len(out.Truncated) != 0 {
+	if len(out.Missing)+len(out.Omitted)+len(out.Truncated)+len(out.Unreadable) != 0 {
 		t.Fatalf("a complete summary reports gaps: %+v", out)
 	}
 }
@@ -187,8 +188,44 @@ func TestCVESummarySkipsFieldsOfUnexpectedType(t *testing.T) {
 		cna["title"] = 7
 		cna["affected"] = "everything"
 	}))
-	if out.Summary.Description == "" || len(out.Summary.CVSS) != 2 || !slices.Equal(out.Missing, []string{"title", "affected"}) {
+	if out.Summary.Description == "" || len(out.Summary.CVSS) != 2 || len(out.Missing) != 0 || !slices.Equal(out.Unreadable, []string{"affected", "title"}) {
 		t.Fatalf("one malformed field cost the others: %+v", out)
+	}
+}
+
+func TestCVESummaryDropsUnreadableScore(t *testing.T) {
+	t.Parallel()
+	out := summaryOf(t, cveFixture(t, cveLookupMaxToolRecordBytes, func(cna map[string]any) {
+		cna["metrics"] = []any{
+			map[string]any{"cvssV3_1": map[string]any{"baseScore": "not-a-score", "baseSeverity": "HIGH", "vectorString": "CVSS:3.1/AV:N"}},
+			map[string]any{"cvssV3_1": map[string]any{"baseScore": 0, "baseSeverity": "NONE"}},
+		}
+	}))
+	cvss := out.Summary.CVSS
+	if len(cvss) != 3 || cvss[0].Score != nil || cvss[0].Severity != "HIGH" || cvss[1].Score == nil || *cvss[1].Score != 0 {
+		t.Fatalf("an unreadable score is not told from a real zero: %+v", cvss)
+	}
+	if !slices.Equal(out.Unreadable, []string{"cvss"}) {
+		t.Fatalf("unreadable_in_source = %v", out.Unreadable)
+	}
+}
+
+func TestCVESummaryNamesSourceByOrgID(t *testing.T) {
+	t.Parallel()
+	out := summaryOf(t, cveFixture(t, cveLookupMaxToolRecordBytes, func(cna map[string]any) {
+		cna["providerMetadata"] = map[string]any{"orgId": "f0158376-9dc2-43b6-827c-5f631a4d8d09"}
+	}))
+	if len(out.Summary.CVSS) != 2 || out.Summary.CVSS[0].Source != "f0158376-9dc2-43b6-827c-5f631a4d8d09" {
+		t.Fatalf("score lost its source: %+v", out.Summary.CVSS)
+	}
+}
+
+func TestCVESummaryDoesNotCallFieldsOfUnreadableContainerMissing(t *testing.T) {
+	t.Parallel()
+	record := `{"cveMetadata":{"cveId":"CVE-2025-23296","state":"PUBLISHED"},"containers":{"cna":"` + strings.Repeat("x", cveLookupMaxToolRecordBytes) + `"}}`
+	out := summaryOf(t, record)
+	if out.Summary.State != "PUBLISHED" || len(out.Missing) != 0 || !slices.Contains(out.Unreadable, "description") {
+		t.Fatalf("missing = %v, unreadable = %v", out.Missing, out.Unreadable)
 	}
 }
 
