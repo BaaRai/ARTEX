@@ -1802,9 +1802,15 @@ class TopBar(Surface):
         if nm is not None:
             try:
                 seen = {}
+                wifi_devs = []
                 for dev in nm.get_devices():
                     if dev.get_device_type() != NM.DeviceType.WIFI:
                         continue
+                    wifi_devs.append(dev)
+                    try:
+                        dev.request_scan_async(None, None, None)
+                    except Exception:
+                        pass
                     active = dev.get_active_access_point()
                     for ap in dev.get_access_points():
                         ssid = ap.get_ssid()
@@ -1814,13 +1820,30 @@ class TopBar(Surface):
                         if not name:
                             continue
                         cur = active is not None and ap.get_bssid() == active.get_bssid()
-                        if name not in seen or ap.get_strength() > seen[name][0] or cur:
-                            seen[name] = (ap.get_strength(), cur or seen.get(name, (0, False))[1])
+                        secured = bool(
+                            getattr(ap, "get_flags", lambda: 0)()
+                            or getattr(ap, "get_wpa_flags", lambda: 0)()
+                            or getattr(ap, "get_rsn_flags", lambda: 0)()
+                        )
+                        prev = seen.get(name)
+                        if prev is None or ap.get_strength() > prev[0] or cur:
+                            seen[name] = (
+                                ap.get_strength(),
+                                cur or (prev[1] if prev else False),
+                                secured or (prev[2] if prev else False),
+                            )
                 if seen:
                     menu.append(Gtk.SeparatorMenuItem())
-                    for name, (strength, cur) in sorted(seen.items(), key=lambda kv: -kv[1][0])[:10]:
-                        label = "%s%s   %d%%" % ("● " if cur else "", name, strength)
-                        menu.append(menu_item(label, lambda n=name: run(["nmcli", "device", "wifi", "connect", n])))
+                    for name, (strength, cur, secured) in sorted(seen.items(), key=lambda kv: -kv[1][0])[:12]:
+                        lock = "  [secured]" if (secured and not cur) else ""
+                        label = "%s%s%s   %d%%" % ("● " if cur else "", name, lock, strength)
+                        menu.append(menu_item(
+                            label,
+                            lambda n=name, sec=secured: self.connect_wifi_ap(nm, n, sec),
+                        ))
+                if wifi_devs:
+                    menu.append(Gtk.SeparatorMenuItem())
+                    menu.append(menu_item("Rescan Wi-Fi Networks", lambda: run(["nmcli", "device", "wifi", "rescan"])))
                 menu.append(Gtk.SeparatorMenuItem())
                 wifi_on = nm.wireless_get_enabled()
                 toggle = Gtk.CheckMenuItem(label="Wi-Fi")
@@ -1831,6 +1854,53 @@ class TopBar(Surface):
                 pass
         menu.append(menu_item("Network Connections…", lambda: run(["nm-connection-editor"])))
         self.popup_menu(menu, region, ev)
+
+    def _has_saved_wifi(self, nm, ssid):
+        try:
+            for conn in nm.get_connections():
+                w = conn.get_setting_wireless()
+                if w is None:
+                    continue
+                b = w.get_ssid()
+                if b is not None and NM.utils_ssid_to_utf8(b.get_data()) == ssid:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def connect_wifi_ap(self, nm, ssid, secured):
+        """Connect to a Wi-Fi network; prompt for a password in plain words when secured and new."""
+        if not secured or self._has_saved_wifi(nm, ssid):
+            run(["nmcli", "device", "wifi", "connect", ssid])
+            return
+        dlg = Gtk.Dialog(title="Connect to Wi-Fi", transient_for=self, flags=0)
+        dlg.set_resizable(False)
+        dlg.set_position(Gtk.WindowPosition.CENTER)
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        ok_btn = dlg.add_button("Connect", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_spacing(10)
+        box.set_border_width(14)
+        lbl = Gtk.Label(label="Enter the Wi-Fi password for %s:" % ssid)
+        lbl.set_xalign(0.0)
+        entry = Gtk.Entry()
+        entry.set_visibility(False)
+        entry.set_activates_default(True)
+        entry.set_width_chars(28)
+        show = Gtk.CheckButton(label="Show password")
+        show.connect("toggled", lambda b: entry.set_visibility(b.get_active()))
+        ok_btn.set_sensitive(False)
+        entry.connect("changed", lambda e: ok_btn.set_sensitive(bool(e.get_text())))
+        box.pack_start(lbl, False, False, 0)
+        box.pack_start(entry, False, False, 0)
+        box.pack_start(show, False, False, 0)
+        dlg.show_all()
+        resp = dlg.run()
+        pw = entry.get_text()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK and pw:
+            run(["nmcli", "device", "wifi", "connect", ssid, "password", pw])
 
     def on_volume(self, ev, region):
         st = self.shell.state
@@ -2020,6 +2090,26 @@ class DesktopWidget(Surface):
                 self._seat = None
         return True
 
+    def _on_draw(self, _widget, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        if self.get_screen().is_composited():
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.paint()
+        else:
+            ws = self.shell.wallpaper_surface()
+            if ws is not None and getattr(self, "geom", None) and getattr(self.shell, "mon", None):
+                ox = self.geom[0] - self.shell.mon.x
+                oy = self.geom[1] - self.shell.mon.y
+                cr.set_source_surface(ws, -ox, -oy)
+                cr.paint()
+            else:
+                cr.set_source_rgba(0.02, 0.02, 0.03, 1.0)
+                cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        self.regions = []
+        self.draw(cr, self.shell.s)
+        return True
+
     def _on_motion(self, _w, ev):
         if self._drag is None:
             return False
@@ -2029,6 +2119,8 @@ class DesktopWidget(Surface):
         self._drag = (px, py, ox, oy, True)
         self.move(nx, ny)
         self.geom = (nx, ny, self.geom[2], self.geom[3])
+        if not self.get_screen().is_composited():
+            self.area.queue_draw()
         return True
 
     def _on_release(self, _w, _ev):
@@ -2838,6 +2930,7 @@ class Shell:
         self._apps_menu_stamp = None
         self._monitor = None
         self._cover_cache, self._remote_cache = {}, {}
+        self._wall_cache = None
         self.lights = {}
         self.recorder = ScreenRecorder()
         self.poll_lights()
@@ -2894,6 +2987,62 @@ class Shell:
     def widget_off(self, removed):
         """Is a widget off the desktop? Only an administrator can take one off."""
         return bool(removed and self.admin)
+
+    def _wallpaper_path(self):
+        for xml in (
+            os.path.expanduser("~/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"),
+            "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml",
+        ):
+            try:
+                with open(xml, "r", encoding="utf-8", errors="ignore") as fh:
+                    m = re.search(r'name="last-image"[^>]*value="([^"]+)"', fh.read())
+                if m and os.path.isfile(m.group(1)):
+                    return m.group(1)
+            except Exception:
+                pass
+        bg_dir = "/usr/share/backgrounds/spectranox"
+        try:
+            for name in ("spectranox-16x9.jpg", "spectranox-16x9.png", "wallpaper.jpg", "wallpaper.png"):
+                cand = os.path.join(bg_dir, name)
+                if os.path.isfile(cand):
+                    return cand
+            for name in sorted(os.listdir(bg_dir)):
+                if name.lower().endswith((".jpg", ".jpeg", ".png")):
+                    cand = os.path.join(bg_dir, name)
+                    if os.path.isfile(cand):
+                        return cand
+        except Exception:
+            pass
+        return None
+
+    def wallpaper_surface(self):
+        """Monitor-sized cached wallpaper ImageSurface so non-composited desktop widgets blend seamlessly."""
+        geo = getattr(self, "mon", None)
+        if geo is None or geo.width <= 0 or geo.height <= 0:
+            return None
+        path = self._wallpaper_path()
+        if not path:
+            return None
+        key = (path, geo.width, geo.height)
+        if self._wall_cache is not None and self._wall_cache[0] == key:
+            return self._wall_cache[1]
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file(path)
+            pw, ph = pb.get_width(), pb.get_height()
+            if pw <= 0 or ph <= 0:
+                return None
+            scale = max(geo.width / float(pw), geo.height / float(ph))
+            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, geo.width, geo.height)
+            c = cairo.Context(surf)
+            c.translate((geo.width - pw * scale) / 2.0, (geo.height - ph * scale) / 2.0)
+            c.scale(scale, scale)
+            Gdk.cairo_set_source_pixbuf(c, pb, 0, 0)
+            c.get_source().set_filter(cairo.FILTER_BILINEAR)
+            c.paint()
+            self._wall_cache = (key, surf)
+            return surf
+        except Exception:
+            return None
 
     # ---- layout
     def layout(self):

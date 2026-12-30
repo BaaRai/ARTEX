@@ -58,6 +58,12 @@ done
 [[ -n "$ISO" && -f "$ISO" ]] || { echo "ERROR: --iso file not found: $ISO" >&2; exit 1; }
 ISO="$(cd "$(dirname "$ISO")" && pwd)/$(basename "$ISO")"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -r "${SCRIPT_DIR}/live-build/scripts/hw-thresholds.env" ]]; then
+  # shellcheck disable=SC1091
+  source <(sed 's/\r$//' "${SCRIPT_DIR}/live-build/scripts/hw-thresholds.env")
+fi
+
 case "$PROFILE" in
   low-end)
     (( RAM_MB > 0 ))  || RAM_MB=2048

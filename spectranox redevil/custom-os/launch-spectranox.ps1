@@ -24,6 +24,7 @@ param(
     [string]$Firmware = "efi",
 
     [string]$VmName = "Spectranox-Security-OS",
+    [string]$BaseFolder = "",
 
     [int]$RamMB = 0,
     [int]$Cpus = 0,
@@ -67,11 +68,23 @@ switch ($Profile) {
     }
 }
 
+# Load single-source hardware tier RAM thresholds from live-build/scripts/hw-thresholds.env
+$LowRamMaxMB = 0
+$threshFile = Join-Path $PSScriptRoot "live-build\scripts\hw-thresholds.env"
+if (Test-Path -LiteralPath $threshFile) {
+    foreach ($ln in Get-Content -LiteralPath $threshFile) {
+        if ($ln -match '^\s*SPECTRANOX_LOW_RAM_MAX_MB\s*=\s*(\d+)\s*$') {
+            $LowRamMaxMB = [int]$Matches[1]
+        }
+    }
+}
+if ($LowRamMaxMB -le 0) { throw "Missing SPECTRANOX_LOW_RAM_MAX_MB in $threshFile" }
+
 # Guard against VirtualBox Windows Hyper-V NEM 2-CPU freeze bug
 if ($Hypervisor -eq "virtualbox" -and $HyperVActive -and $Cpus -eq 2) {
     Write-Warning "Windows Hyper-V/WSL2 NEM is active: VirtualBox with exactly 2 vCPUs can freeze under NEM."
     Write-Warning "Adjusting vCPUs to 1 (low-end safe) or pass -Cpus 3 / 4 for multi-core."
-    $Cpus = if ($RamMB -le 2560) { 1 } else { 3 }
+    $Cpus = if ($RamMB -le $LowRamMaxMB) { 1 } else { 3 }
 }
 
 Write-Host "[spectranox] Hypervisor : $Hypervisor"
@@ -89,8 +102,11 @@ if ($Hypervisor -eq "virtualbox") {
     }
     if (-not $vbox) { throw "VirtualBox (VBoxManage.exe) not found." }
 
+    $createArgs = @("createvm", "--name", $VmName, "--ostype", "Debian_64")
+    if ($BaseFolder) { $createArgs += @("--basefolder", $BaseFolder) }
+    $createArgs += "--register"
     $cmds = @(
-        @("createvm", "--name", $VmName, "--ostype", "Debian_64", "--register"),
+        $createArgs,
         @("modifyvm", $VmName, "--memory", "$RamMB", "--cpus", "$Cpus", "--vram", "$VramMB",
           "--graphicscontroller", "vmsvga", "--accelerate3d", "off",
           "--firmware", $Firmware, "--ioapic", "on", "--pae", "on", "--hpet", "on",

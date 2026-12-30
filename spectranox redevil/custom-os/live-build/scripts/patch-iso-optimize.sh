@@ -4,7 +4,7 @@ set -euo pipefail
 # =============================================================================
 # Fast Surgical OS Optimization & Zero-Overlap Boot Patcher
 # Applies:
-#   1. systemd-zram-generator (LZ4) + earlyoom inside live rootfs
+#   1. systemd-zram-generator (zstd) + earlyoom inside live rootfs
 #   2. Full anti-freeze kernel/sysctl/udev/systemd/Ollama/XFCE/tumbler tuning
 #   3. Plymouth 1280x720 zero-scale fast-path + native chroot update-initramfs
 #      (mapped to BOTH /live/initrd.img and /live/initrd.img-<kver>!)

@@ -4,7 +4,7 @@ set -euo pipefail
 # =============================================================================
 # Spectranox Security OS 1.0 — Universal Compatibility & High-Speed Tuning
 # Live-benchmarked zero-compromise engineering layer:
-#   - LZ4 zram compressed swap + earlyoom desktop/IPC/audio OOM shield
+#   - zstd zram compressed swap + earlyoom desktop/IPC/audio OOM shield
 #   - Kernel sysctl (swappiness/min_free_kbytes/stat_interval/autogroup/BBR)
 #   - Udev SquashFS 2MB readahead, SSD/NVMe schedulers, AC-power apt-daily fix
 #   - Resource limits (65K/512K nofile, memlock), NetworkManager fast Wi-Fi/DNS
@@ -27,7 +27,20 @@ run_in_root() {
   fi
 }
 
-echo "[spectranox-opt] Applying universal compatibility & performance tuning into '${ROOT:-/}'..."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /workspace/live-build/scripts)"
+THRESHOLDS_SRC="${SCRIPT_DIR}/hw-thresholds.env"
+if [[ ! -f "$THRESHOLDS_SRC" && -f "/workspace/live-build/scripts/hw-thresholds.env" ]]; then
+  THRESHOLDS_SRC="/workspace/live-build/scripts/hw-thresholds.env"
+fi
+mkdir -p "${ROOT}/etc/spectranox"
+if [[ -f "$THRESHOLDS_SRC" ]]; then
+  sed 's/\r$//' "$THRESHOLDS_SRC" > "${ROOT}/etc/spectranox/hw-thresholds.env"
+else
+  echo "ERROR: missing ${THRESHOLDS_SRC}" >&2
+  exit 1
+fi
+chmod 0644 "${ROOT}/etc/spectranox/hw-thresholds.env"
+echo "  [OK] Installed /etc/spectranox/hw-thresholds.env (single source of truth for RAM tier thresholds)"
 
 # -----------------------------------------------------------------------------
 # 1. Compressed In-Memory Swap (zram via systemd-zram-generator, zstd high-ratio)
@@ -233,13 +246,20 @@ ExecCondition=/usr/local/libexec/spectranox-has-ifupdown-ifaces
 EOF
   echo "  [OK] Configured networking.service to skip cleanly when only loopback is defined (saves ~1.3s/boot)"
 fi
-# Early PID-1 generator for adaptive Ollama memory caps on <=4.5 GB RAM systems (zero daemon-reload overhead)
+# Early PID-1 generator for adaptive Ollama memory caps on low/mid RAM systems (single source of truth)
 cat > "${ROOT}/etc/systemd/system-generators/spectranox-hw-generator" <<'EOF'
 #!/bin/sh
 # Spectranox OS early systemd generator: applies adaptive Ollama memory caps
-# before PID 1 loads units, so <=4.5 GB RAM systems enforce low-RAM limits on first boot.
+# before PID 1 loads units, so low/mid-RAM systems enforce limits on first boot.
 normal_dir="${1:-}"
 [ -n "$normal_dir" ] || exit 0
+THRESHOLDS="${SPECTRANOX_THRESHOLDS_FILE:-/etc/spectranox/hw-thresholds.env}"
+SPECTRANOX_MID_RAM_MAX_MB=""
+if [ -r "$THRESHOLDS" ]; then
+  # shellcheck disable=SC1090
+  . "$THRESHOLDS"
+fi
+[ -n "$SPECTRANOX_MID_RAM_MAX_MB" ] || exit 0
 MEMINFO="${SPECTRANOX_MEMINFO:-/proc/meminfo}"
 ram_kb=0
 if [ -r "$MEMINFO" ]; then
@@ -252,7 +272,7 @@ if [ -r "$MEMINFO" ]; then
 fi
 case "$ram_kb" in ''|*[!0-9]*) exit 0 ;; esac
 ram_mb=$((ram_kb / 1024))
-if [ "$ram_mb" -gt 0 ] && [ "$ram_mb" -le 4608 ]; then
+if [ "$ram_mb" -gt 0 ] && [ "$ram_mb" -le "$SPECTRANOX_MID_RAM_MAX_MB" ]; then
   mkdir -p "${normal_dir}/ollama.service.d"
   cat > "${normal_dir}/ollama.service.d/30-spectranox-hw.conf" <<'OLLEOF'
 [Service]
@@ -623,13 +643,24 @@ set -u
 
 STATE_DIR="${SPECTRANOX_STATE_DIR:-/run/spectranox}"
 MEMINFO="${SPECTRANOX_MEMINFO:-/proc/meminfo}"
+CMDLINE="${SPECTRANOX_CMDLINE:-/proc/cmdline}"
+THRESHOLDS="${SPECTRANOX_THRESHOLDS_FILE:-/etc/spectranox/hw-thresholds.env}"
 SYS_BT="${SPECTRANOX_SYS_BT:-/sys/class/bluetooth}"
 SYS_PS="${SPECTRANOX_SYS_PS:-/sys/class/power_supply}"
+SYS_NET="${SPECTRANOX_SYS_NET:-/sys/class/net}"
 SYS_AUTOSTART="${SPECTRANOX_SYS_AUTOSTART:-/etc/xdg/autostart}"
-RUNTIME_SYSTEMD="${SPECTRANOX_RUNTIME_SYSTEMD:-/run/systemd/system}"
+SYS_XDG="${SPECTRANOX_SYS_XDG:-/etc/xdg}"
+SHELL_FILE="${SPECTRANOX_SHELL_FILE:-/usr/local/share/spectranox-shell/shell.py}"
 APPLY_SYSCTL="${SPECTRANOX_APPLY_SYSCTL:-1}"
 
-mkdir -p "$STATE_DIR" "${STATE_DIR}/xdg/autostart"
+SPECTRANOX_LOW_RAM_MAX_MB=""
+SPECTRANOX_MID_RAM_MAX_MB=""
+if [ -r "$THRESHOLDS" ]; then
+  # shellcheck disable=SC1090
+  . "$THRESHOLDS"
+fi
+
+mkdir -p "$STATE_DIR" "${STATE_DIR}/xdg/autostart" "${STATE_DIR}/xdg/xfce4/xfconf/xfce-perchannel-xml"
 rm -f "${STATE_DIR}/xdg/autostart/"*.desktop 2>/dev/null || true
 
 ram_kb="$(awk '/^MemTotal:/ { print $2; exit }' "$MEMINFO" 2>/dev/null || echo 0)"
@@ -652,6 +683,16 @@ if [ -d "$SYS_BT" ]; then
   done
 fi
 
+has_wifi=0
+if [ -d "$SYS_NET" ]; then
+  for _n in "$SYS_NET"/*; do
+    if [ -d "$_n/wireless" ] || [ -d "$_n/phy80211" ]; then
+      has_wifi=1
+      break
+    fi
+  done
+fi
+
 has_battery=0
 if [ -d "$SYS_PS" ]; then
   for _p in "$SYS_PS"/*; do
@@ -663,11 +704,50 @@ if [ -d "$SYS_PS" ]; then
   done
 fi
 
+light_boot=0
+if [ -r "$CMDLINE" ] && grep -Eq '(^|[[:space:]])spectranox-light([[:space:]]|$)' "$CMDLINE" 2>/dev/null; then
+  light_boot=1
+fi
+
 tier="standard"
-if [ "$ram_mb" -gt 0 ] && [ "$ram_mb" -le 2560 ]; then
+if [ "$light_boot" -eq 1 ]; then
   tier="low"
-elif [ "$ram_mb" -gt 2560 ] && [ "$ram_mb" -le 4608 ]; then
+elif [ -n "$SPECTRANOX_LOW_RAM_MAX_MB" ] && [ "$ram_mb" -gt 0 ] && [ "$ram_mb" -le "$SPECTRANOX_LOW_RAM_MAX_MB" ]; then
+  tier="low"
+elif [ -n "$SPECTRANOX_MID_RAM_MAX_MB" ] && [ "$ram_mb" -gt "${SPECTRANOX_LOW_RAM_MAX_MB:-0}" ] && [ "$ram_mb" -le "$SPECTRANOX_MID_RAM_MAX_MB" ]; then
   tier="mid"
+fi
+
+software_display=0
+[ -f "${STATE_DIR}/software-display" ] && software_display=1
+
+use_compositing="true"
+if [ "$software_display" -eq 1 ] || [ "$tier" = "low" ] || [ "$light_boot" -eq 1 ]; then
+  use_compositing="false"
+  : > "${STATE_DIR}/no-compositor"
+else
+  rm -f "${STATE_DIR}/no-compositor" 2>/dev/null || true
+fi
+
+# Runtime XDG xfwm4 compositor config: OFF on tier low or software-display, ON on capable GPU machines
+xfwm_src="${SYS_XDG}/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+xfwm_dst="${STATE_DIR}/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+if [ "$use_compositing" = "false" ]; then
+  if [ -r "$xfwm_src" ]; then
+    sed 's|\(name="use_compositing"[^>]*value="\)[a-z]*\("\)|\1false\2|' "$xfwm_src" > "$xfwm_dst"
+  else
+    cat > "$xfwm_dst" <<'XFWMEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="use_compositing" type="bool" value="false"/>
+    <property name="vblank_mode" type="string" value="off"/>
+  </property>
+</channel>
+XFWMEOF
+  fi
+else
+  rm -f "$xfwm_dst" 2>/dev/null || true
 fi
 
 cat > "${STATE_DIR}/hw-profile.env" <<ENVEOF
@@ -676,7 +756,11 @@ SPECTRANOX_RAM_MB=${ram_mb}
 SPECTRANOX_CPUS=${cpus}
 SPECTRANOX_VIRT=${virt}
 SPECTRANOX_HAS_BT=${has_bt}
+SPECTRANOX_HAS_WIFI=${has_wifi}
 SPECTRANOX_HAS_BATTERY=${has_battery}
+SPECTRANOX_SOFTWARE_DISPLAY=${software_display}
+SPECTRANOX_USE_COMPOSITING=${use_compositing}
+SPECTRANOX_LIGHT_BOOT=${light_boot}
 ENVEOF
 
 if [ "$tier" = "low" ]; then
@@ -693,21 +777,8 @@ if [ "$APPLY_SYSCTL" = "1" ] && command -v sysctl >/dev/null 2>&1; then
   fi
 fi
 
-# Adaptive Ollama runtime memory cap on <=4.5 GB RAM systems (preserves full capability on demand)
-ollama_drop="${RUNTIME_SYSTEMD}/ollama.service.d/30-spectranox-hw.conf"
-if [ "$tier" = "low" ] || [ "$tier" = "mid" ]; then
-  mkdir -p "${RUNTIME_SYSTEMD}/ollama.service.d"
-  cat > "$ollama_drop" <<'OLLEOF'
-[Service]
-MemoryHigh=55%
-MemoryMax=70%
-Environment="OLLAMA_MAX_LOADED_MODELS=1"
-Environment="OLLAMA_KEEP_ALIVE=2m"
-Environment="OLLAMA_CONTEXT_LENGTH=2048"
-OLLEOF
-else
-  rm -f "$ollama_drop" 2>/dev/null || true
-fi
+# NOTE: Ollama low/mid-RAM cgroup cap is generated at PID 1 by
+# /etc/systemd/system-generators/spectranox-hw-generator (single source of truth).
 
 # Runtime XDG autostart suppression (zero package conffile edits; user ~/.config/autostart wins).
 # Only suppresses tray-only or absent-hardware background applets; all apps stay 100% launchable.
@@ -717,11 +788,16 @@ hide_autostart() {
   printf '[Desktop Entry]\nHidden=true\n' > "${STATE_DIR}/xdg/autostart/${_name}"
 }
 
-# Redundant tray/legacy helpers (Spectranox Shell has native network UI; screensaver is off)
-for _f in nm-applet.desktop print-applet.desktop xfce4-screensaver.desktop \
+# Redundant tray/legacy helpers (screensaver is off; no tray exists in the custom shell)
+for _f in print-applet.desktop xfce4-screensaver.desktop \
           fix-old-genmon-config.desktop xdg-user-dirs-kde.desktop; do
   hide_autostart "$_f"
 done
+
+# NetworkManager tray applet: hide ONLY when the Spectranox Shell Wi-Fi picker is present
+if [ -r "$SHELL_FILE" ]; then
+  hide_autostart "nm-applet.desktop"
+fi
 
 # Bluetooth applet: keep on machines with Bluetooth hardware, skip when no adapter exists
 if [ "$has_bt" -eq 0 ]; then
@@ -763,7 +839,7 @@ chmod 0755 "${ROOT}/usr/local/libexec/spectranox-hw-tune"
 cat > "${ROOT}/etc/systemd/system/spectranox-hw-tune.service" <<'EOF'
 [Unit]
 Description=Spectranox: adapt memory, display and session helpers to this hardware
-After=local-fs.target systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service spectranox-display-accel.service
 Before=display-manager.service lightdm.service ollama.service
 
 [Service]
@@ -779,11 +855,22 @@ ln -sf /etc/systemd/system/spectranox-hw-tune.service \
 
 cat > "${ROOT}/etc/X11/Xsession.d/85spectranox-session-tune" <<'EOF'
 # Spectranox OS adaptive desktop session environment (hardware & software-display compatibility)
-if [ -d /run/spectranox/xdg/autostart ]; then
+if [ -d /run/spectranox/xdg ]; then
   case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
     *:/run/spectranox/xdg:*) ;;
     *) export XDG_CONFIG_DIRS="/run/spectranox/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
   esac
+fi
+if [ -n "${HOME:-}" ] && [ ! -f "${HOME}/.config/spectranox/compositor-pinned" ]; then
+  _xfwm_user="${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+  if [ -w "$_xfwm_user" ]; then
+    if [ -f /run/spectranox/no-compositor ]; then
+      sed -i 's|\(name="use_compositing"[^>]*value="\)[a-z]*\("\)|\1false\2|' "$_xfwm_user" 2>/dev/null || true
+    else
+      sed -i 's|\(name="use_compositing"[^>]*value="\)[a-z]*\("\)|\1true\2|' "$_xfwm_user" 2>/dev/null || true
+    fi
+  fi
+  unset _xfwm_user
 fi
 if [ -r /run/spectranox/display.env ]; then
   # shellcheck disable=SC1091

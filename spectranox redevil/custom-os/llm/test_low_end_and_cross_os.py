@@ -40,6 +40,9 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         (self.root / "usr/lib/systemd/system/networking.service").write_text("[Unit]\n", encoding="utf-8")
         (self.root / "etc/xdg/autostart").mkdir(parents=True)
         (self.root / "etc/xdg/autostart/kali-vboxclient.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
+        (self.root / "usr/local/share/spectranox-shell").mkdir(parents=True)
+        (self.root / "usr/local/share/spectranox-shell/shell.py").write_text("# shell\n", encoding="utf-8")
+        shutil.copyfile(SCRIPTS / "hw-thresholds.env", self.tmp / "hw-thresholds.env")
         # Run apply-os-optimizations.sh into scratch root (skip chroot cache commands by overriding run_in_root)
         opt_src = read_lf(SCRIPTS / "apply-os-optimizations.sh")
         patched = opt_src.replace('chroot "$ROOT" bash -c "$1"', "true")
@@ -49,12 +52,18 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.tuner = self.root / "usr/local/libexec/spectranox-hw-tune"
 
-    def run_tuner(self, ram_mb: int, virt: str = "oracle", bt: bool = False, battery: bool = False):
+    def run_tuner(self, ram_mb: int, virt: str = "oracle", bt: bool = False, battery: bool = False,
+                  software_display: bool = True, shell_present: bool = True, cmdline: str = "quiet splash"):
         case = Path(tempfile.mkdtemp(prefix="case-", dir=self.tmp))
         state = case / "state"
+        state.mkdir()
+        if software_display:
+            (state / "software-display").write_text("", encoding="utf-8")
         rtsd = case / "systemd"
         mem = case / "meminfo"
         mem.write_text(f"MemTotal:       {ram_mb * 1024} kB\n", encoding="utf-8")
+        cmd = case / "cmdline"
+        cmd.write_text(cmdline + "\n", encoding="utf-8")
         bt_dir = case / "bt"
         bt_dir.mkdir()
         if bt:
@@ -64,13 +73,18 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         if battery:
             (ps_dir / "BAT0").mkdir()
             (ps_dir / "BAT0/type").write_text("Battery\n", encoding="utf-8")
+        shell_file = (self.root / "usr/local/share/spectranox-shell/shell.py") if shell_present else (case / "no-shell.py")
         env = dict(
             os.environ,
             SPECTRANOX_STATE_DIR=state.as_posix(),
             SPECTRANOX_MEMINFO=mem.as_posix(),
+            SPECTRANOX_CMDLINE=cmd.as_posix(),
+            SPECTRANOX_THRESHOLDS_FILE=(self.root / "etc/spectranox/hw-thresholds.env").as_posix(),
             SPECTRANOX_SYS_BT=bt_dir.as_posix(),
             SPECTRANOX_SYS_PS=ps_dir.as_posix(),
             SPECTRANOX_SYS_AUTOSTART=(self.root / "etc/xdg/autostart").as_posix(),
+            SPECTRANOX_SYS_XDG=(self.root / "etc/xdg").as_posix(),
+            SPECTRANOX_SHELL_FILE=shell_file.as_posix(),
             SPECTRANOX_RUNTIME_SYSTEMD=rtsd.as_posix(),
             SPECTRANOX_VIRT_OVERRIDE=virt,
             SPECTRANOX_APPLY_SYSCTL="0",
@@ -79,14 +93,17 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         return state, rtsd
 
-    def test_low_ram_vm_enables_low_ram_flag_ollama_cap_and_hides_unused_tray_applets(self):
-        state, rtsd = self.run_tuner(ram_mb=2048, virt="oracle", bt=False, battery=False)
+    def test_low_ram_vm_disables_compositing_single_ollama_source_and_hides_unused_tray_applets(self):
+        state, rtsd = self.run_tuner(ram_mb=2048, virt="oracle", bt=False, battery=False, software_display=True)
         self.assertTrue((state / "low-ram").is_file())
+        self.assertTrue((state / "no-compositor").is_file())
         profile = (state / "hw-profile.env").read_text(encoding="utf-8")
         self.assertIn("SPECTRANOX_HW_TIER=low\n", profile)
-        dropin = (rtsd / "ollama.service.d/30-spectranox-hw.conf").read_text(encoding="utf-8")
-        self.assertIn("MemoryHigh=55%", dropin)
-        self.assertIn("OLLAMA_MAX_LOADED_MODELS=1", dropin)
+        self.assertIn("SPECTRANOX_USE_COMPOSITING=false\n", profile)
+        xfwm = (state / "xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml").read_text(encoding="utf-8")
+        self.assertIn('name="use_compositing" type="bool" value="false"', xfwm)
+        # Defect #2: spectranox-hw-tune no longer writes an inert duplicate runtime ollama drop-in
+        self.assertFalse((rtsd / "ollama.service.d/30-spectranox-hw.conf").exists())
         hidden = {p.name for p in (state / "xdg/autostart").glob("*.desktop")}
         for expected in ("nm-applet.desktop", "print-applet.desktop", "xfce4-screensaver.desktop",
                          "blueman.desktop", "xfce4-power-manager.desktop", "xiccd.desktop", "vmware-user.desktop"):
@@ -94,15 +111,33 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         self.assertNotIn("spectranox-vbox-display.desktop", hidden)
         self.assertNotIn("kali-vboxclient.desktop", hidden)
 
-    def test_bare_metal_laptop_with_bluetooth_keeps_bluetooth_power_and_color_and_hides_vm_agents(self):
-        state, rtsd = self.run_tuner(ram_mb=16384, virt="none", bt=True, battery=True)
+    def test_bare_metal_laptop_with_gpu_keeps_compositing_on_bluetooth_power_color_and_restores_nm_applet_without_shell(self):
+        state, rtsd = self.run_tuner(ram_mb=16384, virt="none", bt=True, battery=True, software_display=False)
         self.assertFalse((state / "low-ram").exists())
+        self.assertFalse((state / "no-compositor").exists())
+        self.assertFalse((state / "xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml").exists())
+        profile = (state / "hw-profile.env").read_text(encoding="utf-8")
+        self.assertIn("SPECTRANOX_USE_COMPOSITING=true\n", profile)
         self.assertFalse((rtsd / "ollama.service.d/30-spectranox-hw.conf").exists())
         hidden = {p.name for p in (state / "xdg/autostart").glob("*.desktop")}
         for kept in ("blueman.desktop", "xfce4-power-manager.desktop", "xiccd.desktop"):
             self.assertNotIn(kept, hidden)
         for vm_only in ("spectranox-vbox-display.desktop", "kali-vboxclient.desktop", "vmware-user.desktop"):
             self.assertIn(vm_only, hidden)
+        # If spectranox-shell is absent, nm-applet is restored automatically
+        state_noshell, _ = self.run_tuner(ram_mb=2048, virt="none", bt=False, battery=True,
+                                          software_display=False, shell_present=False)
+        hidden_noshell = {p.name for p in (state_noshell / "xdg/autostart").glob("*.desktop")}
+        self.assertNotIn("nm-applet.desktop", hidden_noshell)
+
+    def test_thresholds_come_from_single_sourced_constant_with_no_duplicates(self):
+        thresh = read_lf(SCRIPTS / "hw-thresholds.env")
+        self.assertIn("SPECTRANOX_LOW_RAM_MAX_MB=2560", thresh)
+        self.assertIn("SPECTRANOX_MID_RAM_MAX_MB=4608", thresh)
+        opt = read_lf(SCRIPTS / "apply-os-optimizations.sh")
+        self.assertNotIn("2560", opt)
+        self.assertNotIn("4608", opt)
+        self.assertNotIn("LZ4 zram", opt)
 
     def test_vm_with_emulated_battery_still_hides_power_manager(self):
         state, _ = self.run_tuner(ram_mb=2048, virt="oracle", bt=False, battery=True)
@@ -119,7 +154,8 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         low_mem.write_text("MemTotal:       2097152 kB\n", encoding="utf-8")
         r = subprocess.run(
             ["sh", gen.as_posix(), low_out.as_posix()],
-            env=dict(os.environ, SPECTRANOX_MEMINFO=low_mem.as_posix()),
+            env=dict(os.environ, SPECTRANOX_MEMINFO=low_mem.as_posix(),
+                     SPECTRANOX_THRESHOLDS_FILE=(self.root / "etc/spectranox/hw-thresholds.env").as_posix()),
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -135,7 +171,8 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         hi_mem.write_text("MemTotal:       8388608 kB\n", encoding="utf-8")
         r2 = subprocess.run(
             ["sh", gen.as_posix(), hi_out.as_posix()],
-            env=dict(os.environ, SPECTRANOX_MEMINFO=hi_mem.as_posix()),
+            env=dict(os.environ, SPECTRANOX_MEMINFO=hi_mem.as_posix(),
+                     SPECTRANOX_THRESHOLDS_FILE=(self.root / "etc/spectranox/hw-thresholds.env").as_posix()),
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
@@ -299,6 +336,9 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
         self.assertIn('["pactl", "subscribe"]', src)
         self.assertIn("self._dock_timer = None", src)
         self.assertIn("min_scale = 0.6 if (geo.width >= 1024 and geo.height >= 648) else 0.45", src)
+        self.assertIn("def connect_wifi_ap(self, nm, ssid, secured):", src)
+        self.assertIn("Rescan Wi-Fi Networks", src)
+        self.assertIn("def wallpaper_surface(self):", src)
         # Ensure SystemState initializes _dnd_xml, _bat_check_ticks, _has_battery BEFORE calling sample_fast()
         init_idx = src.index("class SystemState:")
         sample_call = src.index("self.sample_fast()", init_idx)
