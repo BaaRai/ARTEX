@@ -1932,10 +1932,10 @@ func clampToolPage(n int) int {
 }
 
 func (t *ToolSet) listFacts() actool.CoreTool {
-	return t.readExpTool("list_facts", "Page through the [exploration facts/conclusions] of this task and directly related tasks, newest first (compact: id+summary+state+origin+source; full text via node_detail(id)). All parameters optional: limit (default 20, max 100), before (cursor; pass previous next_before for an older page; omit/0 = newest), q (summary keyword filter). Returns {facts, total, has_more, next_before}. Once an unfiltered call returns has_more=false, every fact is already in context; do not repeat q searches over the same set (use traffic_search for raw HTTP text). Related-task entries carry source_task_id/inherited=true and are read-only. For findings see list_findings.",
+	return t.readExpTool("list_facts", "Page through the [exploration facts/conclusions] of this task and directly related tasks, newest first (compact: id+summary+state+origin+source; full text via node_detail(id)). All parameters optional: limit (default 20, max 100), before (cursor; pass previous next_before for an older page; omit/0 = newest), q (keyword filter over full stored summaries). Returns {facts, total, has_more, next_before}. Once an unfiltered call returns has_more=false, all facts are listed; only use q to search beyond truncated summaries (use traffic_search for raw HTTP text). Related-task entries carry source_task_id/inherited=true and are read-only. For findings see list_findings.",
 		obj(map[string]any{
 			"limit":  intp("number of entries to return, default 20, max 100"),
-			"before": intp("pagination cursor: return only older facts with id below this value; omit or 0 = the newest page"),
+			"before": idp("pagination cursor: return only older facts with id below this value; omit or 0 = the newest page"),
 			"q":      str("filter facts by summary keyword (case-insensitive); omit = no filter"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
