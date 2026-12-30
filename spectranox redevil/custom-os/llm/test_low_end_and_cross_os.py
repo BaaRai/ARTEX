@@ -504,6 +504,57 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
         self.assertIn("SHA256(Spectranox-Security-OS-1.0.ovf)=", mf_out)
         self.assertIn("SHA256(Spectranox-Security-OS-1.0-disk001.vmdk)=", mf_out)
 
+    def test_light_boot_entry_and_initrd_builder_wiring(self):
+        import importlib.util
+
+        builder = SCRIPTS / "build-light-initrd.sh"
+        self.assertTrue(builder.is_file())
+        b_txt = read_lf(builder)
+        for kept in ("drivers/gpu/drm/i915", "drivers/gpu/drm/amd/amdgpu", "drivers/gpu/drm/radeon",
+                     "cryptsetup", "dm-crypt", "spectranox\\.script", "zstd -19"):
+            self.assertIn(kept, b_txt)
+        for trimmed in ("drivers/gpu/drm/nouveau", "$FWDIR/nvidia", "$FWDIR/netronome", "depmod -a -b"):
+            self.assertIn(trimmed, b_txt)
+        if os.name == "posix" and have("bash"):
+            res = subprocess.run(["bash", "-n", builder.as_posix()], capture_output=True, text=True, timeout=15)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        spec = importlib.util.spec_from_file_location("debrand_iso_light", SCRIPTS / "debrand_iso.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        sample_grub = (
+            'menuentry "Spectranox Security OS 1.0 Live (amd64)" --hotkey=l {\n'
+            '\tlinux\t/live/vmlinuz boot=live components username=spectranox hostname=spectranox quiet splash\n'
+            '\tinitrd\t/live/initrd.img\n'
+            '}\n'
+        )
+        sample_isolinux = (
+            "label live-amd64\n"
+            "        menu label ^Spectranox Security OS 1.0 Live (amd64)\n"
+            "        menu default\n"
+            "        linux /live/vmlinuz\n"
+            "        initrd /live/initrd.img\n"
+            "        append boot=live components username=spectranox hostname=spectranox quiet splash\n\n"
+            "label live-amd64-failsafe\n"
+            "        menu label Spectranox Security OS 1.0 Live (amd64 fail-safe mode)\n"
+            "        linux /live/vmlinuz\n"
+            "        initrd /live/initrd.img\n"
+            "        append boot=live components\n"
+        )
+        grub_light = mod.with_light_entry("boot/grub/grub.cfg", sample_grub)
+        self.assertIn('menuentry "Spectranox (Light)"', grub_light)
+        self.assertIn("spectranox-light", grub_light)
+        self.assertIn("systemd.mask=ollama.service", grub_light)
+        self.assertIn("/live/initrd-light.img", grub_light)
+        self.assertEqual(mod.with_light_entry("boot/grub/grub.cfg", grub_light), grub_light)
+
+        iso_light = mod.with_light_entry("isolinux/live.cfg", sample_isolinux)
+        self.assertIn("menu label Spectranox (^Light)", iso_light)
+        self.assertIn("initrd /live/initrd-light.img", iso_light)
+        self.assertIn("spectranox-light", iso_light)
+        self.assertEqual(mod.with_light_entry("isolinux/live.cfg", iso_light), iso_light)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

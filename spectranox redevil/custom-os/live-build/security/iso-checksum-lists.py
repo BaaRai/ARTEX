@@ -55,12 +55,14 @@ def main() -> int:
         list_path = Path(name)
         if not list_path.is_file():
             continue
-        out, stale = [], 0
+        out, stale, seen, digest_len = [], 0, set(), (64 if "256" in list_path.name else 32)
         for line in list_path.read_text(encoding="utf-8").splitlines():
             digest, sep, rel = line.partition("  ")
             if not sep or not rel.startswith(PREFIXES) or len(digest) not in (32, 64):
                 out.append(line)
                 continue
+            digest_len = len(digest)
+            seen.add(rel)
             source = overrides.get(rel, root / rel[2:])
             if not source.is_file():
                 out.append(line)                      # not readable here: leave the entry alone
@@ -71,6 +73,12 @@ def main() -> int:
             if fresh != digest:
                 stale += 1
             out.append(f"{fresh}  {rel}")
+        for rel, source in sorted(overrides.items()):
+            if rel.startswith(PREFIXES) and rel not in seen and source.is_file():
+                if rel not in cache:
+                    cache[rel] = digests(source)
+                out.append(f"{cache[rel][digest_len]}  {rel}")
+                stale += 1
         stale_total += stale
         if stale and not args.check:
             list_path.write_text("\n".join(out) + "\n", encoding="utf-8")

@@ -169,6 +169,7 @@ set_work() {
   NEW_ISO="${WORK}/new.iso"
   CHECKED="${WORK}/new.iso.checked"   # the note that says new.iso passed every check, and what it is for
   NEW_INITRD="${WORK}/new-initrd.img"
+  NEW_INITRD_LIGHT="${WORK}/new-initrd-light.img"
   NEW_PACKAGES="${WORK}/filesystem.packages"
   NEW_REMOVE="${WORK}/filesystem.packages-remove"
   RESOLV_KEEP="${WORK}/resolv.conf.kept"
@@ -1180,6 +1181,10 @@ check_new_image() {
     cmp -s "$NEW_INITRD" "${MNT_NEW}/live/${name}" \
       || { echo "ERROR: /live/${name} inside the new ISO is not the initramfs just built" >&2; return 1; }
   done
+  if [[ -n "${NEW_INITRD_LIGHT:-}" && -f "$NEW_INITRD_LIGHT" ]]; then
+    cmp -s "$NEW_INITRD_LIGHT" "${MNT_NEW}/live/initrd-light.img" \
+      || { echo "ERROR: /live/initrd-light.img inside the new ISO is not the light initramfs just built" >&2; return 1; }
+  fi
   if [[ -f "${MNT_NEW}/live/filesystem.packages" ]]; then
     cmp -s "$NEW_PACKAGES" "${MNT_NEW}/live/filesystem.packages" \
       || { echo "ERROR: /live/filesystem.packages inside the new ISO is not the list just made" >&2; return 1; }
@@ -1240,8 +1245,10 @@ check_new_image() {
 iso_maps() {
   ISO_FILES="${WORK}/iso-files"
   rm -rf "$ISO_FILES"
+  local want_light=0
+  if [[ -n "${NEW_INITRD_LIGHT:-}" && -f "$NEW_INITRD_LIGHT" ]]; then want_light=1; fi
   # In an "if", so that a failure here says what failed instead of ending the run silently.
-  if ! python3 "${SCRIPTS}/debrand_iso.py" "$MNT" "$ISO_FILES" "$HOME_UI" "${OS_VERSION_ID:-1.0}" | tee "${WORK}/iso-files.txt" \
+  if ! SPECTRANOX_WITH_LIGHT_ENTRY="$want_light" python3 "${SCRIPTS}/debrand_iso.py" "$MNT" "$ISO_FILES" "$HOME_UI" "${OS_VERSION_ID:-1.0}" | tee "${WORK}/iso-files.txt" \
      || [[ ! -f "${ISO_FILES}/.changed" || ! -f "${ISO_FILES}/.remove" ]]; then
     echo "ERROR: the ISO's own files could not be prepared (debrand_iso.py)" >&2
     exit 1
@@ -1261,6 +1268,10 @@ iso_maps() {
         -map "$NEW_INITRD" /live/initrd.img)
   OVERRIDES=(--override "./live/filesystem.squashfs=${NEW_SQ}"
              --override "./live/initrd.img=${NEW_INITRD}")
+  if (( want_light )); then
+    MAPS+=(-map "$NEW_INITRD_LIGHT" /live/initrd-light.img)
+    OVERRIDES+=(--override "./live/initrd-light.img=${NEW_INITRD_LIGHT}")
+  fi
   if (( INITRD_KEPT )); then
     MAPS+=(-map "$NEW_INITRD" "/live/${INITRD_NAME}")
     OVERRIDES+=(--override "./live/${INITRD_NAME}=${NEW_INITRD}")
@@ -1291,6 +1302,7 @@ note_if_checked() {
   check_new_image || return 1
   unlink "$NEW_SQ"
   unlink "$NEW_INITRD"
+  if [[ -n "${NEW_INITRD_LIGHT:-}" && -f "$NEW_INITRD_LIGHT" ]]; then unlink "$NEW_INITRD_LIGHT"; fi
   trim_work
   write_checked_note
 }
@@ -1807,6 +1819,7 @@ list_initramfs "$NEW_INITRD" "${WORK}/initrd-new.list"
 check_initramfs "${WORK}/initrd-old.list" "${WORK}/initrd-new.list" "$KVER"
 check_live_disks_rule "$NEW_INITRD" "${WORK}/initrd-new.list" "$WORK" "$SQ"
 echo "  ${LVM_NOTE}"
+bash <(sed 's/\r$//' "${SCRIPTS}/build-light-initrd.sh") "$NEW_INITRD" "$NEW_INITRD_LIGHT" | tee -a "${WORK}/initramfs.log"
 NEW_FRAMES="$(count_in 'plymouth/themes/spectranox/frames/boot-' "${WORK}/initrd-new.list")"
 NEW_THEME="$(count_in 'plymouth/themes/spectranox/spectranox\.script$' "${WORK}/initrd-new.list")"
 NEW_PIECES="$(count_in 'plymouth/themes/spectranox/[^/]+\.png$' "${WORK}/initrd-new.list")"

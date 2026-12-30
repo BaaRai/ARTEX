@@ -1096,6 +1096,11 @@ else
   rm -f "$xfwm_dst" 2>/dev/null || true
 fi
 
+ai_default_route="auto"
+if [ "$light_boot" -eq 1 ] || [ "$tier" = "low" ]; then
+  ai_default_route="cloud"
+fi
+
 cat > "${STATE_DIR}/hw-profile.env" <<ENVEOF
 SPECTRANOX_HW_TIER=${tier}
 SPECTRANOX_RAM_MB=${ram_mb}
@@ -1107,7 +1112,14 @@ SPECTRANOX_HAS_BATTERY=${has_battery}
 SPECTRANOX_SOFTWARE_DISPLAY=${software_display}
 SPECTRANOX_USE_COMPOSITING=${use_compositing}
 SPECTRANOX_LIGHT_BOOT=${light_boot}
+SPECTRANOX_AI_DEFAULT_ROUTE=${ai_default_route}
 ENVEOF
+
+if [ "$light_boot" -eq 1 ]; then
+  : > "${STATE_DIR}/light-mode"
+else
+  rm -f "${STATE_DIR}/light-mode" 2>/dev/null || true
+fi
 
 if [ "$tier" = "low" ]; then
   : > "${STATE_DIR}/low-ram"
@@ -1116,7 +1128,9 @@ else
 fi
 
 if [ "$APPLY_SYSCTL" = "1" ] && command -v sysctl >/dev/null 2>&1; then
-  if [ "$tier" = "low" ]; then
+  if [ "$light_boot" -eq 1 ]; then
+    sysctl -q -w vm.min_free_kbytes=16384 vm.vfs_cache_pressure=100 vm.swappiness=150 vm.watermark_scale_factor=50 2>/dev/null || true
+  elif [ "$tier" = "low" ]; then
     sysctl -q -w vm.min_free_kbytes=24576 vm.vfs_cache_pressure=85 vm.swappiness=140 vm.watermark_scale_factor=75 2>/dev/null || true
   elif [ "$tier" = "mid" ]; then
     sysctl -q -w vm.min_free_kbytes=40960 vm.vfs_cache_pressure=65 vm.swappiness=115 2>/dev/null || true
@@ -1178,6 +1192,17 @@ if ! systemctl is-active --quiet xrdp.service 2>/dev/null; then
   hide_autostart "pipewire-xrdp.desktop"
 fi
 
+# Extra session diet in 1 GB "Spectranox (Light)" mode (every app stays launchable on demand)
+if [ "$light_boot" -eq 1 ]; then
+  for _lf in xfce4-clipman-plugin-autostart.desktop \
+             org.gnome.SettingsDaemon.DiskUtilityNotify.desktop \
+             at-spi-dbus-bus.desktop onboard-autostart.desktop \
+             orca-autostart.desktop pkcs11-register.desktop \
+             gnome-keyring-pkcs11.desktop; do
+    hide_autostart "$_lf"
+  done
+fi
+
 exit 0
 EOF
 chmod 0755 "${ROOT}/usr/local/libexec/spectranox-hw-tune"
@@ -1225,6 +1250,10 @@ fi
 if [ -f /run/spectranox/low-ram ]; then
   export GHIDRA_MAXMEM="${GHIDRA_MAXMEM:-768M}"
 fi
+if [ -f /run/spectranox/light-mode ]; then
+  export SPECTRANOX_LIGHT_MODE=1
+  export SPECTRANOX_AI_DEFAULT_ROUTE=cloud
+fi
 EOF
 chmod 0644 "${ROOT}/etc/X11/Xsession.d/85spectranox-session-tune"
 
@@ -1236,6 +1265,10 @@ if [ -r /run/spectranox/display.env ]; then
 fi
 if [ -f /run/spectranox/low-ram ]; then
   export GHIDRA_MAXMEM="${GHIDRA_MAXMEM:-768M}"
+fi
+if [ -f /run/spectranox/light-mode ]; then
+  export SPECTRANOX_LIGHT_MODE=1
+  export SPECTRANOX_AI_DEFAULT_ROUTE=cloud
 fi
 EOF
 chmod 0644 "${ROOT}/etc/profile.d/99-spectranox-compat.sh"

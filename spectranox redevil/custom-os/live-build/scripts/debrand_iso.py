@@ -989,6 +989,49 @@ def mtools(*args):
     return subprocess.run(list(args), capture_output=True, check=True)
 
 
+LIGHT_MASK_UNITS = (
+    "ollama.service", "spectranox-ai-door.socket",
+    "ModemManager.service", "bluetooth.service",
+    "cups.service", "cups.path", "cups-browsed.service",
+    "avahi-daemon.service", "avahi-daemon.socket",
+    "pcscd.service", "pcscd.socket",
+    "accounts-daemon.service", "colord.service",
+    "packagekit.service", "fwupd.service",
+)
+LIGHT_CMDLINE_FLAGS = "spectranox-light " + " ".join(f"systemd.mask={u}" for u in LIGHT_MASK_UNITS)
+
+
+def with_light_entry(rel, text):
+    """Inject the 'Spectranox (Light)' low-RAM boot entry idempotently into GRUB and ISOLINUX."""
+    norm = rel.replace("\\", "/")
+    if "spectranox-light" in text:
+        return text
+    if norm == "boot/grub/grub.cfg":
+        entry = (
+            '\nmenuentry "Spectranox (Light)" --hotkey=g {\n'
+            f'\tlinux\t/live/vmlinuz boot=live components username=spectranox hostname=spectranox quiet splash '
+            f'nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject {LIGHT_CMDLINE_FLAGS} findiso=${{iso_path}}\n'
+            '\tinitrd\t/live/initrd-light.img\n'
+            '}\n'
+        )
+        m = re.search(r'(menuentry\s+"[^"]*Live[^"]*"[^\n]*\{[^}]*?initrd\s+/live/initrd\.img\s*\n\})', text)
+        if m:
+            return text[:m.end()] + entry + text[m.end():]
+    elif norm == "isolinux/live.cfg":
+        entry = (
+            "\nlabel live-amd64-light\n"
+            "        menu label Spectranox (^Light)\n"
+            "        linux /live/vmlinuz\n"
+            "        initrd /live/initrd-light.img\n"
+            f"        append boot=live components username=spectranox hostname=spectranox quiet splash "
+            f"nowatchdog nmi_watchdog=0 zswap.enabled=0 noeject {LIGHT_CMDLINE_FLAGS}\n"
+        )
+        m = re.search(r'(label\s+live-amd64\b.*?\n(?:[ \t]+[^\n]+\n)+)', text)
+        if m:
+            return text[:m.end()].rstrip("\n") + "\n" + entry + text[m.end():]
+    return text
+
+
 def debrand(src, out, assets, version):
     # What goes into every installer start file: without one of them nothing is begun.
     missing = [rel for rel in (NAME_CHECK_SRC, TEXTS_SRC) if not os.path.isfile(os.path.join(assets, rel))]
@@ -999,12 +1042,15 @@ def debrand(src, out, assets, version):
     changed, removed = [], []
     live = os.path.join(src, "live")
     plain = {k: os.path.isfile(os.path.join(live, n)) for k, n in (("vmlinuz", "vmlinuz"), ("initrd.img", "initrd.img"))}
-    # 1. The boot menus' kernel lines.
+    want_light = os.path.isfile(os.path.join(live, "initrd-light.img")) or os.environ.get("SPECTRANOX_WITH_LIGHT_ENTRY") == "1"
+    # 1. The boot menus' kernel lines (and the Light entry when initrd-light.img is present).
     referenced = set()
     for path in cfg_files(src):
         rel = os.path.relpath(path, src)
         text = open(path, encoding="utf-8", errors="surrogateescape").read()
         new = VERSIONED.sub(lambda m: f"/live/{m.group(1)}" if plain[m.group(1)] else m.group(0), text)
+        if want_light:
+            new = with_light_entry(rel, new)
         referenced.update(m.group(0) for m in VERSIONED.finditer(new))
         if new != text:
             put(out, rel, new.encode("utf-8", "surrogateescape"))
@@ -1260,6 +1306,8 @@ def check(tree, iso=None):
         text = open(path, encoding="utf-8", errors="surrogateescape").read()
         for m in VERSIONED.finditer(text):
             found.append(f"boot menu {os.path.relpath(path, tree)} names {m.group(0)}")
+        if "/live/initrd-light.img" in text and not os.path.isfile(os.path.join(tree, "live/initrd-light.img")):
+            found.append(f"boot menu {os.path.relpath(path, tree)} names /live/initrd-light.img, which is not on the ISO")
     live = os.path.join(tree, "live")
     if os.path.isdir(live):
         found += [f"file /live/{f}" for f in sorted(os.listdir(live)) if "kali" in f.lower()]

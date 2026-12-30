@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+# =============================================================================
+# Hook 0405 (Binary): Build /live/initrd-light.img for "Spectranox (Light)"
+# =============================================================================
+# Runs after hook 0400 (menu branding) and before hook 0410 (debrand_iso.py),
+# so debrand_iso.py sees live/initrd-light.img and adds the "Spectranox (Light)"
+# menu entry to both boot/grub/grub.cfg and isolinux/live.cfg before live-build
+# writes sha256sum.txt and md5sum.txt.
+BUILDER="${SPECTRANOX_SCRIPTS:-/workspace/live-build/scripts}/build-light-initrd.sh"
+if [ -f "live/initrd.img" ] && [ -f "$BUILDER" ]; then
+  echo "[spectranox-hook] Building /live/initrd-light.img for Spectranox (Light)..."
+  bash "$BUILDER" "live/initrd.img" "live/initrd-light.img"
+fi
