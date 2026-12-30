@@ -228,6 +228,10 @@ func wrapperWords(seg string) []callWord {
 // unchanged, so quote characters that are content stay content. The
 // decoded words keep Literal set, as the fragments had it: an expansion
 // the text spells out stays readable by the checks that look for it.
+// An expanding word also keeps the fixed prefix before its first
+// expansion and whether that expansion can be empty, so the option
+// walk recognises --user-agent"$UA" as the value-taking option it
+// is instead of reading the whole spelling as an option name.
 func decodeRenderedWords(words []callWord) []callWord {
 	rendered := false
 	for _, w := range words {
@@ -274,10 +278,52 @@ func decodeRenderedWords(words []callWord) []callWord {
 				continue
 			}
 		}
-		decoded = append(decoded, callWord{Value: text, Literal: true, AssignLike: hasAssignPrefix(text), expands: expands, splits: splits})
+		word := callWord{Value: text, Literal: true, AssignLike: hasAssignPrefix(text), expands: expands, splits: splits}
+		if expands {
+			raw := make([]string, 0, next-i)
+			for _, f := range words[i:next] {
+				raw = append(raw, f.Value)
+			}
+			word.prefix, word.attachedEmpty = renderedWordPrefixState(strings.Join(raw, " "), text)
+		}
+		decoded = append(decoded, word)
 		i = next
 	}
 	return decoded
+}
+
+// renderedWordPrefixState reads the fixed prefix and
+// possibly-empty attached value of one expanding rendered word
+// from its raw fragments, the state a parsed word carries in its
+// syntax tree. Decoding drops the quotes, so without it
+// --user-agent"$UA" reaches the option walk as one literal
+// spelling and the walk never recognises the option whose value
+// the next word may be. A word that does not parse as the one
+// argument it came from falls back to the fixed text before the
+// first expansion spelling in the decoded value, with the
+// attached value assumed able to be empty, so the walk branches
+// instead of trusting a delimiter the option may consume.
+func renderedWordPrefixState(raw, value string) (string, bool) {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(raw), "")
+	if err == nil && len(f.Stmts) == 1 {
+		if call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr); ok &&
+			len(call.Args) == 1 && len(call.Assigns) == 0 {
+			arg := call.Args[0]
+			return literalWordPrefix(callWord{word: arg}), partsAttachedMayBeEmpty(arg.Parts)
+		}
+	}
+	if !strings.HasPrefix(value, "-") {
+		return "", false
+	}
+	for i := 0; i < len(value); i++ {
+		switch c := value[i]; {
+		case c == '`' || c == '*' || c == '?' || c == '[' || c == '{':
+			return value[:i], true
+		case c == '$' && i+1 < len(value) && shellExpansionStart(value[i+1]):
+			return value[:i], true
+		}
+	}
+	return value, true
 }
 
 // appendBraceWords appends one brace expansion to dst, with the
@@ -906,7 +952,19 @@ func parallelSecondExpansionWords(words []callWord) []callWord {
 			out = appendBraceWords(out, expanded, truncated)
 			continue
 		}
-		w.expands = w.expands || expandedWordExpands(w.Value)
+		if expandedWordExpands(w.Value) {
+			// The child shell reads the decoded text as
+			// syntax again, so the fixed prefix and
+			// possibly-empty attached value are read from
+			// that text, not from the first shell's
+			// quoting: '--user-agent"$UA"' and
+			// --user-agent"$UA"x both reach it as an
+			// expansion that may leave the bare option.
+			w.expands = true
+			if prefix, attachedEmpty := renderedWordPrefixState(w.Value, w.Value); prefix != "" {
+				w.prefix, w.attachedEmpty = prefix, attachedEmpty
+			}
+		}
 		w.splits = w.splits || expandedWordSplits(w.Value)
 		out = append(out, w)
 	}

@@ -333,11 +333,27 @@ func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 		{"curl short user agent value is end of options spelling", `curl -A -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
 		{"curl bundled short user agent value is end of options spelling", `curl -sA -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
 		{"curl attached user agent expansion before end of options spelling", `curl --user-agent"$UA" -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
+		// The same attached expansion in a rendered child: the
+		// decoded word must keep its fixed option prefix and
+		// possibly-empty value, or the scan misses the option
+		// and the -- it consumes stops the walk before the
+		// truncation marker.
+		{"find child curl attached user agent expansion before end of options spelling", `UA=; find /dev/null -exec curl --user-agent"$UA" -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x \;`, true},
+		{"parallel quoted curl attached user agent expansion before end of options spelling", `UA=; parallel -q curl --user-agent"$UA" -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x ::: a`, true},
+		{"parallel second expansion curl attached user agent expansion before end of options spelling", `parallel curl '--user-agent"$UA"' -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x ::: a`, true},
+		{"find child curl short attached user agent expansion before end of options spelling", `find . -exec curl -A"$UA" -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x \;`, true},
+		{"find child curl unquoted attached user agent expansion before end of options spelling", `find . -exec curl --user-agent$UA -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x \;`, true},
+		{"find child wget attached user agent expansion before end of options spelling", `find . -exec wget --user-agent"$UA" -- {` + s16 + `--post-data=body} https://api.example.test/x \;`, true},
 		{"wget user agent value is end of options spelling", `wget --user-agent -- {` + s16 + `--post-data=body} https://api.example.test/x`, true},
 		{"curl user agent supplied value truncated options", `curl --user-agent xx -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
 		{"curl genuine end of options after user agent value", `curl --user-agent xx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, false},
 		{"curl genuine end of options after attached user agent value", `curl -Axx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, false},
 		{"curl genuine end of options after attached long user agent value", `curl --user-agent=xx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, false},
+		{"find child curl genuine end of options after user agent value", `find . -exec curl --user-agent xx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x \;`, false},
+		{"parallel quoted curl genuine end of options after user agent value", `parallel -q curl --user-agent xx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x ::: a`, false},
+		{"find child curl genuine end of options after attached expansion suffix", `find . -exec curl --user-agent"$UA"x -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x \;`, false},
+		{"parallel quoted curl genuine end of options after attached expansion suffix", `parallel -q curl --user-agent"$UA"x -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x ::: a`, false},
+		{"find child curl genuine end of options after quoted literal user agent value", `find . -exec curl --user-agent'$UA' -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x \;`, false},
 		// A launcher option that consumes the truncation marker
 		// as its operand does not consume the omitted words:
 		// they hold the rest of the option list and the real

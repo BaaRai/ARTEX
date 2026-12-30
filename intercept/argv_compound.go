@@ -48,7 +48,17 @@ type callWord struct {
 	// that reads the retained prefix as the complete argv would
 	// authorise words it never saw.
 	braceTruncated bool
-	word           *syntax.Word // the parsed word; nil for a word the matcher made up
+	// prefix is the fixed text before the first expansion of a
+	// decoded word that expands (--user-agent in
+	// --user-agent"$UA"), and attachedEmpty reports that the
+	// expansion can expand to nothing, leaving the prefix as the
+	// whole word. A decoded word keeps Literal set with the
+	// expansion spelled out in Value, so without these the option
+	// walk reads the whole spelling as the option name and never
+	// sees that the next word may be the option value.
+	prefix        string
+	attachedEmpty bool
+	word          *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 
 // argvMatch is the result of matching a deny or ask argv rule.
@@ -377,13 +387,19 @@ func braceExpandedWords(w *syntax.Word) (words []callWord, ok, truncated bool) {
 			truncated = true
 			break
 		}
-		out = append(out, callWord{
+		expands := syntaxWordExpands(ew.Parts, true)
+		word := callWord{
 			Value:      value,
 			Literal:    true,
 			AssignLike: hasAssignPrefix(value),
-			expands:    syntaxWordExpands(ew.Parts, true),
+			expands:    expands,
 			splits:     syntaxWordSplits(ew.Parts),
-		})
+		}
+		if expands {
+			word.prefix = literalWordPrefix(callWord{word: ew})
+			word.attachedEmpty = partsAttachedMayBeEmpty(ew.Parts)
+		}
+		out = append(out, word)
 	}
 	return out, true, truncated
 }
