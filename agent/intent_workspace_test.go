@@ -19,6 +19,11 @@ func TestIntentWorkspacePathReferences(t *testing.T) {
 		`Read /workspace/main/uploads\..\notes.md`,
 		"Read /workspace/main/uploads_other/test.txt",
 		"Read /workspace/main/uploads/test.txt and /workspace/main/notes.md",
+		"Read /workspace/main/uploads/a.txt,/workspace/main/notes.md",
+		"Read /workspace/main/uploads/a.txt;/workspace/i2/n.md",
+		"Read /workspace/main/uploads/a.txt|/workspace/i2/n.md",
+		"Read /workspace/main/uploads/a.txt,(/workspace/main/notes.md)",
+		"Read /workspace/main/uploads/..,/workspace/main/uploads/b.txt",
 		"/workspace/main /workspace/i1",
 	} {
 		if !containsPrivateIntentWorkspace(s) {
@@ -33,6 +38,8 @@ func TestIntentWorkspacePathReferences(t *testing.T) {
 		"Check (/workspace/main/uploads/report.txt).",
 		"List `/workspace/main/uploads`",
 		"Inspect /workspace/main/uploads/sub/data.json, then record a fact.",
+		"Read /workspace/main/uploads/a.txt,/workspace/main/uploads/b.txt",
+		"Read /workspace/main/uploads/annual report (final), v2.txt",
 	} {
 		if containsPrivateIntentWorkspace(s) {
 			t.Errorf("unexpected private directory in %q", s)

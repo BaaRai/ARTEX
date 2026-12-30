@@ -2389,17 +2389,17 @@ func (t *ToolSet) validTaskAssetsHint() string {
 	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
 }
 
-// workspacePathCandidate matches /workspace/main or /workspace/i<N> path tokens
-// in intent summaries so addOneIntent can reject private workspace references
-// while allowing operator-uploaded task files under /workspace/main/uploads.
-var workspacePathCandidate = regexp.MustCompile(`/workspace/(?:main|i[0-9]+)(?:/[^\s\x60'"\])}]*)?`)
+// workspacePathPrefix matches /workspace/main or /workspace/i<N> prefixes in
+// intent summaries so each workspace reference is inspected independently,
+// including multiple references joined by commas, semicolons, pipes, or brackets.
+var workspacePathPrefix = regexp.MustCompile(`/workspace/(?:main|i[0-9]+)`)
 
 func isWorkspaceLeftDelim(c byte) bool {
-	return strings.IndexByte(" \t\r\n\f\v`'\"([{=", c) >= 0
+	return strings.IndexByte(" \t\r\n\f\v`'\"([{=,;|", c) >= 0
 }
 
 func isWorkspaceRightDelim(c byte) bool {
-	return strings.IndexByte(" \t\r\n\f\v`'\"])}", c) >= 0
+	return strings.IndexByte(" \t\r\n\f\v`'\"])},;|", c) >= 0
 }
 
 func isWorkspaceTrailPunct(c byte) bool {
@@ -2418,25 +2418,37 @@ func isTaskUploadWorkspacePath(raw string) bool {
 }
 
 func containsPrivateIntentWorkspace(summary string) bool {
-	for _, loc := range workspacePathCandidate.FindAllStringIndex(summary, -1) {
-		start, end := loc[0], loc[1]
+	matches := workspacePathPrefix.FindAllStringIndex(summary, -1)
+	for i, loc := range matches {
+		start, prefixEnd := loc[0], loc[1]
 		if start > 0 && !isWorkspaceLeftDelim(summary[start-1]) {
 			continue
 		}
-		tok := summary[start:end]
-		// For a bare /workspace/main or /workspace/i<N> (no trailing slash),
-		// require a right boundary so /workspace/main.go or /workspace/i42.bak
-		// are not treated as directory references.
-		if strings.Count(tok, "/") == 2 && end < len(summary) {
-			next := summary[end]
-			if !isWorkspaceRightDelim(next) {
-				if !isWorkspaceTrailPunct(next) || (end+1 < len(summary) && !isWorkspaceRightDelim(summary[end+1])) {
-					continue
+		if prefixEnd == len(summary) || summary[prefixEnd] != '/' {
+			// Bare /workspace/main or /workspace/i<N>: require a right boundary
+			// so /workspace/main.go or /workspace/i42.bak are not treated as dirs.
+			if prefixEnd < len(summary) {
+				next := summary[prefixEnd]
+				if !isWorkspaceRightDelim(next) {
+					if !isWorkspaceTrailPunct(next) || (prefixEnd+1 < len(summary) && !isWorkspaceRightDelim(summary[prefixEnd+1])) {
+						continue
+					}
 				}
 			}
+			return true
+		}
+		// Extend through the path until whitespace, quote/closing bracket, or
+		// the start of the next /workspace/... reference.
+		end := prefixEnd
+		limit := len(summary)
+		if i+1 < len(matches) {
+			limit = matches[i+1][0]
+		}
+		for end < limit && strings.IndexByte(" \t\r\n\f\v`'\"])}", summary[end]) < 0 {
+			end++
 		}
 		// Strip sentence-ending punctuation without stripping path dot segments ("." or "..").
-		trimmed := tok
+		trimmed := summary[start:end]
 		for len(trimmed) > 0 && isWorkspaceTrailPunct(trimmed[len(trimmed)-1]) {
 			if trimmed[len(trimmed)-1] == '.' && (strings.HasSuffix(trimmed, "/.") || strings.HasSuffix(trimmed, "/..")) {
 				break
