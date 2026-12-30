@@ -1050,8 +1050,11 @@ authentication. ARTEX still requires a Bearer token on protected API routes, inc
 
 This example does not restrict API access by client IP. To add a network-level restriction, configure
 an IP allowlist yourself (for example, with nginx `allow`/`deny` rules or a firewall), or use a VPN or
-mutual TLS. ARTEX does not configure an inbound IP allowlist; `ARTEX_TRUSTED_PROXIES` only controls
-which proxies ARTEX trusts for forwarded client addresses.
+mutual TLS. ARTEX does not configure an inbound IP allowlist. `ARTEX_TRUSTED_PROXIES` only controls
+which peers ARTEX trusts for forwarded headers: `X-Forwarded-For` for client IP resolution and
+`X-Forwarded-Proto` for forwarded protocol detection. When the connection to ARTEX is plain HTTP,
+ARTEX treats the request as HTTPS and sends `Strict-Transport-Security` only if a trusted proxy
+supplies `X-Forwarded-Proto: https` (see `server/security_headers.go`).
 
 **Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
 origins (for example `https://console.example.com`) to let a control plane show the console in an
