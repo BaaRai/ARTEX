@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -2388,9 +2389,67 @@ func (t *ToolSet) validTaskAssetsHint() string {
 	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
 }
 
-// Match private workspace directory names in prose, including quoted paths.
-// A URL path or a longer filename such as /workspace/main.go is not the directory.
-var privateIntentWorkspace = regexp.MustCompile(`(^|[\s\x60'"([{=])/workspace/(main|i[0-9]+)(/|[.,:;!?]?($|[\s\x60'"\])}]))`)
+// workspacePathCandidate matches /workspace/main or /workspace/i<N> path tokens
+// in intent summaries so addOneIntent can reject private workspace references
+// while allowing operator-uploaded task files under /workspace/main/uploads.
+var workspacePathCandidate = regexp.MustCompile(`/workspace/(?:main|i[0-9]+)(?:/[^\s\x60'"\])}]*)?`)
+
+func isWorkspaceLeftDelim(c byte) bool {
+	return strings.IndexByte(" \t\r\n\f\v`'\"([{=", c) >= 0
+}
+
+func isWorkspaceRightDelim(c byte) bool {
+	return strings.IndexByte(" \t\r\n\f\v`'\"])}", c) >= 0
+}
+
+func isWorkspaceTrailPunct(c byte) bool {
+	return strings.IndexByte(".,:;!?", c) >= 0
+}
+
+func isTaskUploadWorkspacePath(raw string) bool {
+	if strings.ContainsRune(raw, '\\') {
+		return false
+	}
+	if slices.Contains(strings.Split(raw, "/"), "..") {
+		return false
+	}
+	clean := path.Clean(raw)
+	return clean == "/workspace/main/uploads" || strings.HasPrefix(clean, "/workspace/main/uploads/")
+}
+
+func containsPrivateIntentWorkspace(summary string) bool {
+	for _, loc := range workspacePathCandidate.FindAllStringIndex(summary, -1) {
+		start, end := loc[0], loc[1]
+		if start > 0 && !isWorkspaceLeftDelim(summary[start-1]) {
+			continue
+		}
+		tok := summary[start:end]
+		// For a bare /workspace/main or /workspace/i<N> (no trailing slash),
+		// require a right boundary so /workspace/main.go or /workspace/i42.bak
+		// are not treated as directory references.
+		if strings.Count(tok, "/") == 2 && end < len(summary) {
+			next := summary[end]
+			if !isWorkspaceRightDelim(next) {
+				if !isWorkspaceTrailPunct(next) || (end+1 < len(summary) && !isWorkspaceRightDelim(summary[end+1])) {
+					continue
+				}
+			}
+		}
+		// Strip sentence-ending punctuation without stripping path dot segments ("." or "..").
+		trimmed := tok
+		for len(trimmed) > 0 && isWorkspaceTrailPunct(trimmed[len(trimmed)-1]) {
+			if trimmed[len(trimmed)-1] == '.' && (strings.HasSuffix(trimmed, "/.") || strings.HasSuffix(trimmed, "/..")) {
+				break
+			}
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if isTaskUploadWorkspacePath(trimmed) {
+			continue
+		}
+		return true
+	}
+	return false
+}
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
 // Constraint: an intent may anchor only on confirmed knowledge — every parent_id must
@@ -2402,8 +2461,8 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
-	if privateIntentWorkspace.MatchString(it.Summary) {
-		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use ../shared/<file> for shared task files or remove the private path from the worker instructions")
+	if containsPrivateIntentWorkspace(it.Summary) {
+		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use /workspace/main/uploads/<file> for uploaded task files, ../shared/<file> for shared task files, or remove the private path from the worker instructions")
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {

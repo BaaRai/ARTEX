@@ -763,7 +763,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
 	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerGapChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + artifactSpec(workDir) +
-		" The /workspace/main directory is private to the planner and main agent. Worker file tools cannot access it or another worker's /workspace/i<N> directory; for files shared across intents or handed off between workers, place or reference them under ../shared/<file> (accessible to every worker's confined file tools and shell)." + sandboxDNSBlock() + noiseProfileBlock()
+		" The /workspace/main directory is private to the planner and main agent. Worker file tools cannot access it or another worker's /workspace/i<N> directory; for files shared across intents or handed off between workers, place or reference them under ../shared/<file> (accessible to every worker's confined file tools and shell). Operator-uploaded task files under /workspace/main/uploads/<file> are readable by workers (read-only)." + sandboxDNSBlock() + noiseProfileBlock()
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
