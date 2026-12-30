@@ -221,6 +221,7 @@ type Server struct {
 	provCacheMu   sync.Mutex
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
+	llmLimits     llmpool.ProfileLimits // shared by old and new clients across profile reloads
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
@@ -300,6 +301,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	rawMaxInFlight := os.Getenv("ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE")
+	maxInFlight, ok := parseProfileMaxInFlight(rawMaxInFlight)
+	if !ok {
+		log.Printf("[llm] ignoring invalid ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE=%q (expected 0/off or 1-%d); defaulting to unlimited",
+			strings.TrimSpace(rawMaxInFlight), llmpool.MaxProfileInFlight)
+	}
+	s.llmLimits = llmpool.NewProfileLimits(maxInFlight)
 	for _, o := range opts {
 		o(s)
 	}
@@ -970,6 +978,8 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		}
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 		prov = bindSideProvider(prov, cfg, 0, profName)
+		// Wait outside both recorders so a cancelled waiter never starts a call.
+		prov = s.llmLimits.Wrap(0, prov)
 		direct = prov
 	}
 	// No global planner/worker pair: every task runs on its own task-routed pair
@@ -1176,7 +1186,26 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 	}
 	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 	prov = bindSideProvider(prov, cfg, p.ID, p.Name)
+	// Wait outside both recorders so a cancelled waiter never starts a call.
+	prov = s.llmLimits.Wrap(p.ID, prov)
 	return &provEntry{name: p.Name, prov: prov, cfg: cfg}
+}
+
+// parseProfileMaxInFlight parses ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE.
+// Empty, "0", "off", "false", "none", or "unlimited" disables the cap (0, true).
+// Integers 1..MaxProfileInFlight enable a per-process ceiling. Anything else
+// returns (0, false) so startup logs one warning and falls back to unlimited.
+func parseProfileMaxInFlight(raw string) (int, bool) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
+	case "", "0", "off", "false", "none", "unlimited":
+		return 0, true
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > llmpool.MaxProfileInFlight {
+		return 0, false
+	}
+	return n, true
 }
 
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
