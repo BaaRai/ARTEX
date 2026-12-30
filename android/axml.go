@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 )
 
@@ -83,7 +84,7 @@ func parsePlainXML(data []byte) (*xmlNode, error) {
 				if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
 					continue
 				}
-				if isUnqualifiedManifestAttr(a.Name.Local) {
+				if strings.EqualFold(n.Tag, "manifest") && isUnqualifiedManifestAttr(a.Name.Local) {
 					if a.Name.Space != "" {
 						continue
 					}
@@ -355,11 +356,12 @@ func parseStartElement(chunk []byte, headerSize int, strs []string, resIDs []uin
 		dataType := chunk[p+15]
 		data := binary.LittleEndian.Uint32(chunk[p+16 : p+20])
 
+		isManifest := strings.EqualFold(node.Tag, "manifest")
 		unqualified := nsIndex == 0xffffffff || (uint64(nsIndex) < uint64(len(strs)) && strs[nsIndex] == "")
 		litName := stringAt(strs, nameIndex)
 		var name string
 		var prio uint8
-		if unqualified && isUnqualifiedManifestAttr(litName) {
+		if isManifest && unqualified && isUnqualifiedManifestAttr(litName) {
 			name = litName
 			prio = 1
 		} else if name = androidAttrName(resIDAt(resIDs, nameIndex)); name != "" {
@@ -376,7 +378,7 @@ func parseStartElement(chunk []byte, headerSize int, strs []string, resIDs []uin
 				prio = 2
 			}
 			name = litName
-			if name == "" || isUnqualifiedManifestAttr(name) {
+			if name == "" || (isManifest && isUnqualifiedManifestAttr(name)) {
 				continue
 			}
 		}

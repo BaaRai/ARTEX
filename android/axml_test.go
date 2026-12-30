@@ -339,8 +339,10 @@ func TestAXMLForeignNamespaceCannotShadowOrSpoofAndroidAttrs(t *testing.T) {
 	}
 
 	// Unqualified manifest identity attributes ("package", "split") must keep
-	// their literal names even if a crafted XML resource map assigns them a
-	// framework resource ID (e.g., 0x01010003 for "name").
+	// their literal names on <manifest> even if a crafted XML resource map assigns
+	// them a framework resource ID (e.g., 0x01010003), while non-manifest elements
+	// still resolve framework resource IDs even when their pool name is "package"
+	// or "split".
 	craftedIdentity := buildRawAXML(&rawAXMLElem{
 		tag: "manifest",
 		attrs: []rawAXMLAttr{
@@ -350,11 +352,14 @@ func TestAXMLForeignNamespaceCannotShadowOrSpoofAndroidAttrs(t *testing.T) {
 		kids: []*rawAXMLElem{
 			{
 				tag: "application",
+				attrs: []rawAXMLAttr{
+					{name: "package", resID: 0x0101000f, kind: axmlBool, ival: 1},
+				},
 				kids: []*rawAXMLElem{
 					{
 						tag: "activity",
 						attrs: []rawAXMLAttr{
-							{ns: androidNS, name: "name", resID: 0x01010003, kind: axmlString, sval: ".Main"},
+							{name: "split", resID: 0x01010003, kind: axmlString, sval: ".Main"},
 						},
 					},
 				},
@@ -371,8 +376,11 @@ func TestAXMLForeignNamespaceCannotShadowOrSpoofAndroidAttrs(t *testing.T) {
 	if s.Splits == nil || s.Splits.Split != "feature" {
 		t.Errorf("crafted resID map: Splits = %+v, want Split=feature", s.Splits)
 	}
+	if s.App.Debuggable == nil || !*s.App.Debuggable {
+		t.Errorf("crafted resID map: non-manifest 'package' with 0x0101000f Debuggable = %v, want true", s.App.Debuggable)
+	}
 	if len(s.Components) != 1 || s.Components[0].Name != "com.real.pkg.Main" {
-		t.Errorf("crafted resID map: Components = %+v, want com.real.pkg.Main", s.Components)
+		t.Errorf("crafted resID map: non-manifest 'split' with 0x01010003 Components = %+v, want com.real.pkg.Main", s.Components)
 	}
 }
 
