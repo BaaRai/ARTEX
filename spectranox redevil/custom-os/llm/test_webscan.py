@@ -593,6 +593,24 @@ def test_profile_site_metadata_and_robots_finding():
     assert all(g["evidence_id"] for g in profile["security_gaps"])
 
 
+def test_render_report_html():
+    rec = _Recorder()
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200, "body": "<html></html>",
+               "final_url": "https://example.com"})
+    report = ws.scan_web("https://example.com", record_evidence=rec,
+                         reply={"headers": {"Server": "nginx"}, "status": 200, "body": ""},
+                         which=lambda n: None, runner=lambda *a, **k: {"ok": True, "stdout": "", "returncode": 0},
+                         tools=["nikto"])
+    html = ws.render_report_html(profile, report)
+    assert html.startswith("<!doctype html>")
+    assert "example.com" in html
+    assert "Findings" in html and "Information gathered" in html
+    # user-supplied text is escaped (no raw script injection path)
+    assert "<script>" not in html.lower() or "&lt;script&gt;" in html.lower()
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(

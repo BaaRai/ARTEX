@@ -2128,6 +2128,92 @@ def autoload_default_fingerprint_db(search_paths: Sequence[str] | None = None) -
     return {"loaded": 0, "path": "", "engine_total": fingerprint_db_size()}
 
 
+_REPORT_STYLE = """
+*{box-sizing:border-box}body{font:15px/1.5 'Segoe UI',Arial,sans-serif;color:#13202b;margin:0;background:#f4f7f9}
+.wrap{max-width:900px;margin:auto;padding:28px}
+header{border-top:5px solid #1D8FFF;padding-top:14px}
+h1{font-size:26px;margin:6px 0}h2{font-size:18px;margin:22px 0 8px;border-bottom:1px solid #d6e0e6;padding-bottom:4px}
+.sub{color:#5a7083;font-size:13px}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+.tile{flex:1;min-width:90px;background:#fff;border:1px solid #e0e8ed;border-radius:8px;padding:10px;text-align:center}
+.tile b{display:block;font-size:22px}
+table{width:100%;border-collapse:collapse;background:#fff;font-size:13px;margin:6px 0}
+th,td{border:1px solid #e0e8ed;padding:7px 9px;text-align:left;vertical-align:top}th{background:#13202b;color:#fff}
+.f{background:#fff;border:1px solid #e0e8ed;border-left-width:5px;border-radius:6px;padding:10px 12px;margin:8px 0}
+.s-critical{border-left-color:#b00020}.s-high{border-left-color:#e8590c}.s-medium{border-left-color:#f08c00}
+.s-low{border-left-color:#1D8FFF}.s-info{border-left-color:#868e96}
+.badge{font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 8px;border-radius:10px;color:#fff}
+.b-critical{background:#b00020}.b-high{background:#e8590c}.b-medium{background:#f08c00}.b-low{background:#1D8FFF}.b-info{background:#868e96}
+.ev{color:#5a7083;font-size:12px}code{background:#eef3f6;padding:1px 5px;border-radius:4px}
+footer{color:#5a7083;font-size:12px;margin-top:24px}
+"""
+
+
+def render_report_html(profile: dict[str, Any], report: dict[str, Any] | None = None) -> str:
+    """One self-contained HTML page for the whole scan: critical-info categories and every
+    finding with its severity and evidence id. No external resources, so it is safe to open."""
+    import html as _html
+    report = report or {}
+    e = _html.escape
+    cats = profile.get("categories", {})
+    findings = list(report.get("findings", [])) + list(profile.get("security_gaps", []))
+    findings.sort(key=lambda f: (-int(f.get("severity_rank", severity_rank(f.get("severity", "")))),
+                                 f.get("tool", "")))
+    counts = {k: 0 for k in ("critical", "high", "medium", "low", "info")}
+    for f in findings:
+        counts[f.get("severity", "info")] = counts.get(f.get("severity", "info"), 0) + 1
+
+    tiles = "".join(f'<div class="tile"><b>{counts[k]}</b><span class="sub">{k}</span></div>'
+                    for k in ("critical", "high", "medium", "low", "info"))
+    cat_rows = ""
+    for name, node in cats.items():
+        cat_rows += f'<tr><td>{e(name)}</td><td class="ev">{e(node.get("evidence_id", ""))}</td></tr>'
+    waf = report.get("waf") or {}
+    hp = report.get("honeypot") or {}
+    legal = cats.get("legal_entity", {}).get("data") or {}
+    india = cats.get("india_legal_ids", {}).get("data") or {}
+    net = cats.get("network", {}).get("data") or {}
+
+    extra = []
+    if waf.get("note"):
+        extra.append(f"<p><b>Firewall:</b> {e(waf['note'])}</p>")
+    if hp.get("note"):
+        extra.append(f"<p><b>Decoy check:</b> {e(hp['note'])}</p>")
+    if net.get("subnet"):
+        extra.append(f"<p><b>Network:</b> subnet <code>{e(net.get('subnet'))}</code> {e(net.get('organisation', ''))}</p>")
+    if legal.get("legal_name"):
+        cin = f" — CIN <code>{e(legal['cin'])}</code>" if legal.get("cin") else ""
+        extra.append(f"<p><b>Legal entity:</b> {e(legal['legal_name'])}{cin}</p>")
+    for g in india.get("gstins", []):
+        extra.append(f"<p><b>GSTIN:</b> <code>{e(g['gstin'])}</code> ({e(g['state'])}) — "
+                     f"checksum {'valid' if g['checksum_valid'] else 'INVALID'}</p>")
+
+    fcards = ""
+    for f in findings:
+        sev = f.get("severity", "info")
+        fcards += (f'<div class="f s-{sev}"><span class="badge b-{sev}">{e(sev)}</span> '
+                   f'<b>{e(f.get("title", ""))}</b>'
+                   f'<p>{e(f.get("description", "") or "")}</p>'
+                   f'{"<p><b>Where:</b> " + e(f.get("observed", "")) + "</p>" if f.get("observed") else ""}'
+                   f'<p><b>Fix:</b> {e(f.get("remediation", "") or "")}</p>'
+                   f'<p class="ev">tool {e(f.get("tool", ""))} · evidence {e(f.get("evidence_id", ""))} · '
+                   f'{e(f.get("owasp", "") or "-")}</p></div>')
+
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Web weakness report — {e(profile.get('target', ''))}</title><style>{_REPORT_STYLE}</style></head>
+<body><div class="wrap"><header><div class="sub">Spectranox · Web weakness &amp; critical-information report</div>
+<h1>{e(profile.get('target', ''))}</h1>
+<div class="sub">Built {e(profile.get('built_at', ''))} UTC · {profile.get('category_count', 0)} categories, every one evidence-backed: {profile.get('all_categories_have_evidence')}</div></header>
+<div class="tiles">{tiles}</div>
+{''.join(extra)}
+<h2>Information gathered</h2><table><tr><th>Category</th><th>Evidence</th></tr>{cat_rows}</table>
+<h2>Findings ({len(findings)})</h2>{fcards or '<p>No findings.</p>'}
+<footer>Every finding above is tied to an evidence record in the case ledger (chain-of-custody, SHA-256).
+No live testing is implied beyond what the tools actually ran.</footer></div></body></html>"""
+
+
 # ---------------------------------------------------------------------------
 # A light reply fetch, for the command layer (kept injectable for tests)
 # ---------------------------------------------------------------------------

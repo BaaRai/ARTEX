@@ -12821,6 +12821,8 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
     try:
         (case.case_dir / "profile.md").write_text(prof_md, encoding="utf-8", newline="\n")
         (case.case_dir / "weaknesses.md").write_text(rep_md, encoding="utf-8", newline="\n")
+        (case.case_dir / "report.html").write_text(ws.render_report_html(profile, report),
+                                                   encoding="utf-8", newline="\n")
         patch = profile.get("remediation_patch")
         if patch and patch.get("config_snippet"):
             (case.case_dir / "remediation.conf").write_text(patch["config_snippet"] + "\n",
