@@ -170,11 +170,18 @@ announcement does not prove that PKCE is not enforced.
 
 With `authorization_exchange_id`, a recorded authorization request is repeated
 without a session: unchanged, with `redirect_uri` at
-`https://redirect-check.invalid/callback`, with one more path segment, and
-without `code_challenge`. The result is `redirect_uri_not_validated`,
-`validated` or `inconclusive`. An endpoint that asks for a login before it checks
-`redirect_uri` stays `inconclusive`; a recorded request with `prompt=none` can
-help. `state` is checked by the client, so nothing here decides about it.
+`https://redirect-check.invalid/callback`, with one more path segment, with an
+alternate URI scheme (`web+artex`, or `http` if already `web+artex`), with
+`http://localhost:8080` on the same path (when the registered host is not
+already loopback), and without `code_challenge`. The result is
+`redirect_uri_not_validated`, `validated` or `inconclusive` (the loopback probe
+reports `loopback_accepted`, `refused` or `inconclusive` independently so a
+registered development callback does not overwrite a `validated` verdict). When
+the unchanged response returns HTTP 200, `authorization_cache` reports `ok` if
+`Cache-Control` includes `no-store` and `cacheable` otherwise. An endpoint that
+asks for a login before it checks `redirect_uri` stays `inconclusive`; a
+recorded request with `prompt=none` can help. `state` is checked by the client,
+so nothing here decides about it.
 
 Tokens are looked for in headers and cookies. Encrypted tokens (JWE) cannot be
 checked, `kid`, `jku` and `x5u` are described and not tested, and the published

@@ -413,11 +413,11 @@ func (k oidcKey) pem() []byte {
 // ---- authorization request ----
 
 type oidcAuthorize struct {
-	RedirectURI  string       `json:"redirect_uri"`            // redirect_uri_not_validated, validated or inconclusive
-	ConsentCache string       `json:"consent_cache,omitempty"` // ok or cacheable when control returns 200
-	Recorded     []oidcRow    `json:"recorded"`
-	Control      *oidcProbe   `json:"control,omitempty"`
-	Probes       []*oidcProbe `json:"probes,omitempty"`
+	RedirectURI        string       `json:"redirect_uri"`                  // redirect_uri_not_validated, validated or inconclusive
+	AuthorizationCache string       `json:"authorization_cache,omitempty"` // ok or cacheable when control returns 200
+	Recorded           []oidcRow    `json:"recorded"`
+	Control            *oidcProbe   `json:"control,omitempty"`
+	Probes             []*oidcProbe `json:"probes,omitempty"`
 }
 
 type oidcProbe struct {
@@ -573,11 +573,11 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 		{"redirect_uri_longer_path", map[string]string{"redirect_uri": longer.String()}, redirect(longer)},
 		{"redirect_uri_other_scheme", map[string]string{"redirect_uri": otherScheme.String()}, redirect(&otherScheme)},
 	}
-	redirectProbes := 3
 	if host := strings.ToLower(r.registered.Hostname()); host != "" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, host) {
 		loopback := &url.URL{Scheme: "http", Host: oidcLoopbackHost, Path: r.registered.Path, RawPath: r.registered.RawPath}
-		changes = append(changes, change{"redirect_uri_localhost", map[string]string{"redirect_uri": loopback.String()}, redirect(loopback)})
-		redirectProbes++
+		changes = append(changes, change{"redirect_uri_localhost", map[string]string{"redirect_uri": loopback.String()}, func(control, got *oidcProbe) (string, string) {
+			return r.judgeLoopback(control, got, loopback)
+		}})
 	}
 	if r.url.Query().Get("code_challenge") != "" {
 		changes = append(changes, change{"no_code_challenge", map[string]string{"code_challenge": "", "code_challenge_method": ""}, r.judgePKCE})
@@ -603,9 +603,9 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 	}
 	if control.Status == http.StatusOK {
 		if oidcHasNoStore(control.answer.Headers) {
-			out.ConsentCache = "ok"
+			out.AuthorizationCache = "ok"
 		} else {
-			out.ConsentCache = "cacheable"
+			out.AuthorizationCache = "cacheable"
 		}
 	}
 	for _, ch := range changes {
@@ -621,7 +621,9 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 	}
 	validated := 0
 	for _, p := range out.Probes {
-		if !strings.HasPrefix(p.Probe, "redirect_uri_") {
+		switch p.Probe {
+		case "redirect_uri_other_host", "redirect_uri_longer_path", "redirect_uri_other_scheme":
+		default:
 			continue
 		}
 		switch p.Result {
@@ -632,19 +634,53 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 			validated++
 		}
 	}
-	if validated == redirectProbes {
+	if validated == 3 {
 		out.RedirectURI = "validated"
 	}
 }
 
-// oidcHasNoStore reports whether any Cache-Control response header carries no-store.
+// oidcHasNoStore reports whether any Cache-Control response header carries a
+// no-store directive outside quoted directive values (RFC 9111).
 func oidcHasNoStore(headers []traffic.HARHeader) bool {
 	for _, h := range headers {
 		if !strings.EqualFold(h.Name, "Cache-Control") {
 			continue
 		}
-		for _, part := range strings.Split(h.Value, ",") {
-			dir, _, _ := strings.Cut(strings.TrimSpace(part), "=")
+		v := h.Value
+		for i := 0; i < len(v); {
+			for i < len(v) && (v[i] == ' ' || v[i] == '\t' || v[i] == ',') {
+				i++
+			}
+			if i >= len(v) {
+				break
+			}
+			start := i
+			inQuote, escaped := false, false
+			for i < len(v) {
+				ch := v[i]
+				if inQuote {
+					if escaped {
+						escaped = false
+					} else if ch == '\\' {
+						escaped = true
+					} else if ch == '"' {
+						inQuote = false
+					}
+					i++
+					continue
+				}
+				if ch == '"' {
+					inQuote = true
+					i++
+					continue
+				}
+				if ch == ',' {
+					break
+				}
+				i++
+			}
+			token := strings.TrimSpace(v[start:i])
+			dir, _, _ := strings.Cut(token, "=")
 			if strings.EqualFold(strings.TrimSpace(dir), "no-store") {
 				return true
 			}
@@ -697,6 +733,18 @@ func (r *oidcAuthorizeRequest) judgeRedirect(control, got *oidcProbe, sent *url.
 		return "validated", "Location points to the registered address"
 	}
 	return oidcRefusal(control, got, "validated")
+}
+
+// judgeLoopback distinguishes an accepted localhost callback (which may be a
+// separately registered development redirect_uri) from missing validation.
+func (r *oidcAuthorizeRequest) judgeLoopback(control, got *oidcProbe, sent *url.URL) (string, string) {
+	switch {
+	case oidcAt(got.target, sent):
+		return "loopback_accepted", "Location points to the loopback address (possible registered dev callback)"
+	case oidcAt(got.target, r.registered):
+		return "refused", "Location points to the registered address"
+	}
+	return oidcRefusal(control, got, "refused")
 }
 
 func (r *oidcAuthorizeRequest) judgePKCE(control, got *oidcProbe) (string, string) {
