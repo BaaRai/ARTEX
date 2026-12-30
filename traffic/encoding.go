@@ -11,10 +11,11 @@ import (
 	"strings"
 
 	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
-// decodeBody undoes a single Content-Encoding layer (gzip, deflate or br) and
-// returns at most limit decoded bytes. The proxy records bodies as they crossed
+// decodeBody undoes a single Content-Encoding layer (gzip, deflate, br or zstd)
+// and returns at most limit decoded bytes. The proxy records bodies as they crossed
 // the wire, so a compressed body has to be decoded before its text can be
 // indexed or matched. ok is false when the body is not encoded, the encoding is
 // unsupported or stacked, or nothing decodes. A truncated or corrupt stream
@@ -40,6 +41,12 @@ func newDeflateReader(r io.Reader) (io.Reader, error) {
 	return flate.NewReader(br), nil
 }
 
+// newZstdReader needs no Close: with a concurrency of 1 it starts no goroutines.
+// RFC 9659 caps the window of HTTP zstd at 8 MB.
+func newZstdReader(r io.Reader) (io.Reader, error) {
+	return zstd.NewReader(r, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(8<<20))
+}
+
 // decodeBodyReader is decodeBody's streaming form. Callers that do not already
 // own a bounded byte slice must bound body separately.
 func decodeBodyReader(header http.Header, body io.Reader, limit int) (out []byte, ok bool) {
@@ -47,11 +54,33 @@ func decodeBodyReader(header http.Header, body io.Reader, limit int) (out []byte
 	return out, ok
 }
 
+// singleContentEncoding returns the sole non-identity Content-Encoding token
+// across all header lines, or ok=false when none or more than one is present.
+func singleContentEncoding(header http.Header) (string, bool) {
+	enc := ""
+	for _, raw := range header.Values("Content-Encoding") {
+		for part := range strings.SplitSeq(raw, ",") {
+			switch v := strings.ToLower(strings.TrimSpace(part)); v {
+			case "", "identity", "none":
+			default:
+				if enc != "" {
+					return "", false
+				}
+				enc = v
+			}
+		}
+	}
+	if enc == "" {
+		return "", false
+	}
+	return enc, true
+}
+
 // decodeBodyFull also reports whether out is the complete body: neither cut at
 // limit nor the readable start of a damaged stream.
 func decodeBodyFull(header http.Header, body io.Reader, limit int) (out []byte, complete, ok bool) {
-	enc := strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding")))
-	if enc == "" || enc == "identity" || strings.Contains(enc, ",") {
+	enc, ok := singleContentEncoding(header)
+	if !ok {
 		return nil, false, false
 	}
 	var zr io.Reader
@@ -70,6 +99,12 @@ func decodeBodyFull(header http.Header, body io.Reader, limit int) (out []byte, 
 		zr = z
 	case "br":
 		zr = brotli.NewReader(body)
+	case "zstd":
+		z, err := newZstdReader(body)
+		if err != nil {
+			return nil, false, false
+		}
+		zr = z
 	default:
 		return nil, false, false
 	}

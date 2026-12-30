@@ -135,6 +135,12 @@ func (b *bodyLimitWriter) Flush() {
 	}
 }
 
+// FlushError lets http.ResponseController report a failed flush. Without it the
+// controller stops at Flush above, which has no error to return.
+func (b *bodyLimitWriter) FlushError() error {
+	return http.NewResponseController(b.ResponseWriter).Flush()
+}
+
 func (b *bodyLimitWriter) Unwrap() http.ResponseWriter { return b.ResponseWriter }
 
 // limitRequestBody caps a non-multipart body at decodeMaxBytes and passes the
@@ -231,6 +237,13 @@ func (s *Server) abortTaskDelete(taskID string) {
 			// The request targeted a task that does not exist. Do not retain a
 			// synthetic pause entry after releasing its temporary delete barrier.
 			keepPaused = false
+		}
+	}
+	// An automatic hold can still be waiting for cleanup or its queue
+	// write. The running row alone cannot authorize lifting that barrier.
+	if !keepPaused && s.m != nil {
+		if task, ok := s.m.Task(taskID); ok {
+			keepPaused = task.localPauseIncomplete || task.pendingQueueMode != "" || task.mirroredStopCleanupOwed()
 		}
 	}
 	s.engine.AbortDelete(taskID, keepPaused)
@@ -2493,6 +2506,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
+	}
+	if p.Format == "openai" && p.Model == agent.DefaultOpenAIModel && p.MaxTokensField == "" {
+		p.MaxTokensField = llm.MaxTokensFieldCompletion
 	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.

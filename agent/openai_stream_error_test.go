@@ -15,11 +15,20 @@ import (
 // An OpenAI-compatible gateway (OpenRouter, LiteLLM, vLLM) reports a failure
 // after the 200 as an error frame in the stream.
 func TestOpenAIInStreamError(t *testing.T) {
+	t.Parallel()
 	for name, body := range map[string]string{
 		"after partial text": "data: {\"choices\":[{\"delta\":{\"content\":\"I will now\"}}]}\n\n" +
 			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\ndata: [DONE]\n\n",
 		"before any text":             "data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\n",
 		"last line without a newline": "data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}",
+		"last line after data line without separator": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}",
+		"last line after data line without separator with LF": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n",
+		"last line after data line without separator with CRLF": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\r\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\r\n",
+		"last line after data line without separator before blank line": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -57,6 +66,7 @@ func TestOpenAIInStreamError(t *testing.T) {
 }
 
 func TestOpenAIStreamErrorIgnoresOrdinaryFrames(t *testing.T) {
+	t.Parallel()
 	for _, frame := range []string{
 		"data: [DONE]\n",
 		`data: {"choices":[{"delta":{"content":"{\"error\":1}"}}]}` + "\n",

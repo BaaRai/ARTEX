@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -171,7 +172,9 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 				spans = append(spans, [2]int{len(norm) - k, len(norm)})
 			}
 			if trailingCRNorm != "" {
-				if k := dreamerSecretPrefixSuffixLen(s, trailingCRNorm); k > 0 {
+				if strings.HasSuffix(trailingCRNorm, s) {
+					spans = append(spans, [2]int{len(trailingCRNorm) - len(s), len(norm)})
+				} else if k := dreamerSecretPrefixSuffixLen(s, trailingCRNorm); k > 0 {
 					spans = append(spans, [2]int{len(trailingCRNorm) - k, len(norm)})
 				}
 			}
@@ -215,22 +218,36 @@ func dreamerProjectActivityText(detail string, secrets []string) string {
 // profile output cap is kept. For OpenAI Chat Completions profiles that
 // configure reasoning effort (or disable thinking) without explicitly enabling
 // thinking, this pass requests thinking disabled and clears reasoning effort so
-// hidden reasoning cannot consume the JSON answer's budget. The bool reports
-// whether this pass newly added the thinking field (the caller can fall back to
-// the profile's original settings when a gateway rejects that field). A profile
-// that already disables thinking does not need the compatibility fallback.
+// hidden reasoning cannot consume the JSON answer's budget. The same applies to
+// a DeepSeek API profile that leaves both settings unset, because that API
+// thinks by default. The bool reports whether this pass newly added the thinking
+// field (the caller can fall back to the profile's original settings when a
+// gateway rejects that field). A profile that already disables thinking does not
+// need the compatibility fallback.
 func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
 	if cfg.MaxTokens < dreamerMinOutputTokens {
 		cfg.MaxTokens = dreamerMinOutputTokens
 	}
 	thinkingAdded := false
 	if cfg.Format == llm.FormatOpenAI && cfg.ThinkingType != "enabled" &&
-		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled") {
+		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled" || dreamerThinksByDefault(cfg)) {
 		thinkingAdded = cfg.ThinkingType != "disabled"
 		cfg.ThinkingType = "disabled"
 		cfg.ReasoningEffort = ""
 	}
 	return cfg, thinkingAdded
+}
+
+// dreamerThinksByDefault reports whether an OpenAI Chat Completions profile
+// without thinking settings still gets hidden reasoning. The DeepSeek API enables
+// thinking unless the request turns it off and counts it against max_tokens.
+// Other endpoints keep their request shape, also when they serve a DeepSeek model.
+func dreamerThinksByDefault(cfg agent.Config) bool {
+	if cfg.ThinkingType != "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.Model)), "deepseek-") {
+		return false
+	}
+	u, err := url.Parse(llm.Config{Format: cfg.Format, BaseURL: cfg.BaseURL}.ResolvedBaseURL())
+	return err == nil && strings.EqualFold(u.Hostname(), "api.deepseek.com")
 }
 
 var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:name\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
@@ -391,6 +408,11 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	code := "canceled"
+	noSources := false
+	diag := dreamerPassDiagnostic{started: time.Now()}
+	defer func() {
+		diag.logSummary(code, noSources)
+	}()
 	defer func() {
 		if code == "" {
 			return // Successful commits include usage.
@@ -398,7 +420,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		cleanup, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
 		if err := s.m.pg.FinishDreamerAttempt(cleanup, claim, code); err != nil {
-			log.Printf("[dreamer] could not confirm usage for task %d (%s)", claim.TaskID, code)
+			log.Printf("[dreamer] could not confirm usage")
 		}
 	}()
 	profile, revision, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
@@ -467,11 +489,23 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	for _, id := range processed {
 		next = max(next, id)
 	}
+	snapshotJSON, marshalErr := json.Marshal(snapshot.Sources)
+	if marshalErr == nil {
+		diag.snapshotBytes = len(snapshotJSON)
+	}
+	for _, source := range snapshot.Sources {
+		if source.Kind == "activity" {
+			diag.activitySources++
+		} else if source.Kind == "fact" {
+			diag.factSources++
+		}
+	}
 	if err != nil {
 		code = "source_error"
 		return
 	}
 	if len(snapshot.Sources) == 0 {
+		noSources = true
 		if ctx.Err() == nil && valid() {
 			code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, "", nil, nil))
 		}
@@ -484,11 +518,13 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			code = "model_unavailable"
 			return
 		}
+		provider = s.llmLimits.Wrap(profile.ID, provider)
 	}
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(ctx, snapshot)
+	result, used, reflectDiag, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).ReflectWithDiagnostics(ctx, snapshot)
+	diag.addAgentDiagnostics(reflectDiag)
 	setDreamerClaimUsage(&claim, used)
 	var completionErr *agent.DreamerCompletionError
 	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
@@ -502,12 +538,16 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		fallbackCfg.MaxTokens = cfg.MaxTokens
 		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
 		if buildErr == nil {
+			fallbackProvider = s.llmLimits.Wrap(profile.ID, fallbackProvider)
+			diag.fallbackUsed = true
 			var retryUsed llm.Usage
 			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
-			result, retryUsed, err = (agent.Dreamer{
+			var fallbackDiag agent.DreamerDiagnostics
+			result, retryUsed, fallbackDiag, err = (agent.Dreamer{
 				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
 				MaxAttempts: fallbackAttempts,
-			}).Reflect(ctx, snapshot)
+			}).ReflectWithDiagnostics(ctx, snapshot)
+			diag.addAgentDiagnostics(fallbackDiag)
 			setDreamerClaimUsage(&claim, used, retryUsed)
 		}
 	}
@@ -518,15 +558,22 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "reflection_failed"
 		return
 	}
+	diag.proposals = len(result.Proposals)
 	payload, err := json.Marshal(result)
 	if err != nil {
+		diag.failure = "internal_error"
 		code = "reflection_failed"
 		return
 	}
-	input, _ := json.Marshal(snapshot.Sources)
+	input := snapshotJSON
+	if input == nil {
+		input, _ = json.Marshal(snapshot.Sources)
+	}
 	hash := sha256.Sum256(input)
 	writebacks := dreamerWritebacks(result)
-	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks))
+	published, pubErr := s.m.pg.PublishDreamerPassResult(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks)
+	diag.batchInserted = published.Inserted
+	code = dreamerCommitStatus(published.Committed, pubErr)
 	if code == "" && slices.ContainsFunc(writebacks, func(wb db.DreamerWriteback) bool { return wb.Kind == db.KindIntent && wb.NodeID > 0 }) {
 		t.Notify()
 	}
@@ -573,6 +620,33 @@ func dreamerWriteback(proposal agent.DreamerProposal) db.DreamerWriteback {
 	}
 	return wb
 }
+
+// dreamerFactsSQL selects the newest facts of exploration $1 that Dreamer may be shown.
+//
+// PostgreSQL expects one row of a task that its statistics do not know yet. An index on
+// the exploration then looks as good as the one on the id, and each lookup reads the whole
+// task. So a node and an activity are found by the id alone, and the edges fact by fact:
+// PostgreSQL moves no condition into or out of a sub-select with OFFSET 0 and makes no join
+// of it. The exploration is compared outside, because inside its index could be used again.
+// The ids of the facts are sorted before anything is looked up, so that the query can stop
+// at the limit.
+var dreamerFactsSQL = `SELECT f.id,COALESCE(f.origin,'fact'),COALESCE(f.payload->>'summary',''),COALESCE(f.payload->>'confidence',''),COALESCE(f.payload->>'source',''),COALESCE(f.payload->>'provenance',''),COALESCE(f.payload->>'provenance_note',''),f.created_at
+FROM (SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' ORDER BY id DESC) newest
+CROSS JOIN LATERAL (SELECT * FROM exploration_nodes WHERE id=newest.id OFFSET 0) f
+WHERE COALESCE(f.origin,'')<>'dreamer'
+AND COALESCE(f.payload->>'source','')<>'inference'
+AND NOT EXISTS(SELECT 1 FROM exploration_edges e
+JOIN LATERAL (SELECT * FROM exploration_nodes WHERE id=e.src_id OFFSET 0) n ON n.exploration_id=e.exploration_id
+WHERE e.exploration_id=f.exploration_id AND e.dst_id=f.id AND e.rel='yields' AND n.origin='dreamer' OFFSET 0)
+AND (
+  NULLIF(f.payload->>'provenance_activity_id','') IS NULL
+  OR EXISTS(SELECT 1 FROM (SELECT * FROM activity WHERE id = CASE
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
+      END OFFSET 0) pa
+    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivitySQL("pa") + `)
+)
+ORDER BY newest.id DESC LIMIT 20`
 
 func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSnapshot, []int64, error) {
 	id, err := strconv.ParseInt(t.ID, 10, 64)
@@ -659,22 +733,7 @@ ORDER BY a.id LIMIT 20`, t.ExpID, id, dreamerReadRunes+1)
 	if len(out.Sources) == 0 {
 		return out, processed, nil
 	}
-	facts, err := s.m.pg.QueryContext(ctx, `SELECT f.id,COALESCE(f.origin,'fact'),COALESCE(f.payload->>'summary',''),COALESCE(f.payload->>'confidence',''),COALESCE(f.payload->>'source',''),COALESCE(f.payload->>'provenance',''),COALESCE(f.payload->>'provenance_note',''),f.created_at
-FROM exploration_nodes f WHERE f.exploration_id=$1 AND f.kind='fact' AND COALESCE(f.origin,'')<>'dreamer'
-AND COALESCE(f.payload->>'source','')<>'inference'
-AND NOT EXISTS(SELECT 1 FROM exploration_edges e
-JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=e.exploration_id
-WHERE e.exploration_id=f.exploration_id AND e.dst_id=f.id AND e.rel='yields' AND n.origin='dreamer')
-AND (
-  NULLIF(f.payload->>'provenance_activity_id','') IS NULL
-  OR EXISTS(SELECT 1 FROM activity pa
-    WHERE pa.id = CASE
-        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
-        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
-      END
-      AND pa.exploration_id=f.exploration_id AND `+db.DreamerEligibleActivitySQL("pa")+`)
-)
-ORDER BY f.id DESC LIMIT 20`, t.ExpID)
+	facts, err := s.m.pg.QueryContext(ctx, dreamerFactsSQL, t.ExpID)
 	if err != nil {
 		return out, nil, err
 	}

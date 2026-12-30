@@ -4,6 +4,8 @@
 
 # ARTEX
 
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+
 **Uji penetrasi otonom yang menyimpan buktinya.**
 
 Keamanan ofensif multi-agent yang di-host sendiri. Planner mengeksplorasi, worker menjalankan tool sungguhan,
@@ -251,9 +253,10 @@ worker tetap terbatas pada intent yang diklaimnya.
   - Di popup, atur URL dan token ARTEX, lalu tekan **Start capture** pada tab yang sedang kamu
     jelajahi;
   - Gunakan situs seperti biasa; request/response teks dikirim berbatch ke `POST /api/traffic/ingest`
-    (terautentikasi). Body binary (gambar, font) dilewati, body dipotong pada 256 KiB,
-    batch dibatasi 50 entri;
-  - Tekan **Stop** setelah selesai. Semua tetap di traffic store lokalmu.
+    (terautentikasi) di server ARTEX yang dikonfigurasi. Body binary (gambar, font) dilewati,
+    body dipotong pada 256 KiB, batch dibatasi 50 entri;
+  - Request yang direkam dapat memuat data sesi. Rekam hanya tab yang dimaksud dan tekan
+    **Stop** setelah selesai, meskipun Traffic capture dinonaktifkan di pengaturan Sistem.
 
   </details>
 - **Browser bersama opt-in dengan live view dan take-over** (Function → Browser): nonaktif secara default
@@ -314,8 +317,11 @@ worker tetap terbatas pada intent yang diklaimnya.
   panggilan tool, bukan socket worker dalam sandbox, yang ditentukan oleh egress list sandbox. Setiap
   perubahan dicatat di riwayat aktivitas tugas beserta operator, alamat klien, dan pengaturan sebelum dan
   sesudahnya.
-- **Mode Turbo**: switch per tugas, nonaktif secara default, diatur saat pembuatan atau dari overview
-  tugas. Selama aktif, permintaan persetujuan tugas itu (persetujuan target dan intersepsi) diterima
+- **Mode Turbo**: switch per tugas, diatur saat pembuatan atau dari overview tugas. Secara default
+  aktif untuk tugas yang dibuat di web UI atau dengan `POST /api/tasks`; untuk meninjau permintaan
+  sendiri, nonaktifkan di formulir atau kirim `"turbo": false`. Pengecualiannya MCP server bawaan:
+  `artex_create_task` membiarkannya nonaktif kecuali panggilan mengirim `turbo: true`.
+  Selama aktif, permintaan persetujuan tugas itu (persetujuan target dan intersepsi) diterima
   otomatis alih-alih menunggu operator. Masing-masing melewati keputusan yang sama dengan klik operator
   dan dicatat dengan `decided_by: turbo`; persetujuan target mem-pin alamat untuk tugas, seperti klik,
   dan tidak membuat aturan atau pengecualian. Turbo bukan switch gerbang target: gerbang tetap aktif,
@@ -484,7 +490,7 @@ bawaan image yang digunakan.
 #### Stack Compose dari image siap pakai
 
 `docker-compose.ghcr.yml` menjalankan stack ARTEX + PostgreSQL yang sama dari image rilis, tanpa
-build dari checkout. Ia mem-pin `0.7.1` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
+build dari checkout. Ia mem-pin `0.7.2` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
 `.env.example` untuk instalasi awal:
 
 ```bash
@@ -513,8 +519,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` default-nya `0.7.1` di `docker-compose.ghcr.yml`; set ke tag yang lebih baru
-(misalnya `ARTEX_IMAGE_TAG=v0.7.2`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
+`ARTEX_IMAGE_TAG` default-nya `0.7.2` di `docker-compose.ghcr.yml`; set ke tag yang sudah terbit
+(misalnya `ARTEX_IMAGE_TAG=0.7.2`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
 Untuk skill kustom, salin ke direktori host dan tambahkan `- ./skills:/app/skills` ke volume
 `artex`, yang menimpa `/app/skills` bawaan.
 

@@ -4,6 +4,8 @@
 
 # ARTEX
 
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+
 **Autonomous penetration testing that keeps its receipts.**
 
 
@@ -250,9 +252,12 @@ worker remains confined to the intent it claimed.
   - In the popup, set your ARTEX URL and token, then press **Start capture** on the tab you are
     browsing;
   - Use the site normally; text requests/responses are batched to `POST /api/traffic/ingest`
-    (authenticated). Binary bodies (images, fonts) are skipped, bodies are truncated at 256 KiB,
-    batches are capped at 50 entries;
-  - Press **Stop** when done. Everything stays in your local traffic store.
+    (authenticated) on the configured ARTEX server. Binary bodies (images, fonts) are skipped,
+    bodies are truncated at 256 KiB, batches are capped at 50 entries;
+  - Captured requests may contain session data. Capture only the intended tab and press **Stop**
+    when done, even if Traffic capture is turned off in System settings;
+  - For simultaneous two-account testing (Normal + Incognito live browser sessions with `AuthMatrix`),
+    see [docs/browser-sessions.md](docs/browser-sessions.md).
 
   </details>
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
@@ -284,6 +289,11 @@ worker remains confined to the intent it claimed.
   user namespaces. A renderer exploit is therefore contained only by the container and the executor
   uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
   expose to that, and keep the image current with Chromium security releases.
+  While an agent of a task drives the shared browser, ARTEX also notes which XHR, fetch, GraphQL,
+  event stream and WebSocket routes its pages ask for on the hosts approved for the task.
+  `traffic_surface` lists the ones without a recorded exchange as `browser_only`, for example a
+  request the browser blocked. Only route templates and names are kept, in memory;
+  `ARTEX_CDP_HARVEST=off` turns this off.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
   `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
   bodies are decoded before the quote check. The findings table supports bulk status updates, and
@@ -312,7 +322,10 @@ worker remains confined to the intent it claimed.
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
-- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
+- **Turbo mode**: a per-task switch, set at creation or from the task overview. It is on by default
+  for a task created in the web UI or with `POST /api/tasks`; to review requests yourself, turn it
+  off in the form or send `"turbo": false`. The bundled MCP server is the exception:
+  `artex_create_task` leaves it off unless the call passes `turbo: true`.
   While it is on, the approval requests of that task (target approvals and interception approvals)
   are accepted automatically instead of waiting for an operator. Each one goes through the decision
   an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the
@@ -377,6 +390,9 @@ worker remains confined to the intent it claimed.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
+- **Metadata of compiled programs**: `ingest_binary_surface` reads architecture, hardening checks,
+  imports and embedded addresses of ELF, PE and Mach-O files without a sidecar and without running
+  them; see [`docs/binary-surface.md`](docs/binary-surface.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
@@ -416,7 +432,7 @@ Build from a checkout with Docker Compose:
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
+cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32), optionally an LLM key
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
@@ -482,7 +498,7 @@ built-in skills are used.
 #### Compose stack from the prebuilt image
 
 `docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
+checkout build. It pins `0.7.2` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
 `.env.example` for the initial installation:
 
 ```bash
@@ -517,8 +533,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
-example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
+`ARTEX_IMAGE_TAG` defaults to `0.7.2` in `docker-compose.ghcr.yml`; set it to a published tag (for
+example `ARTEX_IMAGE_TAG=0.7.2`) to pin explicitly, or to `latest` to float. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`, and `- ./skills:/app/skills:ro` to the
 `artex-runner` volumes, so sandboxed commands read the same skills.
@@ -730,6 +746,24 @@ root, paste the key, then click the **↻** button next to *Model* to load the p
 catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
 next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
 console.
+
+For a copyable generic example, an OpenAI-compatible gateway at
+`https://api.provider.example/v1` uses standard Bearer authentication. In **System → LLM**,
+create a profile with format **OpenAI**, Base URL `https://api.provider.example/v1`, and your
+API key, then refresh the model catalog and pick a model the gateway exposes. Or configure
+it from the environment:
+
+```bash
+export ARTEX_LLM_PROVIDER=openai
+export ARTEX_LLM_BASE_URL=https://api.provider.example/v1
+export ARTEX_LLM_MODEL="<model-id-from-the-catalog>"
+export OPENAI_API_KEY="<your-api-key>"
+```
+
+The `.example` domain is a reserved placeholder: substitute the `/v1` base URL, key, and
+model id of your OpenAI-compatible gateway. The gateway's data-retention policy is its
+own — check it before sending task data. See [LLM data retention](docs/llm-data-retention.md)
+for what ARTEX stores locally.
 
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts

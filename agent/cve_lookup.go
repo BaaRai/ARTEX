@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -129,13 +130,27 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 				if policy == nil {
 					return nil, errors.New("sandbox cve_lookup blocked: missing task egress policy")
 				}
-				if _, err := policy.ResolveAndCheck(request.Context(), request.URL.Hostname()); err != nil {
+				reqPort := 80
+				if strings.EqualFold(request.URL.Scheme, "https") {
+					reqPort = 443
+				}
+				if ps := request.URL.Port(); ps != "" {
+					if p, perr := strconv.Atoi(ps); perr == nil && p > 0 && p <= 65535 {
+						reqPort = p
+					} else {
+						return nil, fmt.Errorf("sandbox cve_lookup blocked: invalid port %q", ps)
+					}
+				}
+				if _, err := policy.ResolveAndCheckPort(request.Context(), request.URL.Hostname(), reqPort); err != nil {
 					return nil, fmt.Errorf("sandbox cve_lookup blocked: %w", err)
 				}
 				return proxyFor(request)
 			}
 		}
-		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, SandboxProxyHop(proxy), dial)
+		baseDial := sandboxScopeDialContextDynamicScoped("cve_lookup", policyFn, SandboxProxyHop(proxy), scoped, dial)
+		dial = func(callCtx context.Context, network, addr string) (net.Conn, error) {
+			return baseDial(inheritSandboxRunInfo(callCtx, ctx), network, addr)
+		}
 	}
 	transport.DialContext = dial
 	client := *c.httpClient
@@ -192,7 +207,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 		if policy == nil {
 			return "", errors.New("CVE lookup blocked by task sandbox egress policy: missing task policy")
 		}
-		if err := policy.CheckURL(policyCtx, requestURL); err != nil {
+		if err := sandboxCheckURL(policyCtx, policy, requestURL, "cve_lookup"); err != nil {
 			if errors.Is(err, sandbox.ErrEgressDNS) {
 				return "", errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
 			}
@@ -245,7 +260,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 			// the fixed origin. Other proxy failures remain ordinary upstream errors.
 			if SandboxRequired() && strings.Contains(err.Error(), "proxyconnect tcp: Forbidden") {
 				if policy := SandboxEgressPolicy(request.Context()); policy != nil {
-					if policyErr := policy.CheckURL(request.Context(), requestURL); policyErr != nil {
+					if policyErr := policy.CheckURLProtocol(request.Context(), requestURL, panelDialProtocol("cve_lookup")); policyErr != nil {
 						if errors.Is(policyErr, sandbox.ErrEgressDNS) {
 							return nil, errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
 						}
@@ -315,8 +330,13 @@ func cveLookupTool(client *cveLookupClient) actool.CoreTool {
 	return cveLookupToolVia(client, "", "")
 }
 
+const (
+	legacyCVELookupDescription = "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. The upstream HTTP request has a five-second timeout after task target and sandbox authorization checks; approval waits use their task policy bounds. Outbound access follows the task's target and network policies. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected."
+	cveLookupDescription       = legacyCVELookupDescription + " This tool fetches one exact CVE ID only; for keyword or product CVE searches on NVD, use NVD REST API 2.0 (https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=..., not the retired v1.0 API)."
+)
+
 func cveLookupToolVia(client *cveLookupClient, proxy, caCert string) actool.CoreTool {
-	return readTool("cve_lookup", "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. The upstream HTTP request has a five-second timeout after task target and sandbox authorization checks; approval waits use their task policy bounds. Outbound access follows the task's target and network policies. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected.", obj(map[string]any{
+	return readTool("cve_lookup", cveLookupDescription, obj(map[string]any{
 		"cve_id": str("exact CVE identifier, for example CVE-2025-1234"),
 	}, "cve_id"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var input struct {

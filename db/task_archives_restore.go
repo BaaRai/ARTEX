@@ -438,6 +438,10 @@ WHERE current.id=$1 AND archived.id=$1`, expID, string(firstArchiveRow(raw)))
 	return err
 }
 
+// restoreTaskStub puts the archived task row back. A paused task gets its old
+// deadline together with its old paused_at, because resuming credits the time
+// since paused_at onto the deadline. Tasks paused before paused_at existed have
+// no such credit, so their deadline is rebuilt from the remaining seconds.
 func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) error {
 	raw, err := json.Marshal(row)
 	if err != nil {
@@ -449,8 +453,10 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  llm_profile_id=archived.llm_profile_id,active_llm_profile_id=archived.active_llm_profile_id,
  llm_chain_revision=archived.llm_chain_revision,company_id=archived.company_id,parent_ref=archived.parent_ref,
  timeout_seconds=archived.timeout_seconds,plan_heartbeat_seconds=archived.plan_heartbeat_seconds,
+ worker_memory_profile=COALESCE(archived.worker_memory_profile,'standard'),
  coverage_enabled=archived.coverage_enabled,pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
- deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
+ paused_at=archived.paused_at,
+ deadline_at=CASE WHEN archived.paused AND archived.paused_at IS NULL AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
                   ELSE archived.deadline_at END,
  deleted_at=NULL,archived_at=NULL,completed_at=archived.completed_at,
  created_at=archived.created_at,updated_at=archived.updated_at
@@ -742,6 +748,28 @@ func findArchiveAssetNaturalID(tx *sql.Tx, row map[string]any) (int64, bool, err
 	return id, err == nil, err
 }
 
+// Preserve ordinary archive rows verbatim. Older writers could store both
+// their input spelling and the canonical UTC timestamp on the same intent.
+func restoreIntentSchedule(payload map[string]any, open bool) (map[string]any, error) {
+	for key := range payload {
+		if (key != "not_before" && strings.EqualFold(key, "not_before")) ||
+			(key != "not_before_unix" && strings.EqualFold(key, "not_before_unix")) {
+			normalized, err := canonicalIntentSchedule(payload, true)
+			if err == nil || open {
+				return normalized, err
+			}
+			// Retain malformed inactive declarations for repair. A canonical
+			// key without an epoch prevents an early claim after reopening.
+			if _, ok := payload["not_before"]; !ok {
+				payload["not_before"] = nil
+			}
+			delete(payload, "not_before_unix")
+			break
+		}
+	}
+	return payload, nil
+}
+
 func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[int64]int64) (map[string]json.RawMessage, error) {
 	out := make(map[string]json.RawMessage, len(tables))
 	maps.Copy(out, tables)
@@ -801,6 +829,13 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 				payload, ok := row["payload"].(map[string]any)
 				if !ok {
 					continue
+				}
+				if row["kind"] == KindIntent {
+					payload, err = restoreIntentSchedule(payload, row["state"] == "open")
+					if err != nil {
+						return nil, fmt.Errorf("restore intent: %w", err)
+					}
+					row["payload"] = payload
 				}
 				container = payload
 			}
@@ -862,6 +897,9 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 		}
 		if _, ok := row["approved_by_operator"]; !ok {
 			row["approved_by_operator"] = false
+		}
+		if _, ok := row["port"]; !ok {
+			row["port"] = 0
 		}
 		kept = append(kept, row)
 	}

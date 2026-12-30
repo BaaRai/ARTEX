@@ -317,6 +317,19 @@ VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHIN
 	return id, tx.Commit()
 }
 
+// MissingAnchorAssetsError reports that one or more requested anchor asset IDs
+// do not exist in the assets table.
+type MissingAnchorAssetsError struct {
+	Missing []int64
+}
+
+func (e *MissingAnchorAssetsError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("asset IDs do not exist: %v; use existing IDs or register the assets first", e.Missing)
+}
+
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
 	return checkAnchorAssetsContext(context.Background(), tx, ids)
 }
@@ -344,7 +357,7 @@ func checkAnchorAssetsContext(ctx context.Context, tx *sql.Tx, ids []int64) erro
 		return closeErr
 	}
 	if missing := missingAnchorAssetIDs(ids, found); len(missing) != 0 {
-		return fmt.Errorf("asset IDs do not exist: %v; use existing IDs or register the assets first", missing)
+		return &MissingAnchorAssetsError{Missing: missing}
 	}
 	return nil
 }
@@ -581,6 +594,20 @@ func (s *ExplorationStore) CompareAndSetIntentState(id int64, expected, state st
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END
 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4`, state, id, s.expID, expected, terminal)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// StopActiveIntent stops one intent only while it is still open, running or
+// paused, so a caller working from an earlier read cannot overwrite a result
+// saved meanwhile. It reports whether the intent was stopped.
+func (s *ExplorationStore) StopActiveIntent(id int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='stopped', blocked_reason=NULL, content_version=content_version+1, completed_at=now()
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state IN ('open','running','paused')`, id, s.expID)
 	if err != nil {
 		return false, err
 	}
@@ -1151,17 +1178,51 @@ func (s *ExplorationStore) GetNodeContext(ctx context.Context, id int64) (*Node,
 	return n, err
 }
 
-// Nodes lists all nodes (for graph viz).
+// Small ordered pages let PostgreSQL stop at the limit without sorting an
+// entire graph of potentially large payloads.
+const nodesReadPageSize = 2000
+
+// Nodes lists nodes in ascending ID order (for graph viz).
 func (s *ExplorationStore) Nodes(limit int) ([]*Node, error) {
 	if limit <= 0 {
-		limit = 2000
+		limit = nodesReadPageSize
 	}
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2`, s.expID, limit)
+	const first = `SELECT ` + nodeCols + ` FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2`
+	const next = `SELECT ` + nodeCols + ` FROM exploration_nodes WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`
+	ctx := context.Background()
+	read := func(q contextQuerier, query string, args ...any) ([]*Node, error) {
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		return scanNodes(rows)
+	}
+	if limit <= nodesReadPageSize {
+		return read(s.db, first, s.expID, limit)
+	}
+	// All pages must see the same nodes and payloads as a single SELECT.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanNodes(rows)
+	defer tx.Rollback()
+	out, err := read(tx, first, s.expID, nodesReadPageSize)
+	if err != nil {
+		return nil, err
+	}
+	for n := len(out); n == nodesReadPageSize && len(out) < limit; {
+		page, err := read(tx, next, s.expID, out[len(out)-1].ID, min(nodesReadPageSize, limit-len(out)))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		n = len(page)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // NodeFilter narrows a NodesPage query. Empty fields include every value.
@@ -1409,21 +1470,33 @@ func (s *ExplorationStore) FactOnlyIntents(limit int) ([]FactOnlyIntent, error) 
 		var r FactOnlyIntent
 		err := rows.Scan(&r.IntentID, &r.Summary, &r.Facts)
 		return r, err
-	}, `SELECT i.id, COALESCE(i.payload->>'summary',''), count(*)
-FROM exploration_edges e
-JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id
-JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
-WHERE e.exploration_id=$1 AND e.rel=$2 AND d.kind=$3
-  AND i.state IN ('done','blocked','exhausted','stopped')
-  AND NOT EXISTS (
-    SELECT 1 FROM exploration_edges e2
-    JOIN exploration_nodes f ON f.id=e2.dst_id AND f.exploration_id=e2.exploration_id
-    WHERE e2.exploration_id=e.exploration_id AND e2.src_id=e.src_id
-      AND e2.rel=$2 AND f.kind='finding')
-GROUP BY i.id, 2
-ORDER BY i.id DESC
-LIMIT $4`, s.expID, RelYields, KindFact, limit)
+	}, factOnlyIntentsSQL, s.expID, RelYields, KindFact, limit)
 }
+
+// factOnlyIntentsSQL is the query of FactOnlyIntents. Parameters: exploration, RelYields,
+// KindFact, limit.
+//
+// PostgreSQL expects one row of a task that its statistics do not know yet. The index on
+// the exploration then looks as good as the one on the node id, and each lookup reads the
+// whole task. So a node is found by its id alone: PostgreSQL moves no condition into or out
+// of a sub-select with OFFSET 0. The exploration is compared outside, because inside its
+// index could be used again. The intents are sorted before their edges are looked up, so
+// that the query can stop at the limit.
+const factOnlyIntentsSQL = `SELECT i.id, COALESCE(i.payload->>'summary',''), y.facts
+FROM (
+  SELECT id, payload FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhausted','stopped')
+  ORDER BY id DESC
+) i
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE n.kind=$3) AS facts, count(*) FILTER (WHERE n.kind='finding') AS findings
+  FROM exploration_edges e
+  JOIN LATERAL (SELECT * FROM exploration_nodes WHERE id=e.dst_id OFFSET 0) n ON n.exploration_id=e.exploration_id
+  WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel=$2
+) y
+WHERE y.facts>0 AND y.findings=0
+ORDER BY i.id DESC
+LIMIT $4`
 
 // FindingIntentsTerminal is the inherited-history variant: it returns finding
 // lineage only when the producing intent has reached an immutable terminal
@@ -1478,6 +1551,18 @@ func (s *ExplorationStore) HasActiveIntent() (bool, error) {
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused'))`, s.expID).Scan(&exists)
 	return exists, err
+}
+
+// ActiveIntents returns every intent that HasActiveIntent counts, newest first.
+// It has no limit, so a caller that acts on each of them does not miss old ones.
+func (s *ExplorationStore) ActiveIntents() ([]*Node, error) {
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused') ORDER BY id DESC`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
 }
 
 // HasOpenGoal reports whether this exploration still has any goal in state 'open'.
@@ -2093,6 +2178,11 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 // ActivityList returns steps after sinceID (exclusive), optionally filtered by node.
 // Returns items and the new cursor (max id seen).
 func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
+	return s.ActivityListContext(context.Background(), nodeID, sinceID, limit)
+}
+
+// ActivityListContext is ActivityList with a query that ends when ctx does.
+func (s *ExplorationStore) ActivityListContext(ctx context.Context, nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
 	if limit <= 0 {
 		limit = 300
 	}
@@ -2103,7 +2193,7 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, []any{s.e
 		q, args = `SELECT `+cols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, []any{s.expID, *nodeID, sinceID, limit}
 	}
-	out, err := queryList(s.db, scanActivity, q, args...)
+	out, err := queryListContext(ctx, s.db, scanActivity, q, args...)
 	if err != nil {
 		return nil, sinceID, err
 	}
@@ -2918,23 +3008,7 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit in
 // ActivityTraceSearchTerminalIntentsContext is ActivityTraceSearchTerminalIntents
 // with a caller-controlled context deadline and summary-only option.
 func (s *ExplorationStore) ActivityTraceSearchTerminalIntentsContext(ctx context.Context, q string, limit int, includeDetail bool) ([]Activity, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	like := likeContains(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
-	FROM activity a
-	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
-	WHERE a.exploration_id=$1 AND n.kind='intent'
-	  AND n.state IN ('done','blocked','exhausted','stopped')
-	  AND a.kind NOT IN ('thinking','usage')
-	  AND `+traceSearchWhere("a.", includeDetail, "$2")+`
-	ORDER BY a.id LIMIT $3`, s.expID, like, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
+	return (traceScope{expID: s.expID, inherited: true}).search(ctx, s.db, q, limit, includeDetail, 0)
 }
 
 // AssetRef is a compact exploration node (intent/fact/finding) that references an
@@ -3031,22 +3105,7 @@ func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q s
 // ActivityTraceSearchExcludingContext is ActivityTraceSearchExcluding with a
 // caller-controlled context deadline and summary-only option.
 func (s *ExplorationStore) ActivityTraceSearchExcludingContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool) ([]Activity, error) {
-	if excludeNodeID <= 0 {
-		return s.activityTraceSearch(ctx, nil, q, limit, includeDetail)
-	}
-	if limit <= 0 {
-		limit = 100
-	}
-	like := likeContains(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+traceCols+`
-FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
-AND kind NOT IN ('thinking','usage')
-AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
+	return (traceScope{expID: s.expID, excludeNodeID: excludeNodeID}).search(ctx, s.db, q, limit, includeDetail, 0)
 }
 
 // ActivityByIDs loads full detail for specific step ids (the trace drill-down),

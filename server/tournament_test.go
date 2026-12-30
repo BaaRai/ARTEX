@@ -23,11 +23,16 @@ import (
 
 func newTournamentServer(t *testing.T, branches int) *stallLab {
 	t.Helper()
+	return newTournamentServerWith(t, branches, nil)
+}
+
+func newTournamentServerWith(t *testing.T, branches int, beforeNew func(*Manager, *testing.T)) *stallLab {
+	t.Helper()
 	t.Setenv(EscalationAfterStallsEnv, "")
 	t.Setenv(HypothesisTournamentEnv, "")
 	t.Setenv(HypothesisLLMProfilesEnv, "")
 	clearBudgetEnv(t)
-	l := newStallLab(t, func(_ *stallLab, opts *db.TaskCreateOptions) {
+	l := newStallLabWithManager(t, beforeNew, func(_ *stallLab, opts *db.TaskCreateOptions) {
 		opts.Launch = db.TaskLaunchOptions{HypothesisBranches: &branches}
 	})
 	defaultSlots(t, l)
@@ -185,13 +190,18 @@ func TestOpenTournament(t *testing.T) {
 			}
 		}
 	}
-	ban := func(l *stallLab, t *testing.T) {
-		m := l.s.m // without traffic capture it has no link
-		link := &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
-			wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}), auditStop: make(chan struct{})}
+	installBanLink := func(m *Manager, t *testing.T) {
+		link := &stagnationLink{
+			m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
+			wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}),
+			auditCursors: make(map[string]*egressAuditCursor), auditStop: make(chan struct{}),
+		}
 		m.stagnation = link
 		go link.run()
 		t.Cleanup(link.stop)
+	}
+	ban := func(l *stallLab, t *testing.T) {
+		link := l.s.m.stagnation
 		for _, answer := range []struct {
 			path   string
 			status int
@@ -311,7 +321,11 @@ func TestOpenTournament(t *testing.T) {
 		}, 3, "2 finished intents"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newTournamentServer(t, tc.k)
+			var beforeNew func(*Manager, *testing.T)
+			if tc.name == "banned host" || tc.name == "capability on a banned host" {
+				beforeNew = installBanLink
+			}
+			l := newTournamentServerWith(t, tc.k, beforeNew)
 			tc.setup(l, t)
 			wake := l.task.Store.IntentWake()
 			for round := range 2 { // a second round opens no other one

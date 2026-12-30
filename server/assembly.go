@@ -147,8 +147,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						browserRevokes = append(browserRevokes, revoke)
 					}
 					if dial == nil {
-						// Explicit headed configuration failed; do not fall back to the
-						// stock headless browser MCP.
+						// Explicit headed configuration or required-sandbox shared-browser
+						// preparation failed; do not fall back to the stock headless browser MCP.
 						continue
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
@@ -178,6 +178,20 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 							}
 						}
 						browserRevokes = append(browserRevokes, func() { _ = bp.Close() })
+					}
+				} else if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) {
+					if proxy, _ := browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env)); proxy != "" {
+						if signed := agent.RecordingProxyPanelURLFor(proxy); signed != "" && signed != proxy {
+							dial = browserMCPRowWithProxy(m, signed)
+							if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
+								log.Printf("[browser] Playwright capture CA pin unavailable: %v", caErr)
+							} else {
+								dial = withCA
+								if cleanupCA != nil {
+									browserRevokes = append(browserRevokes, cleanupCA)
+								}
+							}
+						}
 					}
 				}
 				var cl mcpClient
