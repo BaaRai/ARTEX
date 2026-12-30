@@ -187,14 +187,20 @@ type wafDifferentialInput struct {
 	Variants       []string      `json:"variants"`
 }
 
-func (in rawHTTPInput) isPlaceholder() bool {
+func (in rawHTTPInput) hasTopLevelRequestFields() bool {
 	if strings.TrimSpace(in.URL) != "" || strings.TrimSpace(in.RawWire) != "" ||
-		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" ||
-		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
-		return false
+		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" {
+		return true
 	}
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
-	return method == "" || method == "GET"
+	return method != "" && method != "GET"
+}
+
+func (in rawHTTPInput) isPlaceholder() bool {
+	if in.hasTopLevelRequestFields() || (in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
+		return false
+	}
+	return true
 }
 
 func (dp *desyncProbeInput) isPlaceholder() bool {
@@ -745,18 +751,18 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			desyncActive := !in.DesyncProbe.isPlaceholder()
 			wafActive := !in.WAFDifferential.isPlaceholder()
 			requestsActive := rawHTTPRequestsActive(in.Requests)
-			topLevelActive := !in.isPlaceholder()
+			topLevelActive := in.hasTopLevelRequestFields()
 			if desyncActive {
 				if requestsActive || wafActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either desync_probe or the top-level single/sequence fields, not both"), nil
 				}
-				return runRawHTTPDesync(ctx, input, in.DesyncProbe)
+				return runRawHTTPDesync(ctx, input, in.DesyncProbe, in.TimeoutMS)
 			}
 			if wafActive {
 				if requestsActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either waf_differential or the top-level single/sequence fields, not both"), nil
 				}
-				return runRawHTTPWAF(ctx, input, in.WAFDifferential)
+				return runRawHTTPWAF(ctx, input, in.WAFDifferential, in.TimeoutMS)
 			}
 			if requestsActive {
 				if topLevelActive {
@@ -770,7 +776,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					if rawHTTPInputHasNestedModes(&r) {
 						return actool.Errorf(fmt.Sprintf("RawHTTP requests[%d] must be a leaf request (nested requests, desync_probe or waf_differential are not executed)", i)), nil
 					}
-					reqs = append(reqs, r.toRequest())
+					req := r.toRequest()
+					if req.TimeoutMS <= 0 && in.TimeoutMS > 0 {
+						req.TimeoutMS = in.TimeoutMS
+					}
+					reqs = append(reqs, req)
 				}
 				if err := validateWireRequests(ctx, "RawHTTP", reqs); err != nil {
 					return actool.Errorf(err.Error()), nil
@@ -935,7 +945,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 	})
 }
 
-func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferentialInput) (actool.Result, error) {
+func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferentialInput, defaultTimeoutMS int) (actool.Result, error) {
 	if wd == nil || wd.BenignBaseline == nil || wd.BlockedProbe == nil {
 		return actool.Errorf("RawHTTP waf_differential requires benign_baseline and blocked_probe"), nil
 	}
@@ -944,6 +954,14 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	}
 	baseline := wd.BenignBaseline.toRequest()
 	blocked := wd.BlockedProbe.toRequest()
+	if defaultTimeoutMS > 0 {
+		if baseline.TimeoutMS <= 0 {
+			baseline.TimeoutMS = defaultTimeoutMS
+		}
+		if blocked.TimeoutMS <= 0 {
+			blocked.TimeoutMS = defaultTimeoutMS
+		}
+	}
 	if strings.TrimSpace(baseline.URL) == "" {
 		return actool.Errorf("RawHTTP waf_differential benign_baseline url is required"), nil
 	}
@@ -1100,7 +1118,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	return wireJSONResult(out, incomplete), nil
 }
 
-func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput) (actool.Result, error) {
+func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput, defaultTimeoutMS int) (actool.Result, error) {
 	if dp == nil || dp.Carrier == nil || dp.Smuggled == nil || dp.Follower == nil {
 		return actool.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower"), nil
 	}
@@ -1110,6 +1128,17 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	carrier := dp.Carrier.toRequest()
 	smuggled := dp.Smuggled.toRequest()
 	follower := dp.Follower.toRequest()
+	if defaultTimeoutMS > 0 {
+		if carrier.TimeoutMS <= 0 {
+			carrier.TimeoutMS = defaultTimeoutMS
+		}
+		if smuggled.TimeoutMS <= 0 {
+			smuggled.TimeoutMS = defaultTimeoutMS
+		}
+		if follower.TimeoutMS <= 0 {
+			follower.TimeoutMS = defaultTimeoutMS
+		}
+	}
 	if strings.TrimSpace(carrier.URL) == "" {
 		return actool.Errorf("RawHTTP desync_probe carrier url is required"), nil
 	}
