@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -395,5 +396,234 @@ func TestProviderGateConfigResolutionAndSharing(t *testing.T) {
 	dqt := disabledClient.Transport.(quotaAwareTransport)
 	if dqt.gate != nil || dqt.rateLimitRetries != 0 {
 		t.Fatalf("negative config did not disable gate/retries: gate=%v retries=%d", dqt.gate, dqt.rateLimitRetries)
+	}
+}
+
+// Cancelled spacing waiters leave no reservation debt: after every waiter
+// cancels, the next request spaces only from the last actual start, not
+// from the cancelled reservations. (Oldest-first cancellation used to
+// restore an already-cancelled reservation as lastStart.)
+func TestProviderGateCancelledReservationsLeaveNoSpacingDebt(t *testing.T) {
+	t.Parallel()
+	gate := newProviderGate(0, 250*time.Millisecond)
+	release, err := gate.acquire(context.Background()) // actual start at t0
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	cancels := make([]context.CancelFunc, 0, 4)
+	done := make(chan error, 4)
+	for i := range 4 {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels = append(cancels, cancel)
+		go func() {
+			_, err := gate.acquire(ctx)
+			done <- err
+		}()
+		// Wait until this waiter has reserved, so reservations are ordered
+		// oldest-first before any cancellation.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			gate.mu.Lock()
+			reserved := len(gate.pending)
+			gate.mu.Unlock()
+			if reserved == i+1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiter %d never reserved (pending=%d)", i, reserved)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	for _, cancel := range cancels { // oldest first
+		cancel()
+	}
+	for range 4 {
+		if err := <-done; err == nil {
+			t.Fatal("cancelled waiter acquired the gate")
+		}
+	}
+
+	start := time.Now()
+	release, err = gate.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	// Spacing from the t0 start only: at most ~250ms from t0. The debt bug
+	// waited behind the cancelled reservations (~1s here).
+	if waited := time.Since(start); waited > 450*time.Millisecond {
+		t.Fatalf("next acquire waited %v behind cancelled reservations, want spacing from last actual start only", waited)
+	}
+}
+
+// A rate-limit retry is a new request start: it waits out the minimum
+// interval even when the backoff is shorter, and the next request spaces
+// from the retry's start, not the first attempt's.
+func TestQuotaAwareTransportRetryRespectsMinRequestInterval(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var starts []time.Time
+	var calls atomic.Int32
+	transport := quotaAwareTransport{
+		gate:             newProviderGate(1, 120*time.Millisecond),
+		rateLimitRetries: 2,
+		rateLimitBackoff: 10 * time.Millisecond, // shorter than the interval
+		base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			mu.Lock()
+			starts = append(starts, time.Now())
+			mu.Unlock()
+			if calls.Add(1) == 1 {
+				return gateTestResponse(http.StatusTooManyRequests, `{"message":"rate limit exceeded"}`), nil
+			}
+			return gateTestResponse(http.StatusOK, "ok"), nil
+		}),
+	}
+	for range 2 { // first request retries once; second must space from the retry
+		resp, err := transport.RoundTrip(gateTestRequest(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+	if len(starts) != 3 {
+		t.Fatalf("starts=%d, want 3 (attempt, retry, next request)", len(starts))
+	}
+	for i := 1; i < len(starts); i++ {
+		if gap := starts[i].Sub(starts[i-1]); gap < 100*time.Millisecond {
+			t.Fatalf("start gap %d=%v, want >= ~120ms spacing applied to retries too", i, gap)
+		}
+	}
+}
+
+// The gate identity keys on the resolved endpoint+key, not the raw base URL
+// or format: equivalent configurations share one gate.
+func TestGateIdentityUsesResolvedEndpointAndKey(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	same := [][2]Config{
+		{ // empty base URL resolves to the public OpenAI endpoint
+			{Format: llm.FormatOpenAI, APIKey: "k"},
+			{Format: llm.FormatOpenAIResponses, BaseURL: "https://api.openai.com/v1/", APIKey: "k"},
+		},
+		{ // empty base URL resolves to the public Anthropic endpoint
+			{Format: llm.FormatAnthropic, APIKey: "k"},
+			{Format: llm.FormatAnthropic, BaseURL: "https://api.anthropic.com", APIKey: "k"},
+		},
+		{ // keyless Ollama resolves to the default endpoint + placeholder key
+			{Format: FormatOllama},
+			{Format: llm.FormatOpenAI, BaseURL: DefaultOllamaBaseURL, APIKey: ollamaPlaceholderKey},
+		},
+	}
+	for i, pair := range same {
+		if a, b := pair[0].gateIdentity(), pair[1].gateIdentity(); a != b {
+			t.Errorf("pair %d: identities differ for same resolved endpoint+key", i)
+		}
+	}
+	a := Config{Format: llm.FormatOpenAI, BaseURL: "https://api.openai.com/v1", APIKey: "k1"}
+	b := a
+	b.APIKey = "k2"
+	if a.gateIdentity() == b.gateIdentity() {
+		t.Error("different API keys share a gate identity")
+	}
+	// OPENAI_BASE_URL is the resolved endpoint when the base URL is empty.
+	t.Setenv("OPENAI_BASE_URL", "https://gateway.example.invalid/v1")
+	viaEnv := Config{Format: llm.FormatOpenAI, APIKey: "k"}
+	explicit := Config{Format: llm.FormatOpenAIResponses, BaseURL: "https://gateway.example.invalid/v1", APIKey: "k"}
+	if viaEnv.gateIdentity() != explicit.gateIdentity() {
+		t.Error("OPENAI_BASE_URL fallback not resolved into gate identity")
+	}
+}
+
+type countingBody struct {
+	io.Reader
+	reads *atomic.Int32
+}
+
+func (b countingBody) Read(p []byte) (int, error) {
+	b.reads.Add(1)
+	return b.Reader.Read(p)
+}
+func (b countingBody) Close() error { return nil }
+
+// With retries disabled a 403 passes through unread, exactly as before the
+// gate existed; with retries enabled an oversized 403 is inspected only up
+// to the bound, then preserved verbatim and not retried.
+func TestQuotaAwareTransport403BodyHandling(t *testing.T) {
+	t.Parallel()
+	t.Run("passthrough when retries disabled", func(t *testing.T) {
+		t.Parallel()
+		var reads atomic.Int32
+		transport := quotaAwareTransport{base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Status:     http.StatusText(http.StatusForbidden),
+				Body:       countingBody{Reader: strings.NewReader("forbidden"), reads: &reads},
+				Header:     make(http.Header),
+			}, nil
+		})}
+		resp, err := transport.RoundTrip(gateTestRequest(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != 0 {
+			t.Fatalf("403 body read %d times with retries disabled, want untouched passthrough", got)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || string(body) != "forbidden" {
+			t.Fatalf("body=%q err=%v, want verbatim forbidden", body, err)
+		}
+	})
+	t.Run("oversized body bounded and preserved", func(t *testing.T) {
+		t.Parallel()
+		big := "cooldown " + strings.Repeat("x", 200<<10)
+		var calls atomic.Int32
+		transport := quotaAwareTransport{
+			rateLimitRetries: 2,
+			rateLimitBackoff: time.Millisecond,
+			base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return gateTestResponse(http.StatusForbidden, big), nil
+			}),
+		}
+		resp, err := transport.RoundTrip(gateTestRequest(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(body) != big {
+			t.Fatalf("oversized 403 body not preserved verbatim: got %d bytes, want %d", len(body), len(big))
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("calls=%d, want 1 (oversized body not classified/retried)", got)
+		}
+	})
+}
+
+// The four gate settings are forwarded into the artex service in both
+// Compose files; .env alone only feeds Compose variable substitution.
+func TestProviderGateEnvForwardedInCompose(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"../docker-compose.yml", "../docker-compose.ghcr.yml"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{
+			"ARTEX_LLM_MAX_CONCURRENT_REQUESTS", "ARTEX_LLM_MIN_REQUEST_INTERVAL",
+			"ARTEX_LLM_RATE_LIMIT_RETRIES", "ARTEX_LLM_RATE_LIMIT_BACKOFF",
+		} {
+			if want := v + ": ${" + v + ":-}"; !strings.Contains(string(raw), want) {
+				t.Errorf("%s does not forward %s into the service environment", file, v)
+			}
+		}
 	}
 }
