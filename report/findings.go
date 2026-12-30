@@ -100,9 +100,6 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 		fmt.Fprintf(b, "- **Task**: %s\n", desc)
 	}
-	if f.ParentFindingID != nil && *f.ParentFindingID > 0 {
-		fmt.Fprintf(b, "- **Parent finding**: #%d\n", *f.ParentFindingID)
-	}
 	fmt.Fprintf(b, "- **Found at**: %s\n", reportTime(f.CreatedAt))
 	if single {
 		fmt.Fprintf(b, "- **Generated at**: %s\n", reportTime(*generatedAt))
