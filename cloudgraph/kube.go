@@ -37,12 +37,17 @@ type kube struct {
 	bindings   map[string][]kubeBound // by namespace, "" for the whole cluster
 	reviews    []kubeReview
 	principals []*kubePrincipal
-	settled    int // how many of them have their edges
+	members    []kubeBelongs    // memberships that wait for the reviews
+	reviewed   bool             // every review is with its principal
+	parted     []*kubePrincipal // who does not go through each of his groups, see part
+	settled    int              // how many of the principals have their edges
 	byID       map[string]*kubePrincipal
 
 	workloads map[kubeObject]kubeWorkload
 	order     []kubeObject // of workloads
 	kinds     map[kubeObject]bool
+	split     map[kubeObject][2][]string // namespaces with and without an object of a kind, see spread
+	known     map[int32]int              // pods of a workload, by its node, without those that have ended
 	podsIn    map[string][]int32
 	places    map[string]map[string]bool // nodes with a pod that a container without isolation can be added to
 	hosts     map[string]kubeNode
@@ -72,7 +77,10 @@ func (x kubeBound) role(space string) kubeObject {
 
 func (b *builder) kube() {
 	b.kubeView = &kubeView{clusters: map[string]*kube{}}
-	kubeEach(b, kindKubeCluster, 1, func(k *kube, _ []string, v kubeCluster) { k.about, k.eks = v, len(v.Mappings) > 0 })
+	kubeEach(b, kindKubeCluster, 1, func(k *kube, _ []string, v kubeCluster) {
+		k.about = v
+		k.eks = len(v.Mappings) > 0 || slices.Contains(v.Seen, "ConfigMap") // only aws-auth counts as seen
+	})
 	kubeEach(b, kindKubeSpace, 2, func(k *kube, key []string, v kubeSpace) { k.enforce[key[1]] = v.Enforce })
 	kubeEach(b, kindKubeAccount, 3, func(k *kube, key []string, v kubeAccount) {
 		k.space(key[1])
@@ -104,7 +112,6 @@ func (b *builder) kube() {
 			k.hosts[v.Node] = kubeNode{}
 		}
 		k.kinds[kubeObject{space: o.space, kind: o.kind}] = true
-		k.kinds[kubeObject{kind: o.kind}] = true
 	})
 	kubeEach(b, kindKubeNode, 2, func(k *kube, key []string, v kubeNode) {
 		k.hosts[key[1]] = v
@@ -149,7 +156,7 @@ func (b *builder) kubeNamed(name string) *kube {
 		tokens: map[kubeObject]string{}, tokensIn: map[string][]kubeObject{},
 		roles: map[kubeObject]*kubeAccess{}, labeled: map[string][]*kubeAccess{}, rolesIn: map[string][]kubeObject{},
 		bindings: map[string][]kubeBound{}, byID: map[string]*kubePrincipal{},
-		workloads: map[kubeObject]kubeWorkload{}, kinds: map[kubeObject]bool{}, podsIn: map[string][]int32{},
+		workloads: map[kubeObject]kubeWorkload{}, kinds: map[kubeObject]bool{}, split: map[kubeObject][2][]string{}, podsIn: map[string][]int32{},
 		hosts: map[string]kubeNode{}, volumes: map[string]string{}, claims: map[kubeObject]string{},
 		claimsIn: map[string][]kubeObject{}, networks: map[string][]kubeNetworkIn{}, shown: map[kubeShown]bool{},
 	}
@@ -200,6 +207,7 @@ func (k *kube) build() {
 	for _, r := range k.reviews {
 		k.review(r)
 	}
+	k.belong()
 	// Every cluster has these two.
 	k.space("default")
 	k.space(kubeSystem)
@@ -521,6 +529,7 @@ type kubePrincipal struct {
 	name    string
 	many    bool                    // stands for many, such as all signed-in users
 	all     []*kubePrincipal        // itself first, then its groups
+	without map[*kubePrincipal]bool // the groups that it does not go through, see part
 	grants  map[string][]*kubeGrant // by namespace, "" for the whole cluster
 	denied  []kubeReview
 	shipped bool // has nothing but what Kubernetes gave it
@@ -568,12 +577,182 @@ func (k *kube) join(p, g *kubePrincipal, ground int32) {
 	if !k.spend(1+len(p.all)/8) || slices.Contains(p.all, g) {
 		return
 	}
-	k.edge(p.node, g.node, &kubeMember, false, ground)
+	if k.reviewed {
+		k.edge(p.node, g.node, &kubeMember, false, ground)
+	} else {
+		k.members = append(k.members, kubeBelongs{p, g, ground})
+	}
 	for _, one := range g.all {
 		if !slices.Contains(p.all, one) {
 			p.all = append(p.all, one)
 		}
 	}
+}
+
+// kubeBelongs is a membership.
+type kubeBelongs struct {
+	member, group *kubePrincipal
+	ground        int32
+}
+
+// belong makes the edges of the memberships when the reviews are known. No review is about a
+// principal that is made later.
+func (k *kube) belong() {
+	k.reviewed = true
+	if g := k.byID[kubeGroupID(k.name, kubeMasters)]; g != nil { // its binding need not be exported
+		all := &kubeAccess{kubeObject: kubeObject{name: "cluster-admin"}, kubeRole: kubeShipped["cluster-admin"], covers: map[kubeRight]*kubeCover{}}
+		g.grants[""] = append(g.grants[""], &kubeGrant{role: all, ground: k.ground("Kubernetes gives this group every right")})
+	}
+	for _, p := range k.principals {
+		if len(p.denied) > 0 {
+			k.part(p)
+		}
+	}
+	k.enter()
+}
+
+// enter makes the edges of the memberships that wait.
+func (k *kube) enter() {
+	for _, m := range k.members {
+		if !m.member.without[m.group] {
+			k.edge(m.member.node, m.group.node, &kubeMember, false, m.ground)
+		}
+	}
+	k.members = nil
+}
+
+// part takes the ways through a group from a member to whom the API server denies a right of the
+// group, and those through every group that leads there. The member gets edges of its own for
+// the other rights, see adds, and stays in the groups behind. The group and its other members
+// keep everything.
+func (k *kube) part(p *kubePrincipal) {
+	p.without = k.barred(p)
+	if len(p.without) == 0 {
+		return
+	}
+	k.parted = append(k.parted, p)
+	for _, g := range p.all[1:] {
+		if !p.without[g] {
+			k.members = append(k.members, kubeBelongs{member: p, group: g})
+		}
+	}
+}
+
+// barred gives the groups of p with a right that the API server denies to p, and those that lead
+// there.
+func (k *kube) barred(p *kubePrincipal) map[*kubePrincipal]bool {
+	refuted, out := map[*kubePrincipal]bool{}, map[*kubePrincipal]bool{}
+	for _, g := range p.all[1:] {
+		if k.refuted(p, g) {
+			refuted[g] = true
+		}
+	}
+	for _, g := range p.all[1:] {
+		if slices.ContainsFunc(g.all, func(one *kubePrincipal) bool { return refuted[one] }) {
+			out[g] = true
+		}
+	}
+	return out
+}
+
+// signIn links whoever signs in as a user with these groups to all of them. The groups come with
+// the way to sign in, so the user need not be known as a member. When the API server denies him a
+// right of theirs, a principal of its own has what is left.
+func (k *kube) signIn(from int32, kind *kind, who *kubePrincipal, groups []*kubePrincipal, grounds ...int32) {
+	if both := k.session(who, groups); both != nil {
+		k.edge(from, both.node, kind, false, grounds...)
+		return
+	}
+	k.edge(from, who.node, kind, false, grounds...)
+	for _, g := range groups {
+		if !who.without[g] { // else the user has what is left of its rights
+			k.edge(from, g.node, kind, false, grounds...)
+		}
+	}
+}
+
+// session gives the principal of a user with groups that he is not known to be in, when the API
+// server denies him a right of these.
+func (k *kube) session(who *kubePrincipal, groups []*kubePrincipal) *kubePrincipal {
+	if len(who.denied) == 0 {
+		return nil
+	}
+	p := &kubePrincipal{many: true, grants: who.grants, denied: slices.Clone(who.denied)}
+	p.all = append([]*kubePrincipal{p}, who.all[1:]...)
+	var names, more []string
+	for _, g := range who.all[1:] {
+		names = append(names, g.name)
+	}
+	for _, g := range groups {
+		if !k.spend(1 + len(p.all)/8) {
+			return nil
+		}
+		if !slices.Contains(who.all, g) {
+			more = append(more, g.name)
+		}
+		for _, one := range g.all {
+			if !slices.Contains(p.all, one) {
+				p.all = append(p.all, one)
+			}
+		}
+	}
+	if k.about.User != "" && len(k.about.Groups) > 0 && k.user(k.about.User) == who {
+		for i := range p.denied { // his own question had the groups that he is known to be in
+			if d := &p.denied[i]; d.Self {
+				d.Self, d.Groups = false, names
+			}
+		}
+	}
+	barred := k.barred(p)
+	if !slices.ContainsFunc(groups, func(g *kubePrincipal) bool { return barred[g] && !slices.Contains(who.all, g) }) {
+		return nil
+	}
+	name := who.name + " with the groups " + strings.Join(more, ", ")
+	n := node{id: fmt.Sprintf("k8s:%s:session:%q", k.name, append([]string{who.name}, more...)), provider: Kubernetes, kind: "role", name: name, place: k.name}
+	if one := k.byID[n.id]; one != nil {
+		return one
+	}
+	p.node = k.node(n)
+	k.byID[n.id] = p
+	k.principals = append(k.principals, p)
+	k.part(p)
+	k.enter()
+	return p
+}
+
+// refuted tells whether the API server denies p a right that this group of it has, by the rules
+// of denial. What a question about groups alone denies is no question about p.
+func (k *kube) refuted(p, g *kubePrincipal) bool {
+	if len(g.grants) == 0 {
+		return false
+	}
+	for _, d := range p.denied {
+		if !d.Self && d.User == "" {
+			continue
+		}
+		member := &kubePrincipal{all: []*kubePrincipal{g}, denied: []kubeReview{d}} // with nothing but this group and this answer
+		for _, space := range slices.Compact([]string{"", d.Space}) {
+			for _, h := range k.held(member, space, d.Group, d.Resource, d.Verb) {
+				// Another answer can allow it, and a group that the question did not name can give it.
+				if h.denied != 0 && slices.ContainsFunc(k.held(p, space, d.Group, d.Resource, d.Verb), func(one kubeHold) bool { return one.name == h.name && one.denied != 0 }) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// having gives the nodes that get what a group gets: its own, and those of the members that do
+// not go through it.
+func (k *kube) having(g *kubePrincipal) []int32 {
+	out := []int32{g.node}
+	for _, p := range k.parted {
+		if p.without[g] {
+			out = append(out, p.node)
+		}
+	}
+	return out
 }
 
 func (k *kube) group(name string) *kubePrincipal {
@@ -856,16 +1035,18 @@ func (k *kube) held(p *kubePrincipal, space, group, resource string, verbs ...st
 // denial gives the review that says no to a right that p has by itself or through a group, in
 // a namespace or in the whole cluster. One that asked for less than what a role gives counts
 // too: with that role it would have been allowed. Only one's own question has all groups by
-// itself.
+// itself. What is denied to a group, its members do not get from it.
 func (k *kube) denial(p, from *kubePrincipal, r kubeRight, space, name string) int32 {
-	for i := range p.denied {
-		d := &p.denied[i]
-		if !k.spend(1) {
-			return 0
-		}
-		if (r.verb == "*" || r == kubeRight{d.Verb, d.Group, d.Resource}) && (space == "" || space == d.Space) && (name == "" || name == d.Name) &&
-			(d.Self || from == p || slices.Contains(d.Groups, from.name)) {
-			return k.ground(d.text())
+	for _, who := range [...]*kubePrincipal{p, from} {
+		for i := range who.denied {
+			d := &who.denied[i]
+			if !k.spend(1) {
+				return 0
+			}
+			if (r.verb == "*" || r == kubeRight{d.Verb, d.Group, d.Resource}) && (space == "" || space == d.Space) && (name == "" || name == d.Name) &&
+				(d.Self || from == p || slices.Contains(d.Groups, from.name)) {
+				return k.ground(d.text())
+			}
 		}
 	}
 	return 0
@@ -915,14 +1096,14 @@ func kubePairs(a, b []kubeHold) [][2]kubeHold {
 	return out
 }
 
-// adds tells whether rights in this place need an edge of p. They do not when a group of p
-// has them all, or when p has them in the whole cluster.
+// adds tells whether rights in this place need an edge of p. They do not when a group that p
+// goes through has them all, or when p has them in the whole cluster.
 func (p *kubePrincipal) adds(space string, holds ...kubeHold) bool {
 	wide, one := true, true
 	for _, h := range holds {
 		wide, one = wide && h.wide, one && h.from == holds[0].from
 	}
-	return !(wide && space != "") && !(one && holds[0].from != p)
+	return !(wide && space != "") && !(one && holds[0].from != p && !p.without[holds[0].from])
 }
 
 // give makes the edge for rights that p has in a namespace, or in the whole cluster, with
@@ -966,7 +1147,7 @@ func (k *kube) evaluate(p *kubePrincipal) {
 		}
 	}
 	// Without rights of its own, the ways go through its group, when that has all the others.
-	if len(p.grants) == 0 && (len(p.all) == 1 || len(p.all[1].all) == len(p.all)-1) || k.nodes[p.node].target {
+	if len(p.grants) == 0 && len(p.without) == 0 && (len(p.all) == 1 || len(p.all[1].all) == len(p.all)-1) || k.nodes[p.node].target {
 		return
 	}
 	if all, ok := kubeWhole(k.held(p, "", "*", "*", "*")); ok {
@@ -1186,7 +1367,7 @@ func (k *kube) rights(p *kubePrincipal, space string) {
 			if read, ok := kubeWhole(k.held(p, space, "", "secrets", "get", "list", "watch")); ok && read.trust >= kubeStated {
 				continue
 			}
-		case &kubeDebugNode:
+		case &kubeChangePod, &kubeDebug, &kubeDebugNode: // the pod is looked at again
 			open = k.admission()
 		}
 		for _, h := range k.held(p, space, row.group, row.resource, row.verbs...) {
@@ -1269,7 +1450,7 @@ func (k *kube) member(c kubeClass, space, name string) int32 {
 		}
 	case kubePods:
 		if w, ok := k.workloads[kubeObject{space, "Pod", name}]; ok && !w.Done {
-			return k.workload(kubeObject{space, "Pod", name})
+			return k.pod(kubeObject{space, "Pod", name})
 		}
 	case kubeNodes:
 		return k.find(kubeNodeID(k.name, name))
@@ -1289,11 +1470,18 @@ func (k *kube) missing(account int32) int32 {
 	return k.open("the service account, which is not in the exports, exists")
 }
 
+// kubeMade is a right for all objects of a kind that make pods, with the namespaces where it
+// starts some.
+type kubeMade struct {
+	kubeHold
+	open   int32
+	spaces []string
+}
+
 // makes handles the rights that start pods, and what they give together with others.
 func (k *kube) makes(p *kubePrincipal, space string) {
-	var maker kubeHold // the surest one
-	var makerOpen int32
-	found := false
+	var makers []kubeMade
+	here := k.within(space, false)
 	for _, m := range kubeMakers {
 		verbs := []string{"create", "update", "patch"}
 		if m.object == "" {
@@ -1301,7 +1489,7 @@ func (k *kube) makes(p *kubePrincipal, space string) {
 		}
 		for _, h := range k.held(p, space, m.group, m.resource, verbs...) {
 			if h.name != "" && p.adds(space, h) {
-				for _, one := range k.within(space, false) {
+				for _, one := range here {
 					if _, ok := k.workloads[kubeObject{one, m.object, h.name}]; k.spend(8) && ok {
 						k.give(p, space, k.class(kubeStart, one), m.kind, []kubeHold{h})
 					}
@@ -1310,33 +1498,113 @@ func (k *kube) makes(p *kubePrincipal, space string) {
 			if h.name != "" {
 				continue
 			}
-			open := int32(0)
-			if h.verb != "create" && !k.kinds[kubeObject{space: space, kind: m.object}] {
-				open = k.open("there is an object of this kind that can be changed; the exports have none")
-				h.trust = min(h.trust, kubeOpen)
+			there, rest := here, []string(nil)
+			if h.verb != "create" && h.denied == 0 { // it needs an object in the namespace
+				there, rest = k.spread(space, m.object)
 			}
-			if p.adds(space, h) {
-				k.give(p, space, k.class(kubeStart, space), m.kind, []kubeHold{h}, open)
+			if len(there) > 0 {
+				if p.adds(space, h) {
+					to := k.class(kubeStart, space)
+					if len(rest) > 0 {
+						to = k.startWhere(m.object, there)
+					}
+					k.give(p, space, to, m.kind, []kubeHold{h})
+				}
+				makers = append(makers, kubeMade{h, 0, there})
 			}
-			if !found || h.trust > maker.trust {
-				maker, makerOpen, found = h, open, true
+			if len(rest) > 0 {
+				text := "there is an object of this kind that can be changed; the exports have none"
+				if len(there) > 0 {
+					text = "the namespace has an object of this kind that can be changed; the exports have some in other namespaces only"
+				}
+				open := k.open(text)
+				// An answer about update or patch is surer than a role with create, which needs no object.
+				if create, ok := kubeWhole(k.held(p, space, m.group, m.resource, "create")); ok && create.trust >= kubeStated {
+					h, open = create, 0
+				}
+				if p.adds(space, h) {
+					k.give(p, space, k.class(kubeStart, space), m.kind, []kubeHold{h}, open)
+				}
+				makers = append(makers, kubeMade{h, open, rest})
 			}
 		}
 	}
-	if !found {
+	if len(makers) == 0 {
 		return
+	}
+	// The surest of those that start a pod where it helps, with what is open there.
+	surest := func(look func(spaces []string) (open int32, ok bool)) (best kubeMade, also int32, ok bool) {
+		for _, m := range makers {
+			if !k.spend(len(m.spaces)) {
+				break
+			}
+			open, fits := look(m.spaces)
+			if m.open != 0 || open != 0 {
+				m.trust = min(m.trust, kubeOpen)
+			}
+			if fits && (!ok || m.trust > best.trust) {
+				best, also, ok = m, open, true
+			}
+		}
+		return best, also, ok
 	}
 	volume, ok := kubeWhole(k.held(p, "", "", "persistentvolumes", "create"))
 	claim, ok2 := kubeWhole(k.held(p, space, "", "persistentvolumeclaims", "create"))
 	if ok && ok2 {
-		k.give(p, space, k.class(kubeNodes, ""), &kubeVolumePath, []kubeHold{volume, claim, maker}, makerOpen, k.asRoot(space), k.admission())
-	}
-	for _, label := range k.held(p, space, "", "namespaces", "update", "patch") {
-		in := cmp.Or(space, label.name)
-		if (label.name == "" || label.name == in) && !k.hostAllowed(in) {
-			k.give(p, space, k.class(kubeNodes, ""), &kubeRelabel, []kubeHold{label, maker}, makerOpen, k.admission())
+		if maker, root, ok := surest(func(spaces []string) (int32, bool) {
+			if slices.ContainsFunc(spaces, func(one string) bool { return k.asRoot(one) == 0 }) {
+				return 0, true
+			}
+			return k.open(kubeOpenFiles), true
+		}); ok {
+			k.give(p, space, k.class(kubeNodes, ""), &kubeVolumePath, []kubeHold{volume, claim, maker.kubeHold}, maker.open, root, k.admission())
 		}
 	}
+	for _, label := range k.held(p, space, "", "namespaces", "update", "patch") {
+		if maker, _, ok := surest(func(spaces []string) (int32, bool) {
+			if label.name != "" {
+				return 0, slices.Contains(spaces, label.name) && !k.hostAllowed(label.name)
+			}
+			return 0, !slices.ContainsFunc(spaces, k.hostAllowed) // else no label is in the way
+		}); ok {
+			k.give(p, space, k.class(kubeNodes, ""), &kubeRelabel, []kubeHold{label, maker.kubeHold}, maker.open, k.admission())
+		}
+	}
+}
+
+// spread gives the namespaces that have an object of this kind, and the others.
+func (k *kube) spread(space, object string) (there, rest []string) {
+	at := kubeObject{space: space, kind: object}
+	if got, ok := k.split[at]; ok {
+		return got[0], got[1]
+	}
+	for _, one := range k.within(space, false) {
+		if !k.spend(1) {
+			return nil, nil
+		}
+		if k.kinds[kubeObject{space: one, kind: object}] {
+			there = append(there, one)
+		} else {
+			rest = append(rest, one)
+		}
+	}
+	k.split[at] = [2][]string{there, rest}
+	return there, rest
+}
+
+// startWhere gives a node for a new pod in each of the namespaces that have an object of this
+// kind, so that a right to change all of them is one edge.
+func (k *kube) startWhere(object string, spaces []string) int32 {
+	name := string(kubeStart) + " in a namespace with a " + object
+	id := k.classID(kubeClass(name), "")
+	if n := k.find(id); n >= 0 {
+		return n
+	}
+	n := k.node(node{id: id, provider: Kubernetes, kind: "class", name: name, place: k.name})
+	for _, one := range spaces {
+		k.edge(n, k.class(kubeStart, one), &kubePart, false)
+	}
+	return n
 }
 
 // passes handles who may bind roles without having their rights.
@@ -1507,8 +1775,12 @@ func (k *kube) wideRights(p *kubePrincipal) {
 		}
 	}
 
-	// One configuration is enough.
+	// One configuration is enough. An answer about update or patch is surer than a role with create,
+	// which needs no object.
 	write := func(resource string) (h kubeHold, open int32, ok bool) {
+		if h, ok = kubeBest(k.held(p, "", kubeAdmission, resource, "create")); ok && h.trust >= kubeStated {
+			return h, 0, true
+		}
 		if h, ok = kubeBest(k.held(p, "", kubeAdmission, resource, "create", "update", "patch")); ok && h.verb != "create" {
 			open = k.open("there is an object of this kind that can be changed")
 		}

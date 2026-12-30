@@ -36,9 +36,9 @@ const kubePodsJSON = `{"apiVersion":"v1","kind":"List","metadata":{"resourceVers
      "securityContext":{"privileged":true,"allowPrivilegeEscalation":false,"capabilities":{"add":["SYS_PTRACE"],"drop":["ALL"]},
        "runAsUser":0,"runAsNonRoot":false,"windowsOptions":{"hostProcess":true}},
      "volumeMounts":[{"name":"logs","mountPath":"/host/log","readOnly":true},{"name":"etc","mountPath":"/host/etc","readOnly":true},{"name":"data","mountPath":"/data"},{"name":"none","mountPath":"/none"},
-                     {"name":"kube-api-access-abcde","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount","readOnly":true}]}],
+                     {"name":"kube-api-access-abcde","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount","readOnly":true},{"name":"cloud","mountPath":"/cloud"}]}],
    "initContainers":[{"name":"prepare","volumeMounts":[{"name":"etc","mountPath":"/etc2","subPathExpr":"app/$(POD_NAME)"},
-     {"name":"data","mountPath":"/data","subPath":"mysql"},{"name":"archive","mountPath":"/old"}]}],
+     {"name":"data","mountPath":"/data","subPath":"mysql"},{"name":"archive","mountPath":"/old"},{"name":"tls","mountPath":"/tls"}]}],
    "ephemeralContainers":[{"name":"debug","env":[{"name":"X","value":"` + marker + `"}],"envFrom":[{"secretRef":{"name":"debugging"}}]}],
    "volumes":[{"name":"logs","hostPath":{"path":"/var/log","type":""}},{"name":"etc","hostPath":{"path":"/etc","type":"Directory"}},
      {"name":"spare","hostPath":{"path":"/opt"}},{"name":"none"},
@@ -148,6 +148,7 @@ spec:
           containers:
           - name: main
             env: [{name: KEY, value: ` + marker + `}]
+            volumeMounts: [{name: cloud, mountPath: /cloud}]
           volumes:
           - name: cloud
             projected:
@@ -298,6 +299,55 @@ func TestKubeReadContainers(t *testing.T) {
 	}
 }
 
+// A container has what is in a volume only when it mounts the volume, and with subPath only what
+// is below that.
+func TestKubeReadMounted(t *testing.T) {
+	const (
+		tokens = `{"name":"cloud","projected":{"sources":[{"serviceAccountToken":{"path":"cloud/token","audience":"sts.amazonaws.com"}},{"secret":{"name":"extra"}},{"serviceAccountToken":{"path":"api"}},{"serviceAccountToken":{"path":"vault","audience":"vault"}},{"configMap":{"name":"ca"}}]}}`
+		tls    = `{"name":"tls","secret":{"secretName":"tls"}}`
+		both   = `"volumes":[` + tokens + `,` + tls + `]`
+	)
+	mount := func(volume, more string) string {
+		return `{"volumeMounts":[{"name":"` + volume + `","mountPath":"/in"` + more + `}]}`
+	}
+	for _, tt := range []struct {
+		name, spec      string
+		tokens, secrets []string
+	}{
+		{"no container mounts them", `"containers":[{"name":"main"}],` + both, nil, nil},
+		{"another volume", `"containers":[` + mount("other", "") + `],` + both, nil, nil},
+		{"every source of a volume", `"containers":[` + mount("cloud", "") + `],` + both, []string{"", "sts.amazonaws.com", "vault"}, []string{"extra"}},
+		{"a Secret", `"containers":[` + mount("tls", "") + `],` + both, nil, []string{"tls"}},
+		{"the second container", `"containers":[{"name":"main"},` + mount("tls", "") + `],` + both, nil, []string{"tls"}},
+		{"two containers", `"containers":[` + mount("cloud", "") + `,` + mount("cloud", "") + `,` + mount("tls", "") + `],` + both, []string{"", "sts.amazonaws.com", "vault"}, []string{"extra", "tls"}},
+		{"an init container", `"containers":[{"name":"main"}],"initContainers":[` + mount("tls", "") + `],` + both, nil, []string{"tls"}},
+		{"an ephemeral container", `"containers":[{"name":"main"}],"ephemeralContainers":[` + mount("cloud", "") + `],` + both, []string{"", "sts.amazonaws.com", "vault"}, []string{"extra"}},
+		{"one token by subPath", `"containers":[` + mount("cloud", `,"subPath":"vault"`) + `],` + both, []string{"vault"}, []string{"extra"}},
+		{"the directory of a token", `"containers":[` + mount("cloud", `,"subPath":"./cloud/"`) + `],` + both, []string{"sts.amazonaws.com"}, []string{"extra"}},
+		{"a name that only begins like it", `"containers":[` + mount("cloud", `,"subPath":"clou"`) + `],` + both, nil, []string{"extra"}},
+		{"another file", `"containers":[` + mount("cloud", `,"subPath":"ca.crt"`) + `],` + both, nil, []string{"extra"}},
+		{"two files in two containers", `"containers":[` + mount("cloud", `,"subPath":"vault"`) + `,` + mount("cloud", `,"subPath":"api"`) + `],` + both, []string{"", "vault"}, []string{"extra"}},
+		{"a file and the whole", `"containers":[` + mount("cloud", `,"subPath":"ca.crt"`) + `,` + mount("cloud", "") + `],` + both, []string{"", "sts.amazonaws.com", "vault"}, []string{"extra"}},
+		{"the root", `"containers":[` + mount("cloud", `,"subPath":"."`) + `],` + both, []string{"", "sts.amazonaws.com", "vault"}, []string{"extra"}},
+		{"a subPath with a variable", `"containers":[` + mount("cloud", `,"subPathExpr":"$(DIR)"`) + `],` + both, []string{"", "sts.amazonaws.com", "vault"}, []string{"extra"}},
+		{"variables need no volume", `"containers":[{"env":[{"name":"A","valueFrom":{"secretKeyRef":{"name":"db","key":"a"}}}],"envFrom":[{"secretRef":{"name":"mail"}}]}],` + both, nil, []string{"db", "mail"}},
+	} {
+		c := collect(t, export{data: `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"shop"},"spec":{` + tt.spec + `},"status":{"phase":"Running"}}`})
+		got := kept[kubeWorkload](t, c, kindKubeWorkload, "cluster shop Pod p")
+		if !slices.Equal(got.Tokens, tt.tokens) || !slices.Equal(got.Secrets, tt.secrets) {
+			t.Errorf("%s: tokens %q, Secrets %q", tt.name, got.Tokens, got.Secrets)
+		}
+	}
+	// So a volume that nobody mounts gives a pod nothing.
+	for name, want := range map[string]string{"other": "", "cloud": "static_snapshot"} {
+		g := graphOf(t, collect(t, export{Origin{Cluster: "prod"}, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"shop"},
+ "spec":{"serviceAccountName":"ci","automountServiceAccountToken":false,"containers":[` + mount(name, "") + `],` + both + `},"status":{"phase":"Running"}}`}))
+		if got := related(g, kubeWorkloadID("prod", "shop", "Pod", "p"), "service account of a pod", kubeAccountID("prod", "shop", "ci")); got != want {
+			t.Errorf("it mounts %s: %q", name, got)
+		}
+	}
+}
+
 func TestKubeReadWorkloads(t *testing.T) {
 	c := collect(t, export{data: kubeWorkloadsYAML})
 	kubeSame(t, "cron job", kept[kubeWorkload](t, c, kindKubeWorkload, "cluster ops CronJob nightly"), kubeWorkload{
@@ -370,9 +420,9 @@ func TestKubeReadInfrastructure(t *testing.T) {
 		Spaces:    []string{"kube-system", "shop"},
 		Admission: true, Networks: true,
 		Mappings: []kubeMapped{
-			{"arn:aws:iam::111122223333:role/node-role", "system:node:{{EC2PrivateDNSName}}", []string{"system:bootstrappers", "system:nodes"}},
-			{"arn:aws:iam::111122223333:role/ops", "ops:{{SessionName}}", []string{"system:masters"}},
-			{"arn:aws:iam::111122223333:user/team/alice", "alice", nil},
+			{"arn:aws:iam::111122223333:role/node-role", "system:node:{{EC2PrivateDNSName}}", []string{"system:bootstrappers", "system:nodes"}, false},
+			{"arn:aws:iam::111122223333:role/ops", "ops:{{SessionName}}", []string{"system:masters"}, false},
+			{"arn:aws:iam::111122223333:user/team/alice", "alice", nil, true},
 		},
 	})
 }
@@ -548,17 +598,77 @@ func TestKubeReadMappings(t *testing.T) {
 		"not YAML": "a: [" + marker, "aliases": bomb + "- [" + strings.Repeat("*b,", 20) + "]", "too large": strings.Repeat("#", 1<<20+1), "no list": "a: b", "empty": "# nothing",
 	} {
 		c := collect(t, export{data: auth(roles)})
-		kubeSame(t, name, kept[kubeCluster](t, c, kindKubeCluster, "cluster").Mappings, []kubeMapped{{Principal: "u"}})
-		if odd := name != "no list" && name != "empty"; odd != (c.left[leftType] > 0) {
+		kubeSame(t, name, kept[kubeCluster](t, c, kindKubeCluster, "cluster").Mappings, []kubeMapped{{Principal: "u", Users: true}})
+		if odd := name != "empty"; odd != (c.left[leftType] > 0) {
 			t.Errorf("%s: left out: %v", name, c.left)
 		}
 	}
-	// Another export without usable mappings does not take the known ones away.
-	c := collect(t, export{data: auth("- rolearn: r")})
-	if src, err := kubeRead(t, c, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"}}`); err != nil || src.Records != 0 || src.Hint != hintNothing {
-		t.Errorf("%+v, %v", src, err)
+}
+
+// The ConfigMap that was read last says who gets in, also when that is nobody. What cannot be
+// read says nothing.
+func TestKubeReadMappingsAgain(t *testing.T) {
+	const role, user = "arn:aws:iam::111122223333:role/ops", "arn:aws:iam::111122223333:user/dana"
+	auth := func(data string) string {
+		return `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"}` + data + `}`
 	}
-	kubeSame(t, "mappings", kept[kubeCluster](t, c, kindKubeCluster, "cluster").Mappings, []kubeMapped{{Principal: "r"}, {Principal: "u"}})
+	first := auth(`,"data":{"mapRoles":"- {rolearn: '` + role + `', groups: ['system:masters']}","mapUsers":"- {userarn: '` + user + `', groups: ['system:masters']}"}`)
+	for _, tt := range []struct {
+		name, data  string
+		roles, user bool // what is still known
+	}{
+		{"empty lists", `,"data":{"mapRoles":"[]","mapUsers":"[]"}`, false, false},
+		{"empty texts", `,"data":{"mapRoles":"","mapUsers":""}`, false, false},
+		{"comments only", `,"data":{"mapRoles":"# none","mapUsers":"# none\n"}`, false, false},
+		{"empty values", `,"data":{"mapRoles":null,"mapUsers":null}`, false, false},
+		{"another key only", `,"data":{"mapAccounts":"[]"}`, false, false},
+		{"empty data", `,"data":{}`, false, false},
+		{"no data", ``, false, false},
+		{"null data", `,"data":null`, false, false},
+		{"data of another type", `,"data":"x"`, true, true},
+		{"two broken lists", `,"data":{"mapRoles":"a: [","mapUsers":"a: b"}`, true, true},
+		{"lists that are no text", `,"data":{"mapRoles":[],"mapUsers":{}}`, true, true},
+		{"entries that say nothing", `,"data":{"mapRoles":"- x","mapUsers":"- {groups: [a]}"}`, true, true},
+		{"broken roles and no users", `,"data":{"mapRoles":"a: [","mapUsers":"[]"}`, true, false},
+		{"no roles and broken users", `,"data":{"mapRoles":"[]","mapUsers":"a: ["}`, false, true},
+		{"broken roles alone", `,"data":{"mapRoles":"a: b"}`, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := collect(t, export{data: first})
+			src, err := kubeRead(t, c, auth(tt.data))
+			if known := !tt.roles || !tt.user; err != nil || src.Records > 0 != known {
+				t.Errorf("%+v, %v", src, err)
+			}
+			if odd := tt.roles || tt.user; odd != (c.left[leftType] > 0) {
+				t.Errorf("left out: %v", c.left)
+			}
+			var got []string
+			for _, m := range kept[kubeCluster](t, c, kindKubeCluster, "cluster").Mappings {
+				got = append(got, m.Principal)
+			}
+			g := graphOf(t, c)
+			for principal, want := range map[string]bool{role: tt.roles, user: tt.user} {
+				if slices.Contains(got, principal) != want || reaches(g, principal, "k8s:cluster:administrator") != want {
+					t.Errorf("%s: want %v, kept %q", principal, want, got)
+				}
+			}
+		})
+	}
+	// A list that is broken now is replaced as soon as it can be read, and the other one stays.
+	c := collect(t, export{data: first}, export{data: auth(`,"data":{"mapRoles":"a: [","mapUsers":"- userarn: u"}`)}, export{data: auth(`,"data":{"mapRoles":"- rolearn: r","mapUsers":"a: ["}`)})
+	if got := kept[kubeCluster](t, c, kindKubeCluster, "cluster").Mappings; len(got) != 2 || !slices.ContainsFunc(got, func(m kubeMapped) bool { return m.Principal == "r" }) || !slices.ContainsFunc(got, func(m kubeMapped) bool { return m.Principal == "u" }) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A cluster with aws-auth runs on EKS, also when nobody is in it: whoever may change it can let
+// somebody in.
+func TestKubeReadMappingsNobody(t *testing.T) {
+	c := collect(t, export{Origin{Cluster: "prod"}, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"},"data":{"mapRoles":"[]"}}`})
+	kubeAt{t, c}.grant("kube-system", "r", kubeAlice, kubeRules("patch", "", "configmaps"))
+	if g := graphOf(t, c); related(g, "k8s:prod:user:alice", kubeMapPrincipals.name, kubeAdminOf) != "conditional" {
+		t.Errorf("%q", edgeList(g))
+	}
 }
 
 func TestKubeReadClusters(t *testing.T) {
@@ -639,13 +749,20 @@ func kubeDocuments(t testing.TB, data string) []map[string]any {
 func TestKubeReadHostile(t *testing.T) {
 	many := strings.Repeat("{},", 300_000) + "{}"
 	half := many[:len(many)/6*3-1]
+	parts := strings.Repeat(`{"subPath":"a"},`, 150_000) + `{"subPath":"b"}`
+	tokens := strings.Repeat(`{"serviceAccountToken":{"path":"c"}},`, 3000) + "{}"
 	start := time.Now()
 	for name, data := range map[string]string{
 		"containers": `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"s"},"spec":{"containers":[` + half + `],"volumes":[` + half + `]}}`,
+		"mounts":     `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"s"},"spec":{"containers":[{"volumeMounts":[` + parts + `]}],"volumes":[` + half + `]}}`,
+		"parts":      `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"s"},"spec":{"containers":[{"volumeMounts":[` + parts + `]}],"volumes":[{"projected":{"sources":[` + tokens + `]}}]}}`,
 		"rules":      `{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole","metadata":{"name":"r"},"rules":[` + many + `]}`,
 		"subjects":   `{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRoleBinding","metadata":{"name":"r"},"subjects":[` + many + `]}`,
 	} {
-		c := collect(t, export{data: data})
+		c := NewCollector(Limits{})
+		if _, err := c.Read(context.Background(), Origin{}, strings.NewReader(data)); err != nil || (c.left[kubeLeftMounts] > 0) != (name == "mounts" || name == "parts") {
+			t.Errorf("%s: %v, left out: %v", name, err, c.left)
+		}
 		if text := saved(t, c); len(text) > 5<<19 {
 			t.Errorf("%s: %d bytes are kept", name, len(text))
 		}

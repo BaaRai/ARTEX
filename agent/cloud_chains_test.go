@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -210,6 +211,51 @@ func TestCloudPathLeadsKeepNoHostOpen(t *testing.T) {
 		got := detectInfoGainStagnationWithOptions(done, nil, nil, stagnationOverviewContext{UnlockedChains: leads})
 		if len(leads) != 1 || len(got) != 1 || got[0]["action"] != want {
 			t.Errorf("host %q: %v", host, got)
+		}
+	}
+}
+
+// A cluster replaces the pods of a workload all the time. A way that was settled stays settled in a
+// later export, whichever pods it has and however many.
+func TestCloudPathLeadsOfNewPods(t *testing.T) {
+	c := newCloudCall(t)
+	pod := func(name string) string {
+		return "- {apiVersion: v1, kind: Pod, metadata: {name: " + name + ", namespace: shop, ownerReferences: [{apiVersion: apps/v1, kind: DaemonSet, name: web, controller: true}]}, " +
+			"spec: {serviceAccountName: boss, containers: [{name: main}]}}\n"
+	}
+	leads := func(pods ...string) map[string]string {
+		text := cloudCluster + `- {apiVersion: v1, kind: ServiceAccount, metadata: {name: boss, namespace: shop}}
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata: {name: boss-admin}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+  subjects: [{kind: ServiceAccount, name: boss, namespace: shop}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: exec, namespace: shop}
+  rules: [{apiGroups: [""], resources: [pods/exec], verbs: [create]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: exec, namespace: shop}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: exec}
+  subjects: [{kind: User, name: erin}]
+`
+		for _, name := range pods {
+			text += pod(name)
+		}
+		c.write("pods.yaml", text)
+		c.ingested(map[string]any{"replace": true, "cluster": "prod", "exports": cloudFilesOf("pods.yaml")})
+		_, now := c.fact(len(c.backend.facts) - 1)
+		out := map[string]string{}
+		for _, way := range now.Paths {
+			out[way.Start] = way.chainID()
+		}
+		return out
+	}
+	first := leads("web-aaaaa", "web-bbbbb")
+	for _, pods := range [][]string{{"web-ccccc", "web-ddddd", "web-eeeee"}, {"web-fffff"}} {
+		if later := leads(pods...); len(first) != 2 || !maps.Equal(first, later) {
+			t.Errorf("%v, and with the pods %q %v", first, pods, later)
 		}
 	}
 }

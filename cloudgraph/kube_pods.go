@@ -35,6 +35,10 @@ const kubeNoEngine = "No policy engine and no other admission forbids it."
 
 // Ways of what runs.
 var (
+	kubeOneOf = kind{
+		name: "pod of a workload", provider: Kubernetes, allows: "A hole in the program of the workload is in each of its pods.",
+		fix: "Give the pods of the workload only the rights and settings that its program needs.",
+	}
 	kubePodToken = kind{
 		name: "service account of a pod", provider: Kubernetes, allows: "Code in the pod acts as its service account.",
 		fix: "Set automountServiceAccountToken to false, and give the workload a service account of its own with few rights.",
@@ -133,20 +137,62 @@ func (k *kube) host(name string) int32 {
 }
 
 // workload gives the node of a pod or of what makes pods. A Deployment, its ReplicaSets and
-// their pods are one workload, named after the first of them, which need not be exported.
+// their pods are one workload, named after the first of them, which need not be exported. A pod
+// that made others is no template of them. The name of a ReplicaSet ends with a hash that changes
+// with each version of its Deployment; the pods have it as a label, which tells the Deployment also
+// when the ReplicaSet is not exported.
 func (k *kube) workload(o kubeObject) int32 {
 	const steps = 8 // owners can be written as a circle
 	for range steps {
-		owner, name, ok := strings.Cut(k.workloads[o].Owner, "/")
-		if !ok || name == "" || owner == "Node" { // the last one is for the pod of a file on a node
+		w := k.workloads[o]
+		owner, name, ok := strings.Cut(w.Owner, "/")
+		if !ok || name == "" || owner == "Node" || owner == "Pod" { // Node is for the pod of a file on a node
 			break
 		}
 		o.kind, o.name = owner, name
+		if hash := w.Labels["pod-template-hash"]; owner == "ReplicaSet" && hash != "" {
+			if _, listed := k.workloads[o]; !listed && len(name) > len(hash)+1 && strings.HasSuffix(name, "-"+hash) {
+				o.kind, o.name = "Deployment", strings.TrimSuffix(name, "-"+hash)
+			}
+		}
 	}
 	return k.node(node{
 		id: kubeWorkloadID(k.name, o.space, o.kind, o.name), provider: Kubernetes, kind: strings.ToLower(o.kind),
 		name: o.space + "/" + o.name, place: k.name, start: startWorkload,
 	})
+}
+
+// pod gives the node of a pod by itself: what one pod may do says nothing about the others of its
+// workload. A workload with a single pod is that pod, and one without any its template.
+func (k *kube) pod(o kubeObject) int32 {
+	of := k.workload(o)
+	if o.kind != "Pod" || k.known[of] < 2 {
+		return of
+	}
+	return k.node(node{id: kubeWorkloadID(k.name, o.space, o.kind, o.name), provider: Kubernetes, kind: "pod", name: o.space + "/" + o.name, place: k.name})
+}
+
+// isPod tells whether the node is one of several pods of a workload, where the ways begin.
+func (n *node) isPod() bool {
+	return n.provider == Kubernetes && n.kind == "pod" && n.start == startNone
+}
+
+// podsOf gives the pods of a workload that has several.
+func (g *Graph) podsOf(workload int32) (out []int32) {
+	for at := g.out[workload]; at < g.out[workload+1]; at++ {
+		if e := &g.edges[at]; e.kind == &kubeOneOf {
+			out = append(out, e.to)
+		}
+	}
+	return out
+}
+
+// podOf gives the workload that has this node as one of several pods, or -1.
+func (g *Graph) podOf(pod int32) int32 {
+	if of, ok := g.pods[pod]; ok {
+		return of
+	}
+	return -1
 }
 
 // pods makes the edges of nodes and of workloads.
@@ -156,20 +202,31 @@ func (k *kube) pods() {
 		if v.Control {
 			k.edge(n, k.admin, &kubeControlPlane, false, k.ground("node "+name+" has the role of the control plane"))
 		}
-		for _, p := range []*kubePrincipal{k.byID[kubeUserID(k.name, "system:node:"+name)], k.byID[kubeGroupID(k.name, "system:nodes")]} {
-			if p != nil {
-				k.edge(n, p.node, &kubeNodeIdentity, false)
-			}
+		user, group := k.byID[kubeUserID(k.name, "system:node:"+name)], k.byID[kubeGroupID(k.name, "system:nodes")]
+		switch {
+		case user != nil && group != nil:
+			k.signIn(n, &kubeNodeIdentity, user, []*kubePrincipal{group})
+		case user != nil:
+			k.edge(n, user.node, &kubeNodeIdentity, false)
+		case group != nil:
+			k.edge(n, group.node, &kubeNodeIdentity, false)
 		}
 	}
-	live, listed := map[int32]bool{}, map[int32]bool{}
+	k.known = map[int32]int{}
+	listed := map[int32]bool{}
+	for _, o := range k.order {
+		if of := k.workload(o); o.kind == "Pod" && !k.workloads[o].Done {
+			k.known[of]++
+		}
+	}
 	k.places = map[string]map[string]bool{}
 	for _, o := range k.order {
-		w, n := k.workloads[o], k.workload(o)
-		if w.Done {
+		// What runs is a fact; the template counts only when none of its pods is known.
+		w, of := k.workloads[o], k.workload(o)
+		if w.Done || o.kind != "Pod" && k.known[of] > 0 {
 			continue
 		}
-		live[n] = live[n] || w.Live
+		n := k.pod(o)
 		if on := k.place(o); on != "" {
 			if k.places[o.space] == nil {
 				k.places[o.space] = map[string]bool{}
@@ -180,11 +237,9 @@ func (k *kube) pods() {
 			listed[n] = true
 			k.podsIn[o.space] = append(k.podsIn[o.space], n)
 		}
-	}
-	for _, o := range k.order {
-		// What runs is a fact; the template counts only when none of its pods is known.
-		if w, n := k.workloads[o], k.workload(o); !w.Done && (w.Live || !live[n]) && k.spend(1) {
-			k.run(o.space, n, &w)
+		if k.spend(1) {
+			k.edge(of, n, &kubeOneOf, false)
+			k.run(o.space, of, n, &w)
 		}
 	}
 	for _, space := range k.spaces {
@@ -194,9 +249,9 @@ func (k *kube) pods() {
 	}
 }
 
-// run makes the edges of one pod or template.
-func (k *kube) run(space string, n int32, w *kubeWorkload) {
-	if n < 0 {
+// run makes the edges of one pod or template, whose node is n, of a workload.
+func (k *kube) run(space string, of, n int32, w *kubeWorkload) {
+	if of < 0 || n < 0 {
 		return
 	}
 	account := k.account(space, w.Account).node
@@ -222,21 +277,21 @@ func (k *kube) run(space string, n int32, w *kubeWorkload) {
 	default:
 		where = k.open("a pod of it runs there; the exports have none of its pods")
 	}
-	name := k.nodes[n].name
+	name := k.nodes[of].name
 	for _, e := range k.escapes(space, w) {
 		grounds := []int32{k.ground(title + ": " + e.why), where}
 		for _, open := range e.open {
 			grounds = append(grounds, k.open(open))
 		}
 		k.edge(n, to, e.kind, false, grounds...)
-		k.showOnce(n, &kubeOpenPods, name)
+		k.showOnce(of, &kubeOpenPods, name)
 	}
 	if w.HostNetwork || w.HostPID || w.HostIPC {
-		k.showOnce(n, &kubeHostSpaces, name)
+		k.showOnce(of, &kubeHostSpaces, name)
 	}
 	for i := range w.Containers {
 		if w.kernelWide(&w.Containers[i]) {
-			k.showOnce(n, &kubeKernel, name)
+			k.showOnce(of, &kubeKernel, name)
 		}
 	}
 	reach, ground := k.metadata(space, w)
@@ -587,10 +642,10 @@ func (k *kube) place(o kubeObject) string {
 	return w.Node
 }
 
-// start links what a new pod of a namespace can use.
+// start links what a new pod of a namespace can use. An admission policy can forbid any of it.
 func (k *kube) start(n int32, space string) {
-	k.edge(n, k.class(kubeAccounts, space), &kubeStartAccount, false)
-	k.edge(n, k.class(kubeSecrets, space), &kubeStartSecret, false)
+	k.edge(n, k.class(kubeAccounts, space), &kubeStartAccount, false, k.admission())
+	k.edge(n, k.class(kubeSecrets, space), &kubeStartSecret, false, k.admission())
 	nodes := k.class(kubeNodes, "")
 	if k.hostAllowed(space) {
 		k.edge(n, nodes, &kubeStartHost, false, k.podSecurity(space), k.admission())

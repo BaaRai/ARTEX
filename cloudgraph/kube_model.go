@@ -32,6 +32,7 @@ type kubeMapped struct {
 	Principal string   `json:"principal"` // ARN, for a role without its path
 	User      string   `json:"user,omitempty"`
 	Groups    []string `json:"groups,omitempty"`
+	Users     bool     `json:"users,omitempty"` // it stands in mapUsers, not in mapRoles
 }
 
 type kubeSpace struct {
@@ -106,8 +107,8 @@ type kubeWorkload struct {
 	NonRoot     *bool `json:"non_root,omitempty"`
 	HostProcess bool  `json:"host_process,omitempty"`
 
-	Tokens     []string        `json:"tokens,omitempty"`     // audiences of projected tokens; "" is the API server
-	Secrets    []string        `json:"secrets,omitempty"`    // names of the Secrets that it uses, by volume or variable
+	Tokens     []string        `json:"tokens,omitempty"`     // audiences of projected tokens that a container mounts; "" is the API server
+	Secrets    []string        `json:"secrets,omitempty"`    // names of the Secrets that it uses, by a volume that a container mounts or by variable
 	Containers []kubeContainer `json:"containers,omitempty"` // also init and ephemeral containers
 }
 

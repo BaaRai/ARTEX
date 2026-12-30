@@ -1101,8 +1101,9 @@ var aksCompany = []export{
 // companyCluster is a cluster with a node, a service account that has an identity in the cloud,
 // and three running pods: one that is not isolated, one of this account and one with neither.
 func companyCluster(labels, provider, annotations, podLabels, audience string) string {
-	token := ""
+	token, mount := "", ""
 	if audience != "" {
+		mount = `,"volumeMounts":[{"name":"t","mountPath":"/var/run/secrets/cloud"}]`
 		token = `,"volumes":[{"name":"t","projected":{"sources":[{"serviceAccountToken":{"path":"token","audience":"` + audience + `"}}]}}]`
 	}
 	pod := func(space, name, account, labels, more, volumes string) string {
@@ -1116,7 +1117,7 @@ func companyCluster(labels, provider, annotations, podLabels, audience string) s
  {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"deployer","namespace":"ci"` + annotations + `}},
  {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"agent","namespace":"shop"}},
  ` + pod("shop", "agent-1", "agent", "{}", `,"securityContext":{"privileged":true}`, "") + `,
- ` + pod("ci", "deploy-1", "deployer", podLabels, "", token) + `,
+ ` + pod("ci", "deploy-1", "deployer", podLabels, mount, token) + `,
  ` + pod("shop", "quiet-1", "agent", "{}", "", "") + `]}`
 }
 

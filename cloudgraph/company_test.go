@@ -125,7 +125,7 @@ func kindsOf() (out []*kind) {
 		gcpWithin, gcpStands, gcpBelongs, gcpRunsWith, gcpReenable, gcpWidened, gcpMetadata, gcpCommon, gcpDelegated,
 		&azureMember, &azureContains, &azureRunsAs, &azureNodeRole, &azureAdminList, &azureGroupOwn, &azureAppOwn, &azureFederated, &azureElevate, &azureDefine.kind,
 		&kubeMember, &kubePart, &kubeAll, &kubeEverything, &kubeFillSecret, &kubeActUser, &kubeActGroup, &kubeVolumePath, &kubeRelabel, &kubeEscalate, &kubeBind, &kubeCertificate,
-		&kubeMutate, &kubeValidate, &kubeMutatePolicy, &kubeMapPrincipals, &kubePodToken, &kubePodAudience, &kubeTokenSecret, &kubeStartAccount, &kubeStartSecret, &kubeStartHost,
+		&kubeMutate, &kubeValidate, &kubeMutatePolicy, &kubeMapPrincipals, &kubeOneOf, &kubePodToken, &kubePodAudience, &kubeTokenSecret, &kubeStartAccount, &kubeStartSecret, &kubeStartHost,
 		&kubeStartVolume, &kubePrivileged, &kubeHostProcess, &kubeCapability, &kubeHostPathKind, &kubeDevice, &kubeOnNode, &kubeKubeletToken, &kubeNodeIdentity, &kubeControlPlane,
 		&crossRole, &crossFederated, &crossPool, &crossAnnotated, &crossMounted, &crossPart, &crossMachine, &crossNodeOf, &crossNode, &eksRights, &eksOwnEntry, &eksEntry, &eksPolicy, &eksMapped, &eksPodRole, &eksMetadata,
 		&gkeProject, &gkeUser, &gkeGroup, &gkeAnyone, &gkePodIdentity, &gkeNewIdentity, &gkePoolOfNodes, &gkePodNode, &aksControl, &aksPodNode, &aksUser, &aksGroup)

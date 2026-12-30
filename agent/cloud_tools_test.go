@@ -813,11 +813,12 @@ func TestCloudFactOfASummary(t *testing.T) {
 	}
 }
 
-// Their calls are work to resume, and they are offered with the others.
-func TestCloudToolsAreNoCheckpoints(t *testing.T) {
+// Reading the exports is work to resume, asking about what is stored is none. Both are offered
+// with the others.
+func TestCloudToolsInCheckpoints(t *testing.T) {
 	record := platformRecordTools()
 	for _, name := range []string{ingestCloudTool, cloudPathsTool} {
-		if record[name] || !slices.ContainsFunc(NewToolSet(nil, "").WorkerTools(), func(o actool.CoreTool) bool { return o.Name() == name }) {
+		if record[name] != (name == cloudPathsTool) || !slices.ContainsFunc(NewToolSet(nil, "").WorkerTools(), func(o actool.CoreTool) bool { return o.Name() == name }) {
 			t.Error(name)
 		}
 	}
@@ -851,6 +852,52 @@ func TestIngestCloudReturnsToAnEarlierState(t *testing.T) {
 		c.ingested(first)
 		if leads := cloudPathLeads(c.backend.facts, nil, chainHistory{}); len(c.backend.facts) != []int{1, 2, 2, 3}[i] || leads[0].Host != host {
 			t.Errorf("call %d with host %q: %d facts, %+v", i, host, len(c.backend.facts), leads)
+		}
+	}
+}
+
+// The pods of a workload have other names after each rollout, and can be more or fewer. The leads
+// name the workload and stay the same ones.
+func TestCloudLeadsOutliveARollout(t *testing.T) {
+	c := newCloudCall(t)
+	pods := func(names ...string) (out []UnlockedChain) {
+		t.Helper()
+		text := cloudCluster + `- apiVersion: authentication.k8s.io/v1
+  kind: SelfSubjectReview
+  status: {userInfo: {username: alice, groups: [corp:dev]}}
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: exec, namespace: shop}
+  rules: [{apiGroups: [""], resources: [pods/exec], verbs: [create]}]
+- apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: exec, namespace: shop}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: exec}
+  subjects: [{kind: User, name: alice}]
+`
+		for _, name := range names {
+			text += `- apiVersion: v1
+  kind: Pod
+  metadata: {name: ` + name + `, namespace: shop, ownerReferences: [{kind: StatefulSet, name: web, controller: true}]}
+  spec: {serviceAccountName: ci, containers: [{name: main, volumeMounts: [{name: token, mountPath: /token}]}], volumes: [{name: token, projected: {sources: [{serviceAccountToken: {path: token}}]}}]}
+  status: {phase: Running}
+`
+		}
+		c.write("cluster.yaml", text)
+		c.ingested(map[string]any{"cluster": "prod", "replace": true, "exports": cloudFilesOf("cluster.yaml")})
+		return cloudPathLeads(c.backend.facts, nil, chainHistory{})
+	}
+	first := pods("web-7d9f8c6b5-abcde", "web-7d9f8c6b5-fghij")
+	if len(first) != 2 || strings.Contains(fmt.Sprint(first), "abcde") || !strings.Contains(first[0].NextAction, `includes to "statefulset shop/web (prod)", service account of a pod to`) {
+		t.Errorf("%+v", first)
+	}
+	for _, names := range [][]string{{"web-5c4d7f9b8-klmno", "web-5c4d7f9b8-pqrst"}, {"web-5c4d7f9b8-klmno"}, {"a", "b", "c"}} {
+		again := pods(names...)
+		for i := range first {
+			if i >= len(again) || again[i].ID != first[i].ID || !slices.Equal(again[i].EvidenceNodeIDs, first[i].EvidenceNodeIDs) {
+				t.Errorf("%v: lead %d is %+v, was %+v", names, i, again, first[i])
+				break
+			}
 		}
 	}
 }

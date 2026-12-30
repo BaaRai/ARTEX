@@ -351,31 +351,43 @@ func kubeReadConfigMap(o *kubeRawItem) bool {
 		o.hint(kubeHintConfigMap)
 		return false
 	}
-	var data struct{ MapRoles, MapUsers word }
-	o.part("data", &data)
-	found := append(o.mappings(string(data.MapRoles)), o.mappings(string(data.MapUsers))...)
-	return len(found) > 0 && o.about(func(v *kubeCluster) bool {
-		v.Mappings = found
+	raw := o.r.own["data"]
+	data := readProps(raw)
+	if data == nil && len(raw) > 0 && string(raw) != "null" {
+		o.leave(leftType)
+		return false
+	}
+	roles, ok := o.mappings(data["mapRoles"], false)
+	users, ok2 := o.mappings(data["mapUsers"], true)
+	return (ok || ok2) && o.about(func(v *kubeCluster) bool {
+		// What a list said before stays when it cannot be read now.
+		old := slices.DeleteFunc(slices.Clone(v.Mappings), func(m kubeMapped) bool { return m.Users && ok2 || !m.Users && ok })
+		v.Mappings = slices.Concat(old, roles, users)
 		return true
 	})
 }
 
-// mappings reads the YAML inside of aws-auth.
-func (o *kubeRawItem) mappings(text string) []kubeMapped {
+// mappings reads the YAML inside of aws-auth. A list that is empty or not there maps nobody; ok
+// is false when it cannot be read.
+func (o *kubeRawItem) mappings(raw json.RawMessage, users bool) (out []kubeMapped, ok bool) {
+	var text string
+	if len(raw) > 0 && json.Unmarshal(raw, &text) != nil {
+		o.leave(leftType)
+		return nil, false
+	}
 	// A ConfigMap has at most 1 MiB. The room for values grows with the text, so that aliases
 	// cannot make much of little.
 	w := yamlWriter{lim: o.lim, left: 1000 + len(text)}
 	var doc yaml.Node
 	if len(text) > 1<<20 || tooCostly([]byte(text), 100_000) || yaml.Unmarshal([]byte(text), &doc) != nil || w.value(&doc, 0) != nil {
 		o.leave(leftType)
-		return nil
+		return nil, false
 	}
 	var list kubeRawList[struct {
 		RoleARN, UserARN, Username word
 		Groups                     words
 	}]
 	o.into(w.buf.Bytes(), &list)
-	var out []kubeMapped
 	for _, m := range list {
 		principal := string(m.UserARN)
 		if m.RoleARN != "" {
@@ -385,10 +397,15 @@ func (o *kubeRawItem) mappings(text string) []kubeMapped {
 			}
 		}
 		if principal != "" {
-			out = append(out, kubeMapped{Principal: principal, User: string(m.Username), Groups: m.Groups})
+			out = append(out, kubeMapped{Principal: principal, User: string(m.Username), Groups: m.Groups, Users: users})
 		}
 	}
-	return out
+	// Something else than a list, or a list in which nobody is found, does not say that it is empty.
+	if text := w.buf.String(); len(out) == 0 && text != "null" && text != "[]" {
+		o.leave(leftType)
+		return nil, false
+	}
+	return out, true
 }
 
 func kubeReadNode(o *kubeRawItem) bool {
@@ -725,27 +742,21 @@ const (
 	kubeLeftMounts = "workloads with more mounts than a cluster takes"
 )
 
-// uses finds what the pod has of its node, and the Secrets and tokens in it. It reports false
-// when the mounts are too many.
+// uses finds what the pod has of its node, and the Secrets and tokens in it, those of a volume
+// only when a container mounts it. It reports false when the mounts are too many.
 func (s *kubeRawSpec) uses(v *kubeWorkload) bool {
 	var secrets []string
 	room := kubeMaxMounts
 	volumes := map[word]kubeMount{} // those that can be a path of the node
 	filled := map[word]bool{}       // those with a Secret
+	mounted := map[word][]string{}  // which parts of a volume the containers have
 	for _, vol := range s.Volumes {
 		if vol.HostPath.Path != "" {
 			volumes[vol.Name] = kubeMount{Path: string(vol.HostPath.Path), Type: string(vol.HostPath.Type)}
 		} else if claim := vol.PersistentVolumeClaim; claim.ClaimName != "" {
 			volumes[vol.Name] = kubeMount{Claim: string(claim.ClaimName), ReadOnly: claim.ReadOnly == "true"}
 		}
-		secrets = append(secrets, string(vol.Secret.SecretName))
 		filled[vol.Name] = vol.Secret.SecretName != ""
-		for _, from := range vol.Projected.Sources {
-			secrets = append(secrets, string(from.Secret.Name))
-			if from.ServiceAccountToken != nil {
-				v.Tokens = append(v.Tokens, from.ServiceAccountToken.text("audience"))
-			}
-		}
 	}
 	for i, c := range slices.Concat(s.Containers, s.InitContainers, s.EphemeralContainers) {
 		one := c.container(volumes, &room)
@@ -756,6 +767,7 @@ func (s *kubeRawSpec) uses(v *kubeWorkload) bool {
 		one.Init = i >= len(s.Containers) && i < len(s.Containers)+len(s.InitContainers) && c.RestartPolicy != "Always"
 		v.Containers = append(v.Containers, one)
 		for _, m := range c.VolumeMounts {
+			mounted[m.Name] = append(mounted[m.Name], strings.TrimSuffix(path.Join("/", string(m.SubPath)), "/")+"/")
 			// Before version 1.21 the token of the service account came in a Secret.
 			if filled[m.Name] && path.Clean(string(m.MountPath)) == "/var/run/secrets/kubernetes.io/serviceaccount" {
 				v.Tokens = append(v.Tokens, "")
@@ -766,6 +778,32 @@ func (s *kubeRawSpec) uses(v *kubeWorkload) bool {
 		}
 		for _, e := range c.EnvFrom {
 			secrets = append(secrets, string(e.SecretRef.Name))
+		}
+	}
+	for _, vol := range s.Volumes {
+		parts := mounted[vol.Name]
+		if len(parts) == 0 {
+			continue // no container has what is in it
+		}
+		if room -= len(parts); room < 0 {
+			return false
+		}
+		if slices.Contains(parts, "/") {
+			parts = []string{"/"}
+		}
+		secrets = append(secrets, string(vol.Secret.SecretName))
+		for _, from := range vol.Projected.Sources {
+			secrets = append(secrets, string(from.Secret.Name))
+			if from.ServiceAccountToken == nil {
+				continue
+			}
+			file := path.Join("/", from.ServiceAccountToken.text("path")) + "/"
+			if room -= len(parts) * len(file); room < 0 {
+				return false
+			}
+			if slices.ContainsFunc(parts, func(part string) bool { return strings.HasPrefix(file, part) }) {
+				v.Tokens = append(v.Tokens, from.ServiceAccountToken.text("audience"))
+			}
 		}
 	}
 	slices.Sort(secrets)

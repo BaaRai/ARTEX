@@ -523,7 +523,8 @@ func TestKubeReviews(t *testing.T) {
 		}
 	}
 
-	// A right of a group is denied by a question that named the group, or by one's own.
+	// A right of a group is denied by a question that named the group, or by one's own. What the
+	// group may not, she does not get from it.
 	for _, tt := range []struct {
 		name   string
 		review kubeReview
@@ -532,7 +533,7 @@ func TestKubeReviews(t *testing.T) {
 		{"asked without the group", kubeReview{User: "alice"}, true},
 		{"asked with the group", kubeReview{User: "alice", Groups: []string{kubeSignedIn}}, false},
 		{"asked by herself", kubeReview{User: "alice", Self: true}, false},
-		{"asked for several groups", kubeReview{Groups: []string{"corp:x", kubeSignedIn}}, true},
+		{"asked for several groups", kubeReview{Groups: []string{"corp:x", kubeSignedIn}}, false},
 	} {
 		a := kubeNew(t)
 		a.grant("shop", "reader", kubeEverybod, kubeRules("get", "", "secrets"))
@@ -637,6 +638,387 @@ func TestKubeReviews(t *testing.T) {
 	g = graphOf(t, a.c)
 	if got := related(g, alice, name, secrets); got != conditional {
 		t.Errorf("a role that is not in the exports: %q", got)
+	}
+}
+
+// kubeDenied is a review that said no to alice, about reading Secrets in shop, after a change.
+func kubeDenied(change func(*kubeReview)) kubeReview {
+	r := kubeReview{User: "alice", Self: true, Verb: "get", Resource: "secrets", Space: "shop"}
+	if change != nil {
+		change(&r)
+	}
+	return r
+}
+
+// kubeSure gives the ways to the administrator that depend on nothing.
+func kubeSure(t *testing.T, g *Graph, from string) Paths {
+	t.Helper()
+	p, err := g.Paths(context.Background(), Query{From: []string{from}, To: kubeAdminOf, Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// What the API server denies to a member of a group is no step of this member, also not
+// through the group. The group and its other members keep it, and the member all the rest.
+func TestKubeDeniedMember(t *testing.T) {
+	const alice, group, read, act = "k8s:prod:user:alice", "k8s:prod:group:system:authenticated", "get, list or watch secrets", "create pods/exec"
+	secrets := kubeClassID(kubeSecrets, "shop")
+	for _, tt := range []struct {
+		name   string
+		in     string // namespace of the binding for everybody
+		names  []string
+		review kubeReview
+		member bool // alice still goes through the group
+		reads  bool // and gets the token
+	}{
+		{"her own question", "shop", nil, kubeDenied(nil), false, false},
+		{"a question that names the group", "shop", nil, kubeDenied(func(r *kubeReview) { r.Self, r.Groups = false, []string{"corp:x", kubeSignedIn} }), false, false},
+		{"a question that names another group", "shop", nil, kubeDenied(func(r *kubeReview) { r.Self, r.Groups = false, []string{"corp:x"} }), true, true},
+		{"a question about the group alone", "shop", nil, kubeDenied(func(r *kubeReview) { r.Self, r.User, r.Groups = false, "", []string{"corp:x", kubeSignedIn} }), true, false},
+		{"somebody else", "shop", nil, kubeDenied(func(r *kubeReview) { r.User = "carol" }), true, true},
+		{"another verb", "shop", nil, kubeDenied(func(r *kubeReview) { r.Verb = "list" }), true, true},
+		{"another namespace", "shop", nil, kubeDenied(func(r *kubeReview) { r.Space = "ops" }), true, true},
+		{"one namespace of all", "", nil, kubeDenied(nil), false, false},
+		{"one name of all", "shop", nil, kubeDenied(func(r *kubeReview) { r.Name = "db" }), false, false},
+		{"the only name", "shop", []string{"root-token"}, kubeDenied(func(r *kubeReview) { r.Name = "root-token" }), false, false},
+		{"another name", "shop", []string{"root-token"}, kubeDenied(func(r *kubeReview) { r.Name = "db" }), true, true},
+		{"all names, where one is allowed", "shop", []string{"root-token"}, kubeDenied(nil), true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := kubeNew(t)
+			a.grant("", "all", "ServiceAccount:shop/root", kubeRules("*", "*", "*"))
+			a.put(kindKubeSecret, kubeSecret{Account: "root"}, "shop", "root-token")
+			a.grant("ops", "other", "User:bob", kubeRules("get", "", "pods"))
+			a.grant("ops", "more", kubeAlice, kubeRules("get", "", "pods"))
+			a.grant(tt.in, "everybody", kubeEverybod, kubeRules("get", "", "secrets", tt.names...), kubeRules("create", "", "pods/exec"))
+			a.put(kindKubeReview, tt.review, "1")
+			g, pods := graphOf(t, a.c), kubeClassID(kubePods, tt.in)
+			if got := related(g, alice, "member of", group) != ""; got != tt.member {
+				t.Errorf("a member: %v", got)
+			}
+			p := kubeSure(t, g, alice)
+			if got := len(p.Paths) > 0; got != tt.reads {
+				t.Errorf("a way: %+v", p.Paths)
+			}
+			if !tt.member && p.BlockedTotal != 1 {
+				t.Errorf("the denied step is not said: %+v", p.Blocked)
+			}
+			if !tt.member && related(g, alice, act, pods) != "static_snapshot" || !reaches(g, alice, pods) {
+				t.Error("another right of the group is lost")
+			}
+			if tt.member && related(g, alice, act, pods) != "" {
+				t.Error("a right of the group is repeated")
+			}
+			if tt.review.User != "" && (len(kubeSure(t, g, group).Paths) != 1 || len(kubeSure(t, g, "k8s:prod:user:bob").Paths) != 1) {
+				t.Error("the group or another member lost the way")
+			}
+			if related(g, "k8s:prod:user:bob", "member of", group) != "static_snapshot" || related(g, "k8s:prod:user:bob", read, secrets) != "" {
+				t.Error("another member changed")
+			}
+		})
+	}
+
+	// An answer that allows it wins over one that does not.
+	a := kubeNew(t)
+	a.grant("shop", "everybody", kubeEverybod, kubeRules("get", "", "secrets"))
+	a.put(kindKubeReview, kubeDenied(nil), "1")
+	a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Self, r.Allowed = false, true }), "2")
+	if g := graphOf(t, a.c); related(g, alice, read, secrets) != "verified_by_policy_sim" || related(g, alice, "member of", group) == "" {
+		t.Errorf("allowed: %q", edgeList(g))
+	}
+	// Also for one name, when a binding of her own for all of them is contradicted.
+	a = kubeNew(t)
+	a.grant("shop", "everybody", kubeEverybod, kubeRules("get", "", "secrets", "db"))
+	a.grant("shop", "own", kubeAlice, kubeRules("get", "", "secrets"))
+	a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Self, r.Groups, r.Name = false, []string{kubeSignedIn}, "db" }), "1")
+	a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Name, r.Allowed = "db", true }), "2")
+	if g := graphOf(t, a.c); related(g, alice, "member of", group) == "" || related(g, alice, read, secrets) != "" {
+		t.Errorf("one name is allowed: %q", edgeList(g))
+	}
+	// A group that the question did not name gives the right in one namespace, and that is all.
+	a = kubeNew(t)
+	a.put(kindKubeCluster, kubeCluster{User: "alice", Groups: []string{"corp:dev"}})
+	a.grant("", "everybody", kubeEverybod, kubeRules("get", "", "secrets"))
+	a.grant("shop", "dev", "Group:corp:dev", kubeRules("get", "", "secrets"))
+	a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Self, r.Groups = false, []string{kubeSignedIn} }), "1")
+	if g := graphOf(t, a.c); !reaches(g, alice, secrets) || reaches(g, alice, kubeClassID(kubeSecrets, "ops")) || reaches(g, alice, kubeClassID(kubeSecrets, "")) || blockedBy(g, alice, read, kubeClassID(kubeSecrets, "")) == "" {
+		t.Errorf("another group: %q", edgeList(g))
+	}
+	// What two groups may not, their members do not get from them. No membership changes.
+	a = kubeNew(t)
+	a.grant("shop", "everybody", kubeEverybod, kubeRules("get", "", "secrets"))
+	a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Self, r.User, r.Groups = false, "", []string{"corp:x", kubeSignedIn} }), "1")
+	if g := graphOf(t, a.c); related(g, "k8s:prod:group:corp:x", "member of", group) == "" || reaches(g, "k8s:prod:group:corp:x", secrets) {
+		t.Errorf("two groups: %q", edgeList(g))
+	}
+	// Only the binding that the answer contradicts is gone.
+	a = kubeNew(t)
+	a.grant("shop", "here", kubeEverybod, kubeRules("get", "", "secrets"))
+	a.grant("ops", "there", kubeEverybod, kubeRules("get", "", "secrets"))
+	a.put(kindKubeReview, kubeDenied(nil), "1")
+	if g := graphOf(t, a.c); related(g, alice, read, secrets) != "" || blockedBy(g, alice, read, secrets) == "" || related(g, alice, read, kubeClassID(kubeSecrets, "ops")) != "static_snapshot" {
+		t.Errorf("another namespace: %q", edgeList(g))
+	}
+	// Nor does it matter when somebody else gives the right.
+	a.grant("shop", "own", kubeAlice, kubeRules("list", "", "secrets"))
+	if g := graphOf(t, a.c); related(g, alice, read, secrets) != "static_snapshot" {
+		t.Errorf("another verb of her own: %q", edgeList(g))
+	}
+}
+
+// A member that does not go through its group has the rights of the group as its own, but not
+// the one that is denied to the group itself.
+func TestKubeDeniedGroupOfMember(t *testing.T) {
+	const alice = "k8s:prod:user:alice"
+	a := kubeNew(t)
+	a.put(kindKubeCluster, kubeCluster{User: "alice", Groups: []string{"corp:dev"}})
+	ci := a.account("shop", "ci")
+	a.grant("shop", "dev", "Group:corp:dev", kubeRules("get", "", "secrets"), kubeRules("create", "", "pods/exec"), kubeRules("impersonate", "", "serviceaccounts", "ci"))
+	a.put(kindKubeReview, kubeReview{Groups: []string{"corp:dev"}, Verb: "get", Resource: "secrets", Space: "shop"}, "1")
+	for i, parted := range []bool{false, true} {
+		if parted {
+			a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Verb, r.Resource = "create", "pods/exec" }), "2")
+		}
+		g := graphOf(t, a.c)
+		if reaches(g, alice, kubeClassID(kubeSecrets, "shop")) || !reaches(g, alice, ci) || (related(g, alice, "member of", "k8s:prod:group:corp:dev") == "") != parted {
+			t.Errorf("%d: %q", i, edgeList(g))
+		}
+	}
+}
+
+// A service account is in the group of its namespace, which is in the one of all accounts,
+// which is in the one of everybody.
+func TestKubeDeniedChain(t *testing.T) {
+	const member, act = "member of", "impersonate serviceaccounts"
+	groups := []string{kubeRobots + ":shop", kubeRobots, kubeSignedIn} // each has the rights to one account and to one Secret
+	for i, denied := range groups {
+		a := kubeNew(t)
+		web, bot := a.account("shop", "web"), a.account("shop", "bot")
+		for j, group := range groups {
+			name := fmt.Sprint("a", j)
+			a.account("ops", name)
+			a.put(kindKubeSecret, kubeSecret{Account: name}, "ops", name)
+			a.grant("ops", "r"+name, "Group:"+group, kubeRules("impersonate", "", "serviceaccounts", name), kubeRules("get", "", "secrets", name))
+		}
+		a.put(kindKubeReview, kubeReview{User: "system:serviceaccount:shop:web", Self: true, Verb: "get", Resource: "secrets", Space: "ops", Name: fmt.Sprint("a", i)}, "1")
+		g := graphOf(t, a.c)
+		for j, group := range groups {
+			id, to := kubeGroupID("prod", group), kubeAccountID("prod", "ops", fmt.Sprint("a", j))
+			// It goes only through the groups behind the one with the denied right.
+			if got := related(g, web, member, id) != ""; got != (j > i) {
+				t.Errorf("%s denied, member of %s: %v", denied, group, got)
+			}
+			if !reaches(g, web, to) || !reaches(g, bot, to) || !reaches(g, id, to) {
+				t.Errorf("%s denied, the other right of %s is lost", denied, group)
+			}
+			if got := related(g, web, act, to); (got == "static_snapshot") != (j <= i) {
+				t.Errorf("%s denied, the other right of %s: %q", denied, group, got)
+			}
+			if got := related(g, web, kubeSeeSecret.name, to); (got == "static_snapshot") != (j < i) {
+				t.Errorf("%s denied, the Secret of %s: %q", denied, group, got)
+			}
+			if related(g, id, kubeSeeSecret.name, to) != "static_snapshot" || related(g, bot, kubeSeeSecret.name, to) != "" {
+				t.Errorf("%s denied: the group or another member changed", denied)
+			}
+		}
+		if related(g, bot, member, kubeGroupID("prod", groups[0])) == "" {
+			t.Error("another account left its group")
+		}
+	}
+}
+
+// An administrator by a group to whom something is denied has the other rights only. When the
+// question left this group out, its answer says nothing about it.
+func TestKubeDeniedAdministrator(t *testing.T) {
+	const alice, bind = "k8s:prod:user:alice", "bind roles + change bindings"
+	for _, group := range []string{"corp:sre", kubeMasters} {
+		for _, own := range []bool{false, true} {
+			a := kubeNew(t)
+			a.put(kindKubeCluster, kubeCluster{User: "alice", Groups: []string{group, kubeSignedIn}})
+			if group != kubeMasters {
+				a.grant("", "sre", "Group:"+group, kubeRules("*", "*", "*"))
+			}
+			a.grant("shop", "everybody", kubeEverybod, kubeRules("get", "", "secrets"))
+			a.put(kindKubeReview, kubeDenied(func(r *kubeReview) {
+				if !own {
+					r.Self, r.Groups = false, []string{kubeSignedIn}
+				}
+			}), "1")
+			g, id := graphOf(t, a.c), kubeGroupID("prod", group)
+			if got := related(g, alice, "member of", id) != ""; got == own {
+				t.Errorf("%s, asked by herself %v: a member: %v", group, own, got)
+			}
+			if got := blockedBy(g, alice, "* on *.*", kubeAdminOf) != ""; got != own {
+				t.Errorf("%s, asked by herself %v: blocked: %v", group, own, got)
+			}
+			if got := related(g, alice, bind, kubeAdminOf) != ""; got != own || !reaches(g, id, kubeAdminOf) {
+				t.Errorf("%s, asked by herself %v: her other rights: %v, %q", group, own, got, edgeList(g))
+			}
+		}
+	}
+}
+
+// Somebody who is found only while the ways are made is in his groups too.
+func TestKubeLateMember(t *testing.T) {
+	a := kubeNew(t)
+	a.grant("", "act", kubeAlice, kubeRules("impersonate", "", "users"), kubeRules("impersonate", "", "groups", kubeMasters))
+	if g := graphOf(t, a.c); related(g, kubeGroupID("prod", kubeMasters), "member of", kubeGroupID("prod", kubeSignedIn)) == "" {
+		t.Errorf("%q", edgeList(g))
+	}
+}
+
+// Many answers for a member of many groups stay within the budget.
+func TestKubeDeniedMany(t *testing.T) {
+	const many = 300
+	a, groups, names := kubeNew(t), make([]string, many), make([]string, many)
+	for i := range many {
+		groups[i], names[i] = fmt.Sprint("g", i), fmt.Sprint("n", i)
+		a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Name = names[i] }), names[i])
+	}
+	a.put(kindKubeCluster, kubeCluster{User: "alice", Groups: groups})
+	for i, group := range groups[:20] {
+		a.grant("shop", names[i], "Group:"+group, kubeRules("get", "", "secrets", names...))
+	}
+	k := kubeOf(t, a.c)
+	if used := a.c.lim.Work - k.work; k.work < 0 || used > 300_000_000 {
+		t.Errorf("%d steps", used)
+	}
+}
+
+// Who may only change what makes pods needs one that is there. The exports say where.
+func TestKubeChangeMakers(t *testing.T) {
+	const alice, change = "k8s:prod:user:alice", "create or change deployments"
+	world := func(verbs string, more ...kubeRule) kubeAt {
+		a := kubeNew(t)
+		for _, space := range []string{"shop", "safe"} {
+			a.put(kindKubeSpace, kubeSpace{}, space)
+		}
+		a.put(kindKubeWorkload, kubeWorkload{Kind: "Deployment", Name: "api", Account: "ci"}, "shop", "Deployment", "api")
+		a.account("shop", "ci")
+		a.grant("", "changer", kubeAlice, append(more, kubeRules(verbs, "apps", "deployments"))...)
+		return a
+	}
+	for _, tt := range []struct {
+		verbs, home string // home of the administrator
+		sure, any   bool
+	}{
+		{"patch", "safe", false, true},
+		{"update,patch", "safe", false, true},
+		{"patch", "shop", true, true},
+		{"create", "safe", true, true},
+		{"create,patch", "safe", true, true},
+		{"get", "shop", false, false},
+	} {
+		a := world(tt.verbs)
+		a.put(kindKubeSpace, kubeSpace{Enforce: "restricted"}, "safe")
+		a.put(kindKubeSpace, kubeSpace{Enforce: "restricted"}, "shop")
+		a.account(tt.home, "root")
+		a.grant("", "all", "ServiceAccount:"+tt.home+"/root", kubeRules("*", "*", "*"))
+		g := graphOf(t, a.c)
+		if sure, any := len(kubeSure(t, g, alice).Paths) > 0, reaches(g, alice, kubeAdminOf); sure != tt.sure || any != tt.any {
+			t.Errorf("%s, administrator in %s: certain %v, any %v\n%s", tt.verbs, tt.home, sure, any, strings.Join(edgeList(g), "\n"))
+		}
+		if strings.HasPrefix(tt.verbs, "create") && related(g, alice, change, kubeClassID(kubeStart, "")) != "static_snapshot" {
+			t.Errorf("%s is no single certain step", tt.verbs)
+		}
+	}
+
+	// With an object in every namespace nothing is open.
+	a := world("patch")
+	for _, space := range []string{"safe", "default", kubeSystem} {
+		a.put(kindKubeWorkload, kubeWorkload{Kind: "Deployment", Name: "api"}, space, "Deployment", "api")
+	}
+	if g := graphOf(t, a.c); related(g, alice, change, kubeClassID(kubeStart, "")) != "static_snapshot" {
+		t.Errorf("everywhere: %q", edgeList(g))
+	}
+	// What is denied is said once.
+	a = world("patch")
+	a.put(kindKubeReview, kubeReview{User: "alice", Self: true, Verb: "patch", Group: "apps", Resource: "deployments", Space: "shop"}, "1")
+	if g := graphOf(t, a.c); reaches(g, alice, kubeClassID(kubeStart, "shop")) || len(g.blocked) != 1 || g.nodes[g.blocked[0].to].id != kubeClassID(kubeStart, "") {
+		t.Errorf("denied: %q, %v", edgeList(g), g.blocked)
+	}
+}
+
+// An answer about patch is surer than a role with create and says nothing about it: create still
+// needs no object in the namespace.
+func TestKubeChangeMakersReviewed(t *testing.T) {
+	for _, space := range []string{"", "safe"} { // where alice has create
+		a := kubeNew(t)
+		a.put(kindKubeSpace, kubeSpace{Enforce: "restricted"}, "shop")
+		a.put(kindKubeSpace, kubeSpace{Enforce: "restricted"}, "safe")
+		a.put(kindKubeWorkload, kubeWorkload{Kind: "Deployment", Name: "api", Account: "ci"}, "shop", "Deployment", "api")
+		a.account("safe", "root")
+		a.grant("", "all", "ServiceAccount:safe/root", kubeRules("*", "*", "*"))
+		a.grant(space, "maker", kubeAlice, kubeRules("create", "apps", "deployments"))
+		a.put(kindKubeReview, kubeReview{User: "alice", Verb: "patch", Group: "apps", Resource: "deployments", Allowed: true}, "1")
+		if g := graphOf(t, a.c); len(kubeSure(t, g, "k8s:prod:user:alice").Paths) == 0 {
+			t.Errorf("create in %q gives no certain way: %q", space, edgeList(g))
+		}
+		a.put(kindKubeReview, kubeReview{User: "alice", Self: true, Verb: "create", Group: "apps", Resource: "deployments", Space: space}, "2")
+		if g := graphOf(t, a.c); len(kubeSure(t, g, "k8s:prod:user:alice").Paths) != 0 || !reaches(g, "k8s:prod:user:alice", kubeAdminOf) {
+			t.Errorf("denied create in %q gives a certain way, or patch none: %q", space, edgeList(g))
+		}
+	}
+}
+
+// The same for the configurations of webhooks.
+func TestKubeWebhooksReviewed(t *testing.T) {
+	const alice, resource = "k8s:prod:user:alice", "mutatingwebhookconfigurations"
+	review := kubeReview{User: "alice", Verb: "patch", Group: kubeAdmission, Resource: resource, Allowed: true}
+	a := kubeNew(t)
+	a.put(kindKubeReview, review, "1")
+	if got := related(graphOf(t, a.c), alice, kubeMutate.name, kubeAdminOf); got != "conditional" {
+		t.Errorf("patch alone: %q", got)
+	}
+	a.grant("", "hooks", kubeAlice, kubeRules("create", kubeAdmission, resource))
+	if got := related(graphOf(t, a.c), alice, kubeMutate.name, kubeAdminOf); got != "static_snapshot" {
+		t.Errorf("a role with create: %q", got)
+	}
+	review.Verb, review.Allowed = "create", false
+	a.put(kindKubeReview, review, "2")
+	if got := related(graphOf(t, a.c), alice, kubeMutate.name, kubeAdminOf); got != "conditional" {
+		t.Errorf("create is denied: %q", got)
+	}
+}
+
+// What else is needed has to be there in a namespace where the pods can be started.
+func TestKubeChangeMakersPlace(t *testing.T) {
+	const alice, sure, perhaps = "k8s:prod:user:alice", "static_snapshot", "conditional"
+	nodes := kubeClassID(kubeNodes, "")
+	volume := kubeRules("create", "", "persistentvolumes,persistentvolumeclaims")
+	label := func(names ...string) kubeRule { return kubeRules("patch", "", "namespaces", names...) }
+	patch, create := kubeRules("patch", "apps", "deployments"), kubeRules("create", "apps", "deployments")
+	daemons := kubeRules("patch", "apps", "daemonsets")
+	for _, tt := range []struct {
+		name  string
+		shop  string // level of the namespace with the Deployment; the DaemonSet is in ops, which has none
+		rules []kubeRule
+		kind  *kind
+		want  string
+	}{
+		{"a volume where no pod runs as root", "restricted", []kubeRule{volume, patch}, &kubeVolumePath, perhaps},
+		{"a volume where one can", "baseline", []kubeRule{volume, patch}, &kubeVolumePath, sure},
+		{"a volume with the maker of another namespace", "restricted", []kubeRule{volume, patch, daemons}, &kubeVolumePath, sure},
+		{"a volume with a maker for all", "restricted", []kubeRule{volume, create}, &kubeVolumePath, sure},
+		{"the label of the namespace", "restricted", []kubeRule{label("shop"), patch}, &kubeRelabel, sure},
+		{"the labels of all", "restricted", []kubeRule{label(), patch}, &kubeRelabel, sure},
+		{"the label of a namespace without the object", "restricted", []kubeRule{label("safe"), patch}, &kubeRelabel, perhaps},
+		{"the label of a namespace, with a maker for all", "restricted", []kubeRule{label("safe"), create}, &kubeRelabel, sure},
+		{"a namespace that needs no label", "", []kubeRule{label(), patch}, &kubeRelabel, ""},
+		{"labels that nobody needs", "restricted", []kubeRule{label(), create}, &kubeRelabel, ""},
+	} {
+		a := kubeNew(t)
+		a.put(kindKubeSpace, kubeSpace{Enforce: tt.shop}, "shop")
+		a.put(kindKubeSpace, kubeSpace{Enforce: "restricted"}, "safe")
+		a.put(kindKubeSpace, kubeSpace{}, "ops")
+		a.put(kindKubeWorkload, kubeWorkload{Kind: "Deployment", Name: "api"}, "shop", "Deployment", "api")
+		a.put(kindKubeWorkload, kubeWorkload{Kind: "DaemonSet", Name: "log"}, "ops", "DaemonSet", "log")
+		a.grant("", "r", kubeAlice, tt.rules...)
+		if g := graphOf(t, a.c); related(g, alice, tt.kind.name, nodes) != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, related(g, alice, tt.kind.name, nodes), tt.want)
+		}
 	}
 }
 
@@ -1274,7 +1656,8 @@ func TestKubeHostile(t *testing.T) {
 		},
 		"owners in a circle and policies": func(a kubeAt) {
 			for i := range many {
-				a.put(kindKubeWorkload, kubeWorkload{Kind: "Pod", Name: name(i), Owner: "Pod/" + name((i+1)%many), Account: "x", Live: true, Node: "n"}, "shop", "Pod", name(i))
+				a.put(kindKubeWorkload, kubeWorkload{Kind: "ReplicaSet", Name: name(i), Owner: "ReplicaSet/" + name((i+1)%many), Account: "x"}, "shop", "ReplicaSet", name(i))
+				a.put(kindKubeWorkload, kubeWorkload{Kind: "Pod", Name: name(i), Owner: "ReplicaSet/" + name(i), Account: "x", Live: true, Node: "n"}, "shop", "Pod", name(i))
 				a.put(kindKubeNetwork, kubeNetwork{Pods: kubeSelector{Terms: []kubeTerm{{"a", "NotIn", []string{"b"}}}}, Egress: true}, "shop", name(i))
 			}
 		},

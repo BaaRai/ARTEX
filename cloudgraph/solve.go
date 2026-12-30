@@ -25,6 +25,7 @@ type Step struct {
 	From    string   `json:"from"`
 	Edge    string   `json:"edge"`
 	To      string   `json:"to"`
+	Of      string   `json:"of,omitempty"` // the workload that To is one of several pods of
 	Status  string   `json:"status"`
 	Because []string `json:"because,omitempty"` // the statements, bindings and settings that it rests on
 	Check   []string `json:"check,omitempty"`   // what the exports cannot decide
@@ -225,6 +226,11 @@ func (g *Graph) search(ctx context.Context, q Query, p Provider, to int32) *sear
 		s.target[i] = s.target[i] && (p == "" || to >= 0 && s.cross == "" || one.provider == p)
 		some = some || s.target[i]
 	}
+	if to >= 0 { // whoever gets into one of its pods is in the workload
+		for _, pod := range g.podsOf(to) {
+			s.target[pod] = s.target[to]
+		}
+	}
 	if !some {
 		return nil
 	}
@@ -295,8 +301,30 @@ func (s *search) measure() {
 			if far := it.far + e.length(); far < s.far[e.from] {
 				s.far[e.from], s.next[e.from] = far, at
 				q.push(item{far, e.from})
+			} else if far == s.far[e.from] && s.before(at, s.next[e.from]) {
+				s.next[e.from] = at
 			}
 		}
+	}
+}
+
+// before chooses between two edges of a node with the same distance, by what they lead to. Pods
+// get other names all the time: the workload counts in their place, and then what follows, so that
+// the way that is shown stays the same one.
+func (s *search) before(x, y int32) bool {
+	id := func(i int32) string {
+		if of := s.g.podOf(i); of >= 0 {
+			i = of
+		}
+		return s.g.nodes[i].id
+	}
+	for {
+		one, two := &s.g.edges[x], &s.g.edges[y]
+		c := cmp.Or(cmp.Compare(id(one.to), id(two.to)), cmp.Compare(one.kind.name, two.kind.name))
+		if c != 0 || one.to == two.to || s.target[one.to] {
+			return c < 0
+		}
+		x, y = s.next[one.to], s.next[two.to]
 	}
 }
 
@@ -349,14 +377,57 @@ func compareWays(x, y way) int {
 	return cmp.Or(cmp.Compare(x.far, y.far), cmp.Compare(x.edge, y.edge), cmp.Compare(x.s.cross, y.s.cross))
 }
 
+// workload gives the start that has this node as one of its pods, or else the node itself.
+func (s *search) workload(i int32) int32 {
+	if at := s.came[i]; at >= 0 && s.g.edges[at].kind == &kubeOneOf {
+		return s.g.edges[at].from
+	}
+	return i
+}
+
+// alike gives the workload of a pod on a way when its own way goes on with the same step as the
+// one of this pod, or else -1. A workload with several pods has no steps but those to them.
+func (s *search) alike(pod int32) int32 {
+	of := s.g.podOf(pod)
+	if of < 0 {
+		return -1
+	}
+	first := s.g.edges[s.next[of]].to
+	if first != pod && (s.target[first] || s.g.step(&s.g.edges[s.next[first]]) != s.g.step(&s.g.edges[s.next[pod]])) {
+		return -1
+	}
+	return of
+}
+
+// step is what makes the first steps of several nodes alike.
+type step struct {
+	class  start // of the nodes
+	from   int32 // or their workload
+	kind   *kind
+	to     int32
+	status status
+	open   [maxGrounds]int32
+}
+
+func (g *Graph) step(e *edge) step {
+	out := step{kind: e.kind, to: e.to, status: e.status}
+	for i, at := range e.grounds {
+		if g.grounds[at].open {
+			out.open[i] = at
+		}
+	}
+	return out
+}
+
 // ways gives every way of the starts. What a policy of a group allows can show at its members
-// as well. That is one way, and the one that names the group is given.
+// as well. That is one way, and the one that names the group is given. So is a step that several
+// pods of a workload have.
 func (s *search) ways(starts []int32) []way {
 	s.climb(starts)
 	s.measure()
 	admin := s.administrators()
 	var out []way
-	twice := map[int32]bool{}
+	twice, pods := map[int32]bool{}, map[step]bool{}
 	for i, depth := range s.depth {
 		if s.stop(i) {
 			break
@@ -369,8 +440,16 @@ func (s *search) ways(starts []int32) []way {
 			if !s.allows(e) || s.far[e.to] == never {
 				continue
 			}
-			if admin[i] && depth > 0 && !(e.free() && s.target[e.to]) { // the way to i is the finding
+			of := s.workload(int32(i))
+			if admin[i] && s.depth[of] > 0 && !(e.free() && s.target[e.to]) { // the way to i is the finding
 				continue
+			}
+			if of != int32(i) {
+				one := s.g.step(e)
+				if one.from = of; pods[one] {
+					continue
+				}
+				pods[one] = true
 			}
 			out = append(out, way{s: s, far: s.far[e.to] + e.length() + distance(depth), edge: at})
 			for j, n := s.came[i], 0; j >= 0 && n < maxNested; n++ {
@@ -464,6 +543,11 @@ func (s *search) missed(blocks map[int]distance) {
 			}
 		}
 	})
+	type denied struct {
+		of, to, by int32
+		kind       *kind
+	}
+	pods := map[denied]bool{}
 	for i, b := range s.g.blocked {
 		from, whole := b.from, s.g.whole(b.to)
 		if at := s.g.atAPI(from); !have[from] && at >= 0 { // it is denied to who acts as the account too
@@ -471,6 +555,13 @@ func (s *search) missed(blocks map[int]distance) {
 		}
 		if !have[from] || s.target[from] || sure[b.to] || whole >= 0 && sure[whole] || s.far[b.to] == never {
 			continue
+		}
+		if of := s.workload(from); of != from { // once for all of its pods
+			one := denied{of, b.to, b.by, b.kind}
+			if pods[one] {
+				continue
+			}
+			pods[one] = true
 		}
 		if far, ok := blocks[i]; !ok || s.far[b.to] < far {
 			blocks[i] = s.far[b.to]
@@ -480,7 +571,7 @@ func (s *search) missed(blocks map[int]distance) {
 
 // each gives the shortest way of every identity and workload that the starts do not have,
 // also when it leads through the starts. Those of one class with the same first step, as
-// certain and with the same open points, are one.
+// certain and with the same open points, are one. For a workload it is the step of its pod.
 func (s *search) each(starts []int32) []way {
 	s.measure()
 	s.climb(starts)
@@ -501,23 +592,15 @@ func (s *search) each(starts []int32) []way {
 		all = append(all, way{s: s, far: s.far[i], edge: s.next[i], class: n.start})
 	}
 	slices.SortFunc(all, compareWays)
-	type group struct {
-		class  start
-		kind   *kind
-		to     int32
-		status status
-		open   [maxGrounds]int32
-	}
-	first := map[group]int{}
+	first := map[step]int{}
 	var out []way
 	for _, w := range all {
 		e := &s.g.edges[w.edge]
-		key := group{class: w.class, kind: e.kind, to: e.to, status: e.status}
-		for i, at := range e.grounds {
-			if s.g.grounds[at].open {
-				key.open[i] = at
-			}
+		if e.kind == &kubeOneOf && !s.target[e.to] {
+			e = &s.g.edges[s.next[e.to]]
 		}
+		key := s.g.step(e)
+		key.class = w.class
 		if at, ok := first[key]; ok {
 			out[at].like = append(out[at].like, w.edge)
 			continue
@@ -568,12 +651,23 @@ func (r *result) choose(ways []way, limit int) []way {
 				}
 				w.edge = edges[i]
 				at := start(w.s, w.edge)
-				for !covered[at] && !w.s.target[at.node] {
+				var met []place
+				for !w.s.target[at.node] {
+					if of := (place{w.s, w.s.alike(at.node)}); of.node >= 0 {
+						if covered[of] {
+							met = append(met, of)
+						}
+						covered[of] = true
+					}
+					if covered[at] {
+						break
+					}
 					covered[at] = true
 					at.node = r.g.edges[w.s.next[at.node]].to
 				}
+				met = append(met, at)
 				// From there it goes on like a way before, which can be only the rest of this one.
-				if rest := slices.IndexFunc(out, func(o way) bool { return len(o.like) == 0 && start(o.s, o.edge) == at }); rest >= 0 {
+				if rest := slices.IndexFunc(out, func(o way) bool { return len(o.like) == 0 && slices.Contains(met, start(o.s, o.edge)) }); rest >= 0 {
 					out = slices.Delete(out, rest, rest+1)
 					r.note[noteCovered] = true
 				}
@@ -620,6 +714,9 @@ func (r *result) show(ways []way, blocks map[int]distance) (Paths, error) {
 		}
 		for _, at := range edges {
 			nodes = append(nodes, r.g.edges[at].from, r.g.edges[at].to)
+			if of := r.g.podOf(r.g.edges[at].to); of >= 0 {
+				nodes = append(nodes, of)
+			}
 		}
 		steps[i] = edges
 	}
@@ -635,6 +732,9 @@ func (r *result) show(ways []way, blocks map[int]distance) (Paths, error) {
 		for _, at := range edges {
 			e := &r.g.edges[at]
 			step := Step{From: names[e.from], Edge: e.kind.name, To: names[e.to], Status: e.status.String()}
+			if of := r.g.podOf(e.to); of >= 0 {
+				step.Of = names[of]
+			}
 			step.Because, step.Check = r.g.reasons(e)
 			p.Steps = append(p.Steps, step)
 			r.Edges[e.kind.name] = e.kind.text()
@@ -696,7 +796,7 @@ func (g *Graph) reasons(e *edge) (because, check []string) {
 // and can look like anything, so these have their kind and their place always. The names of
 // the others are phrases of this package, most of which say both.
 func (n *node) label() string {
-	chosen := n.start >= startWorkload
+	chosen := n.start >= startWorkload || n.isPod()
 	out := n.name
 	if chosen || !strings.Contains(n.name, n.kind) && (n.provider == Azure || !strings.Contains(n.name, " ")) {
 		out = n.kind + " " + out

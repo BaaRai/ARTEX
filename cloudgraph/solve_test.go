@@ -797,7 +797,7 @@ func checkExposed(t *testing.T, g *Graph, q Query, got Paths) {
 			total++
 			if !slices.ContainsFunc(got.Paths, func(p Path) bool {
 				end, _ := g.Find(p.Target)
-				return targets[end] && (p.Start == n.label() && p.Weight == weight || slices.ContainsFunc(p.Steps, func(s Step) bool { return s.From == n.label() }) || p.Others > 0 && p.Weight == weight)
+				return targets[end] && (p.Start == n.label() && p.Weight == weight || slices.ContainsFunc(p.Steps, func(s Step) bool { return s.From == n.label() || s.Of == n.label() }) || p.Others > 0 && p.Weight == weight)
 			}) {
 				t.Fatalf("%+v: no way of %s\n%s", q, n.id, written(got))
 			}

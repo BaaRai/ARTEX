@@ -70,8 +70,24 @@ func (g *Graph) Node(ctx context.Context, name, direction string, p Provider, li
 	if at := g.atAPI(i); at >= 0 {
 		v.AtAPI = g.names([]int32{at})[at]
 	}
+	pods := g.podsOf(i)
 	if direction != "out" {
-		v.In, v.InTotal = g.nodeEdges(slices.Values(g.inward[g.in[i]:g.in[i+1]]), func(e *edge) int32 { return e.from }, p, limit)
+		into := g.inward[g.in[i]:g.in[i+1]]
+		if len(pods) > 0 { // whoever gets into one of its pods is in the workload
+			into = slices.Clone(into)
+			known := map[edge]bool{} // without the pod
+			for _, pod := range pods {
+				for _, at := range g.inward[g.in[pod]:g.in[pod+1]] {
+					e := &g.edges[at]
+					one := edge{from: e.from, kind: e.kind, status: e.status}
+					if e.from != i && !known[one] {
+						known[one] = true
+						into = append(into, at)
+					}
+				}
+			}
+		}
+		v.In, v.InTotal = g.nodeEdges(slices.Values(into), func(e *edge) int32 { return e.from }, p, limit)
 	}
 	if direction != "in" {
 		v.Out, v.OutTotal = g.nodeEdges(func(yield func(int32) bool) {
@@ -80,8 +96,15 @@ func (g *Graph) Node(ctx context.Context, name, direction string, p Provider, li
 		}, func(e *edge) int32 { return e.to }, p, limit)
 		var first []*blocked
 		nodes, whole := []int32(nil), g.whole(i) // what is denied to an account is denied to who acts as it
+		said := map[blocked]bool{}
 		for at := range g.blocked {
-			if b := &g.blocked[at]; (b.from == i || b.from == whole) && (p == "" || b.kind.provider == p) {
+			b := &g.blocked[at]
+			mine := b.from == i || b.from == whole
+			if len(pods) > 0 && g.podOf(b.from) == i { // once for all of its pods
+				one := blocked{i, b.to, b.kind, b.by}
+				mine, said[one] = !said[one], true
+			}
+			if mine && (p == "" || b.kind.provider == p) {
 				if v.BlockedTotal++; len(first) < limit {
 					first, nodes = append(first, b), append(nodes, b.from, b.to)
 				}
@@ -178,7 +201,7 @@ func listed(list []string) []string { return list[:min(len(list), maxListed)] }
 func (g *Graph) Surface(ctx context.Context) (Surface, error) {
 	out := Surface{
 		Schema: surfaceSchema, Sources: []Source{}, Objects: map[string]int{}, Administrators: Administrators{ByProvider: map[Provider]int{}, Names: []string{}},
-		Exposures: []Exposure{}, BlockedTotal: len(g.blocked), Edges: map[string]EdgeText{}, NotAssessed: append([]string{}, g.notes...),
+		Exposures: []Exposure{}, Edges: map[string]EdgeText{}, NotAssessed: append([]string{}, g.notes...),
 		LeftOut: map[string]int{}, Cut: listed(g.full),
 	}
 	notes := map[string]bool{}
@@ -193,10 +216,18 @@ func (g *Graph) Surface(ctx context.Context) (Surface, error) {
 	for _, reason := range listed(slices.Sorted(maps.Keys(g.src.left))) {
 		out.LeftOut[reason] = g.src.left[reason]
 	}
+	said := map[blocked]bool{}
+	for _, b := range g.blocked {
+		if of := g.podOf(b.from); of >= 0 { // a workload is counted once
+			b.from = of
+		}
+		said[b] = true
+	}
+	out.BlockedTotal = len(said)
 	var admins, more []int32
 	for i := range g.nodes {
 		n := &g.nodes[i]
-		if kind := string(n.provider) + " " + n.kind; !abstract[kind] {
+		if kind := string(n.provider) + " " + n.kind; !abstract[kind] && !n.isPod() { // a workload is counted once
 			if _, ok := out.Objects[kind]; !ok && len(out.Objects) >= maxListed {
 				kind = "others"
 			}

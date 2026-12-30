@@ -118,6 +118,7 @@ them; values that work like a password, such as `sts:ExternalId`, do not.
 
 - `because` names the exact statement, binding or setting that a step rests on.
 - `check` lists what the exports leave open. A step that has one is `conditional`.
+- `of` names the workload when `to` is one of its several pods.
 - `target` is an administrator of an account, a project, a subscription, a tenant or
   a cluster, or the control of one.
 - `edges` explains each kind of step: `allows` says what it permits, `needs` what no
@@ -238,7 +239,12 @@ caller does not have. Pods reach their node through `privileged`, added capabili
 (`SYS_PTRACE` only together with `hostPID`), writable or sensitive host paths, and raw
 devices; the Pod Security level of the namespace limits what a new pod may ask for. The
 right to forward ports to pods and the use of the network, process or IPC namespace of the
-node are no steps by themselves; they are listed in `exposures`.
+node are no steps by themselves; they are listed in `exposures`. A Secret or a token in a
+volume counts when a container mounts the volume. When a workload has several pods in the
+exports, each counts by itself: a right on one of them gives nothing that only another one
+has. The ways of the workload itself begin with the step `pod of a workload` and lead on from
+any of its pods. As a `node` it shows who gets into any of them. When the cluster has
+admission policies, what a new or changed pod gets is `conditional`.
 
 **Between a cluster and a cloud.** A service account leads to a role of AWS through IRSA
 or an EKS pod identity association, to a service account of Google Cloud through
@@ -273,8 +279,13 @@ decides, and change nothing there:
   `SelfSubjectReview` of the same identity. `kubectl auth can-i` prints only text.
 
 Ingest them like any export. A permission that was allowed becomes
-`verified_by_policy_sim`; one that was denied is taken away. In Kubernetes that does not
-remove a way through a group that has the right. A simulation that lacks context keys
+`verified_by_policy_sim`; one that was denied is taken away. In Kubernetes a right that is
+denied to a member of a group is taken away from this member only: its ways no longer go
+through the group, the other rights of the group are shown as its own, and the group and
+its other members keep everything. The same holds for a node and for an IAM principal that
+signs in as this member; ways through a group of Entra ID or Google Cloud are not checked
+against it. A `SubjectAccessReview` says something about the rights
+of a group only when it names the group. A simulation that lacks context keys
 decides nothing, and the step stays `conditional`. The simulation of AWS does not look
 at resource control policies or at the trust policy of a role.
 
@@ -292,10 +303,10 @@ begins with `cloud_path@`, at most three at a time. Only an export backs them, s
 get the places that other leads leave free. A lead is not offered while an open intent
 carries it. It goes away for good when an intent for it ends with a finding or a
 verified fact, or ends negative with nothing left to test. Then the next way takes its
-place. Ingesting the same exports again does not bring it back; for a way that was found
-closed, an export that settles its open points does. A way that is no longer in the
-newest summary has no lead, and one with a name that reads like a message of the
-platform has none either: the answers of the tools still show it.
+place. Ingesting the same exports again does not bring it back, and neither do new pods of
+the same workload; for a way that was found closed, an export that settles its open points
+does. A way that is no longer in the newest summary has no lead, and one with a name that
+reads like a message of the platform has none either: the answers of the tools still show it.
 
 ## Limits
 

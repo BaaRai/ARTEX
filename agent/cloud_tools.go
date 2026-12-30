@@ -464,7 +464,10 @@ func (r *cloudIngestResult) fact(target string, replaces int64) factItem {
 	for _, p := range r.ways() {
 		way := cloudFactPath{Start: p.Start, Others: p.Others, Target: p.Target, Status: p.Status}
 		for _, s := range p.Steps {
-			way.Steps = append(way.Steps, cloudFactStep{Edge: s.Edge, To: s.To})
+			// Pods are replaced all the time. With the workload in their place the way stays the same one.
+			if to := cmp.Or(s.Of, s.To); to != s.From {
+				way.Steps = append(way.Steps, cloudFactStep{Edge: s.Edge, To: to})
+			}
 		}
 		// A name that reads like the platform would make the whole fact text of a target.
 		if voice := (&ToolSet{}).inspectPlatformVoice(0, false, quotedJSON(way)); voice.forged || voice.smuggled {

@@ -107,6 +107,7 @@ type Graph struct {
 	out     []int32          // the edges of node i are edges[out[i]:out[i+1]]
 	inward  []int32          // positions in edges, by to
 	in      []int32          // the edges to node i are at inward[in[i]:in[i+1]]
+	pods    map[int32]int32  // of workloads that have several, with their workload
 	grounds []ground
 	blocked []blocked // by from
 	exposed []exposed
@@ -343,7 +344,7 @@ func (b *builder) finish() *Graph {
 	g := &Graph{
 		nodes: b.nodes, index: b.index, edges: b.edges, out: make([]int32, n+1), inward: make([]int32, len(b.edges)), in: make([]int32, n+1),
 		grounds: b.grounds, blocked: b.blocks, notes: slices.Sorted(maps.Keys(b.notes)), full: slices.Sorted(maps.Keys(b.cut)),
-		src: b.Collector,
+		pods: map[int32]int32{}, src: b.Collector,
 	}
 	for _, e := range b.order {
 		g.exposed = append(g.exposed, *b.exposed[e])
@@ -351,6 +352,9 @@ func (b *builder) finish() *Graph {
 	for _, e := range b.edges {
 		g.out[e.from+1]++
 		g.in[e.to+1]++
+		if e.kind == &kubeOneOf {
+			g.pods[e.to] = e.from
+		}
 	}
 	for i := range n {
 		g.out[i+1] += g.out[i]
