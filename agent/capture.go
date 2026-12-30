@@ -69,7 +69,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	}
 	gateHooks, _ := gateConstantHooksFromContext(ctx)
 	gateDet := newGateConstantDetector(gateHooks)
-	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
+	credentialRedactor := &credentialCaptureRedactor{}
+	prior := credentialRedactor.approvalEntries(approvalHistory(s.Messages()))
+	ctx, auditTrace := intercept.WithTrace(ctx, credentialRedactor.text(input), prior)
 	defer auditTrace.Finish()
 	// Observe each model call's stop reason, so a provider refusal is reported as
 	// one (terminalText) and is not answered with an idle-turn rerun (steerHooks).
@@ -79,6 +81,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	ctx = intercept.WithCoordinationErrorMarks(ctx)
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
+		r.Summary = credentialRedactor.text(r.Summary)
+		r.Detail = credentialRedactor.text(r.Detail)
 		if r.Kind == "text" || r.Kind == "tool_result" {
 			auditTrace.Append(db.InterceptContextEntry{Kind: r.Kind, Tool: r.Tool, ToolUseID: r.ToolUseID, Text: r.Detail, IsError: r.IsError})
 		}
@@ -95,7 +99,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		if tbuf.Len() == 0 {
 			return
 		}
-		s := strings.TrimSpace(tbuf.String())
+		s := credentialRedactor.text(strings.TrimSpace(tbuf.String()))
 		k := tkind
 		tbuf.Reset()
 		tkind = ""
@@ -123,7 +127,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			flush()
 			if ctx.Err() != nil { // engine/user cancellation, not a provider failure
 				sum, detail := terminalText(ctx, &harness.Terminal{Reason: reason, Err: ctx.Err()}, lastTool)
-				rec(activityWithUsage(db.Activity{Kind: "result", IsError: false, Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
+				rec(activityWithUsage(db.Activity{Kind: "result", IsError: false, Summary: firstLine(credentialRedactor.text(sum), 400), Detail: credentialRedactor.text(detail)}, lastUsage))
 				return finalText, reason, ctx.Err()
 			}
 			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "execution error: " + err.Error(), Detail: err.Error()}, lastUsage))
@@ -135,31 +139,41 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				continue
 			}
 			intercept.TouchStatefulHeartbeat(ctx)
-			flush()
 			call := toolCall{name: ev.ToolUse.Name}
 			if inner, _, ok := intercept.UnwrapExtraTool(call.name, ev.ToolUse.Input); ok {
 				call.inner = inner
 			}
 			calls[ev.ToolUse.ID] = call
 			in := string(ev.ToolUse.Input)
-			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
+			name := call.name
+			if call.inner != "" {
+				name = call.inner
+			}
+			projectedInput := credentialRedactor.payload(name, in)
+			flush()
+			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, projectedInput)
+			auditTrace.StartProjected(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input, projectedInput)
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
-				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in, Metadata: toolActivityMeta{InnerTool: call.inner}.raw()})
+				Summary: ev.ToolUse.Name + " " + firstLine(projectedInput, 200), Detail: projectedInput, Metadata: toolActivityMeta{InnerTool: call.inner}.raw()})
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
 			}
 			intercept.TouchStatefulHeartbeat(ctx)
-			flush()
 			out := blocksText(ev.ToolResult.Content)
-			lastTool.done(ev.ToolResult.ToolUseID)
-			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			call := calls[ev.ToolResult.ToolUseID]
 			delete(calls, ev.ToolResult.ToolUseID)
+			name := call.name
+			if call.inner != "" {
+				name = call.inner
+			}
+			projectedOutput := credentialRedactor.payload(name, out)
+			flush()
+			lastTool.done(ev.ToolResult.ToolUseID)
+			auditTrace.Complete(ev.ToolResult.ToolUseID, projectedOutput, ev.ToolResult.IsError)
 			meta := toolActivityMeta{InnerTool: call.inner}
 			var fallbackTool string
 			if ev.ToolResult.IsError {
@@ -175,8 +189,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				}
 			}
 			meta.CoordinationError = intercept.ConsumeCoordinationError(ctx, ev.ToolResult.ToolUseID, fallbackTool, out)
+			meta.PlatformRefusal = credentialRedactor.text(meta.PlatformRefusal)
 			rec(db.Activity{Kind: "tool_result", Tool: call.name, ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta.raw()})
+				IsError: ev.ToolResult.IsError, Summary: firstLine(projectedOutput, 200), Detail: projectedOutput, Metadata: meta.raw()})
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {
@@ -222,7 +237,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				if ev.Terminal.Reason != harness.ReasonAbortedStreaming {
 					sidequestion.Finish(ctx, ev.Terminal.Messages)
 				}
-				finalText = ev.Terminal.Text
+				finalText = credentialRedactor.text(ev.Terminal.Text)
 				reason = ev.Terminal.Reason
 				// the buffered tail text usually equals Terminal.Text (final answer);
 				// drop it to avoid a duplicate record, the result row carries it.
@@ -239,7 +254,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				code, _, _, hasAbort := AbortReason(ctx)
 				isErr := ev.Terminal.Err != nil && !(hasAbort && code == "operator_handoff")
 				rec(db.Activity{Kind: "result", IsError: isErr,
-					Summary: firstLine(sum, 400), Detail: detail,
+					Summary: firstLine(credentialRedactor.text(sum), 400), Detail: credentialRedactor.text(detail),
 					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
 					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
 				if ev.Terminal.Err != nil {

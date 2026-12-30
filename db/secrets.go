@@ -41,6 +41,12 @@ type secretColumn struct {
 }
 
 func (c secretColumn) aad() string {
+	// target_secret is a separate column so legacy readers cannot see target
+	// secrets, but it keeps the historical task_credentials.password AAD so
+	// values migrated from the legacy column remain readable.
+	if c == colCredTarget {
+		return colCredPass.aad()
+	}
 	if c.setting != "" {
 		return "settings." + c.setting
 	}
@@ -76,12 +82,27 @@ func (c secretColumn) valueExpr() string {
 	return c.col
 }
 
+// resealSQL replaces only the value read by backfill or key rotation.
+// Change the write token with the ciphertext so the compatibility trigger
+// preserves the original writer of an agent-filled operator credential.
+func (c secretColumn) resealSQL() string {
+	set := c.col + "=$1"
+	if c.json {
+		set += "::jsonb"
+	}
+	if c == colCredPass {
+		set += ", secret_write_token=gen_random_uuid()::text"
+	}
+	return "UPDATE " + c.table + " SET " + set + " WHERE " + c.idCol() + "=$2 AND " + c.col + "::text=$3"
+}
+
 var (
 	colLLMKey      = secretColumn{"llm_profiles", "api_key", false, ""}
 	colLLMProxy    = secretColumn{"llm_profiles", "proxy", false, ""} // may carry user:pass
 	colLLMHeaders  = secretColumn{"llm_profiles", "custom_headers", false, ""}
 	colMCPEnv      = secretColumn{"mcp_servers", "env", true, ""}
 	colCredPass    = secretColumn{"task_credentials", "password", false, ""}
+	colCredTarget  = secretColumn{"task_credentials", "target_secret", false, ""}
 	colNotifConfig = secretColumn{"notification_channels", "config", true, ""}
 	// Inbound chat bridges: the config carries the bot token.
 	colChatBridgeConfig = secretColumn{"chat_bridges", "config", true, ""}
@@ -98,7 +119,7 @@ var (
 	colHookSource      = secretColumn{"traffic_tamper_hooks", "source", false, ""}
 	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
 	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
-	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
+	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colCredTarget, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
@@ -450,12 +471,9 @@ func backfillSecrets(ctx context.Context, conn *sql.Conn, box *secretBox) (int, 
 		if err != nil {
 			return total, err
 		}
-		cast := ""
-		if c.json {
-			cast = "::jsonb"
-		}
+		update := c.resealSQL()
 		for i, id := range ids {
-			res, err := conn.ExecContext(ctx, `UPDATE `+c.table+` SET `+c.col+`=$1`+cast+` WHERE `+c.idCol()+`=$2 AND `+c.col+`::text=$3`, news[i], id, olds[i])
+			res, err := conn.ExecContext(ctx, update, news[i], id, olds[i])
 			if err != nil {
 				return total, fmt.Errorf("backfill %s id=%v: %w", c.aad(), id, err)
 			}
@@ -553,12 +571,9 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 			}
 			rows.Close()
 
-			cast := ""
-			if c.json {
-				cast = "::jsonb"
-			}
+			update := c.resealSQL()
 			for _, u := range updates {
-				res, err := tx.ExecContext(ctx, `UPDATE `+c.table+` SET `+c.col+`=$1`+cast+` WHERE `+c.idCol()+`=$2 AND `+c.col+`::text=$3`, u.newValue, u.id, u.oldRaw)
+				res, err := tx.ExecContext(ctx, update, u.newValue, u.id, u.oldRaw)
 				if err != nil {
 					return fmt.Errorf("update %s id=%v: %w", c.aad(), u.id, err)
 				}

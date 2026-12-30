@@ -246,7 +246,7 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 	ensureTestSecrets(t, d)
 	for _, in := range []db.TaskCredentialInput{
 		{Domain: "alpha.test", Username: "op-user", Password: "fixture-only-not-a-real-secret", Source: "user", Note: "OPERATOR_CRED_NOTE"},
-		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: agentCredentialSource, Note: "AGENT_CRED_NOTE"},
+		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: db.TaskCredentialSourceAgent, Note: "AGENT_CRED_NOTE"},
 	} {
 		if _, err := ts.UpsertTaskCredential(taskID, in); err != nil {
 			t.Fatal(err)
@@ -262,7 +262,10 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 	env := newDataEnvelope()
 	out := renderWorkerIntentProjection(proj, env)
 	inside, outside := splitFrames(t, out, env.nonce)
-	for _, op := range []string{"op-user", "OPERATOR_CRED_NOTE", "test accounts for this task"} {
+	if strings.Contains(out, "fixture-only-not-a-real-secret") {
+		t.Fatal("credential password was included in worker projection")
+	}
+	for _, op := range []string{"op-user", "OPERATOR_CRED_NOTE", "credential metadata for this task"} {
 		if !strings.Contains(outside, op) || strings.Contains(inside, op) {
 			t.Errorf("operator credential text %q is not only outside the frames: %s", op, out)
 		}

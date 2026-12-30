@@ -8,6 +8,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/dataenvelope"
 )
 
@@ -182,9 +183,6 @@ const operatorHintOrigin = "human"
 // written by the operator they are shown inside the agent frame.
 const WorldModelHintOrigin = "jepa"
 
-// agentCredentialSource marks credentials written by an agent via save_task_credential.
-const agentCredentialSource = "agent"
-
 // renderOverviewSections splits a graph_overview snapshot by origin for a user
 // message: the operator block (task, goal nodes, the operator's own hints)
 // outside the envelope, the counters and the structured intent fields as plain
@@ -228,7 +226,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 						}
 					}
 				}
-				if copied["source"] == agentCredentialSource {
+				src, _ := copied["source"].(string)
+				secretSource, _ := copied["secret_source"].(string)
+				if db.CredentialSecretNeedsFraming(src, secretSource) {
 					agentCreds = append(agentCreds, copied)
 				} else {
 					for ck, cv := range copied {

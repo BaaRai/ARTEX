@@ -109,7 +109,7 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[1].Password != "generated-strong-pass" || list[1].Source != "agent" {
+	if len(list) != 2 || list[1].Password != "generated-strong-pass" || list[1].Source != db.TaskCredentialSourceUser {
 		t.Fatalf("agent record must update in place, got %+v", list[1])
 	}
 
@@ -130,6 +130,36 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	list, _ = s.m.PG().TaskCredentials(id)
 	if len(list) != 2 {
 		t.Fatalf("after delete want 2 credentials, got %d", len(list))
+	}
+
+	// An operator taking ownership with no note must not inherit a target note.
+	target, err := s.m.PG().UpsertTaskCredential(id, db.TaskCredentialInput{
+		Domain: "example.test", Username: "takeover", Password: "test-secret", Source: db.TaskCredentialSourceTarget, Note: "observed note",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp = request("POST", fmt.Sprintf("/api/tasks/%s/credentials", created.ID),
+		`{"domain":"example.test","username":"takeover","password":"","note":""}`)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("operator takeover: HTTP %d", resp.Code)
+	}
+	var taken db.TaskCredential
+	if err := json.Unmarshal(resp.Body.Bytes(), &taken); err != nil {
+		t.Fatal(err)
+	}
+	if taken.ID != target.ID || taken.Source != db.TaskCredentialSourceUser || taken.Note != "" || taken.Password != "" {
+		t.Fatalf("POST takeover returned old provenance: source=%q, note=%q", taken.Source, taken.Note)
+	}
+	resp = request("GET", fmt.Sprintf("/api/tasks/%s/credentials", created.ID), "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("list after takeover: HTTP %d", resp.Code)
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 || list[2].ID != target.ID || list[2].Source != db.TaskCredentialSourceUser || list[2].Note != "" || list[2].Password != "" {
+		t.Fatal("GET after takeover returned old provenance")
 	}
 
 	// A delete from another task must not cross tasks.
