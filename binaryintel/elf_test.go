@@ -96,6 +96,8 @@ func TestELFHardening(t *testing.T) {
 		{"safe_run_path", Present, "only system folders", program(func(s *elfSpec) { s.runpath = ref("/usr/lib/app:/lib") })},
 		{"safe_run_path", Present, "is empty", program(func(s *elfSpec) { s.runpath = ref("") })},
 		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN/../lib:/usr/lib") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN-libs") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN.libs/x") })},
 		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("${ORIGIN}") })},
 		{"safe_run_path", Unknown, "check who can write", program(func(s *elfSpec) { s.runpath = ref("/opt/app/lib") })},
 		{"safe_run_path", Unknown, "check who can write", program(func(s *elfSpec) { s.runpath = ref("/usr2/lib:/usr/lib") })},
@@ -516,5 +518,70 @@ func TestELFFailClosedParsing(t *testing.T) {
 	}
 	if got := state(t, im, "stack_canary"); got.State != Unknown {
 		t.Errorf("bad strtab: stack_canary got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
+
+	// 7. GNU ld empty-table sentinel (symoffset == 1, empty bucket) must fail closed,
+	// while a full-count imports-only GNU hash table still reads all imports.
+	impOnly := elfSpec{interp: testInterp, needed: []string{"libc.so.6"}, imports: []string{"printf", "system"}, gnuHash: true, symtab: []string{"main"}}.build()
+	s, im = read(t, impOnly)
+	noWarnings(t, s)
+	if im.ImportTotal != 2 {
+		t.Errorf("imports-only gnu hash: ImportTotal=%d, want 2", im.ImportTotal)
+	}
+	bSentinel := slices.Clone(impOnly)
+	_, sentHashOff, _ := findSection(bSentinel, elf.SHT_GNU_HASH)
+	le.PutUint32(bSentinel[sentHashOff+4:], 1) // symoffset = 1 sentinel
+	s, im = read(t, bSentinel)
+	if !slices.Contains(s.Warnings, "could not read: dynamic symbols") {
+		t.Errorf("gnu hash sentinel: warnings %q", s.Warnings)
+	}
+	for _, check := range []string{"stack_canary", "fortify"} {
+		if got := state(t, im, check); got.State != Unknown {
+			t.Errorf("gnu hash sentinel: %s got %s (%s), want %s", check, got.State, got.Detail, Unknown)
+		}
+	}
+
+	// 8. Two distinct GNU property notes with masks 1 and 2 must NOT combine to Present (3).
+	twoNote := elfSpec{interp: testInterp, features: 1}.build()
+	twoSeg := findSegment(twoNote, elf.PT_NOTE)
+	twoSec, twoOff, twoSz := findSection(twoNote, elf.SHT_NOTE)
+	secondNote := slices.Clone(twoNote[twoOff : twoOff+twoSz])
+	// Second property entry's feature value sits at desc + 16 + 8 = note + 16 + 24.
+	le.PutUint32(secondNote[16+24:], 2)
+	combinedOff := uint64(len(twoNote))
+	twoNote = append(twoNote, twoNote[twoOff:twoOff+twoSz]...)
+	twoNote = append(twoNote, secondNote...)
+	le.PutUint64(twoNote[twoSeg+8:], combinedOff)
+	le.PutUint64(twoNote[twoSeg+32:], twoSz*2)
+	le.PutUint64(twoNote[twoSec+24:], combinedOff)
+	le.PutUint64(twoNote[twoSec+32:], twoSz*2)
+	s, im = read(t, twoNote)
+	if !slices.Contains(s.Warnings, "could not read: notes") {
+		t.Errorf("conflicting gnu property notes: warnings %q", s.Warnings)
+	}
+	if got := state(t, im, "cet"); got.State != Unknown {
+		t.Errorf("conflicting gnu property notes: cet got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
+
+	// 9. Zero-sized SHT_NOTE sections must not exhaust maxNoteParts or mark notes unread.
+	emptyNotes := make([]extraSection, 0, maxNoteParts)
+	for i := range maxNoteParts {
+		emptyNotes = append(emptyNotes, extraSection{name: fmt.Sprintf(".note.empty.%d", i), data: nil, mem: 0})
+	}
+	bEmptyNotes := elfSpec{interp: testInterp, features: 1, extra: emptyNotes}.build()
+	// Convert the empty extra sections to SHT_NOTE with sh_size = 0.
+	shoffE := int(le.Uint64(bEmptyNotes[40:]))
+	shentsizeE := int(le.Uint16(bEmptyNotes[58:]))
+	shnumE := int(le.Uint16(bEmptyNotes[60:]))
+	for i := range shnumE {
+		h := shoffE + i*shentsizeE
+		if elf.SectionType(le.Uint32(bEmptyNotes[h+4:])) == elf.SHT_NOBITS && le.Uint64(bEmptyNotes[h+32:]) == 0 {
+			le.PutUint32(bEmptyNotes[h+4:], uint32(elf.SHT_NOTE))
+		}
+	}
+	s, im = read(t, bEmptyNotes)
+	noWarnings(t, s)
+	if got := state(t, im, "cet"); got.State != Partial {
+		t.Errorf("empty SHT_NOTE flood: cet got %s (%s), want %s", got.State, got.Detail, Partial)
 	}
 }

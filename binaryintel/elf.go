@@ -16,26 +16,29 @@ const maxNoteParts = 64 // note segments, and note sections, that are read
 
 // elfFacts is what the checks of an ELF image need beyond the common part.
 type elfFacts struct {
-	is           bool
-	typ          elf.Type
-	machine      elf.Machine
-	stackFlags   elf.ProgFlag
-	hasStack     bool
-	relro        bool
-	headers      bool // the program headers were read
-	dynamic      bool // there is a dynamic table
-	loader       bool // it was read
-	symbols      bool // the dynamic symbols were read
-	runPaths     []string
-	unreadPath   bool   // a part of the run path was not read
-	flags        uint64 // DF_*
-	flags1       uint64 // DF_1_*
-	textRel      bool
-	soname       bool
-	features     uint32 // of .note.gnu.property
-	notesUnread  bool   // a note segment/section or property could not be read
-	strtab       region
-	strtabUnread bool
+	is              bool
+	typ             elf.Type
+	machine         elf.Machine
+	stackFlags      elf.ProgFlag
+	hasStack        bool
+	relro           bool
+	headers         bool // the program headers were read
+	dynamic         bool // there is a dynamic table
+	loader          bool // it was read
+	symbols         bool // the dynamic symbols were read
+	runPaths        []string
+	unreadPath      bool   // a part of the run path was not read
+	flags           uint64 // DF_*
+	flags1          uint64 // DF_1_*
+	textRel         bool
+	soname          bool
+	features        uint32 // of .note.gnu.property
+	featureNoteOff  uint64
+	hasFeatureNote  bool
+	featureConflict bool
+	notesUnread     bool // a note segment/section or property could not be read
+	strtab          region
+	strtabUnread    bool
 }
 
 var elfArch = map[elf.Machine]string{
@@ -149,6 +152,9 @@ func (im *image) elfSegments(off, entsize, num uint64) (dynamic region, notes []
 		case elf.PT_INTERP:
 			im.ABI.Interpreter = clean(im.name(g.off))
 		case elf.PT_NOTE:
+			if g.size == 0 {
+				continue
+			}
 			if len(notes) < maxNoteParts {
 				notes = append(notes, g)
 			} else {
@@ -207,7 +213,7 @@ func (im *image) elfSections(off, entsize, num, names uint64) (notes []region) {
 			strs = im.at(g.off, g.size)
 		}
 		switch {
-		case typ == elf.SHT_NOTE:
+		case typ == elf.SHT_NOTE && g.size > 0:
 			if len(notes) < maxNoteParts {
 				notes = append(notes, g)
 			} else {
@@ -448,6 +454,11 @@ func (im *image) elfSymbolCount(tags map[elf.DynTag]uint64) uint64 {
 		return 0
 	}
 	if last < first {
+		// GNU ld writes symoffset 1 for an empty table, whatever the symbol count.
+		// The symbol count is unknown here, so the symbol checks must fail closed.
+		if first == 1 {
+			return 0
+		}
 		return first // only imports
 	}
 	// The chain of the last bucket ends at an odd hash.
@@ -478,6 +489,7 @@ func (im *image) elfNotes(g region) {
 		im.elf.notesUnread = true
 		im.a.warn("notes")
 	}
+	off := g.off
 	for len(b) >= 12 {
 		namesz, descsz, typ := uint64(im.order.Uint32(b)), uint64(im.order.Uint32(b[4:])), im.order.Uint32(b[8:])
 		// Names are padded to 4 bytes. So are descriptions, but for the
@@ -494,19 +506,22 @@ func (im *image) elfNotes(g region) {
 		case owner == "GNU" && typ == 3 && len(desc) > 0 && len(desc) <= 64:
 			im.Build.GNUBuildID = hex.EncodeToString(desc)
 		case owner == "GNU" && typ == 5:
-			im.elfProperties(desc)
+			im.elfProperties(off, desc)
 		case owner == "Android" && typ == 1 && len(desc) >= 4:
 			im.ABI.Libc, im.ABI.OS = "bionic", "android"
 			im.ABI.MinOS = "API " + strconv.FormatUint(uint64(im.order.Uint32(desc)), 10)
 		}
-		b = b[min(next, uint64(len(b))):]
+		step := min(next, uint64(len(b)))
+		b, off = b[step:], off+step
 	}
 }
 
 // elfProperties reads which branch protections every linked object supports.
-func (im *image) elfProperties(b []byte) {
+func (im *image) elfProperties(noteOff uint64, b []byte) {
 	const x86Feature1, arm64Feature1 = 0xc0000002, 0xc0000000
 	align := uint64(im.Bits / 8)
+	var mask uint32
+	found := false
 	for len(b) >= 8 {
 		typ, size := im.order.Uint32(b), uint64(im.order.Uint32(b[4:]))
 		if size > uint64(len(b)-8) {
@@ -516,10 +531,23 @@ func (im *image) elfProperties(b []byte) {
 		}
 		x86 := im.elf.machine == elf.EM_X86_64 || im.elf.machine == elf.EM_386
 		if size == 4 && (typ == x86Feature1 && x86 || typ == arm64Feature1 && im.elf.machine == elf.EM_AARCH64) {
-			im.elf.features |= im.order.Uint32(b[8:])
+			mask, found = im.order.Uint32(b[8:]), true
 		}
 		b = b[min(8+(size+align-1)&^(align-1), uint64(len(b))):]
 	}
+	if !found || im.elf.featureConflict {
+		return
+	}
+	if im.elf.hasFeatureNote && im.elf.featureNoteOff != noteOff {
+		if mask != im.elf.features {
+			im.elf.featureConflict = true
+			im.elf.features = 0
+			im.elf.notesUnread = true
+			im.a.warn("notes")
+		}
+		return
+	}
+	im.elf.hasFeatureNote, im.elf.featureNoteOff, im.elf.features = true, noteOff, mask
 }
 
 func (im *image) elfType() {
@@ -742,7 +770,18 @@ func (im *image) branchCheck() {
 }
 
 func isOriginPath(dir string) bool {
-	return dir == "$ORIGIN" || strings.HasPrefix(dir, "$ORIGIN/") || strings.HasPrefix(dir, "${ORIGIN}")
+	if strings.HasPrefix(dir, "${ORIGIN}") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(dir, "$ORIGIN")
+	if !ok {
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	c := rest[0]
+	return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
 }
 
 // runPathCheck reports the worst entry of the library search path.
