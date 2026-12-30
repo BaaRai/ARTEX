@@ -305,55 +305,62 @@ func TestOIDCAuthorizationRequest(t *testing.T) {
 		name     string
 		endpoint func(http.ResponseWriter, *http.Request)
 		verdict  string
-		probes   string // other host, longer path, no PKCE
+		probes   string // other host, longer path, other scheme, localhost, no PKCE
 	}{
-		{"exact, then a login", oidcEndpoint(exact, false, login), "validated", "validated validated inconclusive"},
-		{"exact, PKCE enforced", oidcEndpoint(exact, true, back("?error=login_required")), "validated", "validated validated enforced"},
+		{"exact, then a login", oidcEndpoint(exact, false, login), "validated", "validated validated validated validated inconclusive"},
+		{"exact, PKCE enforced", oidcEndpoint(exact, true, back("?error=login_required")), "validated", "validated validated validated validated enforced"},
 		{"PKCE error in the fragment, else a login", oidcEndpoint(exact, false, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("code_challenge") == "" {
 				back("#error=invalid_request")(w, r)
 				return
 			}
 			login(w, r)
-		}), "validated", "validated validated enforced"},
-		{"prefix", oidcEndpoint(prefix, false, back("?error=login_required")), "redirect_uri_not_validated", "validated redirect_uri_not_validated inconclusive"},
-		{"not validated", oidcEndpoint(any, false, back("#error=login_required")), "redirect_uri_not_validated", "redirect_uri_not_validated redirect_uri_not_validated inconclusive"},
-		{"only the host, then a login", oidcEndpoint(func(u string) bool { return strings.HasPrefix(u, "https://app.test/") }, false, login), "inconclusive", "validated inconclusive inconclusive"},
-		{"login first", oidcEndpoint(any, false, login), "inconclusive", "inconclusive inconclusive inconclusive"},
-		{"login page with status 200", page(func(string) string { return "<form>Sign in</form>" }), "inconclusive", "inconclusive inconclusive inconclusive"},
+		}), "validated", "validated validated validated validated enforced"},
+		{"prefix", oidcEndpoint(prefix, false, back("?error=login_required")), "redirect_uri_not_validated", "validated redirect_uri_not_validated validated validated inconclusive"},
+		{"not validated", oidcEndpoint(any, false, back("#error=login_required")), "redirect_uri_not_validated", "redirect_uri_not_validated redirect_uri_not_validated redirect_uri_not_validated redirect_uri_not_validated inconclusive"},
+		{"scheme ignored", oidcEndpoint(func(u string) bool {
+			parsed, err := url.Parse(u)
+			return err == nil && parsed.Host == "app.test" && parsed.Path == "/cb"
+		}, false, back("?error=login_required")), "redirect_uri_not_validated", "validated validated redirect_uri_not_validated validated inconclusive"},
+		{"localhost dev port registered", oidcEndpoint(func(u string) bool {
+			return u == oidcTestCallback || u == "http://localhost:8080/cb"
+		}, false, back("?error=login_required")), "redirect_uri_not_validated", "validated validated validated redirect_uri_not_validated inconclusive"},
+		{"only the host, then a login", oidcEndpoint(func(u string) bool { return strings.HasPrefix(u, "https://app.test/") }, false, login), "inconclusive", "validated inconclusive validated validated inconclusive"},
+		{"login first", oidcEndpoint(any, false, login), "inconclusive", "inconclusive inconclusive inconclusive inconclusive inconclusive"},
+		{"login page with status 200", page(func(string) string { return "<form>Sign in</form>" }), "inconclusive", "inconclusive inconclusive inconclusive inconclusive inconclusive"},
 		{"error page with status 200", page(func(u string) string {
 			if exact(u) {
 				return "<form>Sign in</form>"
 			}
 			return "<h1>Invalid redirect</h1>"
-		}), "validated", "validated validated inconclusive"},
+		}), "validated", "validated validated validated validated inconclusive"},
 		{"login page with every error text in its script", page(func(string) string {
 			return "<script>const texts = {a: 'Invalid redirect'}</script><style>/* invalid client */</style><!-- invalid_request --><form>Sign in</form>"
-		}), "inconclusive", "inconclusive inconclusive inconclusive"},
+		}), "inconclusive", "inconclusive inconclusive inconclusive inconclusive inconclusive"},
 		{"error in the state of a script", page(func(u string) string {
 			if exact(u) {
 				return "<script>state = {}</script>"
 			}
 			return `<script>state = {"error":"invalid_redirect"}</script>`
-		}), "validated", "validated validated inconclusive"},
+		}), "validated", "validated validated validated validated inconclusive"},
 		{"always the registered address", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, oidcTestCallback+"?error=login_required", http.StatusFound)
-		}, "validated", "validated validated inconclusive"},
+		}, "validated", "validated validated validated validated inconclusive"},
 		{"error by a redirect of its own", func(w http.ResponseWriter, r *http.Request) {
 			if !exact(r.URL.Query().Get("redirect_uri")) {
 				http.Redirect(w, r, "/oops?error=bad_client", http.StatusFound)
 				return
 			}
 			login(w, r)
-		}, "validated", "validated validated inconclusive"},
-		{"code without PKCE", oidcEndpoint(exact, false, back("?code=CODE-SECRET-1")), "validated", "validated validated not_enforced"},
+		}, "validated", "validated validated validated validated inconclusive"},
+		{"code without PKCE", oidcEndpoint(exact, false, back("?code=CODE-SECRET-1")), "validated", "validated validated validated validated not_enforced"},
 		{"fails on a changed address", func(w http.ResponseWriter, r *http.Request) {
 			if !exact(r.URL.Query().Get("redirect_uri")) {
 				w.WriteHeader(500)
 				return
 			}
 			login(w, r)
-		}, "inconclusive", "inconclusive inconclusive inconclusive"},
+		}, "inconclusive", "inconclusive inconclusive inconclusive inconclusive inconclusive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newJWTShop(t, "RS256")
@@ -377,7 +384,7 @@ func TestOIDCAuthorizationRequest(t *testing.T) {
 					t.Errorf("probe without evidence: %+v", p)
 				}
 			}
-			if a.RedirectURI != tc.verdict || strings.Join(got, " ") != tc.probes || a.Control.Result != "accepted" || len(s.hits) != 4 || out.RequestsSent != 4 {
+			if a.RedirectURI != tc.verdict || strings.Join(got, " ") != tc.probes || a.Control.Result != "accepted" || len(s.hits) != 6 || out.RequestsSent != 6 {
 				t.Errorf("%s: %s after %v\n%s", a.RedirectURI, got, s.hits, text)
 			}
 			if strings.Contains(text, "CODE-SECRET") || strings.Contains(text, "return_to") {
@@ -397,7 +404,8 @@ func TestOIDCAuthorizationRequest(t *testing.T) {
 				}
 			}
 			if queries[0].Get("redirect_uri") != oidcTestCallback || queries[1].Get("redirect_uri") != oidcOtherRedirect || queries[2].Get("redirect_uri") != oidcTestCallback+"/"+oidcSegment ||
-				queries[3].Has("code_challenge") || queries[3].Has("code_challenge_method") || queries[3].Get("redirect_uri") != oidcTestCallback || !queries[1].Has("code_challenge") {
+				queries[3].Get("redirect_uri") != oidcOtherScheme+"://app.test/cb" || queries[4].Get("redirect_uri") != "http://"+oidcLoopbackHost+"/cb" ||
+				queries[5].Has("code_challenge") || queries[5].Has("code_challenge_method") || queries[5].Get("redirect_uri") != oidcTestCallback || !queries[1].Has("code_challenge") {
 				t.Errorf("queries = %v", queries)
 			}
 		})
@@ -417,7 +425,7 @@ func TestOIDCAuthorizationControlDecides(t *testing.T) {
 		in := s.me()
 		in["checks"], in["authorization_exchange_id"] = []string{"authorization_request"}, id
 		out, text := s.call(s.ctx, in)
-		if a := out.AuthorizationRequest; a.RedirectURI != "inconclusive" || a.Control.Result != "refused" || len(a.Probes) != 0 || len(s.hits) != 1 || len(out.NotChecked) != 2 {
+		if a := out.AuthorizationRequest; a.RedirectURI != "inconclusive" || a.Control.Result != "refused" || len(a.Probes) != 0 || len(s.hits) != 1 || len(out.NotChecked) != 4 {
 			t.Errorf("%s: %s", name, text)
 		}
 	}
@@ -483,7 +491,7 @@ func TestOIDCAuthorizationEndpointOnAnotherHost(t *testing.T) {
 	in := s.me()
 	in["checks"], in["authorization_exchange_id"] = []string{"authorization_request"}, id
 	out, text := s.call(s.ctx, in)
-	if out.AuthorizationRequest.Control.Result != "accepted" || len(idp.hits) != 3 || len(s.hits) != 0 {
+	if out.AuthorizationRequest.Control.Result != "accepted" || len(idp.hits) != 5 || len(s.hits) != 0 {
 		t.Errorf("in scope: %v %s", idp.hits, text)
 	}
 	away, err := s.tr.RecordWireExchange(traffic.WireExchange{TaskID: "7", Method: "GET", URL: "http://192.0.2.10" + path, Status: 302,
@@ -495,5 +503,40 @@ func TestOIDCAuthorizationEndpointOnAnotherHost(t *testing.T) {
 	out, text = s.call(s.ctx, in)
 	if a := out.AuthorizationRequest; a == nil || a.Control.Error != "not_in_scope" || a.Control.Reason != "not_in_scope" || a.RedirectURI != "inconclusive" || len(a.Recorded) != 5 || out.RequestsSent != 0 || out.Stopped != "" {
 		t.Errorf("out of scope: %s", text)
+	}
+}
+
+func TestOIDCConsentCachePosture(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		cacheControl string
+		status       int
+		want         string
+	}{
+		{"200 without Cache-Control", "", http.StatusOK, "cacheable"},
+		{"200 with private only", "private, max-age=60", http.StatusOK, "cacheable"},
+		{"200 with no-store", "private, no-cache, no-store, must-revalidate", http.StatusOK, "ok"},
+		{"302 redirect omits consent_cache", "", http.StatusFound, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newJWTShop(t, "RS256")
+			s.authorize = func(w http.ResponseWriter, r *http.Request) {
+				if tc.cacheControl != "" {
+					w.Header().Set("Cache-Control", tc.cacheControl)
+				}
+				if tc.status == http.StatusFound {
+					http.Redirect(w, r, "/login", http.StatusFound)
+					return
+				}
+				fmt.Fprint(w, "<form>Approve</form>")
+			}
+			id := s.record("GET", s.srv.URL+"/authorize?client_id=a&response_type=code&redirect_uri="+url.QueryEscape(oidcTestCallback), "")
+			in := s.me()
+			in["checks"], in["authorization_exchange_id"] = []string{"authorization_request"}, id
+			out, text := s.call(s.ctx, in)
+			if out.AuthorizationRequest == nil || out.AuthorizationRequest.ConsentCache != tc.want {
+				t.Fatalf("got %q, want %q\n%s", out.AuthorizationRequest.ConsentCache, tc.want, text)
+			}
+		})
 	}
 }

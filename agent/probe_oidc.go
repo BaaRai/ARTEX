@@ -37,6 +37,8 @@ const (
 	// A name under .invalid never resolves (RFC 6761).
 	oidcOtherHost     = "redirect-check.invalid"
 	oidcOtherRedirect = "https://" + oidcOtherHost + "/callback"
+	oidcOtherScheme   = "web+artex"
+	oidcLoopbackHost  = "localhost:8080"
 )
 
 // oidcRow is one property in fixed words, with the values it was read from.
@@ -411,10 +413,11 @@ func (k oidcKey) pem() []byte {
 // ---- authorization request ----
 
 type oidcAuthorize struct {
-	RedirectURI string       `json:"redirect_uri"` // redirect_uri_not_validated, validated or inconclusive
-	Recorded    []oidcRow    `json:"recorded"`
-	Control     *oidcProbe   `json:"control,omitempty"`
-	Probes      []*oidcProbe `json:"probes,omitempty"`
+	RedirectURI  string       `json:"redirect_uri"`            // redirect_uri_not_validated, validated or inconclusive
+	ConsentCache string       `json:"consent_cache,omitempty"` // ok or cacheable when control returns 200
+	Recorded     []oidcRow    `json:"recorded"`
+	Control      *oidcProbe   `json:"control,omitempty"`
+	Probes       []*oidcProbe `json:"probes,omitempty"`
 }
 
 type oidcProbe struct {
@@ -556,12 +559,25 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 	}
 	longer := r.registered.JoinPath(oidcSegment)
 	other, _ := url.Parse(oidcOtherRedirect)
+	otherScheme := *r.registered
+	if strings.EqualFold(otherScheme.Scheme, oidcOtherScheme) {
+		otherScheme.Scheme = "http"
+	} else {
+		otherScheme.Scheme = oidcOtherScheme
+	}
 	redirect := func(to *url.URL) func(_, _ *oidcProbe) (string, string) {
 		return func(control, got *oidcProbe) (string, string) { return r.judgeRedirect(control, got, to) }
 	}
 	changes := []change{
 		{"redirect_uri_other_host", map[string]string{"redirect_uri": other.String()}, redirect(other)},
 		{"redirect_uri_longer_path", map[string]string{"redirect_uri": longer.String()}, redirect(longer)},
+		{"redirect_uri_other_scheme", map[string]string{"redirect_uri": otherScheme.String()}, redirect(&otherScheme)},
+	}
+	redirectProbes := 3
+	if host := strings.ToLower(r.registered.Hostname()); host != "" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, host) {
+		loopback := &url.URL{Scheme: "http", Host: oidcLoopbackHost, Path: r.registered.Path, RawPath: r.registered.RawPath}
+		changes = append(changes, change{"redirect_uri_localhost", map[string]string{"redirect_uri": loopback.String()}, redirect(loopback)})
+		redirectProbes++
 	}
 	if r.url.Query().Get("code_challenge") != "" {
 		changes = append(changes, change{"no_code_challenge", map[string]string{"code_challenge": "", "code_challenge_method": ""}, r.judgePKCE})
@@ -585,6 +601,13 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 		}
 		return
 	}
+	if control.Status == http.StatusOK {
+		if oidcHasNoStore(control.answer.Headers) {
+			out.ConsentCache = "ok"
+		} else {
+			out.ConsentCache = "cacheable"
+		}
+	}
 	for _, ch := range changes {
 		if !c.room(1) {
 			c.out.NotChecked = append(c.out.NotChecked, "authorization_request: "+ch.name)
@@ -598,6 +621,9 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 	}
 	validated := 0
 	for _, p := range out.Probes {
+		if !strings.HasPrefix(p.Probe, "redirect_uri_") {
+			continue
+		}
 		switch p.Result {
 		case "redirect_uri_not_validated":
 			out.RedirectURI = p.Result
@@ -606,9 +632,25 @@ func (c *jwtCheck) checkAuthorize(r *oidcAuthorizeRequest) {
 			validated++
 		}
 	}
-	if validated == 2 {
+	if validated == redirectProbes {
 		out.RedirectURI = "validated"
 	}
+}
+
+// oidcHasNoStore reports whether any Cache-Control response header carries no-store.
+func oidcHasNoStore(headers []traffic.HARHeader) bool {
+	for _, h := range headers {
+		if !strings.EqualFold(h.Name, "Cache-Control") {
+			continue
+		}
+		for _, part := range strings.Split(h.Value, ",") {
+			dir, _, _ := strings.Cut(strings.TrimSpace(part), "=")
+			if strings.EqualFold(strings.TrimSpace(dir), "no-store") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var oidcErrorRe = regexp.MustCompile(`(?i)invalid[ _-]?(?:request|redirect|client|callback)|redirect[ _-]?ur[il][^<>\n]{0,60}(?:mismatch|not (?:registered|allowed|valid|match|whitelisted)|does(?: not|n't) match|invalid|must match)|mismatch[^<>\n]{0,30}redirect`)
