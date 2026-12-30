@@ -423,7 +423,10 @@ type Manager struct {
 	// set (the turn fails closed if the source cannot be read). The recording-leg
 	// runCaps reads this in-memory entry instead of a hot-path DB read, so a read
 	// error never falls back to no caps; an absent entry means no running retest.
-	// Set by applyRetestTrafficCaps in conversations.go, cleared by its cleanup.
+	// Set by applyRetestTrafficCaps in conversations.go and kept for the life of
+	// the process (not cleared at turn end, so a lingering retest browser's
+	// post-turn request is still capped); dropping it on conversation deletion,
+	// after the browser lease is gone, is a tracked follow-up.
 	retestCaps sync.Map // string -> retestRunCaps
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup

@@ -515,7 +515,12 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		rctx = context.Background()
 	}
 	if rctx.Err() != nil {
-		return info, err
+		// Cancelled after the scope read: the caps are unread, so this cannot be a
+		// successful checked result. Clear the grants and return the cancellation,
+		// so a caller never sees scope with nil caps and a nil error (fail closed).
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, errors.Join(err, rctx.Err())
 	}
 	tid, perr := strconv.ParseInt(taskID, 10, 64)
 	if perr != nil || tid <= 0 {

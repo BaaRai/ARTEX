@@ -591,8 +591,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			// stop into a spurious fail-closed (the retest marked failed with a caps
 			// error instead of stopping). The read is one fast row; the timeout only
 			// bounds a stuck pool.
+			//
+			// The caps entry is NOT cleared at turn end. A lingering shared browser
+			// can send its first recording-leg request after the turn; the entry must
+			// still be there for the recorder to build the enforcer, or that request
+			// runs uncapped. applyRetestTrafficCaps therefore only stores and errs.
 			capsCtx, capsCancel := context.WithTimeout(context.Background(), capsReadTimeout)
-			clearCaps, capErr := s.m.applyRetestTrafficCaps(capsCtx, retestID)
+			capErr := s.m.applyRetestTrafficCaps(capsCtx, retestID)
 			capsCancel()
 			if capErr != nil {
 				log.Printf("[conv %d] retest source caps: %v", c.ID, capErr)
@@ -601,7 +606,6 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				}
 				return
 			}
-			defer clearCaps()
 		}
 		if r != nil && r.Status == "pending" {
 			defer func() {

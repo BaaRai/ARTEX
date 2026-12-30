@@ -219,11 +219,13 @@ func TestRunCapsRetestUsesStoredSourceCaps(t *testing.T) {
 // TestRetestRecordingLegCapsEveryTurn drives the retest recording-leg cap path
 // at the place it now runs: applyRetestTrafficCaps, called from conversations.go
 // where the "retest-<conv>" traffic id is set, on every turn and in every
-// sandbox mode. It resolves the source task's caps, holds them under the retest
-// id for the recording leg's runCaps, and the cleanup clears them. A second turn
-// re-applies them. A source task that cannot be read ends the turn with an error
-// rather than running the retest uncapped. No ModeRequired here: the cap path is
-// mode-independent, which is the point.
+// sandbox mode. It resolves the source task's caps and holds them under the
+// retest id for the recording leg's runCaps. The entry is NOT cleared at turn
+// end: a lingering shared browser can send its first recording-leg request after
+// the turn, and the entry must still be there for the recorder to build a capping
+// enforcer, or that request runs uncapped. A source task that cannot be read ends
+// the turn with an error rather than running the retest uncapped. No ModeRequired
+// here: the cap path is mode-independent, which is the point.
 func TestRetestRecordingLegCapsEveryTurn(t *testing.T) {
 	g := newGateServer(t)
 
@@ -243,20 +245,23 @@ func TestRetestRecordingLegCapsEveryTurn(t *testing.T) {
 	}
 	retestID := "retest-" + strconv.FormatInt(conv.ID, 10)
 
-	// Two turns: each resolves and holds the caps, each cleanup clears them.
+	// Two turns: each resolves and holds the caps. The entry persists across and
+	// after turns, so a request that arrives only after a turn ends (a lingering
+	// browser's timer) still resolves to the source caps and is capped.
 	for turn := 1; turn <= 2; turn++ {
-		clear, err := g.m.applyRetestTrafficCaps(context.Background(), retestID)
-		if err != nil {
+		if err := g.m.applyRetestTrafficCaps(context.Background(), retestID); err != nil {
 			t.Fatalf("turn %d applyRetestTrafficCaps: %v", turn, err)
 		}
 		rc, _, ok := g.m.runCaps(retestID)
 		if !ok || rc.RunRPS != 9 {
 			t.Fatalf("turn %d: recording leg did not inherit source caps: ok=%v rc=%+v", turn, ok, rc)
 		}
-		clear()
-		if _, _, ok := g.m.runCaps(retestID); ok {
-			t.Fatalf("turn %d: retest caps not cleared after the turn ended", turn)
-		}
+	}
+
+	// After the turns have ended the entry is still present (never cleared at turn
+	// end), so a post-turn recording-leg request is still capped.
+	if rc, _, ok := g.m.runCaps(retestID); !ok || rc.RunRPS != 9 {
+		t.Fatalf("post-turn: retest caps dropped, a lingering browser would run uncapped: ok=%v rc=%+v", ok, rc)
 	}
 
 	// A capped task whose row is gone cannot have its caps read at setup, so the
@@ -268,21 +273,19 @@ func TestRetestRecordingLegCapsEveryTurn(t *testing.T) {
 	if err := g.m.pg.DeleteTask(tid); err != nil {
 		t.Fatalf("DeleteTask: %v", err)
 	}
-	if _, err := g.m.applyRetestTrafficCaps(context.Background(), task.ID); err == nil {
+	if err := g.m.applyRetestTrafficCaps(context.Background(), task.ID); err == nil {
 		t.Fatal("deleted capped task: no error from the cap path; the run would proceed uncapped")
 	}
 
-	// The retest id degrades to no caps with no error once its source task is
-	// gone: findings.task_id is ON DELETE SET NULL, so the finding no longer names
-	// a source. Safe: a retest cannot launch its clean room without the source
-	// task's scope, so this state is never reached with live egress.
-	clear, err := g.m.applyRetestTrafficCaps(context.Background(), retestID)
-	if err != nil {
+	// A later turn whose source is gone keeps the caps the retest already had: the
+	// entry is not cleared, and resolveRunCaps for the retest id returns no source
+	// (findings.task_id is ON DELETE SET NULL) with no error, so the stored caps
+	// stand. The safe side: the retest stays capped at the rate it was given.
+	if err := g.m.applyRetestTrafficCaps(context.Background(), retestID); err != nil {
 		t.Fatalf("retest with nulled source: unexpected error: %v", err)
 	}
-	clear()
-	if _, _, ok := g.m.runCaps(retestID); ok {
-		t.Fatal("retest with nulled source: caps unexpectedly set")
+	if rc, _, ok := g.m.runCaps(retestID); !ok || rc.RunRPS != 9 {
+		t.Fatalf("retest with nulled source: lost the caps it already had: ok=%v rc=%+v", ok, rc)
 	}
 }
 
@@ -387,5 +390,42 @@ func TestSwitchedPathPolicyHonorsMidRunBlock(t *testing.T) {
 
 	if _, err := pol.Check(pctx, ip, 80, "http"); err == nil {
 		t.Fatal("operator block added mid-run was not honored: the policy still allows the IP")
+	}
+}
+
+// TestCheckedSandboxRunInfoCancelledGivesErrorNoGrants pins the fail-closed
+// behavior of the checked builder when the context is cancelled after the scope
+// read: the caps go unread, so it must return an error and no grants rather than
+// hand back scope with nil caps (which a caller could take as a capped-off run).
+func TestCheckedSandboxRunInfoCancelledGivesErrorNoGrants(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	tid, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatalf("task id: %v", err)
+	}
+	if _, err := g.m.pg.Exec(`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', '198.51.100.9/32', 'manual', true)`, tid); err != nil {
+		t.Fatalf("approve scope: %v", err)
+	}
+	t.Cleanup(func() { _, _ = g.m.pg.Exec(`DELETE FROM task_scope WHERE task_id=$1`, tid) })
+
+	// Baseline: a live read returns the operator-approved grant.
+	info, err := taskSandboxRunInfoCheckedContext(context.Background(), g.m.pg, g.m.dir, task.ID)
+	if err != nil || len(info.ScopeCIDRs) == 0 {
+		t.Fatalf("baseline checked read: err=%v cidrs=%v", err, info.ScopeCIDRs)
+	}
+
+	// Cancelled: error returned, grants cleared, no caps set.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cinfo, cerr := taskSandboxRunInfoCheckedContext(ctx, g.m.pg, g.m.dir, task.ID)
+	if cerr == nil {
+		t.Fatal("cancelled checked read returned no error; a caller could take it as a successful read")
+	}
+	if len(cinfo.ScopeDomains) != 0 || len(cinfo.ScopeCIDRs) != 0 {
+		t.Fatalf("cancelled checked read kept grants: domains=%v cidrs=%v", cinfo.ScopeDomains, cinfo.ScopeCIDRs)
+	}
+	if cinfo.RateCap != nil || cinfo.MutationCap != nil {
+		t.Fatalf("cancelled checked read set caps: rate=%+v mut=%+v", cinfo.RateCap, cinfo.MutationCap)
 	}
 }

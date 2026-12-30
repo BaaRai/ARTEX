@@ -80,7 +80,10 @@ func (m *Manager) setRetestCaps(trafficID string, rate ratecap.RateCap, mutation
 	m.retestCaps.Store(trafficID, retestRunCaps{rate: rate, mutation: mutation})
 }
 
-// clearRetestCaps drops a finished retest's caps entry.
+// clearRetestCaps drops a retest's caps entry. It is NOT called at turn end (see
+// applyRetestTrafficCaps). Dropping the entry when the retest's conversation is
+// deleted, after its shared browser lease is gone, is a tracked follow-up; until
+// then the entry lives for the process.
 func (m *Manager) clearRetestCaps(trafficID string) {
 	if m == nil || trafficID == "" {
 		return
@@ -91,20 +94,26 @@ func (m *Manager) clearRetestCaps(trafficID string) {
 // applyRetestTrafficCaps resolves a retest's caps from its source task and holds
 // them under the retest traffic id for the recording leg's runCaps. It is called
 // where the traffic id is set, so it runs on every turn and in every sandbox
-// mode. It returns a cleanup that drops the entry, and an error if the source
-// caps cannot be read, so the caller fails the turn closed rather than let the
-// retest run uncapped. A retest with no source task stores nothing and returns a
-// no-op cleanup.
-func (m *Manager) applyRetestTrafficCaps(ctx context.Context, retestID string) (func(), error) {
+// mode. It returns an error if the source caps cannot be read, so the caller
+// fails the turn closed rather than let the retest run uncapped. A retest with no
+// source task stores nothing.
+//
+// The entry is deliberately NOT cleared at turn end. A retest's shared browser
+// can linger past the turn (up to the shared-browser lease idle) and send its
+// first recording-leg request only then (a script timer in about:blank, for
+// example); clearing the entry at turn end would leave that request with no
+// cached enforcer to build from, so the lingering browser would run uncapped.
+// Caps never change for a retest, and the entry is a few bytes, so it is kept.
+func (m *Manager) applyRetestTrafficCaps(ctx context.Context, retestID string) error {
 	rate, mut, found, err := m.resolveRunCaps(ctx, retestID)
 	if err != nil {
-		return func() {}, err
+		return err
 	}
 	if !found {
-		return func() {}, nil
+		return nil
 	}
 	m.setRetestCaps(retestID, rate, mut)
-	return func() { m.clearRetestCaps(retestID) }, nil
+	return nil
 }
 
 // resolveRunCaps reads a traffic id's enforced caps from the task record, for a
