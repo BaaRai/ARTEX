@@ -45,3 +45,11 @@ func TestAddOneIntentRejectsDisabledCoverageTools(t *testing.T) {
 		t.Fatalf("substring inside path unexpectedly rejected: %v", err)
 	}
 }
+
+func TestValidateIntentSummaryCapsWhitespacePaddedInput(t *testing.T) {
+	t.Parallel()
+	padded := strings.Repeat(" ", defaultMaxIntentSummaryRunes) + "Probe /api/v1."
+	if err := validateIntentSummary(padded, true); err == nil {
+		t.Fatalf("expected whitespace-padded %d-rune summary to be rejected", len(padded))
+	}
+}

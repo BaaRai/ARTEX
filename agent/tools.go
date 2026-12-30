@@ -2482,7 +2482,7 @@ func validateIntentSummary(summary string, coverageEnabled bool) error {
 	if trimmed == "" {
 		return fmt.Errorf("summary must not be empty")
 	}
-	if n := utf8.RuneCountInString(trimmed); n > defaultMaxIntentSummaryRunes {
+	if n := utf8.RuneCountInString(summary); n > defaultMaxIntentSummaryRunes {
 		return fmt.Errorf("intent summary is too long (%d chars, max %d); condense it to one concise direction sentence or split it into separate intents", n, defaultMaxIntentSummaryRunes)
 	}
 	if !coverageEnabled {
