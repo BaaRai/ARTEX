@@ -2739,6 +2739,41 @@ var wrapperSpecs = map[string]wrapperSpec{
 		longArg:      strSet("date-prog"),
 		posBeforeCmd: 1, // TIMESTAMP
 	},
+	// gosu and su-exec drop to the user (and group) named by their
+	// user-spec positional and exec the command after it. Neither
+	// takes options of its own; gosu answers a leading -h or --help
+	// (and --version, handled with the long stop flags) by printing
+	// usage and running nothing.
+	"gosu": {
+		stopShort:    "h?",
+		posBeforeCmd: 1, // user-spec
+	},
+	"su-exec": {
+		posBeforeCmd: 1, // user-spec
+	},
+	// The daemontools chain utilities run the rest of their argv
+	// after changing the process state, the counterparts of the
+	// chpst modes above: setuidgid and envuidgid take an account
+	// positional, envdir a directory positional, softlimit only
+	// limit options, setlock a lock file positional after its
+	// mode flags, and pgrphack nothing at all.
+	"setuidgid": {
+		posBeforeCmd: 1, // account
+	},
+	"envuidgid": {
+		posBeforeCmd: 1, // account
+	},
+	"envdir": {
+		posBeforeCmd: 1, // directory
+	},
+	"softlimit": {
+		shortArg: "acdflmoprst",
+	},
+	"setlock": {
+		shortNoArg:   "nNxX",
+		posBeforeCmd: 1, // lock file
+	},
+	"pgrphack": {},
 }
 
 // runconContextOption resolves a runcon long-option name to the
