@@ -1314,16 +1314,27 @@ const oldShutdownRebootPattern = `\b(?:shutdown|reboot|halt|poweroff|init\s+[06]
 // payload values, and ordinary arguments do not match.
 var shutdownRebootPattern = shutdownRebootCommandRegex(true)
 
+// BuiltinShutdownRebootPattern returns the seeded "[built-in] Shutdown / reboot"
+// regex pattern for tests outside package db.
+func BuiltinShutdownRebootPattern() string { return shutdownRebootPattern }
+
+// BuiltinDestructiveSystemCommandsPattern returns the seeded "[built-in]
+// Destructive system commands" regex pattern for tests outside package db.
+func BuiltinDestructiveSystemCommandsPattern() string { return destructiveSystemCommandsPattern }
+
 // shutdownRebootCommandRegex builds a command-position-anchored pattern for
 // host power-control commands. When includeHaltPoweroffInit is true it covers
 // shutdown, reboot, halt, poweroff, and init 0/6 (the dedicated rule); when
 // false it covers shutdown and reboot (for destructiveSystemCommandsPattern).
 func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 	const (
-		ws     = `(?:\s|\\[nrt])`
-		sp     = ws + `+`
-		word   = `(?:[^\s"'\\;|&()<>` + "`" + `]|\\[^nrt])+`
-		dir    = `(?:/(?:usr/)?s?bin/)?`
+		ws   = `(?:\s|\\[nrt])`
+		sp   = ws + `+`
+		word = `(?:[^\s"'\\;|&()<>` + "`" + `]|\\[^nrt])+`
+		// Executable path prefix without ":" so normalized or relative binary
+		// paths (/sbin/../sbin/reboot, /usr/local/sbin/reboot, ./reboot) match
+		// while URL schemes (http://host/reboot) cannot match as a binary path.
+		dir    = `(?:[^\s"'\\;|&()<>:` + "`" + `]*/)?`
 		dash   = `-` + word
 		assign = `[a-zA-Z_][a-zA-Z0-9_]*=` + word + `?`
 	)
@@ -1339,19 +1350,26 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 	// true&reboot and true|reboot still match via the decoded AST view where
 	// every simple command is separated by "; ".
 	cmdPos := `(?:^|(?i:"(?:command|text|paste)")\s*:\s*"|;|&&|\\u0026\\u0026|\|\||\|(?:&|\\u0026)|(?:[|&]|\\u0026)` + sp + `|\r?\n|\\[nr]|\$\(|\(|` + "`" + `|\{` + sp + `|\b(?:then|do|else|elif)` + sp + `)`
+	optQuote := `(?:` + sp + `(?:\\?["'])?|(?:\\?["']))` + ws + `*`
 	wrappers := []string{
 		assign + sp,
 		dir + `(?:sudo|doas)` + opts(valued(`-[a-zA-Z]*[ugCDhprtTUR]`), valued(`--(?:user|group|chdir|host|prompt|role|type|other-user|chroot|close-from)`), dash, assign) + sp,
 		dir + `env` + opts(valued(`-[a-zA-Z]*[uC]`), valued(`--(?:unset|chdir)`), dash, assign) + sp,
 		dir + `exec` + opts(valued(`-a`), dash) + sp,
 		`command` + opts(`-p`) + sp,
+		`eval` + opts(`--`) + optQuote,
+		dir + `xargs` + opts(valued(`-[a-zA-Z]*[aAdEILnPs]`), valued(`--(?:arg-file|delimiter|eof|replace|max-lines|max-args|max-procs|max-chars)`), dash) + sp,
+		dir + `time` + opts(dash) + sp,
+		dir + `watch` + opts(valued(`-n`), valued(`--interval`), dash) + optQuote,
+		dir + `ionice` + opts(valued(`-[cn]`), dash) + sp,
 		dir + `(?:setsid|nohup)` + opts(dash) + sp,
 		dir + `busybox` + sp,
 		dir + `stdbuf` + opts(valued(`-[ioe]`), dash) + sp,
 		dir + `nice` + opts(valued(`-n`), dash) + sp,
 		dir + `timeout` + opts(valued(`-[ks]`), dash) + sp + `\d[\d.]*[smhd]?` + sp,
 		dir + `systemctl` + opts(valued(`-H`), valued(`--host`), dash) + sp,
-		dir + `(?:sh|bash|dash|ash|zsh|ksh)` + opts(valued(`[-+][a-zA-Z]*[oO]`), dash) + sp + `-[a-zA-Z]*c(?:` + sp + `(?:\\?["'])?|(?:\\?["']))` + ws + `*`,
+		dir + `(?:su|runuser)` + opts(valued(`-[a-zA-Z]*[ugs]`), valued(`--(?:user|group|shell)`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
+		dir + `(?:sh|bash|dash|ash|zsh|ksh)` + opts(valued(`[-+][a-zA-Z]*[oO]`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
 	}
 	wrap := `(?:` + strings.Join(wrappers, `|`) + `)*`
 	cmds := `(?:shutdown|reboot)`

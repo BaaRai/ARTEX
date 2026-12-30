@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestStatefulTargetGuardTableDriven(t *testing.T) {
@@ -2226,6 +2228,61 @@ func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
 			want:     []string{"127.0.0.1", "10.250.3.40"},
 			mutating: true,
 		},
+		{
+			// Attached empty expansion on a stripped short option can shift subsequent
+			// option boundaries (-d consumes -H, turning 10.250.3.41 into a URL).
+			cmd:      `EMPTY=; curl -d"$EMPTY" -H http://10.250.3.41/ http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Unquoted parameter expansion, brace expansion, and array expansion in a
+			// stripped option value can split into extra URL arguments at runtime.
+			cmd:      `BODY='x http://10.250.3.41/'; curl -d $BODY http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -d {a,http://10.250.3.41/} http://10.250.3.40/ | cat`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			cmd:      `ARR=(x http://10.250.3.41/); curl -d "${ARR[@]}" http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Config heredoc inside adb shell must remain intact even when headers are filtered.
+			cmd:      "adb shell \"curl -K - -H 'X-Test: value' <<'EOF'\nurl=http://10.250.3.41/\nrequest=POST\nEOF\"",
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
+		{
+			// Non-body stdin consumers such as curl --variable ...@- must preserve heredocs.
+			cmd:      "curl --variable u@- --expand-url '{{u:trim}}' --data-binary @- <<'EOF'\nhttp://10.250.3.41/\nEOF",
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
+		{
+			// Destination variables passed through exec wrappers must stay live when the
+			// child curl command only filters body/header options.
+			cmd:      `U='http://10.250.3.41/'; find . -maxdepth 0 -exec sh -c "curl -d x '$U'" \;`,
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `U='http://10.250.3.41/'; find . -maxdepth 0 -exec curl -H 'X-Test: 1' "$U" \;`,
+			want:     []string{"10.250.3.41"},
+			mutating: false,
+		},
+		{
+			// eval with outer-expanded destination variable and live curl keeps U even
+			// after an earlier skipped preview on the same variable.
+			cmd:      `U='http://10.250.3.41/'; http --offline "$U" name=test; eval "curl -d x '$U'"`,
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
 	}
 	for _, tc := range mustKeepBoth {
 		hosts, mutating := classify(tc.cmd)
@@ -2247,6 +2304,32 @@ func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
 		}
 	}
 
+	// Verify missing baseline blocks for the preserved destination hosts above.
+	for _, cmd := range []string{
+		"adb shell \"curl -K - -H 'X-Test: value' <<'EOF'\nurl=http://10.250.3.41/\nrequest=POST\nEOF\"",
+		"curl --variable u@- --expand-url '{{u:trim}}' --data-binary @- <<'EOF'\nhttp://10.250.3.41/\nEOF",
+		`U='http://10.250.3.41/'; find . -maxdepth 0 -exec sh -c "curl -d x '$U'" \;`,
+	} {
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil ||
+			!strings.Contains(err.Error(), "10.250.3.41") {
+			t.Errorf("%s: expected pre-mutation baseline block for 10.250.3.41, got %v", cmd, err)
+		}
+	}
+
+	// Verify read-only find -exec curl records the baseline for its destination variable.
+	{
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": `U='http://10.250.3.41/'; find . -maxdepth 0 -exec curl -H 'X-Test: 1' "$U" \;`})
+		RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+		if !g.HasBaseline("task-1", "10.250.3.41") {
+			t.Fatal("read-only find -exec curl did not record baseline for 10.250.3.41")
+		}
+	}
+
 	// Verify ExtractTargets (target-gate scope enforcement) is NOT weakened for
 	// Host headers or piped commands.
 	raw, _ := json.Marshal(map[string]string{
@@ -2258,5 +2341,80 @@ func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
 	}
 	if !tgHosts["10.250.3.40"] || !tgHosts["127.0.0.1"] {
 		t.Fatalf("ExtractTargets scope behavior changed unexpectedly: got %v", tgHosts)
+	}
+}
+
+// TestInterceptorMatchShutdownRebootAnchoring exercises the real seeded
+// shutdown/reboot and destructive-system-command rules end-to-end through
+// Interceptor.Match (covering both raw and AST-decoded Bash subjects).
+func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
+	t.Parallel()
+	rules := []db.InterceptRule{
+		{
+			ID:          1,
+			Name:        "[built-in] Shutdown / reboot",
+			Enabled:     true,
+			Priority:    100,
+			MatchTarget: "tool_input",
+			MatchType:   "regex",
+			Pattern:     db.BuiltinShutdownRebootPattern(),
+			Action:      "deny",
+		},
+		{
+			ID:          2,
+			Name:        "[built-in] Destructive system commands",
+			Enabled:     true,
+			Priority:    100,
+			MatchTarget: "tool_input",
+			MatchType:   "regex",
+			Pattern:     db.BuiltinDestructiveSystemCommandsPattern(),
+			Action:      "deny",
+		},
+	}
+
+	for _, r := range rules {
+		if needles := extractRegexNeedles(r.Pattern); len(needles) == 0 {
+			t.Fatalf("%s lost regex prefilter needles", r.Name)
+		}
+		ic := New(nil)
+		ic.SetRulesForTest([]db.InterceptRule{r})
+
+		mustDeny := []string{
+			`reboot`,
+			`shutdown -h now`,
+			`eval reboot`,
+			`eval 'sudo /sbin/shutdown -h now'`,
+			`xargs reboot`,
+			`echo x | xargs -r /sbin/reboot`,
+			`/sbin/../sbin/reboot`,
+			`r''eboot`,
+			`true&reboot`,
+			`true|reboot`,
+			`sudo systemctl reboot`,
+			`bash -c 'reboot'`,
+		}
+		for _, cmd := range mustDeny {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			dec, ok := ic.Match("Bash", raw)
+			if !ok || dec.Action != "deny" {
+				t.Errorf("%s missed Bash command %q: ok=%v action=%q", r.Name, cmd, ok, dec.Action)
+			}
+		}
+
+		mustAllow := []string{
+			`curl -s -X POST http://10.250.3.40/wifi_chipset/reboot`,
+			`curl -s -X POST http://10.250.3.40/api -d '{"action":"reboot"}'`,
+			`curl -s 'http://10.250.3.40/api?a=1&reboot=true'`,
+			`for k in reboot reset; do echo $k; done`,
+			`grep -E 'shutdown|reboot' /var/log/syslog`,
+			`eval 'curl http://10.250.3.40/wifi_chipset/reboot'`,
+			`xargs -I{} curl http://10.250.3.40/{}/reboot`,
+		}
+		for _, cmd := range mustAllow {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			if dec, ok := ic.Match("Bash", raw); ok {
+				t.Errorf("%s falsely matched Bash command %q: %+v", r.Name, cmd, dec)
+			}
+		}
 	}
 }
