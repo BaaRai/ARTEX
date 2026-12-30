@@ -1251,6 +1251,18 @@ def build_site_profile(
         ports = list(open_ports)
         _save("open_services", {"count": len(ports), "items": ports},
               f"{len(ports)} open services on {target}")
+    # Server / service versions gathered in one place ("what software, which version").
+    sw: dict[str, Any] = {"web_server": "", "powered_by": "", "services": []}
+    if reply is not None:
+        rh = {str(k).lower(): str(v) for k, v in (reply.get("headers") or {}).items()}
+        sw["web_server"] = rh.get("server", "")
+        sw["powered_by"] = rh.get("x-powered-by", "")
+    for p in (open_ports or []):
+        ver = " ".join(str(p.get(k, "")) for k in ("product", "version", "extrainfo") if p.get(k)).strip()
+        if p.get("service") or ver:
+            sw["services"].append({"port": p.get("port"), "service": p.get("service", ""), "version": ver})
+    if sw["web_server"] or sw["powered_by"] or sw["services"]:
+        _save("software_versions", sw, f"Server and service versions for {target}")
     if osint:
         _save("osint", osint, f"Public-source OSINT for {target}")
 
@@ -1305,6 +1317,8 @@ def render_profile_md(profile: dict[str, Any]) -> str:
             summ = f"subnet {data.get('subnet', '') or '-'}, {data.get('organisation', '') or data.get('network_name', '')}"
         elif name == "legal_entity":
             summ = f"{data.get('legal_name', '') or '-'}" + (f", CIN {data['cin']}" if data.get("cin") else "")
+        elif name == "software_versions":
+            summ = f"server {data.get('web_server', '') or '-'}, {len(data.get('services', []))} services"
         else:
             summ = "saved"
         lines.append(f"| {name} | {node.get('evidence_id', '')} | {summ} |")

@@ -298,6 +298,8 @@ def test_build_site_profile_all_categories_evidence_backed():
     )
     assert profile["all_categories_have_evidence"]
     assert profile["category_count"] >= 7
+    assert "software_versions" in profile["categories"]
+    assert "nginx" in profile["categories"]["software_versions"]["data"]["web_server"]
     # Missing safety headers and the insecure cookie became evidence-linked gaps.
     assert profile["security_gaps"]
     assert all(g["evidence_id"] for g in profile["security_gaps"])
