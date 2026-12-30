@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -25,6 +26,11 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 	}
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
+
+// browserTaskSandboxInfo loads a task's sandbox scope and deny rules. It is a
+// variable so tests can exercise sandbox-required browser proxy policy without
+// requiring PostgreSQL.
+var browserTaskSandboxInfo = taskSandboxRunInfoCheckedContext
 
 // browserResolveAllowedTarget resolves host once and refuses any answer that is
 // loopback, unspecified, link-local, multicast, metadata or otherwise local.
@@ -51,39 +57,137 @@ func browserResolveAllowedTarget(ctx context.Context, host string, gateways brow
 	return out, nil
 }
 
-// browserProxyForTask returns a browser proxy listener dedicated to one task,
-// or nil when traffic capture is off (the browser then keeps its normal proxy
-// configuration). It fails closed when the recording proxy is available but
-// the listener cannot be created.
+// browserProxyForTask returns a browser proxy listener dedicated to one task.
+// When traffic capture is on, it pins connections through the recording proxy.
+// When ARTEX_SANDBOX=required and traffic capture is off, it still starts a
+// policy-only (non-recording) BrowserProxy enforcing browserTaskPinDial so
+// Chromium cannot bypass connect-time egress checks. Outside required sandbox
+// mode with capture off, it returns nil so the browser keeps its normal proxy
+// configuration.
 func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, error) {
-	if s == nil || s.m == nil || s.m.traffic == nil || !s.m.TrafficEnabled() {
+	sandboxReq := agent.SandboxRequired()
+	if s == nil || s.m == nil {
+		if sandboxReq {
+			return nil, errors.New("task manager unavailable for sandbox browser proxy")
+		}
 		return nil, nil
 	}
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || taskID == "0" {
+		if sandboxReq {
+			return nil, fmt.Errorf("sandbox browser proxy requires a valid task id (got %q)", taskID)
+		}
 		return nil, nil
 	}
-	bp, err := traffic.StartBrowserProxy(traffic.BrowserProxyConfig{
-		Traffic:     s.m.traffic,
-		TaskID:      taskID,
-		Dial:        s.m.browserTaskPinDial(taskID),
-		NoiseFilter: s.m.browserTaskNoiseFilter(taskID),
+	captureOn := s.m.traffic != nil && s.m.TrafficEnabled()
+	if !captureOn && !sandboxReq {
+		return nil, nil
+	}
+	cfg := traffic.BrowserProxyConfig{
+		TaskID:             taskID,
+		Dial:               s.m.browserTaskPinDial(taskID),
+		NoiseFilterContext: s.m.browserTaskNoiseFilter(taskID),
 		// Direct Chromium rejects userinfo in --proxy-server; it authenticates
 		// by reaching this task-dedicated loopback listener on its bare URL.
 		AllowUnauthenticated: true,
-	})
+	}
+	if captureOn {
+		cfg.Traffic = s.m.traffic
+	} else {
+		if gp := strings.TrimSpace(s.m.GlobalProxy()); gp != "" {
+			if _, err := traffic.ProxyDialer(gp); err != nil {
+				return nil, fmt.Errorf("browser global egress proxy: %w", err)
+			}
+		}
+		cfg.UpstreamOpen = s.m.browserPolicyUpstreamOpen()
+	}
+	bp, err := traffic.StartBrowserProxy(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return bp, nil
 }
 
+// browserPolicyUpstreamOpen returns a policy-only BrowserProxy upstream dialer
+// that resolves the current global egress proxy for each new connection.
+// Task destination checks and IP pinning run in browserTaskPinDial before this
+// callback is invoked, so every upstream proxy or direct dial still targets
+// only a validated pinned IP address.
+func (m *Manager) browserPolicyUpstreamOpen() traffic.DialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		gp := strings.TrimSpace(m.GlobalProxy())
+		if gp == "" {
+			d := &net.Dialer{}
+			return d.DialContext(ctx, network, addr)
+		}
+		open, err := traffic.ProxyDialer(gp)
+		if err != nil {
+			return nil, fmt.Errorf("browser global egress proxy: %w", err)
+		}
+		return open(ctx, network, addr)
+	}
+}
+
+func parseRetestTaskID(taskID string) (int64, bool) {
+	raw, ok := strings.CutPrefix(strings.TrimSpace(taskID), "retest-")
+	if !ok || raw == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+		return 0, false
+	}
+	return id, true
+}
+
+func (m *Manager) browserRetestDialContext(ctx context.Context, convID int64, taskID string) (srcTaskID string, scope intercept.TargetScope, err error) {
+	if m == nil || m.pg == nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: task store unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	retest, err := m.pg.FindingRetestForConversation(ctx, convID)
+	if err != nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: load retest %s: %w", taskID, err)
+	}
+	if retest == nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: retest %s not found", taskID)
+	}
+	finding, err := m.pg.GetFindingContext(ctx, retest.FindingID)
+	if err != nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: load retest finding: %w", err)
+	}
+	if finding == nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: retest finding not found")
+	}
+	conv, err := m.pg.GetConversationContext(ctx, convID)
+	if err != nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: load retest conversation: %w", err)
+	}
+	if conv == nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: retest conversation not found")
+	}
+	if finding.TaskID != nil && *finding.TaskID > 0 {
+		srcTaskID = strconv.FormatInt(*finding.TaskID, 10)
+	}
+	gate := conv.TargetGate
+	turbo := conv.Turbo
+	scope = intercept.TargetScope{
+		ConversationID: convID,
+		Enabled:        func() bool { return gate },
+		Turbo:          func() bool { return turbo },
+		Interceptor:    m.interceptor,
+	}
+	return srcTaskID, scope, nil
+}
+
 // browserTaskPinDial is the upstream policy decision for every target a
-// task's browser opens through the recording proxy. It applies the task's
-// sandbox egress policy when ARTEX_SANDBOX=required and the task TargetGate
-// for every browser hop, and refuses localhost/platform/LLM hosts outright so
-// a rendered SPA request, XHR or WebSocket handshake cannot reach panel-local
-// services or an LLM gateway.
+// task's (or finding retest's) browser opens through the recording proxy. It
+// applies the task's sandbox egress policy when ARTEX_SANDBOX=required and the
+// task/conversation TargetGate for every browser hop, and refuses
+// localhost/platform/LLM hosts outright so a rendered SPA request, XHR or
+// WebSocket handshake cannot reach panel-local services or an LLM gateway.
 func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 	taskID = strings.TrimSpace(taskID)
 	return func(ctx context.Context, network, target string, open traffic.DialFunc) (net.Conn, error) {
@@ -108,18 +212,37 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		if browserHardDeniedHostName(host) || gateways.matchesHost(host) {
 			return nil, fmt.Errorf("browser egress denied: %s is a local or platform host", host)
 		}
-		task, ok := m.Task(taskID)
-		if !ok || task == nil {
-			return nil, fmt.Errorf("browser egress denied: task %s not found", taskID)
+		var (
+			scopeTaskID string
+			scope       intercept.TargetScope
+		)
+		if convID, isRetest := parseRetestTaskID(taskID); isRetest {
+			scopeTaskID, scope, err = m.browserRetestDialContext(ctx, convID, taskID)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			task, ok := m.Task(taskID)
+			if !ok || task == nil {
+				return nil, fmt.Errorf("browser egress denied: task %s not found", taskID)
+			}
+			scopeTaskID = taskID
+			scope = task.targetScope(0)
 		}
 		var pinnedIPs []netip.Addr
 		if agent.SandboxRequired() {
-			info, err := taskSandboxRunInfoChecked(m.pg, m.dir, taskID)
-			if err != nil {
-				return nil, fmt.Errorf("browser egress denied: %w", err)
+			var info agent.SandboxRunInfo
+			if scopeTaskID != "" {
+				info, err = browserTaskSandboxInfo(ctx, m.pg, m.dir, scopeTaskID)
+				if err != nil {
+					return nil, fmt.Errorf("browser egress denied: %w", err)
+				}
+			} else {
+				info = agent.SandboxRunInfo{TaskID: taskID}
 			}
 			sbCtx := agent.WithSandboxRunInfo(ctx, info)
 			pol := agent.SandboxEgressPolicy(sbCtx)
+			pol.Resolver = browserLookupNetIP
 			pinnedIP, err := pol.Check(sbCtx, host, port, "browser")
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
@@ -149,7 +272,6 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		// A browser connection cannot block for the tool-call wait bound: gate
 		// checks still open/reference the approval request, and fail fast so
 		// navigation/XHR retries after the operator decides.
-		scope := task.targetScope(0)
 		gateCtx := intercept.WithTargetScope(ctx, scope)
 		tried := make(map[netip.Addr]bool, len(pinnedIPs))
 		openDial := func(dctx context.Context, network, _ string) (net.Conn, error) {
@@ -174,21 +296,36 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 	}
 }
 
-func (m *Manager) browserTaskNoiseFilter(taskID string) func(host, path string) bool {
-	return func(host, path string) bool {
-		if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(host), "."), "www.google.com") && path == "" &&
-			m.browserTaskScopeAllowsHost(taskID, host) {
-			return false
+func (m *Manager) browserTaskNoiseFilter(taskID string) func(ctx context.Context, host, path string) bool {
+	return func(ctx context.Context, host, path string) bool {
+		if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(host), "."), "www.google.com") && path == "" {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			scopeTaskID := taskID
+			if convID, isRetest := parseRetestTaskID(taskID); isRetest {
+				scopeTaskID = ""
+				if m != nil && m.pg != nil {
+					if r, err := m.pg.FindingRetestForConversation(ctx, convID); err == nil && r != nil {
+						if f, err := m.pg.GetFindingContext(ctx, r.FindingID); err == nil && f != nil && f.TaskID != nil && *f.TaskID > 0 {
+							scopeTaskID = strconv.FormatInt(*f.TaskID, 10)
+						}
+					}
+				}
+			}
+			if scopeTaskID != "" && m.browserTaskScopeAllowsHost(ctx, scopeTaskID, host) {
+				return false
+			}
 		}
 		return traffic.IsChromiumBackgroundNoise(host, path)
 	}
 }
 
-func (m *Manager) browserTaskScopeAllowsHost(taskID, host string) bool {
+func (m *Manager) browserTaskScopeAllowsHost(ctx context.Context, taskID, host string) bool {
 	if m == nil {
 		return false
 	}
-	info, err := taskSandboxRunInfoChecked(m.pg, m.dir, strings.TrimSpace(taskID))
+	info, err := browserTaskSandboxInfo(ctx, m.pg, m.dir, strings.TrimSpace(taskID))
 	if err != nil {
 		return false
 	}
@@ -196,7 +333,7 @@ func (m *Manager) browserTaskScopeAllowsHost(taskID, host string) bool {
 	if err != nil {
 		return false
 	}
-	return pol.HostInScope(host)
+	return pol.HostInAnyPortScope(host)
 }
 
 func browserHostFromEndpoint(raw string) string {
@@ -299,7 +436,10 @@ func (g browserGatewaySet) containsAddr(ip netip.Addr) bool {
 	return false
 }
 
-func browserGatewayHosts(m *Manager) ([]string, error) {
+func browserGatewayHosts(ctx context.Context, m *Manager) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var hosts []string
 	seen := map[string]bool{}
 	add := func(raw string) {
@@ -309,7 +449,7 @@ func browserGatewayHosts(m *Manager) ([]string, error) {
 		}
 	}
 	if m != nil && m.pg != nil {
-		profiles, err := m.pg.ListProfiles()
+		profiles, err := m.pg.ListProfilesContext(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -325,12 +465,12 @@ func browserGatewayHosts(m *Manager) ([]string, error) {
 
 func (m *Manager) browserGatewaySet(ctx context.Context) (browserGatewaySet, error) {
 	set := browserGatewaySet{hosts: map[string]bool{}, ips: map[netip.Addr]bool{}}
-	hosts, err := browserGatewayHosts(m)
-	if err != nil {
-		return set, err
-	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	hosts, err := browserGatewayHosts(ctx, m)
+	if err != nil {
+		return set, err
 	}
 	for _, raw := range hosts {
 		h, ip, isIP := normalizeBrowserHostOrIP(raw)
@@ -407,7 +547,7 @@ func (m *Manager) browserHardDeniedHost(host string) bool {
 	if browserHardDeniedHostName(host) {
 		return true
 	}
-	hosts, err := browserGatewayHosts(m)
+	hosts, err := browserGatewayHosts(context.Background(), m)
 	if err != nil {
 		// Fail closed: without the profile list the LLM gateway hosts
 		// cannot be excluded from browser egress.

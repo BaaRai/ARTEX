@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -52,6 +53,7 @@ func bashLoopHooksFrom(ctx context.Context) (BashLoopHooks, bool) {
 type bashSandboxExecMeta struct {
 	callToken string
 	execID    string
+	tunnels   *[]sandbox.Tunnel // the tunnels of the task from now on (routePivots)
 }
 
 type bashSandboxExecMetaKey struct{}
@@ -106,6 +108,9 @@ func isBashProxyEnvVar(name string) bool {
 func bashLoopTaskID(ctx context.Context) string {
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.TrimSpace(info.TaskID) != "" {
 		return strings.TrimSpace(info.TaskID)
+	}
+	if id := TrafficTaskIDFrom(ctx); id != "" {
+		return id
 	}
 	if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
 		return strconv.FormatInt(ri.TaskID, 10)

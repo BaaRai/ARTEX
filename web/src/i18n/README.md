@@ -9,7 +9,8 @@ actions and literal command/API examples intact when adding translations.
 
 The registered locales are English (`en`), Turkish (`tr`), Spanish (`es`), French
 (`fr`), Indonesian (`id`), Brazilian Portuguese (`pt-BR`), Simplified Chinese
-(`zh-CN`), Traditional Chinese (Taiwan, `zh-TW`) and Vietnamese (`vi`). The Preferences language control renders
+(`zh-CN`), Traditional Chinese (Taiwan, `zh-TW`), Vietnamese (`vi`) and German
+(`de`). The Preferences language control renders
 `LOCALES` directly. A saved
 `artex.locale` browser preference takes priority over browser language detection;
 otherwise an exact language tag, then its base language, is matched. Chinese tags
@@ -20,12 +21,15 @@ the preference and reloads the page, following the existing module-level design.
 
 Each dictionary is a separate file, and the browser downloads only the active one.
 `index.ts` waits for it before any module that calls `t()` runs, so module
-constants are translated too. English needs no dictionary. If the download fails,
-the UI stays in English until the next page load.
+constants are translated too. English needs no dictionary. The HTML attributes
+`lang` and `dir` reflect the active locale and its writing direction. If the
+dictionary fails to load, the UI falls back to English (`lang="en"`, `dir="ltr"`)
+until the next page load.
 
 To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES`,
-`DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Date/number formatting uses
-`intlLocale`, and the HTML `lang` attribute follows the selected locale.
+`DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Set its writing direction in
+`DIRECTIONS` to `ltr` (left to right) or `rtl` (right to left). Date and number
+formatting uses `intlLocale`.
 
 Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
 checker covers every locale, checks literal call sites, requires matching keys
@@ -44,4 +48,9 @@ security practitioners use. It has the same interface-only scope.
 
 The Spanish dictionary was translated from the English source keys, using the
 neutral international Spanish used in security and IT tooling. It has the same
+interface-only scope.
+
+The German dictionary was translated from the English source keys and follows the
+terminology of the German documentation (`README.de.md`, `INSTALL.de.md`,
+`CONTRIBUTING.de.md`), including the informal du address. It has the same
 interface-only scope.

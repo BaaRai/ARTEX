@@ -21,6 +21,8 @@ type Input struct {
 	Findings    []*db.Node
 	Coverage    *db.CoverageLedger // nil when the task's coverage feature is off
 
+	Residual *db.CoverageResidual // the open cells of a coverage-mode task, nil otherwise
+
 	// Quality carries the standalone findings-row data (poe level, verification
 	// state, the two attestations, both evidence versions and the reporter-written
 	// body) keyed by finding node id, from the report's single quality lookup. The
@@ -39,28 +41,30 @@ type Input struct {
 const reportMaxGaps = 200
 
 type findingView struct {
-	VulnClass string
-	Name      string
-	Severity  string
-	Summary   string
-	PoC       string
-	Status    string  // triage label mirrored onto the node ("" when never triaged)
-	Q         Quality // proof-strength fields grafted from the standalone row
+	VulnClass  string
+	CVSSVector string // from the node payload; the standalone row (Q) wins when present
+	Name       string
+	Severity   string
+	Summary    string
+	PoC        string
+	Status     string  // triage label mirrored onto the node ("" when never triaged)
+	Q          Quality // proof-strength fields grafted from the standalone row
 }
 
 func parseFinding(n *db.Node) findingView {
 	var p struct {
-		VulnClass string `json:"vulnclass"`
-		Name      string `json:"name"`
-		Severity  string `json:"severity"`
-		Summary   string `json:"summary"`
-		Status    string `json:"status"`
-		Evidence  struct {
+		VulnClass  string `json:"vulnclass"`
+		CVSSVector string `json:"cvss_vector"`
+		Name       string `json:"name"`
+		Severity   string `json:"severity"`
+		Summary    string `json:"summary"`
+		Status     string `json:"status"`
+		Evidence   struct {
 			PoC string `json:"poc"`
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
+	return findingView{VulnClass: p.VulnClass, CVSSVector: p.CVSSVector, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
 }
 
 var severities = [...]string{"Critical", "High", "Medium", "Low"}
@@ -275,7 +279,13 @@ func Markdown(in Input) string {
 			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), name))
 			writeFindingSummary(&b, name, f.Summary, false)
-			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
+			fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "Not recorded"))
+			vector := f.CVSSVector
+			if !f.Q.Missing && !f.Q.Unavailable {
+				vector = f.Q.CVSSVector
+			}
+			writeCVSSLine(&b, vector, f.Severity)
+			b.WriteString("\n")
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.
@@ -299,8 +309,46 @@ func Markdown(in Input) string {
 		}
 		b.WriteString("\n")
 	}
+	writeResidual(&b, in.Residual)
 
 	return b.String()
+}
+
+// writeResidual lists what a coverage-mode task did not cover and why, so that a
+// finished task never reads as a fully tested one.
+func writeResidual(b *strings.Builder, r *db.CoverageResidual) {
+	if r == nil || len(r.Cells) == 0 && !r.Omitted {
+		return
+	}
+	b.WriteString("## Untested surface\n\n")
+	if !r.Finished {
+		b.WriteString("_The task has not ended: these cells are open so far._\n\n")
+	}
+	for _, d := range []struct{ name, means string }{
+		{db.DispositionBlockedMissingAuth, "needs an account or a session that the task did not have"},
+		{db.DispositionUntestedAtFinish, "not tested; not clean"},
+	} {
+		if n := r.Counts[d.name]; n > 0 {
+			fmt.Fprintf(b, "- **%s**: %d (%s)\n", d.name, n, d.means)
+		}
+	}
+	if r.Late > 0 {
+		fmt.Fprintf(b, "- Found after coverage epoch %d was frozen: %d\n", r.Epoch, r.Late)
+	}
+	if r.Omitted {
+		b.WriteString("- More candidates were found than the frontier can hold: this list is not complete.\n")
+	}
+	b.WriteString("\n")
+	for i, c := range r.Cells {
+		if i == db.MaxFrontierCellsPerTask {
+			fmt.Fprintf(b, "- and %d more (capped at %d)\n", len(r.Cells)-db.MaxFrontierCellsPerTask, db.MaxFrontierCellsPerTask)
+			break
+		}
+		fmt.Fprintf(b, "- %s: %s\n", c.Disposition, c.FrontierCell)
+	}
+	if len(r.Cells) > 0 {
+		b.WriteString("\n")
+	}
 }
 
 func nz(s, d string) string {

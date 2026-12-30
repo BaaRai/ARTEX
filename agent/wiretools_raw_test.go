@@ -27,6 +27,7 @@ func (f *fakeTransportRecorder) ObserveTransportError(taskID, method, rawURL str
 }
 
 func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
 }
 
 func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -113,8 +115,7 @@ func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		data, _ := io.ReadAll(conn)
+		data := readSent(conn)
 		received <- data
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 	}()
@@ -138,6 +139,7 @@ func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
 }
 
 func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	requests := make([]map[string]any, 5)
@@ -155,6 +157,7 @@ func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
 }
 
 func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
@@ -171,6 +174,7 @@ func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
 }
 
 func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
@@ -190,6 +194,7 @@ func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
 }
 
 func TestRecordingWireURLUsesRawTargetPath(t *testing.T) {
+	t.Parallel()
 	req := wire.RawHTTPRequest{
 		URL:     "http://app.example.test:8080/declared",
 		RawWire: []byte("POST /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
@@ -259,5 +264,55 @@ func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {
 	}
 	if len(rec.transport) != 1 || !strings.HasPrefix(rec.transport[0], "7|GET|http://"+addr+"/down") {
 		t.Fatalf("transport notifications = %v", rec.transport)
+	}
+}
+
+func TestWireURLPreservesAbsoluteFormPathWithoutQuery(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		raw  string
+		want string
+	}{
+		"abs without query": {
+			raw:  "POST https://target.example/api/login HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/api/login",
+		},
+		"abs with query": {
+			raw:  "POST https://target.example/api/login?next=/home HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/api/login?next=/home",
+		},
+		"abs keeps authorized origin": {
+			raw:  "POST http://other.example/api/login HTTP/1.1\r\nHost: other.example\r\n\r\n",
+			want: "https://target.example/api/login",
+		},
+		"asterisk form keeps declared url": {
+			raw:  "OPTIONS * HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/",
+		},
+		"connect authority keeps declared url": {
+			raw:  "CONNECT target.example:443 HTTP/1.1\r\nHost: target.example:443\r\n\r\n",
+			want: "https://target.example/",
+		},
+		"abs without path or query keeps declared url": {
+			raw:  "GET https://target.example HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := wire.RawHTTPRequest{
+				URL:     "https://target.example/",
+				RawWire: []byte(tc.raw),
+			}
+			head, _, _, err := req.BuildRequest()
+			if err != nil {
+				head = []byte(tc.raw)
+			}
+			if got := recordingWireURL(req, head); got != tc.want {
+				t.Errorf("recordingWireURL = %q, want %q", got, tc.want)
+			}
+			if got := wireLoginURL(req, head); got != tc.want {
+				t.Errorf("wireLoginURL = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

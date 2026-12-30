@@ -11,6 +11,7 @@ import (
 )
 
 func TestActivityOutboxKeepsDetail(t *testing.T) {
+	t.Parallel()
 	in := Activity{Worker: "worker", Kind: "tool_result", Summary: "done", Detail: "full body", IsError: true}
 	raw, err := marshalActivity(in)
 	if err != nil {
@@ -170,7 +171,7 @@ func testConcurrentOutboxReplay(t *testing.T, unavailableNode bool) {
 		t.Cleanup(func() { _ = conn.Close() })
 		done := make(chan result, 1)
 		go func() {
-			n, err := (&DB{conn}).Exploration(expID).FlushActivityOutbox()
+			n, err := (&DB{DB: conn}).Exploration(expID).FlushActivityOutbox()
 			done <- result{n, err}
 		}()
 		return done
@@ -280,7 +281,7 @@ func TestFlushActivityOutboxDeadlineLeavesContendedRowQueued(t *testing.T) {
 	done := make(chan result, 1)
 	started := time.Now()
 	go func() {
-		n, err := (&DB{conn}).Exploration(expID).FlushActivityOutboxContext(ctx)
+		n, err := (&DB{DB: conn}).Exploration(expID).FlushActivityOutboxContext(ctx)
 		done <- result{n, err}
 	}()
 	// Half the deadline leaves room for the wait itself; reaching it later would

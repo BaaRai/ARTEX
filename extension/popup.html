@@ -1,40 +1,77 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
+  <title>ARTEX Traffic Capture</title>
   <style>
-    body { font: 13px system-ui, sans-serif; width: 320px; margin: 0; padding: 12px; }
-    h1 { font-size: 14px; margin: 0 0 10px; }
-    label { display: block; margin: 8px 0 2px; color: #444; }
-    input { width: 100%; box-sizing: border-box; padding: 5px; }
-    button { margin-top: 10px; padding: 6px 12px; cursor: pointer; }
-    #start { background: #1d4ed8; color: #fff; border: 0; border-radius: 4px; }
-    #stop { background: #eee; border: 1px solid #ccc; border-radius: 4px; }
-    #status { margin-top: 10px; line-height: 1.5; color: #333; }
-    #error { color: #b91c1c; white-space: pre-wrap; }
-    .muted { color: #777; font-size: 11px; margin-top: 10px; line-height: 1.4; }
+    body { font: 13px system-ui, sans-serif; width: 350px; margin: 0; padding: 12px; color: #1f2937; }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    h1 { font-size: 14px; margin: 0; }
+    .badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+    .badge-normal { background: #dbeafe; color: #1e40af; }
+    .badge-incognito { background: #312e81; color: #e0e7ff; }
+    label { display: block; margin: 8px 0 2px; color: #444; font-size: 12px; }
+    input { width: 100%; box-sizing: border-box; padding: 5px 6px; border: 1px solid #cbd5e1; border-radius: 4px; }
+    label.check { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; color: #334155; }
+    label.check input { width: auto; margin-top: 2px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    button { padding: 6px 10px; cursor: pointer; border-radius: 4px; font-size: 12px; }
+    #save, #flush, #retryDebugger { background: #f8fafc; border: 1px solid #cbd5e1; color: #1f2937; }
+    #start { background: #1d4ed8; color: #fff; border: 0; }
+    #stop { background: #eee; border: 1px solid #ccc; }
+    #retryDebugger[hidden] { display: none; }
+    #status { margin-top: 10px; line-height: 1.5; color: #1f2937; white-space: pre-line; font-size: 12px; }
+    #jarsSummary { margin-top: 6px; padding: 6px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; font-size: 11px; line-height: 1.45; color: #334155; }
+    #jarsSummary[hidden] { display: none; }
+    #notice { margin-top: 6px; font-size: 11px; color: #92400e; white-space: pre-wrap; }
+    #error { margin-top: 6px; color: #b91c1c; white-space: pre-wrap; font-size: 12px; }
+    .muted { color: #64748b; font-size: 11px; margin-top: 10px; line-height: 1.45; }
   </style>
 </head>
 <body>
-  <h1>ARTEX Traffic Capture</h1>
+  <div class="header">
+    <h1>ARTEX Traffic Capture</h1>
+    <span id="jarBadge" class="badge badge-normal">Normal window</span>
+  </div>
 
   <label for="serverUrl">ARTEX URL</label>
   <input id="serverUrl" placeholder="http://localhost:8787" />
   <label for="token">Token</label>
   <input id="token" type="password" placeholder="ARTEX JWT (localStorage artex_token)" />
+  <label for="accountLabel">Account label (e.g. account_a, admin, customer)</label>
+  <input id="accountLabel" placeholder="account_a" maxlength="24" />
+  <label for="allowedHosts">Allowed hosts (optional; defaults to active tab host)</label>
+  <input id="allowedHosts" placeholder="e.g. app.example.com, *.api.example.com" />
 
-  <button id="save">Save settings</button>
-  <button id="start">Start capture</button>
-  <button id="stop">Stop</button>
-  <button id="flush">Flush now</button>
+  <label class="check">
+    <input id="syncSession" type="checkbox" checked />
+    <span>Sync live browser session for AuthMatrix (RAM-only)</span>
+  </label>
+  <label class="check">
+    <input id="redactHeaders" type="checkbox" />
+    <span>Redact Authorization / Cookie / Set-Cookie in recorded traffic</span>
+  </label>
+
+  <div class="actions">
+    <button id="save">Save settings</button>
+    <button id="start">Start capture</button>
+    <button id="stop">Stop</button>
+    <button id="flush">Flush now</button>
+    <button id="retryDebugger" hidden>Retry debugger</button>
+  </div>
 
   <div id="status"></div>
-  <div id="error"></div>
+  <div id="jarsSummary" hidden></div>
+  <div id="notice"></div>
+  <div id="error" role="alert"></div>
 
   <p class="muted">
-    Start on the tab you are browsing, log in and use the app normally;
-    captured text requests/responses land in your local ARTEX traffic store
-    (Traffic page) as evidence. Stop when done. Binary bodies (images, fonts)
+    For two-account testing, enable <strong>Allow in Incognito</strong> in
+    <code>chrome://extensions</code>, open an Incognito window for your second
+    account (<code>account_b</code>), and start capture in both windows.
+    Scoped cookies and auth/CSRF headers stay RAM-only on the ARTEX server and
+    are revoked on Stop. Remote ARTEX URLs require <code>https://</code>
+    (plain <code>http://</code> is allowed for loopback only). Binary bodies
     are skipped.
   </p>
 

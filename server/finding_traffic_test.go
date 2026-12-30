@@ -35,6 +35,7 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	task, err := m.CreateTask("traffic evidence API", "local evidence", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -519,6 +520,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 }
 
 func TestFindingsZipLongNonASCIINameStaysUTF8(t *testing.T) {
+	t.Parallel()
 	f := &db.DBFinding{ID: 7, Severity: "high", Name: strings.Repeat("跨站脚本", 12)}
 	var buf bytes.Buffer
 	if err := writeFindingsEvidenceZip(&buf, []*db.DBFinding{f}, t.TempDir(), time.Now()); err != nil {
@@ -535,6 +537,7 @@ func TestFindingsZipLongNonASCIINameStaysUTF8(t *testing.T) {
 }
 
 func TestScopedFindingRecorderTrafficScopeForTask(t *testing.T) {
+	t.Parallel()
 	tr, err := traffic.Open(filepath.Join(t.TempDir(), "traffic"), ":0")
 	if err != nil {
 		t.Fatal(err)

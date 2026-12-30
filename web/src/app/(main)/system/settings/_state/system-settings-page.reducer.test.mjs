@@ -1,4 +1,8 @@
-import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./system-settings-page.reducer.ts";
+import {
+  initialSystemSettingsPageState,
+  showSandboxGlobalProxyWarning,
+  systemSettingsPageReducer,
+} from "./system-settings-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -58,6 +62,30 @@ test("a dirty retention draft survives unrelated settings saves and syncs after 
   assert.equal(reload.trafficRetention, "9");
 });
 
+test("unsaved inputs survive the save of another setting and follow their own save", () => {
+  const typed = reduce([
+    { type: "settingsLoaded", settings },
+    { type: "runtimeChanged", patch: { workers: "8" } },
+    { type: "runtimeChanged", patch: { pythonInterpreter: "/opt/venv/bin/python" } },
+    { type: "webSearchChanged", patch: { proxy: "socks5://draft:1080" } },
+  ]);
+  // Another setting is toggled: its response carries every stored value.
+  const toggled = reduce([{ type: "settingsLoaded", settings: { ...settings, noa_compaction: true } }], typed);
+  assert.equal(toggled.switches.noaCompaction, true);
+  assert.deepEqual(toggled.runtime, { workers: "8", pythonInterpreter: "/opt/venv/bin/python" });
+  assert.equal(toggled.webSearch.proxy, "socks5://draft:1080");
+
+  // Saving one input stores that one only.
+  const saved = reduce(
+    [{ type: "settingsLoaded", saved: "webSearchProxy", settings: { ...settings, web_search_proxy: "__masked__" } }],
+    toggled,
+  );
+  assert.equal(saved.webSearch.proxy, "__masked__");
+  assert.equal(saved.runtime.workers, "8");
+  const reloaded = reduce([{ type: "settingsLoaded", settings: { ...settings, web_search_proxy: "" } }], saved);
+  assert.equal(reloaded.webSearch.proxy, "");
+});
+
 test("an unsaved global proxy edit survives settings changes until it is saved", () => {
   const typed = reduce([
     { type: "settingsLoaded", settings },
@@ -81,4 +109,22 @@ test("an unsaved global proxy edit survives settings changes until it is saved",
   const saved = reduce([{ type: "globalProxySaved", value: "__masked__" }], reloaded);
   assert.equal(saved.globalProxyDirty, false);
   assert.equal(saved.globalProxy, "__masked__");
+});
+
+test("showSandboxGlobalProxyWarning only warns when global proxy is set, sandbox is required, and upstream proxy is explicitly false", () => {
+  const base = {
+    ...settings,
+    global_proxy: "__masked__",
+    sandbox_mode: "required",
+    egress_upstream_proxy_configured: false,
+  };
+  assert.equal(showSandboxGlobalProxyWarning(base, true), true);
+  assert.equal(showSandboxGlobalProxyWarning(base, false), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, global_proxy: "" }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, sandbox_mode: "off" }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, sandbox_mode: "" }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, egress_upstream_proxy_configured: true }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, egress_upstream_proxy_configured: null }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, egress_upstream_proxy_configured: undefined }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning(undefined, true), false);
 });

@@ -15,6 +15,7 @@ export const queryKeys = {
   findingGroupsAll: () => ["findingGroups"] as const,
   findingGroups: (q: Partial<FindingQuery>) => ["findingGroups", q] as const,
   findingLineage: (id: string) => ["findingLineage", id] as const,
+  findingPoCBundle: (id: string, contextTask?: string) => ["findingPoCBundle", id, contextTask] as const,
   findingRetests: (id: string) => ["findingRetests", id] as const,
   findingsPageAll: () => ["findingsPage"] as const,
   findingsPage: (q: Partial<FindingQuery>) => ["findingsPage", q] as const,
@@ -28,6 +29,7 @@ export const queryKeys = {
     page: number,
     size: number,
     q?: {
+      taskId?: string;
       host: string;
       method: string;
       q: string;
@@ -44,7 +46,10 @@ export const queryKeys = {
       company?: number | null;
     },
   ) => ["traffic", page, size, q] as const,
+  trafficHosts: () => ["trafficHosts"] as const,
   trafficExchange: (id: string | null) => ["trafficExchange", id] as const,
+  trafficHooks: () => ["trafficHooks"] as const,
+  trafficHookVersions: (id: number) => ["trafficHookVersions", id] as const,
   tools: () => ["tools"] as const,
   skills: () => ["skills"] as const,
   getAgent: (key: string) => ["getAgent", key] as const,

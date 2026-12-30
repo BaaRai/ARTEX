@@ -177,6 +177,12 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 		}
 		schema = repairCoverageSchema(schema)
 	}
+	if t.Name() == "save_task_credential" {
+		schema = withMissingProperties(schema, t.InputSchema())
+	}
+	if t.Name() == "list_task_credentials" && desc == legacyListTaskCredentialsDescription {
+		desc = t.Description()
+	}
 	if t.Name() == "node_detail" {
 		if desc == legacyNodeDetailDescription || desc == legacyNodeDetailDescriptionAssets {
 			desc = t.Description()
@@ -186,6 +192,12 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 	if t.Name() == "get_worker_trace" {
 		desc = traceStepLimit.Replace(desc)
 		schema = repairWorkerTraceSchema(schema)
+	}
+	if t.Name() == "report_planning_wait" && desc == legacyReportPlanningWaitDescription {
+		desc = t.Description()
+	}
+	if t.Name() == "cve_lookup" && desc == legacyCVELookupDescription {
+		desc = t.Description()
 	}
 	return &overriddenTool{CoreTool: t, desc: desc, schema: schema}
 }
