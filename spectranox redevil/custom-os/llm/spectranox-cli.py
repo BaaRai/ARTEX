@@ -12571,6 +12571,210 @@ def export_owasp(source: str, gr: GuardrailEngine, auto_yes: bool = False) -> in
         return 1
 
 
+def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
+    """Gather a site's critical information and weaknesses into one evidence-backed case.
+
+    Every category (headers, technologies, cookies, certificate, DNS, ownership, subdomains,
+    open services, firewall, decoy) and every vulnerability finding is written to a
+    chain-of-custody ledger and carries an evidence id, so nothing stands without a record.
+    Outside scanners run only when installed; a missing one is reported, never faked.
+    """
+    source = "webscan"
+    ok, reason = gr.authorize_action(
+        "full_recon_scan", {"target": args.target, "profile": args.nmap_profile},
+        initiator="user", auto_yes=args.auto_yes,
+    )
+    if not ok:
+        log_err("GUARDRAIL", reason)
+        return 1
+
+    library = "/usr/local/lib/spectranox"
+    if Path(library).is_dir() and library not in sys.path:
+        sys.path.insert(0, library)
+    try:
+        import spectranox_webscan as ws
+        from spectranox_osint_evidence import OsintCaseStore
+    except Exception as exc:
+        _note_module_failure("spectranox_webscan", exc)
+        log_err("WEBSCAN", "The web weakness scanner is not installed on this computer.")
+        return 1
+
+    try:
+        host, reg_domain, url = normalize_target(args.target)
+    except ValueError as exc:
+        log_err("WEBSCAN", _said(exc, MSG_BAD_TARGET, "bad_target", source))
+        return 2
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + host
+
+    if args.ws_tech_db:
+        try:
+            added = ws.load_fingerprint_db(args.ws_tech_db)
+            log_ok("WEBSCAN", f"Added {added} more technology signatures from the database you gave.")
+        except Exception:
+            log_warn("WEBSCAN", "The technology database could not be read; the built-in set is used.")
+
+    case_id = f"webscan-{host}-{time.strftime('%Y%m%d-%H%M%S')}"
+    try:
+        case = OsintCaseStore(detect_knowledge_dir() / "webscan", case_id,
+                              title=f"Web weakness scan: {host}")
+    except OSError:
+        log_err("WEBSCAN", "The evidence folder could not be created. Check the free space on this computer.")
+        return 1
+    rec = case.record_evidence
+    logger = lambda cat, msg: log_info(cat, msg)  # noqa: E731
+
+    log_stage(1, 7, f"Reading the site's own reply ({host})")
+    reply = ws.fetch_reply(url)
+    if not reply.get("ok"):
+        reply = None
+        log_warn("WEBSCAN", "The site did not answer; the firewall and technology reads were skipped for this run.")
+
+    tls = None
+    if url.startswith("https"):
+        try:
+            tls = inspect_tls_cert(host)
+        except Exception:
+            tls = None
+
+    whois = None
+    try:
+        log_stage(2, 7, f"Ownership and DNS ({reg_domain})")
+        whois = run_whois_and_dns(host, reg_domain)
+    except Exception:
+        log_warn("WEBSCAN", "The ownership and DNS lookup did not finish; other categories went on.")
+    dns = (whois or {}).get("dns")
+
+    # Network placement (ASN / subnet) from the resolved IP, and the registered legal entity.
+    ip_rdap = None
+    legal = None
+    if not args.ws_quick:
+        resolved_ip = ""
+        try:
+            a_recs = (dns or {}).get("a") or (dns or {}).get("A") or []
+            resolved_ip = (a_recs[0] if a_recs else "") or ""
+            if isinstance(resolved_ip, dict):
+                resolved_ip = resolved_ip.get("ip") or resolved_ip.get("data") or ""
+        except Exception:
+            resolved_ip = ""
+        if resolved_ip:
+            try:
+                log_stage(3, 7, f"Network placement ({resolved_ip})")
+                r = ws.fetch_reply(f"https://rdap.org/ip/{resolved_ip}", timeout=12.0)
+                if r.get("ok"):
+                    ip_rdap = json.loads(r.get("body") or "{}")
+            except Exception:
+                ip_rdap = None
+        try:
+            w = (whois or {}).get("whois") or {}
+            org_q = str(w.get("org") or w.get("registrant_org") or w.get("registrant_organization")
+                        or w.get("registrant") or "").strip() or reg_domain.split(".")[0]
+            import urllib.parse as _uparse
+            log_stage(4, 7, f"Registered legal entity ({org_q})")
+            r = ws.fetch_reply("https://api.gleif.org/api/v1/lei-records?page[size]=1"
+                               "&filter[entity.legalName]=" + _uparse.quote(org_q), timeout=12.0)
+            if r.get("ok"):
+                doc = json.loads(r.get("body") or "{}")
+                if doc.get("data"):
+                    legal = doc
+        except Exception:
+            legal = None
+
+    ports = None
+    subs = None
+    if not args.ws_quick:
+        try:
+            log_stage(5, 7, f"Open services ({host})")
+            ports = run_nmap_discovery(host, profile=args.nmap_profile).get("open_ports")
+        except Exception:
+            log_warn("WEBSCAN", "The open-services scan did not finish; other categories went on.")
+        try:
+            log_stage(6, 7, f"Subdomains ({reg_domain})")
+            subs = run_subdomain_discovery(reg_domain, host).get("all_subdomains")
+        except Exception:
+            log_warn("WEBSCAN", "The subdomain search did not finish; other categories went on.")
+
+    try:
+        profile = ws.build_site_profile(
+            host, record_evidence=rec, reply=reply, tls=tls, dns=dns, whois=whois,
+            subdomains=subs, open_ports=ports, ip_rdap=ip_rdap, legal=legal, logger=logger,
+        )
+    except ValueError as exc:
+        log_err("WEBSCAN", _said(exc, "The information profile could not be put together.", "profile_failed", source))
+        return 1
+
+    log_stage(7, 7, "Web vulnerability scanners")
+    tools = [t.strip() for t in str(args.ws_tools).split(",") if t.strip()]
+    try:
+        report = ws.scan_web(
+            url, record_evidence=rec, reply=reply, open_ports=ports, tools=tools,
+            allow_intrusive=bool(args.ws_intrusive), workdir=str(case.case_dir / "scanners"),
+            logger=logger,
+        )
+    except ValueError as exc:
+        log_err("WEBSCAN", _said(exc, "The weakness scan could not finish.", "scan_failed", source))
+        return 1
+
+    # Save the plain-words reports next to the evidence and (optionally) where asked.
+    prof_md = ws.render_profile_md(profile)
+    rep_md = ws.render_report_md(report)
+    try:
+        (case.case_dir / "profile.md").write_text(prof_md, encoding="utf-8", newline="\n")
+        (case.case_dir / "weaknesses.md").write_text(rep_md, encoding="utf-8", newline="\n")
+        patch = profile.get("remediation_patch")
+        if patch and patch.get("config_snippet"):
+            (case.case_dir / "remediation.conf").write_text(patch["config_snippet"] + "\n",
+                                                            encoding="utf-8", newline="\n")
+        case.export_all()
+    except OSError:
+        log_warn("WEBSCAN", "The report files could not all be saved, but the evidence ledger is written.")
+    if args.ws_report:
+        try:
+            Path(args.ws_report).write_text(prof_md + "\n\n" + rep_md, encoding="utf-8", newline="\n")
+            log_ok("WEBSCAN", f"Report written to {args.ws_report}")
+        except OSError:
+            log_warn("WEBSCAN", "That report path could not be written.")
+
+    verify = case.verify_chain()
+    summ = report.get("summary", {})
+    by = summ.get("by_severity", {})
+    waf = (profile.get("categories", {}).get("http_and_headers") and report.get("waf")) or report.get("waf")
+
+    print()
+    print(f"  Target            : {host}")
+    print(f"  Info categories   : {profile.get('category_count', 0)} (all evidence-backed: {profile.get('all_categories_have_evidence')})")
+    tech_node = profile.get("categories", {}).get("technologies", {}).get("data", {})
+    print(f"  Technologies named : {tech_node.get('count', 0)} (engine can name {tech_node.get('engine_can_name', 0)})")
+    if report.get("waf"):
+        print(f"  Firewall / CDN    : {report['waf'].get('note', '')}")
+    if report.get("honeypot"):
+        print(f"  Decoy check       : {report['honeypot'].get('note', '')}")
+    print(f"  Weakness findings  : {summ.get('total', 0)}  "
+          f"(critical {by.get('critical', 0)}, high {by.get('high', 0)}, medium {by.get('medium', 0)}, "
+          f"low {by.get('low', 0)}, info {by.get('info', 0)})")
+    legal_node = profile.get("categories", {}).get("legal_entity", {}).get("data")
+    if legal_node and legal_node.get("legal_name"):
+        line = f"  Legal entity       : {legal_node['legal_name']}"
+        if legal_node.get("cin"):
+            line += f" (CIN {legal_node['cin']})"
+        print(line)
+    net_node = profile.get("categories", {}).get("network", {}).get("data")
+    if net_node and net_node.get("subnet"):
+        print(f"  Network/subnet     : {net_node.get('subnet')}  {net_node.get('organisation', '')}")
+    if profile.get("remediation_patch"):
+        print(f"  Patch written      : remediation.conf ({profile['remediation_patch']['server_type']}, "
+              f"{len(profile['remediation_patch'].get('headers_patched', []))} headers)")
+    if report.get("tools_missing"):
+        print(f"  Scanners missing   : {', '.join(t['tool'] for t in report['tools_missing'])} (install on the OS to use)")
+    print(f"  Evidence ledger    : {case.manifest_path}")
+    print(f"  Evidence verified  : {'yes, the chain is intact' if verify.get('ok') else 'NO — ' + '; '.join(verify.get('issues', [])[:3])}")
+    print()
+
+    log_ok("WEBSCAN", f"Done. {summ.get('total', 0)} weakness finding(s) and {profile.get('category_count', 0)} "
+                      f"information categories, each tied to evidence in {case.case_dir}")
+    return 0 if verify.get("ok") else 1
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="spectranox",
@@ -12605,6 +12809,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_bw = sub.add_parser("builtwith", help="Run targeted BuiltWith/WhatWeb tech profiler and analyze with AI")
     _add_common_flags(p_bw, is_sub=True)
     p_bw.add_argument("target", help="Target domain or URL")
+
+    p_ws = sub.add_parser("webscan", help="Gather a site's critical information and weaknesses "
+                                          "(firewall, decoy, technologies, services, vulnerabilities) with every finding tied to saved evidence")
+    _add_common_flags(p_ws, is_sub=True)
+    p_ws.add_argument("target", help="Target domain or URL you are authorized to assess")
+    p_ws.add_argument("--tools", dest="ws_tools", default="nikto,nuclei,wpscan,zap",
+                      help="Which web scanners to run if installed (comma list; choices: nikto,nuclei,wpscan,zap,sqlmap)")
+    p_ws.add_argument("--intrusive", dest="ws_intrusive", action="store_true",
+                      help="Allow active scanners (sqlmap) that send test payloads; off by default")
+    p_ws.add_argument("--tech-db", dest="ws_tech_db", default=None,
+                      help="Path to a Wappalyzer-style technologies.json to widen technology detection")
+    p_ws.add_argument("--quick", dest="ws_quick", action="store_true",
+                      help="Skip the slower port and subdomain discovery")
+    p_ws.add_argument("--report", dest="ws_report", default=None,
+                      help="Also write the plain-words report (Markdown) to this file")
 
     p_apps = sub.add_parser("apps", help="List installed OS & security applications")
     _add_common_flags(p_apps, is_sub=True)
@@ -12927,6 +13146,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "owasp":
         return export_owasp(args.evidence, gr, args.auto_yes)
+
+    if args.cmd == "webscan":
+        return run_webscan_command(args, gr)
 
     if args.cmd == "guardrails":
         return handle_guardrails_command(args.gr_args, gr)

@@ -1,0 +1,1630 @@
+"""Spectranox Web Weakness Scanner.
+
+Finds the weaknesses and critical facts of a target web site and ties every finding to a
+piece of saved evidence. It does three things:
+
+  1. Reads a site's own reply (headers, cookies, body, open ports) to decide whether a
+     web firewall / WAF or a CDN sits in front of it, and whether the host looks like a
+     decoy (honeypot).
+  2. Runs the web scanners that ship with the system when they are installed -- Nikto,
+     Nuclei, WPScan, OWASP ZAP (baseline) and, only when asked for, sqlmap -- and turns
+     their output into one common kind of finding.
+  3. Writes a fix for each finding in plain words.
+
+The detection and reading logic uses only the Python standard library and never touches
+the network, so it can be checked on its own. Running the outside scanners is kept behind
+a look-up of the program on disk: a scanner that is not installed gives back a clear
+"not available" note and never an invented finding. The caller passes in how to find a
+program (`which`), how to run it (`runner`) and how to save evidence (`record_evidence`),
+so the whole engine can be exercised without any of those really happening.
+
+Nothing here decides whether a scan is allowed; the command layer checks scope and the
+rules of engagement before it calls in.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Sequence
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+SEVERITY_ORDER: dict[str, int] = {
+    "critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1, "unknown": 0,
+}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def said(sentence: str) -> ValueError:
+    """A ValueError whose text was written for a person to read as it is."""
+    exc = ValueError(sentence)
+    exc.plain_text = sentence  # type: ignore[attr-defined]
+    return exc
+
+
+def severity_rank(sev: str) -> int:
+    return SEVERITY_ORDER.get(str(sev or "").strip().lower(), 0)
+
+
+def normalize_severity(raw: Any) -> str:
+    """Fold the many words and numbers scanners use into one small set."""
+    if raw is None:
+        return "unknown"
+    s = str(raw).strip().lower()
+    if not s:
+        return "unknown"
+    if s in SEVERITY_ORDER:
+        return s
+    # Numeric CVSS-like scores.
+    try:
+        score = float(s)
+        if score >= 9.0:
+            return "critical"
+        if score >= 7.0:
+            return "high"
+        if score >= 4.0:
+            return "medium"
+        if score > 0.0:
+            return "low"
+        return "info"
+    except ValueError:
+        pass
+    aliases = {
+        "crit": "critical", "severe": "critical", "emergency": "critical",
+        "important": "high", "error": "high", "major": "high",
+        "moderate": "medium", "warning": "medium", "warn": "medium", "med": "medium",
+        "minor": "low", "note": "low",
+        "informational": "info", "information": "info", "notice": "info", "ok": "info",
+    }
+    return aliases.get(s, "unknown")
+
+
+# ---------------------------------------------------------------------------
+# The common finding
+# ---------------------------------------------------------------------------
+
+def new_finding(
+    *,
+    title: str,
+    severity: str,
+    tool: str,
+    target: str,
+    description: str = "",
+    observed: str = "",
+    owasp: str = "",
+    cwe: str = "",
+    remediation: str = "",
+    confidence: str = "firm",
+    references: Sequence[str] | None = None,
+    raw_excerpt: str = "",
+) -> dict[str, Any]:
+    """Build one finding. `evidence_id` starts empty and MUST be filled by
+    `attach_evidence` before the finding is reported, so no finding can stand without a
+    saved record behind it."""
+    sev = normalize_severity(severity)
+    owasp_code = owasp or map_owasp(title, description)
+    return {
+        "id": "",
+        "title": title.strip() or "(untitled finding)",
+        "severity": sev,
+        "severity_rank": severity_rank(sev),
+        "tool": tool,
+        "target": target,
+        "description": description.strip(),
+        "observed": observed.strip(),
+        "owasp": owasp_code,
+        "cwe": cwe,
+        "confidence": confidence,
+        "remediation": (remediation or remediation_for(owasp_code, title)).strip(),
+        "references": list(references or []),
+        "raw_excerpt": raw_excerpt[:1200],
+        "evidence_id": "",
+        "captured_at": utc_now(),
+    }
+
+
+def attach_evidence(finding: dict[str, Any], evidence_id: str) -> dict[str, Any]:
+    if not evidence_id:
+        raise said("A finding cannot be saved without a piece of evidence behind it.")
+    finding["evidence_id"] = evidence_id
+    return finding
+
+
+def finding_is_linked(finding: dict[str, Any]) -> bool:
+    return bool(finding.get("evidence_id"))
+
+
+def finalize_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give each finding a short id and sort worst-first. Refuses any finding that was
+    never tied to evidence, so the 'every finding has evidence' rule holds by code."""
+    orphan = [f.get("title", "?") for f in findings if not finding_is_linked(f)]
+    if orphan:
+        raise said(
+            "Some findings have no evidence behind them and were not reported: "
+            + ", ".join(orphan[:5])
+        )
+    ordered = sorted(
+        findings,
+        key=lambda f: (-int(f.get("severity_rank", 0)), f.get("tool", ""), f.get("title", "")),
+    )
+    for i, f in enumerate(ordered, 1):
+        f["id"] = f"WF-{i:04d}"
+    return ordered
+
+
+# ---------------------------------------------------------------------------
+# OWASP mapping and fix guidance
+# ---------------------------------------------------------------------------
+
+_OWASP_HINTS: list[tuple[str, str]] = [
+    (r"sql\s*inject|sqli|union\s+select|error-based|blind\s+sql", "A03"),
+    (r"xss|cross[- ]site script|reflected|dom-based", "A03"),
+    (r"command inject|os command|rce|remote code", "A03"),
+    (r"ldap inject|xpath inject|template inject|ssti", "A03"),
+    (r"traversal|lfi|local file|path disclosure|arbitrary file read", "A01"),
+    (r"idor|object reference|broken access|forced browsing|authoriz", "A01"),
+    (r"missing .*header|header not set|clickjack|x-frame|hsts|content security|csp|cors", "A05"),
+    (r"default (page|file|account|credential)|directory listing|debug mode|misconfigur|open .*port|exposed .*panel", "A05"),
+    (r"tls|ssl|certificate|weak cipher|sweet32|heartbleed|poodle|beast|expired cert", "A02"),
+    (r"password|login|session|cookie .*secure|session fixation|brute", "A07"),
+    (r"outdated|vulnerable version|known cve|end of life|eol|component", "A06"),
+    (r"deseriali|integrity|unsigned|supply chain", "A08"),
+    (r"log|audit|monitor", "A09"),
+    (r"ssrf|server side request", "A10"),
+]
+
+
+def map_owasp(title: str, description: str = "") -> str:
+    text = f"{title} {description}".lower()
+    for pattern, code in _OWASP_HINTS:
+        if re.search(pattern, text):
+            return code
+    return ""
+
+
+_REMEDIATION: dict[str, str] = {
+    "A01": "Check who is allowed to reach each page and each record on the server, not in the browser. "
+           "Make every request prove it has the right to the exact item it names.",
+    "A02": "Turn off old TLS versions and weak ciphers, serve the whole site over HTTPS, and renew the "
+           "certificate before it runs out. Mark cookies Secure.",
+    "A03": "Never build a query or a command by joining text. Use parameters the database or shell fills "
+           "in, and clean or escape anything the visitor typed before it reaches the page.",
+    "A05": "Set the missing safety response headers, hide version banners, turn off directory listing and "
+           "debug pages, remove sample files, and close the ports the service does not need.",
+    "A06": "Update the server, framework and plugins to a supported version, and remove parts that are no "
+           "longer maintained.",
+    "A07": "Lock accounts after repeated wrong passwords, require strong passwords, give each session a "
+           "fresh id at login, and mark the session cookie HttpOnly and Secure.",
+    "A08": "Only load code and updates that are signed, and check the signature before you trust them.",
+    "A09": "Record security events and watch them, so an attack is noticed while it is happening.",
+    "A10": "Do not let the server fetch a web address a visitor chose. Keep an allow-list of the hosts it "
+           "may reach.",
+}
+
+
+def remediation_for(owasp_code: str, title: str = "") -> str:
+    fix = _REMEDIATION.get((owasp_code or "").upper().split(":")[0])
+    if fix:
+        return fix
+    return ("Confirm the finding by hand, decide the risk for this site, and apply the vendor's fix or "
+            "configuration change, then test again.")
+
+
+# ---------------------------------------------------------------------------
+# WAF / web-firewall / CDN detection (offline, from a reply the caller already has)
+# ---------------------------------------------------------------------------
+
+# Each row: vendor, header names to watch, value patterns, cookie patterns, body patterns.
+_WAF_SIGNATURES: list[dict[str, Any]] = [
+    {"vendor": "Cloudflare", "kind": "WAF/CDN",
+     "headers": ["cf-ray", "cf-cache-status", "cf-request-id"],
+     "server": [r"cloudflare"], "cookies": [r"__cf_bm", r"cf_clearance"],
+     "body": [r"attention required! \| cloudflare", r"cloudflare ray id"]},
+    {"vendor": "Akamai", "kind": "WAF/CDN",
+     "headers": ["x-akamai-transformed", "akamai-grn", "x-akamai-request-id"],
+     "server": [r"akamaighost"], "cookies": [r"ak_bmsc", r"akavpau"],
+     "body": [r"reference #\d+\.\w+", r"access denied.*akamai"]},
+    {"vendor": "AWS CloudFront / WAF", "kind": "WAF/CDN",
+     "headers": ["x-amz-cf-id", "x-amz-cf-pop", "x-amzn-requestid", "x-amzn-waf-action"],
+     "server": [r"cloudfront", r"awselb", r"amazon"], "cookies": [r"awsalb"],
+     "body": [r"request blocked.*aws", r"generated by cloudfront"]},
+    {"vendor": "Imperva / Incapsula", "kind": "WAF",
+     "headers": ["x-iinfo", "x-cdn"], "server": [r"incapsula"],
+     "cookies": [r"incap_ses", r"visid_incap", r"nlbi_"],
+     "body": [r"incapsula incident id", r"powered by imperva"]},
+    {"vendor": "F5 BIG-IP ASM", "kind": "WAF",
+     "headers": ["x-waf-event", "x-cnection"], "server": [r"big-?ip", r"bigipserver"],
+     "cookies": [r"bigipserver", r"ts[0-9a-f]{8}", r"f5_"],
+     "body": [r"the requested url was rejected", r"support id is"]},
+    {"vendor": "Sucuri CloudProxy", "kind": "WAF/CDN",
+     "headers": ["x-sucuri-id", "x-sucuri-cache"], "server": [r"sucuri"],
+     "cookies": [], "body": [r"access denied.*sucuri", r"sucuri website firewall"]},
+    {"vendor": "ModSecurity", "kind": "WAF",
+     "headers": ["x-mod-security", "mod_security"], "server": [r"mod_security", r"modsecurity"],
+     "cookies": [], "body": [r"mod_security", r"not acceptable.*your browser sent a request"]},
+    {"vendor": "Barracuda", "kind": "WAF",
+     "headers": ["barra_counter_session"], "server": [r"barracuda"],
+     "cookies": [r"barra_counter_session", r"bni__"], "body": [r"barracuda", r"you are being blocked"]},
+    {"vendor": "Fortinet FortiWeb", "kind": "WAF",
+     "headers": [], "server": [r"fortiweb"], "cookies": [r"fortiwafsid", r"cookiesession1"],
+     "body": [r"web page blocked", r"fortiweb"]},
+    {"vendor": "Citrix NetScaler", "kind": "WAF/LB",
+     "headers": [], "server": [r"netscaler"], "cookies": [r"ns_af", r"citrix_ns_id", r"nsc_"],
+     "body": [r"netscaler", r"your request has been blocked"]},
+    {"vendor": "DDoS-Guard", "kind": "WAF/CDN",
+     "headers": [], "server": [r"ddos-guard"], "cookies": [r"__ddg"],
+     "body": [r"ddos-guard"]},
+    {"vendor": "StackPath / Highwinds", "kind": "WAF/CDN",
+     "headers": ["x-hw", "x-sp-url"], "server": [r"stackpath", r"highwinds"],
+     "cookies": [], "body": [r"stackpath", r"this website is using a security service"]},
+    {"vendor": "Wordfence", "kind": "WAF (WordPress)",
+     "headers": [], "server": [], "cookies": [r"wfvt_", r"wordfence_verifiedhuman"],
+     "body": [r"generated by wordfence", r"your access to this site has been limited"]},
+    {"vendor": "Azure Front Door / WAF", "kind": "WAF/CDN",
+     "headers": ["x-azure-ref", "x-fd-healthprobe"], "server": [r"microsoft-azure"],
+     "cookies": [], "body": [r"the request is blocked", r"x-azure-ref"]},
+]
+
+
+def detect_waf(
+    headers: dict[str, str] | None,
+    status: int = 0,
+    body: str = "",
+    cookies: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Decide, from a reply the caller already has, whether a web firewall or CDN is in front
+    of the site. Header names are matched without case. Returns the vendors seen and the exact
+    signals that gave them away, so the result can be shown as its own evidence."""
+    low_headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    header_blob = " ".join(f"{k}: {v}" for k, v in low_headers.items()).lower()
+    server_val = low_headers.get("server", "") + " " + low_headers.get("x-powered-by", "")
+    cookie_blob = " ".join(cookies or []).lower()
+    # A reply with no explicit cookie list still carries Set-Cookie in the headers.
+    cookie_blob += " " + low_headers.get("set-cookie", "").lower()
+    body_low = (body or "").lower()
+
+    vendors: list[dict[str, Any]] = []
+    for sig in _WAF_SIGNATURES:
+        signals: list[str] = []
+        for h in sig["headers"]:
+            if h.lower() in low_headers:
+                signals.append(f"response header '{h}'")
+        for pat in sig.get("server", []):
+            if re.search(pat, server_val):
+                signals.append(f"server banner matches '{pat}'")
+        for pat in sig.get("cookies", []):
+            if re.search(pat, cookie_blob):
+                signals.append(f"cookie matches '{pat}'")
+        for pat in sig.get("body", []):
+            if re.search(pat, body_low):
+                signals.append(f"block-page text matches '{pat}'")
+        if signals:
+            vendors.append({
+                "vendor": sig["vendor"],
+                "kind": sig["kind"],
+                "signals": signals,
+                "confidence": "firm" if len(signals) >= 2 else "tentative",
+            })
+
+    blocking_status = status in (401, 403, 406, 409, 419, 429, 503)
+    generic_block = bool(re.search(r"request (blocked|rejected|denied)|access denied|forbidden|"
+                                   r"security service|are you a robot|captcha", body_low)) or blocking_status
+    detected = bool(vendors) or (generic_block and not low_headers)
+    return {
+        "detected": detected,
+        "vendors": vendors,
+        "generic_block_signal": generic_block,
+        "status_observed": status,
+        "note": ("A firewall vendor was named by the reply." if vendors else
+                 "A block-style reply was seen but no vendor named." if generic_block else
+                 "No web firewall was seen in this reply; one may still sit in front of other paths."),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Honeypot heuristics (offline, from recon the caller already has)
+# ---------------------------------------------------------------------------
+
+_HONEYPOT_BANNERS: list[tuple[str, str]] = [
+    (r"cowrie", "Cowrie SSH/Telnet honeypot"),
+    (r"kippo", "Kippo SSH honeypot"),
+    (r"ssh-2\.0-openssh_5\.1p1 debian-5", "Kippo default SSH banner"),
+    (r"dionaea", "Dionaea malware honeypot"),
+    (r"nepenthes", "Nepenthes honeypot"),
+    (r"glastopf", "Glastopf web honeypot"),
+    (r"conpot|siemens.*s7|modbus.*slave 255", "Conpot ICS/SCADA honeypot"),
+    (r"honeyd", "Honeyd honeypot"),
+    (r"amun", "Amun honeypot"),
+    (r"artillery", "Artillery honeypot"),
+    (r"this is a honeypot|honeypot|decoy system", "Self-declared decoy"),
+]
+
+
+def honeypot_signals(
+    open_ports: Sequence[dict[str, Any]] | None,
+    technologies: Sequence[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Weigh signs that a host is a decoy rather than a real server. Each open port is a dict
+    with at least 'port' and optionally 'service' and 'banner'/'product'. This is a judgement
+    of likelihood, never a certainty, and it says so."""
+    ports = list(open_ports or [])
+    signals: list[str] = []
+    score = 0
+
+    banners = []
+    for p in ports:
+        text = " ".join(str(p.get(k, "")) for k in ("service", "product", "banner", "version", "extrainfo")).lower()
+        banners.append(text)
+        for pat, name in _HONEYPOT_BANNERS:
+            if re.search(pat, text):
+                signals.append(f"port {p.get('port', '?')} banner looks like {name}")
+                score += 4
+
+    open_count = len(ports)
+    if open_count >= 15:
+        signals.append(f"{open_count} ports answer as open, far more than a normal server shows")
+        score += 2
+    if open_count >= 25:
+        score += 2
+
+    # Many ports returning the exact same banner is a classic emulation tell.
+    nonempty = [b for b in banners if b.strip()]
+    if len(nonempty) >= 4 and len(set(nonempty)) == 1:
+        signals.append("several different ports return the identical banner, which real services rarely do")
+        score += 3
+
+    # Services that almost never coexist on one honest box.
+    services = {str(p.get("service", "")).lower() for p in ports}
+    odd_mix = {"mssql", "oracle", "vnc", "rdp", "mysql", "postgresql", "telnet", "smtp"} & services
+    if len(odd_mix) >= 5:
+        signals.append("a very unusual mix of heavy services sits on one host: " + ", ".join(sorted(odd_mix)))
+        score += 2
+
+    likely = score >= 4
+    return {
+        "likely_honeypot": likely,
+        "score": score,
+        "signals": signals,
+        "note": ("Several decoy-style signs were seen; treat findings from this host with care and "
+                 "confirm by hand." if likely else
+                 "Nothing clearly points to a decoy, but a quiet honeypot can still look normal."),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Parsers: each scanner's own output -> a list of common findings
+# (No evidence id yet; the orchestrator attaches it after saving the raw output.)
+# ---------------------------------------------------------------------------
+
+def _as_json(raw: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_nikto(raw: Any, target: str = "") -> list[dict[str, Any]]:
+    """Nikto -Format json. Each vulnerability becomes one finding."""
+    data = _as_json(raw)
+    findings: list[dict[str, Any]] = []
+    hosts = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+    for host in hosts:
+        if not isinstance(host, dict):
+            continue
+        tgt = target or host.get("host") or host.get("ip") or ""
+        for v in host.get("vulnerabilities", []) or []:
+            if not isinstance(v, dict):
+                continue
+            msg = str(v.get("msg") or v.get("message") or "").strip()
+            osvdb = str(v.get("OSVDB") or v.get("id") or "")
+            refs = [str(v["references"])] if v.get("references") else []
+            findings.append(new_finding(
+                title=(msg.split(".")[0][:120] or "Nikto finding"),
+                severity="medium",
+                tool="nikto",
+                target=tgt,
+                description=msg,
+                observed=f"{v.get('method', 'GET')} {v.get('url', '')}".strip(),
+                references=refs,
+                raw_excerpt=json.dumps(v)[:1200],
+                confidence="tentative",
+            ))
+    return findings
+
+
+def parse_nuclei(raw: Any, target: str = "") -> list[dict[str, Any]]:
+    """Nuclei -jsonl: one JSON object per line."""
+    findings: list[dict[str, Any]] = []
+    lines: list[Any]
+    if isinstance(raw, list):
+        lines = raw
+    else:
+        lines = []
+        for ln in str(raw or "").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            obj = _as_json(ln)
+            if obj is not None:
+                lines.append(obj)
+    for obj in lines:
+        if not isinstance(obj, dict):
+            continue
+        info = obj.get("info", {}) if isinstance(obj.get("info"), dict) else {}
+        name = str(info.get("name") or obj.get("template-id") or "Nuclei match")
+        sev = info.get("severity") or "info"
+        matched = obj.get("matched-at") or obj.get("host") or target
+        classification = info.get("classification", {}) if isinstance(info.get("classification"), dict) else {}
+        cwe = ""
+        if classification.get("cwe-id"):
+            cwe = ", ".join(classification["cwe-id"]) if isinstance(classification["cwe-id"], list) else str(classification["cwe-id"])
+        refs = info.get("reference") or []
+        if isinstance(refs, str):
+            refs = [refs]
+        findings.append(new_finding(
+            title=name[:120],
+            severity=sev,
+            tool="nuclei",
+            target=target or str(obj.get("host") or ""),
+            description=str(info.get("description") or ""),
+            observed=f"matched at {matched}",
+            cwe=cwe,
+            references=[str(r) for r in refs][:5],
+            raw_excerpt=json.dumps(obj)[:1200],
+        ))
+    return findings
+
+
+def parse_wpscan(raw: Any, target: str = "") -> list[dict[str, Any]]:
+    """WPScan --format json. Reads version and plugin vulnerabilities."""
+    data = _as_json(raw)
+    findings: list[dict[str, Any]] = []
+    if not isinstance(data, dict):
+        return findings
+    tgt = target or data.get("target_url") or ""
+
+    def _emit(section_name: str, node: dict[str, Any]) -> None:
+        for vuln in node.get("vulnerabilities", []) or []:
+            if not isinstance(vuln, dict):
+                continue
+            refs = []
+            r = vuln.get("references", {}) if isinstance(vuln.get("references"), dict) else {}
+            for key in ("url", "cve", "wpvulndb"):
+                vals = r.get(key)
+                if isinstance(vals, list):
+                    refs.extend(str(x) for x in vals)
+            v_title = str(vuln.get("title") or f"{section_name} vulnerability")
+            findings.append(new_finding(
+                title=v_title[:120],
+                severity="high",
+                tool="wpscan",
+                target=tgt,
+                description=f"WordPress {section_name}: {vuln.get('title', '')}",
+                observed=f"fixed in {vuln.get('fixed_in') or 'unknown version'}",
+                owasp=(map_owasp(v_title) or "A06"),
+                references=refs[:5],
+                raw_excerpt=json.dumps(vuln)[:1200],
+            ))
+
+    ver = data.get("version")
+    if isinstance(ver, dict):
+        _emit("core", ver)
+    for group in ("plugins", "themes"):
+        node = data.get(group, {})
+        if isinstance(node, dict):
+            for _name, item in node.items():
+                if isinstance(item, dict):
+                    _emit(group[:-1], item)
+    # Interesting findings (users enumerated, config backups, etc.)
+    for item in data.get("interesting_findings", []) or []:
+        if not isinstance(item, dict):
+            continue
+        to_s = str(item.get("to_s") or item.get("type") or "")
+        findings.append(new_finding(
+            title=("WordPress note: " + to_s)[:120],
+            severity="info",
+            tool="wpscan",
+            target=tgt,
+            description=to_s,
+            observed=str(item.get("url") or ""),
+            owasp="A05",
+            raw_excerpt=json.dumps(item)[:1200],
+        ))
+    return findings
+
+
+_SQLMAP_HIT = re.compile(
+    r"parameter '([^']+)'.*?(?:is vulnerable|might be injectable)|"
+    r"the back-end DBMS is (\w+)|Parameter: ([^\s]+) \(",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def parse_sqlmap(raw: Any, target: str = "") -> list[dict[str, Any]]:
+    """sqlmap writes plain text. Report a finding only when it states a parameter is
+    injectable, never on a 'not injectable' run."""
+    text = raw if isinstance(raw, str) else json.dumps(raw)
+    findings: list[dict[str, Any]] = []
+    params: set[str] = set()
+    for m in re.finditer(r"Parameter:\s*([^\s]+)\s*\(", text):
+        params.add(m.group(1))
+    for m in re.finditer(r"parameter '([^']+)' is vulnerable", text, re.IGNORECASE):
+        params.add(m.group(1))
+    dbms_m = re.search(r"back-end DBMS:\s*([^\n]+)", text) or re.search(r"the back-end DBMS is ([^\n.]+)", text)
+    dbms = dbms_m.group(1).strip() if dbms_m else ""
+    for param in sorted(params):
+        findings.append(new_finding(
+            title=f"SQL injection in parameter '{param}'",
+            severity="critical",
+            tool="sqlmap",
+            target=target,
+            description=("sqlmap reports that this parameter accepts injected SQL"
+                         + (f"; the database engine looks like {dbms}." if dbms else ".")),
+            observed=f"parameter: {param}" + (f", DBMS: {dbms}" if dbms else ""),
+            owasp="A03",
+            cwe="CWE-89",
+            raw_excerpt=text[:1200],
+        ))
+    return findings
+
+
+def parse_zap(raw: Any, target: str = "") -> list[dict[str, Any]]:
+    """OWASP ZAP baseline JSON report (-J). Walks sites -> alerts."""
+    data = _as_json(raw)
+    findings: list[dict[str, Any]] = []
+    if not isinstance(data, dict):
+        return findings
+    _risk = {"3": "high", "2": "medium", "1": "low", "0": "info"}
+    for site in data.get("site", []) or []:
+        if not isinstance(site, dict):
+            continue
+        tgt = target or site.get("@name") or ""
+        for alert in site.get("alerts", []) or []:
+            if not isinstance(alert, dict):
+                continue
+            sev = _risk.get(str(alert.get("riskcode", "")), normalize_severity(alert.get("riskdesc", "")))
+            instances = alert.get("instances", []) or []
+            observed = ""
+            if instances and isinstance(instances[0], dict):
+                observed = f"{instances[0].get('method', 'GET')} {instances[0].get('uri', '')}".strip()
+            refs = []
+            if alert.get("reference"):
+                refs = [r for r in re.split(r"<p>|</p>|\n", str(alert["reference"])) if r.strip()]
+            findings.append(new_finding(
+                title=str(alert.get("alert") or alert.get("name") or "ZAP alert")[:120],
+                severity=sev,
+                tool="zap",
+                target=tgt,
+                description=re.sub(r"<[^>]+>", " ", str(alert.get("desc") or "")).strip(),
+                observed=observed,
+                cwe=("CWE-" + str(alert["cweid"])) if alert.get("cweid") not in (None, "", "-1") else "",
+                remediation=re.sub(r"<[^>]+>", " ", str(alert.get("solution") or "")).strip(),
+                references=refs[:5],
+                raw_excerpt=json.dumps(alert)[:1200],
+            ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Technology fingerprinting (data-driven; offline)
+# ---------------------------------------------------------------------------
+#
+# Each row names one technology and the hard signals that prove it, so a match can be shown
+# with the exact thing that gave it away. The engine is data-driven: a much larger
+# Wappalyzer-style database can be merged with load_fingerprint_db(), which lifts coverage
+# into the thousands. The built-in set below is the always-present, reviewed core.
+
+_TECH_SIGNATURES: list[dict[str, Any]] = [
+    # --- Web servers ---
+    {"name": "nginx", "cat": "Web server", "server": [r"nginx"]},
+    {"name": "Apache httpd", "cat": "Web server", "server": [r"apache"]},
+    {"name": "Microsoft IIS", "cat": "Web server", "server": [r"microsoft-iis"], "headers": ["x-aspnet-version"]},
+    {"name": "LiteSpeed", "cat": "Web server", "server": [r"litespeed"]},
+    {"name": "OpenResty", "cat": "Web server", "server": [r"openresty"]},
+    {"name": "Caddy", "cat": "Web server", "server": [r"caddy"]},
+    {"name": "Tomcat", "cat": "App server", "server": [r"apache-coyote"], "body": [r"apache tomcat"]},
+    {"name": "Jetty", "cat": "App server", "server": [r"jetty"]},
+    {"name": "Gunicorn", "cat": "App server", "server": [r"gunicorn"]},
+    {"name": "Kestrel", "cat": "App server", "server": [r"kestrel"]},
+    # --- Languages / runtimes ---
+    {"name": "PHP", "cat": "Language", "headers": ["x-powered-by"], "server": [r"php/"],
+     "value": {"x-powered-by": r"php"}, "cookies": [r"phpsessid"]},
+    {"name": "ASP.NET", "cat": "Language", "headers": ["x-aspnet-version", "x-aspnetmvc-version"],
+     "value": {"x-powered-by": r"asp\.net"}, "cookies": [r"asp\.net_sessionid"]},
+    {"name": "Java", "cat": "Language", "cookies": [r"jsessionid"]},
+    {"name": "Node.js (Express)", "cat": "Framework", "value": {"x-powered-by": r"express"}},
+    {"name": "Ruby on Rails", "cat": "Framework", "cookies": [r"_rails", r"_session_id"],
+     "value": {"x-powered-by": r"phusion passenger"}},
+    {"name": "Python", "cat": "Language", "value": {"x-powered-by": r"python"}, "server": [r"werkzeug", r"uvicorn"]},
+    {"name": "Django", "cat": "Framework", "cookies": [r"csrftoken", r"django"], "body": [r"__admin_media_prefix__"]},
+    {"name": "Flask", "cat": "Framework", "server": [r"werkzeug"], "cookies": [r"session=.*\."]},
+    {"name": "Laravel", "cat": "Framework", "cookies": [r"laravel_session", r"xsrf-token"]},
+    {"name": "Next.js", "cat": "Framework", "headers": ["x-nextjs-cache"], "body": [r"/_next/static", r"__next_data__"]},
+    {"name": "Nuxt.js", "cat": "Framework", "body": [r"__nuxt__", r"/_nuxt/"]},
+    {"name": "React", "cat": "JS framework", "body": [r"data-reactroot", r"react(?:-dom)?(?:\.min)?\.js", r"__react"]},
+    {"name": "Vue.js", "cat": "JS framework", "body": [r"vue(?:\.min)?\.js", r"data-v-[0-9a-f]{8}", r"__vue__"]},
+    {"name": "Angular", "cat": "JS framework", "body": [r"ng-version", r"angular(?:\.min)?\.js", r"ng-app"]},
+    {"name": "Svelte", "cat": "JS framework", "body": [r"svelte-[0-9a-z]+"]},
+    {"name": "jQuery", "cat": "JS library", "body": [r"jquery(?:[-.][0-9.]+)?(?:\.min)?\.js", r"jquery(?:\.min)?\.js"]},
+    {"name": "Bootstrap", "cat": "UI framework", "body": [r"bootstrap(?:\.min)?\.(?:css|js)", r"class=\"[^\"]*\bcol-(?:xs|sm|md|lg)-"]},
+    {"name": "Tailwind CSS", "cat": "UI framework", "body": [r"tailwind", r"class=\"[^\"]*\b(?:flex|grid|px-\d|py-\d|text-(?:sm|lg|xl))\b"]},
+    {"name": "Font Awesome", "cat": "Icons", "body": [r"font-?awesome", r"fa-[a-z-]+"]},
+    # --- CMS / ecommerce ---
+    {"name": "WordPress", "cat": "CMS", "body": [r"/wp-content/", r"/wp-includes/", r"wp-json"],
+     "headers": ["x-wp-total"], "meta": {"generator": r"wordpress"}},
+    {"name": "Drupal", "cat": "CMS", "headers": ["x-drupal-cache", "x-generator"], "body": [r"/sites/default/files", r"drupal\.settings"],
+     "meta": {"generator": r"drupal"}},
+    {"name": "Joomla", "cat": "CMS", "body": [r"/media/jui/", r"option=com_"], "meta": {"generator": r"joomla"}},
+    {"name": "Magento", "cat": "Ecommerce", "cookies": [r"mage-", r"x-magento"], "body": [r"/static/version\d+", r"mage/cookies"]},
+    {"name": "Shopify", "cat": "Ecommerce", "server": [r"cloudflare"], "body": [r"cdn\.shopify\.com", r"shopify\.theme"],
+     "headers": ["x-shopify-stage", "x-shopid"]},
+    {"name": "WooCommerce", "cat": "Ecommerce", "body": [r"/plugins/woocommerce/", r"woocommerce"], "cookies": [r"woocommerce_"]},
+    {"name": "PrestaShop", "cat": "Ecommerce", "cookies": [r"prestashop"], "body": [r"prestashop"]},
+    {"name": "Ghost", "cat": "CMS", "meta": {"generator": r"ghost"}, "body": [r"/ghost/"]},
+    {"name": "Wix", "cat": "Site builder", "body": [r"wix\.com", r"wixstatic\.com", r"X-Wix-"]},
+    {"name": "Squarespace", "cat": "Site builder", "body": [r"squarespace", r"static1\.squarespace\.com"]},
+    {"name": "HubSpot CMS", "cat": "CMS", "body": [r"hs-scripts\.com", r"hubspot"]},
+    # --- CDNs / infra ---
+    {"name": "Cloudflare", "cat": "CDN/WAF", "server": [r"cloudflare"], "headers": ["cf-ray"]},
+    {"name": "Akamai", "cat": "CDN", "server": [r"akamaighost"], "headers": ["x-akamai-transformed"]},
+    {"name": "Amazon CloudFront", "cat": "CDN", "server": [r"cloudfront"], "headers": ["x-amz-cf-id"]},
+    {"name": "Fastly", "cat": "CDN", "headers": ["x-served-by", "x-fastly-request-id"], "value": {"x-served-by": r"cache-"}},
+    {"name": "Varnish", "cat": "Cache", "headers": ["x-varnish", "via"], "value": {"via": r"varnish"}},
+    {"name": "Amazon S3", "cat": "Hosting", "server": [r"amazons3"], "headers": ["x-amz-request-id"]},
+    {"name": "Google Cloud", "cat": "Hosting", "server": [r"gse", r"google frontend"]},
+    {"name": "Vercel", "cat": "Hosting", "server": [r"vercel"], "headers": ["x-vercel-id"]},
+    {"name": "Netlify", "cat": "Hosting", "server": [r"netlify"], "headers": ["x-nf-request-id"]},
+    {"name": "GitHub Pages", "cat": "Hosting", "server": [r"github\.com"], "headers": ["x-github-request-id"]},
+    # --- Analytics / marketing ---
+    {"name": "Google Analytics", "cat": "Analytics", "body": [r"google-analytics\.com/analytics\.js", r"gtag\('config'", r"googletagmanager\.com/gtag", r"ga\('create'"]},
+    {"name": "Google Tag Manager", "cat": "Tag manager", "body": [r"googletagmanager\.com/gtm\.js", r"gtm-[a-z0-9]+"]},
+    {"name": "Facebook Pixel", "cat": "Analytics", "body": [r"connect\.facebook\.net/.*/fbevents\.js", r"fbq\('init'"]},
+    {"name": "Hotjar", "cat": "Analytics", "body": [r"static\.hotjar\.com", r"hjid"]},
+    {"name": "Segment", "cat": "Analytics", "body": [r"cdn\.segment\.com/analytics\.js"]},
+    {"name": "Matomo", "cat": "Analytics", "body": [r"matomo\.js", r"piwik\.js"]},
+    # --- Security headers / auth ---
+    {"name": "reCAPTCHA", "cat": "CAPTCHA", "body": [r"google\.com/recaptcha", r"grecaptcha"]},
+    {"name": "hCaptcha", "cat": "CAPTCHA", "body": [r"hcaptcha\.com"]},
+    {"name": "Cloudflare Turnstile", "cat": "CAPTCHA", "body": [r"challenges\.cloudflare\.com/turnstile"]},
+    {"name": "Auth0", "cat": "Auth", "body": [r"cdn\.auth0\.com", r"auth0\.com/js"]},
+    {"name": "Okta", "cat": "Auth", "body": [r"okta\.com", r"oktacdn\.com"]},
+    # --- Misc frontend ---
+    {"name": "Cloudflare Rocket Loader", "cat": "Optimisation", "body": [r"cloudflare\.com/.*rocket-loader"]},
+    {"name": "Webpack", "cat": "Build tool", "body": [r"webpackjsonp", r"__webpack_require__"]},
+    {"name": "Google Fonts", "cat": "Fonts", "body": [r"fonts\.googleapis\.com", r"fonts\.gstatic\.com"]},
+    {"name": "Lodash", "cat": "JS library", "body": [r"lodash(?:\.min)?\.js"]},
+    {"name": "Moment.js", "cat": "JS library", "body": [r"moment(?:\.min)?\.js"]},
+    {"name": "Modernizr", "cat": "JS library", "body": [r"modernizr(?:\.min)?\.js"]},
+]
+
+# A place to merge a bigger external fingerprint database at runtime.
+_EXTRA_SIGNATURES: list[dict[str, Any]] = []
+
+
+def load_fingerprint_db(path: str | Path) -> int:
+    """Merge a Wappalyzer-style technologies JSON (name -> {headers,cookies,html,meta,...})
+    so coverage grows from the built-in core into the thousands. Returns how many were added.
+    Unreadable or odd files are ignored rather than stopping a scan."""
+    global _EXTRA_SIGNATURES
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return 0
+    techs = data.get("technologies", data) if isinstance(data, dict) else {}
+    added: list[dict[str, Any]] = []
+
+    def _as_list(v: Any) -> list[str]:
+        if isinstance(v, list):
+            return [str(x) for x in v]
+        if isinstance(v, dict):
+            return [str(k) for k in v]
+        if v is None:
+            return []
+        return [str(v)]
+
+    for name, spec in (techs.items() if isinstance(techs, dict) else []):
+        if not isinstance(spec, dict):
+            continue
+        cats = spec.get("cats") or []
+        body_pats = _as_list(spec.get("html")) + _as_list(spec.get("scriptSrc")) + _as_list(spec.get("script"))
+        header_names = list(spec["headers"].keys()) if isinstance(spec.get("headers"), dict) else []
+        cookie_pats = list(spec["cookies"].keys()) if isinstance(spec.get("cookies"), dict) else []
+        meta = {}
+        if isinstance(spec.get("meta"), dict) and "generator" in spec["meta"]:
+            meta["generator"] = str(spec["meta"]["generator"]) or r"."
+        row = {"name": str(name), "cat": f"cat:{cats[0]}" if cats else "Technology",
+               "body": [p for p in body_pats if p], "headers": header_names,
+               "cookies": [c for c in cookie_pats if c], "meta": meta, "_ext": True}
+        if row["body"] or row["headers"] or row["cookies"] or row["meta"]:
+            added.append(row)
+    _EXTRA_SIGNATURES = added
+    return len(added)
+
+
+def fingerprint_technologies(
+    headers: dict[str, str] | None,
+    body: str = "",
+    cookies: Iterable[str] | None = None,
+    meta_tags: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Name the technologies a page shows, each with the exact signal that proved it.
+    Reads only a reply the caller already has: no extra request, so it is reliable to
+    re-run and to save as evidence."""
+    low_headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    server_val = (low_headers.get("server", "") + " " + low_headers.get("x-powered-by", "")).lower()
+    cookie_blob = (" ".join(cookies or []) + " " + low_headers.get("set-cookie", "")).lower()
+    body_low = (body or "").lower()
+    metas = {str(k).lower(): str(v).lower() for k, v in (meta_tags or {}).items()}
+
+    out: list[dict[str, Any]] = []
+    for sig in (_TECH_SIGNATURES + _EXTRA_SIGNATURES):
+        signals: list[str] = []
+        for h in sig.get("headers", []):
+            if h.lower() in low_headers:
+                signals.append(f"header '{h}'")
+        for h, pat in (sig.get("value") or {}).items():
+            if re.search(pat, low_headers.get(h.lower(), "")):
+                signals.append(f"header '{h}' says '{pat}'")
+        for pat in sig.get("server", []):
+            if re.search(pat, server_val):
+                signals.append(f"server banner '{pat}'")
+        for pat in sig.get("cookies", []):
+            if re.search(pat, cookie_blob):
+                signals.append(f"cookie '{pat}'")
+        for pat in sig.get("body", []):
+            if re.search(pat, body_low):
+                signals.append(f"page body '{pat}'")
+        for mkey, pat in (sig.get("meta") or {}).items():
+            if re.search(pat, metas.get(mkey, "")):
+                signals.append(f"meta {mkey} '{pat}'")
+        if signals:
+            out.append({
+                "name": sig["name"],
+                "category": sig["cat"],
+                "signals": signals[:4],
+                "confidence": "firm" if len(signals) >= 2 else "tentative",
+                "source": "extra-db" if sig.get("_ext") else "core",
+            })
+    # One technology can match twice across core + extra db; keep the richest.
+    best: dict[str, dict[str, Any]] = {}
+    for t in out:
+        prev = best.get(t["name"])
+        if prev is None or len(t["signals"]) > len(prev["signals"]):
+            best[t["name"]] = t
+    return sorted(best.values(), key=lambda t: (t["category"], t["name"]))
+
+
+def fingerprint_db_size() -> int:
+    """How many technologies the engine can currently name."""
+    return len(_TECH_SIGNATURES) + len(_EXTRA_SIGNATURES)
+
+
+# ---------------------------------------------------------------------------
+# Tool specifications and the orchestrator
+# ---------------------------------------------------------------------------
+
+def _argv_nikto(path: str, target: str, outfile: str, workdir: str) -> list[str]:
+    return [path, "-h", target, "-Format", "json", "-output", outfile,
+            "-maxtime", "120s", "-ask", "no", "-nointeractive"]
+
+
+def _argv_nuclei(path: str, target: str, outfile: str, workdir: str) -> list[str]:
+    return [path, "-u", target, "-jsonl", "-silent", "-no-color",
+            "-severity", "low,medium,high,critical", "-timeout", "10",
+            "-retries", "1", "-rate-limit", "50"]
+
+
+def _argv_wpscan(path: str, target: str, outfile: str, workdir: str) -> list[str]:
+    return [path, "--url", target, "--format", "json", "--no-banner",
+            "--random-user-agent", "--request-timeout", "20", "--disable-tls-checks"]
+
+
+def _argv_zap(path: str, target: str, outfile: str, workdir: str) -> list[str]:
+    return [path, "-t", target, "-J", outfile, "-I", "-m", "2"]
+
+
+def _argv_sqlmap(path: str, target: str, outfile: str, workdir: str) -> list[str]:
+    return [path, "-u", target, "--batch", "--level", "1", "--risk", "1",
+            "--crawl", "1", "--timeout", "15", "--retries", "1",
+            "--output-dir", workdir, "--flush-session", "--disable-coloring"]
+
+
+TOOL_SPECS: dict[str, dict[str, Any]] = {
+    "nikto": {"bins": ["nikto", "nikto.pl"], "argv": _argv_nikto, "output": "file",
+              "ext": "json", "parse": parse_nikto, "intrusive": False,
+              "about": "web server misconfiguration & known-file scanner"},
+    "nuclei": {"bins": ["nuclei"], "argv": _argv_nuclei, "output": "stdout",
+               "ext": "jsonl", "parse": parse_nuclei, "intrusive": False,
+               "about": "template-based vulnerability scanner"},
+    "wpscan": {"bins": ["wpscan"], "argv": _argv_wpscan, "output": "stdout",
+               "ext": "json", "parse": parse_wpscan, "intrusive": False,
+               "about": "WordPress core/plugin/theme vulnerability scanner"},
+    "zap": {"bins": ["zap-baseline.py", "zap-baseline", "zap.sh"], "argv": _argv_zap,
+            "output": "file", "ext": "json", "parse": parse_zap, "intrusive": False,
+            "about": "OWASP ZAP passive baseline scan"},
+    "sqlmap": {"bins": ["sqlmap", "sqlmap.py"], "argv": _argv_sqlmap, "output": "stdout",
+               "ext": "txt", "parse": parse_sqlmap, "intrusive": True,
+               "about": "SQL injection finder (active; opt-in only)"},
+}
+
+DEFAULT_TOOLS: tuple[str, ...] = ("nikto", "nuclei", "wpscan", "zap")
+
+
+def _default_runner(argv: Sequence[str], *, timeout: float, cwd: str) -> dict[str, Any]:
+    """Run one program and bring back its text. Never raises for a tool's own non-zero exit;
+    a crash of the launch itself is turned into a plain note."""
+    t0 = time.time()
+    try:
+        proc = subprocess.run(
+            list(argv), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=timeout, check=False,
+        )
+        return {"ok": True, "returncode": proc.returncode, "stdout": proc.stdout or "",
+                "elapsed": round(time.time() - t0, 2)}
+    except subprocess.TimeoutExpired as exc:
+        return {"ok": True, "returncode": None, "timed_out": True,
+                "stdout": (exc.output or "") if isinstance(exc.output, str) else "",
+                "elapsed": round(time.time() - t0, 2)}
+    except (OSError, ValueError):
+        return {"ok": False, "returncode": None, "stdout": "", "elapsed": round(time.time() - t0, 2)}
+
+
+def tool_path(spec: dict[str, Any], which: Callable[[str], str | None]) -> str | None:
+    for b in spec["bins"]:
+        p = which(b)
+        if p:
+            return p
+    return None
+
+
+def scan_web(
+    target: str,
+    *,
+    record_evidence: Callable[..., dict[str, Any]],
+    tools: Sequence[str] | None = None,
+    reply: dict[str, Any] | None = None,
+    open_ports: Sequence[dict[str, Any]] | None = None,
+    technologies: Sequence[dict[str, Any]] | None = None,
+    workdir: str | Path | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    runner: Callable[..., dict[str, Any]] | None = None,
+    logger: Callable[[str, str], None] | None = None,
+    per_tool_timeout: float = 240.0,
+    allow_intrusive: bool = False,
+) -> dict[str, Any]:
+    """Run the web weakness scan and return one report in which every finding carries an
+    `evidence_id`.
+
+    `record_evidence(source_type, source_url, payload, summary=...)` must return a dict with
+    an `evidence_id`; it is how each raw output and each judgement is saved and tied to the
+    finding. `reply` carries a reply the caller already fetched (headers/status/body/cookies)
+    so the firewall read needs no fresh request. `open_ports` feeds the honeypot read.
+
+    Nothing is invented: a scanner that is not installed is listed under `tools_missing`, and
+    a judgement with no backing is not turned into a finding.
+    """
+    runner = runner or _default_runner
+    log = logger or (lambda cat, msg: None)
+    tools = list(tools or DEFAULT_TOOLS)
+    workdir = Path(workdir or ".")
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    report: dict[str, Any] = {
+        "target": target,
+        "started_at": utc_now(),
+        "tools_run": [],
+        "tools_missing": [],
+        "tools_skipped": [],
+        "findings": [],
+        "waf": None,
+        "honeypot": None,
+        "errors": [],
+    }
+    collected: list[dict[str, Any]] = []
+
+    # 1) Firewall / WAF read from the reply the caller already has.
+    if reply is not None:
+        waf = detect_waf(
+            headers=reply.get("headers"), status=int(reply.get("status") or 0),
+            body=str(reply.get("body") or ""), cookies=reply.get("cookies"),
+        )
+        ev = record_evidence("waf_detection", target, waf,
+                             summary=f"Web firewall read for {target}")
+        waf["evidence_id"] = ev.get("evidence_id", "")
+        report["waf"] = waf
+        log("WAF", waf["note"])
+        if waf["detected"]:
+            vendors = ", ".join(v["vendor"] for v in waf["vendors"]) or "an unnamed service"
+            collected.append(attach_evidence(new_finding(
+                title=f"Web firewall / CDN in front of the site: {vendors}",
+                severity="info", tool="waf-detect", target=target,
+                description=("A web firewall or content network answers for this site. Scans may be "
+                             "filtered or rate-limited, and findings should be confirmed from inside."),
+                observed="; ".join(s for v in waf["vendors"] for s in v["signals"][:2]),
+                owasp="A05", confidence="firm",
+            ), ev.get("evidence_id", "")))
+
+    # 2) Honeypot read from recon the caller already has.
+    if open_ports is not None:
+        hp = honeypot_signals(open_ports, technologies)
+        ev = record_evidence("honeypot_heuristics", target, hp,
+                             summary=f"Decoy-host read for {target}")
+        hp["evidence_id"] = ev.get("evidence_id", "")
+        report["honeypot"] = hp
+        log("HONEYPOT", hp["note"])
+        if hp["likely_honeypot"]:
+            collected.append(attach_evidence(new_finding(
+                title="This host shows signs of being a decoy (honeypot)",
+                severity="info", tool="honeypot-detect", target=target,
+                description=hp["note"], observed="; ".join(hp["signals"][:4]),
+                confidence="tentative",
+            ), ev.get("evidence_id", "")))
+
+    # 3) Outside scanners, one at a time, only when installed.
+    for name in tools:
+        spec = TOOL_SPECS.get(name)
+        if spec is None:
+            report["tools_skipped"].append({"tool": name, "why": "not a known scanner"})
+            continue
+        if spec["intrusive"] and not allow_intrusive:
+            report["tools_skipped"].append({"tool": name, "why": "active scanner; needs explicit opt-in"})
+            log("SCAN", f"{name} was skipped; it is an active scanner and was not asked for.")
+            continue
+        path = tool_path(spec, which)
+        if not path:
+            report["tools_missing"].append({"tool": name, "about": spec["about"]})
+            log("SCAN", f"{name} is not installed; it was skipped.")
+            continue
+
+        outfile = str(workdir / f"{name}.{spec['ext']}")
+        argv = spec["argv"](path, target, outfile, str(workdir))
+        log("SCAN", f"Running {name} ({spec['about']})...")
+        result = runner(argv, timeout=per_tool_timeout, cwd=str(workdir))
+        if not result.get("ok"):
+            report["errors"].append({"tool": name, "why": "the scanner could not be started"})
+            log("SCAN", f"{name} could not be started.")
+            continue
+
+        if spec["output"] == "file":
+            try:
+                raw = Path(outfile).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                raw = result.get("stdout", "")
+        else:
+            raw = result.get("stdout", "")
+
+        ev = record_evidence(
+            f"scanner:{name}", target, {"command": argv, "output": raw[:200000],
+                                        "returncode": result.get("returncode"),
+                                        "timed_out": result.get("timed_out", False)},
+            summary=f"{name} output for {target}",
+        )
+        ev_id = ev.get("evidence_id", "")
+        try:
+            parsed = spec["parse"](raw, target)
+        except Exception:  # a parser must never sink the whole scan
+            parsed = []
+            report["errors"].append({"tool": name, "why": "the scanner's output could not be read"})
+        for f in parsed:
+            collected.append(attach_evidence(f, ev_id))
+        report["tools_run"].append({
+            "tool": name, "findings": len(parsed), "evidence_id": ev_id,
+            "timed_out": result.get("timed_out", False), "elapsed": result.get("elapsed"),
+        })
+        log("SCAN", f"{name} added {len(parsed)} finding(s).")
+
+    report["findings"] = finalize_findings(collected)
+    report["summary"] = summarize(report["findings"])
+    report["ended_at"] = utc_now()
+    return report
+
+
+def summarize(findings: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    counts = {k: 0 for k in ("critical", "high", "medium", "low", "info", "unknown")}
+    for f in findings:
+        counts[f.get("severity", "unknown")] = counts.get(f.get("severity", "unknown"), 0) + 1
+    worst = "info"
+    for level in ("critical", "high", "medium", "low"):
+        if counts.get(level):
+            worst = level
+            break
+    return {"total": len(findings), "by_severity": counts, "worst": worst,
+            "linked_to_evidence": sum(1 for f in findings if finding_is_linked(f))}
+
+
+# ---------------------------------------------------------------------------
+# Plain-words report
+# ---------------------------------------------------------------------------
+
+def render_report_md(report: dict[str, Any]) -> str:
+    s = report.get("summary", {})
+    by = s.get("by_severity", {})
+    lines = [
+        f"# Web weakness report: {report.get('target', '')}",
+        f"_Looked at {report.get('started_at', '')} UTC_",
+        "",
+        (f"**{s.get('total', 0)} findings** — "
+         f"{by.get('critical', 0)} critical, {by.get('high', 0)} high, "
+         f"{by.get('medium', 0)} medium, {by.get('low', 0)} low, {by.get('info', 0)} info. "
+         f"Every finding is tied to saved evidence ({s.get('linked_to_evidence', 0)}/{s.get('total', 0)})."),
+        "",
+    ]
+    waf = report.get("waf")
+    if waf:
+        lines.append(f"**Firewall:** {waf.get('note', '')}")
+    hp = report.get("honeypot")
+    if hp:
+        lines.append(f"**Decoy check:** {hp.get('note', '')}")
+    if report.get("tools_missing"):
+        miss = ", ".join(t["tool"] for t in report["tools_missing"])
+        lines.append(f"**Not installed, so skipped:** {miss}")
+    lines.append("")
+    lines.append("| ID | Severity | Finding | Tool | OWASP | Evidence |")
+    lines.append("|----|----------|---------|------|-------|----------|")
+    for f in report.get("findings", []):
+        lines.append(
+            f"| {f['id']} | {f['severity']} | {f['title']} | {f['tool']} | "
+            f"{f.get('owasp', '') or '-'} | {f.get('evidence_id', '')} |"
+        )
+    lines.append("")
+    for f in report.get("findings", []):
+        lines += [
+            f"## {f['id']} — {f['title']}  ({f['severity']})",
+            f"- **Tool:** {f['tool']}  •  **Evidence:** {f.get('evidence_id', '')}",
+            f"- **Where:** {f.get('observed', '') or '-'}",
+            f"- **What it is:** {f.get('description', '') or '-'}",
+            f"- **How to fix it:** {f.get('remediation', '')}",
+            "",
+        ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Critical-information site profile (every category tied to saved evidence)
+# ---------------------------------------------------------------------------
+
+# Safety response headers, each with what it does, in plain words.
+SECURITY_HEADERS: dict[str, str] = {
+    "strict-transport-security": "forces browsers to use HTTPS and not fall back to plain HTTP",
+    "content-security-policy": "limits where scripts, styles and content may be loaded from",
+    "x-frame-options": "stops the page being framed by another site (clickjacking)",
+    "x-content-type-options": "stops the browser from guessing a file's type",
+    "referrer-policy": "controls how much of the address is sent to other sites",
+    "permissions-policy": "limits which browser features (camera, location) the page may use",
+    "cross-origin-opener-policy": "isolates the page from other windows it opens",
+    "cross-origin-resource-policy": "controls which sites may load this resource",
+}
+
+
+def _parse_set_cookies(headers: dict[str, str] | None, raw_cookies: Iterable[str] | None) -> list[dict[str, Any]]:
+    """Read the cookies a reply set and whether each is marked safe."""
+    low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    blobs: list[str] = []
+    if low.get("set-cookie"):
+        blobs += re.split(r",(?=[^;]+?=)", low["set-cookie"])
+    blobs += list(raw_cookies or [])
+    out: list[dict[str, Any]] = []
+    for c in blobs:
+        c = c.strip()
+        if not c or "=" not in c.split(";")[0]:
+            continue
+        name = c.split("=", 1)[0].strip()
+        flags = c.lower()
+        out.append({
+            "name": name,
+            "secure": "secure" in flags,
+            "httponly": "httponly" in flags,
+            "samesite": next((p.split("=", 1)[1].strip() for p in flags.split(";")
+                              if p.strip().startswith("samesite=")), ""),
+        })
+    return out
+
+
+def analyze_headers(headers: dict[str, str] | None) -> dict[str, Any]:
+    """Split a reply's headers into what is present, which safety headers are set, which are
+    missing, and which banners leak version detail."""
+    low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    present = {h: low[h] for h in SECURITY_HEADERS if h in low}
+    missing = [h for h in SECURITY_HEADERS if h not in low]
+    leaks = {h: low[h] for h in ("server", "x-powered-by", "x-aspnet-version", "x-generator")
+             if h in low and re.search(r"[0-9]", low[h])}
+    return {"all": low, "security_present": present, "security_missing": missing, "version_leaks": leaks}
+
+
+def build_site_profile(
+    target: str,
+    *,
+    record_evidence: Callable[..., dict[str, Any]],
+    reply: dict[str, Any] | None = None,
+    tls: dict[str, Any] | None = None,
+    dns: dict[str, Any] | None = None,
+    whois: dict[str, Any] | None = None,
+    subdomains: Sequence[Any] | None = None,
+    open_ports: Sequence[dict[str, Any]] | None = None,
+    osint: dict[str, Any] | None = None,
+    network: dict[str, Any] | None = None,
+    ip_rdap: Any = None,
+    legal: Any = None,
+    logger: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    """Gather the critical information of a target into one profile in which EVERY category
+    carries its own `evidence_id`. Reads data the caller already collected; it starts no
+    requests of its own, so it is reliable to re-run and simple to check.
+
+    The profile is rich on purpose: full headers, a security-header reading, cookie safety,
+    the certificate, DNS, ownership and legal entity, subdomains, open services, firewall and
+    decoy reads, and public-source OSINT. Security-relevant gaps become findings, each tied to
+    the same evidence as the category they came from.
+    """
+    log = logger or (lambda cat, msg: None)
+    profile: dict[str, Any] = {"target": target, "built_at": utc_now(), "categories": {}}
+    sec_findings: list[dict[str, Any]] = []
+
+    def _save(cat: str, payload: Any, summary: str) -> str:
+        ev = record_evidence(f"profile:{cat}", target, payload, summary=summary)
+        ev_id = ev.get("evidence_id", "")
+        profile["categories"][cat] = {"evidence_id": ev_id, "data": payload}
+        log("PROFILE", f"{cat}: saved as {ev_id}")
+        return ev_id
+
+    if reply is not None:
+        headers = reply.get("headers") or {}
+        hdr = analyze_headers(headers)
+        hdr["status"] = reply.get("status")
+        hdr["final_url"] = reply.get("final_url") or reply.get("url")
+        hdr["title"] = reply.get("title")
+        ev_id = _save("http_and_headers", hdr, f"HTTP reply and headers for {target}")
+        for h in hdr["security_missing"]:
+            sec_findings.append(attach_evidence(new_finding(
+                title=f"Safety header not set: {h}", severity="low", tool="profile",
+                target=target, owasp="A05",
+                description=f"The '{h}' header is missing. It {SECURITY_HEADERS[h]}.",
+                observed=f"HTTP {hdr.get('status')} from {hdr.get('final_url') or target}",
+            ), ev_id))
+        for name, val in hdr["version_leaks"].items():
+            sec_findings.append(attach_evidence(new_finding(
+                title=f"Version shown in '{name}' banner", severity="info", tool="profile",
+                target=target, owasp="A05",
+                description="A banner gives away the exact software version, which helps an attacker pick a known weakness.",
+                observed=f"{name}: {val}",
+            ), ev_id))
+        # Cookies and their safety flags.
+        cookies = _parse_set_cookies(headers, reply.get("cookies"))
+        if cookies:
+            c_ev = _save("cookies", cookies, f"Cookies set by {target}")
+            for c in cookies:
+                gaps = [n for n, ok in (("Secure", c["secure"]), ("HttpOnly", c["httponly"])) if not ok]
+                if gaps:
+                    sec_findings.append(attach_evidence(new_finding(
+                        title=f"Cookie '{c['name']}' missing {' and '.join(gaps)}",
+                        severity="low", tool="profile", target=target, owasp="A05",
+                        description="A cookie without these flags can be read by scripts or sent over plain HTTP.",
+                        observed=f"cookie {c['name']} (SameSite={c['samesite'] or 'not set'})",
+                    ), c_ev))
+        # Technologies.
+        body_text = str(reply.get("body") or "")
+        base = hdr.get("final_url") or target
+        techs = fingerprint_technologies(headers, body=body_text,
+                                         cookies=reply.get("cookies"), meta_tags=reply.get("meta"))
+        _save("technologies", {"count": len(techs), "engine_can_name": fingerprint_db_size(),
+                               "items": techs}, f"{len(techs)} technologies named on {target}")
+        contacts = extract_contacts(body_text, base)
+        if contacts["emails"] or contacts["phones"] or contacts["social_links"]:
+            _save("contacts", contacts,
+                  f"{len(contacts['emails'])} emails, {len(contacts['phones'])} phones on {target}")
+        endpoints = discover_endpoints(body_text, base)
+        if any(endpoints["counts"].values()):
+            _save("endpoints", endpoints,
+                  f"{endpoints['counts']['apis']} API paths, {endpoints['counts']['routes']} routes on {target}")
+
+    network_data = network or (parse_rdap_ip(ip_rdap) if ip_rdap else None)
+    legal_data = parse_legal_entity(legal) if legal else None
+    for cat, payload, summ in (
+        ("tls", tls, f"Certificate for {target}"),
+        ("dns", dns, f"DNS records for {target}"),
+        ("ownership", whois, f"Ownership and registry for {target}"),
+        ("network", network_data, f"Network placement (ASN/subnet) for {target}"),
+        ("legal_entity", legal_data, f"Registered legal entity for {target}"),
+    ):
+        if payload:
+            _save(cat, payload, summ)
+
+    if subdomains:
+        subs = list(subdomains)
+        _save("subdomains", {"count": len(subs), "items": subs}, f"{len(subs)} subdomains for {target}")
+    if open_ports is not None:
+        ports = list(open_ports)
+        _save("open_services", {"count": len(ports), "items": ports},
+              f"{len(ports)} open services on {target}")
+    if osint:
+        _save("osint", osint, f"Public-source OSINT for {target}")
+
+    profile["security_gaps"] = finalize_findings(sec_findings) if sec_findings else []
+    # Turn the fixable gaps into a config the owner can paste in (the 'patch' step).
+    if profile["security_gaps"]:
+        server_type = "nginx"
+        if reply is not None:
+            srv = str((reply.get("headers") or {}).get("Server", "")).lower()
+            server_type = "apache" if "apache" in srv else "caddy" if "caddy" in srv else "nginx"
+        patch = generate_remediation_config(profile["security_gaps"], server_type)
+        patch_ev = record_evidence("remediation_patch", target, patch,
+                                   summary=f"Ready-to-apply {server_type} safety-header patch for {target}")
+        patch["evidence_id"] = patch_ev.get("evidence_id", "")
+        profile["remediation_patch"] = patch
+    profile["category_count"] = len(profile["categories"])
+    profile["all_categories_have_evidence"] = all(
+        c.get("evidence_id") for c in profile["categories"].values())
+    return profile
+
+
+def render_profile_md(profile: dict[str, Any]) -> str:
+    cats = profile.get("categories", {})
+    lines = [
+        f"# Critical-information profile: {profile.get('target', '')}",
+        f"_Built {profile.get('built_at', '')} UTC_",
+        "",
+        f"**{profile.get('category_count', 0)} categories gathered**, "
+        f"every one tied to saved evidence: {profile.get('all_categories_have_evidence')}.",
+        "",
+        "| Category | Evidence | Summary |",
+        "|----------|----------|---------|",
+    ]
+    for name, node in cats.items():
+        data = node.get("data", {})
+        if name == "technologies":
+            summ = f"{data.get('count', 0)} named (engine can name {data.get('engine_can_name', 0)})"
+        elif name == "subdomains":
+            summ = f"{data.get('count', 0)} subdomains"
+        elif name == "open_services":
+            summ = f"{data.get('count', 0)} open services"
+        elif name == "http_and_headers":
+            summ = f"HTTP {data.get('status')}, {len(data.get('security_missing', []))} safety headers missing"
+        elif name == "cookies":
+            summ = f"{len(data) if isinstance(data, list) else 0} cookies"
+        elif name == "contacts":
+            summ = f"{len(data.get('emails', []))} emails, {len(data.get('phones', []))} phones"
+        elif name == "endpoints":
+            c = data.get("counts", {})
+            summ = f"{c.get('apis', 0)} API paths, {c.get('routes', 0)} routes, {c.get('forms', 0)} forms"
+        elif name == "network":
+            summ = f"subnet {data.get('subnet', '') or '-'}, {data.get('organisation', '') or data.get('network_name', '')}"
+        elif name == "legal_entity":
+            summ = f"{data.get('legal_name', '') or '-'}" + (f", CIN {data['cin']}" if data.get("cin") else "")
+        else:
+            summ = "saved"
+        lines.append(f"| {name} | {node.get('evidence_id', '')} | {summ} |")
+    lines.append("")
+    legal = cats.get("legal_entity", {}).get("data")
+    if legal:
+        lines.append("## Registered legal entity")
+        lines.append(f"- **Legal name:** {legal.get('legal_name') or '-'}")
+        lines.append(f"- **Address:** {legal.get('registered_address') or '-'}")
+        if legal.get("cin"):
+            lines.append(f"- **CIN:** {legal['cin']}")
+            lines.append(f"- **GST:** {legal.get('gst_lookup')}")
+        lines.append(f"- **LEI:** {legal.get('lei') or '-'}  •  **Jurisdiction:** {legal.get('jurisdiction') or '-'}")
+        lines.append("")
+    contacts = cats.get("contacts", {}).get("data")
+    if contacts:
+        lines.append("## Contact OSINT")
+        if contacts.get("emails"):
+            lines.append(f"- **Emails:** {', '.join(contacts['emails'][:10])}")
+        if contacts.get("phones"):
+            lines.append("- **Phones:** " + ", ".join(
+                f"{p['e164'] or p['as_written']}" + (f" ({p['country']})" if p['country'] else "")
+                for p in contacts['phones'][:10]))
+        if contacts.get("social_links"):
+            lines.append("- **Social:** " + ", ".join(f"{k}" for k in contacts['social_links']))
+        lines.append("")
+    patch = profile.get("remediation_patch")
+    if patch:
+        lines.append(f"## Patch for the missing safety headers ({patch['server_type']}) — evidence {patch.get('evidence_id', '')}")
+        lines.append("```")
+        lines.append(patch["config_snippet"])
+        lines.append("```")
+        lines.append("")
+    techs = cats.get("technologies", {}).get("data", {}).get("items", [])
+    if techs:
+        lines.append("## Technologies found")
+        for t in techs:
+            lines.append(f"- **{t['name']}** ({t['category']}) — {t['confidence']}; {', '.join(t['signals'][:2])}")
+        lines.append("")
+    gaps = profile.get("security_gaps", [])
+    if gaps:
+        lines.append("## Security gaps (each tied to its evidence)")
+        for g in gaps:
+            lines.append(f"- {g['id']} **{g['title']}** ({g['severity']}) — evidence {g['evidence_id']}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Contact & phone OSINT, API/route discovery, network, legal entity, patches
+# (all read a reply/record the caller already has; offline and testable)
+# ---------------------------------------------------------------------------
+
+# International dialing codes -> country, enough to name the common ones.
+_DIAL_CODES: list[tuple[str, str]] = [
+    ("+91", "India"), ("+1", "United States/Canada"), ("+44", "United Kingdom"),
+    ("+61", "Australia"), ("+971", "United Arab Emirates"), ("+65", "Singapore"),
+    ("+49", "Germany"), ("+33", "France"), ("+81", "Japan"), ("+86", "China"),
+    ("+7", "Russia/Kazakhstan"), ("+92", "Pakistan"), ("+880", "Bangladesh"),
+    ("+94", "Sri Lanka"), ("+977", "Nepal"), ("+60", "Malaysia"), ("+63", "Philippines"),
+    ("+966", "Saudi Arabia"), ("+27", "South Africa"), ("+55", "Brazil"), ("+39", "Italy"),
+]
+
+
+def _classify_phone(raw: str) -> dict[str, Any]:
+    """Tidy one phone number into E.164 where it can, and name the country it belongs to."""
+    digits = re.sub(r"[^\d+]", "", raw)
+    e164 = ""
+    country = ""
+    if digits.startswith("+"):
+        e164 = digits
+        for code, name in _DIAL_CODES:
+            if digits.startswith(code):
+                country = name
+                break
+    elif re.fullmatch(r"[6-9]\d{9}", digits):  # bare Indian 10-digit mobile
+        e164, country = "+91" + digits, "India"
+    elif digits.startswith("91") and len(digits) == 12:
+        e164, country = "+" + digits, "India"
+    elif digits.startswith("0") and len(digits) == 11:
+        e164 = digits  # national format, country unknown without more context
+    return {"as_written": raw.strip(), "e164": e164, "country": country}
+
+
+def extract_contacts(body: str, base_url: str = "") -> dict[str, Any]:
+    """Pull the contact facts a page shows: email addresses, phone numbers and the social
+    accounts it links to. Reads only the page already fetched."""
+    text = body or ""
+    emails = sorted({m.group(0).lower() for m in re.finditer(
+        r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}", text)
+        if not re.search(r"\.(png|jpg|jpeg|gif|webp|svg|css|js)$", m.group(0), re.I)})
+    # Phones: tel: links first (most reliable), then loose number shapes.
+    phones_raw = {m.group(1) for m in re.finditer(r'tel:([+\d][\d\s().\-]{6,})', text)}
+    for m in re.finditer(r'(?<![\w.])(\+?\d[\d\s().\-]{7,16}\d)(?![\w.])', text):
+        cand = m.group(1)
+        if sum(c.isdigit() for c in cand) >= 8:
+            phones_raw.add(cand)
+    phones = []
+    seen_e164 = set()
+    for p in sorted(phones_raw):
+        c = _classify_phone(p)
+        key = c["e164"] or c["as_written"]
+        if key not in seen_e164:
+            seen_e164.add(key)
+            phones.append(c)
+    socials: dict[str, str] = {}
+    for host, label in (("facebook.com", "Facebook"), ("twitter.com", "Twitter/X"), ("x.com", "Twitter/X"),
+                        ("instagram.com", "Instagram"), ("linkedin.com", "LinkedIn"), ("youtube.com", "YouTube"),
+                        ("github.com", "GitHub"), ("t.me", "Telegram"), ("wa.me", "WhatsApp")):
+        m = re.search(r'https?://(?:[\w.\-]*\.)?' + re.escape(host) + r'/[\w./\-?=&%@]+', text, re.I)
+        if m and label not in socials:
+            socials[label] = m.group(0)
+    return {"emails": emails[:40], "phones": phones[:40], "social_links": socials}
+
+
+def discover_endpoints(body: str, base_url: str = "") -> dict[str, Any]:
+    """Find the APIs, routes, scripts and forms a page points at, so the attack surface is
+    visible. Reads the page already fetched; starts no requests."""
+    text = body or ""
+    api_paths, routes, js_files, forms = set(), set(), set(), []
+    for m in re.finditer(r'(?:href|src|action)\s*=\s*["\']([^"\']+)["\']', text, re.I):
+        u = m.group(1).strip()
+        if u.startswith(("mailto:", "tel:", "javascript:", "#", "data:")):
+            continue
+        if re.search(r'\.js(?:\?|$)', u, re.I):
+            js_files.add(u)
+        if re.search(r'/(?:api|rest|graphql|v\d+|wp-json|rpc|service|services|ajax)(?:/|$|\?)', u, re.I):
+            api_paths.add(u)
+        elif u.startswith("/") or (base_url and u.startswith(base_url)):
+            routes.add(u.split("?")[0])
+    # fetch()/axios/XHR calls in inline scripts
+    for m in re.finditer(r'(?:fetch|axios\.\w+|\.open)\(\s*["\']([^"\']+)["\']', text):
+        u = m.group(1)
+        (api_paths if re.search(r'/(?:api|graphql|v\d+|rest)', u, re.I) else routes).add(u)
+    for m in re.finditer(r'<form[^>]*\baction\s*=\s*["\']([^"\']*)["\'][^>]*>', text, re.I):
+        method = re.search(r'\bmethod\s*=\s*["\']?(\w+)', m.group(0), re.I)
+        forms.append({"action": m.group(1), "method": (method.group(1).upper() if method else "GET")})
+    hints = {
+        "openapi": bool(re.search(r'swagger|openapi|/api-docs|swagger-ui', text, re.I)),
+        "graphql": bool(re.search(r'graphql|__typename|apollo', text, re.I)),
+        "wordpress_rest": "/wp-json" in text,
+    }
+    return {
+        "api_paths": sorted(api_paths)[:60], "routes": sorted(routes)[:80],
+        "js_files": sorted(js_files)[:60], "forms": forms[:40], "surface_hints": hints,
+        "counts": {"apis": len(api_paths), "routes": len(routes), "scripts": len(js_files), "forms": len(forms)},
+    }
+
+
+def parse_rdap_ip(data: Any) -> dict[str, Any]:
+    """Read an RDAP reply for an IP into the network facts: the owning range (subnet), the
+    network name, the organisation and the country. Tolerant of missing fields."""
+    d = _as_json(data) or {}
+    if not isinstance(d, dict):
+        return {}
+    cidr = ""
+    for c in d.get("cidr0_cidrs", []) or []:
+        if isinstance(c, dict) and c.get("v4prefix"):
+            cidr = f"{c['v4prefix']}/{c.get('length', '')}"
+            break
+        if isinstance(c, dict) and c.get("v6prefix"):
+            cidr = f"{c['v6prefix']}/{c.get('length', '')}"
+            break
+    org = ""
+    for ent in d.get("entities", []) or []:
+        if isinstance(ent, dict) and "registrant" in (ent.get("roles") or []):
+            for item in (ent.get("vcardArray", [[], []])[1] if ent.get("vcardArray") else []):
+                if isinstance(item, list) and item and item[0] == "fn":
+                    org = str(item[-1])
+    return {
+        "network_name": d.get("name", ""),
+        "handle": d.get("handle", ""),
+        "range": f"{d.get('startAddress', '')} - {d.get('endAddress', '')}".strip(" -"),
+        "cidr": cidr,
+        "subnet": cidr or f"{d.get('startAddress', '')} - {d.get('endAddress', '')}".strip(" -"),
+        "country": d.get("country", ""),
+        "organisation": org,
+        "type": d.get("type", ""),
+    }
+
+
+# India company registration authority code in GLEIF.
+_INDIA_MCA_RA = "RA000487"
+
+
+def parse_legal_entity(gleif_record: Any) -> dict[str, Any]:
+    """Read a GLEIF record (the reliable, free legal-entity source) into the registered legal
+    name, address and registration id. For an Indian company GLEIF's registration id IS the CIN,
+    so it is reported as such; GST is not in GLEIF, so an official lookup pointer is given instead.
+    Nothing is guessed: a field GLEIF does not carry comes back empty with a pointer."""
+    rec = _as_json(gleif_record) or {}
+    if isinstance(rec, dict) and "data" in rec and isinstance(rec["data"], list) and rec["data"]:
+        rec = rec["data"][0]
+    attrs = rec.get("attributes", rec) if isinstance(rec, dict) else {}
+    ent = attrs.get("entity", {}) if isinstance(attrs.get("entity"), dict) else {}
+    legal_name = (ent.get("legalName", {}) or {}).get("name", "") if isinstance(ent.get("legalName"), dict) else ""
+    addr = ent.get("legalAddress", {}) if isinstance(ent.get("legalAddress"), dict) else {}
+    address = ", ".join(x for x in (
+        " ".join(addr.get("addressLines", []) or []), addr.get("city", ""),
+        addr.get("region", ""), addr.get("postalCode", ""), addr.get("country", "")) if x).strip(", ")
+    reg = ent.get("registeredAs", "") or ""
+    ra_id = ""
+    if isinstance(attrs.get("registration"), dict):
+        pass
+    # Registration authority id lives under entity.registeredAt in GLEIF.
+    ra = ent.get("registeredAt", {}) if isinstance(ent.get("registeredAt"), dict) else {}
+    ra_id = ra.get("id", "")
+    is_india = (ra_id == _INDIA_MCA_RA) or (addr.get("country", "").upper() == "IN")
+    out = {
+        "legal_name": legal_name,
+        "lei": attrs.get("lei", "") or rec.get("id", ""),
+        "registered_address": address,
+        "registration_authority": ra_id,
+        "registration_id": reg,
+        "jurisdiction": ent.get("jurisdiction", ""),
+        "status": ent.get("status", ""),
+    }
+    if is_india:
+        out["cin"] = reg  # GLEIF registeredAs for an Indian company is its CIN
+        out["gst_lookup"] = ("GST is not held by GLEIF. Look it up by the company name or PAN at "
+                             "https://services.gst.gov.in/services/searchtp")
+        out["mca_lookup"] = ("https://www.mca.gov.in/mcafoportal/"
+                             "viewCompanyMasterData.do (search by CIN)")
+    return out
+
+
+def generate_remediation_config(findings: Sequence[dict[str, Any]], server_type: str = "nginx") -> dict[str, Any]:
+    """Turn the fixable findings into a ready-to-apply configuration snippet for the detected
+    web server, so 'find and patch' ends with something the owner can paste in. Covers the
+    missing safety headers; other findings get written guidance, not a guessed code change."""
+    want = {f["title"].split(":")[-1].strip() for f in findings
+            if f.get("title", "").startswith("Safety header not set")}
+    header_values = {
+        "strict-transport-security": "max-age=63072000; includeSubDomains",
+        "content-security-policy": "default-src 'self'",
+        "x-frame-options": "DENY",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "permissions-policy": "geolocation=(), camera=(), microphone=()",
+        "cross-origin-opener-policy": "same-origin",
+        "cross-origin-resource-policy": "same-origin",
+    }
+    pretty = {"strict-transport-security": "Strict-Transport-Security", "content-security-policy": "Content-Security-Policy",
+              "x-frame-options": "X-Frame-Options", "x-content-type-options": "X-Content-Type-Options",
+              "referrer-policy": "Referrer-Policy", "permissions-policy": "Permissions-Policy",
+              "cross-origin-opener-policy": "Cross-Origin-Opener-Policy", "cross-origin-resource-policy": "Cross-Origin-Resource-Policy"}
+    chosen = [(pretty[h], header_values[h]) for h in header_values if h in want]
+    st = (server_type or "nginx").lower()
+    lines: list[str] = []
+    if not chosen:
+        snippet = "# No missing safety headers to patch from this scan."
+    elif "apache" in st:
+        lines = ["# Add to the site's Apache config or .htaccess:"]
+        lines += [f'Header always set {name} "{val}"' for name, val in chosen]
+        snippet = "\n".join(lines)
+    elif "caddy" in st:
+        lines = ["# Add inside the site block in your Caddyfile:", "header {"]
+        lines += [f'    {name} "{val}"' for name, val in chosen]
+        lines += ["}"]
+        snippet = "\n".join(lines)
+    else:  # nginx default
+        lines = ["# Add inside the server { } block of your nginx config, then reload nginx:"]
+        lines += [f'add_header {name} "{val}" always;' for name, val in chosen]
+        snippet = "\n".join(lines)
+    return {"server_type": st, "headers_patched": [c[0] for c in chosen], "config_snippet": snippet}
+
+
+# Optional web-copy (site mirror) tool, kept out of the default finding flow.
+def _argv_wget_mirror(path: str, target: str, outfile: str, workdir: str) -> list[str]:
+    return [path, "--mirror", "--convert-links", "--adjust-extension", "--page-requisites",
+            "--no-parent", "-e", "robots=off", "--timeout=20", "--tries=1",
+            "-P", workdir, target]
+
+
+MIRROR_SPEC: dict[str, Any] = {
+    "bins": ["wget", "httrack"], "argv": _argv_wget_mirror, "output": "dir",
+    "ext": "", "parse": lambda raw, target: [], "intrusive": False,
+    "about": "web copy / offline site mirror",
+}
+
+
+# ---------------------------------------------------------------------------
+# A light reply fetch, for the command layer (kept injectable for tests)
+# ---------------------------------------------------------------------------
+
+def fetch_reply(url: str, *, timeout: float = 20.0, user_agent: str = "SpectranoxWebScan/1.0") -> dict[str, Any]:
+    """Make one GET and bring back the reply the readers need (headers, status, body, cookies,
+    meta tags). Used only by the command layer; detection logic never calls the network itself.
+    Any failure comes back as a plain note, never a raised internal error."""
+    import urllib.request
+    import urllib.error
+
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            raw = resp.read(600000)
+            body = raw.decode("utf-8", errors="replace")
+            headers = {k: v for k, v in resp.headers.items()}
+            status = resp.status
+            final_url = resp.geturl()
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read(200000).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        headers = {k: v for k, v in (exc.headers or {}).items()}
+        status, final_url = exc.code, url
+    except Exception:
+        return {"ok": False, "url": url, "note": "The site could not be reached for a reply."}
+
+    metas = {}
+    for m in re.finditer(r'<meta[^>]+name=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']', body, re.I):
+        metas[m.group(1).lower()] = m.group(2)
+    gen = re.search(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']*)', body, re.I)
+    if gen:
+        metas["generator"] = gen.group(1)
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+    return {
+        "ok": True, "url": url, "final_url": final_url, "status": status,
+        "headers": headers, "body": body, "meta": metas,
+        "title": (title_m.group(1).strip()[:200] if title_m else ""),
+        "cookies": headers.get("Set-Cookie", "").split("\n") if headers.get("Set-Cookie") else [],
+    }

@@ -1,0 +1,429 @@
+"""Offline checks for spectranox_webscan: firewall & decoy reads, every scanner parser,
+the 'every finding has evidence' rule, and the orchestrator with injected fakes.
+
+No network and no real scanner is touched; `which`, the runner and the evidence recorder
+are all supplied by the test.
+"""
+import json
+
+import pytest
+
+import spectranox_webscan as ws
+
+
+# --- severity folding --------------------------------------------------------
+
+@pytest.mark.parametrize("raw,expected", [
+    ("Critical", "critical"), ("HIGH", "high"), ("moderate", "medium"),
+    ("minor", "low"), ("informational", "info"), ("9.8", "critical"),
+    ("7.0", "high"), ("4.1", "medium"), ("0.1", "low"), ("0", "info"),
+    ("", "unknown"), (None, "unknown"), ("weird-word", "unknown"),
+])
+def test_normalize_severity(raw, expected):
+    assert ws.normalize_severity(raw) == expected
+
+
+# --- firewall / WAF read -----------------------------------------------------
+
+def test_detect_waf_cloudflare_by_headers():
+    res = ws.detect_waf({"Server": "cloudflare", "CF-RAY": "abc123", "cf-cache-status": "HIT"})
+    assert res["detected"]
+    assert any(v["vendor"] == "Cloudflare" for v in res["vendors"])
+    assert res["vendors"][0]["confidence"] == "firm"  # two+ signals
+
+
+def test_detect_waf_imperva_by_cookie():
+    res = ws.detect_waf({}, cookies=["incap_ses_123=xyz", "visid_incap_1=aaa"])
+    assert res["detected"]
+    assert any("Imperva" in v["vendor"] for v in res["vendors"])
+
+
+def test_detect_waf_block_status_without_vendor():
+    res = ws.detect_waf({}, status=403, body="Access denied. Are you a robot?")
+    assert res["generic_block_signal"]
+    assert res["vendors"] == []
+
+
+def test_detect_waf_clean_site():
+    res = ws.detect_waf({"Server": "nginx", "Content-Type": "text/html"}, status=200,
+                        body="<html>welcome</html>")
+    assert not res["detected"]
+    assert res["vendors"] == []
+
+
+# --- honeypot read -----------------------------------------------------------
+
+def test_honeypot_cowrie_banner():
+    hp = ws.honeypot_signals([{"port": 22, "service": "ssh", "product": "cowrie honeypot"}])
+    assert hp["likely_honeypot"]
+    assert any("Cowrie" in s for s in hp["signals"])
+
+
+def test_honeypot_identical_banners_many_ports():
+    ports = [{"port": p, "service": "tcpwrapped", "banner": "SAME"} for p in (21, 22, 23, 80, 443)]
+    hp = ws.honeypot_signals(ports)
+    assert any("identical banner" in s for s in hp["signals"])
+
+
+def test_honeypot_normal_host_is_not_flagged():
+    ports = [{"port": 80, "service": "http", "product": "nginx"},
+             {"port": 443, "service": "https", "product": "nginx"}]
+    hp = ws.honeypot_signals(ports)
+    assert not hp["likely_honeypot"]
+
+
+# --- parsers -----------------------------------------------------------------
+
+def test_parse_nikto():
+    data = [{"host": "example.com", "vulnerabilities": [
+        {"msg": "The anti-clickjacking X-Frame-Options header is not present.",
+         "url": "/", "method": "GET", "OSVDB": "0"}]}]
+    f = ws.parse_nikto(json.dumps(data))
+    assert len(f) == 1
+    assert f[0]["tool"] == "nikto"
+    assert f[0]["owasp"] == "A05"  # missing header -> misconfig
+    assert f[0]["evidence_id"] == ""  # not linked yet
+
+
+def test_parse_nuclei_jsonl():
+    lines = "\n".join([
+        json.dumps({"template-id": "tls-version", "info": {"name": "TLS 1.0 enabled",
+                    "severity": "low"}, "matched-at": "example.com:443"}),
+        json.dumps({"template-id": "sqli", "info": {"name": "SQL injection",
+                    "severity": "critical", "classification": {"cwe-id": ["CWE-89"]}},
+                    "matched-at": "example.com/q"}),
+    ])
+    f = ws.parse_nuclei(lines, "example.com")
+    assert len(f) == 2
+    crit = [x for x in f if x["severity"] == "critical"][0]
+    assert crit["cwe"] == "CWE-89"
+    assert crit["owasp"] == "A03"
+
+
+def test_parse_wpscan_plugin_vuln():
+    data = {"target_url": "https://blog.example",
+            "plugins": {"contact-form": {"vulnerabilities": [
+                {"title": "Contact Form <5 - SQL Injection",
+                 "fixed_in": "5.0", "references": {"cve": ["2021-1234"]}}]}}}
+    f = ws.parse_wpscan(json.dumps(data))
+    assert any("SQL Injection" in x["title"] for x in f)
+    assert f[0]["tool"] == "wpscan"
+    assert f[0]["owasp"] == "A03"  # title mentions SQL injection
+
+
+def test_parse_sqlmap_vulnerable_and_clean():
+    vuln = ("Parameter: id (GET)\n    Type: boolean-based blind\n"
+            "back-end DBMS: MySQL >= 5.0\n")
+    f = ws.parse_sqlmap(vuln, "https://site/q?id=1")
+    assert len(f) == 1
+    assert f[0]["severity"] == "critical"
+    assert f[0]["cwe"] == "CWE-89"
+    assert "MySQL" in f[0]["observed"]
+
+    clean = "all tested parameters do not appear to be injectable\n"
+    assert ws.parse_sqlmap(clean, "https://site/q?id=1") == []
+
+
+def test_parse_zap_alerts():
+    data = {"site": [{"@name": "https://example.com", "alerts": [
+        {"alert": "X-Content-Type-Options Header Missing", "riskcode": "1",
+         "cweid": "693", "desc": "<p>The header is missing.</p>",
+         "solution": "<p>Set the header.</p>",
+         "instances": [{"method": "GET", "uri": "https://example.com/"}]}]}]}
+    f = ws.parse_zap(json.dumps(data))
+    assert len(f) == 1
+    assert f[0]["severity"] == "low"
+    assert f[0]["cwe"] == "CWE-693"
+    assert "<" not in f[0]["description"]  # HTML stripped
+    assert f[0]["remediation"] == "Set the header."
+
+
+# --- the evidence rule -------------------------------------------------------
+
+def test_finalize_refuses_unlinked_finding():
+    f = ws.new_finding(title="x", severity="high", tool="t", target="e")
+    with pytest.raises(ValueError):
+        ws.finalize_findings([f])
+
+
+def test_attach_evidence_rejects_empty():
+    f = ws.new_finding(title="x", severity="high", tool="t", target="e")
+    with pytest.raises(ValueError):
+        ws.attach_evidence(f, "")
+
+
+def test_finalize_orders_and_ids():
+    fs = [
+        ws.attach_evidence(ws.new_finding(title="low one", severity="low", tool="t", target="e"), "EVID-1"),
+        ws.attach_evidence(ws.new_finding(title="crit one", severity="critical", tool="t", target="e"), "EVID-2"),
+    ]
+    out = ws.finalize_findings(fs)
+    assert out[0]["severity"] == "critical"
+    assert out[0]["id"] == "WF-0001"
+
+
+# --- orchestrator with injected fakes ---------------------------------------
+
+class _Recorder:
+    def __init__(self):
+        self.n = 0
+        self.saved = []
+
+    def __call__(self, source_type, source_url, payload, summary=""):
+        self.n += 1
+        ev = {"evidence_id": f"EVID-{self.n:04d}", "source_type": source_type}
+        self.saved.append((ev["evidence_id"], source_type, summary))
+        return ev
+
+
+def test_scan_web_links_every_finding_and_lists_missing_tools():
+    rec = _Recorder()
+
+    # nikto and nuclei "installed"; wpscan/zap absent.
+    def fake_which(name):
+        return f"/usr/bin/{name}" if name in ("nikto", "nuclei") else None
+
+    def fake_runner(argv, *, timeout, cwd):
+        prog = argv[0]
+        if "nikto" in prog:
+            out = json.dumps([{"host": "example.com", "vulnerabilities": [
+                {"msg": "Server leaks version via banner.", "url": "/", "method": "GET"}]}])
+        elif "nuclei" in prog:
+            out = json.dumps({"template-id": "xss", "info": {"name": "Reflected XSS",
+                              "severity": "high"}, "matched-at": "example.com/s"})
+        else:
+            out = ""
+        return {"ok": True, "returncode": 0, "stdout": out, "elapsed": 0.1}
+
+    report = ws.scan_web(
+        "https://example.com",
+        record_evidence=rec,
+        reply={"headers": {"Server": "cloudflare", "cf-ray": "x"}, "status": 200, "body": ""},
+        open_ports=[{"port": 22, "service": "ssh", "product": "cowrie"}],
+        which=fake_which,
+        runner=fake_runner,
+        tools=["nikto", "nuclei", "wpscan", "zap"],
+    )
+
+    # Every finding carries an evidence id.
+    assert report["findings"]
+    assert all(f["evidence_id"] for f in report["findings"])
+    assert report["summary"]["linked_to_evidence"] == report["summary"]["total"]
+
+    # Missing tools are reported honestly, not faked.
+    missing = {t["tool"] for t in report["tools_missing"]}
+    assert missing == {"wpscan", "zap"}
+
+    # WAF and honeypot reads ran and were saved.
+    assert report["waf"]["detected"]
+    assert report["waf"]["evidence_id"]
+    assert report["honeypot"]["likely_honeypot"]
+
+    # Nikto's output went in as a nikto-scanner evidence record.
+    assert any(st == "scanner:nikto" for _id, st, _s in rec.saved)
+
+
+def test_scan_web_skips_intrusive_without_optin():
+    rec = _Recorder()
+    report = ws.scan_web(
+        "https://example.com", record_evidence=rec,
+        which=lambda n: f"/usr/bin/{n}", runner=lambda *a, **k: {"ok": True, "stdout": "", "returncode": 0},
+        tools=["sqlmap"], allow_intrusive=False,
+    )
+    assert any(t["tool"] == "sqlmap" for t in report["tools_skipped"])
+    assert report["findings"] == []
+
+
+def test_fingerprint_core_technologies():
+    body = ('<html><head><meta name="generator" content="WordPress 6.4">'
+            '<script src="/wp-includes/js/jquery.min.js"></script>'
+            '<link href="/css/bootstrap.min.css"></head><body>'
+            '<script src="https://www.googletagmanager.com/gtag/js"></script></body></html>')
+    techs = ws.fingerprint_technologies(
+        {"Server": "nginx", "X-Powered-By": "PHP/8.1"}, body=body, cookies=["PHPSESSID=abc"],
+        meta_tags={"generator": "WordPress 6.4"})
+    names = {t["name"] for t in techs}
+    assert {"nginx", "PHP", "WordPress", "jQuery", "Bootstrap"} <= names
+    assert any(t["name"] == "WordPress" and t["confidence"] == "firm" for t in techs)
+    php = [t for t in techs if t["name"] == "PHP"][0]
+    assert php["signals"]  # every tech carries the signal that proved it
+
+
+def test_fingerprint_clean_page_names_little():
+    techs = ws.fingerprint_technologies({"Server": "nginx"}, body="<html>hi</html>")
+    assert [t["name"] for t in techs] == ["nginx"]
+
+
+def test_load_fingerprint_db_merges(tmp_path):
+    base = ws.fingerprint_db_size()
+    db = {"technologies": {"Acme CMS": {"cats": [1], "html": ["acme-cms-marker"]}}}
+    p = tmp_path / "tech.json"
+    p.write_text(json.dumps(db), encoding="utf-8")
+    added = ws.load_fingerprint_db(str(p))
+    assert added == 1
+    assert ws.fingerprint_db_size() == base + 1
+    techs = ws.fingerprint_technologies({}, body="<div>acme-cms-marker</div>")
+    assert any(t["name"] == "Acme CMS" and t["source"] == "extra-db" for t in techs)
+    ws._EXTRA_SIGNATURES = []  # leave the engine as we found it
+
+
+def test_analyze_headers_missing_and_leaks():
+    h = ws.analyze_headers({"Server": "Apache/2.4.29", "X-Frame-Options": "DENY"})
+    assert "strict-transport-security" in h["security_missing"]
+    assert "x-frame-options" in h["security_present"]
+    assert "server" in h["version_leaks"]
+
+
+def test_parse_set_cookies_flags():
+    cookies = ws._parse_set_cookies(
+        {"Set-Cookie": "SID=abc; Path=/; Secure; HttpOnly; SameSite=Lax"}, None)
+    assert cookies[0]["name"] == "SID"
+    assert cookies[0]["secure"] and cookies[0]["httponly"]
+    assert cookies[0]["samesite"] == "lax"
+
+
+def test_build_site_profile_all_categories_evidence_backed():
+    rec = _Recorder()
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx/1.25", "Set-Cookie": "s=1; Path=/"},
+               "status": 200, "body": "<html></html>", "final_url": "https://example.com"},
+        tls={"subject": "example.com", "expires": "2027-01-01"},
+        dns={"A": ["93.184.216.34"]},
+        whois={"registrar": "Example Registrar", "org": "Example Inc"},
+        subdomains=["www.example.com", "api.example.com"],
+        open_ports=[{"port": 443, "service": "https"}],
+        osint={"company": "Example Inc", "phones": ["+1-555-0100"]},
+    )
+    assert profile["all_categories_have_evidence"]
+    assert profile["category_count"] >= 7
+    # Missing safety headers and the insecure cookie became evidence-linked gaps.
+    assert profile["security_gaps"]
+    assert all(g["evidence_id"] for g in profile["security_gaps"])
+    assert any("Secure" in g["title"] for g in profile["security_gaps"])
+    md = ws.render_profile_md(profile)
+    assert "Critical-information profile" in md
+    assert "technologies" in md
+
+
+def test_classify_phone():
+    assert ws._classify_phone("+91 98765 43210")["country"] == "India"
+    assert ws._classify_phone("9876543210")["e164"] == "+919876543210"
+    assert ws._classify_phone("+1 (415) 555-0100")["country"].startswith("United States")
+
+
+def test_extract_contacts():
+    body = ('Contact <a href="mailto:Info@Example.com">us</a> or call '
+            '<a href="tel:+919876543210">+91 98765 43210</a>. '
+            'Also support@example.com. Follow '
+            '<a href="https://www.linkedin.com/company/example">LinkedIn</a> and '
+            '<a href="https://twitter.com/example">X</a>. logo.png ignore@sprite.js')
+    c = ws.extract_contacts(body, "https://example.com")
+    assert "info@example.com" in c["emails"]
+    assert "support@example.com" in c["emails"]
+    assert "ignore@sprite.js" not in c["emails"]
+    assert any(p["e164"] == "+919876543210" and p["country"] == "India" for p in c["phones"])
+    assert "LinkedIn" in c["social_links"] and "Twitter/X" in c["social_links"]
+
+
+def test_discover_endpoints():
+    body = ('<a href="/about">About</a><a href="/api/v1/users">u</a>'
+            '<script src="/static/app.min.js"></script>'
+            '<form action="/login" method="post"></form>'
+            '<script>fetch("/api/orders");axios.get("https://api.example.com/graphql")</script>'
+            '<link href="/swagger-ui/index.html">')
+    e = ws.discover_endpoints(body, "https://example.com")
+    assert "/api/v1/users" in e["api_paths"]
+    assert "/api/orders" in e["api_paths"]
+    assert "/about" in e["routes"]
+    assert "/static/app.min.js" in e["js_files"]
+    assert e["forms"][0] == {"action": "/login", "method": "POST"}
+    assert e["surface_hints"]["openapi"] and e["surface_hints"]["graphql"]
+
+
+def test_parse_rdap_ip():
+    data = {"handle": "AS13335", "name": "CLOUDFLARENET", "startAddress": "104.16.0.0",
+            "endAddress": "104.31.255.255", "country": "US", "type": "DIRECT ALLOCATION",
+            "cidr0_cidrs": [{"v4prefix": "104.16.0.0", "length": 12}],
+            "entities": [{"roles": ["registrant"],
+                          "vcardArray": ["vcard", [["fn", {}, "text", "Cloudflare, Inc."]]]}]}
+    n = ws.parse_rdap_ip(data)
+    assert n["subnet"] == "104.16.0.0/12"
+    assert n["organisation"] == "Cloudflare, Inc."
+    assert n["country"] == "US"
+
+
+def test_parse_legal_entity_india_cin():
+    rec = {"data": [{"id": "3358001AB1234567890X", "attributes": {
+        "lei": "3358001AB1234567890X",
+        "entity": {
+            "legalName": {"name": "Example Technologies Private Limited"},
+            "legalAddress": {"addressLines": ["12 MG Road"], "city": "Bengaluru",
+                             "region": "IN-KA", "postalCode": "560001", "country": "IN"},
+            "registeredAs": "U72900KA2015PTC012345",
+            "registeredAt": {"id": "RA000487"},
+            "jurisdiction": "IN", "status": "ACTIVE"}}}]}
+    legal = ws.parse_legal_entity(rec)
+    assert legal["legal_name"] == "Example Technologies Private Limited"
+    assert legal["cin"] == "U72900KA2015PTC012345"
+    assert "Bengaluru" in legal["registered_address"]
+    assert "gst" in legal["gst_lookup"].lower()
+
+
+def test_generate_remediation_config_nginx_and_apache():
+    findings = [
+        ws.attach_evidence(ws.new_finding(title="Safety header not set: content-security-policy",
+                           severity="low", tool="profile", target="e"), "EVID-1"),
+        ws.attach_evidence(ws.new_finding(title="Safety header not set: x-frame-options",
+                           severity="low", tool="profile", target="e"), "EVID-2"),
+    ]
+    ng = ws.generate_remediation_config(findings, "nginx")
+    assert "add_header Content-Security-Policy" in ng["config_snippet"]
+    assert "add_header X-Frame-Options" in ng["config_snippet"]
+    ap = ws.generate_remediation_config(findings, "Apache/2.4")
+    assert "Header always set X-Frame-Options" in ap["config_snippet"]
+
+
+def test_build_profile_includes_new_categories_and_patch():
+    rec = _Recorder()
+    body = ('<a href="mailto:hi@example.com">x</a><a href="/api/v1/x">a</a>'
+            '<a href="https://linkedin.com/company/x">li</a>')
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200, "body": body,
+               "final_url": "https://example.com"},
+        ip_rdap={"name": "EXAMPLE-NET", "startAddress": "93.184.216.0", "endAddress": "93.184.216.255",
+                 "cidr0_cidrs": [{"v4prefix": "93.184.216.0", "length": 24}], "country": "US"},
+        legal={"data": [{"id": "LEI123", "attributes": {
+            "lei": "LEI123",
+            "entity": {
+                "legalName": {"name": "Example Inc"},
+                "legalAddress": {"country": "US"},
+                "registeredAs": "REG-1",
+                "registeredAt": {"id": "RA000000"},
+            },
+        }}]},
+    )
+    cats = profile["categories"]
+    assert "contacts" in cats and "endpoints" in cats
+    assert "network" in cats and cats["network"]["data"]["subnet"] == "93.184.216.0/24"
+    assert "legal_entity" in cats and cats["legal_entity"]["data"]["legal_name"] == "Example Inc"
+    # nginx patch for the missing headers, evidence-linked.
+    assert profile["remediation_patch"]["evidence_id"]
+    assert "add_header" in profile["remediation_patch"]["config_snippet"]
+    assert profile["all_categories_have_evidence"]
+    md = ws.render_profile_md(profile)
+    assert "Contact OSINT" in md and "Patch for the missing safety headers" in md
+
+
+def test_render_report_md_smoke():
+    rec = _Recorder()
+    report = ws.scan_web(
+        "https://example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200, "body": "ok"},
+        which=lambda n: None, runner=lambda *a, **k: {"ok": True, "stdout": "", "returncode": 0},
+        tools=["nikto"],
+    )
+    md = ws.render_report_md(report)
+    assert "Web weakness report" in md
+    assert "example.com" in md
