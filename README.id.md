@@ -4,6 +4,8 @@
 
 # ARTEX
 
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+
 **Uji penetrasi otonom yang menyimpan buktinya.**
 
 Keamanan ofensif multi-agent yang di-host sendiri. Planner mengeksplorasi, worker menjalankan tool sungguhan,

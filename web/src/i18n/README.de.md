@@ -9,7 +9,7 @@ der englische Text. Lass beim Übersetzen die Schlüssel, Platzhalter wie `{name
 HTML-Tags zur Formatierung, Aktionen in Go-Templates sowie wörtliche Befehls-
 und API-Beispiele unverändert.
 
-Derzeit stehen Englisch (`en`), Türkisch (`tr`), Spanisch (`es`),
+Derzeit stehen Englisch (`en`), Deutsch (`de`), Türkisch (`tr`), Spanisch (`es`),
 Französisch (`fr`), Indonesisch (`id`), brasilianisches Portugiesisch (`pt-BR`),
 vereinfachtes Chinesisch (`zh-CN`), traditionelles Chinesisch (Taiwan, `zh-TW`)
 und Vietnamesisch (`vi`) zur Verfügung. Die Sprachauswahl in den Einstellungen
@@ -28,13 +28,16 @@ die Auswahl und lädt die Seite neu.
 Jedes Wörterbuch ist eine eigene Datei, und der Browser lädt nur das der aktiven
 Sprache. `index.ts` wartet darauf, bevor Module ausgeführt werden, die `t()`
 aufrufen. So sind auch Modulkonstanten übersetzt. Englisch benötigt kein
-Wörterbuch. Schlägt der Download fehl, bleibt die Oberfläche bis zum nächsten
-Laden der Seite auf Englisch.
+Wörterbuch. Die HTML-Attribute `lang` und `dir` geben die aktive Sprache und
+ihre Schreibrichtung an. Schlägt das Laden des Wörterbuchs fehl, bleibt die
+Oberfläche bis zum nächsten Laden der Seite auf Englisch (`lang="en"`,
+`dir="ltr"`).
 
 Um eine Sprache hinzuzufügen, lege die Datei `locales/<code>.json` an und trage
 die Sprache in `index.ts` unter `Locale`, `LOCALES`, `DICTIONARIES` und
-`INTL_LOCALES` ein. Die Formatierung von Datumsangaben und Zahlen richtet sich
-nach `intlLocale`. Das HTML-Attribut `lang` entspricht der ausgewählten Sprache.
+`INTL_LOCALES` ein. Gib in `DIRECTIONS` die Schreibrichtung an: `ltr` (von links
+nach rechts) oder `rtl` (von rechts nach links). Die Formatierung von
+Datumsangaben und Zahlen richtet sich nach `intlLocale`.
 
 Führe im Verzeichnis `web/` die Befehle `npm run test:i18n` und
 `npm run build:static` aus. Das Prüfskript erfasst für alle Sprachen die
@@ -60,3 +63,8 @@ Auch diese Übersetzung beschränkt sich auf die Benutzeroberfläche.
 Das spanische Wörterbuch basiert auf den englischen Schlüsseln und verwendet
 neutrales, international verständliches Spanisch mit der in der IT-Sicherheit
 üblichen Terminologie. Es übersetzt ebenfalls nur die Benutzeroberfläche.
+
+Das deutsche Wörterbuch basiert auf den englischen Schlüsseln und übernimmt
+die Fachbegriffe und die Anrede „du“ aus der deutschen Dokumentation
+(`README.de.md`, `INSTALL.de.md`, `CONTRIBUTING.de.md`). Auch diese Übersetzung
+beschränkt sich auf die Benutzeroberfläche.
