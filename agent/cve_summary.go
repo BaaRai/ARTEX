@@ -138,7 +138,8 @@ type cveSummaryBuilder struct {
 	omitted map[string]int
 	clipped map[string]bool
 	// unreadable names fields with a value of an unexpected type; opaque says that
-	// a whole container had one, so no field can be called missing.
+	// a whole container had one, so no field merged from all of them can be
+	// called missing.
 	unreadable map[string]bool
 	opaque     bool
 }
@@ -179,7 +180,7 @@ func summarizeCVERecord(record string, limits cveSummaryLimits) (s cveSummary, b
 		return s, b, false
 	}
 	parts := r.Containers.Value
-	b.opaque = r.Containers.Bad || parts.ADP.Bad
+	b.opaque = r.Containers.Bad || parts.CNA.Bad || parts.ADP.Bad
 	var containers []cveContainer
 	for _, c := range append([]cveField[cveContainer]{parts.CNA}, parts.ADP.Value...) {
 		b.opaque = b.opaque || c.Bad
@@ -190,7 +191,7 @@ func summarizeCVERecord(record string, limits cveSummaryLimits) (s cveSummary, b
 		b.unread("affected", c.Value.Affected.Bad)
 		b.unread("references", c.Value.References.Bad)
 	}
-	b.unread("title", parts.CNA.Value.Title.Bad)
+	b.unread("title", r.Containers.Bad || parts.CNA.Bad || parts.CNA.Value.Title.Bad)
 	b.unread("state", r.Metadata.State.Bad)
 	b.unread("published", r.Metadata.Published.Bad)
 	b.unread("updated", r.Metadata.Updated.Bad)
@@ -352,17 +353,18 @@ func (b *cveSummaryBuilder) addReferences(s *cveSummary, containers []cveContain
 func (b *cveSummaryBuilder) missingFields(s cveSummary) []string {
 	var missing []string
 	for _, f := range []struct {
-		name  string
-		empty bool
+		name   string
+		empty  bool
+		merged bool // read from every container
 	}{
-		{"title", s.Title == ""}, {"published", s.Published == ""}, {"updated", s.Updated == ""},
-		{"description", s.Description == ""}, {"cvss", len(s.CVSS) == 0}, {"cwes", len(s.CWEs) == 0},
-		{"affected", len(s.Affected) == 0}, {"references", len(s.References) == 0},
+		{"title", s.Title == "", false}, {"published", s.Published == "", false}, {"updated", s.Updated == "", false},
+		{"description", s.Description == "", true}, {"cvss", len(s.CVSS) == 0, true}, {"cwes", len(s.CWEs) == 0, true},
+		{"affected", len(s.Affected) == 0, true}, {"references", len(s.References) == 0, true},
 	} {
 		if !f.empty || b.omitted[f.name] > 0 || b.unreadable[f.name] {
 			continue
 		}
-		if b.opaque {
+		if b.opaque && f.merged {
 			b.unreadable[f.name] = true
 		} else {
 			missing = append(missing, f.name)

@@ -224,8 +224,16 @@ func TestCVESummaryDoesNotCallFieldsOfUnreadableContainerMissing(t *testing.T) {
 	t.Parallel()
 	record := `{"cveMetadata":{"cveId":"CVE-2025-23296","state":"PUBLISHED"},"containers":{"cna":"` + strings.Repeat("x", cveLookupMaxToolRecordBytes) + `"}}`
 	out := summaryOf(t, record)
-	if out.Summary.State != "PUBLISHED" || len(out.Missing) != 0 || !slices.Contains(out.Unreadable, "description") {
-		t.Fatalf("missing = %v, unreadable = %v", out.Missing, out.Unreadable)
+	if out.Summary.State != "PUBLISHED" || !slices.Equal(out.Missing, []string{"published", "updated"}) ||
+		!slices.Equal(out.Unreadable, []string{"affected", "cvss", "cwes", "description", "references", "title"}) {
+		t.Fatalf("unreadable cna: missing = %v, unreadable = %v", out.Missing, out.Unreadable)
+	}
+
+	// An unreadable ADP says nothing about the dates or the CNA's own title.
+	record = `{"cveMetadata":{"cveId":"CVE-2025-23296"},"containers":{"cna":{"descriptions":[{"lang":"en","value":"text"}]},"adp":"` + strings.Repeat("x", cveLookupMaxToolRecordBytes) + `"}}`
+	out = summaryOf(t, record)
+	if !slices.Equal(out.Missing, []string{"title", "published", "updated"}) || !slices.Equal(out.Unreadable, []string{"affected", "cvss", "cwes", "references"}) {
+		t.Fatalf("unreadable adp: missing = %v, unreadable = %v", out.Missing, out.Unreadable)
 	}
 }
 
