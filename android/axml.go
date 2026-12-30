@@ -355,33 +355,28 @@ func parseStartElement(chunk []byte, headerSize int, strs []string, resIDs []uin
 		dataType := chunk[p+15]
 		data := binary.LittleEndian.Uint32(chunk[p+16 : p+20])
 
-		// Android's PackageParser matches framework attributes by resource ID
-		// regardless of namespace and ranks them above name-only fallbacks.
-		name := androidAttrName(resIDAt(resIDs, nameIndex))
+		unqualified := nsIndex == 0xffffffff || (uint64(nsIndex) < uint64(len(strs)) && strs[nsIndex] == "")
+		litName := stringAt(strs, nameIndex)
+		var name string
 		var prio uint8
-		if name != "" {
+		if unqualified && isUnqualifiedManifestAttr(litName) {
+			name = litName
+			prio = 1
+		} else if name = androidAttrName(resIDAt(resIDs, nameIndex)); name != "" {
+			// Android's PackageParser matches framework attributes by resource ID
+			// regardless of namespace and ranks them above name-only fallbacks.
 			prio = 3
 		} else {
-			if nsIndex == 0xffffffff {
+			if unqualified {
 				prio = 1
 			} else {
-				if uint64(nsIndex) >= uint64(len(strs)) {
+				if uint64(nsIndex) >= uint64(len(strs)) || strs[nsIndex] != androidNamespaceURI {
 					continue
 				}
-				switch strs[nsIndex] {
-				case androidNamespaceURI:
-					prio = 2
-				case "":
-					prio = 1
-				default:
-					continue
-				}
+				prio = 2
 			}
-			name = stringAt(strs, nameIndex)
-			if name == "" {
-				continue
-			}
-			if isUnqualifiedManifestAttr(name) && prio != 1 {
+			name = litName
+			if name == "" || isUnqualifiedManifestAttr(name) {
 				continue
 			}
 		}

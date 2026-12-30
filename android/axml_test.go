@@ -337,6 +337,43 @@ func TestAXMLForeignNamespaceCannotShadowOrSpoofAndroidAttrs(t *testing.T) {
 	if s.App.AllowBackup == nil || !*s.App.AllowBackup {
 		t.Errorf("framework resID vs custom-ID android NS: AllowBackup=%v, want true", s.App.AllowBackup)
 	}
+
+	// Unqualified manifest identity attributes ("package", "split") must keep
+	// their literal names even if a crafted XML resource map assigns them a
+	// framework resource ID (e.g., 0x01010003 for "name").
+	craftedIdentity := buildRawAXML(&rawAXMLElem{
+		tag: "manifest",
+		attrs: []rawAXMLAttr{
+			{name: "package", resID: 0x01010003, kind: axmlString, sval: "com.real.pkg"},
+			{name: "split", resID: 0x01010003, kind: axmlString, sval: "feature"},
+		},
+		kids: []*rawAXMLElem{
+			{
+				tag: "application",
+				kids: []*rawAXMLElem{
+					{
+						tag: "activity",
+						attrs: []rawAXMLAttr{
+							{ns: androidNS, name: "name", resID: 0x01010003, kind: axmlString, sval: ".Main"},
+						},
+					},
+				},
+			},
+		},
+	})
+	s, err = ParseAPK(buildZip(t, map[string][]byte{"AndroidManifest.xml": craftedIdentity}))
+	if err != nil {
+		t.Fatalf("ParseAPK(craftedIdentity): %v", err)
+	}
+	if s.App.Package != "com.real.pkg" {
+		t.Errorf("crafted resID map: Package = %q, want com.real.pkg", s.App.Package)
+	}
+	if s.Splits == nil || s.Splits.Split != "feature" {
+		t.Errorf("crafted resID map: Splits = %+v, want Split=feature", s.Splits)
+	}
+	if len(s.Components) != 1 || s.Components[0].Name != "com.real.pkg.Main" {
+		t.Errorf("crafted resID map: Components = %+v, want com.real.pkg.Main", s.Components)
+	}
 }
 
 func TestAXMLStringPoolAliasingAndStaggeredOOMBombs(t *testing.T) {
