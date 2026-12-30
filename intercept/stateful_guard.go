@@ -3083,6 +3083,33 @@ func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete boo
 	return readings, incomplete
 }
 
+// braceTruncatedCount counts the truncated-expansion markers in words.
+func braceTruncatedCount(words []callWord) int {
+	n := 0
+	for _, w := range words {
+		if w.braceTruncated {
+			n++
+		}
+	}
+	return n
+}
+
+// braceTruncatedDropped reports whether a step that turned before
+// into the after readings consumed a truncation marker along the
+// way, as an option operand or as the command text itself. The
+// omitted words the marker stands for were never read, so no
+// reading built from the visible suffix is complete. A marker
+// that survives into a reading is not dropped: that reading's
+// own checks judge it, so an explicit read-only method or a
+// proven offline mode behind a launcher keeps its verdict.
+func braceTruncatedDropped(before []callWord, after ...[]callWord) bool {
+	kept := 0
+	for _, words := range after {
+		kept += braceTruncatedCount(words)
+	}
+	return braceTruncatedCount(before) > kept
+}
+
 // unwrapWrapperWords returns the first reading of words, and the command lines
 // the other readings start from. truncated reports that more were left out.
 func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queuedReading, truncated bool) {
@@ -3155,12 +3182,24 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			// The runner takes its command as text, or watch joins its
 			// arguments into one, so the reading is the shell command
 			// line it runs, in the shape the sh -c handling expects.
-			truncated = truncated || more
+			// A truncation marker the runner consumed as an option
+			// operand or as the command text itself leaves the
+			// omitted words unread, so the visible suffix is not a
+			// complete reading.
+			truncated = truncated || more || braceTruncatedDropped(rest, next...)
 			words = next[0]
 			for _, other := range next[1:] {
 				others = append(others, queuedReading{words: other})
 			}
 			continue
+		} else if braceTruncatedCount(rest) > 0 {
+			switch prog {
+			case "su", "runuser", "script", "sg", "watch":
+				// No fixed command was read, and the omitted
+				// words may hold the command option and its
+				// payload.
+				truncated = true
+			}
 		}
 		if next, ok := launcherCommandReadings(prog, rest); ok {
 			// tmux and bwrap run a command of their own shape:
@@ -3168,7 +3207,19 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			// sequence contributes one reading per subcommand.
 			// The launcher's own words leave the prefix, except
 			// its environment assignments, which the child
-			// reads and host filtering must see by name.
+			// reads and host filtering must see by name. A
+			// truncation marker consumed as a launcher option
+			// operand (bwrap --chdir, a tmux session name)
+			// leaves the omitted words, which hold the rest
+			// of the options and the real child, unread: the
+			// visible suffix is not a complete reading. A
+			// marker that survives into a reading is that
+			// child's to judge.
+			var readings [][]callWord
+			for _, reading := range next {
+				readings = append(readings, reading.words, reading.env)
+			}
+			truncated = truncated || braceTruncatedDropped(rest, readings...)
 			launcher = true
 			prefix = append(prefix, next[0].env...)
 			words = next[0].words
@@ -3184,6 +3235,12 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 				}
 			}
 			continue
+		}
+		if (prog == "bwrap" || prog == "tmux") && braceTruncatedCount(rest) > 0 {
+			// No fixed command was read, and the omitted words
+			// may hold the rest of the launcher options and
+			// the command it runs.
+			truncated = true
 		}
 		if !isCommandWrapperName(prog) {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
@@ -3220,6 +3277,10 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			continue
 		case "env":
 			if split, ok := envSplitStringWords(rest); ok {
+				// A marker consumed as the split string
+				// itself leaves the command it held among
+				// the omitted words.
+				truncated = truncated || braceTruncatedDropped(rest, split)
 				words = split
 				continue
 			}

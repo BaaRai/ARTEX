@@ -296,27 +296,116 @@ func appendBraceWords(dst, expanded []callWord, truncated bool) []callWord {
 // remainder may hold a body flag or body item the retained prefix
 // does not show. HTTPie reads the marker as an unknown request
 // item, so an explicit read-only method and a proven local-only
-// mode keep their verdicts there. For the other clients a marker after --
-// stands for operands, not options, and does not mutate by itself.
+// mode keep their verdicts there. For the other clients a marker
+// after a genuine -- stands for operands, not options, and does
+// not mutate by itself. A -- an option consumes as its value
+// (curl --user-agent --) is not that delimiter, and a marker an
+// option consumes as its value still leaves the omitted words
+// after it unread, so the walk tracks option operands with the
+// same arity tables the body-option scan uses. An attached
+// expansion that may be empty branches both ways, as there.
 func braceTruncatedMutating(prog string, rest []callWord) bool {
-	marker := false
-	endOfOptions := false
-	for _, w := range rest {
-		if w.Literal && !w.expands && w.Value == "--" {
-			endOfOptions = true
+	if httpieClientProgs[prog] {
+		for _, w := range rest {
+			if w.braceTruncated {
+				mutating, _ := httpieArgsMutating(prog, rest)
+				return mutating
+			}
 		}
-		if w.braceTruncated && (httpieClientProgs[prog] || !endOfOptions) {
-			marker = true
-		}
-	}
-	if !marker {
 		return false
 	}
-	if httpieClientProgs[prog] {
-		mutating, _ := httpieArgsMutating(prog, rest)
-		return mutating
+	visited := make(map[int]bool)
+	stack := []int{0}
+	for len(stack) > 0 {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if i >= len(rest) || visited[i] {
+			continue
+		}
+		visited[i] = true
+		if rest[i].braceTruncated {
+			return true
+		}
+		for _, next := range clientOptionNext(prog, rest, i) {
+			if next == i+2 && i+1 < len(rest) && rest[i+1].braceTruncated {
+				// The option consumed the marker as its
+				// value; the omitted words after that
+				// value are options again.
+				return true
+			}
+			stack = append(stack, next)
+		}
 	}
-	return true
+	return false
+}
+
+// clientOptionNext returns the word positions the scan of a
+// client's argv continues from after the word at i, or nil when
+// that word is a genuine end-of-options delimiter and the words
+// after it are operands. A value-taking option with no attached
+// value consumes the next word, whatever it spells.
+func clientOptionNext(prog string, rest []callWord, i int) []int {
+	w := rest[i]
+	tok := wordPrefix(w)
+	if w.Literal && !w.expands && tok == "--" {
+		return nil
+	}
+	switch prog {
+	case "curl", "curlie":
+		return tableOptionNext(curlOptions, rest, i)
+	case "wget", "wget2":
+		return tableOptionNext(wgetOptions, rest, i)
+	}
+	if strings.HasPrefix(tok, "--") {
+		name, _, hasVal := strings.Cut(tok[2:], "=")
+		if !hasVal && (longValueOptionName(name) || longBodyOptionName(name)) {
+			return valueOptionNext(rest, i)
+		}
+		return []int{i + 1}
+	}
+	if len(tok) >= 2 && tok[0] == '-' {
+		if len(tok) == 2 {
+			if strings.IndexByte(shortValueOptions[prog], tok[1]) >= 0 {
+				return valueOptionNext(rest, i)
+			}
+		} else if name, _, hasVal := strings.Cut(tok[1:], "="); !hasVal &&
+			(longValueOptionName(name) || longBodyOptionName(name)) {
+			// The Go flag style these clients also accept:
+			// -header takes the next word as its value.
+			return valueOptionNext(rest, i)
+		}
+	}
+	return []int{i + 1}
+}
+
+// tableOptionNext is clientOptionNext for a client with an option
+// table, read the way tableBodyOptionMutating reads it.
+func tableOptionNext(opts commandOptionSet, rest []callWord, i int) []int {
+	tok := wordPrefix(rest[i])
+	if strings.HasPrefix(tok, "--") {
+		name, _, hasVal := strings.Cut(tok[2:], "=")
+		if !hasVal && longOptionTakesValue(opts, name) {
+			return valueOptionNext(rest, i)
+		}
+		return []int{i + 1}
+	}
+	if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
+		for j := 1; j < len(tok); j++ {
+			if opts.shortArgs[tok[j]] || opts.shortData[tok[j]] {
+				// A value-taking option ends the bundle;
+				// with no attached value it consumes the
+				// next word.
+				if j == len(tok)-1 {
+					return valueOptionNext(rest, i)
+				}
+				break
+			}
+			if !opts.shortFlags[tok[j]] {
+				break
+			}
+		}
+	}
+	return []int{i + 1}
 }
 
 // braceExpandedTextWords brace-expands word text, parsing it as the
@@ -550,9 +639,16 @@ func bracedExpansionSplits(content string) bool {
 	if strings.HasPrefix(rest, "[") {
 		end := matchingDelimiter(rest, 0, '[', ']')
 		if end < 0 {
-			return false
+			return excl
 		}
-		base = rest[1:end] == "@"
+		// An indexed indirect reference resolves through the
+		// name it holds, so ${!ref[0]} can name a[@] or @ and
+		// split; only the joined keys ${!a[*]} stay one word.
+		if excl {
+			base = rest[1:end] != "*"
+		} else {
+			base = rest[1:end] == "@"
+		}
 		rest = rest[end+1:]
 	} else if excl && (rest == "@" || rest == "*") {
 		// The matching names: ${!prefix@} splits, ${!prefix*} joins.

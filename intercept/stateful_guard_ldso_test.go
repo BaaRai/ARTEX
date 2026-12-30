@@ -120,6 +120,7 @@ func TestClassifyHTTPActionDynamicLoader(t *testing.T) {
 func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 	q15 := strings.Repeat("q==1,", 15)
 	q16 := strings.Repeat("q==1,", 16)
+	s15 := strings.Repeat("-s,", 15)
 	s16 := strings.Repeat("-s,", 16)
 	cases := []struct {
 		name    string
@@ -304,6 +305,52 @@ func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 		{"httpie raw built by brace group", `http {--raw,q==1} https://api.example.test/x`, true},
 		{"parallel truncated options", `parallel {-k,` + s16 + `-s} curl -s https://api.example.test/x ::: a`, true},
 		{"find truncated predicate area", `find . {-name,` + strings.Repeat("x,", 16) + `y} -exec curl -s https://api.example.test/x \;`, true},
+		// An indexed indirect reference still resolves through
+		// the name ref holds: with ref='a[@]' or ref='@',
+		// ${!ref[0]} expands to several words even in double
+		// quotes, so only the first keeps the fixed query
+		// prefix. The joined keys, one element, a length and
+		// an alternate word stay one word.
+		{"httpie quoted indexed indirect query item", `http --ignore-stdin https://api.example.test/x q=="${!ref[0]}"`, true},
+		{"httpie quoted indexed indirect query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${!ref[0]}",x==1}`, true},
+		{"sudo httpie quoted indexed indirect query item", `sudo http --ignore-stdin https://api.example.test/x q=="${!ref[0]}"`, true},
+		{"find child httpie quoted indexed indirect query item", `find . -exec http --ignore-stdin https://api.example.test/x q=="${!ref[0]}" \;`, true},
+		{"parallel quoted httpie quoted indexed indirect query item", `parallel -q http --ignore-stdin https://api.example.test/x q=="${!ref[0]}" ::: a`, true},
+		{"parallel second expansion quoted indexed indirect query item", `parallel http --ignore-stdin https://api.example.test/x 'q=="${!ref[0]}"' ::: a`, true},
+		{"httpie quoted indexed indirect default query item", `http --ignore-stdin https://api.example.test/x q=="${!ref[0]:-fallback}"`, true},
+		{"httpie quoted indexed indirect alternate query item", `http --ignore-stdin https://api.example.test/x q=="${!ref[0]:+alt}"`, false},
+		{"httpie quoted indexed indirect length query item", `http --ignore-stdin https://api.example.test/x q=="${#ref[0]}"`, false},
+		// A -- that an option consumes as its value is not the
+		// end-of-options delimiter: curl --user-agent -- still
+		// reads options after it, so a truncated brace group
+		// there can hold the mutating method in its omitted
+		// suffix. A genuine delimiter after a supplied value
+		// keeps the omitted words as operands.
+		{"curl user agent value is end of options spelling", `curl --user-agent -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
+		{"sudo curl user agent value is end of options spelling", `sudo curl --user-agent -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
+		{"find child curl user agent value is end of options spelling", `find . -exec curl --user-agent -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x \;`, true},
+		{"parallel curl user agent value is end of options spelling", `parallel curl --user-agent -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x ::: a`, true},
+		{"curl short user agent value is end of options spelling", `curl -A -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
+		{"curl bundled short user agent value is end of options spelling", `curl -sA -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
+		{"curl attached user agent expansion before end of options spelling", `curl --user-agent"$UA" -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
+		{"wget user agent value is end of options spelling", `wget --user-agent -- {` + s16 + `--post-data=body} https://api.example.test/x`, true},
+		{"curl user agent supplied value truncated options", `curl --user-agent xx -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, true},
+		{"curl genuine end of options after user agent value", `curl --user-agent xx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, false},
+		{"curl genuine end of options after attached user agent value", `curl -Axx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, false},
+		{"curl genuine end of options after attached long user agent value", `curl --user-agent=xx -- -X {GET,` + s15 + `-X,POST} https://api.example.test/x`, false},
+		// A launcher option that consumes the truncation marker
+		// as its operand does not consume the omitted words:
+		// they hold the rest of the option list and the real
+		// child, so the visible suffix after the marker is not
+		// a complete reading, however read-only it looks. The
+		// same holds for the other command suppliers that
+		// strip their own options before the child.
+		{"bwrap chdir consumes truncation marker", `{bwrap,--ro-bind,/,/,` + strings.Repeat("--die-with-parent,", 11) + `--chdir,/,sh,-c,'curl -X POST https://api.example.test/x'} xh --offline https://api.example.test/x`, true},
+		{"bwrap chdir supplied value offline child", `bwrap --ro-bind / / --chdir / xh --offline https://api.example.test/x`, false},
+		{"tmux session name consumes truncation marker", `{tmux,new-session,-d,` + strings.Repeat("-e,A=1,", 6) + `-s,name,'curl -X POST https://api.example.test/x'} xh --offline https://api.example.test/x`, true},
+		{"env split string consumes truncation marker", `{env,--argv0,x,` + strings.Repeat("--chdir=/,", 12) + `-S,'curl -X POST https://api.example.test/x'} xh --offline https://api.example.test/x`, true},
+		{"watch interval consumes truncation marker", `{watch,` + strings.Repeat("-n,1,", 7) + `-n,1,xh} --offline https://api.example.test/x`, true},
+		{"su command consumes truncation marker", `{su,` + strings.Repeat("-s,/bin/sh,", 7) + `-c,'curl -X POST https://api.example.test/x'} xh --offline https://api.example.test/x`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

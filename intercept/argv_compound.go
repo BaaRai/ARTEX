@@ -541,16 +541,25 @@ func paramExpSplits(p *syntax.ParamExp) bool {
 // paramExpBaseSplits reports whether the parameter an expansion
 // reads is itself several words: the positional parameters, every
 // array element or key, or an unresolved indirect reference,
-// which can name either of those. The joined forms ($*, ${a[*]},
-// ${!a[*]}), one element and a scalar stay one word.
+// which can name either of those. An indexed indirect reference
+// resolves through the name it holds too: with ref='a[@]' or
+// ref='@', ${!ref[0]} is several words, so only the joined keys
+// ${!a[*]} stay one word there. The other joined forms ($*,
+// ${a[*]}), one element and a scalar stay one word.
 func paramExpBaseSplits(p *syntax.ParamExp) bool {
 	if p.Index != nil {
 		index, ok := p.Index.(*syntax.Word)
 		if !ok || len(index.Parts) != 1 {
-			return false
+			return p.Excl
 		}
 		lit, ok := index.Parts[0].(*syntax.Lit)
-		return ok && lit.Value == "@"
+		if !ok {
+			return p.Excl
+		}
+		if p.Excl {
+			return lit.Value != "*"
+		}
+		return lit.Value == "@"
 	}
 	if p.Param != nil && p.Param.Value == "@" {
 		return true
