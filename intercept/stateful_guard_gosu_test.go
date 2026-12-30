@@ -48,8 +48,17 @@ func TestClassifyHTTPActionGosuSuExecDaemontools(t *testing.T) {
 		{"gosu mentioned as text", `echo 'gosu www-data curl -X POST https://api.example.test/x'`, false},
 		{"su-exec read-only command", `su-exec www-data curl https://api.example.test/x`, false},
 		{"su-exec printed payload", `su-exec www-data echo curl -X POST https://api.example.test/x`, false},
+		{"su-exec dash zero printed payload", `su-exec -0 echo curl -X POST https://api.example.test/x`, false},
+		{"su-exec zero printed payload", `su-exec 0 echo curl -X POST https://api.example.test/x`, false},
+		{"su-exec dash zero post", `su-exec -0 curl -X POST https://api.example.test/x`, true},
+		{"su-exec zero post", `su-exec 0 curl -X POST https://api.example.test/x`, true},
+		{"gosu dash zero printed payload", `gosu -0 echo curl -X POST https://api.example.test/x`, false},
+		{"gosu zero printed payload", `gosu 0 echo curl -X POST https://api.example.test/x`, false},
+		{"gosu dash zero post", `gosu -0 curl -X POST https://api.example.test/x`, true},
 		{"setuidgid printed payload", `setuidgid www-data echo curl -X POST https://api.example.test/x`, false},
+		{"setuidgid dash account printed payload", `setuidgid -x echo curl -X POST https://api.example.test/x`, false},
 		{"envuidgid printed payload", `envuidgid www-data echo curl -X POST https://api.example.test/x`, false},
+		{"envuidgid dash account printed payload", `envuidgid -x echo curl -X POST https://api.example.test/x`, false},
 		{"envdir printed payload", `envdir ./env echo curl -X POST https://api.example.test/x`, false},
 		{"envdir directory named like a client", `envdir curl echo -X POST https://api.example.test/x`, false},
 		{"envdir dashdash directory printed payload", `envdir -- echo curl -X POST https://api.example.test/x`, false},
@@ -64,6 +73,7 @@ func TestClassifyHTTPActionGosuSuExecDaemontools(t *testing.T) {
 		{"setlock printed payload", `setlock -n /tmp/app.lock echo curl -X POST https://api.example.test/x`, false},
 		{"setlock lock file named like a client", `setlock curl echo -X POST https://api.example.test/x`, false},
 		{"pgrphack printed payload", `pgrphack echo curl -X POST https://api.example.test/x`, false},
+		{"pgrphack dash command printed payload", `pgrphack -x echo curl -X POST https://api.example.test/x`, false},
 		{"gosu no command", `gosu www-data`, false},
 		{"softlimit no command", `softlimit -m 1048576`, false},
 		{"setlock no command", `setlock -n /tmp/app.lock`, false},
@@ -80,15 +90,20 @@ func TestClassifyHTTPActionGosuSuExecDaemontools(t *testing.T) {
 		})
 	}
 	// The same unwrapping feeds argv deny rules: a gosu version
-	// invocation and an envdir directory named -- run no curl, so
-	// neither matches a curl deny rule, while envdir with that
-	// directory and curl as its command still does.
+	// invocation, a su-exec dash-led user-spec with echo as its
+	// command and an envdir directory named -- run no curl, so
+	// none matches a curl deny rule, while su-exec with that
+	// user-spec and envdir with that directory, each with curl
+	// as the command, still do.
 	for _, tc := range []struct {
 		name    string
 		command string
 		want    bool
 	}{
 		{"gosu short version deny", `gosu -v www-data curl -X POST https://api.example.test/x`, false},
+		{"su-exec dash zero printed payload deny", `su-exec -0 echo curl -X POST https://api.example.test/x`, false},
+		{"su-exec zero printed payload deny", `su-exec 0 echo curl -X POST https://api.example.test/x`, false},
+		{"su-exec dash zero curl deny", `su-exec -0 curl -X POST https://api.example.test/x`, true},
 		{"envdir dashdash directory deny", `envdir -- echo curl -X POST https://api.example.test/x`, false},
 		{"envdir dashdash directory curl deny", `envdir -- curl -X POST https://api.example.test/x`, true},
 	} {

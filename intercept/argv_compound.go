@@ -2358,6 +2358,7 @@ type wrapperSpec struct {
 	allowBareMin bool            // treat bare "-" as a no-arg option
 	allowNumFlag bool            // treat -<digits> as a no-arg option (nice -10)
 	noOptions    bool            // takes no options: the first argument is positional, even dash-led
+	stopExact    map[string]bool // with noOptions, exact first arguments that run nothing (gosu -h, -v)
 	skipAssigns  bool            // skip NAME=VALUE tokens after options (env, sudo)
 	posBeforeCmd int             // required positional arguments before the wrapped command
 }
@@ -2742,14 +2743,18 @@ var wrapperSpecs = map[string]wrapperSpec{
 	},
 	// gosu and su-exec drop to the user (and group) named by their
 	// user-spec positional and exec the command after it. Neither
-	// takes options of its own; gosu answers a leading -h or --help
-	// by printing usage, and -v or --version by printing its
-	// version, running nothing either way.
+	// parses options: the user-spec is the first argument however
+	// it is spelled, so a dash-led numeric spec such as -0 is uid
+	// 0, not an option. gosu alone answers an exact leading -h,
+	// -? or --help by printing usage, and -v or --version by
+	// printing its version, running nothing either way.
 	"gosu": {
-		stopShort:    "h?v",
+		noOptions:    true,
+		stopExact:    strSet("-h", "-?", "--help", "-v", "--version"),
 		posBeforeCmd: 1, // user-spec
 	},
 	"su-exec": {
+		noOptions:    true,
 		posBeforeCmd: 1, // user-spec
 	},
 	// The daemontools chain utilities run the rest of their argv
@@ -2757,11 +2762,16 @@ var wrapperSpecs = map[string]wrapperSpec{
 	// chpst modes above: setuidgid and envuidgid take an account
 	// positional, envdir a directory positional, softlimit only
 	// limit options, setlock a lock file positional after its
-	// mode flags, and pgrphack nothing at all.
+	// mode flags, and pgrphack nothing at all. setuidgid and
+	// envuidgid parse no options either: the account is the first
+	// argument however it is spelled, and pgrphack runs its first
+	// argument as the command.
 	"setuidgid": {
+		noOptions:    true,
 		posBeforeCmd: 1, // account
 	},
 	"envuidgid": {
+		noOptions:    true,
 		posBeforeCmd: 1, // account
 	},
 	"envdir": {
@@ -2779,7 +2789,9 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortNoArg:   "nNxX",
 		posBeforeCmd: 1, // lock file
 	},
-	"pgrphack": {},
+	"pgrphack": {
+		noOptions: true,
+	},
 }
 
 // runconContextOption resolves a runcon long-option name to the
@@ -2825,6 +2837,12 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 		// arguments come first however they are spelled: a
 		// leading -- is the positional itself, not an option
 		// terminator, and a dash-led word is not an option.
+		// Only an exact stopExact first argument (gosu -h or
+		// -v) runs nothing; every other first argument is
+		// positional.
+		if len(args) > 0 && args[0].Literal && spec.stopExact[args[0].Value] {
+			return nil, false
+		}
 		if len(args) <= spec.posBeforeCmd {
 			return nil, false
 		}
