@@ -1,13 +1,16 @@
 package binaryintel
 
 import (
+	"bytes"
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testInterp = "/lib64/ld-linux-x86-64.so.2"
@@ -663,5 +666,119 @@ func TestELFFailClosedParsing(t *testing.T) {
 	}
 	if got := state(t, im, "cet"); got.State != Unknown {
 		t.Errorf("trailing partial property header: cet got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
+}
+
+type onReadAt struct {
+	io.ReaderAt
+	onRead func(off int64)
+}
+
+func (r *onReadAt) ReadAt(p []byte, off int64) (int, error) {
+	if r.onRead != nil {
+		r.onRead(off)
+	}
+	return r.ReaderAt.ReadAt(p, off)
+}
+
+func TestELFCanaryDeadline(t *testing.T) {
+	// 1. When the deadline expires mid-scan of .strtab (after checking
+	// __stack_chk_fail, before reaching __stack_chk_guard), stack_canary must
+	// fail closed as Unknown with a timeout warning instead of Absent.
+	guardFile := elfSpec{
+		interp:  testInterp,
+		needed:  []string{"libc.so.6"},
+		imports: []string{"puts"},
+		symtab:  []string{"main", "__stack_chk_guard"},
+	}.build()
+	a := &analysis{warnings: map[string]bool{}, truncated: map[string]bool{}}
+	im := a.newImage(bytes.NewReader(guardFile), 0, int64(len(guardFile)))
+	if !im.openELF() {
+		t.Fatal("openELF failed")
+	}
+	im.scanned = true
+	im.page = nil
+	im.r = &onReadAt{
+		ReaderAt: im.r,
+		onRead: func(off int64) {
+			if uint64(off) >= im.elf.strtab.off && uint64(off) < im.elf.strtab.off+im.elf.strtab.size {
+				a.deadline = time.Unix(1, 0)
+			}
+		},
+	}
+	im.elfChecks()
+	if got := state(t, im.Image, "stack_canary"); got.State != Unknown {
+		t.Errorf("mid-scan deadline: stack_canary got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
+	if !a.warnings["time limit reached before: the end of symbol strings"] {
+		t.Errorf("mid-scan deadline: missing timeout warning, got %v", a.warnings)
+	}
+
+	// 1b. Deadline expiring mid-region across 1 MiB chunks in contains() must
+	// stop before the second chunk and report incomplete even when the symbol
+	// lies in the second chunk.
+	big := make([]byte, (1<<20)+64)
+	copy(big[(1<<20)+8:], "\x00__stack_chk_guard\x00")
+	aChunk := &analysis{warnings: map[string]bool{}, truncated: map[string]bool{}}
+	imChunk := aChunk.newImage(&onReadAt{
+		ReaderAt: bytes.NewReader(big),
+		onRead:   func(off int64) { aChunk.deadline = time.Unix(1, 0) },
+	}, 0, int64(len(big)))
+	if found, complete := imChunk.contains(region{off: 0, size: uint64(len(big))}, "\x00__stack_chk_guard\x00"); found || complete {
+		t.Errorf("multi-chunk deadline: contains() = (%v, %v), want (false, false)", found, complete)
+	}
+
+	// 2. If a canary symbol is already found in the chunk read right as the
+	// deadline expires, preserve the positive result without a timeout warning.
+	failFile := elfSpec{
+		interp:  testInterp,
+		needed:  []string{"libc.so.6"},
+		imports: []string{"puts"},
+		symtab:  []string{"main", "__stack_chk_fail"},
+	}.build()
+	a2 := &analysis{warnings: map[string]bool{}, truncated: map[string]bool{}}
+	im2 := a2.newImage(bytes.NewReader(failFile), 0, int64(len(failFile)))
+	if !im2.openELF() {
+		t.Fatal("openELF failed")
+	}
+	im2.scanned = true
+	im2.page = nil
+	im2.r = &onReadAt{
+		ReaderAt: im2.r,
+		onRead: func(off int64) {
+			if uint64(off) >= im2.elf.strtab.off && uint64(off) < im2.elf.strtab.off+im2.elf.strtab.size {
+				a2.deadline = time.Unix(1, 0)
+			}
+		},
+	}
+	im2.elfChecks()
+	if got := state(t, im2.Image, "stack_canary"); got.State != Present {
+		t.Errorf("found before deadline: stack_canary got %s (%s), want %s", got.State, got.Detail, Present)
+	}
+	if len(a2.warnings) != 0 {
+		t.Errorf("found before deadline: unexpected warnings %v", a2.warnings)
+	}
+
+	// 3. A canary already observed in dynamic imports is preserved even if the
+	// deadline has already expired before elfChecks runs.
+	dynFile := elfSpec{
+		interp:  testInterp,
+		needed:  []string{"libc.so.6"},
+		imports: []string{"__stack_chk_fail"},
+		symtab:  []string{"main"},
+	}.build()
+	a3 := &analysis{warnings: map[string]bool{}, truncated: map[string]bool{}}
+	im3 := a3.newImage(bytes.NewReader(dynFile), 0, int64(len(dynFile)))
+	if !im3.openELF() {
+		t.Fatal("openELF failed")
+	}
+	im3.scanned = true
+	a3.deadline = time.Unix(1, 0)
+	im3.elfChecks()
+	if got := state(t, im3.Image, "stack_canary"); got.State != Present {
+		t.Errorf("dynamic import before deadline: stack_canary got %s (%s), want %s", got.State, got.Detail, Present)
+	}
+	if len(a3.warnings) != 0 {
+		t.Errorf("dynamic import before deadline: unexpected warnings %v", a3.warnings)
 	}
 }

@@ -671,9 +671,22 @@ func (im *image) elfChecks() {
 	}
 
 	im.canaryCheck(func() bool {
+		if im.elf.strtab.size == 0 {
+			return false
+		}
 		for _, sym := range canaryNames {
-			if im.contains(im.elf.strtab, "\x00"+sym+"\x00") {
+			found, complete := im.contains(im.elf.strtab, "\x00"+sym+"\x00")
+			if found {
 				return true
+			}
+			if !complete {
+				if im.a.late() {
+					im.a.warnings["time limit reached before: the end of symbol strings"] = true
+				} else {
+					im.a.warn("symbol strings")
+				}
+				im.elf.strtabUnread = true
+				return false
 			}
 		}
 		return false
@@ -698,17 +711,29 @@ func (im *image) elfChecks() {
 }
 
 // contains searches a part of the file that may be too large to hold.
-func (im *image) contains(g region, text string) bool {
+// complete is false when the search stopped early (outside the file, read
+// error, or analysis deadline exceeded).
+func (im *image) contains(g region, text string) (found, complete bool) {
 	const step = 1 << 20
-	if !im.holds(g.off, g.size) {
-		return false
+	if g.size == 0 {
+		return false, true
 	}
-	for off := uint64(0); off < g.size && !im.a.late(); off += step {
-		if bytes.Contains(im.at(g.off+off, min(step+uint64(len(text)), g.size-off)), []byte(text)) {
-			return true
+	if !im.holds(g.off, g.size) {
+		return false, false
+	}
+	for off := uint64(0); off < g.size; off += step {
+		if im.a.late() {
+			return false, false
+		}
+		b := im.at(g.off+off, min(step+uint64(len(text)), g.size-off))
+		if b == nil {
+			return false, false
+		}
+		if bytes.Contains(b, []byte(text)) {
+			return true, true
 		}
 	}
-	return false
+	return false, true
 }
 
 // canaryCheck judges the stack protection from the symbol it needs. deeper looks
@@ -726,7 +751,7 @@ func (im *image) canaryCheck(deeper func() bool, unread bool) {
 		}
 	case im.hinted("Go"):
 		im.check(name, NotApplicable, "standard Go builds have none")
-	case unread:
+	case unread || im.elf.strtabUnread:
 		im.check(name, Unknown, "the symbols could not be read")
 	case im.hinted("Rust"):
 		im.check(name, Unknown, "no stack check symbol; Rust code has none by default, linked C code may lack it")
