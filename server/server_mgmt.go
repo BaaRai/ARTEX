@@ -2435,6 +2435,11 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.Proxy = stored.Proxy
 	}
 	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	if sameRoute && strings.TrimSpace(p.APIKey) == "" {
+		// SaveProfile compares exact URLs. Keep the saved spelling if the
+		// form supplied an equivalent URL (e.g. with a trailing slash).
+		p.BaseURL = stored.BaseURL
+	}
 	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
 	extra, err := agent.ParseExtraBody(p.ExtraBody)
 	if err != nil {

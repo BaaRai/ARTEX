@@ -274,7 +274,7 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		d = strings.ToLower(strings.TrimSpace(d))
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
-		// The "=" marker is produced only for an exact_host row. A suffix
+		// Only addExact produces the "=" marker for exact hosts. A suffix
 		// value that starts with it is dropped, so it cannot be read as an
 		// exact grant. A suffix that merely contains "=" stays here: the
 		// overlay still rejects it when it is not a hostname.
@@ -416,7 +416,9 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 				continue
 			}
 			switch r.Kind {
-			case "exact_domain", "domain_suffix":
+			case "exact_domain":
+				addExact(r.Pattern, 0)
+			case "domain_suffix":
 				addDom(r.Pattern, 0)
 			case "cidr", "exact_ip":
 				addCIDR(r.Pattern, 0)
