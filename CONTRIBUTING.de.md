@@ -1,6 +1,6 @@
 # Zu ARTEX beitragen
 
-[English](CONTRIBUTING.md)
+[English](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh-CN.md)
 
 ## Dein erster Beitrag
 
@@ -26,9 +26,15 @@
 
 Verwende Node 22 und führe im Stammverzeichnis des Repositorys
 `bash scripts/verify.sh --web-only --keep-going` aus. Der Befehl prüft die
-TypeScript-Typen und startet alle `test:*`-Skripte aus `web/package.json`.
-Die Fehlerübersicht zeigt für jede fehlgeschlagene Prüfung den Befehl zum
-Wiederholen an. Lasse `--keep-going` weg, um beim ersten Fehler abzubrechen.
+TypeScript-Typen und führt die Webtests aus. Die Fehlerübersicht zeigt, wie
+du fehlgeschlagene Schritte wiederholst. Ohne `--keep-going` bricht die
+Prüfung ab, sobald ein Schritt oder eine Vorabprüfung der Tests fehlschlägt.
+
+Die CI und `scripts/verify.sh` verwenden beide `web/scripts/run-tests.mjs`.
+Das Skript erkennt alle `test:*`-Skripte in `web/package.json` automatisch.
+In `web/` kannst du mit `node scripts/run-tests.mjs` nur die Webtests
+parallel ausführen oder mit `npm run test:i18n` beispielsweise nur die
+i18n-Tests wiederholen.
 
 Mit `--full` laufen zusätzlich Biome und der statische Build. Verwende für
 Biome einen Checkout mit LF-Zeilenenden und für den statischen Build eine
@@ -36,10 +42,12 @@ POSIX-Shell. Um die saubere Neuinstallation der CI nachzustellen, führe zuerst
 `(cd web && npm ci)` aus. Das Prüfskript verwendet ein vorhandenes Verzeichnis
 `web/node_modules` weiter, sofern die Lockdatei nicht neuer ist.
 
-Ergänze für jedes neue `test:*`-Skript im Job `web` in
-`.github/workflows/ci.yml` einen passenden Schritt mit `npm run test:…`.
-Mit `bash scripts/test-verify.sh` kannst du ohne Installation von Abhängigkeiten
-prüfen, ob die lokalen Befehle mit denen der CI übereinstimmen.
+Auf Rechnern mit weniger als 4 GiB RAM kannst du in `web/` die Anzahl der
+parallelen Build-Prozesse mit `NEXT_BUILD_CPUS=1 npm run build:static` begrenzen.
+
+Mit `bash scripts/test-verify.sh` im Stammverzeichnis des Repositorys prüfst
+du, ob das Prüfskript und die CI dieselben Befehle verwenden. Dabei werden
+weder Abhängigkeiten installiert noch Webtests ausgeführt.
 
 ## Go-Abhängigkeiten prüfen
 

@@ -248,6 +248,26 @@ BEGIN
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
+CREATE INDEX IF NOT EXISTS idx_expnodes_exp_id_kind ON exploration_nodes(exploration_id, id, kind);
+-- IF NOT EXISTS also skips interrupted builds and unrelated same-named indexes.
+-- Check the ordered keys before recording any pending migrations.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = idx.relam
+        WHERE i.indrelid = 'exploration_nodes'::regclass
+          AND idx.relname = 'idx_expnodes_exp_id_kind'
+          AND i.indisvalid AND i.indisready
+          AND am.amname = 'btree' AND i.indpred IS NULL AND i.indnkeyatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, false) = quote_ident('exploration_id')
+          AND pg_get_indexdef(i.indexrelid, 2, false) = quote_ident('id')
+          AND pg_get_indexdef(i.indexrelid, 3, false) = quote_ident('kind')
+    ) THEN
+        RAISE EXCEPTION 'idx_expnodes_exp_id_kind is missing, invalid or has an unexpected definition on exploration_nodes. See docs/ARCHITECTURE.md for index checks and recovery.';
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;

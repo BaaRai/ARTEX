@@ -515,8 +515,11 @@ app.example.test" http://172.28.0.2:8080/`, a virtual host without a DNS name). 
 `Host`. The policy check, the pinned address and the audit entry use the URL only, so the header adds
 no destination; a `Host` that a domain deny rule matches is refused. Between the two legs the header
 travels in the proxy credentials, base64url-encoded: as a fifth field of the marker (after the task id
-and the call token, which may be empty), and as `artex-host:<host>` on the request to the direct leg,
-which is the only leg that reads it. The exchange is recorded under the authority of the URL, with the
+and the call token, which may be empty), and on the request to the direct leg as
+`artex-host:<base64url-host>.<base64url-token>`, the host joined by a dot to the recording proxy's
+capture token. The direct leg is the only leg that reads the host, and it serves the request only
+when the token matches (compared in constant time); it never forwards the token to the target or
+logs it. The exchange is recorded under the authority of the URL, with the
 `Host` header that was sent. Replay does not send a `Host` other than the URL's yet and says so. A
 request with a chunked body closes its client connection.
 
@@ -555,8 +558,10 @@ the worker).
 With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets itself as before.
 
 Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
-port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
-or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
+port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`
+is not recorded. The direct leg refuses any client that does not present the recording proxy's
+capture token, so a worker that reaches its port directly is refused, not served unrecorded.
+Chained traffic does not use the
 global proxy of the settings (the egress proxy dials targets, as it always did in sandbox mode, or
 goes through its own [upstream proxy](#upstream-proxy-for-task-egress)). Exchanges are stored by host
 like every other capture.

@@ -18,6 +18,7 @@ const helpers = {
   "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
   "@/lib/auth": transpile("src/lib/auth.ts"),
   "@/lib/chunked-upload": transpile("src/lib/chunked-upload.ts"),
+  "@/lib/finding-poc": transpile("src/lib/finding-poc.ts"),
 };
 const MiB = 1024 * 1024;
 

@@ -22,17 +22,22 @@ import (
 )
 
 const (
-	stDefaultLimit          = 30
-	stMaxLimit              = 100
-	stScanLimit             = 2000
-	stBodyReadCap           = 128 << 10 // 128 KiB per request/response body
-	stMaxTrackedObjects     = 2000
-	stMaxTransitionsPerObj  = 32
-	stMaxStateFieldsPerSnap = 24
-	stMaxListItems          = 20
-	stMaxObjectsInReport    = 30
-	stMaxCandidateFields    = 16
-	stMaxStateTokenLen      = 32
+	stDefaultLimit           = 30
+	stMaxLimit               = 100
+	stScanLimit              = 2000
+	stBodyReadCap            = 128 << 10 // 128 KiB per request/response body
+	stMaxTrackedObjects      = 2000
+	stMaxTransitionsPerObj   = 32
+	stMaxStateFieldsPerSnap  = 24
+	stMaxListItems           = 20
+	stMaxObjectsInReport     = 30
+	stMaxCandidateFields     = 16
+	stMaxStateTokenLen       = 32
+	stMaxSchemaKeyLen        = 64
+	stDefaultRaceConcurrency = 8
+	stMaxProbeRelatedIDs     = 4
+	stMaxProbeSessionJars    = 8
+	stMaxPassiveSignals      = 8
 )
 
 // StateTwinOptions configures Traffic.StateTwin.
@@ -79,26 +84,42 @@ type StateTwinSessionJar struct {
 	TokenHeaders []string `json:"token_headers,omitempty"`
 }
 
+// StateTwinSuggestedProbe is a deterministic, secret-free, ready-to-execute
+// follow-up probe specification for auto-chaining a StateTwinCandidate into
+// AuthMatrix, RaceHTTP, or RawHTTP. It never carries raw cookies, Bearer/JWT
+// tokens, passwords, secrets, or PII.
+type StateTwinSuggestedProbe struct {
+	Tool            string   `json:"tool"`                       // AuthMatrix | RaceHTTP | RawHTTP
+	ExchangeID      string   `json:"exchange_id"`                // captured exchange ID to replay/probe
+	RelatedIDs      []string `json:"related_ids,omitempty"`      // companion exchange IDs (e.g. creator vs mutator)
+	SessionJars     []string `json:"session_jars,omitempty"`     // host-matched live SessionVault jar names (never raw cookies/tokens)
+	Concurrency     int      `json:"concurrency,omitempty"`      // bounded concurrency for RaceHTTP (e.g. 8)
+	CandidateFields []string `json:"candidate_fields,omitempty"` // privileged/immutable field names for mass_assignment_candidate
+	Route           string   `json:"route,omitempty"`
+	Objective       string   `json:"objective"` // concise deterministic verification goal
+}
+
 // StateTwinCandidate is one deterministic business-logic invariant lead.
 // Candidates are verification leads, never confirmed findings.
 type StateTwinCandidate struct {
-	Kind            string   `json:"kind"` // workflow_step_skip | race_window_candidate | mass_assignment_candidate | cross_actor_state_mutation
-	Subtype         string   `json:"subtype,omitempty"`
-	Severity        string   `json:"severity"` // high | medium | low
-	RoutePattern    string   `json:"route_pattern"`
-	Route           string   `json:"route"`
-	ObjectID        string   `json:"object_id,omitempty"`
-	SampleID        string   `json:"sample_id"`
-	RelatedIDs      []string `json:"related_ids,omitempty"`
-	Actors          []string `json:"actors,omitempty"`
-	SessionJars     []string `json:"session_jars,omitempty"`
-	Fields          []string `json:"fields,omitempty"`
-	FromState       string   `json:"from_state,omitempty"`
-	ToState         string   `json:"to_state,omitempty"`
-	Delta           string   `json:"delta,omitempty"`
-	Detail          string   `json:"detail"`
-	RecommendedTool string   `json:"recommended_tool,omitempty"`
-	NextStep        string   `json:"next_step"`
+	Kind            string                   `json:"kind"` // workflow_step_skip | race_window_candidate | mass_assignment_candidate | cross_actor_state_mutation
+	Subtype         string                   `json:"subtype,omitempty"`
+	Severity        string                   `json:"severity"` // high | medium | low
+	RoutePattern    string                   `json:"route_pattern"`
+	Route           string                   `json:"route"`
+	ObjectID        string                   `json:"object_id,omitempty"`
+	SampleID        string                   `json:"sample_id"`
+	RelatedIDs      []string                 `json:"related_ids,omitempty"`
+	Actors          []string                 `json:"actors,omitempty"`
+	SessionJars     []string                 `json:"session_jars,omitempty"`
+	Fields          []string                 `json:"fields,omitempty"`
+	FromState       string                   `json:"from_state,omitempty"`
+	ToState         string                   `json:"to_state,omitempty"`
+	Delta           string                   `json:"delta,omitempty"`
+	Detail          string                   `json:"detail"`
+	RecommendedTool string                   `json:"recommended_tool,omitempty"`
+	NextStep        string                   `json:"next_step"`
+	SuggestedProbe  *StateTwinSuggestedProbe `json:"suggested_probe,omitempty"`
 }
 
 // StateTwinReport is the bounded, deterministic, read-only output of
@@ -119,6 +140,7 @@ type StateTwinReport struct {
 
 var (
 	stSafeEnumRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+	stSafeSchemaKeyRe = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
 	stNumericScalarRe = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 	stFormKeyRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,63}$`)
 	stHexOnlyRe       = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
@@ -834,6 +856,25 @@ func stUnwrapResourceEnvelope(m map[string]any, vault *SessionVault) (map[string
 	return cur, envSegs
 }
 
+func stIsSafeSchemaKey(rawKey, normKey string, vault *SessionVault) bool {
+	if rawKey == "" || normKey == "" || len(rawKey) > stMaxSchemaKeyLen || len(normKey) > stMaxSchemaKeyLen {
+		return false
+	}
+	if pcIsSecretKey(rawKey) || pcIsSecretKey(normKey) {
+		return false
+	}
+	if !stSafeSchemaKeyRe.MatchString(normKey) {
+		return false
+	}
+	if redactSignalText(rawKey) != rawKey || redactSignalText(normKey) != normKey {
+		return false
+	}
+	if vault != nil && (string(vault.RedactBytes([]byte(rawKey))) != rawKey || string(vault.RedactBytes([]byte(normKey))) != normKey) {
+		return false
+	}
+	return true
+}
+
 // stExtractDirectResource extracts identity and state fields strictly from m's
 // own level (after optional envelope unwrapping), preferring the owning
 // resource's primary ID ("id" or "<noun>_id") over foreign keys and preventing
@@ -894,7 +935,7 @@ func stExtractDirectResource(m map[string]any, routePattern string, vault *Sessi
 				}
 			}
 		}
-		if stStateKeys[norm] && len(item.state) < stMaxStateFieldsPerSnap {
+		if stStateKeys[norm] && stIsSafeSchemaKey(k, norm, vault) && len(item.state) < stMaxStateFieldsPerSnap {
 			if clean, ok := stSanitizeStateScalar(norm, child, vault); ok {
 				if _, exists := item.state[norm]; !exists {
 					item.state[norm] = clean
@@ -908,9 +949,10 @@ func stExtractDirectResource(m map[string]any, routePattern string, vault *Sessi
 	return item, true
 }
 
-// stCollectResourceKeys records non-secret normalized keys belonging to the
-// owning resource (unwrapping response envelopes or list items, without
-// bleeding unrelated nested sub-object attributes into the parent schema).
+// stCollectResourceKeys records safe, bounded, non-secret normalized keys
+// belonging to the owning resource (unwrapping response envelopes or list
+// items, without bleeding unrelated nested sub-object attributes or vault/signal
+// secrets into the parent schema).
 func stCollectResourceKeys(parsed any, vault *SessionVault, onKey func(normKey string)) {
 	if onKey == nil || parsed == nil {
 		return
@@ -918,11 +960,8 @@ func stCollectResourceKeys(parsed any, vault *SessionVault, onKey func(normKey s
 	collectMap := func(m map[string]any) {
 		target, _ := stUnwrapResourceEnvelope(m, vault)
 		for _, k := range slices.Sorted(maps.Keys(target)) {
-			if pcIsSecretKey(k) {
-				continue
-			}
 			norm := stNormalizeKey(k)
-			if norm == "" || pcIsSecretKey(norm) {
+			if !stIsSafeSchemaKey(k, norm, vault) {
 				continue
 			}
 			onKey(norm)
@@ -1088,6 +1127,7 @@ type stRouteFamilyAcc struct {
 }
 
 type stMutRouteSchema struct {
+	host     string
 	route    string
 	method   string
 	sampleID string
@@ -1095,15 +1135,18 @@ type stMutRouteSchema struct {
 }
 
 type stStepEndpointHit struct {
+	host       string
 	route      string
 	stepAction string
 	sampleID   string
 	objectID   string
 	actor      string
+	status     int
 }
 
 type stRaceHit struct {
 	origin       string
+	host         string
 	routePattern string
 	route        string
 	objectID     string
@@ -1118,7 +1161,160 @@ type stRaceHit struct {
 
 type stTaggedCandidate struct {
 	origin string
+	host   string
 	cand   StateTwinCandidate
+}
+
+type stExchangeRow struct {
+	id       string
+	host     string
+	method   string
+	tmpl     string
+	rawURL   string
+	status   int
+	ctype    string
+	reqHead  string
+	reqBody  []byte
+	respHead string
+	respBody []byte
+}
+
+// stParsedRow holds the compact, secret-free, body-free state-twin extraction
+// of one HTTP exchange so Traffic.Signals and Traffic.TaskLeads share the exact
+// same single-parse signalRow pipeline without retaining raw bodies or secrets.
+type stParsedRow struct {
+	id                   string
+	host                 string
+	method               string
+	status               int
+	sessGen              uint64
+	actor                string
+	origin               string
+	routeTmpl            string
+	routePattern         string
+	parentPath           string
+	pathObjID            string
+	stepAction           string
+	queryObjID           string
+	queryObjField        string
+	bodyObjID            string
+	bodyObjField         string
+	locObjID             string
+	hasStructuredReqBody bool
+	hasReqKeys           bool
+	reqKeys              []string
+	reqState             map[string]string
+	respKeys             []string
+	respItems            []stExtractedItem
+	respAsyncOrRejected  bool
+	sampleURL            string
+}
+
+func (p *stParsedRow) approxSize() int {
+	if p == nil {
+		return 0
+	}
+	n := 256 +
+		len(p.id) + len(p.host) + len(p.method) + len(p.actor) +
+		len(p.origin) + len(p.routeTmpl) + len(p.routePattern) + len(p.parentPath) +
+		len(p.pathObjID) + len(p.stepAction) +
+		len(p.queryObjID) + len(p.queryObjField) +
+		len(p.bodyObjID) + len(p.bodyObjField) +
+		len(p.locObjID) + len(p.sampleURL)
+	for _, k := range p.reqKeys {
+		n += 16 + len(k)
+	}
+	for _, k := range p.respKeys {
+		n += 16 + len(k)
+	}
+	for k, v := range p.reqState {
+		n += 48 + len(k) + len(v)
+	}
+	for _, it := range p.respItems {
+		n += 64 + len(it.objectID) + len(it.idField)
+		for k, v := range it.state {
+			n += 48 + len(k) + len(v)
+		}
+	}
+	return n
+}
+
+type stSampleMeta struct {
+	status int
+	actor  string
+	url    string
+}
+
+type stAnalyzer struct {
+	vault              *SessionVault
+	scanned            int
+	actorSet           map[string]bool
+	authActorsByOrigin map[string]map[string]bool
+	sampleMeta         map[string]stSampleMeta
+	observedHosts      map[string]bool
+	objects            map[stObjectKey]*stObjectAcc
+	objectsTruncated   bool
+	families           map[stFamilyKey]*stRouteFamilyAcc
+	raceHits           map[string]*stRaceHit // key: origin + "|" + routePattern + "|" + route
+	directJumpCands    []stTaggedCandidate
+}
+
+func newStateTwinAnalyzer(vault *SessionVault) *stAnalyzer {
+	return &stAnalyzer{
+		vault:              vault,
+		actorSet:           map[string]bool{},
+		authActorsByOrigin: map[string]map[string]bool{},
+		sampleMeta:         map[string]stSampleMeta{},
+		observedHosts:      map[string]bool{},
+		objects:            map[stObjectKey]*stObjectAcc{},
+		families:           map[stFamilyKey]*stRouteFamilyAcc{},
+		raceHits:           map[string]*stRaceHit{},
+	}
+}
+
+func (a *stAnalyzer) getFamily(origin, routePattern string) *stRouteFamilyAcc {
+	fk := stFamilyKey{origin: origin, routePattern: routePattern}
+	f, ok := a.families[fk]
+	if !ok {
+		f = &stRouteFamilyAcc{
+			key:            fk,
+			routePattern:   routePattern,
+			respFields:     map[string]string{},
+			mutReqRoutes:   map[string]*stMutRouteSchema{},
+			stepEndpoints:  map[string]stStepEndpointHit{},
+			observedStages: map[int]bool{},
+		}
+		a.families[fk] = f
+	}
+	return f
+}
+
+func (a *stAnalyzer) getObject(origin, parentPath, routePattern, objID, idField, host string, explicitID bool) *stObjectAcc {
+	k := stObjectKey{origin: origin, parentPath: parentPath, routePattern: routePattern, objectID: objID}
+	if o, ok := a.objects[k]; ok {
+		if o.idField == "" && idField != "" {
+			o.idField = idField
+		}
+		return o
+	}
+	if len(a.objects) >= stMaxTrackedObjects {
+		a.objectsTruncated = true
+		return nil
+	}
+	o := &stObjectAcc{
+		key:            k,
+		host:           host,
+		idField:        idField,
+		explicitID:     explicitID,
+		actors:         map[string]bool{},
+		mutActors2xx:   map[string]bool{},
+		mutTriedAuth:   map[string]bool{},
+		currentState:   map[string]string{},
+		observedStages: map[int]bool{},
+		stepEndpoints:  map[string]string{},
+	}
+	a.objects[k] = o
+	return o
 }
 
 // StateTwin reconstructs per-object stateful lifecycles from recorded HTTP
@@ -1148,441 +1344,567 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	}
 	defer rows.Close()
 
-	vault := t.Sessions()
-	actorSet := map[string]bool{}
-	authActorSet := map[string]bool{}
-	observedHosts := map[string]bool{}
-	objects := map[stObjectKey]*stObjectAcc{}
-	objectsTruncated := false
-	families := map[stFamilyKey]*stRouteFamilyAcc{}
-	raceHits := map[string]*stRaceHit{} // key: origin + "|" + routePattern + "|" + route
-	var directJumpCands []stTaggedCandidate
-
-	getFamily := func(origin, routePattern string) *stRouteFamilyAcc {
-		fk := stFamilyKey{origin: origin, routePattern: routePattern}
-		f, ok := families[fk]
-		if !ok {
-			f = &stRouteFamilyAcc{
-				key:            fk,
-				routePattern:   routePattern,
-				respFields:     map[string]string{},
-				mutReqRoutes:   map[string]*stMutRouteSchema{},
-				stepEndpoints:  map[string]stStepEndpointHit{},
-				observedStages: map[int]bool{},
-			}
-			families[fk] = f
-		}
-		return f
-	}
-
-	getObject := func(origin, parentPath, routePattern, objID, idField, host string, explicitID bool) *stObjectAcc {
-		k := stObjectKey{origin: origin, parentPath: parentPath, routePattern: routePattern, objectID: objID}
-		if o, ok := objects[k]; ok {
-			if o.idField == "" && idField != "" {
-				o.idField = idField
-			}
-			return o
-		}
-		if len(objects) >= stMaxTrackedObjects {
-			objectsTruncated = true
-			return nil
-		}
-		o := &stObjectAcc{
-			key:            k,
-			host:           host,
-			idField:        idField,
-			explicitID:     explicitID,
-			actors:         map[string]bool{},
-			mutActors2xx:   map[string]bool{},
-			mutTriedAuth:   map[string]bool{},
-			currentState:   map[string]string{},
-			observedStages: map[int]bool{},
-			stepEndpoints:  map[string]string{},
-		}
-		objects[k] = o
-		return o
-	}
-
-	scanned := 0
+	an := newStateTwinAnalyzer(t.Sessions())
 	scanTruncated := false
 	for rows.Next() {
-		if scanned == stScanLimit {
+		if an.scanned == stScanLimit {
 			scanTruncated = true
 			break
 		}
-		var (
-			id, rowHost, method, tmpl, rawURL, ctype string
-			status                                   int
-			reqHead, respHead                        string
-			reqBody, respBody                        []byte
-		)
-		if err := rows.Scan(&id, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+		var r stExchangeRow
+		if err := rows.Scan(&r.id, &r.host, &r.method, &r.tmpl, &r.rawURL, &r.status, &r.ctype, &r.reqHead, &r.reqBody, &r.respHead, &r.respBody); err != nil {
 			return StateTwinReport{}, err
 		}
-		scanned++
-		method = canonicalMethod(method)
-		actor := pcActorFingerprint(reqHead)
-		actorSet[actor] = true
-		if actor != "anon" {
-			authActorSet[actor] = true
-		}
-		if rowHost != "" {
-			observedHosts[rowHost] = true
-		}
+		an.ingest(r)
+	}
+	if err := rows.Err(); err != nil {
+		return StateTwinReport{}, err
+	}
+	report, _ := an.finish(displayHost, limit, scanTruncated)
+	return report, nil
+}
 
-		origin := stCanonicalOrigin(rawURL, rowHost)
-		routeTmpl, routePattern, parentPath, pathObjID, stepAction := stParseRouteAndPathID(rawURL, tmpl, vault)
-		route := method + " " + routeTmpl
-		isMut := stMutates(method)
-		is2xx := status >= 200 && status < 300
-		fam := getFamily(origin, routePattern)
+func stHashOpaque(prefix, s string) string {
+	if s == "" {
+		return ""
+	}
+	return prefix + strconv.FormatUint(rowHash(s), 36)
+}
 
-		// Parse request headers/body (JSON or urlencoded form).
-		_, reqHeaders := parseStoredRequestHead(reqHead)
-		reqCT := findHeaderValue(reqHeaders, "Content-Type")
-		reqState := map[string]string{}
-		reqKeys := map[string]bool{}
-		var queryObjID, queryObjField string
-		// Check query params for object IDs as fallback.
-		if u, perr := url.Parse(rawURL); perr == nil {
-			qvals := u.Query()
-			qkeys := slices.Sorted(maps.Keys(qvals))
-			for _, qk := range qkeys {
-				if pcIsSecretKey(qk) {
-					continue
-				}
-				norm := stNormalizeKey(qk)
-				if queryObjID == "" && pcIsIDKey(qk) && !stOwnershipKeys[norm] {
-					for _, qv := range qvals[qk] {
-						if val, _, ok := stClassifyObjectID(qv, true, vault); ok {
-							queryObjID = val
+func stCloneMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[strings.Clone(k)] = strings.Clone(v)
+	}
+	return out
+}
+
+func stCloneStrings(xs []string) []string {
+	if len(xs) == 0 {
+		return nil
+	}
+	out := make([]string, len(xs))
+	for i, s := range xs {
+		out[i] = strings.Clone(s)
+	}
+	return out
+}
+
+func stParseRowData(id, rowHost, method, tmpl, rawURL string, status int, reqHead string, reqHeaders []HARHeader, reqBody []byte, respHeaders []HARHeader, decodedResp []byte, vault *SessionVault, hashIDs bool) *stParsedRow {
+	method = canonicalMethod(method)
+	actor := pcActorFingerprint(reqHead)
+	origin := stCanonicalOrigin(rawURL, rowHost)
+	routeTmpl, routePattern, parentPath, pathObjID, stepAction := stParseRouteAndPathID(rawURL, tmpl, vault)
+	is2xx := status >= 200 && status < 300
+
+	reqCT := findHeaderValue(reqHeaders, "Content-Type")
+	var reqState map[string]string
+	reqKeySet := map[string]bool{}
+	var queryObjID, queryObjField string
+	// Check query params for object IDs as fallback.
+	if u, perr := url.Parse(rawURL); perr == nil {
+		qvals := u.Query()
+		qkeys := slices.Sorted(maps.Keys(qvals))
+		for _, qk := range qkeys {
+			if pcIsSecretKey(qk) {
+				continue
+			}
+			norm := stNormalizeKey(qk)
+			if queryObjID == "" && pcIsIDKey(qk) && !stOwnershipKeys[norm] {
+				for _, qv := range qvals[qk] {
+					if val, _, ok := stClassifyObjectID(qv, true, vault); ok {
+						queryObjID = val
+						if !hashIDs {
 							queryObjField = stSanitizeFieldSegments("query:", []string{qk}, vault)
-							break
 						}
+						break
 					}
 				}
 			}
 		}
+	}
 
-		var parsedReq any
-		hasStructuredReqBody := false
-		if len(reqBody) > 0 {
-			if p, ok := identityJSON(reqBody); ok {
-				parsedReq = p
-				hasStructuredReqBody = true
-			} else if fm, ok := stExtractFormMap(reqCT, reqBody); ok {
-				parsedReq = fm
-				hasStructuredReqBody = true
-			}
+	var parsedReq any
+	hasStructuredReqBody := false
+	if len(reqBody) > 0 {
+		if p, ok := identityJSON(reqBody); ok {
+			parsedReq = p
+			hasStructuredReqBody = true
+		} else if fm, ok := stExtractFormMap(reqCT, reqBody); ok {
+			parsedReq = fm
+			hasStructuredReqBody = true
 		}
-		var bodyObjID, bodyObjField string
-		if parsedReq != nil {
-			stCollectResourceKeys(parsedReq, vault, func(normKey string) {
-				reqKeys[normKey] = true
-			})
-			if reqMap, ok := parsedReq.(map[string]any); ok {
-				if item, ok := stExtractDirectResource(reqMap, routePattern, vault); ok {
-					if item.objectID != "" {
-						bodyObjID = item.objectID
+	}
+	var bodyObjID, bodyObjField string
+	hasReqKeys := false
+	if parsedReq != nil {
+		stCollectResourceKeys(parsedReq, vault, func(normKey string) {
+			hasReqKeys = true
+			if stMassAssignPrivilegedFields[normKey] {
+				reqKeySet[normKey] = true
+			}
+		})
+		if reqMap, ok := parsedReq.(map[string]any); ok {
+			if item, ok := stExtractDirectResource(reqMap, routePattern, vault); ok {
+				if item.objectID != "" {
+					bodyObjID = item.objectID
+					if !hashIDs {
 						if item.idField != "" {
 							bodyObjField = "body:" + item.idField
 						} else {
 							bodyObjField = "body:[redacted]"
 						}
 					}
+				}
+				if len(item.state) > 0 {
 					reqState = item.state
 				}
 			}
 		}
+	}
 
-		// Record mutating request body schema for mass_assignment_candidate.
-		if (method == "POST" || method == "PUT" || method == "PATCH") && hasStructuredReqBody && len(reqKeys) > 0 {
-			ms, ok := fam.mutReqRoutes[route]
-			if !ok {
-				ms = &stMutRouteSchema{
-					route:    route,
-					method:   method,
-					sampleID: id,
-					fields:   map[string]bool{},
-				}
-				fam.mutReqRoutes[route] = ms
-			}
-			for k := range reqKeys {
-				ms.fields[k] = true
-			}
-		}
-
-		// Decode response body (bounded to stBodyReadCap).
-		_, _, respHeaders := parseStoredResponseHead(respHead)
-		decodedResp := respBody
-		if enc := findHeaderValue(respHeaders, "Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-			if dec, derr := identityResponseBody(bytes.NewReader(respBody), enc); derr == nil {
-				if len(dec) > stBodyReadCap {
-					dec = dec[:stBodyReadCap]
-				}
-				decodedResp = dec
-			}
-		}
-
-		// Extract Location header ID (common on 201 Created).
-		var locObjID string
-		if is2xx {
-			if loc := findHeaderValue(respHeaders, "Location"); loc != "" {
-				if lu, lerr := url.Parse(loc); lerr == nil {
-					for _, seg := range strings.Split(strings.Trim(lu.Path, "/"), "/") {
-						if val, _, ok := stClassifyObjectID(seg, true, vault); ok {
-							locObjID = val
-						}
+	// Extract Location header ID (common on 201 Created).
+	var locObjID string
+	if is2xx {
+		if loc := findHeaderValue(respHeaders, "Location"); loc != "" {
+			if lu, lerr := url.Parse(loc); lerr == nil {
+				for _, seg := range strings.Split(strings.Trim(lu.Path, "/"), "/") {
+					if val, _, ok := stClassifyObjectID(seg, true, vault); ok {
+						locObjID = val
 					}
 				}
 			}
 		}
+	}
 
-		var respItems []stExtractedItem
-		respAsyncOrRejected := false
-		if is2xx && len(decodedResp) > 0 {
-			if parsedResp, ok := identityJSON(decodedResp); ok {
-				respAsyncOrRejected = stResponseIsAsyncOrRejected(parsedResp)
-				// Record non-secret response keys belonging to the owning resource for mass assignment.
-				stCollectResourceKeys(parsedResp, vault, func(normKey string) {
-					if _, exists := fam.respFields[normKey]; !exists {
-						fam.respFields[normKey] = id
-					}
-				})
-				respItems = stExtractObjectItems(parsedResp, routePattern, vault)
-			}
-		}
-
-		// Request-side object ID used for step endpoints and non-2xx cross-actor tracking.
-		reqTargetID := pathObjID
-		if reqTargetID == "" {
-			reqTargetID = queryObjID
-		}
-		if reqTargetID == "" {
-			reqTargetID = bodyObjID
-		}
-
-		// Record exposed step-action mutating endpoints (even if response had no JSON body).
-		if isMut && stepAction != "" && status >= 200 && status < 500 {
-			if _, exists := fam.stepEndpoints[route]; !exists {
-				fam.stepEndpoints[route] = stStepEndpointHit{
-					route:      route,
-					stepAction: stepAction,
-					sampleID:   id,
-					objectID:   reqTargetID,
-					actor:      actor,
+	var respItems []stExtractedItem
+	var respKeySet map[string]bool
+	respAsyncOrRejected := false
+	if is2xx && len(decodedResp) > 0 {
+		if parsedResp, ok := identityJSON(decodedResp); ok {
+			respAsyncOrRejected = stResponseIsAsyncOrRejected(parsedResp)
+			respKeySet = map[string]bool{}
+			// Record non-secret privileged response keys belonging to the owning resource for mass assignment.
+			stCollectResourceKeys(parsedResp, vault, func(normKey string) {
+				if stMassAssignPrivilegedFields[normKey] {
+					respKeySet[normKey] = true
 				}
-			}
+			})
+			respItems = stExtractObjectItems(parsedResp, routePattern, vault)
 		}
+	}
 
-		// Track non-2xx cross-actor mutation attempts on an explicit object so we know
-		// which authenticated actors already probed this object's mutating route.
-		if isMut && !is2xx && reqTargetID != "" && actor != "anon" {
-			if existing, ok := objects[stObjectKey{origin: origin, parentPath: parentPath, routePattern: routePattern, objectID: reqTargetID}]; ok {
-				existing.mutTriedAuth[actor] = true
-			}
-			continue
+	reqKeys := sortedStrings(reqKeySet)
+	respKeys := sortedStrings(respKeySet)
+	if hashIDs {
+		// Passive signalRow storage never keeps raw object IDs, raw field names,
+		// or slices backed by stored heads/URLs.
+		parentPath = stHashOpaque("p_", parentPath)
+		pathObjID = stHashOpaque("h_", pathObjID)
+		queryObjID = stHashOpaque("h_", queryObjID)
+		bodyObjID = stHashOpaque("h_", bodyObjID)
+		locObjID = stHashOpaque("h_", locObjID)
+		queryObjField = ""
+		bodyObjField = ""
+		for i := range respItems {
+			respItems[i].objectID = stHashOpaque("h_", respItems[i].objectID)
+			respItems[i].idField = ""
+			respItems[i].state = stCloneMap(respItems[i].state)
 		}
-		if !is2xx {
-			continue
+		return &stParsedRow{
+			id:                   strings.Clone(id),
+			host:                 strings.Clone(rowHost),
+			method:               strings.Clone(method),
+			status:               status,
+			actor:                strings.Clone(actor),
+			origin:               strings.Clone(origin),
+			routeTmpl:            strings.Clone(routeTmpl),
+			routePattern:         strings.Clone(routePattern),
+			parentPath:           parentPath,
+			pathObjID:            pathObjID,
+			stepAction:           strings.Clone(stepAction),
+			queryObjID:           queryObjID,
+			bodyObjID:            bodyObjID,
+			locObjID:             locObjID,
+			hasStructuredReqBody: hasStructuredReqBody,
+			hasReqKeys:           hasReqKeys,
+			reqKeys:              stCloneStrings(reqKeys),
+			reqState:             stCloneMap(reqState),
+			respKeys:             stCloneStrings(respKeys),
+			respItems:            respItems,
+			respAsyncOrRejected:  respAsyncOrRejected,
 		}
+	}
 
-		// Build list of (objectID, idField, explicitID, stateSnapshot) observations from this 2xx exchange.
-		type obs struct {
-			objectID          string
-			idField           string
-			explicitID        bool
-			targetsExistingID bool
-			state             map[string]string
-		}
-		var observations []obs
-		if len(respItems) > 1 {
-			// Multi-item list response (e.g. GET /v1/orders).
-			for _, it := range respItems {
-				if it.objectID == "" {
-					continue
-				}
-				observations = append(observations, obs{
-					objectID:   it.objectID,
-					idField:    it.idField,
-					explicitID: true,
-					state:      it.state,
-				})
-			}
-		} else {
-			mergedState := map[string]string{}
-			var respID, respIDField string
-			if len(respItems) == 1 {
-				respID = respItems[0].objectID
-				respIDField = respItems[0].idField
-				maps.Copy(mergedState, respItems[0].state)
-			}
-			// Never commit requested state as observed state on 202 Accepted or
-			// responses that signal asynchronous queueing / logical rejection.
-			if isMut && status != 202 && !respAsyncOrRejected {
-				for _, k := range slices.Sorted(maps.Keys(reqState)) {
-					if len(mergedState) >= stMaxStateFieldsPerSnap {
-						break
-					}
-					if _, exists := mergedState[k]; !exists {
-						mergedState[k] = reqState[k]
-					}
-				}
-			}
-			// Choose primary object ID:
-			// - When URL path explicitly names an object (pathObjID != ""), prefer pathObjID.
-			// - For collection creation / non-path routes (pathObjID == ""), prefer the
-			//   response JSON ID or Location header ID over arbitrary request-body foreign keys.
-			var objID, idField string
-			var explicitID bool
-			switch {
-			case pathObjID != "":
-				objID, idField, explicitID = pathObjID, "path", true
-			case respID != "":
-				objID, idField, explicitID = respID, respIDField, true
-			case locObjID != "":
-				objID, idField, explicitID = locObjID, "header.Location", true
-			case queryObjID != "":
-				objID, idField, explicitID = queryObjID, queryObjField, true
-			case bodyObjID != "":
-				objID, idField, explicitID = bodyObjID, bodyObjField, true
-			case len(mergedState) > 0 || (isMut && stRouteHasRaceKeyword(routeTmpl)):
-				objID, idField, explicitID = "self_"+strings.ReplaceAll(actor, ":", "_"), "singleton", false
-			}
-			targetsExistingID := pathObjID != "" ||
-				method == "PUT" || method == "PATCH" || method == "DELETE" ||
-				(queryObjID != "" && queryObjID == objID) ||
-				(bodyObjID != "" && bodyObjID == objID)
-			if objID != "" && (len(mergedState) > 0 || isMut) {
-				observations = append(observations, obs{
-					objectID:          objID,
-					idField:           idField,
-					explicitID:        explicitID,
-					targetsExistingID: targetsExistingID,
-					state:             mergedState,
-				})
-			}
-		}
+	return &stParsedRow{
+		id:                   id,
+		host:                 rowHost,
+		method:               method,
+		status:               status,
+		actor:                actor,
+		origin:               origin,
+		routeTmpl:            routeTmpl,
+		routePattern:         routePattern,
+		parentPath:           parentPath,
+		pathObjID:            pathObjID,
+		stepAction:           stepAction,
+		queryObjID:           queryObjID,
+		queryObjField:        queryObjField,
+		bodyObjID:            bodyObjID,
+		bodyObjField:         bodyObjField,
+		locObjID:             locObjID,
+		hasStructuredReqBody: hasStructuredReqBody,
+		hasReqKeys:           hasReqKeys,
+		reqKeys:              reqKeys,
+		reqState:             reqState,
+		respKeys:             respKeys,
+		respItems:            respItems,
+		respAsyncOrRejected:  respAsyncOrRejected,
+		sampleURL:            stSampleCredentialURL(rawURL, origin, routeTmpl),
+	}
+}
 
-		for _, ob := range observations {
-			acc := getObject(origin, parentPath, routePattern, ob.objectID, ob.idField, rowHost, ob.explicitID)
-			if acc == nil {
+func stSampleCredentialURL(rawURL, origin, routeTmpl string) string {
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Scheme != "" && u.Host != "" {
+		path := u.EscapedPath()
+		if path == "" {
+			path = "/"
+		}
+		return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + path
+	}
+	if origin != "" {
+		return origin + routeTmpl
+	}
+	return ""
+}
+
+func stParseSignalRow(x signalExchange, reqHeaders, respHeaders []HARHeader, decodedResp []byte, vault *SessionVault) *stParsedRow {
+	if len(decodedResp) > stBodyReadCap {
+		decodedResp = decodedResp[:stBodyReadCap]
+	}
+	// Capture the SessionVault generation BEFORE parsing so any concurrent vault
+	// update during parsing advances past sessGen and triggers re-parsing.
+	sessGen := vault.Generation()
+	row := stParseRowData(x.id, x.host, x.method, x.tmpl, x.url, x.status, x.reqHead, reqHeaders, x.reqBody, respHeaders, decodedResp, vault, true)
+	row.sessGen = sessGen
+	return row
+}
+
+func (a *stAnalyzer) ingest(r stExchangeRow) {
+	_, reqHeaders := parseStoredRequestHead(r.reqHead)
+	_, _, respHeaders := parseStoredResponseHead(r.respHead)
+	decodedResp := r.respBody
+	if enc := findHeaderValue(respHeaders, "Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		if dec, derr := identityResponseBody(bytes.NewReader(r.respBody), enc); derr == nil {
+			if len(dec) > stBodyReadCap {
+				dec = dec[:stBodyReadCap]
+			}
+			decodedResp = dec
+		}
+	}
+	a.ingestParsed(stParseRowData(r.id, r.host, r.method, r.tmpl, r.rawURL, r.status, r.reqHead, reqHeaders, r.reqBody, respHeaders, decodedResp, a.vault, false))
+}
+
+func (a *stAnalyzer) ingestParsed(p *stParsedRow) {
+	if p == nil {
+		return
+	}
+	id, rowHost, method := p.id, p.host, p.method
+	status := p.status
+	actor := p.actor
+	origin := p.origin
+	routeTmpl, routePattern, parentPath, pathObjID, stepAction := p.routeTmpl, p.routePattern, p.parentPath, p.pathObjID, p.stepAction
+	route := method + " " + routeTmpl
+	isMut := stMutates(method)
+	is2xx := status >= 200 && status < 300
+
+	a.scanned++
+	sampleURL := p.sampleURL
+	if sampleURL == "" && origin != "" {
+		sampleURL = origin + routeTmpl
+	}
+	a.sampleMeta[id] = stSampleMeta{
+		status: status,
+		actor:  actor,
+		url:    sampleURL,
+	}
+	a.actorSet[actor] = true
+	if actor != "anon" && origin != "" {
+		if a.authActorsByOrigin[origin] == nil {
+			a.authActorsByOrigin[origin] = map[string]bool{}
+		}
+		a.authActorsByOrigin[origin][actor] = true
+	}
+	if rowHost != "" {
+		a.observedHosts[rowHost] = true
+	}
+	fam := a.getFamily(origin, routePattern)
+
+	// Record mutating request body schema for mass_assignment_candidate.
+	if (method == "POST" || method == "PUT" || method == "PATCH") && p.hasStructuredReqBody && (p.hasReqKeys || len(p.reqKeys) > 0) {
+		ms, ok := fam.mutReqRoutes[route]
+		if !ok {
+			ms = &stMutRouteSchema{
+				host:     rowHost,
+				route:    route,
+				method:   method,
+				sampleID: id,
+				fields:   map[string]bool{},
+			}
+			fam.mutReqRoutes[route] = ms
+		}
+		for _, k := range p.reqKeys {
+			ms.fields[k] = true
+		}
+	}
+
+	// Record non-secret response keys belonging to the owning resource for mass assignment.
+	if is2xx && len(p.respKeys) > 0 {
+		for _, normKey := range p.respKeys {
+			if _, exists := fam.respFields[normKey]; !exists {
+				fam.respFields[normKey] = id
+			}
+		}
+	}
+
+	// Request-side object ID used for step endpoints and non-2xx cross-actor tracking.
+	reqTargetID := pathObjID
+	if reqTargetID == "" {
+		reqTargetID = p.queryObjID
+	}
+	if reqTargetID == "" {
+		reqTargetID = p.bodyObjID
+	}
+
+	// Record exposed step-action mutating endpoints (even if response had no JSON body).
+	// Prefer a non-4xx sample when both refused and accepted samples exist on the same route.
+	if isMut && stepAction != "" && status >= 200 && status < 500 {
+		prev, exists := fam.stepEndpoints[route]
+		if !exists || (prev.status >= 400 && status < 400) {
+			fam.stepEndpoints[route] = stStepEndpointHit{
+				host:       rowHost,
+				route:      route,
+				stepAction: stepAction,
+				sampleID:   id,
+				objectID:   reqTargetID,
+				actor:      actor,
+				status:     status,
+			}
+		}
+	}
+
+	// Track non-2xx cross-actor mutation attempts on an explicit object so we know
+	// which authenticated actors already probed this object's mutating route.
+	if isMut && !is2xx && reqTargetID != "" && actor != "anon" {
+		if existing, ok := a.objects[stObjectKey{origin: origin, parentPath: parentPath, routePattern: routePattern, objectID: reqTargetID}]; ok {
+			existing.mutTriedAuth[actor] = true
+		}
+		return
+	}
+	if !is2xx {
+		return
+	}
+
+	// Build list of (objectID, idField, explicitID, stateSnapshot) observations from this 2xx exchange.
+	type obs struct {
+		objectID          string
+		idField           string
+		explicitID        bool
+		targetsExistingID bool
+		state             map[string]string
+	}
+	var observations []obs
+	if len(p.respItems) > 1 {
+		// Multi-item list response (e.g. GET /v1/orders).
+		for _, it := range p.respItems {
+			if it.objectID == "" {
 				continue
 			}
-			acc.actors[actor] = true
-			if isMut && stepAction != "" {
-				if _, exists := acc.stepEndpoints[route]; !exists {
-					acc.stepEndpoints[route] = id
+			observations = append(observations, obs{
+				objectID:   it.objectID,
+				idField:    it.idField,
+				explicitID: true,
+				state:      it.state,
+			})
+		}
+	} else {
+		mergedState := map[string]string{}
+		var respID, respIDField string
+		if len(p.respItems) == 1 {
+			respID = p.respItems[0].objectID
+			respIDField = p.respItems[0].idField
+			maps.Copy(mergedState, p.respItems[0].state)
+		}
+		// Never commit requested state as observed state on 202 Accepted or
+		// responses that signal asynchronous queueing / logical rejection.
+		if isMut && status != 202 && !p.respAsyncOrRejected {
+			for _, k := range slices.Sorted(maps.Keys(p.reqState)) {
+				if len(mergedState) >= stMaxStateFieldsPerSnap {
+					break
 				}
-			}
-
-			// Compute state diff against acc.currentState.
-			fromDiff := map[string]string{}
-			toDiff := map[string]string{}
-			hasPriorState := len(acc.currentState) > 0
-			for k, newVal := range ob.state {
-				oldVal, existed := acc.currentState[k]
-				if !existed {
-					toDiff[k] = newVal
-				} else if oldVal != newVal {
-					fromDiff[k] = oldVal
-					toDiff[k] = newVal
+				if _, exists := mergedState[k]; !exists {
+					mergedState[k] = p.reqState[k]
 				}
-			}
-
-			// Check direct terminal jump before updating acc.observedStages.
-			if isMut {
-				if cand, ok := stDetectDirectTerminalJump(acc, fam, route, id, actor, fromDiff, toDiff, hasPriorState); ok {
-					directJumpCands = append(directJumpCands, stTaggedCandidate{origin: origin, cand: cand})
-				}
-			}
-
-			// Check race window candidate (numeric delta / scarcity flip / race route mutation).
-			if isMut {
-				stRecordRaceHit(raceHits, acc, route, routeTmpl, id, actor, fromDiff, toDiff, ob.state)
-			}
-
-			// Update lifecycle stages observed on this object & family.
-			for k, v := range ob.state {
-				if stage, ok := stFieldLifecycleStage(k, v); ok {
-					acc.observedStages[stage] = true
-					fam.observedStages[stage] = true
-				}
-			}
-
-			// Update actor mutation tracking for cross_actor_state_mutation.
-			if isMut && acc.explicitID {
-				if acc.creatorActor == "" {
-					acc.creatorActor = actor
-					acc.creatorSampleID = id
-				}
-				if acc.firstMutActor == "" {
-					acc.firstMutActor = actor
-					acc.firstMutSample = id
-				}
-				acc.mutActors2xx[actor] = true
-				if actor != "anon" {
-					acc.mutTriedAuth[actor] = true
-				}
-				if ob.targetsExistingID && acc.firstObjMutID == "" {
-					acc.firstObjMutID = id
-					acc.firstObjMutRte = route
-				}
-				if actor != acc.creatorActor && acc.crossActorID == "" {
-					acc.crossActorID = id
-					acc.crossActorRte = route
-					acc.crossActorWho = actor
-				}
-			}
-
-			// Record transition when state changed, initial state observed, or mutating step occurred.
-			if len(toDiff) > 0 || (isMut && stepAction != "") {
-				acc.transitionCount++
-				tr := StateTwinTransition{
-					Actor:      actor,
-					Method:     method,
-					Route:      route,
-					StatusCode: status,
-					ExchangeID: id,
-				}
-				if len(fromDiff) > 0 {
-					tr.FromState = fromDiff
-				}
-				if len(toDiff) > 0 {
-					tr.ToState = toDiff
-				}
-				if acc.firstTr == nil {
-					firstCopy := tr
-					acc.firstTr = &firstCopy
-				}
-				latestCopy := tr
-				acc.latestTr = &latestCopy
-				if isMut {
-					mutCopy := tr
-					acc.latestMutTr = &mutCopy
-				}
-				if len(acc.transitions) < stMaxTransitionsPerObj {
-					acc.transitions = append(acc.transitions, tr)
-				} else {
-					acc.transTruncated = true
-				}
-			}
-
-			// Update running currentState.
-			for k, v := range ob.state {
-				acc.currentState[k] = v
 			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return StateTwinReport{}, err
+		// Choose primary object ID:
+		// - When URL path explicitly names an object (pathObjID != ""), prefer pathObjID.
+		// - For collection creation / non-path routes (pathObjID == ""), prefer the
+		//   response JSON ID or Location header ID over arbitrary request-body foreign keys.
+		var objID, idField string
+		var explicitID bool
+		switch {
+		case pathObjID != "":
+			objID, idField, explicitID = pathObjID, "path", true
+		case respID != "":
+			objID, idField, explicitID = respID, respIDField, true
+		case p.locObjID != "":
+			objID, idField, explicitID = p.locObjID, "header.Location", true
+		case p.queryObjID != "":
+			objID, idField, explicitID = p.queryObjID, p.queryObjField, true
+		case p.bodyObjID != "":
+			objID, idField, explicitID = p.bodyObjID, p.bodyObjField, true
+		case len(mergedState) > 0 || (isMut && stRouteHasRaceKeyword(routeTmpl)):
+			objID, idField, explicitID = "self_"+strings.ReplaceAll(actor, ":", "_"), "singleton", false
+		}
+		targetsExistingID := pathObjID != "" ||
+			method == "PUT" || method == "PATCH" || method == "DELETE" ||
+			(p.queryObjID != "" && p.queryObjID == objID) ||
+			(p.bodyObjID != "" && p.bodyObjID == objID)
+		if objID != "" && (len(mergedState) > 0 || isMut) {
+			observations = append(observations, obs{
+				objectID:          objID,
+				idField:           idField,
+				explicitID:        explicitID,
+				targetsExistingID: targetsExistingID,
+				state:             mergedState,
+			})
+		}
 	}
 
+	for _, ob := range observations {
+		acc := a.getObject(origin, parentPath, routePattern, ob.objectID, ob.idField, rowHost, ob.explicitID)
+		if acc == nil {
+			continue
+		}
+		acc.actors[actor] = true
+		if isMut && stepAction != "" {
+			if _, exists := acc.stepEndpoints[route]; !exists {
+				acc.stepEndpoints[route] = id
+			}
+		}
+
+		// Compute state diff against acc.currentState.
+		fromDiff := map[string]string{}
+		toDiff := map[string]string{}
+		hasPriorState := len(acc.currentState) > 0
+		for k, newVal := range ob.state {
+			oldVal, existed := acc.currentState[k]
+			if !existed {
+				toDiff[k] = newVal
+			} else if oldVal != newVal {
+				fromDiff[k] = oldVal
+				toDiff[k] = newVal
+			}
+		}
+
+		// Check direct terminal jump before updating acc.observedStages.
+		if isMut {
+			if cand, ok := stDetectDirectTerminalJump(acc, fam, route, id, actor, fromDiff, toDiff, hasPriorState); ok {
+				a.directJumpCands = append(a.directJumpCands, stTaggedCandidate{origin: origin, host: rowHost, cand: cand})
+			}
+		}
+
+		// Check race window candidate (numeric delta / scarcity flip / race route mutation).
+		if isMut {
+			stRecordRaceHit(a.raceHits, acc, route, routeTmpl, id, actor, fromDiff, toDiff, ob.state)
+		}
+
+		// Update lifecycle stages observed on this object & family.
+		for k, v := range ob.state {
+			if stage, ok := stFieldLifecycleStage(k, v); ok {
+				acc.observedStages[stage] = true
+				fam.observedStages[stage] = true
+			}
+		}
+
+		// Update actor mutation tracking for cross_actor_state_mutation.
+		if isMut && acc.explicitID {
+			if acc.creatorActor == "" {
+				acc.creatorActor = actor
+				acc.creatorSampleID = id
+			}
+			if acc.firstMutActor == "" {
+				acc.firstMutActor = actor
+				acc.firstMutSample = id
+			}
+			acc.mutActors2xx[actor] = true
+			if actor != "anon" {
+				acc.mutTriedAuth[actor] = true
+			}
+			if ob.targetsExistingID && acc.firstObjMutID == "" {
+				acc.firstObjMutID = id
+				acc.firstObjMutRte = route
+			}
+			if actor != acc.creatorActor && acc.crossActorID == "" {
+				acc.crossActorID = id
+				acc.crossActorRte = route
+				acc.crossActorWho = actor
+			}
+		}
+
+		// Record transition when state changed, initial state observed, or mutating step occurred.
+		if len(toDiff) > 0 || (isMut && stepAction != "") {
+			acc.transitionCount++
+			tr := StateTwinTransition{
+				Actor:      actor,
+				Method:     method,
+				Route:      route,
+				StatusCode: status,
+				ExchangeID: id,
+			}
+			if len(fromDiff) > 0 {
+				tr.FromState = fromDiff
+			}
+			if len(toDiff) > 0 {
+				tr.ToState = toDiff
+			}
+			if acc.firstTr == nil {
+				firstCopy := tr
+				acc.firstTr = &firstCopy
+			}
+			latestCopy := tr
+			acc.latestTr = &latestCopy
+			if isMut {
+				mutCopy := tr
+				acc.latestMutTr = &mutCopy
+			}
+			if len(acc.transitions) < stMaxTransitionsPerObj {
+				acc.transitions = append(acc.transitions, tr)
+			} else {
+				acc.transTruncated = true
+			}
+		}
+
+		// Update running currentState.
+		for k, v := range ob.state {
+			acc.currentState[k] = v
+		}
+	}
+}
+
+func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (StateTwinReport, []stTaggedCandidate) {
 	// Collect matching live SessionVault jars ONLY for hosts observed in this
 	// scoped task's scanned exchanges (strict host & task isolation, metadata only).
-	liveJars, jarsByHost := stMatchingSessionJars(vault, observedHosts)
-	allActors := sortedStrings(actorSet)
-	allAuthActors := sortedStrings(authActorSet)
+	liveJars, jarsByHost := stMatchingSessionJars(a.vault, a.observedHosts)
+	allActors := sortedStrings(a.actorSet)
+	authActorsByOrigin := make(map[string][]string, len(a.authActorsByOrigin))
+	for orig, set := range a.authActorsByOrigin {
+		authActorsByOrigin[orig] = sortedStrings(set)
+	}
 
 	// Assemble candidates from all 4 deterministic detectors, deduplicated cleanly.
 	type candDedupKey struct {
@@ -1592,8 +1914,11 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		routePattern string
 		route        string
 	}
-	candMap := map[candDedupKey]StateTwinCandidate{}
-	addCand := func(origin string, c StateTwinCandidate) {
+	candMap := map[candDedupKey]stTaggedCandidate{}
+	addCand := func(origin, host string, c StateTwinCandidate) {
+		meta := a.sampleMeta[c.SampleID]
+		sampleJars := stJarsForSampleURL(a.vault, jarsByHost[host], meta.url)
+		stAttachSuggestedProbe(&c, sampleJars, authActorsByOrigin[origin], meta.status, meta.actor, a.vault)
 		k := candDedupKey{
 			origin:       origin,
 			kind:         c.Kind,
@@ -1602,15 +1927,15 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			route:        c.Route,
 		}
 		existing, ok := candMap[k]
-		if !ok || stSeverityRank(c.Severity) < stSeverityRank(existing.Severity) ||
-			(stSeverityRank(c.Severity) == stSeverityRank(existing.Severity) && c.SampleID < existing.SampleID) {
-			candMap[k] = c
+		if !ok || stSeverityRank(c.Severity) < stSeverityRank(existing.cand.Severity) ||
+			(stSeverityRank(c.Severity) == stSeverityRank(existing.cand.Severity) && c.SampleID < existing.cand.SampleID) {
+			candMap[k] = stTaggedCandidate{origin: origin, host: host, cand: c}
 		}
 	}
 
 	// Deterministic key orders for families and objects.
-	famKeys := make([]stFamilyKey, 0, len(families))
-	for fk := range families {
+	famKeys := make([]stFamilyKey, 0, len(a.families))
+	for fk := range a.families {
 		famKeys = append(famKeys, fk)
 	}
 	sort.Slice(famKeys, func(i, j int) bool {
@@ -1620,8 +1945,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		return famKeys[i].routePattern < famKeys[j].routePattern
 	})
 
-	objKeys := make([]stObjectKey, 0, len(objects))
-	for k := range objects {
+	objKeys := make([]stObjectKey, 0, len(a.objects))
+	for k := range a.objects {
 		objKeys = append(objKeys, k)
 	}
 	sort.Slice(objKeys, func(i, j int) bool {
@@ -1638,20 +1963,20 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	})
 
 	// Detector 1a: workflow_step_skip — direct terminal jumps observed during scan.
-	for _, tc := range directJumpCands {
-		addCand(tc.origin, tc.cand)
+	for _, tc := range a.directJumpCands {
+		addCand(tc.origin, tc.host, tc.cand)
 	}
 
 	// Detector 1b & 1c: workflow_step_skip — multi-step lifecycles and step-specific endpoints.
 	for _, fk := range famKeys {
-		fam := families[fk]
+		fam := a.families[fk]
 		// Multi-step lifecycle detected across objects in this route family.
 		if len(fam.observedStages) >= 2 {
 			// Pick the object with the richest transition sequence in this family,
 			// preferring objects with at least one observed mutating transition.
 			var best *stObjectAcc
 			for _, okKey := range objKeys {
-				obj := objects[okKey]
+				obj := a.objects[okKey]
 				if obj.key.origin != fam.key.origin || obj.key.routePattern != fam.routePattern {
 					continue
 				}
@@ -1663,7 +1988,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 				if best == nil ||
 					(objHasMut && !bestHasMut) ||
 					(objHasMut == bestHasMut && obj.transitionCount > best.transitionCount) ||
-					(objHasMut == bestHasMut && obj.transitionCount == best.transitionCount && obj.key.objectID < best.key.objectID) {
+					(objHasMut == bestHasMut && obj.transitionCount == best.transitionCount && obj.latestTr.ExchangeID < best.latestTr.ExchangeID) ||
+					(objHasMut == bestHasMut && obj.transitionCount == best.transitionCount && obj.latestTr.ExchangeID == best.latestTr.ExchangeID && obj.key.objectID < best.key.objectID) {
 					best = obj
 				}
 			}
@@ -1683,7 +2009,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 					}
 					detail = fmt.Sprintf("multi-step lifecycle (%d transitions across %d stages) observed on %s; test jumping directly from initial state to terminal transition", best.transitionCount, len(fam.observedStages), fam.routePattern)
 					nextStep = fmt.Sprintf("create a fresh test object on %s and replay %s (sample %s) directly before intermediate steps to verify server-side state machine enforcement", fam.routePattern, targetTr.Route, targetTr.ExchangeID)
-					addCand(fam.key.origin, StateTwinCandidate{
+					addCand(fam.key.origin, best.host, StateTwinCandidate{
 						Kind:            "workflow_step_skip",
 						Subtype:         "multi_step_lifecycle",
 						Severity:        "medium",
@@ -1706,7 +2032,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 					if firstTr.ExchangeID != lastRead.ExchangeID {
 						related = []string{firstTr.ExchangeID}
 					}
-					addCand(fam.key.origin, StateTwinCandidate{
+					addCand(fam.key.origin, best.host, StateTwinCandidate{
 						Kind:         "workflow_step_skip",
 						Subtype:      "multi_step_lifecycle",
 						Severity:     "low",
@@ -1728,7 +2054,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		// Exposed step-specific mutating endpoints (/approve, /confirm, /ship, /complete, etc.).
 		for _, rk := range slices.Sorted(maps.Keys(fam.stepEndpoints)) {
 			hit := fam.stepEndpoints[rk]
-			addCand(fam.key.origin, StateTwinCandidate{
+			addCand(fam.key.origin, hit.host, StateTwinCandidate{
 				Kind:            "workflow_step_skip",
 				Subtype:         "step_endpoint_exposed",
 				Severity:        "medium",
@@ -1745,13 +2071,13 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	}
 
 	// Detector 2: race_window_candidate.
-	for _, hk := range slices.Sorted(maps.Keys(raceHits)) {
-		h := raceHits[hk]
+	for _, hk := range slices.Sorted(maps.Keys(a.raceHits)) {
+		h := a.raceHits[hk]
 		var related []string
 		if h.relatedID != "" && h.relatedID != h.sampleID {
 			related = []string{h.relatedID}
 		}
-		addCand(h.origin, StateTwinCandidate{
+		addCand(h.origin, h.host, StateTwinCandidate{
 			Kind:            "race_window_candidate",
 			Subtype:         "scarcity_or_balance_mutation",
 			Severity:        h.severity,
@@ -1771,7 +2097,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 
 	// Detector 3: mass_assignment_candidate.
 	for _, fk := range famKeys {
-		fam := families[fk]
+		fam := a.families[fk]
 		if len(fam.respFields) == 0 || len(fam.mutReqRoutes) == 0 {
 			continue
 		}
@@ -1811,7 +2137,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			if len(related) > 4 {
 				related = related[:4]
 			}
-			addCand(fam.key.origin, StateTwinCandidate{
+			addCand(fam.key.origin, ms.host, StateTwinCandidate{
 				Kind:            "mass_assignment_candidate",
 				Subtype:         "response_only_privileged_fields",
 				Severity:        sev,
@@ -1829,21 +2155,22 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 
 	// Detector 4: cross_actor_state_mutation.
 	for _, k := range objKeys {
-		acc := objects[k]
+		acc := a.objects[k]
 		if !acc.explicitID || len(acc.mutActors2xx) == 0 {
 			continue
 		}
 		hostJars := jarsByHost[acc.host]
 		if len(acc.mutActors2xx) >= 2 && acc.crossActorID != "" {
+			sampleJars := stJarsForSampleURL(a.vault, hostJars, a.sampleMeta[acc.crossActorID].url)
 			var related []string
 			if acc.creatorSampleID != "" && acc.creatorSampleID != acc.crossActorID {
 				related = []string{acc.creatorSampleID}
 			}
 			next := fmt.Sprintf("verify object ownership between %s (sample %s) and %s (sample %s) via traffic_get and diff_identity", acc.creatorActor, acc.creatorSampleID, acc.crossActorWho, acc.crossActorID)
-			if len(hostJars) > 0 {
-				next += fmt.Sprintf("; re-verify with AuthMatrix using live SessionVault jar(s) [%s]", strings.Join(hostJars, ", "))
+			if len(sampleJars) > 0 {
+				next += fmt.Sprintf("; re-verify with AuthMatrix using live SessionVault jar(s) [%s]", strings.Join(sampleJars, ", "))
 			}
-			addCand(acc.key.origin, StateTwinCandidate{
+			addCand(acc.key.origin, acc.host, StateTwinCandidate{
 				Kind:            "cross_actor_state_mutation",
 				Subtype:         "cross_actor_2xx_overlap",
 				Severity:        "high",
@@ -1853,7 +2180,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 				SampleID:        acc.crossActorID,
 				RelatedIDs:      related,
 				Actors:          sortedStrings(acc.mutActors2xx),
-				SessionJars:     hostJars,
+				SessionJars:     sampleJars,
 				Detail:          fmt.Sprintf("object %s on %s was created/mutated by %s and also mutated with 2xx by %s via %s", acc.key.objectID, acc.key.routePattern, acc.creatorActor, acc.crossActorWho, acc.crossActorRte),
 				RecommendedTool: "AuthMatrix",
 				NextStep:        next,
@@ -1862,8 +2189,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		}
 
 		// Object-targeting mutation: recommend AuthMatrix with live SessionVault jars
-		// (whenever host-matching jars are available, since jar credentials are never
-		// compared to recorded actors) or untested recorded actors.
+		// whose credentials actually match the sample URL (scheme, host, path, expiry)
+		// or untested recorded actors on the same origin.
 		if acc.firstObjMutID == "" {
 			continue
 		}
@@ -1871,8 +2198,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		if acc.creatorSampleID != "" && acc.creatorSampleID != acc.firstObjMutID {
 			related = []string{acc.creatorSampleID}
 		}
-		if len(hostJars) > 0 {
-			addCand(acc.key.origin, StateTwinCandidate{
+		sampleJars := stJarsForSampleURL(a.vault, hostJars, a.sampleMeta[acc.firstObjMutID].url)
+		if len(sampleJars) > 0 {
+			addCand(acc.key.origin, acc.host, StateTwinCandidate{
 				Kind:            "cross_actor_state_mutation",
 				Subtype:         "live_session_untested",
 				Severity:        "medium",
@@ -1882,22 +2210,23 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 				SampleID:        acc.firstObjMutID,
 				RelatedIDs:      related,
 				Actors:          sortedStrings(acc.mutActors2xx),
-				SessionJars:     hostJars,
-				Detail:          fmt.Sprintf("stateful mutation %s on object %s has live SessionVault jar(s) [%s] available on %s for cross-actor write authorization testing (jar credentials are not matched against recorded actors)", acc.firstObjMutRte, acc.key.objectID, strings.Join(hostJars, ", "), acc.host),
+				SessionJars:     sampleJars,
+				Detail:          fmt.Sprintf("stateful mutation %s on object %s has live SessionVault jar(s) [%s] available on %s for cross-actor write authorization testing (jar credentials are not matched against recorded actors)", acc.firstObjMutRte, acc.key.objectID, strings.Join(sampleJars, ", "), acc.host),
 				RecommendedTool: "AuthMatrix",
-				NextStep:        fmt.Sprintf("run AuthMatrix on endpoints=[%q] with allow_mutations=true and live SessionVault jar(s) [%s] (via identities[].session / owner.session) on a dedicated test object to verify cross-actor write authorization", acc.firstObjMutID, strings.Join(hostJars, ", ")),
+				NextStep:        fmt.Sprintf("run AuthMatrix on endpoints=[%q] with allow_mutations=true and live SessionVault jar(s) [%s] (via identities[].session / owner.session) on a dedicated test object to verify cross-actor write authorization", acc.firstObjMutID, strings.Join(sampleJars, ", ")),
 			})
 			continue
 		}
-		if len(allAuthActors) >= 2 {
+		originAuthActors := authActorsByOrigin[acc.key.origin]
+		if len(originAuthActors) >= 2 {
 			var untested []string
-			for _, a := range allAuthActors {
-				if !acc.mutTriedAuth[a] && !acc.mutActors2xx[a] {
-					untested = append(untested, a)
+			for _, act := range originAuthActors {
+				if !acc.mutTriedAuth[act] && !acc.mutActors2xx[act] {
+					untested = append(untested, act)
 				}
 			}
 			if len(untested) > 0 {
-				addCand(acc.key.origin, StateTwinCandidate{
+				addCand(acc.key.origin, acc.host, StateTwinCandidate{
 					Kind:            "cross_actor_state_mutation",
 					Subtype:         "cross_actor_untested",
 					Severity:        "low",
@@ -1915,37 +2244,46 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		}
 	}
 
-	candidates := make([]StateTwinCandidate, 0, len(candMap))
-	for _, c := range candMap {
-		candidates = append(candidates, c)
+	tagged := make([]stTaggedCandidate, 0, len(candMap))
+	for _, tc := range candMap {
+		tagged = append(tagged, tc)
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if si, sj := stSeverityRank(candidates[i].Severity), stSeverityRank(candidates[j].Severity); si != sj {
+	sort.Slice(tagged, func(i, j int) bool {
+		ci, cj := tagged[i].cand, tagged[j].cand
+		if si, sj := stSeverityRank(ci.Severity), stSeverityRank(cj.Severity); si != sj {
 			return si < sj
 		}
-		if ki, kj := stKindRank(candidates[i].Kind), stKindRank(candidates[j].Kind); ki != kj {
+		if ki, kj := stKindRank(ci.Kind), stKindRank(cj.Kind); ki != kj {
 			return ki < kj
 		}
-		if candidates[i].RoutePattern != candidates[j].RoutePattern {
-			return candidates[i].RoutePattern < candidates[j].RoutePattern
+		if ci.RoutePattern != cj.RoutePattern {
+			return ci.RoutePattern < cj.RoutePattern
 		}
-		if candidates[i].Route != candidates[j].Route {
-			return candidates[i].Route < candidates[j].Route
+		if ci.Route != cj.Route {
+			return ci.Route < cj.Route
 		}
-		if candidates[i].Subtype != candidates[j].Subtype {
-			return candidates[i].Subtype < candidates[j].Subtype
+		if ci.Subtype != cj.Subtype {
+			return ci.Subtype < cj.Subtype
 		}
-		if candidates[i].ObjectID != candidates[j].ObjectID {
-			return candidates[i].ObjectID < candidates[j].ObjectID
+		if ci.ObjectID != cj.ObjectID {
+			return ci.ObjectID < cj.ObjectID
 		}
-		return candidates[i].SampleID < candidates[j].SampleID
+		if ci.SampleID != cj.SampleID {
+			return ci.SampleID < cj.SampleID
+		}
+		return tagged[i].host < tagged[j].host
 	})
 
-	totalCandidates := len(candidates)
+	totalCandidates := len(tagged)
 	truncated := false
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
+	displayTagged := tagged
+	if limit > 0 && len(displayTagged) > limit {
+		displayTagged = displayTagged[:limit]
 		truncated = true
+	}
+	candidates := make([]StateTwinCandidate, len(displayTagged))
+	for i, tc := range displayTagged {
+		candidates[i] = tc.cand
 	}
 
 	// Build bounded, deterministically sorted object lifecycle summaries.
@@ -1953,9 +2291,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		key stObjectKey
 		obj StateTwinObject
 	}
-	allObjEntries := make([]objEntry, 0, len(objects))
+	allObjEntries := make([]objEntry, 0, len(a.objects))
 	for _, k := range objKeys {
-		acc := objects[k]
+		acc := a.objects[k]
 		if len(acc.transitions) == 0 && len(acc.currentState) == 0 {
 			continue
 		}
@@ -1995,6 +2333,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		return allObjEntries[i].key.parentPath < allObjEntries[j].key.parentPath
 	})
 	trackedCount := len(allObjEntries)
+	objectsTruncated := a.objectsTruncated
 	if len(allObjEntries) > stMaxObjectsInReport {
 		allObjEntries = allObjEntries[:stMaxObjectsInReport]
 		objectsTruncated = true
@@ -2006,7 +2345,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 
 	return StateTwinReport{
 		Host:             displayHost,
-		Scanned:          scanned,
+		Scanned:          a.scanned,
 		ScanTruncated:    scanTruncated,
 		ObservedActors:   allActors,
 		LiveSessionJars:  liveJars,
@@ -2016,7 +2355,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		CandidateCount:   totalCandidates,
 		Truncated:        truncated,
 		Candidates:       candidates,
-	}, nil
+	}, tagged
 }
 
 func stFieldLifecycleStage(normKey, val string) (int, bool) {
@@ -2210,6 +2549,7 @@ func stRecordRaceHit(hits map[string]*stRaceHit, acc *stObjectAcc, route, routeT
 	detail := fmt.Sprintf("mutating route %s modified scarcity/balance state (%s)", route, delta)
 	hits[key] = &stRaceHit{
 		origin:       acc.key.origin,
+		host:         acc.host,
 		routePattern: acc.key.routePattern,
 		route:        route,
 		objectID:     acc.key.objectID,
@@ -2301,6 +2641,388 @@ func stKindRank(kind string) int {
 	default:
 		return 4
 	}
+}
+
+func stRedactProbeText(s string, vault *SessionVault) string {
+	s = redactSignalText(s)
+	if vault != nil && s != "" {
+		s = string(vault.RedactBytes([]byte(s)))
+	}
+	return strings.TrimSpace(s)
+}
+
+func stBoundedIDs(ids []string, exclude string, maxN int) []string {
+	if len(ids) == 0 || maxN <= 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(ids), maxN))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || id == exclude || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	if len(out) > maxN {
+		out = out[:maxN]
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func stBoundedSafeStrings(items []string, maxN int, vault *SessionVault) []string {
+	if len(items) == 0 || maxN <= 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(items), maxN))
+	seen := map[string]bool{}
+	for _, raw := range items {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		if redactSignalText(s) != s {
+			continue
+		}
+		if vault != nil && string(vault.RedactBytes([]byte(s))) != s {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	if len(out) > maxN {
+		out = out[:maxN]
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func stJarsForSampleURL(vault *SessionVault, hostJars []string, sampleURL string) []string {
+	if vault == nil || len(hostJars) == 0 || sampleURL == "" {
+		return nil
+	}
+	var out []string
+	for _, label := range hostJars {
+		if vault.HasCredentialsForURL(label, sampleURL) {
+			out = append(out, label)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func stCountAuthActors(actors []string) int {
+	n := 0
+	for _, a := range actors {
+		if a != "" && a != "anon" {
+			n++
+		}
+	}
+	return n
+}
+
+// stAttachSuggestedProbe populates a deterministic, secret-free, ready-to-execute
+// follow-up probe specification on actionable StateTwinCandidates.
+func stAttachSuggestedProbe(c *StateTwinCandidate, sampleJars, originAuthActors []string, sampleStatus int, sampleActor string, vault *SessionVault) {
+	if c == nil || c.SampleID == "" {
+		return
+	}
+	related := stBoundedIDs(c.RelatedIDs, c.SampleID, stMaxProbeRelatedIDs)
+	route := stRedactProbeText(c.Route, vault)
+
+	switch c.Kind {
+	case "cross_actor_state_mutation":
+		jars := stBoundedSafeStrings(c.SessionJars, stMaxProbeSessionJars, vault)
+		if len(jars) == 0 {
+			jars = stBoundedSafeStrings(sampleJars, stMaxProbeSessionJars, vault)
+		}
+		var obj string
+		switch c.Subtype {
+		case "cross_actor_2xx_overlap":
+			obj = fmt.Sprintf("Verify cross-actor write authorization on %s via AuthMatrix (allow_mutations=true) on a dedicated test object", route)
+		case "live_session_untested":
+			obj = fmt.Sprintf("Replay %s across live SessionVault jar(s) via AuthMatrix (allow_mutations=true) on a dedicated test object to verify write isolation", route)
+		default:
+			obj = fmt.Sprintf("Replay %s with another observed authenticated actor via AuthMatrix (allow_mutations=true) on a dedicated test object", route)
+		}
+		c.SuggestedProbe = &StateTwinSuggestedProbe{
+			Tool:        "AuthMatrix",
+			ExchangeID:  c.SampleID,
+			RelatedIDs:  related,
+			SessionJars: jars,
+			Route:       route,
+			Objective:   stRedactProbeText(obj, vault),
+		}
+
+	case "workflow_step_skip":
+		// Passive read-only GET lifecycles carry no mutating replay target.
+		if c.RecommendedTool == "" {
+			return
+		}
+		jars := stBoundedSafeStrings(sampleJars, stMaxProbeSessionJars, vault)
+		tool := "RawHTTP"
+		// AuthMatrix skips mutating samples whose source response was refused (4xx)
+		// as owner_was_refused and skips samples whose owner has no credentials
+		// (anon) as no_owner_credentials; keep those on RawHTTP.
+		canUseAuthMatrix := sampleActor != "anon" && (sampleStatus == 0 || (sampleStatus >= 200 && sampleStatus < 400))
+		if canUseAuthMatrix && (len(jars) >= 2 || len(originAuthActors) >= 2 || stCountAuthActors(c.Actors) >= 2 || (len(jars) >= 1 && len(originAuthActors) >= 1)) {
+			tool = "AuthMatrix"
+		}
+		c.RecommendedTool = tool
+		var obj string
+		if tool == "AuthMatrix" {
+			obj = fmt.Sprintf("Test out-of-order workflow transition on %s across available actors/session jars on a fresh initial-state test object", route)
+		} else {
+			obj = fmt.Sprintf("Replay %s out of order against a fresh initial-state test object to verify server-side workflow guards", route)
+		}
+		c.SuggestedProbe = &StateTwinSuggestedProbe{
+			Tool:        tool,
+			ExchangeID:  c.SampleID,
+			RelatedIDs:  related,
+			SessionJars: jars,
+			Route:       route,
+			Objective:   stRedactProbeText(obj, vault),
+		}
+
+	case "race_window_candidate":
+		obj := fmt.Sprintf("Send synchronized concurrent requests to %s via RaceHTTP on a dedicated test object to check for TOCTOU double-spend or quota bypass", route)
+		c.SuggestedProbe = &StateTwinSuggestedProbe{
+			Tool:        "RaceHTTP",
+			ExchangeID:  c.SampleID,
+			RelatedIDs:  related,
+			Concurrency: stDefaultRaceConcurrency,
+			Route:       route,
+			Objective:   stRedactProbeText(obj, vault),
+		}
+
+	case "mass_assignment_candidate":
+		fields := stBoundedSafeStrings(c.Fields, stMaxCandidateFields, vault)
+		obj := fmt.Sprintf("Replay %s on a test object adding server-owned field(s) [%s] and inspect a follow-up GET to verify server-side filtering", route, strings.Join(fields, ", "))
+		c.SuggestedProbe = &StateTwinSuggestedProbe{
+			Tool:            "RawHTTP",
+			ExchangeID:      c.SampleID,
+			RelatedIDs:      related,
+			CandidateFields: fields,
+			Route:           route,
+			Objective:       stRedactProbeText(obj, vault),
+		}
+	}
+}
+
+func stLooksLikeJSONPrefix(b []byte) bool {
+	for _, c := range b {
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '{', '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// stRowEligibleForPassive is an O(1) prefilter used by Traffic.Signals so
+// read-only HTML/CSS/JS/image pages allocate zero state-twin buffers and run
+// zero extra analysis when no state-mutating traffic is present.
+func stRowEligibleForPassive(x signalExchange) (eligible bool, mutating bool) {
+	method := canonicalMethod(x.method)
+	if stMutates(method) {
+		if x.status >= 200 && x.status < 500 {
+			return true, true
+		}
+		return false, false
+	}
+	if x.status < 200 || x.status >= 300 {
+		return false, false
+	}
+	if containsASCIIFold(x.ctype, "json") || containsASCIIFold(x.respHead, "json") || stLooksLikeJSONPrefix(x.respBody) {
+		return true, false
+	}
+	return false, false
+}
+
+func stPassiveKind(candKind string) string {
+	switch candKind {
+	case "workflow_step_skip":
+		return "STATEFUL_WORKFLOW_SKIP_CANDIDATE"
+	case "race_window_candidate":
+		return "STATEFUL_RACE_WINDOW_CANDIDATE"
+	case "mass_assignment_candidate":
+		return "STATEFUL_MASS_ASSIGNMENT_CANDIDATE"
+	case "cross_actor_state_mutation":
+		return "STATEFUL_CROSS_ACTOR_MUTATION_CANDIDATE"
+	default:
+		return ""
+	}
+}
+
+func stFormatPassiveDetail(c StateTwinCandidate, vault *SessionVault) string {
+	tool := c.RecommendedTool
+	if c.SuggestedProbe != nil && c.SuggestedProbe.Tool != "" {
+		tool = c.SuggestedProbe.Tool
+	}
+	parts := make([]string, 0, 6)
+	if tool != "" {
+		parts = append(parts, "recommended_tool="+redactSignalText(tool))
+	}
+	if c.SampleID != "" {
+		parts = append(parts, "sample_id="+redactSignalText(c.SampleID))
+	}
+	switch {
+	case c.FromState != "" && c.ToState != "":
+		parts = append(parts, "transition="+redactSignalText(c.FromState+"->"+c.ToState))
+	case c.ToState != "":
+		parts = append(parts, "transition=->"+redactSignalText(c.ToState))
+	}
+	fields := c.Fields
+	if c.SuggestedProbe != nil && len(c.SuggestedProbe.CandidateFields) > 0 {
+		fields = c.SuggestedProbe.CandidateFields
+	}
+	if len(fields) > 0 {
+		shown := fields
+		suffix := ""
+		if len(shown) > 5 {
+			suffix = fmt.Sprintf("(+%d)", len(shown)-5)
+			shown = shown[:5]
+		}
+		parts = append(parts, "fields="+redactSignalText(strings.Join(shown, ",")+suffix))
+	}
+	if c.Delta != "" {
+		parts = append(parts, "delta="+redactSignalText(truncateUTF8([]byte(c.Delta), 60)))
+	}
+	jars := c.SessionJars
+	if c.SuggestedProbe != nil && len(c.SuggestedProbe.SessionJars) > 0 {
+		jars = c.SuggestedProbe.SessionJars
+	}
+	// Validate each SessionVault jar label individually (never running
+	// redactKeyValueAssignments over the "session_jars=" prefix itself, since
+	// "session" is a credential label word in redactSignalText).
+	if safeJars := stBoundedSafeStrings(jars, 4, vault); len(safeJars) > 0 {
+		parts = append(parts, "session_jars="+strings.Join(safeJars, ","))
+	}
+	if len(parts) <= 2 && c.Subtype != "" {
+		parts = append(parts, "subtype="+redactSignalText(c.Subtype))
+	}
+	detail := strings.Join(parts, " ")
+	if vault != nil && detail != "" {
+		detail = string(vault.RedactBytes([]byte(detail)))
+	}
+	return cleanSignalDetail(detail)
+}
+
+// stateTwinPassiveSignals converts high/medium-severity stateful business-logic
+// leads from already-parsed signalRows (ordered newest-first) into bounded,
+// deterministic, secret-free PassiveSignals shared identically by Traffic.Signals
+// and Traffic.TaskLeads.
+func stateTwinPassiveSignals(rows []*signalRow, displayHost, port string, vault *SessionVault) []PassiveSignal {
+	if len(rows) == 0 {
+		return nil
+	}
+	hasMutating := false
+	for _, row := range rows {
+		if row != nil && row.stateTwin != nil && stMutates(row.stateTwin.method) {
+			hasMutating = true
+			break
+		}
+	}
+	if !hasMutating {
+		return nil
+	}
+	an := newStateTwinAnalyzer(vault)
+	for i := len(rows) - 1; i >= 0; i-- {
+		if row := rows[i]; row != nil && row.stateTwin != nil {
+			an.ingestParsed(row.stateTwin)
+		}
+	}
+	_, tagged := an.finish(displayHost, stMaxLimit, false)
+	if len(tagged) == 0 {
+		return nil
+	}
+
+	byKey := make(map[string]PassiveSignal, len(tagged))
+	for _, tc := range tagged {
+		c := tc.cand
+		if (c.Severity != "high" && c.Severity != "medium") || c.SampleID == "" {
+			continue
+		}
+		kind := stPassiveKind(c.Kind)
+		if kind == "" {
+			continue
+		}
+		method, tmpl, ok := strings.Cut(strings.TrimSpace(c.Route), " ")
+		if !ok {
+			method, tmpl = "POST", c.RoutePattern
+		}
+		method = canonicalMethod(method)
+		cleanTmpl := sanitizeSignalTemplate(redactSignalText(tmpl))
+		if cleanTmpl == "" {
+			cleanTmpl = "/"
+		}
+		sigHost := signalHostLabel(tc.host, displayHost, port)
+		key := kind + "|" + sigHost + "|" + method + "|" + cleanTmpl + "|" + c.Subtype + "|state_twin"
+		sig := PassiveSignal{
+			Key:      key,
+			Kind:     kind,
+			Severity: c.Severity,
+			Host:     sigHost,
+			Method:   method,
+			Template: cleanTmpl,
+			Param:    c.Subtype,
+			Context:  "state_twin",
+			Detail:   stFormatPassiveDetail(c, vault),
+			Count:    1,
+			SampleID: c.SampleID,
+		}
+		if prev, exists := byKey[key]; !exists ||
+			severityRank(sig.Severity) < severityRank(prev.Severity) ||
+			(severityRank(sig.Severity) == severityRank(prev.Severity) && sig.SampleID < prev.SampleID) {
+			byKey[key] = sig
+		}
+	}
+	if len(byKey) == 0 {
+		return nil
+	}
+	out := make([]PassiveSignal, 0, len(byKey))
+	for _, sig := range byKey {
+		out = append(out, sig)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if ri, rj := severityRank(out[i].Severity), severityRank(out[j].Severity); ri != rj {
+			return ri < rj
+		}
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		if out[i].Host != out[j].Host {
+			return out[i].Host < out[j].Host
+		}
+		if out[i].Method != out[j].Method {
+			return out[i].Method < out[j].Method
+		}
+		if out[i].Template != out[j].Template {
+			return out[i].Template < out[j].Template
+		}
+		if out[i].SampleID != out[j].SampleID {
+			return out[i].SampleID < out[j].SampleID
+		}
+		return out[i].Key < out[j].Key
+	})
+	if len(out) > stMaxPassiveSignals {
+		out = out[:stMaxPassiveSignals]
+	}
+	return out
 }
 
 // StateTwinTool returns the read-only traffic_state_twin worker tool bound to scope.
