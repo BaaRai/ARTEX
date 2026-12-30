@@ -1502,6 +1502,195 @@ def recommendation(hw=None, state=None, installed_map=None) -> dict:
         return {"tier": None, "where": "none", "code": "not_checked", "why": MSG_NOT_CHECKED, "per_tier": {}}
 
 
+def _end_sentence(text: str) -> str:
+    t = str(text or "").strip()
+    if not t:
+        return ""
+    return t if t[-1] in ".!?" else t + "."
+
+
+def _budget_problem(backend: dict):
+    """Check spectranox_budget hard cap on metered paid-cloud backends; None when allowed."""
+    budget = _optional("spectranox_budget")
+    if budget is None or not isinstance(backend, dict) or not backend.get("ok"):
+        return None
+    try:
+        budget.check(backend)
+        return None
+    except budget.BudgetExceeded:
+        return _fail(
+            "budget",
+            "The paid online AI spending limit has been reached.",
+            "Raise or reset your spending limit in the terminal with 'spectranox budget set 100' "
+            "or 'spectranox budget reset', or switch to Spectranox Cloud or a model on this device.",
+            "spectranox budget show",
+        )
+    except Exception:
+        return None
+
+
+def auto_route(settings=None, *, hw=None, state=None, installed_map=None, net=True, with_secrets=False) -> dict:
+    """Automatic tier-aware AI route decision + plain everyday reason (consumes spectranox_hardware.recommend()).
+
+    Never raises. Returns a dict with:
+      ok, where ('local' | 'cloud'), label, reason, tier, model, provider,
+      auto_routed, code, error, fix, hw_summary, backend.
+    """
+    try:
+        st = _state(state)
+        e = hub.entitlements(st)
+        s = load_settings() if settings is None else validate_settings(settings)[0]
+        rows = _tier_rows(st)
+        inst = _clean_installed(installed_map) if isinstance(installed_map, dict) else _installed_live()
+        hwd = hw if isinstance(hw, dict) else _detect_hw(s)
+        hardware = _optional("spectranox_hardware")
+        hw_sum = ""
+        if hardware is not None and isinstance(hwd, dict) and hwd:
+            try:
+                hw_sum = hardware.summary(hwd)
+            except Exception:
+                hw_sum = ""
+
+        problem = _license_problem(e, st)
+        if problem:
+            return {"ok": False, "where": "none", "label": "Not available", "reason": problem["error"],
+                    "tier": None, "model": "", "provider": "", "auto_routed": False,
+                    "code": problem["code"], "error": problem["error"], "fix": problem["fix"],
+                    "hw_summary": hw_sum, "backend": problem}
+
+        cap = _cap(e, rows)
+        try:
+            cat = hub.catalog(st).get("models") or {}
+        except Exception:
+            cat = {}
+        inst_tiers = set(_newest_by_tier(inst, rows))
+        avail_tiers = set(_newest_by_tier(cat, rows))
+        if not inst_tiers and not avail_tiers:
+            avail_tiers = {r["id"] for r in rows if isinstance(r, dict) and r.get("id")}
+        if hardware is not None:
+            try:
+                rec = hardware.recommend(hwd, rows, max_tier=cap, installed=inst_tiers, available=avail_tiers)
+            except Exception as exc:
+                _detail("not_checked", "the hardware check failed: " + _exc_text(exc))
+                rec = {"tier": None, "where": "none", "code": "not_checked", "why": MSG_NOT_CHECKED, "per_tier": {}}
+        else:
+            rec = {"tier": None, "where": "none", "code": "not_checked", "why": MSG_NOT_CHECKED, "per_tier": {}}
+        rec_tier = rec.get("tier")
+        rec_why = _end_sentence(rec.get("why") or "")
+        ram_mb = int((hwd.get("ram_mb") if isinstance(hwd, dict) else 0) or 0)
+        light_mode = (os.environ.get("SPECTRANOX_LIGHT_MODE") == "1"
+                      or os.path.exists("/run/spectranox/light-mode"))
+
+        # 1. Explicit user configuration saved under Settings > AI
+        if s.get("configured") is True and os.environ.get("SPECTRANOX_AI_LEGACY") != "1":
+            b = _resolve(s, e, st, with_secrets, hw=hwd, installed_map=inst, net=net)
+            bprob = _budget_problem(b)
+            if bprob:
+                b = bprob
+            where = "local" if (s["mode"] == "offline") else "cloud"
+            why = (rec_why if (where == "local" and s["offline"].get("tier") == "auto" and rec_why)
+                   else ("Chosen in your AI settings (runs on this computer)." if where == "local"
+                         else "Chosen in your AI settings (runs online in the cloud)."))
+            return {"ok": bool(b.get("ok")), "where": where,
+                    "label": b.get("label") or ("On this device" if where == "local" else "Online AI"),
+                    "reason": why, "tier": b.get("tier"), "model": b.get("model") or "",
+                    "provider": b.get("provider") or "", "auto_routed": False,
+                    "code": "" if b.get("ok") else str(b.get("code") or ""),
+                    "error": b.get("error", ""), "fix": b.get("fix", ""),
+                    "hw_summary": hw_sum, "backend": b}
+
+        # 2. Default automatic hardware-tier routing via spectranox_hardware.recommend()
+        if not light_mode and rec_tier:
+            s_local = copy.deepcopy(s)
+            s_local["configured"] = True
+            s_local["mode"] = "offline"
+            b = _resolve_offline(s_local, e, st, hwd, inst)
+            lbl = b.get("label")
+            if lbl == "On this device":
+                lbl = f"On this device: Spectranox {_tier_label(rec_tier, rows)}"
+            why = rec_why or f"This computer has enough memory to run the {_tier_label(rec_tier, rows)} model locally."
+            return {"ok": bool(b.get("ok")), "where": "local", "label": lbl, "reason": why,
+                    "tier": rec_tier, "model": b.get("model") or "", "provider": b.get("provider") or "builtin",
+                    "auto_routed": True, "code": "" if b.get("ok") else str(b.get("code") or ""),
+                    "error": b.get("error", ""), "fix": b.get("fix", ""),
+                    "hw_summary": hw_sum, "backend": b}
+
+        # 3. Low-RAM / no-GPU / Light mode -> automatic Cloud route (or graceful plain offline message)
+        if light_mode:
+            why_cloud = "Light boot mode keeps memory free for your desktop and security tools, so AI uses a cloud model."
+        elif ram_mb > 0:
+            why_cloud = (f"No local AI model fits in {ram_mb / 1024:.1f} GB of memory alongside the desktop "
+                         f"without slowing this computer down, so Spectranox routes AI to the cloud.")
+        else:
+            why_cloud = rec_why or "No local AI model fits this computer's memory, so Spectranox routes AI to the cloud."
+
+        budget_hit = None
+        if net:
+            _sdata, sec_readable = _read_secrets()
+            sec_status = None
+            if not sec_readable:
+                try:
+                    view = hub.call("settings.get")
+                    if isinstance(view, dict) and isinstance(view.get("secrets"), dict):
+                        sec_status = view["secrets"]
+                except Exception:
+                    sec_status = None
+            for cand_prov in ("spectranox", "openai", "anthropic", "custom"):
+                if not sec_readable:
+                    if not isinstance(sec_status, dict):
+                        continue
+                    if cand_prov == "spectranox" and not (sec_status.get("spectranox") or {}).get("linked"):
+                        continue
+                    if cand_prov in ("openai", "anthropic") and not (sec_status.get(cand_prov) or {}).get("set"):
+                        continue
+                s_try = copy.deepcopy(s)
+                s_try["configured"] = True
+                s_try["mode"] = "online"
+                s_try["online"]["provider"] = cand_prov
+                if cand_prov == "openai" and not (s_try["providers"]["openai"].get("model") or "").strip():
+                    s_try["providers"]["openai"]["model"] = "gpt-4o"
+                if with_secrets and not sec_readable:
+                    try:
+                        b = hub.call("ai.backend", {"settings": s_try})
+                    except Exception:
+                        b = _resolve_online(s_try, e, st, with_secrets, net=True)
+                else:
+                    b = _resolve_online(s_try, e, st, with_secrets, net=True)
+                if isinstance(b, dict) and b.get("ok"):
+                    bprob = _budget_problem(b)
+                    if bprob:
+                        budget_hit = (cand_prov, b, bprob)
+                        continue
+                    return {"ok": True, "where": "cloud", "label": b.get("label") or "Cloud AI",
+                            "reason": why_cloud, "tier": b.get("tier"), "model": b.get("model") or "",
+                            "provider": cand_prov, "auto_routed": True,
+                            "code": "", "error": "", "fix": "",
+                            "hw_summary": hw_sum, "backend": b}
+
+        if budget_hit is not None:
+            _prov, b_orig, bprob = budget_hit
+            err = "The paid online AI spending limit has been reached, and no local model fits this computer's memory."
+            return {"ok": False, "where": "cloud", "label": b_orig.get("label") or "Cloud AI",
+                    "reason": why_cloud, "tier": None, "model": "", "provider": _prov,
+                    "auto_routed": True, "code": "budget", "error": err, "fix": bprob["fix"],
+                    "hw_summary": hw_sum, "backend": _fail("budget", err, bprob["fix"], bprob.get("command", ""))}
+
+        err = "AI needs an internet connection on this computer because no local model fits its memory."
+        fix = ("Connect to the internet and sign in under Settings > License (or save an online AI key under "
+               "Settings > AI). All security tools still work offline.")
+        return {"ok": False, "where": "cloud", "label": "Cloud AI (internet needed)",
+                "reason": why_cloud, "tier": None, "model": "", "provider": "spectranox",
+                "auto_routed": True, "code": "low_memory_offline", "error": err, "fix": fix,
+                "hw_summary": hw_sum, "backend": _fail("low_memory_offline", err, fix)}
+    except Exception as exc:
+        _detail("auto_route", "could not choose the automatic AI route: " + _exc_text(exc))
+        return {"ok": False, "where": "none", "label": "Not available",
+                "reason": MSG_SETTINGS_UNUSABLE, "tier": None, "model": "", "provider": "",
+                "auto_routed": False, "code": "internal", "error": MSG_SETTINGS_UNUSABLE,
+                "fix": FIX_SETTINGS_UNUSABLE, "hw_summary": "",
+                "backend": _fail("internal", MSG_SETTINGS_UNUSABLE, FIX_SETTINGS_UNUSABLE, CMD_RESET)}
+
+
 def tiers_view(hw=None, state=None, installed_map=None) -> list:
     """One row per tier, with the state the Settings screen shows for it."""
     st = _state(state)

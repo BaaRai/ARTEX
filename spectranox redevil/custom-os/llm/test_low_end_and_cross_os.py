@@ -585,6 +585,113 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
         self.assertTrue(doc.get("ok"))
         self.assertEqual(doc.get("total_blackarch_tools"), st.get("total_blackarch_tools"))
 
+    def test_ai_auto_route_three_routes_and_budget_cap(self):
+        import importlib.util
+        import json
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="sx-ai-route-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env_over = {
+            "SPECTRANOX_GUARD_ETC": str(tmp / "getc"),
+            "SPECTRANOX_GUARD_VAR": str(tmp / "gvar"),
+            "SPECTRANOX_GUARD_RUN": str(tmp / "grun"),
+            "SPECTRANOX_CONTROL_ETC": str(tmp / "etc"),
+            "SPECTRANOX_CONTROL_LIB": str(tmp / "lib"),
+            "SPECTRANOX_CONTROL_VAR": str(tmp / "var"),
+            "SPECTRANOX_CONTROL_RUN": str(tmp / "run"),
+            "SPECTRANOX_BUDGET_VAR": str(tmp / "budget"),
+        }
+        for p in env_over.values():
+            Path(p).mkdir(parents=True, exist_ok=True)
+
+        def load_mod(name, fname):
+            sys.modules.pop(name, None)
+            spec = importlib.util.spec_from_file_location(name, LLM_DIR / fname)
+            m = importlib.util.module_from_spec(spec)
+            sys.modules[name] = m
+            spec.loader.exec_module(m)
+            return m
+
+        with mock.patch.dict(os.environ, env_over, clear=False):
+            os.environ.pop("SPECTRANOX_AI_LEGACY", None)
+            os.environ.pop("SPECTRANOX_LIGHT_MODE", None)
+            load_mod("spectranox_guard", "spectranox_guard.py")
+            hub = load_mod("spectranox_control", "spectranox_control.py")
+            load_mod("spectranox_hardware", "spectranox_hardware.py")
+            bud = load_mod("spectranox_budget", "spectranox_budget.py")
+            S = load_mod("spectranox_ai_settings", "spectranox_ai_settings.py")
+
+            ent = hub._static_entitlements()
+            ent.update({"licensed": True, "status": "active", "edition": "security",
+                        "edition_label": "Security Edition", "max_tier": "8b", "max_params_b": 8.0,
+                        "features": dict(hub._EDITION_FEATURES)})
+            cat = {
+                "m2": {"tier": "2b", "title": "Spectranox 2B", "version": "1.0.0",
+                       "ollama_name": "spectranox-security-ai:2b",
+                       "cloud": {"available": True, "id": "spectranox-2b"}},
+                "m8": {"tier": "8b", "title": "Spectranox 8B", "version": "1.0.0",
+                       "ollama_name": "spectranox-security-ai:8b",
+                       "cloud": {"available": True, "id": "spectranox-8b"}},
+            }
+            state = {
+                "license": {"present": True, "status": "active", "edition": "security", "key_hash": "a" * 64},
+                "entitlements": ent,
+                "catalog": {"rev": 1, "models": cat},
+                "links": {},
+                "config": {},
+            }
+            hub.write_json(hub.STATE_PATH, state)
+
+            hw_2gb_nogpu = {
+                "accelerated_vram_mb": 0, "ram_mb": 1969, "ram_available_mb": 1400,
+                "cpu": {"model": "Intel i5", "threads": 2, "avx2": True},
+                "gpus": [], "vm": {"virtual": True, "kind": "virtualbox"},
+                "storage": {"free_mb": 20000, "live": True, "persistent": False},
+            }
+            hw_8gb = {
+                "accelerated_vram_mb": 0, "ram_mb": 7943, "ram_available_mb": 6900,
+                "cpu": {"model": "Intel i7", "threads": 8, "avx2": True},
+                "gpus": [], "vm": {"virtual": True, "kind": "virtualbox"},
+                "storage": {"free_mb": 40000, "live": True, "persistent": False},
+            }
+
+            # Route 1: 2 GB no-GPU offline -> graceful plain message (no stack trace, no internal paths/URLs)
+            r_off = S.auto_route(hw=hw_2gb_nogpu, state=state, installed_map={}, net=False)
+            self.assertFalse(r_off["ok"])
+            self.assertEqual(r_off["where"], "cloud")
+            self.assertEqual(r_off["code"], "low_memory_offline")
+            self.assertIn("internet connection", r_off["error"])
+            self.assertIn("memory", r_off["reason"])
+            self.assertNotIn("Traceback", r_off["error"] + r_off["fix"])
+            self.assertNotIn("127.0.0.1", r_off["error"] + r_off["fix"])
+
+            # Route 2: 2 GB no-GPU online (with saved OpenAI key) -> automatically routes to Cloud + plain reason
+            S.set_secret("openai", "sk-proj-testkey1234567890")
+            r_cloud = S.auto_route(hw=hw_2gb_nogpu, state=state, installed_map={}, net=True, with_secrets=True)
+            self.assertTrue(r_cloud["ok"], r_cloud)
+            self.assertEqual(r_cloud["where"], "cloud")
+            self.assertEqual(r_cloud["provider"], "openai")
+            self.assertTrue(r_cloud["auto_routed"])
+            self.assertIn("cloud", r_cloud["reason"].lower())
+
+            # Budget cap check: when paid cloud spend reaches limit, auto_route honours the cap gracefully
+            bud.set_limit(5.0)
+            bud.record(r_cloud["backend"], {"prompt_tokens": 2_000_000, "completion_tokens": 1_000_000}, model="gpt-4o")
+            r_capped = S.auto_route(hw=hw_2gb_nogpu, state=state, installed_map={}, net=True, with_secrets=True)
+            self.assertFalse(r_capped["ok"])
+            self.assertEqual(r_capped["code"], "budget")
+            self.assertIn("spending limit", r_capped["error"])
+            bud.reset(100.0)
+
+            # Route 3: 8 GB capable machine -> automatically routes to Local with plain reason from recommend()
+            inst_8gb = {"m2": {"tier": "2b", "version": "1.0.0", "ollama_name": "spectranox-security-ai:2b"}}
+            r_local = S.auto_route(hw=hw_8gb, state=state, installed_map=inst_8gb, net=True)
+            self.assertTrue(r_local["ok"], r_local)
+            self.assertEqual(r_local["where"], "local")
+            self.assertEqual(r_local["tier"], "2b")
+            self.assertIn("processor", r_local["reason"].lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

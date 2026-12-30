@@ -3542,15 +3542,24 @@ def _active_backend(refresh: bool = False) -> dict[str, Any] | None:
     try:
         settings_path = str(hub.AI_SETTINGS_PATH)
         stamp = _file_mtime(settings_path)
-        if stamp is None:
-            return None
-        key = (settings_path, stamp, _file_mtime(hub.STATE_PATH))
+        sec_stamp = _file_mtime(getattr(hub, "SECRETS_PATH", ""))
+        bud_path = os.environ.get("SPECTRANOX_BUDGET_PATH") or str(Path.home() / ".config" / "spectranox" / "budget.json")
+        bud_stamp = _file_mtime(bud_path)
+        light_flag = (os.environ.get("SPECTRANOX_LIGHT_MODE") == "1"
+                      or os.path.exists("/run/spectranox/light-mode"))
+        key = (settings_path, stamp, _file_mtime(hub.STATE_PATH), sec_stamp, bud_stamp, light_flag)
         if refresh or _AI_BACKEND_CACHE.get("key") != key:
             backend = None
-            if not aiset.is_default_route():
+            if stamp is not None and not aiset.is_default_route():
                 resolved = aiset.resolve_backend()
                 if isinstance(resolved, dict) and not resolved.get("legacy"):
                     backend = resolved
+            elif hasattr(aiset, "auto_route"):
+                ar = aiset.auto_route(with_secrets=True, net=True)
+                if isinstance(ar, dict) and ar.get("auto_routed") and ar.get("where") == "cloud":
+                    cand_b = ar.get("backend")
+                    if isinstance(cand_b, dict) and (cand_b.get("ok") or ar.get("code") in ("budget", "low_memory_offline")):
+                        backend = dict(cand_b, auto_reason=ar.get("reason", ""))
             _AI_BACKEND_CACHE.clear()
             _AI_BACKEND_CACHE.update({"key": key, "backend": backend})
         cached = _AI_BACKEND_CACHE.get("backend")
@@ -3621,7 +3630,7 @@ def _offline_fallback(backend: dict[str, Any], exc: Exception) -> tuple[str, str
     Only for an online backend with online.fallback_offline set. A None backend means today's
     Ollama request against url. Prints one line when it applies.
     """
-    if backend.get("local"):
+    if backend.get("local") or backend.get("auto_reason"):
         return None
     aiset = get_ai_settings()
     if aiset is None:
@@ -12417,6 +12426,10 @@ def run_interactive_session(
             handle_ethics_command(parts, get_ethics_policy())
             continue
 
+        if low == "/ai" or low.startswith("/ai "):
+            handle_ai_command(argparse.Namespace(ai_cmd="status", ai_json=False, ai_offline=False))
+            continue
+
         if low.startswith("/workflows") or low.startswith("/workflow"):
             parts = shlex.split(user_text)[1:]
             handle_workflows_command(parts)
@@ -12663,6 +12676,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="Check the AI, the Spectranox browser and the scan tools")
     _add_common_flags(p_status, is_sub=True)
 
+    p_ai = sub.add_parser("ai", help="Show which AI route this computer uses (local or cloud) and why")
+    aisub = p_ai.add_subparsers(dest="ai_cmd")
+    p_aistatus = aisub.add_parser("status", help="Show the chosen AI route, hardware fit reason, and cloud budget")
+    p_aistatus.add_argument("--json", dest="ai_json", action="store_true", help="Print JSON")
+    p_aistatus.add_argument("--offline", dest="ai_offline", action="store_true", help="Check without probing the internet")
+
     p_budget = sub.add_parser("budget", help="See or set the spending limit for the paid online AI (Claude/OpenAI)")
     budsub = p_budget.add_subparsers(dest="budget_cmd")
     budsub.add_parser("show", help="How much of the limit has been used")
@@ -12734,10 +12753,74 @@ TOOLS_OVERVIEW_LINES = [
     "See your plan and prices:   spectranox-settings --page plans",
     "Check for a newer version:   spectranox-update check   (it only checks; it never installs on its own)",
     "Open your settings (AI, licence, updates, notices):   spectranox-settings",
+    "Check which AI route this computer uses and why:   spectranox ai status",
     "Open the conversation page:   spectranox-chat --open",
     "Search ~2,600 extra on-demand tools:   spectranox pack search <word>   (or 'spectranox pack install <tool>')",
     "Just ask:   type any security or Linux question, or 'set wallpaper ...', 'install ...', and the AI picks the right tool.",
 ]
+
+
+def handle_ai_command(args: argparse.Namespace) -> int:
+    """`spectranox ai status`: surface the hardware-tier AI route + plain reason + budget cap."""
+    as_json = bool(getattr(args, "ai_json", False))
+    offline = bool(getattr(args, "ai_offline", False))
+    aiset = get_ai_settings()
+    if aiset is None or not hasattr(aiset, "auto_route"):
+        msg = "The AI settings module is not available on this computer."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, indent=2))
+        else:
+            log_err("AI", msg)
+        return 1
+    ar = aiset.auto_route(with_secrets=True, net=not offline)
+    bud_info = None
+    try:
+        bud = _load_optional_module("spectranox_budget")
+        if bud is not None and hasattr(bud, "status"):
+            bud_info = bud.status()
+    except Exception:
+        bud_info = None
+
+    # If local route was chosen by hardware check, also verify whether a local model is currently answering
+    local_live_model = ""
+    if ar.get("where") == "local" and not offline:
+        try:
+            l_url, l_models, _ = detect_local_ollama(None)
+            if l_url and l_models:
+                local_live_model = select_chat_model(l_models, None) or ""
+        except Exception:
+            local_live_model = ""
+
+    clean = {k: v for k, v in ar.items() if k != "backend"}
+    if local_live_model:
+        clean["live_model"] = local_live_model
+    if isinstance(bud_info, dict):
+        clean["budget"] = bud_info
+
+    if as_json:
+        print(json.dumps(clean, indent=2, ensure_ascii=False, default=str))
+        return 0
+
+    where_label = ("Local (on this computer)" if ar.get("where") == "local"
+                   else "Cloud (online)" if ar.get("where") == "cloud"
+                   else "Not available")
+    shown_label = ar.get("label") or ""
+    if local_live_model and not ar.get("model"):
+        shown_label = f"{shown_label} ({local_live_model})"
+    print(f"Route: {where_label}" + (f" — {shown_label}" if shown_label else ""))
+    if ar.get("reason"):
+        print(f"Why: {ar['reason']}")
+    if ar.get("hw_summary"):
+        print(f"This computer: {ar['hw_summary']}")
+    if isinstance(bud_info, dict):
+        print(f"Paid cloud spending limit: ${bud_info['spent_usd']:.2f} used of ${bud_info['limit_usd']:.2f} "
+              f"(${bud_info['remaining_usd']:.2f} remaining)")
+    if not ar.get("ok"):
+        if ar.get("error"):
+            print(f"Status: {ar['error']}")
+        if ar.get("fix"):
+            print(f"What to do: {ar['fix']}")
+    return 0
 
 
 def handle_pack_command(args: argparse.Namespace, gr: GuardrailEngine) -> int:
@@ -12865,6 +12948,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "pack":
         return handle_pack_command(args, gr)
+
+    if args.cmd == "ai":
+        return handle_ai_command(args)
 
     if args.cmd == "help":
         return handle_help_overview()

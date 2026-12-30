@@ -811,13 +811,13 @@ def _budget_check(backend) -> None:
         return
     try:
         mod.check(backend)
-    except mod.BudgetExceeded as exc:
+    except mod.BudgetExceeded:
         raise ProviderError(
             "budget",
             "The AI spending limit for this computer has been reached, so the cloud "
             "model was not used. Raise or reset the limit to continue.",
             provider=str(backend.get("provider") or ""), hint="budget",
-            detail=f"spent {exc.spent:.2f} of {exc.limit:.2f} USD") from None
+            detail="paid cloud spending cap reached") from None
 
 
 def _budget_record(backend, usage, model=None) -> None:

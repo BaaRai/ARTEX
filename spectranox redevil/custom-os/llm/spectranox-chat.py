@@ -315,6 +315,13 @@ class ChatRunner:
                 ollama_url, model = self._detect()
             except Exception:
                 ollama_url, model = None, None
+            if (not ollama_url or not model) and self._turn_fn is None:
+                try:
+                    msg = _engine()._ai_unavailable(ollama_url)
+                except Exception:
+                    msg = TROUBLE
+                self.store.add_ai(sid, msg)
+                return
             turn = self._turn()
             before = len(hist)
             new_hist = turn(
@@ -627,6 +634,15 @@ def make_chat_server(store: Any, runner: ChatRunner, host: str = "127.0.0.1",
             if path == "/api/link":
                 self._json(HTTPStatus.OK, link.status() if link else {"on": False, "account": False, "online": False})
                 return
+            if path == "/api/ai-route":
+                try:
+                    aiset = _load("spectranox_ai_settings")
+                    ar = aiset.auto_route(with_secrets=False, net=True)
+                    payload = {k: ar.get(k) for k in ("ok", "where", "label", "reason", "error", "fix", "hw_summary")}
+                except Exception:
+                    payload = {"ok": False, "where": "none", "label": "", "reason": "", "error": "", "fix": "", "hw_summary": ""}
+                self._json(HTTPStatus.OK, payload)
+                return
             if path.startswith("/api/sessions/"):
                 rest = path[len("/api/sessions/"):]
                 qs = urllib.parse.parse_qs(parsed.query)
@@ -809,6 +825,11 @@ svg{display:block}
 #head .conn .dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}
 #head .conn.off .dot{background:var(--faint)}
 #head .menu{color:var(--faint);cursor:pointer;padding:4px}
+#routeBar{padding:9px 22px;border-bottom:1px solid var(--line);background:rgba(47,107,246,.08);color:var(--dim);font-size:12.5px;line-height:1.4}
+#routeBar b{color:var(--blue-ink);font-weight:600}
+#routeBar.warn{background:rgba(245,158,11,.10)}
+#routeBar.warn b{color:var(--med-ink)}
+#routeBar[hidden]{display:none}
 #log{flex:1;overflow:auto;padding:26px 28px;display:flex;flex-direction:column;gap:20px}
 .msg{display:flex;gap:12px;max-width:760px}.msg.user{align-self:flex-end;max-width:620px}
 .msg .av{width:34px;height:34px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;background:#16243d;border:1px solid #223455}
@@ -914,6 +935,7 @@ svg{display:block}
       <span class="conn off" id="conn"><span class="dot"></span><span id="connTxt">Not connected</span></span>
       <span class="menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></svg></span>
     </div>
+    <div id="routeBar" hidden></div>
     <div id="log"></div>
     <div id="bar">
       <div id="dock"__DOCKOFF__>
@@ -1069,6 +1091,18 @@ function showPlan(d){
   }
 }
 async function loadPlan(){try{const d=await api("GET","/api/plan");showPlan(d);}catch(e){}}
+async function loadRoute(){
+  try{
+    const r=await api("GET","/api/ai-route"), bar=$("#routeBar");
+    if(!bar||!r||(!r.reason&&!r.error))return;
+    const tag=r.where==="local"?"Local AI":(r.where==="cloud"?"Cloud AI":"AI route");
+    const head=r.label?(tag+" ("+r.label+")"):tag;
+    const body=r.ok?(r.reason||""):((r.error||r.reason||"")+(r.fix?(" "+r.fix):""));
+    bar.className=r.ok?"":"warn";
+    bar.innerHTML="<b>"+esc(head)+":</b> "+esc(body);
+    bar.hidden=false;
+  }catch(e){}
+}
 
 $("#send").onclick=send;
 $("#in").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}});
@@ -1076,7 +1110,7 @@ $("#newbtn").onclick=newChat;
 $("#takeBtn").onclick=()=>{const b=$("#in");b.focus();};
 wireUpgrade();
 if(LOCKED){loadPlan();setInterval(loadPlan,5000);}
-else{refresh();loadLink();loadPlan();setInterval(refresh,4000);setInterval(loadLink,8000);setInterval(loadPlan,30000);}
+else{refresh();loadLink();loadPlan();loadRoute();setInterval(refresh,4000);setInterval(loadLink,8000);setInterval(loadPlan,30000);}
 </script>
 </body></html>"""
 

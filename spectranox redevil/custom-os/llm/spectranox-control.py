@@ -1839,8 +1839,15 @@ class Daemon:
         self._after_local_change()
         return self.settings.secret_status()
 
-    def op_ai_backend(self, _args, _ctx):
-        return self.settings.resolve_backend(with_secrets=True)
+    def op_ai_backend(self, args, _ctx):
+        partial = args.get("settings") if isinstance(args, dict) else None
+        if partial is not None and not isinstance(partial, dict):
+            raise BadArgs("The settings could not be read.", "settings")
+        chosen = None
+        if partial:
+            chosen = self._merged_settings(partial)
+            chosen["configured"] = True
+        return self.settings.resolve_backend(chosen, with_secrets=True)
 
     def op_ai_test(self, args, _ctx):
         partial = args.get("settings")

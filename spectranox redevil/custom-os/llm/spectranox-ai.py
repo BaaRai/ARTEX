@@ -237,6 +237,18 @@ class App:
             lines.append("Mode: default (not configured; the assistant picks a model on this device by itself)")
         else:
             lines.append(f"Mode: {desc.get('mode')} ({desc.get('provider_label')})")
+        ar = None
+        if hasattr(self.S, "auto_route"):
+            try:
+                ar = self.S.auto_route(settings, with_secrets=False, net=True)
+            except Exception:
+                ar = None
+        if isinstance(ar, dict):
+            where_word = "Local (on this computer)" if ar.get("where") == "local" else (
+                "Cloud (online)" if ar.get("where") == "cloud" else "Not available")
+            lines.append(f"Route: {where_word} — {ar.get('label') or ''}".rstrip(" —"))
+            if ar.get("reason"):
+                lines.append(f"Why: {ar['reason']}")
         mt = ent.get("max_tier")
         # The same everyday words as "spectranox-control status", never the inner status word.
         lines.append("License: " + (PLACE_WORDS.get(str(ent.get("license_code"))) or LICENSE_WORDS.get(str(ent.get("status") or "unlicensed"), "not active"))
@@ -253,8 +265,10 @@ class App:
             lines.append("Spectranox Cloud: " + ("connected" if linked else "not connected"))
         else:
             lines.append("Saved keys: only root or the settings service can see them")
-        self.out.done({"ok": True, "describe": desc, "settings": settings, "secrets": secrets, "license": lic},
-                      lines)
+        doc = {"ok": True, "describe": desc, "settings": settings, "secrets": secrets, "license": lic}
+        if isinstance(ar, dict):
+            doc["auto_route"] = {k: v for k, v in ar.items() if k != "backend"}
+        self.out.done(doc, lines)
         return 0
 
     def hardware(self, _args) -> int:

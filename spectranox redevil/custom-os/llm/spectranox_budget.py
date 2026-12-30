@@ -128,13 +128,31 @@ def is_metered(backend: Any) -> bool:
 # The ledger
 # --------------------------------------------------------------------------------------------
 
+_DEFAULT_SYSTEM_DIR = Path("/var/lib/spectranox/budget")
+
+
+def _target_paths() -> tuple[Path, Path]:
+    """(dir, ledger_path): system path when root/overridden/writable, else ~/.config/spectranox."""
+    if LEDGER_PATH != _DEFAULT_SYSTEM_DIR / "budget.json":
+        return VAR_DIR, LEDGER_PATH
+    if (hasattr(os, "geteuid") and os.geteuid() == 0) or os.access(
+            VAR_DIR if VAR_DIR.exists() else VAR_DIR.parent, os.W_OK):
+        return VAR_DIR, LEDGER_PATH
+    udir = Path.home() / ".config" / "spectranox"
+    return udir, udir / "budget.json"
+
+
 def _read() -> dict:
-    try:
-        text = LEDGER_PATH.read_text(encoding="utf-8")
-        data = json.loads(text)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    _, lpath = _target_paths()
+    for cand in ((lpath,) if lpath == LEDGER_PATH else (lpath, LEDGER_PATH)):
+        try:
+            text = cand.read_text(encoding="utf-8")
+            data = json.loads(text)
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def _limit_from(data: dict) -> float:
@@ -159,15 +177,16 @@ def _spent_from(data: dict) -> float:
 
 def _write(data: dict) -> None:
     """Replace the ledger atomically, mode 0600; a write that fails is swallowed."""
+    vdir, lpath = _target_paths()
     try:
-        VAR_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = LEDGER_PATH.with_suffix(".tmp")
+        vdir.mkdir(parents=True, exist_ok=True)
+        tmp = lpath.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         try:
             os.chmod(tmp, 0o600)
         except OSError:
             pass
-        os.replace(tmp, LEDGER_PATH)
+        os.replace(tmp, lpath)
     except OSError:
         pass
 
