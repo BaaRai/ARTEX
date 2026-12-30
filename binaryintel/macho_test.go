@@ -149,11 +149,12 @@ func TestMachOEntitlements(t *testing.T) {
 	}
 	const runtime = 0x10000
 	for name, list := range map[string]string{
-		"deep":   plist("<key>a</key>" + strings.Repeat("<array>", 5000) + strings.Repeat("</array>", 5000)),
-		"cut":    "<plist><dict><key>a</key",
-		"entity": plist("<key>&unknown;</key><true/>"),
-		"large":  plist(strings.Repeat(" ", maxMachO)),
-		"empty":  " ",
+		"deep":       plist("<key>a</key>" + strings.Repeat("<array>", 5000) + strings.Repeat("</array>", 5000)),
+		"cut":        "<plist><dict><key>a</key",
+		"entity":     plist("<key>&unknown;</key><true/>"),
+		"nested-key": plist("<key>com.apple.security.cs.disable-library-<string>validation</string></key><true/>"),
+		"large":      plist(strings.Repeat(" ", maxMachO)),
+		"empty":      " ",
 	} {
 		s, im := read(t, machoSpec{signed: true, csFlags: runtime, plist: list}.build())
 		if !slices.Equal(s.Warnings, []string{"could not read: entitlements"}) {

@@ -451,7 +451,7 @@ func (im *image) machoEntitlements(plist []byte) bool {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if depth++; depth > maxDepth {
+			if depth++; depth > maxDepth || inKey {
 				finish()
 				return false
 			}
