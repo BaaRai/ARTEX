@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { PageHeader } from "@/components/page-header";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -405,10 +406,7 @@ export default function SystemSettingsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">{t("System settings")}</h1>
-        <p className="text-muted-foreground text-sm">{t("Global runtime switches")}</p>
-      </div>
+      <PageHeader title={t("System settings")} description={t("Global runtime switches")} />
       {!loaded && settingsQuery.isError && (
         <ReadErrorNotice error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
       )}
