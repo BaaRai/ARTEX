@@ -1962,9 +1962,12 @@ func TestPyProcRunReportsSendFailedOnClosedPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := out.w.WriteString("no python\n"); err != nil {
+		t.Fatal(err)
+	}
 	text, st := p.run(context.Background(), pyExecRequest{Code: "print(1)"}, out, time.Second)
-	if text != "" {
-		t.Fatalf("unexpected output %q", text)
+	if text != "no python\n" {
+		t.Fatalf("got output %q, want %q", text, "no python\n")
 	}
 	if !st.Died || !st.sendFailed {
 		t.Fatalf("got status %+v, want Died=true sendFailed=true", st)

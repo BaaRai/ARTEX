@@ -634,9 +634,11 @@ func (p *pyProc) run(ctx context.Context, req pyExecRequest, out *pyOutput, time
 	line, _ := json.Marshal(req)
 	if err := p.send(append(line, '\n'), out.w); err != nil {
 		out.w.Close()
-		<-out.done
 		p.kill()
-		return "", pyExecStatus{Died: true, sendFailed: true}
+		_ = out.r.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		<-out.done
+		out.keep(len(out.rest))
+		return string(out.head), pyExecStatus{Died: true, Cut: out.cut, sendFailed: true}
 	}
 	out.w.Close()
 	timer := time.NewTimer(timeout)
