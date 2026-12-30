@@ -1,6 +1,10 @@
 package agent
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Autumn-27/artex/db"
+)
 
 // Finding severity gate: a 200 OK is not a vulnerability. Agents have
 // tagged SPA-shell responses as critical admin access because they never
@@ -25,14 +29,15 @@ import "strings"
 //
 // The gate never rejects a finding outright: it records it at the severity
 // the evidence actually supports, with the reason appended to the evidence,
-// so a later verified proof (update_finding_report POE>=3 + verbatim quotes
-// from bound traffic) can raise it again through the normal path.
+// so a later verified proof can raise it again: update_finding_report
+// accepts a severity, kept only when POE>=3 + verbatim-quote verification
+// against bound traffic passes (or is held for clean-room retest).
 
 // FindingGateInput is the proof declaration report_finding collects.
 type FindingGateInput struct {
 	Severity               string
 	ResponseClassification string // real_data|json_api_data|command_output|spa_shell|login_page|soft_error|catch_all|redirect|other
-	ProofType              string // pii_data|auth_bypass|rce|sqli_extraction|data_exposure|config_exposure|none
+	ProofType              string // pii_data|auth_bypass|rce|sqli_extraction|data_exposure|confirmed_impact|config_exposure|none
 	ProofQuote             string // verbatim line from the proof response body
 	BaselineDifference     string // how proof differs from random-path + no-auth baseline
 	Evidence               string
@@ -63,6 +68,12 @@ func capSeverity(sev, cap string) string {
 var concreteProofTypes = map[string]bool{
 	"pii_data": true, "auth_bypass": true, "rce": true,
 	"sqli_extraction": true, "data_exposure": true,
+	// confirmed_impact: demonstrated effect for classes that extract no
+	// data and run no server command, e.g. stored XSS executing in a
+	// privileged browser, or a local PoC crashing the unpatched build.
+	// Still needs a real-data/command-output classification, a verbatim
+	// quote in evidence, and a stated baseline difference.
+	"confirmed_impact": true,
 }
 
 // realDataClassifications are response kinds that can carry high/critical.
@@ -82,14 +93,25 @@ func classificationCap(class string) (string, bool) {
 	return "", false
 }
 
+// hygieneMarkers are phrases that name the issue itself as a missing
+// header/flag or a disclosure. Bare control names ("csp", "hsts") are
+// deliberately absent: a summary like "script executes despite CSP"
+// describes a failed control, not a hygiene finding.
 var hygieneMarkers = []string{
-	"missing header", "header missing", "csp", "content-security-policy",
-	"hsts", "x-frame-options", "x-content-type-options", "version disclosure",
-	"banner disclosure", "ocsp", "cookie flag", "httponly", "samesite",
+	"missing header", "header missing", "missing csp", "csp missing",
+	"missing content-security-policy", "content-security-policy missing",
+	"missing hsts", "hsts missing", "missing strict-transport-security",
+	"missing x-frame-options", "missing x-content-type-options",
+	"version disclosure", "banner disclosure",
+	"missing cookie flag", "cookie flag missing", "missing httponly",
+	"httponly missing", "missing samesite", "samesite missing",
+	"missing security header", "security header missing",
 }
 
 func looksLikeHygiene(in FindingGateInput) bool {
-	hay := strings.ToLower(in.Name + " " + in.Summary + " " + in.VulnClass)
+	// Match the finding's actual issue type (name / vuln class), never
+	// incidental summary text.
+	hay := strings.ToLower(in.Name + " " + in.VulnClass)
 	for _, m := range hygieneMarkers {
 		if strings.Contains(hay, m) {
 			return true
@@ -102,7 +124,9 @@ func looksLikeHygiene(in FindingGateInput) bool {
 // supports. It is pure and total: unknown severities pass through unchanged
 // (validation elsewhere rejects them), everything else is capped as above.
 func ApplyFindingSeverityGate(in FindingGateInput) FindingGateResult {
-	sev := strings.ToLower(strings.TrimSpace(in.Severity))
+	// Normalize with the storage function so aliases ("moderate")
+	// receive the same rank checks and caps as their canonical form.
+	sev := db.NormalizeSeverity(in.Severity)
 	if _, ok := severityRank[sev]; !ok {
 		return FindingGateResult{Severity: in.Severity}
 	}
@@ -130,7 +154,7 @@ func ApplyFindingSeverityGate(in FindingGateInput) FindingGateResult {
 	}
 	// high/critical from here: every proof element is mandatory.
 	if !concreteProofTypes[proof] {
-		return capTo("medium", "high/critical requires concrete proof (pii_data, auth_bypass, rce, sqli_extraction or data_exposure in the response); declared proof_type="+emptyAs(proof, "none"))
+		return capTo("medium", "high/critical requires concrete proof (pii_data, auth_bypass, rce, sqli_extraction, data_exposure or confirmed_impact in the response); declared proof_type="+emptyAs(proof, "none"))
 	}
 	if !realDataClassifications[class] {
 		return capTo("medium", "high/critical requires the response body to be real data (real_data, json_api_data or command_output); declared response_classification="+emptyAs(class, "missing")+" — read the body and classify it, a 200 OK alone proves nothing")
@@ -143,7 +167,7 @@ func ApplyFindingSeverityGate(in FindingGateInput) FindingGateResult {
 		return capTo("medium", "proof_quote does not appear verbatim in the evidence; quote the actual response body, not a paraphrase")
 	}
 	if len(strings.TrimSpace(in.BaselineDifference)) < 8 {
-		return capTo("medium", "high/critical requires baseline_difference: how the proof response differs from a random nonexistent path and from the no-auth/no-header request; identical responses mean no bypass and no exposure")
+		return capTo("medium", "high/critical requires baseline_difference: how the proof response differs from a random nonexistent path and from the no-auth/no-header request; identical random-path response means no exposure at that path; identical no-auth response means no bypass (sensitive data in it is data_exposure, not auth_bypass)")
 	}
 	return FindingGateResult{Severity: sev}
 }

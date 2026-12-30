@@ -321,3 +321,52 @@ func TestVerificationProofPOE3BrotliQuoteVerified(t *testing.T) {
 		t.Fatalf("stored: status=%s poe=%d, want verified/3", status, poe)
 	}
 }
+
+// Severity gate at report time: a capped finding is promoted only on
+// verified proof; bound-traffic proof failure caps high to medium; a
+// finding with no bound proof traffic (non-HTTP path) keeps its severity.
+func TestSeverityGatePromotionAndDowngrade(t *testing.T) {
+	severityOf := func(s *Server, id int64) string {
+		t.Helper()
+		f, err := s.m.pg.GetFinding(id)
+		if err != nil || f == nil {
+			t.Fatalf("load finding: %v %+v", err, f)
+		}
+		return f.Severity
+	}
+
+	// Promotion kept when verification passes.
+	s, f, _ := verificationFixture(t, "proof")
+	if _, err := s.m.pg.SetFindingSeverity(f.FindingID, "medium"); err != nil {
+		t.Fatal(err)
+	}
+	msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["user admin:  x7"],"severity":"high"`)
+	if isErr || !strings.Contains(msg, "promoted medium to high") || severityOf(s, f.FindingID) != "high" {
+		t.Fatalf("verified promotion: err=%v msg=%q severity=%q", isErr, msg, severityOf(s, f.FindingID))
+	}
+	// Bound-traffic proof failure caps it back to medium.
+	msg, isErr = updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["not in the body at all"]`)
+	if isErr || !strings.Contains(msg, "severity gate: high recorded as medium") || severityOf(s, f.FindingID) != "medium" {
+		t.Fatalf("failed proof downgrade: err=%v msg=%q severity=%q", isErr, msg, severityOf(s, f.FindingID))
+	}
+	// Promotion without passing verification is not kept.
+	msg, isErr = updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["not in the body at all"],"severity":"critical"`)
+	if isErr || severityOf(s, f.FindingID) != "medium" {
+		t.Fatalf("unverified promotion kept: err=%v msg=%q severity=%q", isErr, msg, severityOf(s, f.FindingID))
+	}
+
+	// No bound proof traffic (non-HTTP): existing high severity is kept,
+	// but a fresh promotion still needs verified proof.
+	s2, f2, _ := verificationFixture(t, "")
+	if _, err := s2.m.pg.SetFindingSeverity(f2.FindingID, "high"); err != nil {
+		t.Fatal(err)
+	}
+	msg, isErr = updateReport(t, s2, f2.NodeID, `,"poe_level":4,"evidence_quotes":["command output line"]`)
+	if isErr || severityOf(s2, f2.FindingID) != "high" {
+		t.Fatalf("no-traffic high downgraded: err=%v msg=%q severity=%q", isErr, msg, severityOf(s2, f2.FindingID))
+	}
+	msg, isErr = updateReport(t, s2, f2.NodeID, `,"poe_level":4,"evidence_quotes":["command output line"],"severity":"critical"`)
+	if isErr || severityOf(s2, f2.FindingID) != "high" {
+		t.Fatalf("no-traffic promotion kept: err=%v msg=%q severity=%q", isErr, msg, severityOf(s2, f2.FindingID))
+	}
+}

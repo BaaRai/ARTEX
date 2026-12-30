@@ -90,6 +90,44 @@ func TestFindingSeverityGate(t *testing.T) {
 			want: "low",
 		},
 		{
+			name: "medium XSS mentioning CSP in summary is not hygiene",
+			in: FindingGateInput{
+				Severity: "medium", Name: "Reflected XSS",
+				Summary: "Script executes despite CSP",
+			},
+			want: "medium",
+		},
+		{
+			name: "moderate alias caps like medium on spa shell",
+			in: FindingGateInput{
+				Severity: "moderate", ResponseClassification: "spa_shell",
+				Name: "Admin panel unauthenticated access",
+			},
+			want: "low",
+		},
+		{
+			name: "stored XSS with confirmed impact keeps high",
+			in: FindingGateInput{
+				Severity: "high", ResponseClassification: "real_data",
+				ProofType: "confirmed_impact", Name: "Stored XSS in admin panel",
+				Evidence:           "admin browser executed payload marker xss-proof-123 on page load",
+				ProofQuote:         "executed payload marker xss-proof-123",
+				BaselineDifference: "random path returns shell without payload; unprivileged view does not execute the stored payload",
+			},
+			want: "high",
+		},
+		{
+			name: "local PoC crash with patched-build baseline keeps high",
+			in: FindingGateInput{
+				Severity: "high", ResponseClassification: "command_output",
+				ProofType: "confirmed_impact", Name: "Kernel PoC crash",
+				Evidence:           "unpatched build: kernel BUG at poc_trigger line 42, system halted",
+				ProofQuote:         "kernel BUG at poc_trigger",
+				BaselineDifference: "patched build runs the same harness clean; no HTTP response involved, control is patched vs unpatched",
+			},
+			want: "high",
+		},
+		{
 			name: "medium finding untouched",
 			in:   FindingGateInput{Severity: "medium", Name: "phpMyAdmin exposed"},
 			want: "medium",
