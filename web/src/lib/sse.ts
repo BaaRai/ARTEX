@@ -124,11 +124,8 @@ export class SSEStream extends EventTarget {
         if (response.status === 401) this.unauthorized();
         return;
       }
-      if (
-        !response.ok ||
-        !response.headers.get("Content-Type")?.toLowerCase().startsWith("text/event-stream") ||
-        !response.body
-      ) {
+      const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+      if (!response.ok || mediaType !== "text/event-stream" || !response.body) {
         await response.body?.cancel();
         throw new Error("SSE connection failed");
       }
