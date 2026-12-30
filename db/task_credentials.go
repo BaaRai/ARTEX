@@ -138,8 +138,11 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		WHERE task_credentials.source <> 'user' OR task_credentials.password = ''
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
 	}
-	err = q.QueryRowContext(ctx, query,
-		taskID, in.Domain, in.Username, pass, in.Source, in.Note, in.PreserveSource).
+	args := []any{taskID, in.Domain, in.Username, pass, in.Source, in.Note, in.PreserveSource}
+	if in.Source == "agent" {
+		args = args[:6]
+	}
+	err = q.QueryRowContext(ctx, query, args...).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		if in.Source == "agent" && errors.Is(err, sql.ErrNoRows) {
