@@ -24,13 +24,15 @@
 
 ## 检查 Web 应用
 
-使用 Node 22，在仓库根目录运行 `bash scripts/verify.sh --web-only --keep-going`。脚本会检查 TypeScript，并运行 `web/package.json` 中所有 `test:*` 脚本。失败摘要会列出重新执行各项失败检查的命令。若希望在首次失败时停止，去掉 `--keep-going`。
+使用 Node 22，在仓库根目录运行 `bash scripts/verify.sh --web-only --keep-going`。脚本会检查 TypeScript 类型并运行 Web 测试。失败摘要会列出重新执行各个失败步骤的命令。去掉 `--keep-going` 后，任一步骤或测试前的校验失败时，脚本就会停止。
+
+CI 和 `scripts/verify.sh` 都使用 `web/scripts/run-tests.mjs`，它会自动识别 `web/package.json` 中所有 `test:*` 脚本。若只想并行运行 Web 测试，请在 `web/` 下运行 `node scripts/run-tests.mjs`。要单独重跑某个测试套件，可在同一目录下运行对应的命令，例如 `npm run test:i18n`。
 
 加上 `--full` 可同时运行 Biome 和静态构建。Biome 需要工作区文件使用 LF 换行符，静态构建需要 POSIX shell。要复现 CI 的全新安装环境，先运行 `(cd web && npm ci)`。除非锁文件更新，否则检查脚本会复用已有的 `web/node_modules`。
 
-如果主机内存不足 4 GiB，请在 `web/` 下运行 `NEXT_BUILD_CPUS=1 npm run build:static`，限制并行构建进程数。要在本地快速并行运行所有 Web 单元测试，请在 `web/` 下运行 `node scripts/run-tests.mjs`。
+如果主机内存不足 4 GiB，请在 `web/` 下运行 `NEXT_BUILD_CPUS=1 npm run build:static`，限制并行构建进程数。
 
-每新增一个 `test:*` 脚本，请在 `.github/workflows/ci.yml` 的 `web` 作业中增加相应的 `npm run test:…` 步骤。运行 `bash scripts/test-verify.sh` 即可检查本地与 CI 的命令是否一致，无须安装依赖。
+在仓库根目录运行 `bash scripts/test-verify.sh` 即可检查本地验证脚本与 CI 使用的命令是否一致。该命令不会安装依赖，也不会运行 Web 测试。
 
 ## 检查 Go 依赖
 
