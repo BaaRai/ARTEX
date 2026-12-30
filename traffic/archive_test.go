@@ -84,6 +84,86 @@ VALUES(?,?,?,?,?)`, id, requestHead, []byte("payload"), responseHead, []byte(`{"
 	}
 }
 
+func TestTrafficArchiveExportVerifiesBinaryBlob(t *testing.T) {
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	const host = "binary.example"
+	body := make([]byte, maxInlineBody+513)
+	for i := range body {
+		body[i] = byte(i)
+	}
+	if err := src.RecordExternal(ExternalExchange{
+		Method: "POST", URL: "https://" + host + "/file", Status: 200,
+		RequestBody: string(body), ResponseBody: string(body),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hash := archiveTestHash(body)
+	source, err := src.blobPath(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flipped := bytes.Clone(body)
+	flipped[len(flipped)-1] ^= 1
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"truncated", body[:len(body)-1]},
+		{"same size", flipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(source, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			count, err := src.ExportHosts([]string{host}, dir)
+			if err == nil || count != 0 || !strings.Contains(err.Error(), "checksum mismatch: "+hash) {
+				t.Fatalf("ExportHosts = (%d, %v), want a checksum error for %s", count, err, hash)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "traffic.json")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected manifest after failed export: %v", err)
+			}
+			if files, err := os.ReadDir(filepath.Join(dir, "blobs")); err != nil || len(files) != 0 {
+				t.Fatalf("failed export left files %v, err=%v", files, err)
+			}
+		})
+	}
+	// Repair the source and retry. Both sides share a single binary blob.
+	if err := os.WriteFile(source, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if count, err := src.ExportHosts([]string{host}, dir); err != nil || count != 1 {
+		t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", count, err)
+	}
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if count, err := dst.ImportArchive(dir); err != nil || count != 1 {
+		t.Fatalf("ImportArchive = (%d, %v), want (1, nil)", count, err)
+	}
+	var reqHash, respHash string
+	if err := dst.DB().QueryRow("SELECT req_blob, resp_blob FROM exchange_bodies").Scan(&reqHash, &respHash); err != nil {
+		t.Fatal(err)
+	}
+	if reqHash != hash || respHash != hash {
+		t.Fatalf("restored blob references = %q and %q, want %q", reqHash, respHash, hash)
+	}
+	path, err := dst.blobPath(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("restored %d bytes, want original binary content, err=%v", len(got), err)
+	}
+}
+
 func TestTrafficArchiveRestoreKeepsSpilledBodySearchable(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -530,6 +610,45 @@ func TestTrafficArchiveSkipsExistingLargeBodyWithoutOrphan(t *testing.T) {
 		if (err == nil) != wantExists {
 			t.Fatalf("blob %s exists=%v err=%v, want %v", hash, err == nil, err, wantExists)
 		}
+	}
+}
+
+func TestTrafficArchiveRestoreKeepsBlobDirectoryPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX permissions")
+	}
+	data := []byte("archived body")
+	hash := archiveTestHash(data)
+	item := ArchiveExchange{
+		ID: "restore-mode", TS: 1, Host: "archive.example", Method: "GET",
+		URLTemplate: "/", URL: "https://archive.example/", Status: 200,
+		RespBlob: hash, RespLen: len(data), ContentType: "text/plain",
+	}
+	dir := writeTrafficArchive(t, ArchiveSnapshot{
+		Version: archiveVersionV2, Blobs: []string{hash}, Exchanges: []ArchiveExchange{item},
+	})
+	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blobs", hash+".bin"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := t.TempDir()
+	tr, err := Open(store, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	if count, err := tr.ImportArchive(dir); err != nil || count != 1 {
+		t.Fatalf("ImportArchive = (%d, %v), want (1, nil)", count, err)
+	}
+	shard := filepath.Join(store, "_blobs", "sha256", hash[:2])
+	info, err := os.Stat(shard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got&0o077 != 0 {
+		t.Fatalf("restored blob directory mode %o grants group or other access", got)
 	}
 }
 
@@ -1026,7 +1145,7 @@ func TestTrafficArchiveUnknownVersionRefused(t *testing.T) {
 	}
 	defer tr.Close()
 
-	for _, ver := range []int{-1, 0, 3, 99} {
+	for _, ver := range []int{-1, 0, 4, 99} {
 		dir := filepath.Join(t.TempDir(), "traffic")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -1039,4 +1158,115 @@ func TestTrafficArchiveUnknownVersionRefused(t *testing.T) {
 			t.Fatalf("ImportArchive(version=%d) err = %v, want unsupported version error", ver, err)
 		}
 	}
+}
+
+func TestArchiveRoundTripMultiLineContentEncoding(t *testing.T) {
+	reqH, respH := archiveBodyHeaders(ArchiveExchange{
+		ReqHead:  "POST / HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\n\r\n",
+		RespHead: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Encoding: br\r\n\r\n",
+	})
+	if got := reqH.Values("Content-Encoding"); len(got) != 2 || got[0] != "identity" || got[1] != "gzip" {
+		t.Fatalf("req Content-Encoding values = %q, want [identity gzip]", got)
+	}
+	if got := respH.Values("Content-Encoding"); len(got) != 2 || got[0] != "gzip" || got[1] != "br" {
+		t.Fatalf("resp Content-Encoding values = %q, want [gzip br]", got)
+	}
+
+	const host = "multi-enc.example.test"
+	inlineMarker := "ARCHIVE_MULTI_ENC_INLINE_913"
+	blobMarker := "ARCHIVE_MULTI_ENC_BLOB_914"
+	reqMarker := "ARCHIVE_MULTI_ENC_REQ_915"
+	stackedMarker := "ARCHIVE_MULTI_ENC_STACKED_916"
+	gzipOf := func(data []byte) []byte {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if !src.fts {
+		t.Skip("driver does not have FTS5 enabled")
+	}
+
+	fInline := newFlow(host, "GET", "/inline", nil, gzipOf([]byte("ok "+inlineMarker)), withRespType("text/plain"))
+	fInline.Response.Header.Add("Content-Encoding", "identity")
+	fInline.Response.Header.Add("Content-Encoding", "gzip")
+	src.record(fInline)
+
+	// Use stored gzip blocks so the compressed body exceeds the spill threshold.
+	gzipStored := func(data []byte) []byte {
+		var buf bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	blobPayload := append([]byte(blobMarker+" "), bytes.Repeat([]byte("0123456789abcdef"), (maxInlineBody+64*1024)/16)...)
+	fBlob := newFlow(host, "GET", "/blob", nil, gzipStored(blobPayload), withRespType("text/plain"))
+	fBlob.Response.Header.Add("Content-Encoding", "identity")
+	fBlob.Response.Header.Add("Content-Encoding", "gzip")
+	src.record(fBlob)
+
+	fReq := newFlow(host, "POST", "/req", gzipOf([]byte("body "+reqMarker)), []byte("ok"), withRespType("text/plain"))
+	fReq.Request.Header.Set("Content-Type", "text/plain")
+	fReq.Request.Header.Add("Content-Encoding", "identity")
+	fReq.Request.Header.Add("Content-Encoding", "gzip")
+	src.record(fReq)
+
+	fStacked := newFlow(host, "GET", "/stacked", nil, gzipOf([]byte("bad "+stackedMarker)), withRespType("text/plain"))
+	fStacked.Response.Header.Add("Content-Encoding", "gzip")
+	fStacked.Response.Header.Add("Content-Encoding", "br")
+	src.record(fStacked)
+	src.ftsq.wait()
+
+	check := func(tr *Traffic, label string) {
+		t.Helper()
+		for marker, want := range map[string]int{
+			inlineMarker:  1,
+			blobMarker:    1,
+			reqMarker:     1,
+			stackedMarker: 0,
+		} {
+			rows, total, err := tr.Page(PageQuery{Body: marker, RespMin: -1, RespMax: -1}, 0, 10)
+			if err != nil || total != want || len(rows) != want {
+				t.Fatalf("%s search %s = (%d rows, total %d, %v), want %d", label, marker, len(rows), total, err, want)
+			}
+		}
+	}
+	var blobCount int
+	if err := src.db.QueryRow(`SELECT count(*) FROM exchange_bodies WHERE COALESCE(resp_blob,'') <> ''`).Scan(&blobCount); err != nil || blobCount != 1 {
+		t.Fatalf("expected 1 spilled resp_blob before export, got count=%d err=%v", blobCount, err)
+	}
+	check(src, "recorded")
+
+	archiveDir := filepath.Join(t.TempDir(), "traffic")
+	if count, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 4 {
+		t.Fatalf("ExportHosts = (%d, %v), want (4, nil)", count, err)
+	}
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if imported, err := dst.ImportArchive(archiveDir); err != nil || imported != 4 {
+		t.Fatalf("ImportArchive = (%d, %v), want (4, nil)", imported, err)
+	}
+	check(dst, "restored")
 }

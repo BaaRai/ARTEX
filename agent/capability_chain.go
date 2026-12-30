@@ -14,7 +14,7 @@ import (
 
 const (
 	maxGrantsPerReport    = 5
-	maxCapabilityPathHops = 4
+	maxCapabilityPathHops = 8
 	grantObjectMaxRunes   = 200
 	grantEvidenceMaxRunes = 300
 )
@@ -24,19 +24,21 @@ const (
 // A planner may still record any other verb; it is then matched by its words
 // only (bridgeCandidates).
 var capabilityKinds = []struct{ verb, meaning string }{
-	{"read_file", "read files of the server"},
-	{"write_file", "write or upload files on the server"},
-	{"read_source", "read the application source or its repository"},
-	{"read_database", "read data through the database"},
-	{"write_database", "change data through the database"},
-	{"request_internal", "make the server send requests to addresses it can reach"},
-	{"run_script_in_browser", "run script in the browser of another user"},
-	{"read_other_user_data", "read data of another user"},
-	{"know_credential", "know a login that works"},
+	{"read_file", "read server files"},
+	{"write_file", "write server files"},
+	{"read_source", "read application source or its repository"},
+	{"read_database", "read database data"},
+	{"write_database", "change database data"},
+	{"request_internal", "make the server send requests (SSRF)"},
+	{"run_script_in_browser", "run script in another user's browser"},
+	{"read_other_user_data", "read another user's data"},
+	{"know_credential", "a login that works"},
 	{"know_signing_key", "know a key or secret that signs sessions, tokens or serialized data"},
-	{"act_as_user", "act with the session of another user"},
-	{"act_as_admin", "act with an administrator session or role"},
+	{"act_as_user", "another user's session"},
+	{"act_as_admin", "an administrator session or role"},
 	{"execute_command", "run commands or code on the server"},
+	{"reach_scoped_service", "reach another service or host declared in the task scope"},
+	{"access_scoped_service", "a session on another service declared in the task scope"},
 }
 
 // capabilityHop says that one capability can lead to another, and how.
@@ -78,6 +80,20 @@ var capabilityHops = []capabilityHop{
 	{"execute_command", "read_file", "read the file with the command execution"},
 	{"execute_command", "read_database", "use the application's own database configuration"},
 	{"execute_command", "know_credential", "read the application's configuration and environment"},
+	// From one layer to the next, only inside the declared scope. They come last,
+	// so a path that stays on the host wins over an equally short one.
+	{"request_internal", "reach_scoped_service", "reach another service or host declared in the task scope through it, infrastructure and data layers included, and leave out what is not declared"},
+	{"execute_command", "reach_scoped_service", "reach another service or host declared in the task scope from the server, infrastructure and data layers included, and leave out what is not declared"},
+	{"know_credential", "access_scoped_service", "check once per service declared in the task scope whether this test credential also opens it: no guessing, and stop at the first sign of a lockout"},
+	{"reach_scoped_service", "access_scoped_service", "sign in to it with a credential already held, never with a guessed one"},
+	{"access_scoped_service", "act_as_admin", "check which role that account has there, and whether it reaches an administrator one"},
+	{"access_scoped_service", "read_database", "when it is a data store, read what its account can see, with one sample as proof"},
+}
+
+// scoped reports whether the hop leaves the host for another part of the declared
+// scope.
+func (h capabilityHop) scoped() bool {
+	return h.to == "reach_scoped_service" || h.to == "access_scoped_service"
 }
 
 // capabilityKind returns verb as a word of capabilityKinds, or "".
@@ -89,6 +105,12 @@ func capabilityKind(verb string) string {
 		}
 	}
 	return ""
+}
+
+// countsOnEveryHost reports whether a power reaches out by itself: any other one over a
+// host says nothing of another host.
+func countsOnEveryHost(kind string) bool {
+	return kind == "know_credential" || kind == "request_internal" || kind == "execute_command"
 }
 
 func capabilityHost(c capabilityPayload) string {
@@ -107,34 +129,46 @@ func capabilityPathID(required int64, hop capabilityHop) string {
 // when the kind is unknown, already held, or out of reach. closed says that a
 // first hop was tried and ended negative: the search then takes another way.
 func capabilityPath(r capRef, held []capRef, closed func(id string, evidence []int64) bool) (capRef, []capabilityHop) {
+	return searchCapabilityPath(r, held, closed, false)
+}
+
+// scopedCapabilityPath is capabilityPath from what is held on another host only.
+// Such a path has to go through a hop to another part of the declared scope.
+func scopedCapabilityPath(r capRef, held []capRef, closed func(id string, evidence []int64) bool) (capRef, []capabilityHop) {
+	return searchCapabilityPath(r, held, closed, true)
+}
+
+func searchCapabilityPath(r capRef, held []capRef, closed func(id string, evidence []int64) bool, elsewhere bool) (capRef, []capabilityHop) {
 	want := capabilityKind(r.cap.Verb)
 	if want == "" {
 		return capRef{}, nil
 	}
+	type place struct {
+		kind string
+		away bool // still on another host than the required capability
+	}
 	type step struct {
 		start capRef
-		kind  string
-		path  []capabilityHop
+		place
+		path []capabilityHop
 	}
 	host := capabilityHost(r.cap)
-	seen := map[string]bool{}
+	seen := map[place]bool{}
 	var queue []step
 	for _, h := range slices.SortedFunc(slices.Values(held), func(a, b capRef) int { return cmp.Compare(b.id, a.id) }) {
-		kind := capabilityKind(h.cap.Verb)
-		if kind == "" || seen[kind] {
+		at := place{capabilityKind(h.cap.Verb), elsewhere}
+		if at.kind == "" || seen[at] {
 			continue
 		}
-		// A power over one host says nothing of another, except for those that
-		// reach out by themselves.
-		if from := h.hostName(); from != "" && host != "" && from != host &&
-			kind != "know_credential" && kind != "request_internal" && kind != "execute_command" {
+		from := h.hostName()
+		if away := from != "" && host != "" && from != host && !countsOnEveryHost(at.kind); away != elsewhere {
 			continue
 		}
-		if kind == want {
+		if at.kind == want && !elsewhere {
 			return capRef{}, nil
 		}
-		seen[kind] = true
-		queue = append(queue, step{start: h, kind: kind})
+		seen[at] = true
+		queue = append(queue, step{start: h, place: at})
 	}
 	for ; len(queue) > 0; queue = queue[1:] {
 		cur := queue[0]
@@ -142,18 +176,19 @@ func capabilityPath(r capRef, held []capRef, closed func(id string, evidence []i
 			continue
 		}
 		for _, hop := range capabilityHops {
-			if hop.from != cur.kind || seen[hop.to] {
+			at := place{hop.to, cur.away && !hop.scoped()}
+			if hop.from != cur.kind || seen[at] {
 				continue
 			}
 			if len(cur.path) == 0 && closed(capabilityPathID(r.id, hop), []int64{cur.start.id, r.id}) {
 				continue
 			}
 			path := append(slices.Clone(cur.path), hop)
-			if hop.to == want {
+			if hop.to == want && !at.away {
 				return cur.start, path
 			}
-			seen[hop.to] = true
-			queue = append(queue, step{start: cur.start, kind: hop.to, path: path})
+			seen[at] = true
+			queue = append(queue, step{start: cur.start, place: at, path: path})
 		}
 	}
 	return capRef{}, nil
@@ -199,11 +234,11 @@ func capabilityGrantsSchema() map[string]any {
 	}
 	return map[string]any{
 		"type": "array", "maxItems": maxGrantsPerReport,
-		"description": "optional: the powers over the target this proves and a later step can use. The next step of an exploit chain is computed from them. Only what you saw work.",
+		"description": "optional: powers over the target this proves, for the next step of an exploit chain. Only what you saw work.",
 		"items": obj(map[string]any{
 			"verb":   map[string]any{"type": "string", "enum": verbs, "description": strings.Join(meanings, "; ")},
 			"object": str("what exactly, with its host or URL. Never a password, token or key itself: say where it is stored"),
-			"holder": str("optional: with which identity it works, e.g. anonymous, member session (default attacker)"),
+			"holder": str("optional: identity it works with, e.g. anonymous, member session (default attacker)"),
 		}, "verb", "object"),
 	}
 }
@@ -226,7 +261,7 @@ func (t *ToolSet) grantCapabilities(grants []capabilityGrant, proof, intent int6
 	}
 	var ledger []capRef
 	if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
-		for _, n := range nodes {
+		for _, n := range t.provenOnly(nodes) {
 			if c, ok := isCapabilityNode(n); ok && c.Status == "held" && (c.Verified || !verified) && !isInactiveChainNode(n) {
 				ledger = append(ledger, capRef{id: n.ID, cap: c})
 			}
@@ -250,23 +285,43 @@ func (t *ToolSet) grantCapabilities(grants []capabilityGrant, proof, intent int6
 		}
 		c := capabilityPayload{Holder: cmp.Or(clipRunes(g.Holder, grantObjectMaxRunes), "attacker"), Verb: kind, Object: object}
 		if j := slices.IndexFunc(ledger, func(l capRef) bool { return sameCapability(l.cap, c) }); j >= 0 {
-			res["id"], res["already_held"] = ledger[j].id, true
-			continue
+			if (verified || !ledger[j].cap.Verified) && proof > 0 {
+				merged, err := t.mergeCapabilityProofs(&ledger[j], []int64{proof}, nil)
+				if err != nil {
+					slog.Warn("[capability] grant proof not merged", "id", ledger[j].id, "proof", proof, "err", err)
+				} else {
+					if merged && intent > 0 {
+						_ = t.ts.Link(intent, db.RelYields, ledger[j].id)
+					}
+					res["id"], res["already_held"] = ledger[j].id, true
+					continue
+				}
+			} else {
+				res["id"], res["already_held"] = ledger[j].id, true
+				continue
+			}
 		}
-		id, err := t.ts.AddNode(db.KindFact, map[string]any{
+		var links []db.NodeLink
+		if proof > 0 {
+			links = append(links, db.NodeLink{From: proof, Rel: db.RelDerivedFrom})
+		}
+		if intent > 0 {
+			links = append(links, db.NodeLink{From: intent, Rel: db.RelYields})
+		}
+		id, err := t.ts.AddNodeWithLinks(db.KindFact, map[string]any{
 			"subtype": db.FactSubtypeCapability, "status": "held",
 			"holder": c.Holder, "verb": c.Verb, "object": c.Object,
 			"evidence": clipRunes(evidence, grantEvidenceMaxRunes), "confidence": "observed",
 			"verified": verified, "proving_ids": []int64{proof},
-		}, 0, "confirmed", t.worker, anchors)
+		}, 0, "confirmed", t.worker, anchors, links...)
 		if err != nil {
 			slog.Warn("[capability] grant not recorded", "verb", kind, "err", err)
 			res["rejected"] = "could not be recorded: " + err.Error()
 			continue
 		}
-		_ = t.ts.Link(proof, db.RelDerivedFrom, id)
-		if intent > 0 {
-			_ = t.ts.Link(intent, db.RelYields, id)
+		c.Verified = verified
+		if proof > 0 {
+			c.ProvingIDs = []int64{proof}
 		}
 		ledger = append(ledger, capRef{id: id, cap: c})
 		res["id"], res["verified"] = id, verified

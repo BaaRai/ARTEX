@@ -22,14 +22,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"golang.org/x/net/http/httpguts"
 	xproxy "golang.org/x/net/proxy"
 )
 
 // CaptureMarkerUser is the Proxy-Authorization user a sandbox egress proxy
 // sends when it chains an allowed request to the recording proxy
-// (sandbox.CaptureMarkerUser). The password is "<port>:<token>[:<task id>]": the port of
+// (sandbox.CaptureMarkerUser). The password is
+// "<port>:<token>[:<task id>[:<call token>[:<host>]]]": the port of
 // the egress proxy's direct leg, and the capture token of this recording proxy
 // (CaptureToken), which the panel hands to the runner with each exec request.
 //
@@ -47,9 +51,29 @@ import (
 // one, so the route of a connection cannot be changed once it is open.
 const CaptureMarkerUser = "artex-capture"
 
+// HostOverrideUser is the Proxy-Authorization user of a plain-HTTP request that
+// goes back to a direct leg with a Host that is not the host of its URL
+// (sandbox.HostOverrideUser). The password is that Host. net/http and go-mitmproxy
+// both send the host of the URL, so the Host cannot travel as a header.
+const HostOverrideUser = "artex-host"
+
+// upstreamProxyLine is what the direct leg of a sandbox egress proxy answers,
+// instead of HTTP, when the operator's upstream proxy failed and not the target:
+// the name of that setting (sandbox.EnvEgressUpstreamProxy).
+const upstreamProxyLine = "ARTEX_EGRESS_UPSTREAM_PROXY"
+
 // pinLegUser is the Proxy-Authorization user the recording proxy sends to its
 // own pinned leg; the password is the ticket of one PinUpstream call.
 const pinLegUser = "artex-pin"
+
+// upstreamLegUser is the Proxy-Authorization user the recording proxy sends to
+// its own loopback upstream-proxy relay for HTTPS global egress proxies.
+const upstreamLegUser = "artex-upstream"
+
+// PanelMarkerUser is the Proxy-Authorization user for internal loopback panel
+// clients (such as operator Replay) authenticating to the recording proxy
+// without a task id.
+const PanelMarkerUser = "artex-panel"
 
 // TaskMarkerUser is the Proxy-Authorization user for unpaced panel HTTP
 // clients (WebFetch, custom HTTP tools) attributing traffic to a task in
@@ -57,9 +81,28 @@ const pinLegUser = "artex-pin"
 // both paces and attributes the connection.
 const TaskMarkerUser = "artex-task"
 
+// CustomToolRedactedValue replaces stored secret header values and bodies of
+// custom HTTP tools before they are persisted to SQLite, blobs, or full-text
+// search. The real values still cross the wire to the target.
+const CustomToolRedactedValue = "[REDACTED:custom-tool-secret]"
+
 // pinAcceptWait bounds how long PinUpstream waits for the recording proxy to
 // accept the connection it pins.
 const pinAcceptWait = 2 * time.Second
+
+// maxClientTunnels is how many client connections of the recording proxy hold a
+// CONNECT tunnel at a time, all tasks together: the full table of four task
+// proxies.
+const maxClientTunnels = 4 * proxyguard.MaxOpen
+
+// Shortened by tests.
+var (
+	// upstreamHandshakeTimeout bounds the way through the global egress proxy:
+	// connect, TLS, and its answer once it reached the target.
+	upstreamHandshakeTimeout = time.Minute
+	// pinTunnelIdle closes a silent tunnel of the pinned leg.
+	pinTunnelIdle = proxyguard.IdleTimeout
+)
 
 // DialFunc opens one upstream connection.
 type DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -75,6 +118,45 @@ type fingerprintPinKey struct{}
 type fingerprintPin struct {
 	reportTLSFailure    func(error)
 	reportOriginFailure func(error)
+}
+
+type customToolRedactionKey struct{}
+
+type customToolRedaction struct {
+	headers map[string]struct{} // canonical http.CanonicalHeaderKey names
+	body    bool
+}
+
+func (r customToolRedaction) active() bool {
+	return len(r.headers) > 0 || r.body
+}
+
+// WithCustomToolRedaction marks a PinUpstream context so exchanges recorded on
+// the pinned connection replace the named request headers and/or request body
+// with CustomToolRedactedValue before persisting them into exchange_bodies,
+// blobs, or the full-text index. The wire request sent to the target is never
+// modified.
+func WithCustomToolRedaction(ctx context.Context, secretHeaderNames []string, redactBody bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(secretHeaderNames) == 0 && !redactBody {
+		return ctx
+	}
+	var hdrs map[string]struct{}
+	if len(secretHeaderNames) > 0 {
+		hdrs = make(map[string]struct{}, len(secretHeaderNames))
+		for _, name := range secretHeaderNames {
+			if n := strings.TrimSpace(name); n != "" {
+				hdrs[http.CanonicalHeaderKey(n)] = struct{}{}
+			}
+		}
+	}
+	if len(hdrs) == 0 && !redactBody {
+		return ctx
+	}
+	redaction := customToolRedaction{headers: hdrs, body: redactBody}
+	return context.WithValue(ctx, customToolRedactionKey{}, redaction)
 }
 
 // WithFingerprintPin marks one PinUpstream call as the read-only fingerprint
@@ -116,6 +198,13 @@ type upstreamRoute struct {
 	// bashCallToken attributes a connection to one active Bash tool call when
 	// set by BashCallProxyURL or a sandbox egress proxy capture marker.
 	bashCallToken string
+	// directToken is the capture token of a chained connection. The recording
+	// proxy puts it in the credentials of every request it sends back through
+	// the sandbox egress proxy's direct leg, which refuses a request without it.
+	directToken string
+	// redaction masks secret-bearing custom HTTP tool request headers/body
+	// before persistence while forwarding the unmodified request on the wire.
+	redaction customToolRedaction
 	// Fingerprint pins preserve the read-only request and response the caller
 	// sent and authenticate origin TLS before the recorder sends HTTP bytes.
 	bypassRewrites      bool
@@ -183,24 +272,25 @@ func (t *Traffic) CaptureToken() string { return t.captureToken }
 // value is not the marker with this proxy's token. A task id or call token
 // that does not parse drops attribution only; the token is what authenticates
 // the chain.
-func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, string, string) {
+func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, string, string, string) {
 	user, pass, ok := basicCredentials(proxyAuthorization)
 	if !ok || user != CaptureMarkerUser {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	portStr, rest, _ := strings.Cut(pass, ":")
 	token, rest, _ := strings.Cut(rest, ":")
 	taskID, callToken, _ := strings.Cut(rest, ":")
+	callToken, _, _ = strings.Cut(callToken, ":") // the host after it: markerHost
 	if t.captureToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(t.captureToken)) != 1 {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	ap, err := netip.ParseAddrPort(peer)
 	if err != nil || ap.Addr().IsUnspecified() {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	if taskID != "" && !validCaptureTaskID(taskID) {
 		taskID = ""
@@ -209,7 +299,62 @@ func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, s
 	if taskID == "" || (callToken != "" && !validBashCallToken(callToken)) {
 		callToken = ""
 	}
-	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}, taskID, callToken
+	// The leg carries no credentials of its own; legFor adds the capture token
+	// (and any Host override) to every request the recording proxy sends to the
+	// direct leg, which refuses a request without the token.
+	leg := &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}
+	return leg, taskID, callToken, token
+}
+
+// markerHost returns the Host that a capture marker says the client sent with a
+// plain-HTTP request, "" when it is the host of the URL. ok is false for a host
+// that cannot be read: the request must not go out with another one.
+func markerHost(proxyAuthorization string) (host string, ok bool) {
+	_, pass, _ := basicCredentials(proxyAuthorization)
+	fields := strings.SplitN(pass, ":", 5)
+	if len(fields) < 5 {
+		return "", true
+	}
+	dec, err := base64.RawURLEncoding.DecodeString(fields[4])
+	if err != nil || len(dec) == 0 || !httpguts.ValidHostHeader(string(dec)) {
+		return "", false
+	}
+	return string(dec), true
+}
+
+// hostOverride returns the Host of a request whose URL names another authority,
+// "" when they agree. Only admit makes them differ: net/http gives an absolute
+// URL's host to both, and go-mitmproxy fills the URL of a request in a tunnel
+// from its Host.
+func hostOverride(req *http.Request) string {
+	if req == nil || req.URL == nil || req.Method == http.MethodConnect || req.Host == req.URL.Host {
+		return ""
+	}
+	return req.Host
+}
+
+// legFor is the leg req goes through, with the Host the leg must send when it is
+// not the host of the URL.
+func (r *upstreamRoute) legFor(req *http.Request) *url.URL {
+	if !r.chained || r.leg == nil {
+		return r.leg
+	}
+	// Every request to the direct leg carries the capture token (and the Host
+	// override when the request names a different authority). The direct leg
+	// refuses a request without the token.
+	leg := *r.leg
+	leg.User = url.UserPassword(HostOverrideUser, directLegPass(hostOverride(req), r.directToken))
+	return &leg
+}
+
+// directLegPass is the password the recording proxy sends to the sandbox egress
+// proxy's direct leg: base64url(host) "." base64url(token). Both parts and the
+// separator are URL-unreserved, so they survive url.Userinfo.String(), which the
+// recording proxy uses when it sends the capture token on the CONNECT it opens
+// to the direct leg for an HTTPS target. sandbox.(*EgressProxy).recorderCredential
+// parses the same shape.
+func directLegPass(host, token string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(host)) + "." + base64.RawURLEncoding.EncodeToString([]byte(token))
 }
 
 // validCaptureTaskID mirrors sandbox.ValidateTaskID without importing the
@@ -245,12 +390,105 @@ func (t *Traffic) signTaskID(taskID string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// signPanelToken computes a domain-separated HMAC tag for PanelMarkerUser.
+// Because valid task IDs cannot contain ':', "panel:" cannot collide with any
+// TaskProxyURL or BashCallProxyURL payload.
+func (t *Traffic) signPanelToken() string {
+	return t.signTaskID("panel:")
+}
+
+// PanelProxyURL returns the local recording proxy URL carrying HMAC-signed
+// PanelMarkerUser credentials for internal loopback panel clients (such as
+// operator Replay). Returns ProxyAddr() unchanged when taskAuthKey is unset.
+func (t *Traffic) PanelProxyURL() string {
+	if t == nil {
+		return ""
+	}
+	raw := t.ProxyAddr()
+	if len(t.taskAuthKey) == 0 {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	u.User = url.UserPassword(PanelMarkerUser, t.signPanelToken())
+	return u.String()
+}
+
+// recordingProxyRequireAuthDefault reports whether loopback clients must
+// present authenticated recording proxy credentials by default. On by default;
+// only ARTEX_RECORDING_PROXY_REQUIRE_AUTH set to "0", "false", "off", or "no"
+// (case- and space-insensitive) opts out for local external tools.
+func recordingProxyRequireAuthDefault() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH"))) {
+	case "0", "false", "off", "no":
+		return false
+	}
+	return true
+}
+
+// SetRequireAuth controls whether loopback clients without Proxy-Authorization
+// (or with the legacy unsigned pace marker) are refused with HTTP 407.
+// Loopback authentication is enabled by default unless explicitly disabled via
+// ARTEX_RECORDING_PROXY_REQUIRE_AUTH=0 or SetRequireAuth(false). Non-loopback
+// peers and invalid/unknown credentials are always refused regardless of this
+// setting.
+func (t *Traffic) SetRequireAuth(required bool) {
+	if t == nil {
+		return
+	}
+	t.requireAuth.Store(required)
+}
+
+// RequireAuth reports whether loopback clients must present a verified
+// recording proxy credential (or a PinUpstream registration).
+func (t *Traffic) RequireAuth() bool {
+	return t != nil && t.requireAuth.Load()
+}
+
+func isLoopbackPeer(remoteAddr string) bool {
+	ap, err := netip.ParseAddrPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		return false
+	}
+	return ap.Addr().Unmap().IsLoopback()
+}
+
+func isPanelCredential(proxyAuthorization string) bool {
+	user, _, ok := basicCredentials(proxyAuthorization)
+	return ok && user == PanelMarkerUser
+}
+
+func (t *Traffic) verifyPanelAuth(proxyAuthorization string) bool {
+	if t == nil || len(t.taskAuthKey) == 0 {
+		return false
+	}
+	user, pass, ok := basicCredentials(proxyAuthorization)
+	if !ok || user != PanelMarkerUser {
+		return false
+	}
+	want := t.signPanelToken()
+	return want != "" && subtle.ConstantTimeCompare([]byte(pass), []byte(want)) == 1
+}
+
+func isTaskOrPaceCredential(proxyAuthorization string) bool {
+	user, _, ok := basicCredentials(proxyAuthorization)
+	return ok && (user == egress.PaceUser || user == TaskMarkerUser)
+}
+
+func isLegacyPaceMarker(proxyAuthorization string) bool {
+	user, pass, ok := basicCredentials(proxyAuthorization)
+	return ok && user == egress.PaceUser && pass == egress.PaceUser
+}
+
 // TaskProxyURL returns rawURL with per-task HMAC-authenticated proxy userinfo
 // so non-sandbox connections to the recording proxy carry verified task_id
 // attribution. When paced is true, egress.PaceUser is used so the recording
 // proxy also paces the connection; when false, TaskMarkerUser is used.
-// rawURL is returned unchanged if it cannot be parsed, already carries
-// userinfo, or taskID is invalid.
+// An existing PanelMarkerUser credential on this recording proxy is upgraded to
+// per-task credentials; rawURL is returned unchanged if it cannot be parsed,
+// carries any other userinfo, or taskID is invalid.
 func (t *Traffic) TaskProxyURL(rawURL, taskID string, paced bool) string {
 	if t == nil || len(t.taskAuthKey) == 0 {
 		return rawURL
@@ -260,8 +498,18 @@ func (t *Traffic) TaskProxyURL(rawURL, taskID string, paced bool) string {
 		return rawURL
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" || u.User != nil {
+	if err != nil || u.Host == "" {
 		return rawURL
+	}
+	if u.User != nil {
+		if u.User.Username() != PanelMarkerUser {
+			return rawURL
+		}
+		if t.addr != "" {
+			if own, perr := url.Parse(t.ProxyAddr()); perr == nil && own.Host != "" && !strings.EqualFold(u.Host, own.Host) {
+				return rawURL
+			}
+		}
 	}
 	user := TaskMarkerUser
 	if paced {
@@ -296,7 +544,7 @@ func (t *Traffic) BashCallProxyURL(rawURL, taskID, callToken string) string {
 	}
 	if u.User != nil {
 		user := u.User.Username()
-		if user != egress.PaceUser && user != TaskMarkerUser {
+		if user != egress.PaceUser && user != TaskMarkerUser && user != PanelMarkerUser {
 			return rawURL
 		}
 	}
@@ -350,28 +598,90 @@ func (t *Traffic) verifyTaskAttribution(proxyAuthorization string) (string, stri
 // present). A capture marker that does not authenticate is refused (407)
 // instead of being served unchained. Later requests of the connection keep the
 // route.
-func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) {
+//
+// The marker also restores the Host of its request, which net/http replaced by the
+// host of the URL. The URL keeps the authority the egress proxy approved: the
+// exchange is recorded under it and the direct leg dials it.
+//
+// A CONNECT past maxClientTunnels is answered 503 here.
+func (t *Traffic) admit(w http.ResponseWriter, req *http.Request) (bool, error) {
 	key := connKey(req.RemoteAddr)
 	id, ok := t.conns.Load(key)
 	if !ok {
 		return false, errors.New("unknown client connection " + key)
 	}
-	if _, decided := t.routes.Load(id); decided {
+	auth := req.Header.Get("Proxy-Authorization")
+	var route *upstreamRoute
+	if decided, ok := t.routes.Load(id); ok {
+		route = decided.(*upstreamRoute)
+	} else {
+		loopback := isLoopbackPeer(req.RemoteAddr)
+		if loopback {
+			if pinned, ok := t.pinned.Load(key); ok {
+				route = pinned.(*upstreamRoute)
+			}
+		}
+		if route == nil {
+			switch {
+			case isCaptureMarker(auth):
+				leg, taskID, callToken, directToken := t.captureDirectLeg(auth, req.RemoteAddr)
+				if leg == nil {
+					return false, errors.New("capture marker refused from " + key)
+				}
+				route = &upstreamRoute{leg: leg, chained: true, taskID: taskID, bashCallToken: callToken, directToken: directToken}
+			case !loopback:
+				// Non-loopback peers may connect only as an authenticated sandbox
+				// egress proxy capture chain.
+				return false, errors.New("proxy authentication required from " + key)
+			case isPanelCredential(auth):
+				if !t.verifyPanelAuth(auth) {
+					return false, errors.New("panel proxy authentication refused from " + key)
+				}
+				route = &upstreamRoute{}
+			case isTaskOrPaceCredential(auth):
+				if taskID, callToken := t.verifyTaskAttribution(auth); taskID != "" {
+					route = &upstreamRoute{taskID: taskID, bashCallToken: callToken}
+				} else if !t.requireAuth.Load() && isLegacyPaceMarker(auth) {
+					route = &upstreamRoute{}
+				} else {
+					return false, errors.New("proxy task authentication refused from " + key)
+				}
+			case strings.TrimSpace(auth) != "":
+				// Refuse unknown or malformed Proxy-Authorization headers rather
+				// than admitting arbitrary credentials.
+				return false, errors.New("proxy authentication refused from " + key)
+			case t.requireAuth.Load():
+				return false, errors.New("proxy authentication required from " + key)
+			default:
+				route = &upstreamRoute{}
+			}
+		}
+		actual, _ := t.routes.LoadOrStore(id, route)
+		route = actual.(*upstreamRoute)
+	}
+	// Acquire a CONNECT tunnel slot only after authentication succeeds so
+	// unauthenticated peers cannot exhaust tunnel capacity.
+	if req.Method == http.MethodConnect && !t.takeTunnel(id) {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "recording proxy busy: too many open tunnels, close some or retry later", http.StatusServiceUnavailable)
+		return false, errors.New("too many open tunnels")
+	}
+	return restoreHost(route, req, auth)
+}
+
+// restoreHost gives req the Host its marker names. Only a sandbox egress proxy
+// writes on a chained connection outside a tunnel.
+func restoreHost(route *upstreamRoute, req *http.Request, proxyAuthorization string) (bool, error) {
+	if !route.chained || req.Method == http.MethodConnect || !isCaptureMarker(proxyAuthorization) {
 		return true, nil
 	}
-	route := &upstreamRoute{}
-	if pinned, ok := t.pinned.Load(key); ok {
-		route = pinned.(*upstreamRoute)
-	} else if auth := req.Header.Get("Proxy-Authorization"); isCaptureMarker(auth) {
-		leg, taskID, callToken := t.captureDirectLeg(auth, req.RemoteAddr)
-		if leg == nil {
-			return false, errors.New("capture marker refused from " + key)
-		}
-		route = &upstreamRoute{leg: leg, chained: true, taskID: taskID, bashCallToken: callToken}
-	} else if taskID, callToken := t.verifyTaskAttribution(auth); taskID != "" {
-		route = &upstreamRoute{taskID: taskID, bashCallToken: callToken}
+	host, ok := markerHost(proxyAuthorization)
+	if !ok {
+		return false, errors.New("capture marker with an unreadable host refused")
 	}
-	t.routes.LoadOrStore(id, route)
+	if host != "" {
+		req.Host = host
+	}
 	return true, nil
 }
 
@@ -405,9 +715,86 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 	return ok && r.(*upstreamRoute).chained
 }
 
+// PolicyStartFunc returns a task's committed constraint policy snapshot at the
+// moment an outbound request starts.
+type PolicyStartFunc func(taskID string) db.ConstraintPolicySnapshot
+
+const maxPolicyStartEntries = 65536
+
+// SetPolicyStart registers the callback used to capture a task's committed
+// constraint policy snapshot before outbound requests are sent.
+func (t *Traffic) SetPolicyStart(fn PolicyStartFunc) {
+	if t == nil {
+		return
+	}
+	if fn == nil {
+		t.policyStart.Store(nil)
+		return
+	}
+	t.policyStart.Store(&fn)
+}
+
+// CapturePolicyStart captures the current committed constraint policy snapshot
+// for taskID before an outbound request is sent. Returns an invalid snapshot
+// when no callback is configured or taskID is empty.
+func (t *Traffic) CapturePolicyStart(taskID string) db.ConstraintPolicySnapshot {
+	if t == nil || strings.TrimSpace(taskID) == "" {
+		return db.ConstraintPolicySnapshot{}
+	}
+	fn := t.policyStart.Load()
+	if fn == nil {
+		return db.ConstraintPolicySnapshot{}
+	}
+	return (*fn)(strings.TrimSpace(taskID))
+}
+
+func (t *Traffic) recordPolicyStart(id string, snap db.ConstraintPolicySnapshot) {
+	if t == nil || id == "" {
+		return
+	}
+	t.policyStartMu.Lock()
+	defer t.policyStartMu.Unlock()
+	if !snap.Valid {
+		delete(t.policyStarts, id)
+		return
+	}
+	if t.policyStarts == nil {
+		t.policyStarts = make(map[string]db.ConstraintPolicySnapshot)
+	}
+	if _, exists := t.policyStarts[id]; !exists {
+		if len(t.policyRing) < maxPolicyStartEntries {
+			t.policyRing = append(t.policyRing, id)
+		} else {
+			old := t.policyRing[t.policyRingPos]
+			delete(t.policyStarts, old)
+			t.policyRing[t.policyRingPos] = id
+			t.policyRingPos = (t.policyRingPos + 1) % maxPolicyStartEntries
+		}
+	}
+	t.policyStarts[id] = snap
+}
+
+// ExchangePolicyStart returns the request-start constraint policy provenance
+// recorded for exchange id, or (zero, false) when none was captured or it was
+// evicted. Callers must fail closed when ok is false and deny constraints exist.
+func (t *Traffic) ExchangePolicyStart(id string) (db.ConstraintPolicySnapshot, bool) {
+	if t == nil || strings.TrimSpace(id) == "" {
+		return db.ConstraintPolicySnapshot{}, false
+	}
+	t.policyStartMu.Lock()
+	defer t.policyStartMu.Unlock()
+	snap, ok := t.policyStarts[strings.TrimSpace(id)]
+	if !ok || !snap.Valid {
+		return db.ConstraintPolicySnapshot{}, false
+	}
+	return snap, true
+}
+
 type flowAttribution struct {
 	taskID        string
 	bashCallToken string
+	policyStart   db.ConstraintPolicySnapshot
+	redaction     customToolRedaction
 }
 
 // rememberFlowTask captures the task and optional Bash call attribution of a
@@ -418,8 +805,16 @@ func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
 	if f == nil || f.ConnContext == nil {
 		return
 	}
+	if f.Request != nil && f.ConnContext.ClientConn != nil &&
+		strings.EqualFold(f.Request.Header.Get("Connection"), "Upgrade") &&
+		strings.EqualFold(f.Request.Header.Get("Upgrade"), "websocket") {
+		t.wsUpgrades.Store(f.ConnContext.ClientConn.Id, struct{}{})
+	}
 	attr := t.attributionForConn(f.ConnContext.ClientConn)
-	if attr.taskID != "" || attr.bashCallToken != "" {
+	if attr.taskID != "" {
+		attr.policyStart = t.CapturePolicyStart(attr.taskID)
+	}
+	if attr.taskID != "" || attr.bashCallToken != "" || attr.redaction.active() {
 		t.flowTasks.Store(keyOf(f), attr)
 	}
 }
@@ -529,6 +924,7 @@ func (t *Traffic) peekFlowTaskID(f *mproxy.Flow) string {
 // recorded (transport error, streamed large response, incomplete flow).
 func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
+		t.loginAnswered(f, 0)
 		t.flowTasks.Delete(keyOf(f))
 		t.flowStarts.Delete(keyOf(f))
 		t.fingerprintFlows.Delete(keyOf(f))
@@ -544,7 +940,11 @@ func (t *Traffic) attributionForConn(c *mproxy.ClientConn) flowAttribution {
 		return flowAttribution{}
 	}
 	route := r.(*upstreamRoute)
-	return flowAttribution{taskID: route.taskID, bashCallToken: route.bashCallToken}
+	return flowAttribution{
+		taskID:        route.taskID,
+		bashCallToken: route.bashCallToken,
+		redaction:     route.redaction,
+	}
 }
 
 // taskIDForConn returns the task a chained connection records for, or "" for
@@ -570,6 +970,19 @@ func (t *Traffic) bypassRewritesForFlow(f *mproxy.Flow) bool {
 	return ok && r.(*upstreamRoute).bypassRewrites
 }
 
+// takeTunnel counts a client connection that asks for a CONNECT tunnel, once
+// however many it asks for, until connClosed.
+func (t *Traffic) takeTunnel(id any) bool {
+	if _, held := t.tunnelConns.Load(id); held {
+		return true
+	}
+	release, ok := t.tunnels.Acquire(maxClientTunnels)
+	if ok {
+		t.tunnelConns.Store(id, release)
+	}
+	return ok
+}
+
 // connOpened and connClosed keep the live client connections by address.
 func (t *Traffic) connOpened(c *mproxy.ClientConn) {
 	if c != nil && c.Conn != nil {
@@ -582,6 +995,10 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 		return
 	}
 	t.routes.Delete(c.Id)
+	t.wsUpgrades.Delete(c.Id)
+	if release, ok := t.tunnelConns.LoadAndDelete(c.Id); ok {
+		release.(func())()
+	}
 	t.fpMu.Lock()
 	t.fingerprintReqs.Delete(c.Id)
 	t.originClosed.Delete(c.Id)
@@ -619,9 +1036,11 @@ func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, taskID string
 	}
 	ticket := rand.Text()
 	fingerprint, isFingerprint := ctx.Value(fingerprintPinKey{}).(fingerprintPin)
+	redaction, _ := ctx.Value(customToolRedactionKey{}).(customToolRedaction)
 	route := &upstreamRoute{
 		leg:                 &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr},
 		taskID:              taskID,
+		redaction:           redaction,
 		bypassRewrites:      isFingerprint,
 		verifyTargetTLS:     isFingerprint,
 		reportTLSFailure:    fingerprint.reportTLSFailure,
@@ -698,6 +1117,16 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		pinForward(w, r, dial)
 		return
 	}
+	if strings.TrimSpace(r.Host) == "" {
+		http.Error(w, "upstream leg: missing CONNECT host", http.StatusBadRequest)
+		return
+	}
+	releaseSlot, ok := t.pinTunnels.Acquire(maxClientTunnels)
+	if !ok {
+		http.Error(w, "pinned leg busy: too many open tunnels", http.StatusServiceUnavailable)
+		return
+	}
+	defer releaseSlot()
 	up, err := dial(r.Context(), "tcp", r.Host)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -714,6 +1143,11 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close()
+	idle := proxyguard.WatchIdle(pinTunnelIdle, func() {
+		_ = client.Close()
+		_ = up.Close()
+	})
+	defer idle.Stop()
 	// A tunnel does not outlive its pin: the recording proxy's separate
 	// client would otherwise keep it in a pool no later pin can reuse.
 	defer context.AfterFunc(pin.ctx, func() {
@@ -727,12 +1161,12 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(up, buf)
+		_, _ = io.Copy(up, idle.Reader(buf))
 		if hc, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = hc.CloseWrite()
 		}
 	}()
-	_, _ = io.Copy(client, up)
+	_, _ = io.Copy(client, idle.Reader(up))
 	_ = client.Close()
 	_ = up.Close()
 	wg.Wait()
@@ -746,8 +1180,7 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 	}
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
-	out.Header.Del("Proxy-Authorization")
-	out.Header.Del("Proxy-Connection")
+	proxyguard.DropHeaders(out.Header, "proxy-authorization", "proxy-connection")
 	tr := &http.Transport{DialContext: dial, DisableKeepAlives: true, DisableCompression: true}
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
@@ -767,18 +1200,140 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 	_, _ = io.Copy(w, resp.Body)
 }
 
+// upstreamLeg starts the loopback relay used by the ordinary recorder path
+// when the global egress proxy uses https://. Routing through this relay
+// decouples HTTPS upstream proxy certificate verification from go-mitmproxy's
+// target-side SslInsecure: true setting.
+func (t *Traffic) upstreamLeg() (*url.URL, error) {
+	if t.stopping() {
+		return nil, errors.New("recording proxy is closed")
+	}
+	t.upstreamLegOnce.Do(func() {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.upstreamLegErr = err
+			return
+		}
+		t.upstreamLegAddr = ln.Addr().String()
+		t.upstreamLegTicket = rand.Text()
+		srv := &http.Server{Handler: http.HandlerFunc(t.serveUpstreamLeg), ReadHeaderTimeout: 15 * time.Second}
+		go func() { _ = srv.Serve(ln) }()
+		if t.closed != nil {
+			go func() {
+				<-t.closed
+				_ = srv.Close()
+			}()
+		}
+	})
+	if t.upstreamLegErr != nil {
+		return nil, t.upstreamLegErr
+	}
+	u := &url.URL{
+		Scheme: "http",
+		User:   url.UserPassword(upstreamLegUser, t.upstreamLegTicket),
+		Host:   t.upstreamLegAddr,
+	}
+	return u, nil
+}
+
+// serveUpstreamLeg relays CONNECT and plain-HTTP requests from go-mitmproxy
+// through openUpstreamTLS so HTTPS global egress proxies undergo standard TLS
+// certificate verification before Basic proxy credentials are sent.
+func (t *Traffic) serveUpstreamLeg(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackPeer(r.RemoteAddr) {
+		http.Error(w, "upstream leg loopback only", http.StatusProxyAuthRequired)
+		return
+	}
+	user, ticket, ok := basicCredentials(r.Header.Get("Proxy-Authorization"))
+	if !ok || user != upstreamLegUser || t.upstreamLegTicket == "" ||
+		subtle.ConstantTimeCompare([]byte(ticket), []byte(t.upstreamLegTicket)) != 1 {
+		http.Error(w, "upstream leg authentication required", http.StatusProxyAuthRequired)
+		return
+	}
+	dial := func(ctx context.Context, network, target string) (net.Conn, error) {
+		return t.openUpstreamTLS(ctx, network, target)
+	}
+	if r.Method != http.MethodConnect {
+		pinForward(w, r, dial)
+		return
+	}
+	if strings.TrimSpace(r.Host) == "" {
+		http.Error(w, "upstream leg: missing CONNECT host", http.StatusBadRequest)
+		return
+	}
+	releaseSlot, ok := t.upstreamTunnels.Acquire(maxClientTunnels)
+	if !ok {
+		http.Error(w, "upstream leg busy: too many open tunnels", http.StatusServiceUnavailable)
+		return
+	}
+	defer releaseSlot()
+	up, err := dial(r.Context(), "tcp", r.Host)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer up.Close()
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack not supported", http.StatusInternalServerError)
+		return
+	}
+	client, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	idle := proxyguard.WatchIdle(pinTunnelIdle, func() {
+		_ = client.Close()
+		_ = up.Close()
+	})
+	defer idle.Stop()
+	if t.closed != nil {
+		stopClose := make(chan struct{})
+		defer close(stopClose)
+		go func() {
+			select {
+			case <-t.closed:
+				_ = client.Close()
+				_ = up.Close()
+			case <-stopClose:
+			}
+		}()
+	}
+	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(up, idle.Reader(buf))
+		if hc, ok := up.(interface{ CloseWrite() error }); ok {
+			_ = hc.CloseWrite()
+		}
+	}()
+	_, _ = io.Copy(client, idle.Reader(up))
+	_ = client.Close()
+	_ = up.Close()
+	wg.Wait()
+}
+
 // openUpstream opens addr the way the recording proxy leaves this host:
 // through the global egress proxy when one is set (SetUpstreamProxy),
 // directly otherwise. A pinned connection's dial uses it for the address it
 // approved, so the pin changes who resolves and checks the target, not the
 // address the target sees.
 func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.Conn, error) {
+	return t.openUpstreamTLS(ctx, network, addr)
+}
+
+func (t *Traffic) openUpstreamTLS(ctx context.Context, network, addr string) (net.Conn, error) {
 	u := t.upstream.Load()
 	if u == nil {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
-	return dialUpstreamProxy(ctx, u, network, addr)
+	return dialUpstreamProxyWithTLS(ctx, u, network, addr, t.upstreamTLSConfig.Load())
 }
 
 // ProxyDialer returns a dialer that opens only the address it receives through
@@ -796,6 +1351,14 @@ func ProxyDialer(raw string) (DialFunc, error) {
 }
 
 func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (net.Conn, error) {
+	return dialUpstreamProxyWithTLS(ctx, u, network, addr, nil)
+}
+
+func dialUpstreamProxyWithTLS(ctx context.Context, u *url.URL, network, addr string, tlsConfig *tls.Config) (net.Conn, error) {
+	// A proxy that accepts the connection and then says nothing would hold the
+	// caller for as long as its own context lasts.
+	ctx, cancel := context.WithTimeout(ctx, upstreamHandshakeTimeout)
+	defer cancel()
 	if u.Scheme == "socks5" {
 		var auth *xproxy.Auth
 		if u.User != nil {
@@ -809,7 +1372,7 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 		return d.(xproxy.ContextDialer).DialContext(ctx, network, addr)
 	}
 	var d net.Dialer
-	return dialHTTPUpstreamProxy(ctx, u, addr, d.DialContext)
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, d.DialContext, tlsConfig)
 }
 
 // dialHTTPUpstreamProxy dials addr through an HTTP or HTTPS proxy, verifying

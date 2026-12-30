@@ -41,6 +41,7 @@ func chainOf(chains []UnlockedChain, id string) *UnlockedChain {
 // The tables only use known verbs and classes, and each rule has a name of its own
 // that steer_work recognises.
 func TestFindingTablesAreConsistent(t *testing.T) {
+	t.Parallel()
 	classes, rules := map[string]bool{}, map[string]bool{}
 	rule := func(name string) {
 		if rules[name] || slices.Contains(fixedChainRules, name) {
@@ -83,6 +84,7 @@ func TestFindingTablesAreConsistent(t *testing.T) {
 }
 
 func TestFindingPowerOf(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ vc, summary, want string }{
 		{"ssti", "", "ssti"},
 		{"Server-Side Template Injection", "", "ssti"},
@@ -110,6 +112,31 @@ func TestFindingPowerOf(t *testing.T) {
 		{"other", "Reflected header", ""},
 		{"rate_limit", "Template injection was tried too", ""},
 		{"info", "JWT seen in the response", disclosureClass},
+		{"server_side_xss", "", headlessRenderClass},
+		{"server_side_cross_site_scripting", "", headlessRenderClass},
+		{"pdf_injection", "", headlessRenderClass},
+		{"xss", "Server-side XSS in headless Chromium PDF export", headlessRenderClass},
+		{"xss", "Server-side cross-site scripting in the PDF export", headlessRenderClass},
+		{"xss", "Stored XSS confirmed in headless Chromium", headlessRenderClass},
+		{"xss", "Stored XSS verified in server-side headless Chromium PDF export", headlessRenderClass},
+		{"xss", "Stored XSS in wkhtmltopdf PDF generator", headlessRenderClass},
+		{"html_injection", "HTML injection rendered by WeasyPrint PDF export", headlessRenderClass},
+		{"html_injection", "HTML injection verified in server-side WeasyPrint PDF export", headlessRenderClass},
+		{"other", "HTML injection in Puppeteer screenshot service", headlessRenderClass},
+		{"xss", "Stored XSS in profile bio", "xss"},
+		{"xss", "Stored XSS in profile bio; headless Chromium PDF export is not vulnerable", "xss"},
+		{"xss", "Stored XSS in profile does not reach headless Chromium PDF renderer", "xss"},
+		{"xss", "Stored XSS could reach headless Chromium", "xss"},
+		{"xss", "Stored XSS in profile confirmed; Cannot confirm XSS in headless Chromium", "xss"},
+		{"xss", "Failed to reproduce XSS in headless Chromium", "xss"},
+		{"xss", "Stored XSS in profile confirmed; Puppeteer renders HTML invoices", "xss"},
+		{"xss", "Stored XSS reproduced in Playwright", "xss"},
+		{"xss", "Stored XSS verified in Chromium", "xss"},
+		{"xss", "Stored XSS in invoice view (also exported via Puppeteer)", "xss"},
+		{"xss", "Stored XSS in comment with a PDF download link", "xss"},
+		{"html_injection", "HTML injection in profile bio", ""},
+		{"server_side_html_injection", "", headlessRenderClass},
+		{"ssrf", "SSRF via headless Chromium PDF renderer", "ssrf"},
 	} {
 		got := ""
 		if p := findingPowerOf(tc.vc, tc.summary); p != nil {
@@ -124,6 +151,7 @@ func TestFindingPowerOf(t *testing.T) {
 // Each class without a rule of its own gives one lead, and stops when the power
 // was granted, closed since, is being worked on, or no longer matters.
 func TestFindingClassLeads(t *testing.T) {
+	t.Parallel()
 	const id = "ssti_to_execute_command@" + chainHost
 	ssti := []*db.Node{classFinding(t, 10, "ssti", "in the name field"), classFinding(t, 9, "ssti", "in the title field")}
 	for name, tc := range map[string]struct {
@@ -154,6 +182,7 @@ func TestFindingClassLeads(t *testing.T) {
 }
 
 func TestVerifiedCluesLead(t *testing.T) {
+	t.Parallel()
 	const id = "exposed_source_to_read_source@" + chainHost
 	for name, tc := range map[string]struct {
 		summary string
@@ -181,6 +210,7 @@ func TestVerifiedCluesLead(t *testing.T) {
 }
 
 func TestPathFromAFindingWithoutGrant(t *testing.T) {
+	t.Parallel()
 	admin := grantOf(t, 30, "required", "act_as_admin", chainHost)
 	sqli := classFinding(t, 10, "sqli", "in search")
 	perceive := func(facts, findings []*db.Node) []UnlockedChain {
@@ -249,6 +279,7 @@ func TestPathFromAFindingWithoutGrant(t *testing.T) {
 }
 
 func TestFindingPairs(t *testing.T) {
+	t.Parallel()
 	pair := func(classA, classB string) []*db.Node {
 		return []*db.Node{classFinding(t, 11, classB, "second"), classFinding(t, 10, classA, "first")}
 	}
@@ -312,6 +343,7 @@ func TestFindingPairs(t *testing.T) {
 }
 
 func TestChainIDsIn(t *testing.T) {
+	t.Parallel()
 	const path = "capability_path#8409:read_database-to-act_as_admin"
 	for msg, want := range map[string][]string{
 		"[" + path + "] read a live session":                                                   {path},
@@ -332,6 +364,7 @@ func TestChainIDsIn(t *testing.T) {
 // An intent steered to a chain closes it like one dispatched for it, judged on
 // what it did since: the evidence of the chain is often newer than the intent.
 func TestSteeredIntentClosesItsChain(t *testing.T) {
+	t.Parallel()
 	const mark = 35
 	in := func(state string) *db.Node {
 		return makeTestNode(t, 20, db.KindIntent, state, map[string]any{"summary": "Map the search form on " + historyHost,
@@ -454,5 +487,57 @@ func TestSteerWorkAttachesTheChain(t *testing.T) {
 	}
 	if err := guardTaskStore(t).AddSteeredChain(intent, historyChainID); err == nil {
 		t.Error("an intent of another task was given a chain")
+	}
+}
+
+func TestHeadlessRendererChainAndCapabilityProjection(t *testing.T) {
+	t.Parallel()
+	// Include an auth/admin surface fact so xss_to_privileged_action would fire
+	// whenever a finding is recorded under the client-side xss class.
+	adminFact := makeTestNode(t, 5, db.KindFact, "confirmed", map[string]any{
+		"summary": "Admin panel at https://" + chainHost + "/admin/settings",
+		"outcome": "verified",
+	})
+
+	// A server-side XSS in a PDF/headless renderer unlocks headless_renderer_to_read_file
+	// instead of client-side xss_to_privileged_action, and projects read_file/request_internal
+	// into capability paths when a downstream requirement exists.
+	fd := classFinding(t, 10, "server_side_xss", "Server-side XSS in headless Chromium PDF export on")
+	chains := perceiveUnlockedChains([]*db.Node{adminFact}, []*db.Node{fd}, nil, nil, chainHistory{})
+	wantID := "headless_renderer_to_read_file@" + chainHost
+	hr := chainOf(chains, wantID)
+	if hr == nil {
+		t.Fatalf("expected %s, got %v", wantID, chainIDs(chains))
+	}
+	if !strings.Contains(hr.NextAction, "file:///proc/self/cmdline") || !strings.Contains(hr.NextAction, "read_file or request_internal") {
+		t.Fatalf("unexpected next action: %q", hr.NextAction)
+	}
+	if chainOf(chains, "xss_to_privileged_action@"+chainHost) != nil {
+		t.Fatalf("server-side headless renderer finding must not emit client-side xss_to_privileged_action: %v", chainIDs(chains))
+	}
+
+	// Plain client-side XSS still emits xss_to_privileged_action and not headless_renderer.
+	clientXSS := classFinding(t, 11, "xss", "Stored XSS in profile bio on")
+	clientChains := perceiveUnlockedChains([]*db.Node{adminFact}, []*db.Node{clientXSS}, nil, nil, chainHistory{})
+	if chainOf(clientChains, "xss_to_privileged_action@"+chainHost) == nil {
+		t.Fatalf("client-side XSS must keep xss_to_privileged_action, got %v", chainIDs(clientChains))
+	}
+	if chainOf(clientChains, wantID) != nil {
+		t.Fatalf("client-side XSS must not emit %s: %v", wantID, chainIDs(clientChains))
+	}
+
+	// With a downstream capability requirement on read_file/request_internal (e.g. act_as_admin),
+	// headless_renderer projects read_file/request_internal onto a capability_path.
+	req := grantOf(t, 20, "required", "act_as_admin", chainHost)
+	pathChains := perceiveUnlockedChains([]*db.Node{adminFact, req}, []*db.Node{fd}, nil, nil, chainHistory{})
+	hasProjectedPath := false
+	for _, c := range pathChains {
+		if strings.HasPrefix(c.ID, "capability_path#20:") && strings.Contains(c.NextAction, "headless_renderer") {
+			hasProjectedPath = true
+			break
+		}
+	}
+	if !hasProjectedPath {
+		t.Fatalf("expected projected capability_path from headless_renderer toward act_as_admin, got %v", chainIDs(pathChains))
 	}
 }

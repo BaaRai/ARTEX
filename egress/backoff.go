@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"os"
 	"regexp"
@@ -96,7 +97,7 @@ func (b *Backoff) Limited(key string, header http.Header) {
 		h.level = min(h.level+1, backoffMaxLevel)
 	}
 	hold := backoffHold << (h.level - 1)
-	if d, ok := retryAfter(header, now); ok {
+	if d, ok := RetryAfter(header, now); ok {
 		hold = min(max(d, backoffHold), backoffMaxHold)
 	}
 	if until := now.Add(hold); until.After(h.until) {
@@ -166,16 +167,17 @@ func (b *Backoff) Wait(ctx context.Context, key string) error {
 	}
 }
 
-// retryAfter reads a Retry-After header: seconds or an HTTP date.
-func retryAfter(h http.Header, now time.Time) (time.Duration, bool) {
+// RetryAfter reads a Retry-After header: seconds or an HTTP date. The value is as
+// the target wrote it, so a caller sets its own bound.
+func RetryAfter(h http.Header, now time.Time) (time.Duration, bool) {
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
 		return 0, false
 	}
 	if strings.Trim(v, "0123456789") == "" {
 		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n > int64(backoffMaxHold/time.Second) {
-			return backoffMaxHold, true
+		if err != nil || n > int64(math.MaxInt64/time.Second) {
+			return math.MaxInt64, true
 		}
 		return time.Duration(n) * time.Second, true
 	}

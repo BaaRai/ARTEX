@@ -1,5 +1,7 @@
 # Instal ARTEX
 
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+
 > Terjemahan bahasa Indonesia dari [INSTALL.md](INSTALL.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
 
 ARTEX di-host sendiri. Setup yang didukung adalah Docker Compose, yang menjalankan ARTEX dan
@@ -9,7 +11,7 @@ tanpanya dan key bisa ditambahkan nanti di UI.
 | Jalur | Kebutuhan | Pakai ketika |
 | --- | --- | --- |
 | Skrip sekali klik | Docker dengan Compose v2, atau Go 1.26 dan Node 22 | Kamu ingin skrip memilih Docker atau build lokal |
-| Docker Compose | Docker Engine 24+ atau Docker Desktop, Compose v2, buildx | Kamu ingin melihat dan mengendalikan setiap langkah |
+| Docker Compose | Docker Engine 28+ atau Docker Desktop, Compose v2, buildx | Kamu ingin melihat dan mengendalikan setiap langkah |
 | Binary siap pakai atau build dari sumber | Go 1.26, Node 22, PostgreSQL yang sudah ada, Linux yang dijalankan sebagai root | Kamu tidak bisa menjalankan Docker atau ingin satu binary |
 
 ## Kebutuhan
@@ -20,9 +22,9 @@ tanpanya dan key bisa ditambahkan nanti di UI.
   Unix socket. Runner selalu melakukan dial ke `/var/run/docker.sock` di dalam container-nya, dan
   Compose me-mount sisi host dari `ARTEX_DOCKER_SOCK`; `install.sh` dan `update.sh` mencari socket
   Podman rootless (`podman info`), memvalidasinya, dan menuliskannya ke `.env`. Set
-  `ARTEX_DOCKER_SOCK` sendiri untuk path engine lain. Networking tugas, batas cgroup dan port
-  publishing di rootless Podman belum terverifikasi (#742), jadi skrip masih memberi peringatan
-  alih-alih mengklaim dukungan penuh.
+  `ARTEX_DOCKER_SOCK` sendiri untuk path engine lain. Networking tugas, batas cgroup, port
+  publishing dan kepemilikan workspace di rootless Podman belum terverifikasi (#799; tindak
+  lanjut #742), jadi skrip masih memberi peringatan alih-alih mengklaim dukungan penuh.
 - PostgreSQL 16 dijalankan oleh file Compose. Binary lokal atau container standalone membutuhkan
   database yang sudah ada.
 - API key Anthropic atau OpenAI-compatible untuk eksplorasi. Bisa diatur di `.env` atau nanti di
@@ -252,8 +254,8 @@ yang sudah ada.
 
 ### Image GHCR tidak bisa di-pull
 
-`ghcr.io/baarai/artex:0.7.1` bisa di-pull tanpa kredensial GHCR. Error `denied` berarti tag salah
-ketik atau mendahului publikasi pertama: set `ARTEX_IMAGE_TAG` ke tag yang sudah terbit (`0.7.1`
+`ghcr.io/baarai/artex:0.7.2` bisa di-pull tanpa kredensial GHCR. Error `denied` berarti tag salah
+ketik atau mendahului publikasi pertama: set `ARTEX_IMAGE_TAG` ke tag yang sudah terbit (`0.7.2`
 atau `latest`), atau gunakan build dari checkout di [Opsi 2](#opsi-2-docker-compose-manual).
 
 ## Update dan backup

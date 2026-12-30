@@ -10,6 +10,7 @@ import (
 // definition, and lwp-request takes it from -m/--method, so none of them ever
 // reached the curl-style -X/--request flag and all were classified read-only.
 func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		command   string
@@ -114,6 +115,58 @@ func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
 			name:      "lwp_request_bundled_method_variable",
 			command:   `M=POST; lwp-request -um "$M" https://target.lab.local/api`,
 			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The attached spelling of the same unknown method: the literal
+			// prefix reaches -m, so it fails closed like the separate form.
+			name:      "lwp_request_method_attached_variable",
+			command:   `M=POST; lwp-request -m"$M" https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_bundled_method_attached_variable",
+			command:   `M=POST; lwp-request -um"$M" https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A literal suffix after the expansion is still part of the
+			// unknown attached value.
+			name:      "lwp_request_method_attached_variable_suffix",
+			command:   `M=POST; lwp-request -m"$M"=x https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The long attached spelling carries the same unknown value.
+			name:      "lwp_request_long_method_attached_variable",
+			command:   `M=POST; lwp-request --method="$M" https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// -t takes a value, so it consumes the rest of the token as its
+			// timeout and the m after it is not the method option.
+			name:      "lwp_request_value_short_before_attached_m",
+			command:   `M=POST; lwp-request -tm"$M" https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A later literal read method still wins over an earlier unknown
+			// attached one, because the client keeps one scalar.
+			name:      "lwp_request_attached_variable_then_get",
+			command:   `M=POST; lwp-request -m"$M" -mGET https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Quoted literal attached values keep resolving as reads.
+			name:      "lwp_request_method_attached_quoted_get",
+			command:   `lwp-request -m"GET" https://target.lab.local/api`,
+			wantMut:   false,
 			wantHosts: []string{"target.lab.local"},
 		},
 		{

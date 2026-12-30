@@ -273,6 +273,7 @@ const appURL = "https://app.example.com/login"
 // With the gate off nothing is looked up, read or written. The interceptor of
 // the second half has no database: a read through it would panic.
 func TestGateOffTouchesNothing(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	bare := New(nil)
@@ -299,6 +300,7 @@ func TestGateOffTouchesNothing(t *testing.T) {
 }
 
 func TestGateStateMachine(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 
@@ -364,6 +366,7 @@ func TestGateStateMachine(t *testing.T) {
 }
 
 func TestSubset(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name             string
 		resolved, pinned []string
@@ -391,6 +394,7 @@ func TestSubset(t *testing.T) {
 // address to show, and nothing an approval could pin. A name nothing approved
 // is not resolved at all: it is requested by name.
 func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.errs["app.example.com"] = errors.New("no such host")
 	if req := g.requests("unapproved name", g.fetch(appURL)); len(req.ResolvedIPs) != 0 || g.res.total() != 0 {
@@ -492,6 +496,7 @@ func TestResolverCacheTTLAndCollapse(t *testing.T) {
 }
 
 func TestResolverNeverCachesFailure(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	cache := g.ic.resolve
 	g.res.errs["app.example.com"] = errors.New("server misbehaving")
@@ -525,6 +530,7 @@ func TestResolverNeverCachesFailure(t *testing.T) {
 // The addresses of a new request are resolved when it is raised, never taken
 // from the cache: a human reads and pins them.
 func TestRequestCreationResolvesFresh(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(g.requests("first", g.fetch(appURL)))
@@ -555,6 +561,7 @@ func TestRequestCreationResolvesFresh(t *testing.T) {
 }
 
 func TestExemptHostNeedsNoPin(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.exempt = []db.TargetExemption{{Host: "pypi.org", Port: 443}}
 	g.res.set("pypi.org", "151.101.0.223")
@@ -581,6 +588,7 @@ func TestExemptHostNeedsNoPin(t *testing.T) {
 // Block rules come before exemptions and pins, and match the name and the
 // addresses it resolves to.
 func TestBlockRuleBeatsExemptionAndPin(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.res.set("pypi.org", "151.101.0.223")
@@ -628,6 +636,7 @@ func TestBlockRuleBeatsExemptionAndPin(t *testing.T) {
 // port 443 only, and never a target whose port is not declared. The address
 // sets of two pins are never merged.
 func TestPinPortPrecedence(t *testing.T) {
+	t.Parallel()
 	const a, b = "203.0.113.7", "203.0.113.8"
 	urls := map[int]string{0: "ssh://app.example.com/", 80: "http://app.example.com/", 443: "https://app.example.com/", 8443: "https://app.example.com:8443/"}
 	pin := func(g *gateFixture, port int, ips ...string) *db.TargetPin {
@@ -700,6 +709,7 @@ func TestPinPortPrecedence(t *testing.T) {
 }
 
 func TestTooManyTargetsBlocked(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	ips := func(n int) string {
 		var b strings.Builder
@@ -731,6 +741,7 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 
 // What the gate cannot read, it does not allow.
 func TestStoreFailureBlocks(t *testing.T) {
+	t.Parallel()
 	for _, method := range []string{"BlockRules", "Exemptions", "ScopePins"} {
 		g := newGate(t)
 		g.res.set("app.example.com", "203.0.113.7")
@@ -749,6 +760,7 @@ func TestStoreFailureBlocks(t *testing.T) {
 // The platform's own endpoints are exempt because the configuration names
 // them. They are computed on every call, so they follow the configuration.
 func TestDerivedExemptionsFollowConfig(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	config := []string{"https://llm.example.net/v1", "http://user:secret@proxy.example.net:3128", "", "not a url", "https://html.duckduckgo.com"}
 	g.ic.SetDerivedExemptions(func() []string { return config })
@@ -781,6 +793,7 @@ func TestDerivedExemptionsFollowConfig(t *testing.T) {
 // void when any address of the name is private, loopback, link-local,
 // unspecified, unique-local or a metadata address. One such address is enough.
 func TestStoredExemptionVoidOnPrivateOrLoopback(t *testing.T) {
+	t.Parallel()
 	seeded := []db.TargetExemption{{Host: "pypi.org", Port: 443}, {Host: "deb.debian.org", Port: 80}}
 	void := map[string][]string{
 		"loopback":               {"127.0.0.1"},
@@ -843,6 +856,7 @@ func TestStoredExemptionVoidOnPrivateOrLoopback(t *testing.T) {
 // unicast literal holds. A literal that can never be exempt does not, even if
 // it reached the stored list without passing the API.
 func TestStoredExemptionOnIPLiteral(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	never := []string{"169.254.169.254", "fe80::1", "fd00:ec2::254", "100.100.100.200", "127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1", "ff02::1"}
 	g.store.exempt = []db.TargetExemption{{Host: "10.0.0.5", Port: 8080}, {Host: "fd12:3456::5", Port: 8080}, {Host: "203.0.113.7", Port: 8080}}
@@ -886,6 +900,7 @@ func TestStoredExemptionOnIPLiteral(t *testing.T) {
 // The scheme-less octal form of a loopback address raises the gate as the
 // dotted quad does: a request for 127.0.0.1:8080, not a call without a target.
 func TestGateRequestsSchemelessIPv4Form(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	for _, cmd := range []string{"curl 0177.0.0.1:8080", "curl 127.0.0.1:8080"} {
 		req := g.requests(cmd, g.check("Bash", `{"command":"`+cmd+`"}`))
@@ -898,6 +913,7 @@ func TestGateRequestsSchemelessIPv4Form(t *testing.T) {
 // An exemption derived from the configuration is never voided: an internal
 // relay for a platform service is a normal deployment. It is not resolved.
 func TestDerivedExemptionNotVoidedByPrivateAddress(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.ic.SetDerivedExemptions(func() []string {
 		return []string{"http://10.0.0.5:8080/v1", "https://gateway.internal/v1", "http://127.0.0.1:8080", "http://localhost:3128", "http://169.254.10.10:8888"}
@@ -921,6 +937,7 @@ func TestDerivedExemptionNotVoidedByPrivateAddress(t *testing.T) {
 // A void exemption is not a block: the target asks for approval like any other
 // and passes once it is pinned.
 func TestVoidExemptionFallsThroughToRequest(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.exempt = []db.TargetExemption{{Host: "mirror.example.org", Port: 443}}
 	g.res.set("mirror.example.org", "192.168.1.10")
@@ -945,6 +962,7 @@ func TestVoidExemptionFallsThroughToRequest(t *testing.T) {
 // An entry that is both stored and derived counts as derived, so adding a
 // platform host to the list can never break a platform service.
 func TestEntryInBothOriginsIsDerived(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.exempt = []db.TargetExemption{{Host: "gateway.internal", Port: 443}}
 	g.res.set("gateway.internal", "10.0.0.5")
@@ -961,6 +979,7 @@ func TestEntryInBothOriginsIsDerived(t *testing.T) {
 // A pin covers the host as written. Approving an IP does not cover a name that
 // resolves to it: the name selects the tenant.
 func TestIPPinDoesNotCoverNameOnSameIP(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(g.requests("the IP", g.fetch("https://203.0.113.7/")))
@@ -979,6 +998,7 @@ func TestIPPinDoesNotCoverNameOnSameIP(t *testing.T) {
 // blocks nor asks. Without the proxy the addresses are compared again, also
 // for a pin whose row says it was approved name-only.
 func TestUpstreamProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	proxied := false
 	g.ic.SetUpstreamProxyCheck(func() bool { return proxied })
@@ -1026,6 +1046,7 @@ func TestUpstreamProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 // A custom tool that carries its own proxy cannot enforce an approved IP, so
 // its pins are name-only at call time, the same as behind the upstream proxy.
 func TestToolProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	proxied := false
 	g.ic.SetToolProxyCheck(func(string) bool { return proxied })
@@ -1050,6 +1071,7 @@ func TestToolProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 
 // The first call that a pin version covers is logged once per process.
 func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(g.requests("first", g.fetch(appURL)))
@@ -1081,6 +1103,7 @@ func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 // The gate resolves through the system resolver unless a test injects another
 // one: A and AAAA, one lookup bounded to 3 s, positive answers kept 10 s.
 func TestSystemResolverAndLimits(t *testing.T) {
+	t.Parallel()
 	if resolveTimeout != 3*time.Second || resolveCacheTTL != 10*time.Second || maxUnpinnedTargets != 5 {
 		t.Fatalf("limits: lookup timeout %s, cache %s, %d targets per call; want 3s, 10s and 5", resolveTimeout, resolveCacheTTL, maxUnpinnedTargets)
 	}
@@ -1121,6 +1144,7 @@ func TestSystemResolverAndLimits(t *testing.T) {
 // and its subdomains, and only ranges fully inside a grant. Outside a grant
 // the old pin behaviour stands: the request is raised as before.
 func TestTargetGateScopeGrants(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.grants = []db.ScopeEgress{
 		{Kind: "cidr", Value: "192.0.2.0/24"},
@@ -1163,6 +1187,7 @@ func TestTargetGateScopeGrants(t *testing.T) {
 // alone. Nothing resolved means no address ever met the IP block rules and an
 // approval could pin nothing, so the resolver error outranks the cover.
 func TestTargetGateGrantDoesNotMaskResolveFailure(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "lab.test"}}
 	g.res.errs["nx.lab.test"] = errors.New("no such host")
@@ -1180,6 +1205,7 @@ func TestTargetGateGrantDoesNotMaskResolveFailure(t *testing.T) {
 // different operator decision and is recorded again; repeats under one grant
 // set still record once.
 func TestTargetGateGrantChangeReaudits(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "192.0.2.5/32"}}
 	g.passes("host inside a granted /32", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
@@ -1201,6 +1227,31 @@ func TestTargetGateGrantChangeReaudits(t *testing.T) {
 // TestTargetGateNoGrantsKeepsPinBehaviour checks that an empty grant set (the
 // default, and every conversation scope) changes nothing: targets need pins.
 func TestTargetGateNoGrantsKeepsPinBehaviour(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.requests("no grants, no pins", g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api"}`))
+}
+
+func TestCheckPinnedURLStopsBlockedPinnedAddrAfterDNSChange(t *testing.T) {
+	t.Parallel()
+	g := newGate(t)
+	g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "rebind.test"}}
+	// DNS now returns allowed address B, while the open socket is still pinned to A.
+	g.res.set("rebind.test", "203.0.113.20")
+	g.store.rules = []db.AssetInterceptRule{{ID: 1, Enabled: true, Kind: "exact_ip", Pattern: "203.0.113.10"}}
+
+	// Ordinary CheckTargets resolves B and passes.
+	g.passes("URL recheck sees rebound B", g.fetch("https://rebind.test/go"))
+
+	// CheckPinnedURL checks the socket's pinned IP A and must block.
+	reqs, res := g.ic.CheckPinnedURL(WithTargetScope(t.Context(), g.scope), g.scope, "WebFetch", "https://rebind.test/go", "rebind.test", 443, netip.MustParseAddr("203.0.113.10"))
+	if res.Code != TargetRuleBlocked || len(reqs) != 0 {
+		t.Fatalf("CheckPinnedURL(blocked A) = reqs=%+v res=%+v, want %s", reqs, res, TargetRuleBlocked)
+	}
+
+	// Unblocked pinned IP B passes.
+	reqs, res = g.ic.CheckPinnedURL(WithTargetScope(t.Context(), g.scope), g.scope, "WebFetch", "https://rebind.test/go", "rebind.test", 443, netip.MustParseAddr("203.0.113.20"))
+	if res.Code != "" || len(reqs) != 0 {
+		t.Fatalf("CheckPinnedURL(allowed B) = reqs=%+v res=%+v, want allow", reqs, res)
+	}
 }

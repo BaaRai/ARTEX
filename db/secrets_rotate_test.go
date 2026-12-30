@@ -22,11 +22,7 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 		trafficTraceKey.Store(prevTrace)
 	})
 
-	d, err := Open(scratchDSN(t, "rotate_secrets"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	d := openScratchMigratedDB(t, "rotate_secrets")
 
 	keyDir := t.TempDir()
 	keyA := make([]byte, 32)
@@ -86,7 +82,7 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 	if newVer < 1 {
 		t.Fatalf("newPwdVersion=%d, want >= 1", newVer)
 	}
-	if sess, err := d.GetSession(sessID); err != nil || sess == nil || sess.RevokedAt == nil {
+	if sess, err := d.GetSession(t.Context(), sessID); err != nil || sess == nil || sess.RevokedAt == nil {
 		t.Fatalf("session after rotation = %+v err=%v, want revoked", sess, err)
 	}
 

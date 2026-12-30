@@ -527,9 +527,11 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
         ELSE (
             SELECT ARRAY(
                 SELECT DISTINCT ON ((elem->>'port')::int) elem
-                FROM unnest(assets.open_ports || EXCLUDED.open_ports) AS elem
+                -- The newest name wins, unless it does not identify the service.
+                FROM unnest(assets.open_ports || EXCLUDED.open_ports) WITH ORDINALITY AS t(elem, n)
                 ORDER BY (elem->>'port')::int,
-                         CASE WHEN elem->>'service' IS NOT NULL AND elem->>'service' <> '' THEN 0 ELSE 1 END
+                         CASE lower(btrim(COALESCE(elem->>'service', ''), E' \t\r\n')) WHEN '' THEN 2 WHEN 'unknown' THEN 1 WHEN 'tcpwrapped' THEN 1 ELSE 0 END,
+                         n DESC
             )
         ) END,
     c_segment  = CASE WHEN `+observationStale+` THEN assets.c_segment
@@ -1036,9 +1038,11 @@ RETURNING id`,
 
 // linkHostAssets ensures a service/endpoint's host is also registered as its own
 // root_domain and (when it's a real subdomain, not the apex or an IP) subdomain
-// asset — so those asset types stay populated and can anchor task scope. Best-effort.
+// asset — so those asset types stay populated and can anchor task scope. An IP
+// address is neither: it belongs to the ip assets. Best-effort.
 func (s *AssetStore) linkHostAssets(domain, rootDomain string, taskID int64) {
-	if rootDomain != "" {
+	// RootDomain returns an IP literal unchanged, so rootDomain can be an address.
+	if rootDomain != "" && net.ParseIP(rootDomain) == nil {
 		_, _ = s.UpsertRootDomain(UpsertRootDomainReq{Domain: rootDomain, TaskID: taskID})
 	}
 	if domain != "" && domain != rootDomain && net.ParseIP(domain) == nil {
@@ -1213,9 +1217,16 @@ func pageClause(args *[]any, limit, offset int) string {
 	return q
 }
 
+// taskAssetFilter keeps the assets of the task in param, a placeholder such as
+// $1. idx_av2_task_ids serves @> but not "$1 = ANY(task_ids)", which reads the
+// whole table.
+func taskAssetFilter(param string) string {
+	return `task_ids @> ARRAY[` + param + `::bigint]`
+}
+
 // QueryByTask returns assets rows that have a given task_id in task_ids.
 func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([]*Asset, error) {
-	q := assetSelectCols + ` WHERE $1 = ANY(task_ids)`
+	q := assetSelectCols + ` WHERE ` + taskAssetFilter(`$1`)
 	args := []any{taskID}
 	q += typeClause(&args, typ)
 	q += pageClause(&args, limit, offset)
@@ -1235,7 +1246,7 @@ func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([
 }
 
 func (s *AssetStore) CountByTask(taskID int64, typ string) (int, error) {
-	q := `SELECT count(*) FROM assets WHERE $1 = ANY(task_ids)`
+	q := `SELECT count(*) FROM assets WHERE ` + taskAssetFilter(`$1`)
 	args := []any{taskID}
 	q += typeClause(&args, typ)
 	var n int
@@ -1244,7 +1255,7 @@ func (s *AssetStore) CountByTask(taskID int64, typ string) (int, error) {
 }
 
 func (s *AssetStore) CountsByTypeForTask(taskID int64) (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) GROUP BY type`, taskID)
+	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE `+taskAssetFilter(`$1`)+` GROUP BY type`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -1274,7 +1285,7 @@ func (s *AssetStore) DeleteByTaskID(taskID int64) (int64, error) {
 func (s *AssetStore) HostsByTask(taskID int64) ([]string, error) {
 	return s.queryHosts(`
 SELECT COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'')
-FROM assets WHERE $1 = ANY(task_ids)`, taskID)
+FROM assets WHERE `+taskAssetFilter(`$1`), taskID)
 }
 
 func (s *AssetStore) queryHosts(query string, args ...any) ([]string, error) {

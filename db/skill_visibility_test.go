@@ -143,6 +143,7 @@ func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 }
 
 func TestBuiltinSkillVisibilityIncludesAndroidSurface(t *testing.T) {
+	t.Parallel()
 	agents, ok := builtinSkillVisibility["android-surface"]
 	if !ok {
 		t.Fatalf("builtinSkillVisibility missing android-surface: %v", builtinSkillVisibility)
@@ -158,6 +159,7 @@ func TestBuiltinSkillVisibilityIncludesAndroidSurface(t *testing.T) {
 // sees android-surface must see android-device too, or the hand-off between the
 // two skills names a skill it cannot load.
 func TestBuiltinSkillVisibilityIncludesAndroidDevice(t *testing.T) {
+	t.Parallel()
 	agents, ok := builtinSkillVisibility["android-device"]
 	if !ok {
 		t.Fatalf("builtinSkillVisibility missing android-device: %v", builtinSkillVisibility)
@@ -182,6 +184,7 @@ func TestAndroidDeviceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 }
 
 func TestBuiltinSkillVisibilityIncludesGreyboxSource(t *testing.T) {
+	t.Parallel()
 	agents, ok := builtinSkillVisibility["greybox-source"]
 	if !ok {
 		t.Fatalf("builtinSkillVisibility missing greybox-source: %v", builtinSkillVisibility)
@@ -204,11 +207,16 @@ func TestGreyboxSourceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 // to the same {pentest, worker} binding every existing entry uses; the other
 // two (playwright-cli, scopesentry) are checked separately below because they
 // are deliberately NOT in the map, and finding-evidence is checked separately
-// because it also reaches planner/mainagent.
+// because it also reaches planner/mainagent. The three audit skills
+// (ad-network-audit, binary-security-review, cloud-k8s-audit) came later with
+// the same {pentest, worker} binding.
 var recentlyAddedPentestWorkerSkills = []string{
+	"ad-network-audit",
 	"ai-app-security",
 	"api-security",
 	"bbot-recon",
+	"binary-security-review",
+	"cloud-k8s-audit",
 	"codeaudit",
 	"edr-bypass-re",
 	"ghidra",
@@ -237,6 +245,7 @@ func TestNewlySeededSkillsAppearInVisibilityTable(t *testing.T) {
 // the 14 newly-mapped skills, or narrows it below {pentest, worker}, fails
 // here even before a database is involved.
 func TestBuiltinSkillVisibilityIncludesNewSkills(t *testing.T) {
+	t.Parallel()
 	for _, skill := range recentlyAddedPentestWorkerSkills {
 		agents, ok := builtinSkillVisibility[skill]
 		if !ok {
@@ -260,6 +269,7 @@ func TestBuiltinSkillVisibilityIncludesNewSkills(t *testing.T) {
 // the pre-existing documented behavior (see the builtinSkillVisibility comment,
 // present since the initial commit) — not something this fix changes.
 func TestBuiltinSkillVisibilityOmitsGatedInfraSkills(t *testing.T) {
+	t.Parallel()
 	for _, skill := range []string{"playwright-cli", "scopesentry"} {
 		if agents, ok := builtinSkillVisibility[skill]; ok {
 			t.Errorf("builtinSkillVisibility[%s] = %v, want it absent (ships invisible by default)", skill, agents)

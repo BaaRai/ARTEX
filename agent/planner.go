@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -71,6 +73,7 @@ type Planner struct {
 	frontierGateMu       sync.Mutex
 	frontierGatePrompted map[int64]map[string]bool
 	frontierGateStalled  map[int64]map[string]bool
+	frontierGateRoutes   map[int64]*gateRouteEpochs
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -78,10 +81,29 @@ type Planner struct {
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
 	todoMu sync.Mutex
 	todos  map[int64]*actool.TodoStore
+
+	// reassess: the overview of the last attempt carried hypothesis_reassessment.
+	reassess       atomic.Bool
+	reassessRounds atomic.Int32
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
+}
+
+// ReassessmentRounds returns how many completed rounds in a row had an overview with
+// hypothesis_reassessment. The signal stays as long as no new result comes in, so a
+// round on a second model starts the count again: it gets one round, not all of them.
+func (p *Planner) ReassessmentRounds() int { return int(p.reassessRounds.Load()) }
+
+// noteReassessment counts the round that ended with err. A failed one leaves the count.
+func (p *Planner) noteReassessment(ctx context.Context, err error) {
+	switch {
+	case !p.reassess.Load() || ctx.Value(secondModelKey{}) != nil:
+		p.reassessRounds.Store(0)
+	case err == nil:
+		p.reassessRounds.Add(1)
+	}
 }
 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
@@ -621,6 +643,47 @@ func plannerSituationalWithMode(evs []TriggerEvent, look triggerLookup, data map
 	return env.intro() + renderTriggers(evs, env, look) + nodes + renderGraphOverviewWithMode(data, env, compact) + blindspots + block
 }
 
+// plannerDefaultTools is defaultTools with the confined Grep description
+// exposed to the planner, without the tools its role never allows. The planner's
+// file tools are rooted in the task's main directory, not the task root or worker
+// intent directories. Read, LS and Grep also open the task's spill directory.
+func plannerDefaultTools(base string) []actool.CoreTool {
+	tools := slices.DeleteFunc(defaultTools(base), func(tool actool.CoreTool) bool { return plannerNeverUses(tool.Name()) })
+	for _, tool := range tools {
+		if file, ok := tool.(*confinedFileTool); ok && file.Name() == "Grep" {
+			file.CoreTool = DecorateTool(file.CoreTool, confinedGrepDescription, nil)
+		}
+	}
+	return tools
+}
+
+// plannerSearchNotice adds the code-owned path guidance the editable planner
+// template may omit. It is conditional on the resolved tool list so disabling
+// Grep through the catalog does not advertise an unavailable tool.
+func plannerSearchNotice(body string, tools []actool.CoreTool) string {
+	if !hasResolvedTool(tools, "Grep") {
+		return ""
+	}
+	const scope = "Grep reaches only the current working directory (the task's main directory)"
+	var readers []string
+	for _, name := range []string{"get_worker_output", "get_worker_trace", "node_detail"} {
+		if hasResolvedTool(tools, name) {
+			readers = append(readers, name)
+		}
+	}
+	var history, shell string
+	if len(readers) > 0 {
+		history = "Available tools for worker results include " + strings.Join(readers, ", ") + "."
+	}
+	if hasResolvedTool(tools, "Bash") {
+		shell = "Prefer the confined Grep tool over Bash grep/rg. Before workers start, restrict Bash to limited initial probes. Do not use Bash after workers start."
+	}
+	return missingSearchHints(body,
+		searchHint{scope, scope + "."},
+		searchHint{text: `Use relative paths or "." here. ` + spillReadHint + ` The task root, worker intent directories and spill files of other tasks are out of scope.`},
+		searchHint{text: shell}, searchHint{text: history})
+}
+
 // plannerDefaultTmpl is the built-in EDITABLE body (section [A]) of the planner
 // prompt, seeded into agent_prompts. Goal is a {{.Goal}} template var; the
 // intermediate artifact output rules tail is code-owned (artifactSpec) and appended
@@ -699,7 +762,8 @@ func plannerSystem(goal, dataDir, workDir string) string {
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerGapChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + artifactSpec(workDir) +
+		" The /workspace/main directory is private to the planner and main agent. Worker file tools cannot access it or another worker's /workspace/i<N> directory; for files shared across intents or handed off between workers, place or reference them under ../shared/<file> (accessible to every worker's confined file tools and shell). Operator-uploaded task files under /workspace/main/uploads/<file> are readable by workers (read-only)." + sandboxDNSBlock() + noiseProfileBlock()
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -768,6 +832,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// runs in a detached goroutine so it never adds latency to this round.
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
+	tsx.setCTFMode(ctfModeFrom(ctx))
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
@@ -793,9 +858,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
-	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
+	// Domain tools + the basic default tool set (Read/LS/Glob/Grep/Bash).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultTools(p.workDir)...)
+	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), plannerDefaultTools(p.workDir)...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
@@ -808,7 +873,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
 	overview, compactView := plannerOverviewData(ctx, tsx)
-	situational := plannerSituationalWithMode(triggers, storeTriggerLookup(ts), overview, env, compactView)
+	_, reassess := overview["hypothesis_reassessment"]
+	p.reassess.Store(reassess)
+	situational := plannerSituationalWithMode(triggers, plannerLookup(ctx, ts, tools), overview, env, compactView)
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating
@@ -826,6 +893,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
+	// Here and not in the overview, so that the compact view and ctf mode keep it.
+	situational += deadEndsBlock(ts, env)
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	var passiveAll []PassiveSignalSummary
 	if p.passiveSignals != nil && taskID > 0 {
@@ -843,6 +912,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
+	sysBody += plannerSearchNotice(sysBody, tools)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
@@ -889,6 +959,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	applySecondModel(ctx, &opts)
 	p.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
@@ -957,7 +1028,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 						emit(db.Activity{
 							Worker:  "planner",
 							Kind:    "text",
-							Summary: fmt.Sprintf("Frontier completeness gate: %d blind spot(s) remained unresolved after retry and were marked stalled", len(newlyStalled)),
+							Summary: fmt.Sprintf("Frontier completeness gate: %d blind spot(s) remained unresolved and were marked stalled", len(newlyStalled)),
 							Detail:  formatFrontierGatePayload(newlyStalled),
 						})
 					}

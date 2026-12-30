@@ -13,7 +13,7 @@
 # ---------------------------------------------------------------- frontend ---
 # Pinned to the Node 22 line the CI/release workflows use. On the build platform
 # only; the frontend static export is architecture-independent.
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS web
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
 # GOTOOLCHAIN=local, so a floating 1.26 tag that lags go.mod fails the build;
 # bump this together with the go line in go.mod. The binary is CGO-free, so this
 # stage runs on the build platform and cross-compiles to $TARGETARCH without QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -72,7 +72,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 #
 # sqlmap has no release binaries: it is a shallow clone of a pinned tag, checked
 # against the expected commit, which is the same idea.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS tools
 ARG TARGETARCH
 ARG NUCLEI_VERSION=v3.11.1
 ARG NUCLEI_SHA256_AMD64=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
@@ -163,7 +163,7 @@ RUN set -eux; \
     test "$count" -gt 10000
 
 # ---------------------------------------------------------------- runtime ---
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 ARG TARGETARCH
 # Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -173,16 +173,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
       hashcat hydra john ncrack openssh-client ssh-audit sshpass \
     && rm -rf /var/lib/apt/lists/*
-# Python packages needed by agent-generated scripts
-RUN pip install --no-cache-dir --break-system-packages \
-      requests==2.32.3 \
-      beautifulsoup4==4.12.3 \
-      lxml==5.3.0 \
-      urllib3==2.2.3 \
-      pyyaml==6.0.2 \
-      jinja2==3.1.4 \
-      colorama==0.4.6 \
-      tqdm==4.67.1
+# Python packages needed by agent-generated scripts, installed from a fully
+# hashed lock (requirements-system.lock, 14 packages, generated for CPython 3.12).
+COPY requirements-system.lock /tmp/requirements-system.lock
+RUN pip install --no-cache-dir --break-system-packages --require-hashes -r /tmp/requirements-system.lock \
+    && rm -f /tmp/requirements-system.lock \
+    && python -c 'import requests, bs4, lxml, urllib3, yaml, jinja2, colorama, tqdm'
 # Node 22 from the official nodejs.org tarball: bookworm's apt nodejs is 18,
 # Playwright requires >=20, and 20 is end-of-life. 22 matches the CI and release
 # workflows. Verified against a digest pinned here rather than against the fetched
@@ -285,30 +281,62 @@ RUN set -eux; \
     ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
 
 
-# Preinstall Playwright MCP and CLI (globally) so no network download is needed at runtime.
+# Preinstall Playwright MCP, CLI, and browser manager into /opt/playwright from
+# the checked-in lockfile (docker/playwright/package-lock.json) and link their
+# CLIs into /usr/local/bin so no network download is needed at runtime.
 # @playwright/mcp: the seeded browser MCP runs the playwright-mcp binary directly.
 # `npx @playwright/mcp` is not used: it queries the npm registry on every start even
-# with the package installed globally.
+# with the package installed locally.
 # @playwright/cli: provides playwright-cli, verified with --help right after install.
-# Then install playwright (browser management) and preinstall chromium plus its system
-# dependencies via --with-deps. @playwright/mcp and @playwright/cli bundle their own
-# playwright-core, which can expect a different Chromium build than
-# playwright@PLAYWRIGHT_VERSION installs, so that build is installed as well (second
-# install line); without it neither can launch a browser. All three packages are
-# pinned; upgrade deliberately. Each pin must bundle Chromium 157.0.8103.50 or later
-# (the pins below all bundle 159.0.8154.6, Playwright revision 1255), and
-# server/playwright_pins_test.go refuses older ones.
+# Then preinstall chromium plus its system dependencies via --with-deps.
+# @playwright/mcp and @playwright/cli depend on their own playwright-core version,
+# which can expect a different Chromium build than playwright@PLAYWRIGHT_VERSION
+# installs, so that build is installed as well (second install line); without it
+# neither can launch a browser. All three packages are pinned; upgrade deliberately
+# (updating both the ARGs below and docker/playwright/package*.json together).
+# Each pin must bundle Chromium 157.0.8103.50 or later (the pins below all bundle
+# 159.0.8154.6, Playwright revision 1255), and server/playwright_pins_test.go
+# refuses older ones.
 ARG PLAYWRIGHT_MCP_VERSION=0.0.86
 ARG PLAYWRIGHT_CLI_VERSION=0.1.25
 ARG PLAYWRIGHT_VERSION=1.65.1
-# playwright-core's exports map hides cli.js from require.resolve, so run the
-# binary npm links for @playwright/mcp instead: it is the copy MCP actually
-# loads, and it installs the Chromium revision that copy expects.
-RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
-    && playwright-cli --help \
-    && playwright install --with-deps chromium \
-    && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
-    && rm -rf /var/lib/apt/lists/*
+COPY docker/playwright/package.json docker/playwright/package-lock.json /opt/playwright/
+# npm ci verifies every locked package (including transitive playwright-core)
+# against its SRI integrity digest without executing lifecycle scripts.
+# playwright-core's exports map hides cli.js from require.resolve, so invoke the
+# linked .bin/playwright-core binary instead: prefer the nested copy under
+# @playwright/mcp when present and otherwise use the hoisted top-level binary,
+# plus any distinct nested copy under @playwright/cli.
+RUN set -eux; \
+    npm ci --prefix /opt/playwright --omit=dev --ignore-scripts --no-audit --no-fund; \
+    for spec in \
+      "@playwright/mcp:${PLAYWRIGHT_MCP_VERSION}" \
+      "@playwright/cli:${PLAYWRIGHT_CLI_VERSION}" \
+      "playwright:${PLAYWRIGHT_VERSION}"; do \
+      pkg="${spec%%:*}"; want="${spec##*:}"; \
+      got="$(node -p "require('/opt/playwright/node_modules/${pkg}/package.json').version")"; \
+      if [ "${got}" != "${want}" ]; then \
+        echo "${pkg} version mismatch: package-lock installed ${got}, ARG wants ${want}" >&2; \
+        exit 1; \
+      fi; \
+    done; \
+    ln -sf /opt/playwright/node_modules/.bin/playwright /usr/local/bin/playwright; \
+    ln -sf /opt/playwright/node_modules/.bin/playwright-cli /usr/local/bin/playwright-cli; \
+    ln -sf /opt/playwright/node_modules/.bin/playwright-mcp /usr/local/bin/playwright-mcp; \
+    playwright --version; \
+    playwright-cli --help >/dev/null; \
+    playwright-mcp --help >/dev/null; \
+    playwright install --with-deps chromium; \
+    if [ -x /opt/playwright/node_modules/@playwright/mcp/node_modules/.bin/playwright-core ]; then \
+      /opt/playwright/node_modules/@playwright/mcp/node_modules/.bin/playwright-core install chromium; \
+    else \
+      /opt/playwright/node_modules/.bin/playwright-core install chromium; \
+    fi; \
+    if [ -x /opt/playwright/node_modules/@playwright/cli/node_modules/.bin/playwright-core ]; then \
+      /opt/playwright/node_modules/@playwright/cli/node_modules/.bin/playwright-core install chromium; \
+    fi; \
+    npm cache clean --force; \
+    rm -rf /var/lib/apt/lists/*
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.

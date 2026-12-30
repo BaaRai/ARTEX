@@ -4,12 +4,15 @@
 
 # ARTEX
 
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+
 **Uji penetrasi otonom yang menyimpan buktinya.**
 
 Keamanan ofensif multi-agent yang di-host sendiri. Planner mengeksplorasi, worker menjalankan tool sungguhan,
 dan setiap temuan tetap terikat pada aset dan lalu lintas HTTP yang membuktikannya.
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
+[![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
@@ -250,9 +253,10 @@ worker tetap terbatas pada intent yang diklaimnya.
   - Di popup, atur URL dan token ARTEX, lalu tekan **Start capture** pada tab yang sedang kamu
     jelajahi;
   - Gunakan situs seperti biasa; request/response teks dikirim berbatch ke `POST /api/traffic/ingest`
-    (terautentikasi). Body binary (gambar, font) dilewati, body dipotong pada 256 KiB,
-    batch dibatasi 50 entri;
-  - Tekan **Stop** setelah selesai. Semua tetap di traffic store lokalmu.
+    (terautentikasi) di server ARTEX yang dikonfigurasi. Body binary (gambar, font) dilewati,
+    body dipotong pada 256 KiB, batch dibatasi 50 entri;
+  - Request yang direkam dapat memuat data sesi. Rekam hanya tab yang dimaksud dan tekan
+    **Stop** setelah selesai, meskipun Traffic capture dinonaktifkan di pengaturan Sistem.
 
   </details>
 - **Browser bersama opt-in dengan live view dan take-over** (Function → Browser): nonaktif secara default
@@ -313,8 +317,11 @@ worker tetap terbatas pada intent yang diklaimnya.
   panggilan tool, bukan socket worker dalam sandbox, yang ditentukan oleh egress list sandbox. Setiap
   perubahan dicatat di riwayat aktivitas tugas beserta operator, alamat klien, dan pengaturan sebelum dan
   sesudahnya.
-- **Mode Turbo**: switch per tugas, nonaktif secara default, diatur saat pembuatan atau dari overview
-  tugas. Selama aktif, permintaan persetujuan tugas itu (persetujuan target dan intersepsi) diterima
+- **Mode Turbo**: switch per tugas, diatur saat pembuatan atau dari overview tugas. Secara default
+  aktif untuk tugas yang dibuat di web UI atau dengan `POST /api/tasks`; untuk meninjau permintaan
+  sendiri, nonaktifkan di formulir atau kirim `"turbo": false`. Pengecualiannya MCP server bawaan:
+  `artex_create_task` membiarkannya nonaktif kecuali panggilan mengirim `turbo: true`.
+  Selama aktif, permintaan persetujuan tugas itu (persetujuan target dan intersepsi) diterima
   otomatis alih-alih menunggu operator. Masing-masing melewati keputusan yang sama dengan klik operator
   dan dicatat dengan `decided_by: turbo`; persetujuan target mem-pin alamat untuk tugas, seperti klik,
   dan tidak membuat aturan atau pengecualian. Turbo bukan switch gerbang target: gerbang tetap aktif,
@@ -483,7 +490,7 @@ bawaan image yang digunakan.
 #### Stack Compose dari image siap pakai
 
 `docker-compose.ghcr.yml` menjalankan stack ARTEX + PostgreSQL yang sama dari image rilis, tanpa
-build dari checkout. Ia mem-pin `0.7.1` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
+build dari checkout. Ia mem-pin `0.7.2` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
 `.env.example` untuk instalasi awal:
 
 ```bash
@@ -512,8 +519,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` default-nya `0.7.1` di `docker-compose.ghcr.yml`; set ke tag yang lebih baru
-(misalnya `ARTEX_IMAGE_TAG=v0.7.2`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
+`ARTEX_IMAGE_TAG` default-nya `0.7.2` di `docker-compose.ghcr.yml`; set ke tag yang sudah terbit
+(misalnya `ARTEX_IMAGE_TAG=0.7.2`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
 Untuk skill kustom, salin ke direktori host dan tambahkan `- ./skills:/app/skills` ke volume
 `artex`, yang menimpa `/app/skills` bawaan.
 
@@ -595,7 +602,7 @@ Overlay opt-in menjalankan image `ghidra-headless-rest` yang dipin digest pada j
 `internal: true` yang terisolasi (tanpa port host, tanpa egress keluar, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) dan menempelkan `artex` ke `default` dan
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Tanpa overlay tidak ada yang berubah dan
-tool melaporkan bahwa layanan belum dikonfigurasi. Lihat [`docs/ghidra.md`](docs/ghidra.md) untuk
+agent tidak diberi tool ini. Lihat [`docs/ghidra.md`](docs/ghidra.md) untuk
 trust boundary, daftar tool, penggunaan resource dan troubleshooting.
 
 ### Opsi 3: binary siap pakai (Releases)
@@ -630,7 +637,7 @@ memeriksa versi Node di awal.
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
 ```
@@ -1046,7 +1053,7 @@ Contoh cron harian (03:20, crontab operator):
 > Upgrade mengganti program dan tidak pernah menyentuh data: volume Postgres `pgdata`, `./data`
 > (indeks lalu lintas, file tugas, transkrip), `./keys` (`jwt.key`, `secret.key`) dan `./skills`
 > dipertahankan. **Tidak perlu langkah database manual**: pada setiap start ARTEX menerapkan baseline
-> `schema.sql` bawaannya, lalu migration bernomor yang tertunda dari `db/migrations/`, berurutan, masing-masing
+> `schema.sql` bawaannya, lalu [migrasi yang tertunda](docs/ARCHITECTURE.md#database-migrations) sesuai urutan dependensi, masing-masing
 > dalam transaksinya sendiri. Restart binary baru adalah upgrade-nya. Backup `./data`, `keys/` dan
 > database sebelum upgrade.
 
@@ -1132,7 +1139,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 ```bash
 git pull
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # restart ./start.sh
 ```
@@ -1213,7 +1220,7 @@ flowchart TB
 | **server** | Routing `net/http`, auth JWT, SSE; `Manager` memiliki tugas, engine dan store DB |
 | **engine** | Satu `plannerLoop` + N goroutine worker per tugas; klaim intent, timeout/pause/drain |
 | **agent** | goals / planner / worker / mainagent; `ToolSet` mengekspos dua graf sebagai tool LLM |
-| **db** | Persistensi PostgreSQL (pgx); skema tertanam dan migration bernomor diterapkan saat startup |
+| **db** | Persistensi PostgreSQL (pgx); skema tertanam dan migrasi diterapkan saat startup |
 | **Supporting** | Proxy MITM perekam, gerbang persetujuan, pengayaan async, MCP/skill/memori/laporan |
 
 Untuk peta tingkat kode (alur eksekusi, trust boundary, keputusan) lihat

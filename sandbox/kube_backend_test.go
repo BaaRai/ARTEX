@@ -63,6 +63,7 @@ func TestNewKubernetesBackendValidation(t *testing.T) {
 }
 
 func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.ClusterCIDRs = []string{"10.42.0.0/16", "10.43.0.0/16"} })
 	b.cfg.Landlock = "" // Exercise the zero value even when the constructor sets a default.
@@ -260,6 +261,7 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 }
 
 func TestKubeScopeChangeRecreatesPods(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -301,6 +303,7 @@ func TestKubeScopeChangeRecreatesPods(t *testing.T) {
 }
 
 func TestKubeRefusesForeignService(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	h := kubeTaskHash("t1")
@@ -319,6 +322,7 @@ func TestKubeRefusesForeignService(t *testing.T) {
 }
 
 func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -379,10 +383,156 @@ func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
 	}
 }
 
+// kubeTaskPods returns the names of the proxy and worker pods in the fake API.
+func kubeTaskPods(f *fakeKubeAPI) (proxies, workers []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for name := range f.objs["pods"] {
+		if strings.HasPrefix(name, "artex-p-") {
+			proxies = append(proxies, name)
+		} else {
+			workers = append(workers, name)
+		}
+	}
+	return proxies, workers
+}
+
+// checkKubeSELinuxPods requires exactly one proxy and one worker pod, both with
+// level (or no seLinuxOptions when empty) on the pod and on the container, that
+// both are new or both are the old ones, and that the next exec keeps them.
+func checkKubeSELinuxPods(t *testing.T, f *fakeKubeAPI, b *KubernetesBackend, old *kubeTask, level string, wantReplace bool) {
+	t.Helper()
+	proxies, workers := kubeTaskPods(f)
+	if len(proxies) != 1 || len(workers) != 1 {
+		t.Fatalf("proxy pods %v, worker pods %v, want one of each", proxies, workers)
+	}
+	if replaced := proxies[0] != old.proxyPod; replaced != wantReplace {
+		t.Errorf("proxy pod replaced = %t, want %t", replaced, wantReplace)
+	}
+	if replaced := workers[0] != old.workerPod; replaced != wantReplace {
+		t.Errorf("worker pod replaced = %t, want %t", replaced, wantReplace)
+	}
+	for _, name := range []string{proxies[0], workers[0]} {
+		spec := dig(f.obj("pods", name), "spec")
+		for where, sc := range map[string]any{
+			"pod":       dig(spec, "securityContext"),
+			"container": dig(spec, "containers", 0, "securityContext"),
+		} {
+			se, ok := sc.(map[string]any)["seLinuxOptions"]
+			if level == "" && ok {
+				t.Errorf("%s: %s seLinuxOptions = %v, want none", name, where, se)
+			}
+			if level != "" && dig(se, "level") != level {
+				t.Errorf("%s: %s seLinuxOptions = %v, want level %q", name, where, se, level)
+			}
+		}
+	}
+	if ip := b.getTask(old.taskID).proxyIP; ip != old.proxyIP {
+		t.Errorf("proxy ClusterIP %s, want the kept %s", ip, old.proxyIP)
+	}
+	mark := len(f.opsSnapshot())
+	if _, err := b.Exec(context.Background(), old.taskID, execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	if ops := f.opsSnapshot()[mark:]; len(ops) != 0 {
+		t.Errorf("the next exec changed the task again: %v", ops)
+	}
+}
+
+// After a runner restart with another SELinux level, the adopted proxy and
+// worker pods keep the old MCS categories and lose the shared volume: both are
+// replaced. With the same level, or none, they are kept.
+func TestKubeSELinuxLevelChangeReplacesAdoptedPods(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, before, after string
+		wantReplace         bool
+	}{
+		{"enabled", "", "s0:c900,c901", true},
+		{"changed", "s0:c900,c901", "s0:c902,c903", true},
+		{"removed", "s0:c900,c901", "", true},
+		{"same level", "s0:c900,c901", "s0:c900,c901", false},
+		{"never set", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f, srv := newFakeKubeAPI(t)
+			first := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.SELinuxLevel = tc.before })
+			if _, err := first.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			old := first.getTask("t1")
+			// Without a level the hash is the plain scope's, so an upgrade from
+			// a runner that predates the setting keeps its pods.
+			if plain := sha256Hex(scopeFingerprint(nil, nil, nil)); (old.scopeHash == plain) != (tc.before == "") {
+				t.Errorf("scope hash with level %q = %s, plain scope %s", tc.before, old.scopeHash, plain)
+			}
+
+			second := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.SELinuxLevel = tc.after })
+			if n, err := second.Recover(ctx); err != nil || n != 1 {
+				t.Fatalf("Recover = %d, %v", n, err)
+			}
+			if _, err := second.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			checkKubeSELinuxPods(t, f, second, old, tc.after, tc.wantReplace)
+		})
+	}
+}
+
+// The scope hash is only an annotation: an adopted pod whose spec does not run
+// at the configured level is replaced even when the hash matches.
+func TestKubeRecoverChecksEffectiveSELinuxLevel(t *testing.T) {
+	t.Parallel()
+	const level = "s0:c900,c901"
+	other := map[string]any{"level": "s0:c1,c2"}
+	for _, tc := range []struct {
+		name  string
+		proxy bool // alter the proxy pod instead of the worker
+		alter func(podSec, ctrSec map[string]any)
+	}{
+		{"worker container level differs", false, func(_, c map[string]any) { c["seLinuxOptions"] = other }},
+		{"proxy container level differs", true, func(_, c map[string]any) { c["seLinuxOptions"] = other }},
+		{"worker without a level", false, func(p, c map[string]any) { delete(p, "seLinuxOptions"); delete(c, "seLinuxOptions") }},
+		{"container inherits another pod level", false, func(p, c map[string]any) { p["seLinuxOptions"] = other; delete(c, "seLinuxOptions") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f, srv := newFakeKubeAPI(t)
+			set := func(c *KubeConfig) { c.SELinuxLevel = level }
+			first := newTestKubeBackend(t, f, srv, set)
+			if _, err := first.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			old := first.getTask("t1")
+			name := old.workerPod
+			if tc.proxy {
+				name = old.proxyPod
+			}
+			spec := dig(f.obj("pods", name), "spec")
+			f.mu.Lock()
+			tc.alter(dig(spec, "securityContext").(map[string]any), dig(spec, "containers", 0, "securityContext").(map[string]any))
+			f.mu.Unlock()
+
+			second := newTestKubeBackend(t, f, srv, set)
+			if _, err := second.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := second.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			checkKubeSELinuxPods(t, f, second, old, level, true)
+		})
+	}
+}
+
 // A response carries the proxy Service's creation time as its revision: a
 // replacement Service, and so a new ClusterIP, gets a higher one, and a runner
 // that adopts the Service after a restart reports the same one.
 func TestKubeExecReportsProxyServiceRevision(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -425,6 +575,7 @@ func TestKubeExecReportsProxyServiceRevision(t *testing.T) {
 // server's clock stepped back) reports a lower revision, and the panel ignores
 // its address until a later one. This pins that documented limit.
 func TestKubeProxyRevisionAfterDeleteFollowsServiceCreation(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -448,6 +599,7 @@ func TestKubeProxyRevisionAfterDeleteFollowsServiceCreation(t *testing.T) {
 }
 
 func TestKubeDeleteCleansUntrackedTask(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err != nil {
@@ -464,6 +616,7 @@ func TestKubeDeleteCleansUntrackedTask(t *testing.T) {
 }
 
 func TestKubeExecRevalidatesAndIPv6Proxy(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -504,6 +657,7 @@ func TestKubeExecRevalidatesAndIPv6Proxy(t *testing.T) {
 }
 
 func TestKubeExecTimeoutKillsWorker(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -546,6 +700,7 @@ func TestKubeExecTimeoutKillsWorker(t *testing.T) {
 }
 
 func TestKubeStaleKillSparesNewWorker(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -592,8 +747,13 @@ func TestKubeStaleKillSparesNewWorker(t *testing.T) {
 }
 
 func TestKubeFailedSetupLeavesNothing(t *testing.T) {
+	t.Parallel()
+	if kubePodDeletePollInterval != 300*time.Millisecond {
+		t.Fatalf("kubePodDeletePollInterval = %v, want 300ms", kubePodDeletePollInterval)
+	}
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
+	b.podDeletePoll = 5 * time.Millisecond
 	f.podLinger = 2
 	f.podMode["artex-w-"+kubeTaskHash("t1")] = "pull-error"
 	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err == nil {
@@ -620,10 +780,46 @@ func TestKubeFailedSetupLeavesNothing(t *testing.T) {
 }
 
 func TestKubeQueuedExecDoesNotResurrectDeletedTask(t *testing.T) {
-	f, srv := newFakeKubeAPI(t)
-	b := newTestKubeBackend(t, f, srv)
+	t.Parallel()
+	testKubeQueuedExec(t, false)
+}
+
+func TestKubeQueuedExecDoesNotRestartStoppedHeavyTask(t *testing.T) {
+	t.Parallel()
+	testKubeQueuedExec(t, true)
+}
+
+func testKubeQueuedExec(t *testing.T, heavy bool) {
+	t.Helper()
+	f, _ := newFakeKubeAPI(t)
+	inDelete, releaseDelete := make(chan struct{}), make(chan struct{})
+	var holdDelete atomic.Bool
+	var parkOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseDelete) }) }
+	defer release()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if holdDelete.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/pods/") {
+			parkOnce.Do(func() {
+				close(inDelete)
+				select {
+				case <-releaseDelete:
+				case <-r.Context().Done():
+				}
+			})
+		}
+		f.serve(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.WorkerHeavyMemoryMiB = 6144 })
+	b.podDeletePoll = 5 * time.Millisecond
 	ctx := context.Background()
-	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+	req := execReq("true")
+	stop, remaining := b.Delete, 0
+	if heavy {
+		req.WorkerMemoryProfile = "heavy"
+		stop, remaining = b.Kill, 1 // preserve the proxy
+	}
+	if _, err := b.Exec(ctx, "t1", req); err != nil {
 		t.Fatal(err)
 	}
 	refs := func() int {
@@ -642,30 +838,41 @@ func TestKubeQueuedExecDoesNotResurrectDeletedTask(t *testing.T) {
 			}
 		}
 	}
-	// Deleted pods stay visible (terminating) for a while, so Delete holds the
-	// task lock long enough for an exec to queue behind it.
+	// Deleted pods stay visible (terminating) for a while, and we pause the
+	// first terminating poll so Exec deterministically queues behind the stop.
 	f.mu.Lock()
 	f.podLinger = 5
+	if heavy {
+		f.execFn = func(string, []string) (string, string, int) { return "", "survivors", 1 }
+	}
 	f.mu.Unlock()
+	holdDelete.Store(true)
 	delErr, execErr := make(chan error, 1), make(chan error, 1)
-	go func() { delErr <- b.Delete(ctx, "t1") }()
+	go func() { delErr <- stop(ctx, "t1") }()
+	select {
+	case <-inDelete:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not enter terminating pod poll")
+	}
 	waitRefs(1)
 	go func() {
-		_, err := b.Exec(ctx, "t1", execReq("true"))
+		_, err := b.Exec(ctx, "t1", req)
 		execErr <- err
 	}()
 	waitRefs(2)
+	holdDelete.Store(false)
+	release()
 	if err := <-delErr; err != nil {
 		t.Fatal(err)
 	}
-	if err := <-execErr; !errors.Is(err, ErrNotFound) || f.count("pods") != 0 {
-		t.Fatalf("exec queued behind Delete = %v, pods %d", err, f.count("pods"))
+	if err := <-execErr; !errors.Is(err, ErrNotFound) || f.count("pods") != remaining {
+		t.Fatalf("exec queued behind stop = %v, pods %d", err, f.count("pods"))
 	}
-	// A new exec after the Delete starts the task again.
+	// A new exec after the stop starts the task again.
 	f.mu.Lock()
-	f.podLinger = 0
+	f.podLinger, f.execFn = 0, nil
 	f.mu.Unlock()
-	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+	if _, err := b.Exec(ctx, "t1", req); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Delete(ctx, "t1"); err != nil {
@@ -677,6 +884,7 @@ func TestKubeQueuedExecDoesNotResurrectDeletedTask(t *testing.T) {
 }
 
 func TestKubeExecStreamErrorKillsWorker(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -699,6 +907,7 @@ func TestKubeExecStreamErrorKillsWorker(t *testing.T) {
 // An exec delayed at the API server while another exec replaces the worker
 // (scope change) must not run in the replacement before its probes passed.
 func TestKubeDelayedExecNeverLandsInReplacementWorker(t *testing.T) {
+	t.Parallel()
 	f, _ := newFakeKubeAPI(t)
 	release, parked, served := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -840,6 +1049,10 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 }
 
 func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
+	t.Parallel()
+	if kubeNetProbePollInterval != 500*time.Millisecond || kubePodReadyPollInterval != 500*time.Millisecond {
+		t.Fatalf("unexpected default kube poll intervals: net=%v ready=%v", kubeNetProbePollInterval, kubePodReadyPollInterval)
+	}
 	for _, tc := range []struct {
 		worker bool   // probe in the worker (else the proxy)
 		out    string // what the probe prints
@@ -852,21 +1065,25 @@ func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
 		{true, "artex-probe:error 127", "probe worker egress deny failed"},
 		{false, "", "probe proxy deny of the API server failed"},
 	} {
-		f, srv := newFakeKubeAPI(t)
-		b := newTestKubeBackend(t, f, srv)
-		b.cfg.PodReadyTimeout = time.Second
-		f.denyFn = func(_ string, argv []string) (string, string, int) {
-			if (argv[0] != "bash") == tc.worker {
-				return tc.out, "", 0
+		t.Run(tc.what, func(t *testing.T) {
+			t.Parallel()
+			f, srv := newFakeKubeAPI(t)
+			b := newTestKubeBackend(t, f, srv)
+			b.netProbePoll = 10 * time.Millisecond
+			b.cfg.PodReadyTimeout = 100 * time.Millisecond
+			f.denyFn = func(_ string, argv []string) (string, string, int) {
+				if (argv[0] != "bash") == tc.worker {
+					return tc.out, "", 0
+				}
+				return kubeProbeBlocked, "", 0
 			}
-			return kubeProbeBlocked, "", 0
-		}
-		if _, err := b.Exec(context.Background(), "t1", execReq("true")); err == nil || !strings.Contains(err.Error(), tc.what) {
-			t.Fatalf("%s: err = %v", tc.what, err)
-		}
-		if f.count("pods")+f.count("networkpolicies") != 0 {
-			t.Fatalf("%s: objects left after failed probe", tc.what)
-		}
+			if _, err := b.Exec(context.Background(), "t1", execReq("true")); err == nil || !strings.Contains(err.Error(), tc.what) {
+				t.Fatalf("%s: err = %v", tc.what, err)
+			}
+			if f.count("pods")+f.count("networkpolicies") != 0 {
+				t.Fatalf("%s: objects left after failed probe", tc.what)
+			}
+		})
 	}
 }
 
@@ -875,6 +1092,7 @@ func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
 // enforce the policy is a failed command (exit 126 with the diagnostic), not a
 // runner outage that would pause the task.
 func TestKubeProbePolicyRefusalIsACommandFailure(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
 	b.cfg.PodReadyTimeout = 30 * time.Second
@@ -921,6 +1139,7 @@ func containsString(list []string, want string) bool {
 // start, so neither may be retried until the readiness timeout and blamed on the
 // network policy.
 func TestKubeProbeFailsFastOnImageIncompatibility(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		code   int
@@ -947,6 +1166,7 @@ func TestKubeProbeFailsFastOnImageIncompatibility(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f, srv := newFakeKubeAPI(t)
 			b := newTestKubeBackend(t, f, srv)
 			b.cfg.PodReadyTimeout = 30 * time.Second
@@ -979,6 +1199,7 @@ func TestKubeProbeFailsFastOnImageIncompatibility(t *testing.T) {
 // successful command, so a later ordinary failure that mentions the wrapper must
 // not be classified as an incompatible image.
 func TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures(t *testing.T) {
+	t.Parallel()
 	const degraded = "artex-exec-wrap: WARNING: landlock policy not applied (landlock: not supported by this kernel); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.\n"
 	for _, tc := range []struct {
 		name   string
@@ -990,10 +1211,12 @@ func TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures(t *testing.T) {
 		{"unrelated exec failure", 126, degraded + "bash: /usr/local/bin/helper: cannot execute\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f, srv := newFakeKubeAPI(t)
 			b := newTestKubeBackend(t, f, srv)
-			// Long enough for the 500ms retry to happen at least once.
-			b.cfg.PodReadyTimeout = 2 * time.Second
+			// Long enough for multiple probe retries to happen reliably under -race.
+			b.netProbePoll = 10 * time.Millisecond
+			b.cfg.PodReadyTimeout = 150 * time.Millisecond
 			f.execFn = func(pod string, _ []string) (string, string, int) {
 				if strings.HasPrefix(pod, "artex-w") {
 					return "", tc.stderr, tc.code
@@ -1023,6 +1246,7 @@ func TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures(t *testing.T) {
 // the HTTP boundary the panel uses: 200 with exit 126, not a 500 that
 // IsUnavailable would turn into a paused task.
 func TestRunnerClientReportsKubePolicyRefusalAsCommandFailure(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
 	b.cfg.PodReadyTimeout = 30 * time.Second
@@ -1053,9 +1277,11 @@ func TestRunnerClientReportsKubePolicyRefusalAsCommandFailure(t *testing.T) {
 // same thing, and a transient one must be retried rather than reported as an
 // incompatible image.
 func TestKubeProbeRetriesTransientWrapperStartupFailures(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
-	b.cfg.PodReadyTimeout = 2 * time.Second
+	b.netProbePoll = 10 * time.Millisecond
+	b.cfg.PodReadyTimeout = 150 * time.Millisecond
 	f.execFn = func(pod string, _ []string) (string, string, int) {
 		if strings.HasPrefix(pod, "artex-w") {
 			return "", "fork/exec /usr/local/bin/artex-exec-wrap: resource temporarily unavailable", 127
@@ -1084,6 +1310,7 @@ func TestKubeProbeRetriesTransientWrapperStartupFailures(t *testing.T) {
 // infrastructure outage and must not be reported to the panel as a plain exit
 // 126 command result, which would hide it from the runner-availability logic.
 func TestKubePolicyRefusalWithCleanupFailureIsAnOutage(t *testing.T) {
+	t.Parallel()
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
 	b.cfg.PodReadyTimeout = 30 * time.Second
@@ -1109,5 +1336,60 @@ func TestKubePolicyRefusalWithCleanupFailureIsAnOutage(t *testing.T) {
 	}
 	if errors.Is(err, ErrWorkerPolicy) {
 		t.Fatalf("a cleanup failure must not be classified as a policy refusal: %v", err)
+	}
+	if err := b.Kill(t.Context(), "t1"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("cleanup failure with a remaining worker reported a safe stop: %v", err)
+	}
+	f.mu.Lock()
+	clear(f.failDelete)
+	f.mu.Unlock()
+	if err := b.Kill(t.Context(), "t1"); err != nil || f.count("pods") != 0 || b.getTask("t1") != nil {
+		t.Fatalf("cleanup did not recover after the API returned: %v", err)
+	}
+}
+
+func TestKubeEmptyTokenAfterPodListDoesNotRecordPendingCreate(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	tokenPath := b.cfg.TokenPath
+
+	// The pod inventory succeeds, then the token disappears before the pod POST.
+	f.afterPodList = func() {
+		if err := os.WriteFile(tokenPath, nil, 0o600); err != nil {
+			t.Errorf("empty service-account token: %v", err)
+		}
+	}
+
+	_, err := b.Exec(context.Background(), "t1", execReq("true"))
+	if !errors.Is(err, errKubeTokenEmpty) || !errors.Is(err, ErrDockerUnavailable) {
+		t.Fatalf("Exec with empty token = %v", err)
+	}
+	kt := b.getTask("t1")
+	if kt == nil || !kt.cleanupPending {
+		t.Fatalf("task after failed setup = %+v, want cleanup pending", kt)
+	}
+	if kt.pendingPod != nil {
+		t.Fatalf("pre-send token failure recorded pending pod: %+v", kt.pendingPod)
+	}
+	if f.count("pods") != 0 {
+		t.Fatalf("pod POST was sent despite empty token: %d pods", f.count("pods"))
+	}
+
+	// Restore credentials, clean up the policies/service created before the
+	// pod-list check, and verify a fresh attempt can create and use the task.
+	if err := os.WriteFile(tokenPath, []byte(f.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Delete(context.Background(), "t1"); err != nil {
+		t.Fatalf("cleanup after restoring token: %v", err)
+	}
+	if f.count("services")+f.count("networkpolicies")+f.count("pods") != 0 {
+		t.Fatalf("objects remain after cleanup: %v", f.opsSnapshot())
+	}
+	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err != nil {
+		t.Fatalf("retry after cleanup: %v", err)
+	}
+	if b.WorkerCount() != 1 || f.count("pods") != 2 {
+		t.Fatalf("retry did not create task: workers=%d pods=%d", b.WorkerCount(), f.count("pods"))
 	}
 }

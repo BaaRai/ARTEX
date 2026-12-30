@@ -16,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
@@ -72,9 +71,8 @@ func startNaiveWAFServer(t *testing.T, keyword string) *wafTestServer {
 
 func (s *wafTestServer) handle(conn net.Conn) {
 	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	data, err := io.ReadAll(conn)
-	if err != nil || len(data) == 0 {
+	data := readSent(conn)
+	if len(data) == 0 {
 		return
 	}
 	headEnd := bytes.Index(data, []byte("\r\n\r\n"))
@@ -228,6 +226,7 @@ func wafTestCompiledMap(t *testing.T, req WAFDifferentialRequest) map[string]WAF
 }
 
 func TestCompileWAFDifferentialFormVariantsBoundedAndDeterministic(t *testing.T) {
+	t.Parallel()
 	const blockedBody = "q=UNION+SELECT&x=1"
 	const benignBody = "q=hello&x=1"
 	blocked := RawHTTPRequest{
@@ -368,6 +367,7 @@ func TestCompileWAFDifferentialFormVariantsBoundedAndDeterministic(t *testing.T)
 }
 
 func TestCompileWAFDifferentialJSONUnicodeAndMultipartVariants(t *testing.T) {
+	t.Parallel()
 	blockedJSON := `{"q":"UNION SELECT","safe":"ok","nested":{"cmd":"cat /etc/passwd"}}`
 	benignJSON := `{"q":"hello","safe":"ok","nested":{"cmd":"ls"}}`
 	req := WAFDifferentialRequest{
@@ -448,6 +448,7 @@ func TestCompileWAFDifferentialJSONUnicodeAndMultipartVariants(t *testing.T) {
 }
 
 func TestWAFDifferentialBypassesNaiveWAFWithPinnedDialAndSendCheck(t *testing.T) {
+	t.Parallel()
 	srv := startNaiveWAFServer(t, "UNION+SELECT")
 	baseline := RawHTTPRequest{
 		Method: "POST", URL: "http://" + srv.addr + "/search",
@@ -537,6 +538,7 @@ func TestWAFDifferentialBypassesNaiveWAFWithPinnedDialAndSendCheck(t *testing.T)
 }
 
 func TestWAFDifferentialJSONBypass(t *testing.T) {
+	t.Parallel()
 	srv := startNaiveWAFServer(t, "UNION SELECT")
 	baseline := RawHTTPRequest{
 		Method: "POST", URL: "http://" + srv.addr + "/api/item",
@@ -583,6 +585,7 @@ func TestWAFDifferentialJSONBypass(t *testing.T) {
 }
 
 func TestWAFDifferentialSendCheckFailureStopsRemainingVariants(t *testing.T) {
+	t.Parallel()
 	srv := startNaiveWAFServer(t, "UNION+SELECT")
 	baseline := RawHTTPRequest{
 		Method: "POST", URL: "http://" + srv.addr + "/search",
@@ -631,6 +634,7 @@ func TestWAFDifferentialSendCheckFailureStopsRemainingVariants(t *testing.T) {
 }
 
 func TestWAFDifferentialPreservesBlockedProbeSendCheckOnVariants(t *testing.T) {
+	t.Parallel()
 	srv := startNaiveWAFServer(t, "UNION+SELECT")
 	var checks atomic.Int32
 	baseline := RawHTTPRequest{
@@ -672,6 +676,7 @@ func TestWAFDifferentialPreservesBlockedProbeSendCheckOnVariants(t *testing.T) {
 }
 
 func TestWAFDifferentialRequiresBlockedProbe403Or406(t *testing.T) {
+	t.Parallel()
 	srv := startNaiveWAFServer(t, "NEVER-BLOCKED")
 	var dials atomic.Int32
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
