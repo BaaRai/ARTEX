@@ -1348,7 +1348,6 @@ func TestKubePolicyRefusalWithCleanupFailureIsAnOutage(t *testing.T) {
 	}
 }
 
-
 func TestKubeEmptyTokenAfterPodListDoesNotRecordPendingCreate(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
@@ -1378,7 +1377,7 @@ func TestKubeEmptyTokenAfterPodListDoesNotRecordPendingCreate(t *testing.T) {
 
 	// Restore credentials, clean up the policies/service created before the
 	// pod-list check, and verify a fresh attempt can create and use the task.
-	if err := os.WriteFile(tokenPath, []byte(f.token+"\\n"), 0o600); err != nil {
+	if err := os.WriteFile(tokenPath, []byte(f.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Delete(context.Background(), "t1"); err != nil {
