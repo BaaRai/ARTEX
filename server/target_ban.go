@@ -235,7 +235,7 @@ func (e *Engine) taskHosts(t *Task) taskHosts {
 // added for an asset counts only when they cover it.
 func (th *taskHosts) addScope(rows []db.TaskScope) {
 	for _, r := range rows {
-		if r.Source != "auto" && (r.Domain != "" || r.Net != "") {
+		if r.Source != "auto" && r.Source != "declined" && (r.Domain != "" || r.Net != "") {
 			th.scope = append(th.scope, r)
 		}
 	}

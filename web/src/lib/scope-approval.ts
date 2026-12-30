@@ -651,8 +651,15 @@ export function pendingScopeApprovals(
 ): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approvedPorts = new Map<string, Set<number>>();
+  const approvedDomains: { kind: string; domain: string; port: number }[] = [];
+  const declinedDomains: { kind: string; domain: string; port: number }[] = [];
   const grants: ScopeNetworkGrant[] = [];
   for (const row of rows) {
+    // A decline on this task suppresses the prompt for the target (and, for a
+    // root_domain, everything under it) even if an agent re-adds it.
+    if (row.task_id === ownTaskID && row.source === "declined" && row.domain) {
+      declinedDomains.push({ kind: row.kind, domain: row.domain.toLowerCase(), port: normalizeScopePort(row.port) });
+    }
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
@@ -663,6 +670,9 @@ export function pendingScopeApprovals(
       approvedPorts.set(baseKey, ports);
     }
     ports.add(normalizeScopePort(target.port));
+    if ((row.kind === "root_domain" || row.kind === "subdomain" || row.kind === "exact_host") && row.domain) {
+      approvedDomains.push({ kind: row.kind, domain: row.domain.toLowerCase(), port: normalizeScopePort(row.port) });
+    }
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
     const grant = enforceableGrant(row.net ?? "");
     if (grant !== null) grants.push({ net: grant, port: normalizeScopePort(row.port) });
@@ -675,7 +685,7 @@ export function pendingScopeApprovals(
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
   for (const row of rows) {
-    if (row.approved_by_operator === true) continue;
+    if (row.approved_by_operator === true || row.source === "declined") continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const port = normalizeScopePort(target.port);
@@ -683,7 +693,22 @@ export function pendingScopeApprovals(
     const key = scopeTargetKey(target.kind, target.value, port);
     const grantedPorts = approvedPorts.get(baseKey);
     const coveredByExact = grantedPorts !== undefined && (grantedPorts.has(0) || grantedPorts.has(port));
-    if (coveredByExact || scopeGrantCovers(grants, row) || seen.has(key)) continue;
+    const domain = row.domain?.toLowerCase();
+    const domainCovered =
+      domain !== undefined &&
+      approvedDomains.some(
+        (g) =>
+          scopePortCovers(g.port, port) &&
+          (g.domain === domain || (g.kind === "root_domain" && domain.endsWith(`.${g.domain}`))),
+      );
+    const declinedCovered =
+      domain !== undefined &&
+      declinedDomains.some(
+        (d) =>
+          scopePortCovers(d.port, port) &&
+          (d.domain === domain || (d.kind === "root_domain" && domain.endsWith(`.${d.domain}`))),
+      );
+    if (coveredByExact || domainCovered || declinedCovered || scopeGrantCovers(grants, row) || seen.has(key)) continue;
     seen.add(key);
     const label = formatScopeRowLabel(row) || formatScopeHostPort(target.value, port);
     pending.push({
