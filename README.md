@@ -1016,22 +1016,33 @@ server {
     server_name your.domain.com;
     # ssl_certificate / ssl_certificate_key ...
 
+    # Shared by the UI and API locations.
+    # 512 MiB combined file limit plus 1 MiB of multipart metadata.
+    client_max_body_size 513m;
+    proxy_request_buffering off;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    # SSE essentials: buffering off, long timeouts, HTTP/1.1
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+
     location / {
-        # 512 MiB combined file limit plus 1 MiB of multipart metadata.
-        client_max_body_size 513m;
-        proxy_request_buffering off;
-
+        # Optional extra gate for the UI; uncomment both after creating the password file.
+        # auth_basic "ARTEX console";
+        # auth_basic_user_file /etc/nginx/artex.htpasswd;
         proxy_pass http://127.0.0.1:8787;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
 
-        # SSE essentials: buffering off, long timeouts, HTTP/1.1
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
+    location /api/ {
+        # Keep ARTEX's Bearer authentication even if nginx Basic Auth is inherited.
+        auth_basic off;
+        proxy_pass http://127.0.0.1:8787;
     }
 }
 ```
@@ -1060,6 +1071,20 @@ referrer policy and a `frame-ancestors 'self'` CSP; console documents additional
 known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
+
+**Optional HTTP Basic Auth for the UI**: if nginx requires Basic Auth on `/api/`, it rejects the
+console's `Authorization: Bearer <token>` header with `401`. The console treats the `401` as an
+expired session and redirects to `/login` in a loop. Enable `auth_basic` only in `location /` as
+shown above. The sibling `location /api/` explicitly disables nginx Basic Auth, not ARTEX session
+authentication. ARTEX still requires a Bearer token on protected API routes, including SSE.
+
+This example does not restrict API access by client IP. To add a network-level restriction, configure
+an IP allowlist yourself (for example, with nginx `allow`/`deny` rules or a firewall), or use a VPN or
+mutual TLS. ARTEX does not configure an inbound IP allowlist. `ARTEX_TRUSTED_PROXIES` only controls
+which peers ARTEX trusts for forwarded headers: `X-Forwarded-For` for client IP resolution and
+`X-Forwarded-Proto` for forwarded protocol detection. When the connection to ARTEX is plain HTTP,
+ARTEX treats the request as HTTPS and sends `Strict-Transport-Security` only if a trusted proxy
+supplies `X-Forwarded-Proto: https` (see `server/security_headers.go`).
 
 **Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
 origins (for example `https://console.example.com`) to let a control plane show the console in an
