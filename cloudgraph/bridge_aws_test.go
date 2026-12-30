@@ -1,6 +1,7 @@
 package cloudgraph
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +117,59 @@ func TestEKSModes(t *testing.T) {
 		}
 		if slices.Contains(g.notes, eksNoteCreator) != tt.creator {
 			t.Errorf("%s: notes %q", tt.mode, g.notes)
+		}
+	}
+}
+
+// Where a cluster reads both, an access entry stands for its principal alone: the ConfigMap counts
+// only for principals without one. That needs an entry which is certainly one of this cluster.
+func TestEKSEntryReplacesMapping(t *testing.T) {
+	const both, mine = "API_AND_CONFIG_MAP", "arn:aws:eks:eu-test-1:111122223333:access-entry/prod/role/111122223333/ops/1a2b"
+	other := strings.Replace(mine, "eu-test-1", "eu-test-2", 1)
+	ops, away := awsARN("role/team/ops"), "arn:aws:iam::444455556666:"
+	for _, tt := range []struct {
+		name, mode string
+		mapped     string // the principal in the ConfigMap
+		entry      awsEntry
+		twin       bool // a second cluster with this name
+		want       string
+	}{
+		{"an entry", both, ops, awsEntry{Principal: ops, ARN: mine}, false, ""},
+		{"an entry from the list", both, ops, awsEntry{Principal: ops}, false, ""},
+		{"a role without its path", both, awsARN("role/ops"), awsEntry{Principal: ops, ARN: mine}, false, ""},
+		{"a session of the role", both, "arn:aws:sts::111122223333:assumed-role/ops/x", awsEntry{Principal: ops}, false, ""},
+		{"a role of another account without its path", both, away + "role/ops", awsEntry{Principal: away + "role/team/ops"}, false, ""},
+		{"a user of another account", both, away + "user/dana", awsEntry{Principal: away + "user/dana"}, false, ""},
+		{"an entry of nodes", both, ops, awsEntry{Principal: ops, Type: "EC2_LINUX"}, false, ""},
+		{"the same name in another account", both, away + "role/ops", awsEntry{Principal: ops}, false, awsStatic},
+		{"a user with the name of the role", both, away + "user/ops", awsEntry{Principal: away + "role/ops"}, false, awsStatic},
+		{"another role", both, ops, awsEntry{Principal: awsARN("role/dev")}, false, awsStatic},
+		{"two clusters with one name", both, ops, awsEntry{Principal: ops, ARN: mine}, true, awsConditional},
+		{"an entry of another cluster with this name", both, ops, awsEntry{Principal: ops, ARN: other}, false, awsConditional},
+		{"entries of several clusters", both, ops, awsEntry{Principal: ops, ARN: mine, Several: true}, false, awsConditional},
+		{"only the ConfigMap is read", "CONFIG_MAP", ops, awsEntry{Principal: ops, ARN: mine}, false, awsStatic},
+		{"the mode is not known", "", ops, awsEntry{Principal: ops, ARN: mine}, false, awsConditional},
+		{"the ConfigMap is not read", "API", ops, awsEntry{Principal: ops, ARN: mine}, false, ""},
+	} {
+		a := bridgeNew(t, tt.mode, awsWorld{"role/team/ops": awsRoleOf(awsDoc(awsTrustHome)), "role/dev": awsRoleOf(awsDoc(awsTrustHome))})
+		a.put(kindKubeNode, kubeNode{Provider: eksTestHost}, "n1") // this tells two clusters apart
+		if tt.twin {
+			awsKeep(t, a.c, kindAWSCluster, map[string]awsCluster{eksTestTwin: {Name: "prod", Mode: both}})
+		}
+		a.put(kindKubeCluster, kubeCluster{Mappings: []kubeMapped{{Principal: tt.mapped, User: "old", Groups: []string{"system:masters"}}}})
+		tt.entry.User = "new"
+		eksTestEntry(t, a.c, tt.entry)
+		g, from := graphOf(t, a.c), tt.mapped
+		if from == awsARN("role/ops") || strings.Contains(from, "assumed-role") {
+			from = ops
+		}
+		bridgeCheck(t, tt.name, g, [4]string{from, eksMapped.name, "k8s:prod:user:old", tt.want}, [4]string{from, eksMapped.name, "k8s:prod:group:system:masters", tt.want})
+		if reaches(g, from, bridgeAdmin) != (tt.want != "") {
+			t.Errorf("%s: reaches the administrator: %t", tt.name, tt.want == "")
+		}
+		// What is open names the entry.
+		if named := strings.Contains(bridgeGrounds(g, from, eksMapped.name, "k8s:prod:user:old"), "no access entry of its own for "+tt.entry.Principal); named != (tt.want == awsConditional && tt.mode != "") {
+			t.Errorf("%s: %s", tt.name, bridgeGrounds(g, from, eksMapped.name, "k8s:prod:user:old"))
 		}
 	}
 }
@@ -483,6 +537,64 @@ func TestEKSMetadataAndNetworkPolicy(t *testing.T) {
 	a.put(kindKubeNetwork, kubeNetwork{Pods: kubeSelector{}, Egress: true}, "shop", "none")
 	pod := a.workload(kubeWorkload{Kind: "Pod", Name: "p", Live: true, Node: "n1"})
 	awsWant(t, graphOf(t, a.c), pod, eksMetadata.name, awsARN("role/node"), awsConditional)
+}
+
+// The pods of a DaemonSet get the role of their own node, and not the one of another node.
+func TestEKSMetadataOfEachPod(t *testing.T) {
+	const other = "arn:aws:ec2:eu-test-1:111122223333:instance/i-0123456789abcdef1"
+	a := kubeNew(t)
+	awsWorld{
+		"role/first": awsRoleOf(awsDoc("Allow sts:AssumeRole to Service:ec2.amazonaws.com")), "role/second": awsRoleOf(awsDoc("Allow sts:AssumeRole to Service:ec2.amazonaws.com")),
+	}.in(t, awsHome, a.c)
+	awsKeep(t, a.c, kindAWSResource, map[string]awsResource{
+		eksTestNode: {Name: "n1", State: "running", Tokens: "optional", Roles: []string{awsARN("role/first")}},
+		other:       {Name: "n2", State: "running", Tokens: "optional", Roles: []string{awsARN("role/second")}},
+	})
+	a.put(kindKubeNode, kubeNode{Provider: eksTestHost}, "n1")
+	a.put(kindKubeNode, kubeNode{Provider: "aws:///eu-test-1a/i-0123456789abcdef1"}, "n2")
+	agent := a.workload(kubeWorkload{Kind: "DaemonSet", Name: "agent"})
+	one := a.workload(kubeWorkload{Kind: "Pod", Name: "agent-a", Owner: "DaemonSet/agent", Live: true, Node: "n1"})
+	two := a.workload(kubeWorkload{Kind: "Pod", Name: "agent-b", Owner: "DaemonSet/agent", Live: true, Node: "n2"})
+	a.grant("shop", "exec-a", kubeAlice, kubeRules("create", "", "pods/exec", "agent-a"))
+	a.grant("shop", "exec-b", "User:bob", kubeRules("create", "", "pods/exec", "agent-b"))
+	g, first, second := graphOf(t, a.c), awsARN("role/first"), awsARN("role/second")
+	bridgeCheck(t, "each pod", g, [4]string{one, eksMetadata.name, first, awsStatic}, [4]string{one, eksMetadata.name, second, ""},
+		[4]string{two, eksMetadata.name, second, awsStatic}, [4]string{two, eksMetadata.name, first, ""})
+	for from, want := range map[string][2]bool{agent: {true, true}, "k8s:prod:user:alice": {true, false}, "k8s:prod:user:bob": {false, true}} {
+		if got := [2]bool{reaches(g, from, first), reaches(g, from, second)}; got != want {
+			t.Errorf("%s reaches the roles: %v, want %v", from, got, want)
+		}
+	}
+	if got := bridgeExposed(g, &eksNodeRole); got != "prod: role first | prod: role second" {
+		t.Errorf("shown: %q", got)
+	}
+}
+
+// What a workload does not get is one blocked step, not one for each of its pods.
+func TestEKSBlockedOfPods(t *testing.T) {
+	a := kubeNew(t)
+	awsWorld{"role/node": awsAdmin("Allow sts:AssumeRole to Service:ec2.amazonaws.com")}.in(t, awsHome, a.c)
+	awsKeep(t, a.c, kindAWSResource, map[string]awsResource{eksTestNode: {Name: "n", State: "running", Tokens: "required", Hops: 1, Roles: []string{awsARN("role/node")}}})
+	a.put(kindKubeNode, kubeNode{Provider: eksTestHost}, "n1")
+	for _, name := range []string{"web-a", "web-b", "web-c", "db-a", "db-b"} {
+		a.workload(kubeWorkload{Kind: "Pod", Name: name, Owner: "ReplicaSet/" + name[:len(name)-2], Live: true, Node: "n1"})
+	}
+	g, ctx := graphOf(t, a.c), context.Background()
+	if v, err := g.Node(ctx, "shop/web", "out", "", 0); err != nil || v.BlockedTotal != 1 || len(v.Blocked) != 1 || v.Blocked[0].From != "pod shop/web-a (prod)" {
+		t.Errorf("the node of a workload: %v, %d blocked steps: %+v", err, v.BlockedTotal, v.Blocked)
+	}
+	if s, err := g.Surface(ctx); err != nil || s.BlockedTotal != 2 {
+		t.Errorf("the summary: %v, %d blocked steps", err, s.BlockedTotal)
+	}
+	for want, from := range [][]string{1: {"shop/web"}, 2: {"shop/web", "shop/db"}, 3: {"shop/web-a", "shop/web-b", "shop/db"}} {
+		if from == nil {
+			continue
+		}
+		p, err := g.Paths(ctx, Query{From: from})
+		if err != nil || p.BlockedTotal != want || len(p.Blocked) != want {
+			t.Errorf("%v: %v, %d blocked steps: %+v", from, err, p.BlockedTotal, p.Blocked)
+		}
+	}
 }
 
 // When it is not certain which cluster an export is of, nothing that rests on it is certain.

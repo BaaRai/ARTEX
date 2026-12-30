@@ -254,7 +254,11 @@ the metadata service answers pods: on EC2 without a session token or with more t
 hop, on GKE without workload identity for the node, on AKS unless the cluster keeps pods
 away from it. Into the cluster lead access entries with their policies, the `aws-auth`
 ConfigMap, the right to create entries or to give the own entry another policy, and the
-rights that Google Cloud and Azure give in clusters. Whoever controls a cluster reaches
+rights that Google Cloud and Azure give in clusters. Where an EKS cluster reads access
+entries and the ConfigMap, the entry of a principal counts instead of its mapping. A deny
+assignment takes only the rights in an AKS cluster that it is about, and the others of the same
+role assignment stay. One on a single namespace makes such a right in the whole cluster
+`conditional`. Whoever controls a cluster reaches
 the identities of its workloads and nodes. For these ways ingest the exports of both
 sides, and give `cluster` the name, ARN or resource ID that the exports of the cloud
 have for it. Without it only the nodes of an AKS cluster settle which one it is, by their
@@ -262,7 +266,11 @@ resource group. Otherwise the only one that fits the nodes, the `aws-auth` Confi
 annotations of the service accounts is taken, with an open point. When none or more than
 one fits, `not_assessed` says that ways between them can be missing.
 
-A cloud wants a token of the service account that is made for it. Impersonation, a token in
+A cloud wants a token of the service account that is made for it. When an identity accepts
+tokens for several audiences, or through several providers, each one counts with its own
+conditions, and a pod leads there with a token for one that is accepted. When the exports of AWS
+do not have the audiences of the identity provider, one that the trust policy does not name
+exactly is `conditional`. Impersonation, a token in
 a Secret and the token that a pod gets for the API server are none, so they give the rights
 of the account in the cluster and not its identity in the cloud. An account that has such an
 identity therefore appears twice: the second one is `service account shop/web at the API

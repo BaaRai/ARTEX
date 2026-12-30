@@ -1,6 +1,7 @@
 package cloudgraph
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -261,6 +262,173 @@ func TestAKSRights(t *testing.T) {
 	checkBridge(t, g, bridgeWant{azS("ana"), right(0), kubeClassID(kubeControl, ""), ""})
 	if !reaches(g, azS("ana"), kubeAdminOf) {
 		t.Error("the administrator does not reach the cluster")
+	}
+}
+
+// A right that is denied hides none of the others. The control of every object includes them, a
+// new pod has the Secrets of its namespace, and a program in a running pod has not.
+func TestAKSRightsOfOneAssignment(t *testing.T) {
+	const (
+		data             = "Microsoft.ContainerService/managedClusters/"
+		all              = data + "rbac.authorization.k8s.io/clusterrolebindings/write"
+		space            = aksTestID + "/namespaces/web"
+		start, exec, get = data + "pods/write", data + "pods/exec/action", data + "secrets/read"
+		condition        = "@Request[x] StringEquals 'y'"
+	)
+	bind := []string{data + "rbac.authorization.k8s.io/rolebindings/write", data + "rbac.authorization.k8s.io/clusterroles/bind/action"}
+	some := func(more ...string) []string { return append(more, start, exec, get) }
+	deny := func(d azureDeny, actions ...string) azureDeny {
+		d.Name, d.Blocks = "lock", []azureBlock{{DataActions: actions}}
+		if d.Scope == "" {
+			d.Scope = aksTestID
+		}
+		if d.Principals == nil {
+			d.Principals = []string{azureEveryone}
+		}
+		return d
+	}
+	const s, c = azStatic, azConditional
+	for _, tt := range []struct {
+		name, scope, condition string
+		actions                []string
+		denies                 []azureDeny
+		whole                  bool      // reaches the administrator of the cluster
+		want                   [4]string // control, new pods, pods, Secrets
+		lead                   [4]string // the same of a member of the group
+	}{
+		{name: "everything", scope: aksTestID, actions: some(all), whole: true},
+		{name: "the whole cluster is denied", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{}, all)}, want: [4]string{"", "", s, ""}},
+		{name: "it may be denied", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{Scope: azGroup}, all)}, whole: true, want: [4]string{"", "", s, ""}},
+		{name: "all of it may be denied", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{Scope: azGroup}, "*")}, whole: true},
+		{name: "another cluster is denied", scope: aksTestID, actions: some(all), denies: []azureDeny{deny(azureDeny{Scope: aksTestID + "2"}, all)}, whole: true},
+		{name: "each for itself", scope: space, actions: some(), want: [4]string{"", s, s, s}},
+		{name: "new pods are denied", scope: space, actions: some(), denies: []azureDeny{deny(azureDeny{}, start)}, want: [4]string{"", "", s, s}},
+		{name: "new pods may be denied", scope: space, actions: some(), denies: []azureDeny{deny(azureDeny{Scope: azGroup}, start)}, want: [4]string{"", c, s, s}},
+		{name: "pods and Secrets", scope: space, actions: []string{exec, get}, want: [4]string{"", "", s, s}},
+		{name: "roles in the namespace", scope: space, actions: some(bind...), want: [4]string{s, "", "", ""}},
+		{name: "roles in the namespace are denied", scope: space, actions: some(bind...), denies: []azureDeny{deny(azureDeny{}, bind[0])}, want: [4]string{"", s, s, s}},
+		{name: "roles in the namespace may be denied", scope: space, actions: some(bind...), denies: []azureDeny{deny(azureDeny{Scope: azGroup}, bind...)}, want: [4]string{c, s, s, s}},
+		{name: "one of the others is denied", scope: space, actions: some(), denies: []azureDeny{deny(azureDeny{}, exec)}, want: [4]string{"", s, "", s}},
+		{name: "what the control includes is denied", scope: space, actions: some(bind...), denies: []azureDeny{deny(azureDeny{}, exec)}, want: [4]string{s, "", "", ""}},
+		{name: "one condition for all", scope: space, condition: condition, actions: some(bind...), want: [4]string{c, "", "", ""}},
+		{name: "a member is left out", scope: space, actions: some(bind...), denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, bind...)}, want: [4]string{"", s, s, s}, lead: [4]string{s, "", "", ""}},
+		{name: "one namespace is denied", scope: aksTestID, actions: some(), denies: []azureDeny{deny(azureDeny{Scope: space}, exec)}, want: [4]string{"", s, c, s}},
+		{name: "one namespace is denied to somebody else", scope: aksTestID, actions: some(), denies: []azureDeny{deny(azureDeny{Scope: space, Principals: []string{"dana"}}, exec)}, want: [4]string{"", s, s, s}},
+		{name: "roles are denied in one namespace", scope: aksTestID, actions: some(bind...), denies: []azureDeny{deny(azureDeny{Scope: space}, bind...)}, want: [4]string{c, s, s, s}},
+		{name: "a member is left out, but not in one namespace", scope: aksTestID, actions: []string{exec, get}, denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, "*"), deny(azureDeny{Scope: space}, exec)}, lead: [4]string{"", "", c, s}},
+		{name: "a member is left out, and one namespace is denied to another one", scope: aksTestID, actions: []string{exec}, denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, exec), deny(azureDeny{Except: []string{"ana"}}, get), deny(azureDeny{Scope: space, Principals: []string{"ana"}}, exec)}, lead: [4]string{"", "", s, ""}},
+		{name: "roles are denied but to a member, and the rest may be denied", scope: aksTestID, actions: append(bind, exec), denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, bind...), deny(azureDeny{Scope: space}, bind...), deny(azureDeny{Scope: azGroup}, exec)}, want: [4]string{"", "", c, ""}, lead: [4]string{c, "", "", ""}},
+		{name: "it may be denied, and one namespace is", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{Scope: azGroup}, all), deny(azureDeny{Scope: space}, exec)}, whole: true, want: [4]string{"", "", c, ""}},
+		{name: "the whole cluster may be denied, and a member is left out of the rest", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{Scope: azGroup}, all), deny(azureDeny{Except: []string{"lead"}}, exec)}, whole: true, lead: [4]string{"", "", s, ""}},
+		{name: "the cluster without its namespaces is denied", scope: aksTestID, actions: some(all), denies: []azureDeny{deny(azureDeny{OnlyHere: true}, "*")}, want: [4]string{"", s, s, s}},
+		{name: "the cluster without its namespaces is denied, and roles can be bound", scope: aksTestID, actions: some(bind...), denies: []azureDeny{deny(azureDeny{OnlyHere: true}, "*")}, want: [4]string{s, "", "", ""}},
+		{name: "roles in the namespace itself are denied", scope: space, actions: some(bind...), denies: []azureDeny{deny(azureDeny{Scope: space, OnlyHere: true}, bind...)}, want: [4]string{"", s, s, s}},
+		{name: "a member is left out of all", scope: space, actions: []string{exec, get}, denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, "*")}, lead: [4]string{"", "", s, s}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := aksNew(t, func(c *azureCluster) { c.AzureRBAC = true })
+			a.kubeAt.put(kindKubeSpace, kubeSpace{}, "web")
+			a.group("team", "lead", "ana")
+			a.role("custom", azureBlock{DataActions: tt.actions})
+			a.azureTest.grant("team", "custom", tt.scope, tt.condition)
+			for _, d := range tt.denies {
+				a.deny(d)
+			}
+			g, in := bridged(t, a.c, aksTestID, true), ""
+			if tt.scope == space {
+				in = "web"
+			}
+			for i, right := range aksRights {
+				to := kubeClassID(right.to, in)
+				checkBridge(t, g, bridgeWant{azS("team"), right.way.kind.name, to, tt.want[i]}, bridgeWant{azS("lead"), right.way.kind.name, to, tt.lead[i]}, bridgeWant{azS("ana"), right.way.kind.name, to, ""})
+			}
+			if got := reaches(g, azS("ana"), kubeAdminOf); got != tt.whole {
+				t.Errorf("reaches the administrator: %t", got)
+			}
+		})
+	}
+}
+
+// What is open names only a namespace whose deny assignment is about the right.
+func TestAKSNamespaceWithOtherDeny(t *testing.T) {
+	const data = "Microsoft.ContainerService/managedClusters/"
+	exec := &aksRights[2].way.kind
+	for _, tt := range []struct {
+		action string
+		want   bool
+	}{{"pods/exec/action", true}, {"secrets/read", false}} {
+		a := aksNew(t, func(c *azureCluster) { c.AzureRBAC = true })
+		a.kubeAt.put(kindKubeSpace, kubeSpace{}, "web")
+		a.role("custom", azureBlock{DataActions: []string{data + "pods/exec/action"}})
+		a.azureTest.grant("ana", "custom", aksTestID)
+		for scope, action := range map[string]string{azGroup: "pods/exec/action", aksTestID + "/namespaces/web": tt.action} {
+			a.deny(azureDeny{Scope: scope, Principals: []string{azureEveryone}, Blocks: []azureBlock{{DataActions: []string{data + action}}}})
+		}
+		got := bridgeGrounds(bridged(t, a.c, aksTestID, true), azS("ana"), exec.name, kubeClassID(kubePods, ""))
+		if strings.Contains(got, "such as web") != tt.want || !strings.Contains(got, "platform") {
+			t.Errorf("%s: %s", tt.action, got)
+		}
+	}
+}
+
+// Who may give roles in the subscription has the cluster, unless a deny assignment is for it. Then
+// what the same role allows inside counts too.
+func TestAKSRightsOfAnAdministrator(t *testing.T) {
+	const data = "Microsoft.ContainerService/managedClusters/"
+	for _, denied := range []bool{false, true} {
+		a := aksNew(t, func(c *azureCluster) { c.AzureRBAC = true })
+		a.subject("ana", azureUser)
+		a.role("custom", azureBlock{Actions: []string{"*"}, DataActions: []string{data + "pods/exec/action"}})
+		a.azureTest.grant("ana", "custom", azSub)
+		want := ""
+		if denied {
+			a.deny(azureDeny{Scope: aksTestID, Principals: []string{azureEveryone}, Blocks: []azureBlock{{Actions: []string{"*"}}}})
+			want = azStatic
+		}
+		checkBridge(t, bridged(t, a.c, aksTestID, true), bridgeWant{azS("ana"), aksRights[2].way.kind.name, kubeClassID(kubePods, ""), want})
+	}
+}
+
+// The token of an administrator is in a Secret that no pod uses: running programs in pods does not
+// read it, and the right to do that does not hide the one that does.
+func TestAKSSecretNextToPods(t *testing.T) {
+	const data = "Microsoft.ContainerService/managedClusters/"
+	for _, tt := range []struct {
+		actions []string
+		want    bool
+	}{{[]string{data + "secrets/read"}, true}, {[]string{data + "pods/exec/action"}, false}, {[]string{data + "pods/exec/action", data + "secrets/read"}, true}} {
+		a := aksNew(t, func(c *azureCluster) { c.AzureRBAC = true })
+		a.subject("ana", azureUser)
+		a.kubeAt.put(kindKubeSpace, kubeSpace{}, "web")
+		a.kubeAt.put(kindKubeSecret, kubeSecret{Account: "root"}, "web", "root-token")
+		a.account("web", "root")
+		a.kubeAt.grant("", "root", "ServiceAccount:web/root", kubeRules("*", "*", "*"))
+		a.pod("p", "")
+		a.role("custom", azureBlock{DataActions: tt.actions})
+		a.azureTest.grant("ana", "custom", aksTestID+"/namespaces/web")
+		if g := bridged(t, a.c, aksTestID, true); reaches(g, azS("ana"), kubeAdminOf) != tt.want {
+			t.Errorf("%q: %q", tt.actions, edgeList(g))
+		}
+	}
+}
+
+// A new pod has the Secrets of its namespace too, but an admission policy can forbid it. The right
+// to read them stays next to that, and it is the shorter way.
+func TestAKSSecretNextToNewPods(t *testing.T) {
+	const data = "Microsoft.ContainerService/managedClusters/"
+	for _, policies := range []bool{false, true} {
+		a := aksNew(t, func(c *azureCluster) { c.AzureRBAC = true })
+		a.subject("ana", azureUser)
+		a.kubeAt.put(kindKubeCluster, kubeCluster{Seen: []string{"ServiceAccount"}, Admission: policies})
+		a.kubeAt.put(kindKubeSpace, kubeSpace{Enforce: "restricted"}, "web")
+		a.kubeAt.put(kindKubeSecret, kubeSecret{Account: "front"}, "web", "front-token")
+		a.kubeAt.grant("", "all", "ServiceAccount:web/front", kubeRules("*", "*", "*"))
+		a.role("custom", azureBlock{DataActions: []string{data + "pods/write", data + "secrets/read"}})
+		a.azureTest.grant("ana", "custom", aksTestID+"/namespaces/web")
+		p, err := bridged(t, a.c, aksTestID, true).Paths(context.Background(), Query{From: []string{azS("ana")}, Complete: true, Limit: 1})
+		if err != nil || len(p.Paths) != 1 || p.Paths[0].Status != azStatic || len(p.Paths[0].Steps) != 2 {
+			t.Errorf("policies %v: %v, %q", policies, err, written(p))
+		}
 	}
 }
 

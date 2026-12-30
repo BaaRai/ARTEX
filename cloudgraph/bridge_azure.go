@@ -29,7 +29,9 @@ var (
 const aksNeedsServer = "The API server can be reached over the network."
 
 // aksRights are data actions with which Azure RBAC gives rights inside a cluster or a
-// namespace of it, the strongest first. All of them together are a way of the Azure part.
+// namespace of it. All of them together are a way of the Azure part. The first one includes the
+// others, and none of these includes another one: an admission policy can forbid a new pod, and a
+// program in a pod that runs has only the Secrets that the pod uses.
 var aksRights = []struct {
 	to  kubeClass
 	way *azureWay
@@ -70,6 +72,7 @@ type aks struct {
 	cluster *azureCluster
 	because int32
 	usual   []nodeUse // of a node that the Azure exports do not have
+	locked  []string  // namespaces with a deny assignment of their own
 }
 
 // bridgeAKS links the control of the cluster, its nodes, its pods and its users. Without
@@ -226,6 +229,11 @@ func (x *aks) people() {
 // rights links who has rights inside the cluster through Azure RBAC. A namespace is a scope
 // below the cluster there.
 func (x *aks) rights() {
+	for _, space := range x.k.spaces {
+		if len(x.v.bans[x.id+"/namespaces/"+space]) > 0 {
+			x.locked = append(x.locked, space)
+		}
+	}
 	for at, sure := range x.v.over(x.id) {
 		for _, h := range x.v.grants[at] {
 			below := int32(0)
@@ -244,17 +252,50 @@ func (x *aks) rights() {
 }
 
 func (x *aks) right(h *azureHeld, scope, space string, below int32) {
-	if !x.spend(8) || h.admin {
+	if !x.spend(8) || h.admin && len(x.v.clusters[x.id].bans) == 0 { // an administrator has the cluster unless a deny is about it
 		return
 	}
+	left := func(w *azureWay, below bool) answer { // of a right that the assignment allows, after the denies
+		ban, _ := x.v.denied(h.Principal, w, scope, below)
+		return ban.not()
+	}
+	whole := no
 	for _, w := range azureWays[azureAKS] {
-		if a, _ := x.v.allows(h, w); a != no && w.data && space == "" { // it has the whole cluster
-			return
+		if a, _ := x.v.allows(h, w); a != no && w.data && space == "" {
+			whole = max(whole, min(a, left(w, false)))
 		}
 	}
 	for _, right := range aksRights {
-		if a, _ := x.v.allows(h, right.way); a != no && x.v.give(h, h.Principal, right.way, scope, false, x.k.class(right.to, space), below, x.because) != no {
-			return
+		a, _ := x.v.allows(h, right.way)
+		if a == no {
+			continue
+		}
+		a = min(a, left(right.way, space == "")) // of the whole cluster it is used in the namespaces
+		// One that is only open hides neither one that is certain nor who is left out of a deny.
+		if whole == yes || a != no && whole >= a {
+			continue
+		}
+		but := int32(0)
+		if space == "" {
+			whom := []string{h.Principal}
+			if a == no { // who is left out of that deny has the right
+				whom = slices.DeleteFunc(x.v.spared(h.Principal, scope), func(who string) bool {
+					ban, _ := x.v.denied(who, right.way, scope, true)
+					return ban == yes
+				})
+			}
+			for _, one := range x.locked {
+				if slices.ContainsFunc(x.v.bans[scope+"/namespaces/"+one], func(d *azureBan) bool {
+					return x.spend(1) && x.v.forbids(d, right.way) != no && slices.ContainsFunc(whom, func(who string) bool { return x.v.banned(d, who) != no })
+				}) {
+					a, but = min(a, unknown), x.open("the namespace is none of those where a deny assignment takes this right away, such as "+one)
+					break
+				}
+			}
+		}
+		x.v.give(h, h.Principal, right.way, scope, space == "", x.k.class(right.to, space), below, but, x.because)
+		if right.to == kubeControl {
+			whole = max(whole, a)
 		}
 	}
 }

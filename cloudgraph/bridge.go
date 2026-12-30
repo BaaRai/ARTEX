@@ -457,7 +457,16 @@ type bridge struct {
 	exists map[kubeObject]bool     // the same
 	trusts map[int32][]*crossTrust // of single accounts, by their node
 	wide   map[string][]*crossTrust
+	same   map[crossPlace][]*crossTrust
 	mounts map[[2]string]int32 // see mounted
+	told   map[crossPlace]bool // see tell
+}
+
+// crossPlace is an identity and the service accounts that it is about. By it, same has the trusts
+// of a single account in one identity, of which there are few.
+type crossPlace struct {
+	to    int32
+	place string
 }
 
 // crossTrust is an identity of a cloud that accepts tokens of a service account.
@@ -473,7 +482,7 @@ type crossTrust struct {
 func newBridge(k *kube, link clusterLink) *bridge {
 	x := &bridge{
 		kube: k, link: link, names: map[string][]string{}, exists: map[kubeObject]bool{},
-		trusts: map[int32][]*crossTrust{}, wide: map[string][]*crossTrust{}, mounts: map[[2]string]int32{},
+		trusts: map[int32][]*crossTrust{}, wide: map[string][]*crossTrust{}, same: map[crossPlace][]*crossTrust{}, mounts: map[[2]string]int32{}, told: map[crossPlace]bool{},
 	}
 	for o := range k.accounts { // also those for which the graph had no room
 		x.exists[o] = true
@@ -507,6 +516,14 @@ func (k *kube) listed(space string) bool {
 	return k.seen("ServiceAccount") && (len(k.about.Spaces) != 1 || k.about.Spaces[0] == space)
 }
 
+// tell makes one exposure of an identity, not one for each audience or issuer that it accepts.
+func (x *bridge) tell(what *exposure, to int32, place string) {
+	if at := (crossPlace{to, place}); !x.told[at] {
+		x.told[at] = true
+		x.expose(what, place+" of "+x.name+": "+x.nodes[to].name)
+	}
+}
+
 // trust adds the edges to an identity that accepts tokens of an account, of every account of
 // a namespace when name is empty, or of the whole cluster when space is empty too.
 func (x *bridge) trust(space, name string, t crossTrust) {
@@ -518,19 +535,31 @@ func (x *bridge) trust(space, name string, t crossTrust) {
 	}
 	t.grounds = append(slices.Clip(t.grounds), x.link.because)
 	place := space + "/" + cmp.Or(name, "*")
+	at := crossPlace{t.to, place}
 	_, there := x.enforce[space]
 	there = space == "" || there && (name == "" || x.exists[kubeObject{space: space, name: name}])
-	n := int32(-1)
+	n, has := int32(-1), false
+	doubt := func(t *crossTrust) bool {
+		return slices.ContainsFunc(t.grounds, func(g int32) bool { return x.grounds[g].open && g != x.link.because })
+	}
 	if there && name != "" {
 		n = x.account(space, name).node
-		if slices.ContainsFunc(x.trusts[n], func(o *crossTrust) bool { return x.spend(1) && o.to == t.to && o.kind == t.kind }) {
-			return // the one for which the account asks comes first
+		for _, o := range x.same[at] {
+			switch {
+			case !x.spend(1):
+				return
+			case o.kind != t.kind:
+			case slices.Equal(o.audiences, t.audiences) && slices.Equal(o.grounds, t.grounds):
+				return // the one for which the account asks comes first
+			case doubt(&t) || !doubt(o): // it leads there as surely
+				has = true
+			}
 		}
 	}
 	if !there && x.listed(space) {
-		x.expose(&crossGhost, place+" of "+x.name+": "+x.nodes[t.to].name)
+		x.tell(&crossGhost, t.to, place)
 	}
-	if !there || !t.asked {
+	if !there || !t.asked && !has {
 		// They can create the account, and ask for any token of it.
 		x.edge(x.admin, t.to, t.kind, false, t.grounds...)
 		x.edge(x.find(x.classID(kubeControl, space)), t.to, t.kind, false, t.grounds...)
@@ -543,7 +572,7 @@ func (x *bridge) trust(space, name string, t crossTrust) {
 		open = x.open("somebody can start a pod with the service account or issue a token for it: no pod gets one for " + t.audiences[0] + " by itself")
 	}
 	if name != "" {
-		x.trusts[n] = append(x.trusts[n], &t)
+		x.trusts[n], x.same[at] = append(x.trusts[n], &t), append(x.same[at], &t)
 		x.edge(n, t.to, t.kind, false, append(slices.Clip(t.grounds), open)...)
 		return
 	}
@@ -551,11 +580,13 @@ func (x *bridge) trust(space, name string, t crossTrust) {
 	if space != "" {
 		group += ":" + space
 	}
-	if !slices.ContainsFunc(t.grounds, func(g int32) bool { return x.grounds[g].open && g != x.link.because }) {
-		x.expose(&crossEveryone, strings.TrimPrefix(place, "/")+" of "+x.name+": "+x.nodes[t.to].name)
+	if !doubt(&t) {
+		x.tell(&crossEveryone, t.to, strings.TrimPrefix(place, "/"))
 	}
 	x.wide[space] = append(x.wide[space], &t)
-	x.edge(x.group(group).node, t.to, t.kind, false, append(slices.Clip(t.grounds), open)...)
+	for _, n := range x.having(x.group(group)) {
+		x.edge(n, t.to, t.kind, false, append(slices.Clip(t.grounds), open)...)
+	}
 }
 
 // pods links what runs with the identities whose tokens it has. Its token for the API server
@@ -797,8 +828,15 @@ func (x *bridge) awsTokens(issuers map[string]bool) {
 	if issuer == "" {
 		return
 	}
+	var mounted []string // audiences of the tokens in pods
+	for i := range x.runs {
+		if x.spend(1) {
+			mounted = append(mounted, x.runs[i].audiences...)
+		}
+	}
+	mounted = union(mounted)
 	for _, role := range v.tokens[issuer] {
-		x.awsRole(role)
+		x.awsRole(role, mounted)
 	}
 }
 
@@ -829,13 +867,27 @@ func (x *bridge) accepts(role *awsSubject, issuer, space, name, audience string)
 }
 
 // awsRole finds the service accounts whose tokens a role accepts. It asks the trust policy only
-// about those that its own conditions name.
-func (x *bridge) awsRole(role *awsSubject) {
+// about those that its own conditions name. When the exports do not say which audiences the
+// identity provider takes, those in mounted can be among them.
+func (x *bridge) awsRole(role *awsSubject, mounted []string) {
 	issuer := x.link.issuer
 	key := strings.ToLower(issuer)
 	outside := "aws:token:" + issuer
 	x.inside(x.find(outside))
-	audiences, wanted, but := []string{awsAudience}, []string(nil), int32(0)
+	wild := func(s string) bool { return strings.ContainsAny(s, "*?") }
+	listed := x.audiences(role, issuer)
+	known := len(listed) > 0
+	if !known {
+		listed = mounted
+	}
+	named, audiences, wanted, but := []string{awsAudience}, []string(nil), []string(nil), int32(0)
+	ask := func(audience string) { // whoever asks for a token chooses its audience
+		if wild(audience) {
+			audiences = append(audiences, audience) // stands for those that it admits
+		} else {
+			named = append(named, audience)
+		}
+	}
 	for _, r := range role.trust {
 		if !r.about.has(awsDoToken) {
 			continue
@@ -843,7 +895,17 @@ func (x *bridge) awsRole(role *awsSubject) {
 		if slices.ContainsFunc(r.tests, func(t awsTest) bool { return t.key == key+":sub" && t.not != r.Deny }) {
 			but = x.open("the trust policy of the role " + role.name + " excludes some subjects: check that the service account is none of them")
 		}
-		if r.Deny {
+		if r.Deny { // of everybody else: whom it leaves out is worth a question
+			for _, t := range r.tests {
+				switch {
+				case t.not && t.key == key+":sub":
+					wanted = append(wanted, t.Values...)
+				case t.not && t.key == key+":aud":
+					for _, audience := range t.Values {
+						ask(audience)
+					}
+				}
+			}
 			continue
 		}
 		subjects, _ := awsClaims(r, key+":sub")
@@ -851,38 +913,64 @@ func (x *bridge) awsRole(role *awsSubject) {
 			x.inside(x.find(outside + ":" + c.value))
 			wanted = append(wanted, c.value)
 		}
-		values, _ := awsClaims(r, key+":aud")
-		for _, c := range values { // whoever asks for a token chooses its audience
-			if !strings.ContainsAny(c.value, "*?") {
-				audiences = append(audiences, c.value)
+		values, limited := awsClaims(r, key+":aud")
+		for _, c := range values {
+			ask(c.value)
+		}
+		for _, audience := range listed {
+			if !limited || slices.ContainsFunc(values, func(c awsClaim) bool { return x.like(strings.ToLower(c.value), strings.ToLower(audience)) }) {
+				audiences = append(audiences, audience)
 			}
 		}
 	}
-	give := func(space, name string) bool {
-		for _, audience := range audiences {
-			accepted, grounds := x.accepts(role, issuer, cmp.Or(space, crossNobody), cmp.Or(name, crossNobody), audience)
-			if accepted == no {
+	audiences = slices.DeleteFunc(union(audiences, named...), func(a string) bool { return known && !slices.Contains(listed, a) })
+	rank := func(a string) int { // of two that are alike the usual one is shown, or one that the policy names
+		switch {
+		case a == awsAudience:
+			return 0
+		case slices.Contains(named, a):
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(audiences, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
+	// give asks about each audience by itself, because each has its own conditions. wider says how
+	// surely the role accepts it from more accounts than these: only a surer answer is new.
+	give := func(space, name string, wider []answer) []answer {
+		out := slices.Clone(wider)
+		for i, audience := range audiences {
+			if out[i] == yes {
 				continue
 			}
-			if name == "" {
-				grounds = append(grounds, but)
+			accepted, grounds := x.accepts(role, issuer, cmp.Or(space, crossNobody), cmp.Or(name, crossNobody), audience)
+			if name == "" && but != 0 {
+				accepted, grounds = min(accepted, unknown), append(grounds, but)
 			}
-			x.trust(space, name, crossTrust{to: role.node, kind: &crossRole, audiences: []string{audience}, grounds: grounds})
-			return true
+			if !known && !slices.Contains(named, audience) {
+				accepted, grounds = min(accepted, unknown), append(grounds, x.open("the identity provider "+issuer+" in account "+role.account+" lists the audience "+audience))
+			}
+			if accepted > out[i] {
+				out[i] = accepted
+				x.trust(space, name, crossTrust{to: role.node, kind: &crossRole, audiences: []string{audience}, grounds: grounds})
+			}
 		}
-		return false
+		return out
 	}
-	if give("", "") {
+	done := func(all []answer) bool { return !slices.ContainsFunc(all, func(a answer) bool { return a != yes }) }
+	every := give("", "", make([]answer, len(audiences)))
+	if done(every) {
 		return
 	}
-	wild := func(s string) bool { return strings.ContainsAny(s, "*?") }
-	whole, single := map[string]bool{}, map[kubeObject]bool{}
+	whole, single := map[string][]answer{}, map[kubeObject]bool{} // of a namespace, and the accounts to ask about
 	for _, subject := range union(wanted) {
 		if !wild(subject) {
 			if space, name, ok := crossSubject(strings.ToLower(subject)); ok {
 				single[kubeObject{space: space, name: name}] = true
 			}
 			continue
+		}
+		if !slices.Contains(every, no) && x.like(subject, kubeRobot+crossNobody+":"+crossNobody) {
+			continue // it is about every account, which was asked
 		}
 		spaces := x.spaces
 		if space, _, ok := crossSubject(subject); ok && !wild(space) {
@@ -892,10 +980,11 @@ func (x *bridge) awsRole(role *awsSubject) {
 			if !x.spend(1) {
 				return
 			}
-			if x.like(subject, kubeRobot+space+":"+crossNobody) && !whole[space] {
-				whole[space] = give(space, "")
+			all := x.like(subject, kubeRobot+space+":"+crossNobody)
+			if all && whole[space] == nil {
+				whole[space] = give(space, "", every)
 			}
-			if whole[space] {
+			if got := whole[space]; got != nil && (done(got) || all && !slices.Contains(got, no)) {
 				continue
 			}
 			for _, name := range x.names[space] {
@@ -906,10 +995,22 @@ func (x *bridge) awsRole(role *awsSubject) {
 		}
 	}
 	for _, o := range slices.SortedFunc(maps.Keys(single), compareObjects) {
-		if !whole[o.space] {
-			give(o.space, o.name)
+		wider := whole[o.space]
+		if wider == nil {
+			wider = every
+		}
+		give(o.space, o.name, wider)
+	}
+}
+
+// audiences gives those that the identity provider for an issuer lists in the account of a role.
+func (x *bridge) audiences(role *awsSubject, issuer string) (out []string) {
+	for arn, i := range x.awsView.issuers {
+		if p, _ := awsParts(arn); x.spend(1) && p[4] == role.account && strings.TrimPrefix(i.URL, "https://") == issuer {
+			out = append(out, i.Audiences...)
 		}
 	}
+	return union(out)
 }
 
 // azureTokens links the identities of Azure with a federated credential for the cluster.

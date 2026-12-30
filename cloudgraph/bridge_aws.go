@@ -127,7 +127,7 @@ func (e *eksExports) access(k *kube, id string, because int32) {
 		e.edge(r.from, k.admin, &eksRights, r.verified, append(slices.Clip(r.grounds), because)...)
 	}
 	if c.Mode != "API" {
-		e.mappings(k, c.Mode, because)
+		e.mappings(k, id, because)
 		e.note(eksNoteCreator)
 	}
 	if c.Mode == "CONFIG_MAP" {
@@ -281,19 +281,48 @@ func (k *kube) asShipped(policy, role, space string) int32 {
 	return p.node
 }
 
-// mappings links the principals of the ConfigMap aws-auth. mode is the authentication mode of
-// the cluster, when it is known.
-func (e *eksExports) mappings(k *kube, mode string, because int32) {
-	read := int32(0)
-	if mode == "" && len(k.about.Mappings) > 0 {
+// mappings links the principals of the ConfigMap aws-auth. id is the managed cluster, when it is
+// known. One that reads access entries as well does not look at the ConfigMap for a principal
+// that has an entry.
+func (e *eksExports) mappings(k *kube, id string, because int32) {
+	c, read := e.view.clusters[id], int32(0)
+	if c.Mode == "" && len(k.about.Mappings) > 0 {
 		read = k.awsAuth()
+	}
+	entries := map[string]awsEntry{}
+	if c.Mode == "API_AND_CONFIG_MAP" && len(k.about.Mappings) > 0 {
+		for _, x := range e.entries[c.Name] {
+			if !e.spend(1) {
+				return
+			}
+			entries[e.who(x.Principal)] = x
+		}
 	}
 	for _, m := range k.about.Mappings {
 		if !e.spend(1 + len(m.Groups)) {
 			return
 		}
-		e.signIn(k, e.principal(m.Principal), &eksMapped, m.User, m.Groups, e.ground("aws-auth maps "+m.Principal), read, because)
+		instead := int32(0)
+		if x, ok := entries[e.who(m.Principal)]; ok {
+			if e.meant(id, x) == 0 && !e.grounds[because].open {
+				continue
+			}
+			instead = e.open("the cluster " + id + " has no access entry of its own for " + x.Principal + ", which would count instead of the mapping")
+		}
+		e.signIn(k, e.principal(m.Principal), &eksMapped, m.User, m.Groups, e.ground("aws-auth maps "+m.Principal), read, instead, because)
 	}
+}
+
+// who names a principal so that a role with its path and without it, as in aws-auth, is the same.
+func (e *eksExports) who(arn string) string {
+	if s := e.view.find(arn); s != nil {
+		arn = s.arn
+	}
+	if kind := identityKind(arn); kind != "" {
+		p, _ := awsParts(arn)
+		return awsName(p[4], kind, arn)
+	}
+	return arn
 }
 
 // signIn links an IAM principal with what it is in the cluster.
@@ -305,10 +334,11 @@ func (e *eksExports) signIn(k *kube, from int32, kind *kind, user string, groups
 	if user != "" {
 		who = k.user(user)
 	}
-	e.edge(from, who.node, kind, false, grounds...)
-	for _, g := range groups {
-		e.edge(from, k.group(g).node, kind, false, grounds...)
+	var in []*kubePrincipal
+	for _, name := range groups {
+		in = append(in, k.group(name))
 	}
+	k.signIn(from, kind, who, in, grounds...)
 }
 
 // principal gives the node of an IAM principal that a cluster names, also of one that is not in

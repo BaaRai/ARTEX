@@ -1078,16 +1078,21 @@ func (v *azureView) give(h *azureHeld, who string, w *azureWay, scope string, be
 		add(who, by)
 		return min(a, ban.not())
 	}
-	if pair := [2]int32{v.principal(who), to}; v.worthy[to] && !v.noted[pair] && len(v.noted) < maxBlocked {
-		v.noted[pair] = true
-		v.block(pair[0], to, &w.kind, by)
-	}
+	v.taken(who, w, to, by)
 	for _, one := range v.spared(who, scope) {
 		if ban, by := v.denied(one, w, scope, below); ban != yes {
 			add(one, by)
 		}
 	}
 	return no
+}
+
+// taken says once that a deny assignment takes a way away.
+func (v *azureView) taken(who string, w *azureWay, to, by int32) {
+	if pair := [2]int32{v.principal(who), to}; v.worthy[to] && !v.noted[pair] && len(v.noted) < maxBlocked {
+		v.noted[pair] = true
+		v.block(pair[0], to, &w.kind, by)
+	}
 }
 
 // spared gives the members of a group that a deny assignment leaves out.
@@ -1097,6 +1102,9 @@ func (v *azureView) spared(who, scope string) []string {
 		for _, d := range v.bans[at] {
 			for _, one := range d.Except {
 				for _, member := range v.members(one) {
+					if !v.spend(1) {
+						return nil
+					}
 					if member != who && v.within(member, who) {
 						found[member] = true
 					}
@@ -1167,44 +1175,167 @@ func (v *azureView) definitions(held []*azureHeld) {
 			custom[h.Principal] = append(custom[h.Principal], h)
 		}
 	}
-	change := func(who string, writer, h *azureHeld) {
-		reach := unknown
-		if len(h.role.Scopes) > 0 {
-			reach = yes
+	// placed gives the scopes that cover every one where a custom role can be assigned, and those of
+	// the role where a deny assignment is about changing roles.
+	type place struct {
+		cover  map[string]answer
+		denied []string
+	}
+	places, ways := map[*azureRole]place{}, []*azureWay{azureDefine}
+	placed := func(role *azureRole) place {
+		if out, done := places[role]; done {
+			return out
 		}
-		for _, scope := range h.role.Scopes {
-			one := no
+		var out place
+		for i, scope := range role.Scopes {
+			next, denied := map[string]answer{}, false
 			for at, sure := range v.over(scope) {
-				if v.spend(1) && at == writer.Scope {
-					one = max(one, sure)
+				if !v.spend(1) {
+					return place{}
+				}
+				denied = denied || slices.ContainsFunc(v.bans[at], func(d *azureBan) bool { return v.touches(d, ways) })
+				if i > 0 {
+					sure = min(sure, out.cover[at])
+				}
+				next[at] = sure
+			}
+			out.cover = next
+			if denied {
+				out.denied = append(out.denied, scope)
+			}
+		}
+		places[role] = out
+		return out
+	}
+	// locked gives the scope of a custom role where a deny assignment takes the right to change it
+	// away most surely, and what is open when another one does so on a second scope.
+	locked := func(who string, role *azureRole) (ban answer, at string, more int32) {
+		const cost = 16
+		first := int32(0)
+		for _, scope := range placed(role).denied {
+			if !v.spend(cost) {
+				break
+			}
+			one, by := v.denied(who, azureDefine, scope, true)
+			if one != no && ban != no && by != first {
+				more = v.open("Check whether each deny assignment on a scope of the custom role leaves the principal out.")
+			}
+			if one > ban {
+				ban, at, first = one, scope, by
+			}
+		}
+		return ban, at, more
+	}
+	// left tells whether an assignment gives the control of its scope once its role allows
+	// everything: its condition stays, and so do the deny assignments there.
+	owner := &azureRole{Blocks: []azureBlock{{Actions: []string{"*"}}}}
+	left := func(who string, h *azureHeld) answer {
+		out, full := no, &azureHeld{azureGrant: h.azureGrant, role: owner}
+		for _, w := range azureControls {
+			a, _ := v.allows(full, w)
+			ban, _ := v.denied(who, w, h.Scope, true)
+			out = max(out, min(a, ban.not()))
+		}
+		if ban, _ := v.denied(who, azureEverything, h.Scope, true); out == no && ban != yes {
+			return unknown // it cannot give roles there, but do other things
+		}
+		return out
+	}
+	// change adds what a principal can do with the rights in writing to the roles in list. A role
+	// is often assigned on many scopes, so the rights are compared once for each role, and only
+	// the surest one is used.
+	change := func(who string, writing, list []*azureHeld) {
+		if len(writing) == 0 {
+			return
+		}
+		type choice struct {
+			use  []*azureHeld
+			at   string // where to look for a deny, when it is not the scope of the right
+			more int32
+		}
+		picked := map[*azureRole]choice{}
+		for _, h := range list {
+			reach := func(writer *azureHeld) answer {
+				if len(h.role.Scopes) == 0 {
+					return unknown
+				}
+				return placed(h.role).cover[writer.Scope]
+			}
+			pick, done := picked[h.role]
+			if !done {
+				var best *azureHeld
+				var ban answer
+				sure := no
+				ban, pick.at, pick.more = locked(who, h.role)
+				for _, writer := range writing {
+					if !v.spend(1) {
+						return
+					}
+					a := reach(writer)
+					if a == no {
+						continue
+					}
+					if len(h.role.Scopes) == 0 {
+						ban, _ = v.denied(who, azureDefine, writer.Scope, true)
+					}
+					if ban == yes { // a member can be left out
+						pick.use = append(pick.use, writer)
+						continue
+					}
+					can, _ := v.allows(writer, azureDefine)
+					if a = min(a, can, ban.not()); a > sure {
+						best, sure = writer, a
+					}
+					if sure == yes {
+						pick.use = nil
+						break
+					}
+				}
+				if best != nil {
+					pick.use = append(pick.use, best)
+				}
+				picked[h.role] = pick
+			}
+			if len(pick.use) == 0 {
+				continue
+			}
+			whom, to := []string{who}, v.control(h.Scope)
+			if left(who, h) == no { // a member can be left out there
+				_, by := v.denied(who, azureEverything, h.Scope, true)
+				v.taken(who, azureDefine, to, by)
+				whom = v.spared(who, h.Scope)
+			}
+			for _, writer := range pick.use {
+				if !v.spend(1) {
+					return
+				}
+				var open int32
+				if reach(writer) == unknown {
+					open = v.open("Check whether the right covers every scope where the custom role can be assigned.")
+				}
+				for _, one := range whom {
+					if rest := left(one, h); rest != no {
+						limit := v.unsure(rest, "Check what the condition of the assignment and the deny assignments on its scope leave of a role that allows everything.")
+						v.give(writer, one, azureDefine, cmp.Or(pick.at, writer.Scope), true, to, v.ground(h.text), open, pick.more, limit)
+					}
 				}
 			}
-			reach = min(reach, one)
-		}
-		var open int32
-		if reach == unknown {
-			open = v.open("Check whether the right covers every scope where the custom role can be assigned.")
-		}
-		if reach != no {
-			v.give(writer, who, azureDefine, writer.Scope, true, v.control(h.Scope), v.ground(h.text), open)
 		}
 	}
 	for id, list := range inOrder(writers) {
 		for _, group := range v.groupsOf(id) {
-			for _, h := range custom[group] {
-				for _, writer := range list {
-					change(id, writer, h)
-				}
+			if !v.spend(1) {
+				return
 			}
+			change(id, list, custom[group])
 		}
 	}
 	for id, list := range inOrder(custom) {
 		for _, group := range v.groupsOf(id)[1:] {
-			for _, writer := range writers[group] {
-				for _, h := range list {
-					change(id, writer, h)
-				}
+			if !v.spend(1) {
+				return
 			}
+			change(id, writers[group], list)
 		}
 	}
 }

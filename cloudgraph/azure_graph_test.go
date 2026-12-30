@@ -754,6 +754,199 @@ func TestAzureChangeOfOwnRole(t *testing.T) {
 	azureCheck(t, graphOf(t, a.Collector), azureWant{azS("both"), name, app, azConditional})
 }
 
+// Many assignments of one principal make no work for each pair of them, and the surest right to
+// change a role counts, wherever it stands.
+func TestAzureChangeOfOwnRoles(t *testing.T) {
+	const own, writer = "dddddddd-0000-4000-8000-000000000001", "dddddddd-0000-4000-8000-000000000002"
+	const many = 2000
+	group := func(i int) string { return fmt.Sprintf("%s/resourcegroups/rg%d", azSub, i) }
+	name := azureDefine.kind.name
+	build := func() *azureTest {
+		return azureNew().role(own, azureBlock{Actions: []string{"*/read"}}).role(writer, azureBlock{Actions: []string{azureDefine.need[0][0]}})
+	}
+	a := build()
+	a.lim.Work = 2_000_000
+	for i := range many {
+		a.grant("ana", own, group(i)).grant("ana", writer, group(i))
+	}
+	g := graphOf(t, a.grant("ana", writer, azSub).Collector) // only this one covers the role
+	if len(g.full) > 0 {
+		t.Errorf("cut: %q", g.full)
+	}
+	for _, i := range []int{0, many / 2, many - 1} {
+		azureCheck(t, g, azureWant{azS("ana"), name, azureControlID(group(i)), azStatic})
+	}
+
+	app, condition := azureControlID(azApp), "@Request[x] StringEquals 'y'"
+	for _, tt := range []struct {
+		name string
+		fill func(a *azureTest)
+		want string
+	}{
+		{"a condition", func(a *azureTest) { a.grant("ana", writer, azSub, condition) }, azConditional},
+		{"a condition, and one without", func(a *azureTest) { a.grant("ana", writer, azSub, condition).grant("ana", writer, azSub) }, azStatic},
+		{"a management group, and the subscription", func(a *azureTest) { a.grant("ana", writer, azGroup).grant("ana", writer, azSub) }, azStatic},
+		{"a management group", func(a *azureTest) { a.grant("ana", writer, azGroup) }, azConditional},
+		{"through the group that has the right", func(a *azureTest) {
+			a.group("devs", "ana").grant("devs", writer, azSub, condition).grant("devs", writer, azSub)
+		}, azStatic},
+	} {
+		a := build().grant("ana", own, azApp)
+		tt.fill(a)
+		if got := related(graphOf(t, a.Collector), azS("ana"), name, app); got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+
+	// The right has to cover every scope of the role.
+	two := azureRole{Custom: true, Blocks: []azureBlock{{Actions: []string{"*/read"}}}, Scopes: []string{azApp, azIDs}}
+	for scope, want := range map[string]string{azApp: "", azIDs: "", azSub: azStatic} {
+		a := build().grant("ana", own, azApp).grant("ana", writer, scope)
+		a.put(kindAzureRole, own, two)
+		g := graphOf(t, a.Collector)
+		azureCheck(t, g, azureWant{azS("ana"), name, app, want})
+		if _, shown := g.index[app]; shown != (want != "") {
+			t.Errorf("the right on %s: the control of the resource group is there: %t", scope, shown)
+		}
+	}
+	// Different roles are compared with every right, and that has its cost.
+	a = build()
+	a.lim.Work = many * many / 8
+	for i := range many / 2 {
+		role := fmt.Sprintf("dddddddd-0000-4000-8000-%012d", 100+i)
+		a.put(kindAzureRole, role, azureRole{Custom: true, Blocks: []azureBlock{{Actions: []string{"*/read"}}}, Scopes: []string{group(i)}})
+		a.grant("ana", role, group(i)).grant("ana", writer, azWeb+fmt.Sprint(i))
+	}
+	if g := graphOf(t, a.Collector); !slices.Contains(g.full, fullWork) {
+		t.Errorf("not cut: %q", g.full)
+	}
+
+	// A role without its scopes: every right to write roles may do, the one that no deny takes away as well.
+	a = build().grant("devs", own, azApp).grant("devs", writer, azIDs).grant("devs", writer, azSub).group("devs", "ana", "lead")
+	a.put(kindAzureRole, own, azureRole{Custom: true, Blocks: []azureBlock{{Actions: []string{"*/read"}}}})
+	a.deny(azureDeny{Scope: azIDs, Principals: []string{azureEveryone}, Except: []string{"lead"}, Blocks: []azureBlock{{Actions: []string{"*"}}}})
+	g = graphOf(t, a.Collector)
+	azureCheck(t, g, azureWant{azS("devs"), name, app, azConditional}, azureWant{azS("lead"), name, app, azConditional}, azureWant{azS("ana"), name, app, ""})
+}
+
+// Who changes a role needs the right on every scope where it can be assigned. A deny assignment
+// there counts too when the right was given further up.
+func TestAzureDeniedChangeOfOwnRole(t *testing.T) {
+	const own, writer = "dddddddd-0000-4000-8000-000000000001", "dddddddd-0000-4000-8000-000000000002"
+	lock := func(scope string, except ...string) azureDeny {
+		return azureDeny{Scope: scope, Principals: []string{azureEveryone}, Except: except, Blocks: []azureBlock{{Actions: []string{"*"}}}}
+	}
+	reads, roles := lock(azApp), lock(azApp)
+	reads.Blocks = []azureBlock{{Actions: []string{"*/read"}}}
+	roles.Blocks = []azureBlock{{Actions: []string{"microsoft.authorization/*"}}}
+	both := []string{azApp, azIDs}
+	for _, tt := range []struct {
+		name       string
+		at         string // of the right to change roles; the role itself is held on a resource group
+		scopes     []string
+		denies     []azureDeny
+		devs, lead string // a group and a member of it
+	}{
+		{"none", azSub, both, nil, azStatic, ""},
+		{"on the scope", azSub, []string{azApp}, []azureDeny{lock(azApp)}, "", ""},
+		{"on one of two scopes", azSub, both, []azureDeny{lock(azIDs)}, "", ""},
+		{"on a scope that the role has not", azSub, []string{azApp}, []azureDeny{lock(azIDs)}, azStatic, ""},
+		{"of something else", azSub, []string{azApp}, []azureDeny{reads}, azStatic, ""},
+		{"on a management group", azSub, both, []azureDeny{lock(azGroup)}, azConditional, ""},
+		{"between the right and the scope", azGroup, []string{azApp}, []azureDeny{lock(azSub)}, "", ""},
+		{"for all but one", azSub, []string{azApp}, []azureDeny{lock(azApp, "lead")}, "", azStatic},
+		{"for all but one, above both scopes", azSub, both, []azureDeny{lock(azSub, "lead")}, "", azStatic},
+		{"for all but one, and on the other scope for all", azSub, both, []azureDeny{lock(azApp, "lead"), lock(azIDs)}, "", azConditional},
+		{"where the role is held", azSub, []string{azSub}, []azureDeny{lock(azApp)}, "", ""},
+		{"where the role is held, for all but one", azSub, []string{azSub}, []azureDeny{lock(azApp, "lead")}, "", azStatic},
+		{"where the role is held, and above for the one", azSub, []string{azSub}, []azureDeny{lock(azApp, "lead"), lock(azSub, "ana")}, "", ""},
+		{"of something else where the role is held", azSub, []string{azSub}, []azureDeny{reads}, azStatic, ""},
+		{"of roles only where the role is held", azSub, []string{azSub}, []azureDeny{roles}, azConditional, ""},
+	} {
+		a := azureNew().role(writer, azureBlock{Actions: []string{azureDefine.need[0][0]}}).group("devs", "ana", "lead")
+		a.put(kindAzureRole, own, azureRole{Custom: true, Blocks: []azureBlock{{Actions: []string{"*/read"}}}, Scopes: tt.scopes})
+		a.grant("devs", own, azApp).grant("devs", writer, tt.at)
+		for _, d := range tt.denies {
+			a.deny(d)
+		}
+		g := graphOf(t, a.Collector)
+		for who, want := range map[string]string{"devs": tt.devs, "lead": tt.lead, "ana": ""} {
+			if got := related(g, azS(who), azureDefine.kind.name, azureControlID(azApp)); got != want {
+				t.Errorf("%s: %s: got %q, want %q", tt.name, who, got, want)
+			}
+		}
+		if by := blockedBy(g, azS("devs"), azureDefine.kind.name, azureControlID(azApp)); (by != "") != (tt.devs == "") {
+			t.Errorf("%s: blocked by %q", tt.name, by)
+		}
+	}
+}
+
+// The condition of an assignment stays when its role is changed.
+func TestAzureChangeOfOwnRoleWithCondition(t *testing.T) {
+	const own, writer = "dddddddd-0000-4000-8000-000000000001", "dddddddd-0000-4000-8000-000000000002"
+	a := azureNew().role(own, azureBlock{Actions: []string{"*/read"}}).role(writer, azureBlock{Actions: []string{azureDefine.need[0][0]}})
+	a.grant("ana", own, azApp, "@Request[x] StringEquals 'y'").grant("ana", own, azIDs).grant("ana", writer, azSub)
+	name := azureDefine.kind.name
+	azureCheck(t, graphOf(t, a.Collector), azureWant{azS("ana"), name, azureControlID(azApp), azConditional}, azureWant{azS("ana"), name, azureControlID(azIDs), azStatic})
+}
+
+// Without budget nothing goes through the pairs that are left. What is counted is the memory that
+// each of them would take, not the time.
+func TestAzureStopsWithoutBudget(t *testing.T) {
+	const own, writer = "dddddddd-0000-4000-8000-000000000001", "dddddddd-0000-4000-8000-000000000002"
+	const many = 1000
+	a := azureNew().group("devs", "ana")
+	for i := range many {
+		a.link(azureLink{Of: fmt.Sprint("g", i), Who: fmt.Sprint("m", i)}).link(azureLink{Of: "devs", Who: fmt.Sprint("m", i)})
+	}
+	v := a.view(t)
+	members := make([]string, many)
+	for i := range members {
+		members[i] = fmt.Sprint("m", i)
+	}
+	v.bans = map[string][]*azureBan{azSub: {{azureDeny: azureDeny{Except: members}}}}
+	v.above, v.work = map[string][]string{}, -1 // nothing is known yet, and there is no budget to find out
+	if n := testing.AllocsPerRun(1, func() { v.spared("devs", azSub) }); n > many {
+		t.Errorf("members that a deny leaves out: %.0f times memory was taken", n)
+	}
+	for name, fill := range map[string]func(a *azureTest, i int){
+		"rights to change roles": func(a *azureTest, i int) {
+			a.grant("ana", own, fmt.Sprint(azApp, i)).grant("ana", writer, fmt.Sprint(azApp, i))
+		},
+		"rights to change roles of a group": func(a *azureTest, i int) {
+			a.grant("ana", own, fmt.Sprint(azApp, i)).grant("devs", writer, fmt.Sprint(azApp, i))
+		},
+		"rights to change roles that a deny takes": func(a *azureTest, i int) {
+			a.grant("ana", own, fmt.Sprint(azApp, i)).grant("ana", writer, fmt.Sprint(azApp, i))
+			if i == 0 {
+				a.put(kindAzureRole, own, azureRole{Custom: true, Blocks: []azureBlock{{Actions: []string{"*/read"}}}}) // each right may cover it
+				a.deny(azureDeny{Scope: azSub, Principals: []string{azureEveryone}, Except: []string{"lead"}, Blocks: []azureBlock{{Actions: []string{"*"}}}})
+			}
+		},
+	} {
+		a := azureNew()
+		a.role(own, azureBlock{Actions: []string{"*/read"}}).role(writer, azureBlock{Actions: []string{azureDefine.need[0][0]}})
+		a.group("devs", "ana")
+		for i := range many {
+			fill(a, i)
+		}
+		// The most that is taken with any budget, from none to one that is enough for much of it.
+		var most float64
+		at := 0
+		for work := 1 << 14; work <= 1<<22; work *= 2 {
+			a.lim.Work = work
+			b := newBuilder(context.Background(), a.Collector)
+			if n := testing.AllocsPerRun(1, func() { b = newBuilder(context.Background(), a.Collector); b.azure() }); b.cut[fullWork] && n > most {
+				most, at = n, work
+			}
+		}
+		t.Logf("%s: %.0f with a budget of %d", name, most, at)
+		if most > 400*many {
+			t.Errorf("%s: %.0f times memory was taken with a budget of %d", name, most, at)
+		}
+	}
+}
+
 func TestAzureApplications(t *testing.T) {
 	const admin, all = "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3", "azure:all:applications"
 	a := azureNew()

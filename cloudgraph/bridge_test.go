@@ -819,6 +819,281 @@ func TestBridgeGCP(t *testing.T) {
 	}
 }
 
+// Two providers of a pool make one principal of an account, each for its own audience and with its
+// own condition.
+func TestBridgeTwoProviders(t *testing.T) {
+	pool := strings.TrimPrefix(gcpTestPool, "iam.googleapis.com/")
+	const issuer = "container.googleapis.com/v1/" + bridgeGKE
+	set, one := "principalSet://"+gcpTestPool+"/*", "principal://"+gcpTestPool+"/subject/system:serviceaccount:shop:web"
+	id := func(m string) string { return "gcp:" + strings.Replace(m, "111122223333", "demo-app", 1) }
+	for _, tt := range []struct {
+		name            string
+		first, second   string // audiences
+		limit           string // a condition of the first
+		corp, other     string // what a pod with a token for corp and one for first gets
+		account, admins string
+	}{
+		{"the same audience", "corp", "corp", "", awsStatic, "", awsConditional, awsStatic},
+		{"different audiences", "first", "corp", "", awsStatic, awsStatic, awsConditional, awsStatic},
+		{"different audiences, the other way round", "corp", "first", "", awsStatic, awsStatic, awsConditional, awsStatic},
+		{"a condition for one", "corp", "corp", "assertion.sub != ''", awsStatic, "", awsConditional, awsStatic},
+		{"a condition for one audience", "first", "corp", "assertion.sub != ''", awsStatic, awsConditional, awsConditional, awsStatic},
+	} {
+		for _, member := range []string{set, one} {
+			a := kubeNew(t)
+			a.c = gcpWith(t, map[string]gcpPolicy{gcpTestSA: gcpAccess([]string{"roles/iam.workloadIdentityUser", member})})
+			a.put(kindKubeCluster, kubeCluster{Seen: []string{"ServiceAccount", "Namespace"}})
+			a.c.put(kindGCPCluster, bridgeGKE, gcpCluster{Name: "prod", Project: "demo-app"})
+			a.c.put(kindGCPPool, pool, gcpPool{})
+			mapping := map[string]string{"google.subject": "assertion.sub"}
+			a.c.put(kindGCPProvider, pool+"/providers/a", gcpProvider{Issuer: issuer, Mapping: mapping, Audiences: []string{tt.first}, Condition: tt.limit})
+			a.c.put(kindGCPProvider, pool+"/providers/b", gcpProvider{Issuer: issuer, Mapping: mapping, Audiences: []string{tt.second}})
+			a.account("shop", "web")
+			corp := a.workload(kubeWorkload{Kind: "Pod", Name: "corp", Account: "web", Live: true, Tokens: []string{"corp"}})
+			first := a.workload(kubeWorkload{Kind: "Pod", Name: "first", Account: "web", Live: true, Tokens: []string{"first"}})
+			g, name, from := graphOf(t, a.c), crossPool.name, bridgeWeb
+			if member == one {
+				bridgeCheck(t, tt.name, g, [4]string{corp, name, id(one), tt.corp}, [4]string{first, name, id(one), tt.other})
+			} else { // a class of pods leads there
+				from = bridgeAll
+				token := func(audience string) string { return "k8s:prod:token::" + audience }
+				bridgeCheck(t, tt.name, g, [4]string{token("corp"), name, id(set), tt.corp}, [4]string{token("first"), name, id(set), tt.other})
+				if got := bridgeExposed(g, &crossEveryone); strings.Contains(got, "|") || got == "" {
+					t.Errorf("%s: shown %q", tt.name, got)
+				}
+			}
+			bridgeCheck(t, tt.name, g, [4]string{from, name, id(member), tt.account}, [4]string{bridgeAdmin, name, id(member), tt.admins})
+			if reaches(g, corp, id(member)) != (tt.corp != "") || reaches(g, first, id(member)) != (tt.other != "") {
+				t.Errorf("%s, %s: %q", tt.name, member, edgeList(g))
+			}
+		}
+	}
+}
+
+// A role can accept a token for each of several audiences. Every one has its own reasons.
+func TestBridgeAudiencesOfARole(t *testing.T) {
+	const (
+		sts, corp = awsAudience, "corp"
+		only      = "StringEquals ISSUER:aud = "
+		shop      = "StringLike ISSUER:sub = system:serviceaccount:shop:*"
+		tag       = "StringEquals aws:RequestTag/team = shop"
+	)
+	role := awsARN("role/r")
+	trust := func(statements ...[]string) *awsDocument {
+		out := &awsDocument{}
+		for _, tests := range statements {
+			out.Statements = append(out.Statements, bridgeToken(bridgeIssuer, tests...).Statements...)
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name      string
+		trust     *awsDocument
+		asks      bool
+		sts, corp string // the pods with a token for this audience, through a class or not
+		account   string
+		admins    string // an account that asks leads there already
+		through   bool   // the namespace does
+	}{
+		{"both", trust([]string{bridgeOnlyWeb, only + sts + "," + corp}), false, awsStatic, awsStatic, awsConditional, awsStatic, false},
+		{"no test of the audience", trust([]string{bridgeOnlyWeb}), false, awsStatic, awsStatic, awsConditional, awsStatic, false},
+		{"a pattern", trust([]string{bridgeOnlyWeb, "StringLike ISSUER:aud = co*"}), false, "", awsStatic, awsConditional, awsStatic, false},
+		{"one", trust([]string{bridgeOnlyWeb, only + corp}), false, "", awsStatic, awsConditional, awsStatic, false},
+		{"one that the provider does not list", trust([]string{bridgeOnlyWeb, only + sts + ",vault"}), false, awsStatic, "", awsConditional, awsStatic, false},
+		{"one of them with a condition", trust([]string{bridgeOnlyWeb, only + sts, tag}, []string{bridgeOnlyWeb, only + corp}), false, awsConditional, awsStatic, awsConditional, awsStatic, false},
+		{"the other one with a condition", trust([]string{bridgeOnlyWeb, only + sts}, []string{bridgeOnlyWeb, only + corp, tag}), false, awsStatic, awsConditional, awsConditional, awsStatic, false},
+		{"both, and the account asks", trust([]string{bridgeOnlyWeb, only + sts + "," + corp}), true, awsStatic, awsStatic, awsStatic, "", false},
+		{"it asks for one with a condition", trust([]string{bridgeOnlyWeb, only + sts, tag}, []string{bridgeOnlyWeb, only + corp}), true, awsConditional, awsStatic, awsConditional, awsStatic, false},
+		{"both for the namespace", trust([]string{shop, only + sts + "," + corp}), false, awsStatic, awsStatic, "", awsStatic, true},
+		{"one for the namespace, one for the account", trust([]string{shop, only + sts}, []string{bridgeOnlyWeb, only + corp}), false, "", awsStatic, awsConditional, awsStatic, true},
+		{"the namespace with a condition, the account without", trust([]string{shop, only + sts, tag}, []string{bridgeOnlyWeb, only + sts}), false, awsStatic, "", awsConditional, awsStatic, true},
+		{"the namespace with a condition, some names without", trust([]string{shop, only + sts, tag}, []string{"StringLike ISSUER:sub = system:serviceaccount:shop:w*", only + sts}), false, awsStatic, "", awsConditional, awsStatic, true},
+		{"the namespace and the account with a condition", trust([]string{shop, only + sts, tag}, []string{bridgeOnlyWeb, only + sts, tag}), false, awsConditional, "", "", awsConditional, true},
+		{"the namespace without one account, the other one by name", trust([]string{shop, only + sts, "StringNotEquals ISSUER:sub = system:serviceaccount:shop:api"}, []string{bridgeOnlyWeb, only + sts}), false, awsStatic, "", awsConditional, awsStatic, true},
+		{"no capital letters needed", trust([]string{bridgeOnlyWeb, "StringEqualsIgnoreCase ISSUER:aud = CORP"}), false, "", awsStatic, awsConditional, awsStatic, false},
+		{"all with a condition, the account without", trust([]string{only + sts, tag}, []string{bridgeOnlyWeb, only + sts}), false, awsStatic, "", awsConditional, awsStatic, false},
+	} {
+		r := awsAdmin()
+		r.Trust = tt.trust
+		a := bridgeNew(t, "API", awsWorld{"role/r": r})
+		a.account("shop", "web")
+		if tt.asks {
+			a.asks("shop", "web", askAWS, role)
+		}
+		pods := map[string]string{}
+		for name, audience := range map[string]string{"s": sts, "c": corp} {
+			pods[audience] = a.workload(kubeWorkload{Kind: "Pod", Name: name, Account: "web", Live: true, Tokens: []string{audience}})
+		}
+		g, name := graphOf(t, a.c), crossRole.name
+		for audience, want := range map[string]string{sts: tt.sts, corp: tt.corp} {
+			from := pods[audience]
+			if tt.through && related(g, from, name, role) == "" {
+				if from = "k8s:prod:token:shop:" + audience; !reaches(g, pods[audience], from) && want != "" {
+					t.Errorf("%s: a pod does not lead to its token for %s", tt.name, audience)
+				}
+			}
+			if tt.through && want == "" { // the other one is for all accounts
+				continue
+			}
+			bridgeCheck(t, tt.name+", "+audience, g, [4]string{from, name, role, want})
+		}
+		bridgeCheck(t, tt.name, g, [4]string{bridgeWeb, name, role, tt.account}, [4]string{bridgeAdmin, name, role, tt.admins})
+		if shown := bridgeExposed(g, &crossEveryone); strings.Contains(shown, "|") {
+			t.Errorf("%s: shown %q", tt.name, shown)
+		}
+	}
+	// What is open names the usual audience, not the first one by name.
+	a := bridgeNew(t, "API", awsWorld{"role/r": bridgeRole(bridgeIssuer, bridgeOnlyWeb)})
+	a.account("shop", "web")
+	if got := bridgeGrounds(graphOf(t, a.c), bridgeWeb, crossRole.name, role); !strings.Contains(got, "no pod gets one for "+awsAudience) {
+		t.Errorf("open: %s", got)
+	}
+	// Only the provider for this issuer in the account of the role says what is accepted. Here it
+	// lists nothing.
+	a = bridgeNew(t, "API", awsWorld{"role/r": bridgeRole(bridgeIssuer, bridgeOnlyWeb, only+sts)})
+	a.account("shop", "web")
+	awsKeep(t, a.c, kindAWSIssuer, map[string]awsIssuer{
+		awsARN("oidc-provider/" + bridgeIssuer): {URL: bridgeIssuer}, awsARN("oidc-provider/" + bridgeOther): {URL: bridgeOther, Audiences: []string{"vault"}},
+		"arn:aws:iam::444455556666:oidc-provider/" + bridgeIssuer: {URL: bridgeIssuer, Audiences: []string{"vault"}},
+	})
+	bridgeCheck(t, "no list", graphOf(t, a.c), [4]string{bridgeWeb, crossRole.name, role, awsConditional})
+	// An account that does not exist is shown once, not for each audience.
+	gone := bridgeRole(bridgeIssuer, "StringEquals ISSUER:sub = system:serviceaccount:shop:gone,system:serviceaccount:shop:lost")
+	a = bridgeNew(t, "API", awsWorld{"role/q": gone, "role/r": gone})
+	if got := bridgeExposed(graphOf(t, a.c), &crossGhost); got != "shop/gone of prod: q | shop/lost of prod: q | shop/gone of prod: r | shop/lost of prod: r" {
+		t.Errorf("shown %q", got)
+	}
+}
+
+// Accounts that a pattern already covers are not asked about one by one.
+func TestBridgePatternsAreAskedOnce(t *testing.T) {
+	for _, subject := range []string{"*", kubeRobot + "*", kubeRobot + "shop:*"} {
+		w := awsWorld{}
+		for i := range 20 {
+			w[fmt.Sprint("role/r", i)] = bridgeRole(bridgeIssuer, "StringLike ISSUER:sub = "+subject, "StringEquals ISSUER:aud = "+awsAudience+",vault", "StringEquals aws:RequestTag/team = shop")
+		}
+		a := bridgeNew(t, "API", w)
+		for i := range 500 {
+			a.account("shop", fmt.Sprint("a", i))
+			a.account(fmt.Sprint("n", i), "a")
+		}
+		a.c.lim.Work = 400_000 // asking about all of them takes more than 640,000
+		if g := graphOf(t, a.c); len(g.full) > 0 {
+			t.Errorf("%s: cut: %q", subject, g.full)
+		}
+	}
+}
+
+// When the exports do not have the audiences of the identity provider, those that the pods have a
+// token for are asked about, and that the provider takes them stays open.
+func TestBridgeAudiencesOfPods(t *testing.T) {
+	const aud, shop = "ISSUER:aud = ", "StringLike ISSUER:sub = system:serviceaccount:shop:*"
+	role := awsARN("role/r")
+	for _, tt := range []struct {
+		tests                 []string
+		sts, corp, cork, cafe string // what a pod with a token for this audience gets
+		account, admins       string
+		named                 string // the audience that the open point of the account names
+	}{
+		{[]string{bridgeOnlyWeb}, awsConditional, awsConditional, awsConditional, awsConditional, awsConditional, awsConditional, awsAudience},
+		{[]string{bridgeOnlyWeb, "StringLike " + aud + "cor*"}, "", awsConditional, awsConditional, "", awsConditional, awsConditional, "cor*"},
+		{[]string{bridgeOnlyWeb, "StringLike " + aud + "vault*"}, "", "", "", "", awsConditional, awsConditional, "vault*"},
+		{[]string{bridgeOnlyWeb, "StringEquals " + aud + "corp"}, "", awsStatic, "", "", awsConditional, awsStatic, "corp"},
+		{[]string{bridgeOnlyWeb, "StringLike " + aud + "corp,ca*"}, "", awsStatic, "", awsConditional, awsConditional, awsStatic, "corp"},
+		{[]string{shop, "StringLike " + aud + "cor*"}, "", awsConditional, awsConditional, "", "", awsConditional, ""},
+	} {
+		a := bridgeNew(t, "API", awsWorld{"role/r": bridgeRole(bridgeIssuer, tt.tests...)})
+		awsKeep(t, a.c, kindAWSIssuer, map[string]awsIssuer{awsARN("oidc-provider/" + bridgeIssuer): {URL: bridgeIssuer}})
+		a.account("shop", "web")
+		pods := map[string]string{awsAudience: tt.sts, "corp": tt.corp, "cork": tt.cork, "cafe": tt.cafe}
+		for audience := range pods {
+			a.workload(kubeWorkload{Kind: "Pod", Name: audience, Account: "web", Live: true, Tokens: []string{audience}})
+		}
+		g, name := graphOf(t, a.c), fmt.Sprint(tt.tests)
+		for audience, want := range pods {
+			from := kubeWorkloadID("prod", "shop", "Pod", audience)
+			if tt.account == "" && want != "" { // the namespace has it
+				from = "k8s:prod:token:shop:" + audience
+			}
+			bridgeCheck(t, name, g, [4]string{from, crossRole.name, role, want})
+			if reaches(g, kubeWorkloadID("prod", "shop", "Pod", audience), role) != (want != "") {
+				t.Errorf("%s: %s", name, audience)
+			}
+		}
+		bridgeCheck(t, name, g, [4]string{bridgeWeb, crossRole.name, role, tt.account}, [4]string{bridgeAdmin, crossRole.name, role, tt.admins})
+		if got := bridgeGrounds(g, bridgeWeb, crossRole.name, role); tt.named != "" && !strings.Contains(got, "no pod gets one for "+tt.named+" by itself") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
+// A deny for everybody but one account, or for every audience but one, names whom the role is for.
+func TestBridgeDenyOfAllOthers(t *testing.T) {
+	const sub, aud = "ISSUER:sub = system:serviceaccount:shop:", "ISSUER:aud = "
+	role := awsARN("role/r")
+	build := func(deny string, tests ...string) kubeAt {
+		r := bridgeRole(bridgeIssuer, tests...)
+		for _, one := range bridgeToken(bridgeIssuer, deny).Statements {
+			one.Deny = true
+			r.Trust.Statements = append(r.Trust.Statements, one)
+		}
+		a := bridgeNew(t, "API", awsWorld{"role/r": r})
+		a.account("shop", "web")
+		a.account("shop", "api")
+		return a
+	}
+	for _, deny := range []string{"StringNotEquals " + sub + "web", "StringNotLike " + sub + "w*"} {
+		bridgeCheck(t, deny, graphOf(t, build(deny).c), [4]string{bridgeWeb, crossRole.name, role, awsConditional},
+			[4]string{kubeAccountID("prod", "shop", "api"), crossRole.name, role, ""}, [4]string{bridgeAdmin, crossRole.name, role, awsStatic})
+	}
+	// Without a list of the provider, only the policy names the audience.
+	for _, tt := range [][2]string{{"StringNotEquals " + aud + "corp", "corp"}, {"StringNotLike " + aud + "cor*", "cor*"}} {
+		a := build(tt[0], bridgeOnlyWeb)
+		awsKeep(t, a.c, kindAWSIssuer, map[string]awsIssuer{awsARN("oidc-provider/" + bridgeIssuer): {URL: bridgeIssuer}})
+		got := bridgeGrounds(graphOf(t, a.c), bridgeWeb, crossRole.name, role)
+		if !strings.Contains(got, "no pod gets one for "+tt[1]+" by itself") || strings.Contains(got, "lists the audience") != (tt[1] == "cor*") {
+			t.Errorf("%s: %q", tt[0], got)
+		}
+	}
+}
+
+// Many roles that trust one account, each for several audiences, are not compared with each other.
+func TestBridgeManyRolesOfAnAccount(t *testing.T) {
+	w := awsWorld{}
+	for i := range 1000 {
+		w[fmt.Sprint("role/r", i)] = bridgeRole(bridgeIssuer, bridgeOnlyWeb)
+	}
+	a := bridgeNew(t, "API", w)
+	awsKeep(t, a.c, kindAWSIssuer, map[string]awsIssuer{awsARN("oidc-provider/" + bridgeIssuer): {URL: bridgeIssuer, Audiences: []string{awsAudience, "a", "b", "c", "d"}}})
+	a.account("shop", "web")
+	a.c.lim.Work = 5_000_000 // comparing them takes more than 12,000,000
+	if g := graphOf(t, a.c); len(g.full) > 0 {
+		t.Errorf("cut: %q", g.full)
+	}
+}
+
+// Two federated credentials for one account and one identity, of which only one is certain.
+func TestBridgeTwoCredentials(t *testing.T) {
+	const issuer = "aks.example.invalid/tenant/prod/"
+	for _, swapped := range []bool{false, true} {
+		a, z := kubeNew(t), azureNew()
+		z.Collector = a.c
+		id := z.identity("bot", "bot")
+		z.put(kindAzureCluster, bridgeAKS, azureCluster{Name: "prod", Issuer: issuer})
+		slash, corp := "a", "b"
+		if swapped {
+			slash, corp = corp, slash
+		}
+		z.put(kindAzureTrust, slash, azureTrust{Owner: id, Name: slash, Issuer: strings.TrimSuffix(issuer, "/"), Subject: kubeRobot + "shop:web"})
+		z.put(kindAzureTrust, corp, azureTrust{Owner: id, Name: corp, Issuer: issuer, Subject: kubeRobot + "shop:web", Audiences: []string{"corp"}})
+		a.account("shop", "web")
+		usual := a.workload(kubeWorkload{Kind: "Pod", Name: "usual", Account: "web", Live: true, Tokens: []string{azureAudience}})
+		other := a.workload(kubeWorkload{Kind: "Pod", Name: "other", Account: "web", Live: true, Tokens: []string{"corp"}})
+		name := crossFederated.name
+		bridgeCheck(t, fmt.Sprint(swapped), graphOf(t, a.c), [4]string{usual, name, azS("bot"), awsConditional}, [4]string{other, name, azS("bot"), awsStatic}, [4]string{bridgeAdmin, name, azS("bot"), awsStatic})
+	}
+}
+
 // Without the exports of the GKE cluster, the trust of a Google service account names its project.
 func TestBridgeGCPAnnotation(t *testing.T) {
 	const member = "serviceAccount:demo-app.svc.id.goog[shop/web]"
@@ -1261,6 +1536,113 @@ func TestCompanyTwice(t *testing.T) {
 		slices.Reverse(twice)
 		if once := edgeList(graphOf(t, collect(t, exports...))); !slices.Equal(once, edgeList(graphOf(t, collect(t, twice...)))) {
 			t.Errorf("company %d differs", i)
+		}
+	}
+}
+
+// A service account that does not go through the group of its namespace, because the API server
+// denies it a right of this group, still gets the identities that trust the whole namespace.
+func TestBridgeDeniedMember(t *testing.T) {
+	const web, bot = bridgeWeb, "k8s:prod:account:shop/bot"
+	role, group := awsARN("role/r"), "k8s:prod:group:system:serviceaccounts:shop"
+	a := bridgeNew(t, "API", awsWorld{"role/r": {Trust: bridgeToken(bridgeIssuer, "StringLike ISSUER:sub = system:serviceaccount:shop:*", bridgeOnlyAWS)}})
+	a.account("shop", "web")
+	a.account("shop", "bot")
+	a.grant("ops", "reader", "Group:system:serviceaccounts:shop", kubeRules("get", "", "secrets"))
+	a.grant("shop", "issuer", kubeAlice, kubeRules("create", "", "serviceaccounts/token", "web"))
+	a.grant("shop", "actor", "User:bob", kubeRules("impersonate", "", "serviceaccounts", "web"))
+	a.grant("ops", "everybody", kubeEverybod, kubeRules("get", "", "configmaps")) // bob does not go through this group, and is in none of accounts
+	a.put(kindKubeReview, kubeReview{User: "bob", Self: true, Verb: "get", Resource: "configmaps", Space: "ops"}, "2")
+	status := related(graphOf(t, a.c), group, crossRole.name, role)
+	a.put(kindKubeReview, kubeReview{User: "system:serviceaccount:shop:web", Self: true, Verb: "get", Resource: "secrets", Space: "ops"}, "1")
+	g := graphOf(t, a.c)
+	bridgeCheck(t, "the namespace", g,
+		[4]string{group, crossRole.name, role, status}, [4]string{web, crossRole.name, role, status}, [4]string{bot, crossRole.name, role, ""},
+		[4]string{"k8s:prod:user:bob", crossRole.name, role, ""}, [4]string{"k8s:prod:user:bob", kubeMember.name, "k8s:prod:group:system:authenticated", ""},
+		[4]string{web, kubeMember.name, group, ""}, [4]string{bot, kubeMember.name, group, "static_snapshot"})
+	secrets := kubeClassID(kubeSecrets, "ops")
+	for from, want := range map[string][2]bool{web: {true, false}, bot: {true, true}, "k8s:prod:user:alice": {true, false}, "k8s:prod:user:bob": {false, false}} {
+		if got := [2]bool{reaches(g, from, role), reaches(g, from, secrets)}; got != want {
+			t.Errorf("%s: %v, want %v", from, got, want)
+		}
+	}
+}
+
+// Who signs in as a user with groups has no right through a group that the API server denies to
+// this user as a member of it.
+func TestBridgeDeniedMapping(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		a := bridgeNew(t, "CONFIG_MAP", awsWorld{"role/ops": {}})
+		a.put(kindKubeCluster, kubeCluster{User: "alice", Groups: []string{"corp:ops", kubeSignedIn}, Mappings: []kubeMapped{{Principal: awsARN("role/ops"), User: "alice", Groups: []string{"corp:ops"}}}})
+		ci := a.account("shop", "ci")
+		a.grant("shop", "ops", "Group:corp:ops", kubeRules("get", "", "secrets"), kubeRules("impersonate", "", "serviceaccounts", "ci"))
+		if denied {
+			a.put(kindKubeReview, kubeDenied(nil), "1")
+		}
+		g := graphOf(t, a.c)
+		if reaches(g, awsARN("role/ops"), kubeClassID(kubeSecrets, "shop")) == denied || !reaches(g, awsARN("role/ops"), ci) {
+			t.Errorf("denied %v: %q", denied, edgeList(g))
+		}
+	}
+}
+
+// Only the mapping says that the user is in the group. The user alone, and the group, keep what
+// they have.
+func TestBridgeDeniedMappingOnly(t *testing.T) {
+	const who, group = "k8s:prod:user:ops", "k8s:prod:group:corp:ops"
+	secrets := kubeClassID(kubeSecrets, "shop")
+	mapped := func(role, user string, groups ...string) kubeMapped {
+		return kubeMapped{Principal: awsARN("role/" + role), User: user, Groups: groups}
+	}
+	for _, tt := range []struct {
+		name   string
+		about  kubeCluster
+		review kubeReview
+		want   bool // the role reads the Secrets
+	}{
+		{"no answer", kubeCluster{}, kubeReview{User: "ops", Groups: []string{"corp:ops"}, Verb: "delete", Resource: "secrets", Space: "shop"}, true},
+		{"the group is named", kubeCluster{}, kubeReview{User: "ops", Groups: []string{"corp:ops"}, Verb: "get", Resource: "secrets", Space: "shop"}, false},
+		{"another group is named", kubeCluster{}, kubeReview{User: "ops", Groups: []string{"corp:dev"}, Verb: "get", Resource: "secrets", Space: "shop"}, true},
+		{"an own question", kubeCluster{User: "ops"}, kubeReview{User: "ops", Self: true, Verb: "get", Resource: "secrets", Space: "shop"}, false},
+		{"an own question without the group", kubeCluster{User: "ops", Groups: []string{"corp:dev"}}, kubeReview{User: "ops", Self: true, Verb: "get", Resource: "secrets", Space: "shop"}, true},
+	} {
+		a := bridgeNew(t, "CONFIG_MAP", awsWorld{"role/ops": {}, "role/both": {}, "role/other": {}})
+		tt.about.Mappings = []kubeMapped{mapped("ops", "ops", "corp:ops"), mapped("both", "ops", "corp:ops", "corp:more"), mapped("other", "other", "corp:ops")}
+		a.put(kindKubeCluster, tt.about)
+		ci, own, more := a.account("shop", "ci"), a.account("shop", "own"), a.account("shop", "more")
+		a.grant("shop", "ops", "Group:corp:ops", kubeRules("get", "", "secrets"), kubeRules("impersonate", "", "serviceaccounts", "ci"))
+		a.grant("shop", "more", "Group:corp:more", kubeRules("impersonate", "", "serviceaccounts", "more"))
+		a.grant("shop", "own", "User:ops", kubeRules("impersonate", "", "serviceaccounts", "own"))
+		a.put(kindKubeReview, tt.review, "1")
+		g := graphOf(t, a.c)
+		for name, both := range map[string]bool{"role/ops": false, "role/both": true} {
+			role := awsARN(name)
+			if reaches(g, role, secrets) != tt.want || !reaches(g, role, ci) || !reaches(g, role, own) || reaches(g, role, more) != both {
+				t.Errorf("%s, %s: %q", tt.name, name, edgeList(g))
+			}
+		}
+		if !reaches(g, awsARN("role/other"), secrets) || !reaches(g, group, secrets) || reaches(g, who, secrets) || reaches(g, who, ci) || !reaches(g, who, own) {
+			t.Errorf("%s: others: %q", tt.name, edgeList(g))
+		}
+	}
+}
+
+// The identity of a node is a user in a group, like any other.
+func TestBridgeDeniedNode(t *testing.T) {
+	a := kubeNew(t)
+	a.put(kindKubeNode, kubeNode{}, "n1")
+	a.put(kindKubeNode, kubeNode{}, "n2")
+	ci := a.account("shop", "ci")
+	a.grant("shop", "nodes", "Group:system:nodes", kubeRules("get", "", "secrets"), kubeRules("impersonate", "", "serviceaccounts", "ci"))
+	a.put(kindKubeReview, kubeReview{User: "system:node:n1", Groups: []string{"system:nodes"}, Verb: "get", Resource: "secrets", Space: "shop"}, "1")
+	for i, about := range []kubeCluster{{}, {User: "system:node:n1", Groups: []string{"system:nodes"}}} {
+		a.put(kindKubeCluster, about)
+		g := graphOf(t, a.c)
+		for node, want := range map[string]bool{"n1": false, "n2": true} {
+			from := kubeNodeID("prod", node)
+			if reaches(g, from, kubeClassID(kubeSecrets, "shop")) != want || !reaches(g, from, ci) {
+				t.Errorf("%d %s: %q", i, node, edgeList(g))
+			}
 		}
 	}
 }
