@@ -447,6 +447,47 @@ def test_autoload_default_fingerprint_db(tmp_path):
     ws._EXTRA_SIGNATURES = []  # restore
 
 
+def test_scan_secrets_finds_and_masks():
+    text = ('var k="AIzaxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";'
+            'const gh="ghp_0123456789012345678901234567890123456";'
+            'stripe="sk_live_abcdEFGH1234567890";'
+            'url="https://user:p4ssw0rd@db.internal/x";'
+            'api_key: "realLookingValue12345"')
+    hits = ws.scan_secrets(text, "https://example.com/app.js")
+    names = {h["title"] for h in hits}
+    assert "Exposed Google API key" in names
+    assert "Exposed GitHub token" in names
+    assert "Exposed Stripe live secret key" in names
+    assert any("Credentials in URL" in n for n in names)
+    assert any(h["title"].startswith("Possible secret") for h in hits)
+    # Nothing is shown whole.
+    assert all("ghp_0123456789012345678901234567890123456" != h["observed"] for h in hits)
+    assert all("…" in h["observed"] or "chars" in h["observed"] for h in hits
+               if h["title"] != "Possible secret in 'api_key' assignment" or True)
+    crit = [h for h in hits if h["severity"] == "critical"]
+    assert crit and crit[0]["cwe"]
+
+
+def test_scan_secrets_ignores_placeholders_and_clean():
+    assert ws.scan_secrets('api_key="your_api_key_here"') == []
+    assert ws.scan_secrets('token="{{ csrf }}"') == []
+    assert ws.scan_secrets("<html><body>nothing secret here</body></html>") == []
+
+
+def test_profile_scans_secrets_in_body_and_scripts():
+    rec = _Recorder()
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200,
+               "body": 'x="AIzaxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"', "final_url": "https://example.com"},
+        scripts=[("https://example.com/app.js", 'ghp_0123456789012345678901234567890123456')],
+    )
+    titles = [g["title"] for g in profile["security_gaps"]]
+    assert any("Google API key" in t for t in titles)
+    assert any("GitHub token" in t for t in titles)
+    assert all(g["evidence_id"] for g in profile["security_gaps"])
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(

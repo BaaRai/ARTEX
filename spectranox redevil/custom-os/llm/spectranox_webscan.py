@@ -1224,6 +1224,7 @@ def build_site_profile(
     network: dict[str, Any] | None = None,
     ip_rdap: Any = None,
     legal: Any = None,
+    scripts: Sequence[tuple[str, str]] | None = None,
     logger: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Gather the critical information of a target into one profile in which EVERY category
@@ -1295,6 +1296,18 @@ def build_site_profile(
         if any(endpoints["counts"].values()):
             _save("endpoints", endpoints,
                   f"{endpoints['counts']['apis']} API paths, {endpoints['counts']['routes']} routes on {target}")
+        # Secrets/keys left in the page (and any scripts the caller passes in).
+        secret_hits = scan_secrets(body_text, base)
+        for label, content in (scripts or []):
+            secret_hits += scan_secrets(content, label)
+        if secret_hits:
+            sv_ev = record_evidence("secret_scan", target,
+                                    {"count": len(secret_hits),
+                                     "items": [{"title": f["title"], "severity": f["severity"],
+                                                "observed": f["observed"]} for f in secret_hits]},
+                                    summary=f"{len(secret_hits)} possible exposed secret(s) on {target}")
+            for f in secret_hits:
+                sec_findings.append(attach_evidence(f, sv_ev.get("evidence_id", "")))
 
     network_data = network or (parse_rdap_ip(ip_rdap) if ip_rdap else None)
     legal_data = parse_legal_entity(legal) if legal else None
@@ -1529,6 +1542,81 @@ def discover_endpoints(body: str, base_url: str = "") -> dict[str, Any]:
         "js_files": sorted(js_files)[:60], "forms": forms[:40], "surface_hints": hints,
         "counts": {"apis": len(api_paths), "routes": len(routes), "scripts": len(js_files), "forms": len(forms)},
     }
+
+
+def _mask_secret(value: str) -> str:
+    """Show just enough of a secret to recognise it, never the whole thing."""
+    v = value.strip()
+    if len(v) <= 8:
+        return f"{v[:2]}…({len(v)} chars)"
+    return f"{v[:4]}…{v[-2:]} ({len(v)} chars)"
+
+
+# (name, severity, regex, owasp, cwe). Patterns are anchored so a normal page stays quiet.
+_SECRET_PATTERNS: list[tuple[str, str, str, str, str]] = [
+    ("Private key block", "critical", r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----", "A02", "CWE-312"),
+    ("AWS access key id", "critical", r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA)[0-9A-Z]{16}\b", "A05", "CWE-798"),
+    ("Stripe live secret key", "critical", r"\bsk_live_[0-9A-Za-z]{10,}\b", "A05", "CWE-798"),
+    ("GitHub token", "critical", r"\bgh[posru]_[0-9A-Za-z]{36,}\b", "A05", "CWE-798"),
+    ("Slack token", "high", r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b", "A05", "CWE-798"),
+    ("Slack webhook", "high", r"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}", "A05", "CWE-798"),
+    ("SendGrid API key", "high", r"\bSG\.[0-9A-Za-z_\-]{22}\.[0-9A-Za-z_\-]{43}\b", "A05", "CWE-798"),
+    ("Twilio API key", "high", r"\bSK[0-9a-f]{32}\b", "A05", "CWE-798"),
+    ("Mailgun API key", "high", r"\bkey-[0-9a-f]{32}\b", "A05", "CWE-798"),
+    ("Credentials in URL", "high", r"\b[a-z]{3,6}://[^/\s:@\"']{1,40}:[^/\s:@\"']{1,40}@[a-z0-9.\-]+", "A07", "CWE-522"),
+    ("Google API key", "medium", r"\bAIza[0-9A-Za-z_\-]{35}\b", "A05", "CWE-798"),
+    ("Stripe test key", "info", r"\b[ps]k_test_[0-9A-Za-z]{10,}\b", "A05", "CWE-798"),
+    ("JSON Web Token", "medium", r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b", "A05", "CWE-522"),
+    ("Google OAuth client id", "low", r"\b\d{10,}-[0-9a-z]{32}\.apps\.googleusercontent\.com\b", "A05", "CWE-200"),
+]
+
+_SECRET_PLACEHOLDER = re.compile(r"xxxx|your[_-]?|example|changeme|placeholder|<[^>]+>|\{\{|\.\.\.|dummy|sample", re.I)
+
+
+def scan_secrets(text: str, source_label: str = "") -> list[dict[str, Any]]:
+    """Find keys, tokens and credentials left in a page or its scripts. The value is masked in
+    the finding, never shown whole. A generic api_key="..." assignment is reported only tentatively,
+    and obvious placeholders are skipped, so a normal page does not raise noise."""
+    text = text or ""
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for name, sev, pat, owasp, cwe in _SECRET_PATTERNS:
+        for m in re.finditer(pat, text):
+            val = m.group(0)
+            masked = _mask_secret(val if "PRIVATE KEY" not in val else "private-key-block")
+            key = (name, masked)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(new_finding(
+                title=f"Exposed {name}", severity=sev, tool="secret-scan",
+                target=source_label, owasp=owasp, cwe=cwe, confidence="firm",
+                description=f"A {name.lower()} appears in {source_label or 'the page/script'}. "
+                            "Anything shipped to the browser is public; a real key must be rotated and moved server-side.",
+                observed=f"{name}: {masked}",
+                remediation="Rotate or revoke the exposed value now, remove it from client-side code, and keep "
+                            "secrets on the server (or in environment variables the browser never sees).",
+                raw_excerpt=masked,
+            ))
+    # Generic key/secret assignments (tentative, redacted, placeholder-filtered).
+    for m in re.finditer(r"""(?i)\b(api[_-]?key|secret|token|access[_-]?token|auth[_-]?token|client[_-]?secret)\b"""
+                         r"""["']?\s*[:=]\s*["']([^"']{8,80})["']""", text):
+        field, val = m.group(1), m.group(2)
+        if _SECRET_PLACEHOLDER.search(val) or val.count(" ") > 1:
+            continue
+        masked = _mask_secret(val)
+        key = ("assignment", masked)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(new_finding(
+            title=f"Possible secret in '{field}' assignment", severity="low", tool="secret-scan",
+            target=source_label, owasp="A05", cwe="CWE-798", confidence="tentative",
+            description="A value that looks like a credential is written into client-side code. Confirm whether it is "
+                        "a real secret; if so, rotate it and move it server-side.",
+            observed=f"{field} = {masked}", raw_excerpt=masked,
+        ))
+    return out
 
 
 def parse_rdap_ip(data: Any) -> dict[str, Any]:

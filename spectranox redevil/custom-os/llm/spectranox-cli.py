@@ -12765,10 +12765,27 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
         except Exception:
             log_warn("WEBSCAN", "The subdomain search did not finish; other categories went on.")
 
+    scripts: list[tuple[str, str]] = []
+    if reply is not None and not args.ws_quick:
+        try:
+            import urllib.parse as _uparse2
+            ep = ws.discover_endpoints(str(reply.get("body") or ""), url)
+            base_host = _uparse2.urlparse(url).netloc
+            for js in ep.get("js_files", [])[:8]:
+                full = _uparse2.urljoin(url, js)
+                if _uparse2.urlparse(full).netloc != base_host:
+                    continue
+                jr = ws.fetch_reply(full, timeout=8.0)
+                if jr.get("ok"):
+                    scripts.append((full, jr.get("body") or ""))
+        except Exception:
+            scripts = []
+
     try:
         profile = ws.build_site_profile(
             host, record_evidence=rec, reply=reply, tls=tls, dns=dns, whois=whois,
-            subdomains=subs, open_ports=ports, ip_rdap=ip_rdap, legal=legal, logger=logger,
+            subdomains=subs, open_ports=ports, ip_rdap=ip_rdap, legal=legal,
+            scripts=scripts, logger=logger,
         )
     except ValueError as exc:
         log_err("WEBSCAN", _said(exc, "The information profile could not be put together.", "profile_failed", source))
