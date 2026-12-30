@@ -695,6 +695,24 @@ def test_profile_exposed_files():
     assert "Top risks" in md and "exposed_files" in md
 
 
+def test_analyze_hsts():
+    short = ws.analyze_hsts({"Strict-Transport-Security": "max-age=600"}, "x")
+    assert any("short" in f["title"] for f in short)
+    assert any("subdomains" in f["title"] for f in short)
+    strong = ws.analyze_hsts({"Strict-Transport-Security": "max-age=31536000; includeSubDomains"}, "x")
+    assert strong == []
+    assert ws.analyze_hsts({}, "x") == []  # absent -> handled as missing header elsewhere
+
+
+def test_profile_flags_samesite_none_insecure_cookie():
+    rec = _Recorder()
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx", "Set-Cookie": "t=1; Path=/; SameSite=None"},
+               "status": 200, "body": "<html></html>", "final_url": "https://example.com"})
+    assert any("SameSite=None without Secure" in g["title"] for g in profile["security_gaps"])
+
+
 def test_guess_os():
     assert ws.guess_os({"Server": "Apache/2.4.29 (Ubuntu)"})["distro"] == "Ubuntu"
     assert ws.guess_os({"Server": "Microsoft-IIS/10.0"})["os_family"] == "Windows"

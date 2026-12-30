@@ -1314,6 +1314,26 @@ def analyze_email_auth(dns: dict[str, Any], target: str = "") -> list[dict[str, 
     return out
 
 
+def analyze_hsts(headers: dict[str, str] | None, target: str = "") -> list[dict[str, Any]]:
+    """Check the HSTS header's strength when it is present (its absence is a missing-header finding)."""
+    low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    hsts = low.get("strict-transport-security")
+    if not hsts:
+        return []
+    out: list[dict[str, Any]] = []
+    m = re.search(r"max-age\s*=\s*(\d+)", hsts, re.I)
+    age = int(m.group(1)) if m else 0
+    if age < 15552000:  # ~180 days
+        out.append(new_finding(title="HSTS max-age is short", severity="low", tool="hsts", target=target,
+                   owasp="A02", description="A short HSTS max-age gives browsers only a brief window of forced HTTPS.",
+                   observed=f"max-age={age}", remediation="Set max-age to at least 15552000 (180 days), ideally 31536000 (1 year)."))
+    if "includesubdomains" not in hsts.lower():
+        out.append(new_finding(title="HSTS does not cover subdomains", severity="low", tool="hsts", target=target,
+                   owasp="A02", description="Without includeSubDomains, subdomains are not forced onto HTTPS.",
+                   observed=hsts[:80], remediation="Add includeSubDomains to the HSTS header once every subdomain supports HTTPS."))
+    return out
+
+
 def analyze_cors_and_clickjacking(headers: dict[str, str] | None, target: str = "") -> list[dict[str, Any]]:
     """Read a reply's headers for an over-open CORS policy and for clickjacking exposure."""
     low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
@@ -1501,8 +1521,19 @@ def build_site_profile(
                         description="A cookie without these flags can be read by scripts or sent over plain HTTP.",
                         observed=f"cookie {c['name']} (SameSite={c['samesite'] or 'not set'})",
                     ), c_ev))
+                if c["samesite"] == "none" and not c["secure"]:
+                    sec_findings.append(attach_evidence(new_finding(
+                        title=f"Cookie '{c['name']}' is SameSite=None without Secure",
+                        severity="medium", tool="profile", target=target, owasp="A05",
+                        description="SameSite=None sends the cookie on cross-site requests; without Secure it also "
+                                    "travels over plain HTTP, and browsers now reject this combination.",
+                        observed=f"cookie {c['name']} SameSite=None, not Secure",
+                        remediation="Add the Secure flag, or set a stricter SameSite (Lax/Strict).",
+                    ), c_ev))
         # Technologies.
         for f in analyze_cors_and_clickjacking(headers, target):
+            sec_findings.append(attach_evidence(f, ev_id))
+        for f in analyze_hsts(headers, target):
             sec_findings.append(attach_evidence(f, ev_id))
         for f in analyze_csp({str(k).lower(): str(v) for k, v in headers.items()}.get("content-security-policy", ""), target):
             sec_findings.append(attach_evidence(f, ev_id))
