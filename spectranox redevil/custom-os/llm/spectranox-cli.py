@@ -12815,11 +12815,24 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
         except Exception:
             pass
 
+    exposed_probes: list[dict[str, Any]] = []
+    if not args.ws_quick:
+        import urllib.parse as _uex
+        for _epath, *_rest in ws.EXPOSURE_PATHS:
+            try:
+                er = ws.fetch_reply(_uex.urljoin(url, _epath), timeout=6.0)
+                if er.get("ok"):
+                    exposed_probes.append({"path": _epath, "status": er.get("status"),
+                                           "body": (er.get("body") or "")[:4000]})
+            except Exception:
+                pass
+
     try:
         profile = ws.build_site_profile(
             host, record_evidence=rec, reply=reply, tls=tls, dns=dns, whois=whois,
             subdomains=subs, open_ports=ports, ip_rdap=ip_rdap, legal=legal,
-            scripts=scripts, well_known=well_known, api_docs=api_docs, logger=logger,
+            scripts=scripts, well_known=well_known, api_docs=api_docs,
+            exposed_probes=exposed_probes, logger=logger,
         )
     except ValueError as exc:
         log_err("WEBSCAN", _said(exc, "The information profile could not be put together.", "profile_failed", source))

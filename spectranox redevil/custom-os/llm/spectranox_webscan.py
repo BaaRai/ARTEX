@@ -1412,6 +1412,7 @@ def build_site_profile(
     scripts: Sequence[tuple[str, str]] | None = None,
     well_known: dict[str, Any] | None = None,
     api_docs: dict[str, Any] | None = None,
+    exposed_probes: Sequence[dict[str, Any]] | None = None,
     logger: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Gather the critical information of a target into one profile in which EVERY category
@@ -1579,6 +1580,18 @@ def build_site_profile(
                                 "(every type and operation).",
                     observed=f"{gq.get('type_count', 0)} types exposed",
                     remediation="Turn introspection off in production, or require a login for it."), api_ev))
+    if exposed_probes:
+        ex_hits = []
+        for pr in exposed_probes:
+            f = classify_exposed_file(str(pr.get("path", "")), int(pr.get("status") or 0), str(pr.get("body") or ""))
+            if f:
+                ex_hits.append(f)
+        if ex_hits:
+            ex_ev = _save("exposed_files",
+                          {"count": len(ex_hits), "items": [{"title": h["title"], "observed": h["observed"]} for h in ex_hits]},
+                          f"{len(ex_hits)} exposed sensitive file(s) on {target}")
+            for h in ex_hits:
+                sec_findings.append(attach_evidence(h, ex_ev))
 
     profile["security_gaps"] = finalize_findings(sec_findings) if sec_findings else []
     # Turn the fixable gaps into a config the owner can paste in (the 'patch' step).
@@ -1916,6 +1929,42 @@ def parse_sitemap_xml(text: str) -> dict[str, Any]:
     """Read a sitemap.xml (or sitemap index): the URLs it lists."""
     locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", text or "", re.I)
     return {"present": bool(locs), "url_count": len(locs), "urls": locs[:500]}
+
+
+# Sensitive files worth probing. Each: path, name, severity, a signature that must appear in the
+# body so a catch-all 200 page is never mistaken for the real file.
+EXPOSURE_PATHS: list[tuple[str, str, str, str]] = [
+    ("/.git/HEAD", "Exposed .git repository (HEAD)", "critical", r"ref:\s*refs/"),
+    ("/.git/config", "Exposed .git config", "critical", r"\[core\]"),
+    ("/.env", "Exposed .env file", "critical", r"(?m)^[A-Z][A-Z0-9_]+="),
+    ("/.svn/entries", "Exposed .svn metadata", "high", r"^\d+\s|svn://|dir"),
+    ("/.htpasswd", "Exposed .htpasswd", "critical", r":\$(?:apr1|2y|1)\$"),
+    ("/.aws/credentials", "Exposed AWS credentials file", "critical", r"aws_access_key_id"),
+    ("/phpinfo.php", "Exposed phpinfo()", "high", r"phpinfo\(\)|<title>PHP \d|PHP Version"),
+    ("/server-status", "Exposed Apache server-status", "medium", r"Apache Server Status"),
+    ("/wp-config.php.bak", "Exposed WordPress config backup", "critical", r"DB_PASSWORD|DB_NAME"),
+    ("/config.php.bak", "Exposed PHP config backup", "critical", r"<\?php|define\("),
+    ("/backup.sql", "Exposed SQL dump", "critical", r"INSERT INTO|CREATE TABLE|DROP TABLE"),
+    ("/dump.sql", "Exposed SQL dump", "critical", r"INSERT INTO|CREATE TABLE|DROP TABLE"),
+    ("/.DS_Store", "Exposed .DS_Store", "low", r"Bud1"),
+]
+
+
+def classify_exposed_file(path: str, status: int, body: str) -> dict[str, Any] | None:
+    """Decide whether a probed path returned the real sensitive file (not a 200 catch-all), by
+    matching the file's own content signature. Returns a finding or None."""
+    if status != 200:
+        return None
+    for epath, name, sev, sig in EXPOSURE_PATHS:
+        if not name:
+            continue
+        if path.endswith(epath) and sig and re.search(sig, body or "", re.I):
+            return new_finding(
+                title=name, severity=sev, tool="exposure", target=path, owasp="A05", cwe="CWE-538",
+                description=f"{name} is reachable over the web, which can leak source code, credentials or data.",
+                observed=f"{path} returned 200 with matching content",
+                remediation=f"Block web access to {epath} (deny the path at the server) and remove the file if it should not be deployed.")
+    return None
 
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head", "trace"}

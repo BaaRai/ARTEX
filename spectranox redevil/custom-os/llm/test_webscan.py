@@ -671,6 +671,28 @@ def test_profile_api_surface_and_graphql_finding():
     assert any("introspection" in g["title"] for g in profile["security_gaps"])
 
 
+def test_classify_exposed_file():
+    assert ws.classify_exposed_file("/.git/HEAD", 200, "ref: refs/heads/main\n")["severity"] == "critical"
+    assert ws.classify_exposed_file("/.env", 200, "SECRET_KEY=abc\nDB_HOST=db\n")["title"] == "Exposed .env file"
+    # 200 but content does not match the file signature -> not a real exposure (catch-all page)
+    assert ws.classify_exposed_file("/.env", 200, "<html>page not found styled 200</html>") is None
+    # 404 -> nothing
+    assert ws.classify_exposed_file("/.git/HEAD", 404, "ref: refs/heads/main") is None
+
+
+def test_profile_exposed_files():
+    rec = _Recorder()
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200, "body": "<html></html>",
+               "final_url": "https://example.com"},
+        exposed_probes=[{"path": "/.git/HEAD", "status": 200, "body": "ref: refs/heads/main"},
+                        {"path": "/.env", "status": 404, "body": "nope"}])
+    assert "exposed_files" in profile["categories"]
+    assert any(".git" in g["title"] for g in profile["security_gaps"])
+    assert all(g["evidence_id"] for g in profile["security_gaps"])
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(
