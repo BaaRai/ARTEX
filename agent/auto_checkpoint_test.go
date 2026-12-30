@@ -288,6 +288,27 @@ func TestCheckpointCallsLookPastPlatformRecords(t *testing.T) {
 	}
 }
 
+// Questions about the tunnels or the directory leave nothing behind: the command before them stays.
+// A change of the list of tunnels is work.
+func TestCheckpointCallsLookPastQuestions(t *testing.T) {
+	f := newCheckpointFixture(t)
+	for _, question := range []string{"list_pivots", "ad_attack_paths"} {
+		intent := f.intent("exhausted")
+		f.call(intent, "register_pivot", map[string]any{"type": "socks5", "port": 1080}, "ok")
+		f.call(intent, "Bash", map[string]any{"command": "nmap -sT 10.20.0.5"}, "ok")
+		f.call(intent, "remove_pivot", map[string]any{"id": 4}, "ok")
+		for range autoCheckpointMaxCalls {
+			f.call(intent, question, map[string]any{}, "ok")
+		}
+		if calls, err := lastWorkCalls(f.s, intent); err != nil || !slices.Equal(calls, []string{"register_pivot", "Bash: nmap -sT 10.20.0.5", "remove_pivot"}) {
+			t.Errorf("%s: calls=%q err=%v", question, calls, err)
+		}
+		if text, _ := f.payload(f.checkpoint(intent))["checkpoint"].(string); !strings.Contains(text, "Bash: nmap -sT 10.20.0.5") {
+			t.Errorf("%s: the checkpoint is %s", question, text)
+		}
+	}
+}
+
 // py_exec stands in the worker's tool list next to the record tools, but its
 // calls are work, named by their code.
 func TestCheckpointCallsShowPyExecCode(t *testing.T) {

@@ -1759,47 +1759,75 @@ func TestDreamerCutLeavesNoPartOfASecret(t *testing.T) {
 	}
 }
 
+func storedPasswords(values ...string) []db.TaskSecret {
+	var out []db.TaskSecret
+	for _, value := range values {
+		out = append(out, db.TaskSecret{Kind: db.SecretPassword, Value: value})
+	}
+	return out
+}
+
 func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
 	t.Parallel()
 	multiline := "fixture-first-line\nfixture-second-line"
-	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", []string{multiline}, true); got != "safe\n[redacted]" {
+	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", storedPasswords(multiline), true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated multiline secret = %q, want %q", got, "safe\n[redacted]")
 	}
-	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", []string{multiline}, false); got != "safe\nfixture-first-line\nfixtu" {
+	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", storedPasswords(multiline), false); got != "safe\nfixture-first-line\nfixtu" {
 		t.Fatalf("non-truncated text unexpectedly stripped prefix: %q", got)
 	}
-	if got := dreamerMaskSecrets("prefix aba\naba\na", []string{"aba\naba"}, true); got != "prefix [redacted]" {
+	if got := dreamerMaskSecrets("prefix aba\naba\na", storedPasswords("aba\naba"), true); got != "prefix [redacted]" {
 		t.Fatalf("overlapping complete+truncated secret = %q, want %q", got, "prefix [redacted]")
 	}
-	if got := dreamerMaskSecrets("safe\r\nfixture-first-line\r", []string{multiline}, true); got != "safe\n[redacted]" {
+	if got := dreamerMaskSecrets("safe\r\nfixture-first-line\r", storedPasswords(multiline), true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated CRLF split = %q, want %q", got, "safe\n[redacted]")
 	}
-	if got := dreamerMaskSecrets("safe\nfixture-first-line\r\nfixture-second-line\nafter", []string{multiline}, false); got != "safe\n[redacted]\nafter" {
+	if got := dreamerMaskSecrets("safe\nfixture-first-line\r\nfixture-second-line\nafter", storedPasswords(multiline), false); got != "safe\n[redacted]\nafter" {
 		t.Fatalf("CRLF normalized full match = %q, want %q", got, "safe\n[redacted]\nafter")
 	}
-	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r\nsecretval-second\nafter", storedPasswords("secretval-first\r\r\nsecretval-second"), false); got != "safe\n[redacted]\nafter" {
 		t.Fatalf("double-CR LF raw match = %q, want %q", got, "safe\n[redacted]\nafter")
 	}
-	if got := dreamerMaskSecrets("safe\nsecretval-first\r\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\nsecretval-second\nafter", storedPasswords("secretval-first\r\r\nsecretval-second"), false); got != "safe\n[redacted]\nafter" {
 		t.Fatalf("double-CR LF secret vs CRLF text = %q, want %q", got, "safe\n[redacted]\nafter")
 	}
-	if got := dreamerMaskSecrets("safe\nsecretval-first\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+	if got := dreamerMaskSecrets("safe\nsecretval-first\nsecretval-second\nafter", storedPasswords("secretval-first\r\r\nsecretval-second"), false); got != "safe\n[redacted]\nafter" {
 		t.Fatalf("double-CR LF secret vs LF text = %q, want %q", got, "safe\n[redacted]\nafter")
 	}
-	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r", []string{"secretval-first\r\r\nsecretval-second"}, true); got != "safe\n[redacted]" {
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r", storedPasswords("secretval-first\r\r\nsecretval-second"), true); got != "safe\n[redacted]" {
 		t.Fatalf("double-CR LF truncated before LF = %q, want %q", got, "safe\n[redacted]")
 	}
-	if got := dreamerMaskSecrets("prefix \u6f22\u5b57\n\u79d8", []string{"\u6f22\u5b57\n\u79d8\u5bc6"}, true); got != "prefix [redacted]" {
+	if got := dreamerMaskSecrets("prefix \u6f22\u5b57\n\u79d8", storedPasswords("\u6f22\u5b57\n\u79d8\u5bc6"), true); got != "prefix [redacted]" {
 		t.Fatalf("UTF-8 multiline truncated secret = %q, want %q", got, "prefix [redacted]")
 	}
-	if got := dreamerMaskSecrets("safe\nsecret\r", []string{"secret\r\n"}, true); got != "safe\n[redacted]" {
+	if got := dreamerMaskSecrets("safe\nsecret\r", storedPasswords("secret\r\n"), true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated between CR and LF = %q, want %q", got, "safe\n[redacted]")
 	}
-	if got := dreamerMaskSecrets("safe\nsecret\r\r", []string{"secret\r\n"}, true); got != "safe\n[redacted]" {
+	if got := dreamerMaskSecrets("safe\nsecret\r\r", storedPasswords("secret\r\n"), true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated after multi-CR before LF = %q, want %q", got, "safe\n[redacted]")
 	}
-	if got := dreamerMaskSecrets("safe\na\na\r", []string{"a\na\r\n"}, true); got != "safe\n[redacted]" {
+	if got := dreamerMaskSecrets("safe\na\na\r", storedPasswords("a\na\r\n"), true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated full suffix takes precedence over proper prefix = %q, want %q", got, "safe\n[redacted]")
+	}
+	// A key in hexadecimal has any case, whole or cut. A password has its own.
+	if got := dreamerMaskSecrets("safe "+mixedCase(fakeAESKey)+" after", []db.TaskSecret{{Kind: db.SecretAES256Key, Value: fakeAESKey}}, false); got != "safe [redacted] after" {
+		t.Fatalf("key in mixed case = %q", got)
+	}
+	for kind, want := range map[string]string{db.SecretAES256Key: "safe [redacted]", db.SecretPassword: "safe 00112233445566778899aABbC"} {
+		if got := dreamerMaskSecrets("safe 00112233445566778899aABbC", []db.TaskSecret{{Kind: kind, Value: fakeAESKey}}, true); got != want {
+			t.Fatalf("truncated %s = %q, want %q", kind, got, want)
+		}
+	}
+	// So does the first half of a pair LM:NT.
+	pair := strings.Repeat("9aB0", 8) + ":" + mixedCase(fakeNTHash)
+	for _, truncated := range []bool{false, true} {
+		text, want := "svc:1103:"+pair+":::", "svc:1103:[redacted]:::"
+		if truncated {
+			text, want = text[:len("svc:1103:")+len(pair)-8], "svc:1103:[redacted]"
+		}
+		if got := dreamerMaskSecrets(text, []db.TaskSecret{{Kind: db.SecretNTHash, Value: fakeNTHash}}, truncated); got != want {
+			t.Fatalf("pair, truncated %v = %q, want %q", truncated, got, want)
+		}
 	}
 }
 
@@ -1859,7 +1887,7 @@ func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			read := sqlLeft(tc.rawDetail, dreamerReadRunes+1)
-			got := dreamerProjectActivityText(read, []string{tc.secret})
+			got := dreamerProjectActivityText(read, storedPasswords(tc.secret))
 			if tc.wantSource != (got != "") {
 				t.Fatalf("dreamerProjectActivityText returned %q, wantSource=%v", got, tc.wantSource)
 			}

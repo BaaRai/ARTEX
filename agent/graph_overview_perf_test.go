@@ -622,6 +622,13 @@ func (c *overviewPerfConn) QueryContext(_ context.Context, query string, args []
 		}
 		return &overviewPerfRows{cols: nodeColNames, rows: rows}, nil
 
+	// FactsBySummaryBefore: the graphs here have no exports of a directory or a cloud
+	case strings.Contains(q, "payload->>'summary' ~ $3"):
+		c.state.counts.mu.Lock()
+		c.state.counts.Other++
+		c.state.counts.mu.Unlock()
+		return &overviewPerfRows{cols: nodeColNames}, nil
+
 	// NodesByIDs
 	case strings.Contains(q, "WHERE exploration_id=$1 AND id IN ("):
 		c.state.counts.mu.Lock()

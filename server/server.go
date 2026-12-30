@@ -2488,6 +2488,27 @@ type taskCredentialReq struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Note     string `json:"note"`
+
+	// Optional: password holds another kind of secret (db.TaskSecretKinds).
+	SecretKind string `json:"secret_kind,omitempty"`
+	SPN        string `json:"spn,omitempty"`
+	ExpiresAt  string `json:"expires_at,omitempty"` // RFC 3339
+}
+
+func (c taskCredentialReq) input() (db.TaskCredentialInput, error) {
+	in := db.TaskCredentialInput{
+		Domain: c.Domain, Username: c.Username, Password: c.Password,
+		Source: "user", Note: c.Note,
+		SecretKind: c.SecretKind, SPN: c.SPN,
+	}
+	if end := strings.TrimSpace(c.ExpiresAt); end != "" {
+		at, err := time.Parse(time.RFC3339, end)
+		if err != nil { // without the text: a secret may stand in its place
+			return in, errors.New("expires_at must be RFC 3339, e.g. 2026-12-29T18:00:00Z")
+		}
+		in.ExpiresAt = &at
+	}
+	return in, nil
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -2572,10 +2593,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
 	for _, c := range req.Credentials {
-		credentials = append(credentials, db.TaskCredentialInput{
-			Domain: c.Domain, Username: c.Username, Password: c.Password,
-			Source: "user", Note: c.Note,
-		})
+		in, err := c.input()
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		credentials = append(credentials, in)
 	}
 	ctx := r.Context()
 	if len(credentials) > 0 && len(req.CompanyIDs) > 0 {
@@ -2622,7 +2645,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskSecretInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}

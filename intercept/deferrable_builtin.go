@@ -13,6 +13,8 @@ var deferrableNoTargetBuiltins = strSet(
 	"ingest_binary_surface",
 	"cve_lookup", "knowledge_lookup",
 	"ingest_openapi_surface",
+	"ingest_ad_surface", "ad_attack_paths",
+	"register_pivot", "list_pivots", "remove_pivot",
 )
 
 // deferrableTargetBuiltins are the specialised network/protocol verifier and

@@ -118,6 +118,7 @@ Repeat the prebuild and validity check before restarting.
 | `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
 | `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Microsoft Teams, Feishu, DingTalk, WeCom with masking and SSRF guards |
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
+| `adgraph` | Directory exports | Reads collector files offline and computes the ways to tier zero; see [Directory exports](ad-graph.md) |
 | `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
 | `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
 

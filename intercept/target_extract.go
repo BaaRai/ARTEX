@@ -49,6 +49,11 @@ var noTargetTools = strSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"set_finding_status",
+	// the tunnel registry: the ranges behind a tunnel are described, and nothing is
+	// sent there. The egress proxy checks each later connection.
+	"register_pivot", "list_pivots", "remove_pivot",
+	// exports of a directory are read from files, and nothing is sent
+	"ingest_ad_surface", "ad_attack_paths",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",

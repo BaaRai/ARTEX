@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,6 +92,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("[egress-proxy] %v", err)
 		}
+	}
+	// Only next to the log that the runner names: the default above is inside the task
+	// directory, where the worker could write a list of its own.
+	if named := strings.TrimSpace(os.Getenv("ARTEX_EGRESS_LOG_PATH")); named != "" {
+		policy.TunnelsPath = filepath.Join(filepath.Dir(named), sandbox.TunnelsFile)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
 

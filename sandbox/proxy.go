@@ -372,7 +372,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if up, err = pol.dialPinnedAddr(r.Context(), host, port, addr, p.proto("https-connect")); err != nil {
-		if p.FromRecorder && errors.Is(err, errUpstreamProxy) {
+		if p.FromRecorder && hopFailed(err) {
 			failRecorder(w, r)
 			return
 		}
@@ -462,7 +462,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
-			if p.FromRecorder && errors.Is(err, errUpstreamProxy) {
+			if p.FromRecorder && hopFailed(err) {
 				failRecorder(w, r)
 				return
 			}
@@ -512,7 +512,13 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
 }
 
-// failRecorder tells the recording proxy that the operator's upstream proxy
+// hopFailed reports whether err comes from what stands before the target: the
+// operator's upstream proxy or the listener of a tunnel.
+func hopFailed(err error) bool {
+	return errors.Is(err, errUpstreamProxy) || errors.Is(err, errTunnel)
+}
+
+// failRecorder tells the recording proxy that the operator's upstream proxy or a tunnel
 // failed, and not the target. The recording proxy reports a 502 or a closed
 // connection as a failure of the target; it knows this line, which is not HTTP,
 // by the text of the error that reading it gives.

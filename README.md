@@ -393,6 +393,9 @@ worker remains confined to the intent it claimed.
 - **Metadata of compiled programs**: `ingest_binary_surface` reads architecture, hardening checks,
   imports and embedded addresses of ELF, PE and Mach-O files without a sidecar and without running
   them; see [`docs/binary-surface.md`](docs/binary-surface.md).
+- **Directory exports**: `ingest_ad_surface` reads files of BloodHound, certipy and ldapdomaindump
+  offline and computes who reaches the domain administrators, with the reason and the fix of each
+  step; see [`docs/ad-graph.md`](docs/ad-graph.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.

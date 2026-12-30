@@ -473,7 +473,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 						}
 						if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
 							errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
-							errors.Is(derr, sandbox.ErrMissingSandboxContext) {
+							errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
 							return nil, wire.WrapLocalError(derr)
 						}
 					}
@@ -512,7 +512,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 				}
 				if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
 					errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
-					errors.Is(derr, sandbox.ErrMissingSandboxContext) {
+					errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
 					return nil, wire.WrapLocalError(derr)
 				}
 				return nil, derr
