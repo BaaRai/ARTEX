@@ -22,6 +22,8 @@ import (
 )
 
 // Container names in the task pods of the Kubernetes backend.
+var errKubeTokenEmpty = errors.New("kubernetes service account token is empty")
+
 const (
 	kubeWorkerName = "worker"
 	kubeProxyName  = "egress-proxy"
@@ -89,10 +91,7 @@ func (c *kubeClient) token() (string, error) {
 
 	if token == "" {
 		log.Printf("[runner] kubernetes service account token is empty")
-		return "", fmt.Errorf(
-			"%w: service account token is empty",
-			ErrDockerUnavailable,
-		)
+		return "", fmt.Errorf("%w: %w", ErrDockerUnavailable, errKubeTokenEmpty)
 	}
 
 	return token, nil
