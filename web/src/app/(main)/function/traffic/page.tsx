@@ -23,6 +23,7 @@ import { toast } from "sonner";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
+import { PageHeader } from "@/components/page-header";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -426,10 +427,7 @@ export default function TrafficPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
-          <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
-        </div>
+        <PageHeader title={t("Traffic")} description={t("Global recording proxy · all HTTP traffic")} />
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
           <span
             role="status"

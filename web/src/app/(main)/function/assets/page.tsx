@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { PageHeader } from "@/components/page-header";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -279,9 +280,7 @@ export default function AssetsPage() {
   return (
     <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Assets")}</h1>
-        </div>
+        <PageHeader title={t("Assets")} />
         <div className="flex flex-wrap items-center justify-end gap-3">
           <span className="whitespace-nowrap text-sm text-muted-foreground tabular-nums">
             {t("{count} assets in total", { count: totalAssets })}
