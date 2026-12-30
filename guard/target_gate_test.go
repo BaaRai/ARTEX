@@ -548,9 +548,9 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 		if n := len(g.rows()); name != "no scope, no ctx" && n != before {
 			t.Fatalf("%s: %d rows written by passing calls", name, n-before)
 		}
-		// 3. deny: blocked with the classic text, one denied row.
+		// 3. deny: blocked with the classic text naming the matched marker, one denied row.
 		block, msg := pre(guard, ctx, "Bash", curl(deny))
-		if !block || msg != systemBlockMessage("deny by the guard test") {
+		if !block || msg != systemBlockMessage("deny by the guard test (matched \""+deny+"\")") {
 			t.Fatalf("%s: deny: block=%v msg=%q", name, block, msg)
 		}
 		// 4. allow: passes, one allowed row.
@@ -598,7 +598,7 @@ func TestDenyRuleWinsBeforeTargetRequest(t *testing.T) {
 	gate := &fakeGate{t: t, check: unpinnedOnce}
 	guard.gate = gate
 	block, msg := pre(guard, g.ctx(true, time.Minute), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`)
-	if !block || msg != systemBlockMessage("deny by the guard test") {
+	if !block || msg != systemBlockMessage("deny by the guard test (matched \""+m+"\")") {
 		t.Fatalf("block=%v msg=%q", block, msg)
 	}
 	if gate.checks != 0 || len(gate.asked) != 0 {
@@ -1041,7 +1041,7 @@ func TestTargetGateConversationScope(t *testing.T) {
 	if n := rows("true"); n != 0 {
 		t.Fatalf("gate off: %d rows, want none", n)
 	}
-	if block, msg := pre(guard, chat(false), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`); !block || msg != systemBlockMessage("deny by the guard test") {
+	if block, msg := pre(guard, chat(false), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`); !block || msg != systemBlockMessage("deny by the guard test (matched \""+m+"\")") {
 		t.Fatalf("gate off, deny: block=%v msg=%q", block, msg)
 	}
 	if rows("decision_source='target'") != 0 || rows("status='denied' AND decided_by='rule'") != 1 {

@@ -47,8 +47,8 @@ WHERE tool_name='test' AND tool_input->>'command' = $1`, "echo "+marker).Scan(&s
 	if err != nil {
 		t.Fatalf("the denied test call left no audit row: %v", err)
 	}
-	if status != "denied" || source != "rule" || reason != "the test endpoint is forbidden" {
-		t.Errorf("audit row = %q/%q/%q, want denied/rule/the rule message", status, source, reason)
+	if status != "denied" || source != "rule" || reason != "the test endpoint is forbidden (matched \""+marker+"\")" {
+		t.Errorf("audit row = %q/%q/%q, want denied/rule/the rule message naming the matched marker", status, source, reason)
 	}
 
 	// A call no rule matches still runs: the endpoint is not blocked wholesale.
