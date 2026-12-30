@@ -2409,6 +2409,72 @@ func convertedReadingAction(r wrappedCommand, depth int, ctx shellClassifyContex
 	for _, name := range inputVars {
 		vars[name] = true
 	}
+	// A converted shell or interpreter inferior reading its
+	// script from stdin (gdb --args sh < script, an ssh remote
+	// python3 fed a printed script) runs that script exactly as
+	// a direct invocation does, so its stdin text is classified
+	// as script source in this reading's filesystem context: a
+	// GET in the script keeps its host for baseline credit, a
+	// POST charges it, and a print-only script names nothing.
+	// Possible script contents charge only a mutation they may
+	// make, never a read-only baseline.
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	stdinScript := false
+	switch {
+	case isShellWrapper(prog):
+		inv := parseShellInvocation(prog, r.rest)
+		stdinScript = inv.stdinScript && !inv.exits
+	case isScriptInterpreter(prog):
+		inv := parseInterpreterInvocation(prog, r.rest)
+		stdinScript = (inv.stdinScript || inv.loopStdin) && !inv.exits && !inv.hasCode
+	}
+	if stdinScript && (ctx.stdinText != "" || ctx.stdinPossibleText != "") {
+		scriptCtx := shellClassifyContext{
+			conditional: ctx.conditional, budget: budget,
+		}
+		if ctx.files != nil {
+			scriptCtx.files = ctx.files.clone()
+		}
+		if ctx.stdinText != "" {
+			scriptHosts, scriptMut, request := classifyScriptText(prog, ctx.stdinText, depth, scriptCtx)
+			if request {
+				hosts = append(hosts, scriptHosts...)
+				for _, name := range ctx.stdinVars {
+					vars[name] = true
+				}
+				inputExternalVars = append(inputExternalVars, ctx.stdinExternalVars...)
+				if scriptMut {
+					mutating = true
+				}
+				if ctx.stdinConsumed != nil {
+					*ctx.stdinConsumed = true
+				}
+			}
+		}
+		if ctx.stdinPossibleText != "" {
+			possibleCtx := scriptCtx
+			possibleCtx.conditional = true
+			possibleHosts, possibleMut, possibleRequest := classifyScriptText(prog, ctx.stdinPossibleText, depth, possibleCtx)
+			if possibleRequest && possibleMut {
+				hosts = append(hosts, possibleHosts...)
+				for _, name := range ctx.stdinPossibleVars {
+					vars[name] = true
+				}
+				inputExternalVars = append(inputExternalVars, ctx.stdinPossibleExternalVars...)
+				mutating = true
+			}
+		}
+		if ctx.files.textOverflow() {
+			// Capped script text is uninspected past the
+			// cap: keep the hosts its full contents
+			// named and fail closed as a possible
+			// mutation, since this verdict carries no
+			// separate incomplete flag.
+			hosts = append(hosts, ctx.stdinHosts...)
+			hosts = append(hosts, ctx.stdinPossibleHosts...)
+			mutating = true
+		}
+	}
 	if ctx.files != nil {
 		for _, file := range outputFileNames(r.prog, r.rest) {
 			ctx.files.outputOverwrite(file)
@@ -4565,6 +4631,303 @@ func renderWordShallow(w *syntax.Word) string {
 	return renderWordSubst(w, "")
 }
 
+// printWordText is one echo or printf argument as the shell hands
+// it to the command: the decoded literal, or the unquoted rendering
+// of an expanding word, whose variable references stay visible for
+// the dependency tracking that accompanies the printed output.
+func printWordText(w callWord) string {
+	if w.Literal {
+		return w.Value
+	}
+	if w.word != nil {
+		return renderWordUnquotedShallow(w.word)
+	}
+	return w.Value
+}
+
+// decodePrintEscapes interprets the backslash escapes echo -e,
+// printf formats and printf %b arguments carry. An escape neither
+// command defines keeps its backslash, as echo -e leaves it.
+func decodePrintEscapes(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var sb strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			sb.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case 'a':
+			sb.WriteByte('\a')
+		case 'b':
+			sb.WriteByte('\b')
+		case 'c':
+			// echo -e and printf %b stop output here.
+			return sb.String()
+		case 'e', 'E':
+			sb.WriteByte(0x1b)
+		case 'f':
+			sb.WriteByte('\f')
+		case 'n':
+			sb.WriteByte('\n')
+		case 'r':
+			sb.WriteByte('\r')
+		case 't':
+			sb.WriteByte('\t')
+		case 'v':
+			sb.WriteByte('\v')
+		case '\\':
+			sb.WriteByte('\\')
+		case 'x':
+			v, n := 0, 0
+			for n < 2 && i+1 < len(s) {
+				d, ok := hexDigit(s[i+1])
+				if !ok {
+					break
+				}
+				v, n = v*16+d, n+1
+				i++
+			}
+			if n == 0 {
+				sb.WriteString(`\x`)
+			} else {
+				sb.WriteByte(byte(v))
+			}
+		case '0':
+			v, n := 0, 0
+			for n < 3 && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '7' {
+				v, n = v*8+int(s[i+1]-'0'), n+1
+				i++
+			}
+			sb.WriteByte(byte(v))
+		default:
+			sb.WriteByte('\\')
+			sb.WriteByte(s[i])
+		}
+	}
+	return sb.String()
+}
+
+func hexDigit(c byte) (int, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10, true
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10, true
+	}
+	return 0, false
+}
+
+// printedStdout constructs what an echo or printf invocation
+// writes to stdout, rather than joining its arguments: printf
+// '%s\n' 'curl ...' prints the curl command, not the format, and
+// echo -n prints its operands with no trailing newline and no -n.
+// The constructed output is what a later pipeline stage runs or
+// sends and what a redirected file holds, so it is the text every
+// consumer classification reads. printf formats are reused while
+// arguments remain, %b interprets escapes in its argument, and a
+// conversion with no argument left prints its empty or zero form.
+func printedStdout(prog string, rest []callWord) string {
+	if prog == "echo" {
+		noNewline, escapes := false, false
+		i := 0
+		for ; i < len(rest); i++ {
+			tok := printWordText(rest[i])
+			if len(tok) < 2 || tok[0] != '-' {
+				break
+			}
+			flags := tok[1:]
+			valid := true
+			for j := 0; j < len(flags); j++ {
+				if strings.IndexByte("neE", flags[j]) < 0 {
+					valid = false
+					break
+				}
+			}
+			if !valid {
+				break
+			}
+			for j := 0; j < len(flags); j++ {
+				switch flags[j] {
+				case 'n':
+					noNewline = true
+				case 'e':
+					escapes = true
+				case 'E':
+					escapes = false
+				}
+			}
+		}
+		var parts []string
+		for _, w := range rest[i:] {
+			parts = append(parts, printWordText(w))
+		}
+		out := strings.Join(parts, " ")
+		if escapes {
+			out = decodePrintEscapes(out)
+		}
+		if !noNewline {
+			out += "\n"
+		}
+		return out
+	}
+	// printf: the first operand is the format, after an optional
+	// --. printf -v assigns instead of printing and never
+	// reaches here.
+	args := rest
+	if len(args) > 0 && printWordText(args[0]) == "--" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	format := printWordText(args[0])
+	operands := make([]string, 0, len(args)-1)
+	for _, w := range args[1:] {
+		operands = append(operands, printWordText(w))
+	}
+	var sb strings.Builder
+	next := 0
+	for round := 0; ; round++ {
+		consumed := 0
+		for i := 0; i < len(format); i++ {
+			if format[i] != '%' {
+				// Copy the literal run, decoding
+				// its escapes as printf does.
+				j := i
+				for j < len(format) && format[j] != '%' {
+					j++
+				}
+				sb.WriteString(decodePrintEscapes(format[i:j]))
+				i = j - 1
+				continue
+			}
+			if i+1 >= len(format) {
+				sb.WriteByte('%')
+				break
+			}
+			if format[i+1] == '%' {
+				sb.WriteByte('%')
+				i++
+				continue
+			}
+			// Flags, width and precision precede the
+			// conversion letter; a * width or precision
+			// consumes an argument of its own.
+			j := i + 1
+			for j < len(format) && strings.IndexByte("-+ #0'", format[j]) >= 0 {
+				j++
+			}
+			width := ""
+			if j < len(format) && format[j] == '*' {
+				if next < len(operands) {
+					width = operands[next]
+					next++
+					consumed++
+				}
+				j++
+			} else {
+				for j < len(format) && format[j] >= '0' && format[j] <= '9' {
+					width += string(format[j])
+					j++
+				}
+			}
+			precision := ""
+			if j < len(format) && format[j] == '.' {
+				j++
+				if j < len(format) && format[j] == '*' {
+					if next < len(operands) {
+						precision = operands[next]
+						next++
+						consumed++
+					}
+					j++
+				} else {
+					for j < len(format) && format[j] >= '0' && format[j] <= '9' {
+						precision += string(format[j])
+						j++
+					}
+				}
+			}
+			if j >= len(format) {
+				sb.WriteString(format[i:])
+				break
+			}
+			conv := format[j]
+			arg := ""
+			if next < len(operands) {
+				arg = operands[next]
+				next++
+				consumed++
+			}
+			sb.WriteString(formatPrintArg(conv, arg, width, precision))
+			i = j
+		}
+		if next >= len(operands) {
+			break
+		}
+		if consumed == 0 {
+			// A format with no conversion is reused
+			// once per remaining argument.
+			next++
+		}
+		if round > len(operands)+1 {
+			break
+		}
+	}
+	return sb.String()
+}
+
+// formatPrintArg renders one printf conversion. String forms keep
+// the argument text a script or request consumer reads; numeric
+// forms render the number when the argument is one, and the zero
+// form printf prints for a missing or non-numeric argument.
+func formatPrintArg(conv byte, arg, width, precision string) string {
+	var out string
+	switch conv {
+	case 's':
+		out = arg
+		if p, err := strconv.Atoi(precision); err == nil && p >= 0 && len(out) > p {
+			out = out[:p]
+		}
+	case 'b':
+		out = decodePrintEscapes(arg)
+	case 'q':
+		out = arg
+	case 'c':
+		if arg != "" {
+			out = arg[:1]
+		}
+	case 'd', 'i', 'u', 'x', 'X', 'o':
+		if n, err := strconv.ParseInt(strings.TrimSpace(arg), 0, 64); err == nil {
+			out = fmt.Sprintf("%"+string(conv), n)
+		} else {
+			out = "0"
+		}
+	case 'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A':
+		if f, err := strconv.ParseFloat(strings.TrimSpace(arg), 64); err == nil {
+			out = fmt.Sprintf("%"+string(conv), f)
+		} else {
+			out = "0"
+		}
+	default:
+		// A conversion printf does not define prints
+		// literally in GNU printf's error path and
+		// consumes its argument; keep the spelling so
+		// no request text is invented.
+		out = "%" + string(conv)
+	}
+	if w, err := strconv.Atoi(width); err == nil && len(out) < w {
+		out = strings.Repeat(" ", w-len(out)) + out
+	}
+	return out
+}
+
 // renderWordSubst renders a word with subst in place of each command or process
 // substitution.
 func renderWordSubst(w *syntax.Word, subst string) string {
@@ -5031,18 +5394,13 @@ func substReadsStdin(call *syntax.CallExpr) bool {
 					if prog != "cat" && prog != "head" && prog != "tail" {
 						continue
 					}
-					operands := 0
-					for _, w := range r.rest {
-						tok := commandWordText(w)
-						if strings.HasPrefix(tok, "-") && tok != "-" {
-							continue
-						}
-						operands++
+					operands := copyCommandOperands(prog, r.rest)
+					for _, tok := range operands {
 						if tok == "-" || isStdinAlias(tok) {
 							reads = true
 						}
 					}
-					if operands == 0 {
+					if len(operands) == 0 {
 						reads = true
 					}
 				}
@@ -5102,14 +5460,211 @@ func readBoundVars(r wrappedCommand) []string {
 	return vars
 }
 
+// wordRefsBound reports whether one supplied word expands a
+// variable read bound from stdin.
+func wordRefsBound(w callWord, bound map[string]bool) bool {
+	if w.word != nil {
+		for _, ref := range collectParamRefs(w.word) {
+			if bound[ref] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ref := range envParamRefs(w) {
+		if bound[ref] {
+			return true
+		}
+	}
+	text := commandWordText(w)
+	for name := range bound {
+		if strings.Contains(text, "$"+name) || strings.Contains(text, "${"+name) {
+			return true
+		}
+	}
+	return false
+}
+
+// payloadBoundUseReachesRequest substitutes a placeholder URL for
+// the bound value where a nested payload reads it, by variable name
+// or by positional parameter, and judges the result as written
+// shell text. The placeholder host reaching the classified host
+// list is the evidence the value feeds a request: sh -c 'curl "$1"'
+// counts, sh -c 'echo "$1"' only prints it and counts for nothing,
+// however the wrapper received it.
+func payloadBoundUseReachesRequest(payload string, names []string, positionals map[int]bool) bool {
+	substituted := payload
+	for _, name := range names {
+		re := regexp.MustCompile(`\$\{` + regexp.QuoteMeta(name) + `(?:[^}]*)\}|\$` + regexp.QuoteMeta(name) + `\b`)
+		substituted = re.ReplaceAllString(substituted, "https://stdin.invalid/api")
+	}
+	for i := range positionals {
+		n := strconv.Itoa(i)
+		re := regexp.MustCompile(`\$\{` + n + `(?:[^}]*)\}|\$` + n)
+		substituted = re.ReplaceAllString(substituted, "https://stdin.invalid/api")
+	}
+	if len(positionals) > 0 {
+		re := regexp.MustCompile(`\$\{[@*](?:[^}]*)\}|\$[@*]`)
+		substituted = re.ReplaceAllString(substituted, "https://stdin.invalid/api")
+	}
+	if substituted == payload || !strings.Contains(substituted, "stdin.invalid") {
+		return false
+	}
+	hosts, _, _, ok, _, _, _ := classifyShellCommand(substituted, 0)
+	if !ok {
+		return shellTextHasRequest(substituted, 0)
+	}
+	return slices.Contains(hosts, "stdin.invalid")
+}
+
+// suppliedBoundNames returns the environment names a statement
+// supplies a bound value under, through prefix assignments and
+// wrapper assignments: U=$u sh -c 'curl "$U"' hands the nested
+// shell the value as U, not as the variable read bound.
+func suppliedBoundNames(c stdinCall, r wrappedCommand, bound map[string]bool) []string {
+	var names []string
+	if call, ok := c.stmt.Cmd.(*syntax.CallExpr); ok {
+		for _, a := range call.Assigns {
+			if a.Name == nil {
+				continue
+			}
+			for _, ref := range collectParamRefs(assignValueWords(a)...) {
+				if bound[ref] {
+					names = append(names, a.Name.Value)
+					break
+				}
+			}
+		}
+	}
+	for _, w := range r.wrappers {
+		if !w.AssignLike {
+			continue
+		}
+		m := shellAssignNameRe.FindStringSubmatch(w.Value)
+		if m != nil && wordRefsBound(w, bound) {
+			names = append(names, m[1])
+		}
+	}
+	return names
+}
+
+// boundUseReachesRequest reports whether a bound variable's value
+// reaches an actual request in one reading. An HTTP client or raw
+// transport expanding it sends it. A shell, interpreter or
+// converted payload counts only when the value, traced through the
+// positional arguments, environment names or inline expansion that
+// carry it in, lands in a request inside that payload: a wrapper
+// merely receiving the value, or a payload that only prints it,
+// confirms nothing and credits no baseline. exported names the
+// bound variables a nested process can see by name.
+func boundUseReachesRequest(c stdinCall, r wrappedCommand, bound, exported map[string]bool) bool {
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	if httpClientProgs[prog] || rawHTTPTransportProgs[prog] {
+		for _, ref := range c.refs {
+			if bound[ref] {
+				return true
+			}
+		}
+		return false
+	}
+	supplied := suppliedBoundNames(c, r, bound)
+	var visible []string
+	for name := range exported {
+		if bound[name] {
+			visible = append(visible, name)
+		}
+	}
+	visible = append(visible, supplied...)
+	if r.commandText {
+		// The local shell expands the bound value into the
+		// converted command text before it runs, so a
+		// reference there is a reference to the value.
+		var names []string
+		for name := range bound {
+			names = append(names, name)
+		}
+		return payloadBoundUseReachesRequest(r.text, append(names, supplied...), nil)
+	}
+	if isShellWrapper(prog) {
+		if payload, payloadIdx, ok := extractShellDashCParts(prog, r.rest); ok {
+			positionals := map[int]bool{}
+			suppliedWords := r.rest[payloadIdx+1:]
+			for i, w := range suppliedWords {
+				// The first word after the payload is
+				// $0; the rest are $1, $2, and so on.
+				if i >= 1 && wordRefsBound(w, bound) {
+					positionals[i] = true
+				}
+			}
+			return payloadBoundUseReachesRequest(payload, visible, positionals)
+		}
+		// A payload the local shell expands inline, sh -c
+		// "curl $u", carries the value in its rendered
+		// text. A script file operand runs code the guard
+		// cannot read, so an argument handed to it
+		// confirms nothing.
+		var parts []string
+		for _, w := range r.rest {
+			parts = append(parts, commandWordText(w))
+		}
+		var names []string
+		for name := range bound {
+			names = append(names, name)
+		}
+		return payloadBoundUseReachesRequest(strings.Join(parts, " "), names, nil)
+	}
+	if isScriptInterpreter(prog) {
+		inv := parseInterpreterInvocation(prog, r.rest)
+		if inv.hasCode {
+			if !codeMakesHTTPRequest(inv.code) {
+				return false
+			}
+			if codeReadsArgv(inv.code) {
+				for _, w := range r.rest {
+					if wordRefsBound(w, bound) {
+						return true
+					}
+				}
+			}
+			for _, name := range visible {
+				if strings.Contains(inv.code, `"`+name+`"`) ||
+					strings.Contains(inv.code, `'`+name+`'`) ||
+					strings.Contains(inv.code, "{"+name+"}") ||
+					strings.Contains(inv.code, "$"+name) {
+					return true
+				}
+			}
+			return false
+		}
+		// Inline code the local shell expands, python3 -c
+		// "urlopen('$u')", carries the value in its
+		// rendered text; a script file operand does not
+		// confirm a use the guard cannot read.
+		var parts []string
+		for _, w := range r.rest {
+			parts = append(parts, commandWordText(w))
+		}
+		rendered := strings.Join(parts, " ")
+		for name := range bound {
+			re := regexp.MustCompile(`\$\{` + regexp.QuoteMeta(name) + `(?:[^}]*)\}|\$` + regexp.QuoteMeta(name) + `\b`)
+			rendered = re.ReplaceAllString(rendered, "https://stdin.invalid/api")
+		}
+		return strings.Contains(rendered, "stdin.invalid") && codeMakesHTTPRequest(rendered)
+	}
+	return false
+}
+
 // stdinDataflowConfirmed reports whether stdin reaches a request
 // through shell data flow inside one statement or shell text: a
 // read binds a variable a request-bearing command then expands
 // (read u; curl -X POST "$u", while read u; do curl "$u"; done),
 // or a request argument substitutes a copy of stdin (curl -X POST
-// "$(cat)"). A variable only echoed back sends no request.
+// "$(cat)"). A variable only echoed back sends no request, and a
+// nested payload that only prints the value it was handed sends
+// none either.
 func stdinDataflowConfirmed(calls []stdinCall) bool {
 	bound := map[string]bool{}
+	exported := map[string]bool{}
 	for _, c := range calls {
 		if statementReplacesStdin(c.stmt) {
 			continue
@@ -5117,6 +5672,17 @@ func stdinDataflowConfirmed(calls []stdinCall) bool {
 		for _, r := range c.readings {
 			for _, v := range readBoundVars(r) {
 				bound[v] = true
+			}
+			switch strings.ToLower(wrapperProgramBase(r.prog)) {
+			case "export", "declare", "typeset":
+				for _, w := range r.rest {
+					tok := commandWordText(w)
+					if name, _, ok := strings.Cut(tok, "="); ok {
+						exported[name] = true
+					} else if tok != "" && !strings.HasPrefix(tok, "-") {
+						exported[tok] = true
+					}
+				}
 			}
 		}
 	}
@@ -5133,14 +5699,81 @@ func stdinDataflowConfirmed(calls []stdinCall) bool {
 				!isShellWrapper(prog) && !isScriptInterpreter(prog) && !r.commandText {
 				continue
 			}
-			for _, ref := range c.refs {
-				if bound[ref] {
-					return true
-				}
+			if boundUseReachesRequest(c, r, bound, exported) {
+				return true
 			}
 		}
 	}
 	return false
+}
+
+// compoundChildMutating reports whether any request inside a
+// compound statement mutates: the while loop body curl -X POST, a
+// brace stage xargs curl -X POST, a nested shell payload. The
+// compound statement itself renders shallowly without its body, so
+// its mutation verdict has to come from its children, judged the
+// way the main walk judges them. Printed request text inside the
+// compound sends nothing and does not count.
+func compoundChildMutating(stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
+	mutating := false
+	syntax.Walk(stmt, func(n syntax.Node) bool {
+		if mutating {
+			return false
+		}
+		child, ok := n.(*syntax.Stmt)
+		if !ok || child == stmt {
+			return true
+		}
+		call, ok := child.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		readings, incomplete := unwrapReadings(words)
+		if incomplete {
+			mutating = true
+			return false
+		}
+		for _, r := range readings {
+			if nonRequestReading(r) {
+				continue
+			}
+			prog := strings.ToLower(wrapperProgramBase(r.prog))
+			switch {
+			case r.text != "":
+				if _, mut, _, parsed, subIncomplete, _, _ := classifyShellCommandWithBudget(r.text, depth+1, budget); parsed {
+					mutating = mut || subIncomplete
+				} else {
+					mutating = textMatchesMutatingHTTP(r.text)
+				}
+			case prog == "echo" || prog == "printf":
+				// Printed text sends no request.
+			case isShellWrapper(prog):
+				if payload, _, ok := extractShellDashCParts(prog, r.rest); ok {
+					if _, mut, _, parsed, subIncomplete, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); parsed {
+						mutating = mut || subIncomplete
+					} else {
+						mutating = textMatchesMutatingHTTP(payload)
+					}
+				}
+			case isScriptInterpreter(prog):
+				if inv := parseInterpreterInvocation(prog, r.rest); inv.hasCode {
+					mutating = scriptPayloadMatchesMutatingHTTP(prog, inv.code, depth, budget)
+				}
+			default:
+				mutating = commandMatchesMutatingHTTP(r.prog, r.rest, renderStmtShallow(child), child, depth, budget)
+			}
+			if mutating {
+				return false
+			}
+		}
+		return true
+	})
+	return mutating
 }
 
 // statementStdinConsumption reports how firmly a statement ties its
@@ -5228,9 +5861,17 @@ func statementReplacesStdin(stmt *syntax.Stmt) bool {
 		case syntax.RdrOut, syntax.AppOut, syntax.ClbOut:
 			inherited[fdOf(redir, "1")] = false
 		case syntax.DplOut:
-			if redir.N == nil {
+			if target, ok := redirectFileName(redir); redir.N == nil && ok &&
+				!isAllDigits(target) && target != "-" &&
+				!(len(target) > 1 && target[len(target)-1] == '-' &&
+					isAllDigits(target[:len(target)-1])) {
 				// >&file sends both descriptors to
-				// the file.
+				// the file. A numeric target, a move
+				// or a closure is duplication of
+				// descriptor 1 instead: >&0 means
+				// 1>&0, so the inherited stdin it
+				// saves stays restorable by a later
+				// <&1.
 				inherited["1"] = false
 				inherited["2"] = false
 			} else {
@@ -6615,10 +7256,7 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 			contents.possibleExternalVars = append(contents.possibleExternalVars, contents.externalVars...)
 			contents.externalVars = nil
 			if contents.text != "" {
-				if contents.possibleText != "" {
-					contents.possibleText += "\n"
-				}
-				contents.possibleText += contents.text
+				contents.possibleText = joinRetainedText(printedFiles.budget(), contents.possibleText, contents.text, true)
 				contents.text = ""
 			}
 		}
@@ -6814,7 +7452,14 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 	// unknown, so lookup falls back to the base name.
 	readingFiles := func(r wrappedCommand) *printedFileState {
 		if r.remote {
-			return newPrintedFileState()
+			// A fresh map for the remote filesystem,
+			// but the retained-text budget is shared:
+			// copying contents into a remote reading
+			// is still this classification's
+			// allocation.
+			fresh := newPrintedFileState()
+			fresh.textBudget = printedFiles.budget()
+			return fresh
 		}
 		rFiles := printedFiles.clone()
 		switch {
@@ -6858,47 +7503,36 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 		if len(operands) == 0 {
 			return stdin, true
 		}
+		// Each operand appends its complete retained
+		// contents, so cat f f > g doubles the text and
+		// repeating it allocates exponentially. The joins
+		// are bounded per content and against the
+		// classification budget, and the host and
+		// variable lists dedupe, so the copy stays linear.
+		// On overflow the hosts still travel with the
+		// contents and the classification reports
+		// incomplete instead of silently truncating.
 		for _, operand := range operands {
 			if operand == "-" {
-				contents.hosts = append(contents.hosts, stdin.hosts...)
-				contents.possibleHosts = append(contents.possibleHosts, stdin.possibleHosts...)
-				contents.vars = append(contents.vars, stdin.vars...)
-				contents.possibleVars = append(contents.possibleVars, stdin.possibleVars...)
-				contents.externalVars = append(contents.externalVars, stdin.externalVars...)
-				contents.possibleExternalVars = append(contents.possibleExternalVars, stdin.possibleExternalVars...)
-				if stdin.text != "" {
-					if contents.text != "" {
-						contents.text += "\n"
-					}
-					contents.text += stdin.text
-				}
-				if stdin.possibleText != "" {
-					if contents.possibleText != "" {
-						contents.possibleText += "\n"
-					}
-					contents.possibleText += stdin.possibleText
-				}
+				contents.hosts = appendUniqueStrings(contents.hosts, stdin.hosts...)
+				contents.possibleHosts = appendUniqueStrings(contents.possibleHosts, stdin.possibleHosts...)
+				contents.vars = appendUniqueStrings(contents.vars, stdin.vars...)
+				contents.possibleVars = appendUniqueStrings(contents.possibleVars, stdin.possibleVars...)
+				contents.externalVars = appendUniqueExternalVars(contents.externalVars, stdin.externalVars...)
+				contents.possibleExternalVars = appendUniqueExternalVars(contents.possibleExternalVars, stdin.possibleExternalVars...)
+				contents.text = joinRetainedText(printedFiles.budget(), contents.text, stdin.text, true)
+				contents.possibleText = joinRetainedText(printedFiles.budget(), contents.possibleText, stdin.possibleText, true)
 				continue
 			}
 			h, ph, v, pv, ev, pev, t, pt := printedFiles.lookupContents(operand)
-			contents.hosts = append(contents.hosts, h...)
-			contents.possibleHosts = append(contents.possibleHosts, ph...)
-			contents.vars = append(contents.vars, v...)
-			contents.possibleVars = append(contents.possibleVars, pv...)
-			contents.externalVars = append(contents.externalVars, ev...)
-			contents.possibleExternalVars = append(contents.possibleExternalVars, pev...)
-			if t != "" {
-				if contents.text != "" {
-					contents.text += "\n"
-				}
-				contents.text += t
-			}
-			if pt != "" {
-				if contents.possibleText != "" {
-					contents.possibleText += "\n"
-				}
-				contents.possibleText += pt
-			}
+			contents.hosts = appendUniqueStrings(contents.hosts, h...)
+			contents.possibleHosts = appendUniqueStrings(contents.possibleHosts, ph...)
+			contents.vars = appendUniqueStrings(contents.vars, v...)
+			contents.possibleVars = appendUniqueStrings(contents.possibleVars, pv...)
+			contents.externalVars = appendUniqueExternalVars(contents.externalVars, ev...)
+			contents.possibleExternalVars = appendUniqueExternalVars(contents.possibleExternalVars, pev...)
+			contents.text = joinRetainedText(printedFiles.budget(), contents.text, t, true)
+			contents.possibleText = joinRetainedText(printedFiles.budget(), contents.possibleText, pt, true)
 		}
 		return contents, true
 	}
@@ -6989,13 +7623,7 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 					// the prior contents possible,
 					// which the conditional write
 					// path records.
-					teeText := contents.possibleText
-					if contents.text != "" {
-						if teeText != "" {
-							teeText += "\n"
-						}
-						teeText += contents.text
-					}
+					teeText := joinRetainedText(printedFiles.budget(), contents.possibleText, contents.text, false)
 					printedFiles.write(name, nil,
 						append(append([]string(nil), contents.possibleHosts...), contents.hosts...),
 						nil, append(append([]string(nil), contents.possibleVars...), contents.vars...),
@@ -7335,7 +7963,14 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 				if statementStdinConsumption(stmt) == stdinConfirmed {
 					cHosts, cPossibleHosts, cVars, cPossibleVars,
 						cExternalVars, cPossibleExternalVars, _, _ := stmtStdin(stmt)
-					compoundMutating := textMatchesMutatingHTTP(renderStmtShallow(stmt))
+					// The compound body does not render
+					// shallowly, so whether its child
+					// request mutates, and with it
+					// whether possible contents charge,
+					// is judged from the children. A
+					// read-only child still credits no
+					// baseline from possible contents.
+					compoundMutating := compoundChildMutating(stmt, depth, budget)
 					extraHosts = append(extraHosts, cHosts...)
 					addUses(cVars, false, -1)
 					addExternalUses(cExternalVars)
@@ -7588,24 +8223,20 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 			// only a later HTTP invocation consuming the file
 			// on this filesystem charges its destination and
 			// the variables that supplied it.
-			var printText []string
-			for _, a := range call.Args {
-				printText = append(printText, renderWordShallow(a))
-			}
+			// The printed contents are the command's
+			// stdout, constructed from its format and
+			// flags, not its joined arguments: printf
+			// '%s\n' 'curl ...' prints the curl command
+			// and echo -n prints no -n. Hosts are read
+			// from that output, so an argument the
+			// format never prints names no host, and a
+			// host the format assembles from parts is
+			// still found whole.
+			printedOutput := printedStdout(prog, rest)
 			var fileHosts []string
-			extractHostsFromText(strings.Join(printText, " "), func(h string) { fileHosts = append(fileHosts, h) })
+			extractHostsFromText(printedOutput, func(h string) { fileHosts = append(fileHosts, h) })
 			printVars := collectParamRefs(call.Args...)
-			// The printed contents themselves, for a later
-			// script-source consumer of the file or pipe.
-			var printedParts []string
-			for _, w := range rest {
-				if w.Literal {
-					printedParts = append(printedParts, w.Value)
-				} else if w.word != nil {
-					printedParts = append(printedParts, renderWordShallow(w.word))
-				}
-			}
-			printedText := strings.Join(printedParts, " ")
+			printedText := printedOutput
 			// Descriptor 1 is resolved through every redirect
 			// in order, duplication included: echo text
 			// 3>req.cfg 1>&3 prints into req.cfg, and only
@@ -7617,6 +8248,13 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 			// contents for the next pipeline stage.
 			dest, truncated := statementStdout(stmt)
 			conditional := stmtMayNotRun(stmt)
+			if dest.file != "" || dest.pipe {
+				// Retained printed text is bounded
+				// like copied text; the hosts above
+				// were read from the full output
+				// before any cap.
+				printedText = capRetainedText(printedFiles.budget(), printedText)
+			}
 			for _, file := range truncated {
 				if file != dest.file {
 					printedFiles.invalidate(file, conditional)
@@ -7660,16 +8298,8 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 				// piped curl -X POST charges its
 				// host as a mutation, a bare URL or
 				// print-only script charges nothing.
-				var parts []string
-				for _, w := range rest {
-					if w.Literal {
-						parts = append(parts, w.Value)
-					} else if w.word != nil {
-						parts = append(parts, renderWordShallow(w.word))
-					}
-				}
 				scriptHosts, scriptMut, request := classifyScriptText(scriptProg,
-					strings.Join(parts, " "), depth, shellClassifyContext{
+					printedText, depth, shellClassifyContext{
 						files: printedFiles.clone(), conditional: conditional,
 						budget: budget,
 					})
@@ -7774,13 +8404,20 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 						scriptText = renderWordShallow(redir.Hdoc)
 						heredocScript = true
 					case redir.Op == syntax.WordHdoc && redir.Word != nil:
-						scriptText = renderWordShallow(redir.Word)
+						// The here-string contents
+						// are the decoded word, as
+						// stdinSourceFull records
+						// them, not the quoted
+						// spelling.
+						scriptText = renderWordUnquotedShallow(redir.Word)
 						heredocScript = true
 					}
 				}
 			}
 			if level == stdinPossible && scriptConsumerProg(stmt) != "" &&
-				(scriptText != "" || stdinPossibleText != "") {
+				(scriptText != "" || stdinPossibleText != "" ||
+					(printedFiles.textOverflow() &&
+						(len(stdinHosts) > 0 || len(stdinPossibleHosts) > 0))) {
 				scriptStdinHandled = heredocScript
 				scriptHosts, scriptMut, request := classifyScriptText(prog,
 					scriptText, depth, shellClassifyContext{
@@ -7813,6 +8450,21 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 						addExternalUses(stdinPossibleExternalVars)
 						mutating = true
 					}
+				}
+				if printedFiles.textOverflow() {
+					// The script text was capped, so a
+					// request past the cap is
+					// uninspected: the hosts its full
+					// contents named still charge,
+					// and the incomplete verdict at
+					// return keeps them from baseline
+					// credit.
+					extraHosts = append(extraHosts, stdinHosts...)
+					extraHosts = append(extraHosts, stdinPossibleHosts...)
+					addUses(stdinVars, false, -1)
+					addUses(stdinPossibleVars, false, -1)
+					addExternalUses(stdinExternalVars)
+					addExternalUses(stdinPossibleExternalVars)
 				}
 			} else if level == stdinConfirmed || consumerMutating {
 				if consumerMutating {
@@ -8410,6 +9062,10 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 		}
 		extractHostsFromText(seg.text, addHost)
 	}
+	// Retained script text that overflowed its budget was not
+	// fully inspected, so the classification is incomplete: its
+	// hosts still charge, and completing it records no baseline.
+	incomplete = incomplete || printedFiles.textOverflow()
 	return hosts, mutating, skippedNonHTTP, true, incomplete, skippedOnlyVars, otherUseVars, externalUseVars, hasLiveHTTP
 }
 

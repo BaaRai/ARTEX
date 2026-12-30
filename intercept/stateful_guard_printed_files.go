@@ -103,19 +103,120 @@ type printedFileState struct {
 	// cd inside it keys its writes under its own directory without
 	// moving the outer shell.
 	cwd string
+	// textBudget bounds the script text retained across the whole
+	// classification. It is shared by every clone and by a fresh
+	// remote map, so copying contents between files or across a
+	// converted reading cannot reset it.
+	textBudget *retainedTextBudget
 }
 
 const printedUnknownCwd = "\x00unknown-cwd"
 
+// Retained script text is evidence the classifier copies from file
+// to file: cat f f > g doubles it, and repeating that doubling
+// through a short command allocates exponentially before the tool
+// ever runs. Two bounds keep that allocation linear in the command
+// instead: one content (a file record, a pipe stage, a stdin
+// source) retains at most maxRetainedTextBytes, and stored contents
+// across one classification retain at most
+// maxClassificationTextBytes in total. Overflow truncates the
+// retained copy but never silently: the budget records it, the
+// classification reports incomplete, and the hosts extracted from
+// the full text travel with the record separately, so a consumer
+// still charges its destination and no read-only baseline is
+// credited from text the guard could not fully inspect.
+const (
+	maxRetainedTextBytes       = 64 << 10
+	maxClassificationTextBytes = 1 << 20
+)
+
+type retainedTextBudget struct {
+	remaining int
+	overflow  bool
+}
+
+func newRetainedTextBudget() *retainedTextBudget {
+	return &retainedTextBudget{remaining: maxClassificationTextBytes}
+}
+
+// joinRetainedText appends src to dst as retained contents, with the
+// newline separator the record joins have always used, bounded by
+// the per-content cap and, when charge is set, by the
+// classification-wide budget. Stored contents charge the budget for
+// the bytes they add; a transient copy made only to hand contents
+// to a consumer is capped but not charged, so looking the same
+// record up repeatedly cannot exhaust the budget on its own. Any
+// truncation sets overflow, which the caller surfaces as an
+// incomplete classification.
+func joinRetainedText(budget *retainedTextBudget, dst, src string, charge bool) string {
+	if src == "" {
+		return dst
+	}
+	joined := src
+	if dst != "" {
+		joined = dst + "\n" + src
+	}
+	limit := maxRetainedTextBytes
+	if charge && budget != nil && len(dst)+budget.remaining < limit {
+		// The budget charges the bytes this join adds, so
+		// the retained total may grow by at most what
+		// remains of it.
+		limit = len(dst) + budget.remaining
+	}
+	if len(joined) > limit {
+		if budget != nil {
+			budget.overflow = true
+		}
+		if limit <= 0 {
+			joined = ""
+		} else {
+			joined = joined[:limit]
+		}
+	}
+	if charge && budget != nil {
+		if added := len(joined) - len(dst); added > 0 {
+			budget.remaining -= added
+			if budget.remaining < 0 {
+				budget.remaining = 0
+			}
+		}
+	}
+	return joined
+}
+
+// capRetainedText bounds one retained content that was constructed
+// whole (printed output, a heredoc) rather than joined, charging
+// the budget for what is kept.
+func capRetainedText(budget *retainedTextBudget, text string) string {
+	return joinRetainedText(budget, "", text, true)
+}
+
+func (s *printedFileState) budget() *retainedTextBudget {
+	if s.textBudget == nil {
+		s.textBudget = newRetainedTextBudget()
+	}
+	return s.textBudget
+}
+
+func (s *printedFileState) textOverflow() bool {
+	return s != nil && s.textBudget != nil && s.textBudget.overflow
+}
+
 func newPrintedFileState() *printedFileState {
-	return &printedFileState{files: map[string]printedFileRecord{}, seq: new(int)}
+	return &printedFileState{
+		files: map[string]printedFileRecord{}, seq: new(int),
+		textBudget: newRetainedTextBudget(),
+	}
 }
 
 func (s *printedFileState) clone() *printedFileState {
 	if s.seq == nil {
 		s.seq = new(int)
 	}
-	return &printedFileState{files: s.files, cwd: s.cwd, seq: s.seq, depth: s.depth}
+	return &printedFileState{
+		files: s.files, cwd: s.cwd, seq: s.seq, depth: s.depth,
+		textBudget: s.budget(),
+	}
 }
 
 func (s *printedFileState) nextSeq() int {
@@ -171,7 +272,10 @@ type shellClassifyContext struct {
 // contents, an invalidation through it retains possible contents,
 // and a consumer through it charges possible contents only.
 func (s *printedFileState) resolvePrintedPath(name string) (key string, unresolved, uncertain bool) {
-	name = strings.TrimSpace(name)
+	// Whitespace in a decoded name is part of the filename:
+	// 'req.cfg ' and req.cfg are different files, so truncating
+	// one must not drop the record of the other. Nothing here
+	// trims it.
 	for _, prefix := range []string{"$PWD/", "${PWD}/"} {
 		if rest, ok := strings.CutPrefix(name, prefix); ok {
 			name = rest
@@ -301,7 +405,7 @@ func (s *printedFileState) lookup(name string) []printedFileRecord {
 	out := make([]printedFileRecord, 0, len(matches))
 	for _, m := range matches {
 		if uncertain || m.rec.uncertain || !m.exact {
-			m.rec = markPossibleRecord(m.rec)
+			m.rec = markPossibleRecord(s.budget(), m.rec, false)
 		}
 		out = append(out, m.rec)
 	}
@@ -313,15 +417,12 @@ func (s *printedFileState) lookup(name string) []printedFileRecord {
 // have replaced the file a consumer later reads, or a match that
 // is only possible. The stored record is left untouched, so an
 // established consumer of the same file still reads it as certain.
-func markPossibleRecord(rec printedFileRecord) printedFileRecord {
+func markPossibleRecord(budget *retainedTextBudget, rec printedFileRecord, charge bool) printedFileRecord {
 	rec.possibleHosts = appendUniqueStrings(
 		append([]string(nil), rec.possibleHosts...), rec.hosts...)
 	rec.hosts = nil
 	if rec.text != "" {
-		if rec.possibleText != "" {
-			rec.possibleText += "\n"
-		}
-		rec.possibleText += rec.text
+		rec.possibleText = joinRetainedText(budget, rec.possibleText, rec.text, charge)
 		rec.text = ""
 	}
 	if len(rec.possibleVars) > 0 {
@@ -357,21 +458,31 @@ func appendUniqueStrings(dst []string, src ...string) []string {
 	return dst
 }
 
-func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, seq int, text, possibleText string) printedFileRecord {
+// appendUniqueExternalVars dedupes copied variable dependencies,
+// so cat f f doubling cannot double the dependency list either.
+func appendUniqueExternalVars(dst []printedVarUse, src ...printedVarUse) []printedVarUse {
+	for _, v := range src {
+		if !slicesContainsExternalVar(dst, v) {
+			dst = append(dst, v)
+		}
+	}
+	return dst
+}
+
+func slicesContainsExternalVar(list []printedVarUse, v printedVarUse) bool {
+	for _, e := range list {
+		if e == v {
+			return true
+		}
+	}
+	return false
+}
+
+func mergePrintedRecord(budget *retainedTextBudget, old printedFileRecord, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, seq int, text, possibleText string) printedFileRecord {
 	old.hosts = appendUniqueStrings(old.hosts, hosts...)
 	old.possibleHosts = appendUniqueStrings(old.possibleHosts, possibleHosts...)
-	if text != "" {
-		if old.text != "" {
-			old.text += "\n"
-		}
-		old.text += text
-	}
-	if possibleText != "" {
-		if old.possibleText != "" {
-			old.possibleText += "\n"
-		}
-		old.possibleText += possibleText
-	}
+	old.text = joinRetainedText(budget, old.text, text, true)
+	old.possibleText = joinRetainedText(budget, old.possibleText, possibleText, true)
 	if len(vars) > 0 && old.vars == nil {
 		old.vars = map[string]printedVarRef{}
 	}
@@ -446,10 +557,7 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 		possibleExternalVars = append(possibleExternalVars, externalVars...)
 		externalVars = nil
 		if text != "" {
-			if possibleText != "" {
-				possibleText += "\n"
-			}
-			possibleText += text
+			possibleText = joinRetainedText(s.budget(), possibleText, text, false)
 			text = ""
 		}
 	}
@@ -465,14 +573,8 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 			s.markPossibleMatching(key, unresolved, true)
 		}
 		ukey := printedUncertainPrefix + key
-		uncertainText := possibleText
-		if text != "" {
-			if uncertainText != "" {
-				uncertainText += "\n"
-			}
-			uncertainText += text
-		}
-		rec := mergePrintedRecord(s.files[ukey], nil,
+		uncertainText := joinRetainedText(s.budget(), possibleText, text, false)
+		rec := mergePrintedRecord(s.budget(), s.files[ukey], nil,
 			append(possibleHosts, hosts...), nil, append(possibleVars, vars...),
 			nil, append(possibleExternalVars, externalVars...), seq, "", uncertainText)
 		rec.seq = seq
@@ -491,12 +593,12 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 			// stay certain there.
 			s.markPossibleMatching(key, unresolved, uncertain)
 		}
-		rec := mergePrintedRecord(s.files[key], hosts, possibleHosts, vars, possibleVars,
+		rec := mergePrintedRecord(s.budget(), s.files[key], hosts, possibleHosts, vars, possibleVars,
 			externalVars, possibleExternalVars, seq, text, possibleText)
 		rec.seq = seq
 		s.files[key] = rec
 	default:
-		rec := mergePrintedRecord(printedFileRecord{}, hosts, possibleHosts, vars, possibleVars,
+		rec := mergePrintedRecord(s.budget(), printedFileRecord{}, hosts, possibleHosts, vars, possibleVars,
 			externalVars, possibleExternalVars, seq, text, possibleText)
 		rec.seq = seq
 		rec.truncSeq = seq
@@ -552,7 +654,7 @@ func (s *printedFileState) outputOverwrite(name string) {
 func (s *printedFileState) markPossibleMatching(key string, unresolved, uncertain bool) {
 	for k, rec := range s.files {
 		if k == key || printedMayMatch(key, unresolved, uncertain, k, rec) {
-			s.files[k] = markPossibleRecord(rec)
+			s.files[k] = markPossibleRecord(s.budget(), rec, true)
 		}
 	}
 }
@@ -593,20 +695,10 @@ type stdoutDest struct {
 // captured at an earlier write.
 func (s *printedFileState) lookupContents(name string) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, text, possibleText string) {
 	for _, rec := range s.lookup(name) {
-		hosts = append(hosts, rec.hosts...)
-		possibleHosts = append(possibleHosts, rec.possibleHosts...)
-		if rec.text != "" {
-			if text != "" {
-				text += "\n"
-			}
-			text += rec.text
-		}
-		if rec.possibleText != "" {
-			if possibleText != "" {
-				possibleText += "\n"
-			}
-			possibleText += rec.possibleText
-		}
+		hosts = appendUniqueStrings(hosts, rec.hosts...)
+		possibleHosts = appendUniqueStrings(possibleHosts, rec.possibleHosts...)
+		text = joinRetainedText(s.budget(), text, rec.text, false)
+		possibleText = joinRetainedText(s.budget(), possibleText, rec.possibleText, false)
 		for v, ref := range rec.vars {
 			if ref.parentDepth >= 0 {
 				externalVars = append(externalVars,
@@ -876,6 +968,104 @@ func catOperands(rest []callWord) (files []string, ok bool) {
 	return files, true
 }
 
+// copyCommandOperands returns the file operands of a cat, head or
+// tail invocation, consuming each command's value-taking options
+// first: in head -n 1 the 1 is the line count, not a file, so the
+// invocation reads stdin exactly as head -n1 does. Long options
+// take their value attached with = or as the next word, and GNU
+// long-option abbreviations count. A -- ends option parsing, so a
+// following -n is a filename. An option the command does not have
+// is left in place as an operand-shaped word only where it cannot
+// be told from one; the count that matters here is whether any
+// file operand remains, and an unknown option makes the command
+// exit without reading stdin, so it counts as an operand for that
+// purpose.
+func copyCommandOperands(prog string, rest []callWord) []string {
+	if prog == "cat" {
+		files, ok := catOperands(rest)
+		if !ok {
+			return []string{"\x00invalid"}
+		}
+		return files
+	}
+	var shortValue, shortFlags, longValue string
+	var longNames []string
+	switch prog {
+	case "head":
+		shortValue, shortFlags = "nc", "qvz"
+		longValue = "lines bytes"
+		longNames = []string{"lines", "bytes", "quiet", "silent", "verbose", "zero-terminated", "help", "version"}
+	case "tail":
+		shortValue, shortFlags = "ncs", "fFqvz"
+		longValue = "lines bytes sleep-interval pid max-unchanged-stats"
+		longNames = []string{"lines", "bytes", "sleep-interval", "pid", "max-unchanged-stats",
+			"follow", "retry", "quiet", "silent", "verbose", "zero-terminated", "help", "version"}
+	default:
+		return nil
+	}
+	var files []string
+	endOpts := false
+	for i := 0; i < len(rest); i++ {
+		tok := commandWordText(rest[i])
+		switch {
+		case endOpts:
+			files = append(files, tok)
+		case tok == "--":
+			endOpts = true
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasEq := strings.Cut(tok[2:], "=")
+			matched := ""
+			for _, long := range longNames {
+				if long == name {
+					matched = long
+					break
+				}
+				if name != "" && strings.HasPrefix(long, name) {
+					if matched != "" {
+						matched = "\x00ambiguous"
+						break
+					}
+					matched = long
+				}
+			}
+			switch {
+			case matched == "" || matched == "\x00ambiguous":
+				files = append(files, tok)
+			case !hasEq && strings.Contains(" "+longValue+" ", " "+matched+" "):
+				// The next word is the option value,
+				// never a filename.
+				i++
+			}
+		case len(tok) > 1 && (tok[0] == '-' || tok[0] == '+'):
+			// Obsolete count forms (head -1, tail +2)
+			// and flag bundles carry no separate
+			// operand. A value-taking letter consumes
+			// the rest of its bundle, or the next word
+			// when it ends the bundle. A letter the
+			// command does not have makes it exit
+			// without reading anything.
+			flags := tok[1:]
+			for j := 0; j < len(flags); j++ {
+				switch {
+				case strings.IndexByte(shortValue, flags[j]) >= 0:
+					if j+1 == len(flags) {
+						i++
+					}
+					j = len(flags)
+				case strings.IndexByte(shortFlags, flags[j]) >= 0 ||
+					(flags[j] >= '0' && flags[j] <= '9'):
+				default:
+					files = append(files, tok)
+					j = len(flags)
+				}
+			}
+		default:
+			files = append(files, tok)
+		}
+	}
+	return files
+}
+
 // stdinSource resolves what a statement's stdin carries, applying
 // redirects by file descriptor in order, as in the shell: only a
 // redirect of descriptor 0 replaces stdin, so 3< /dev/null leaves a
@@ -928,8 +1118,13 @@ func (s *printedFileState) stdinSourceFull(stmt *syntax.Stmt) (hosts, possibleHo
 			if redir.Word == nil {
 				continue
 			}
+			// A here-string feeds the decoded word, not its
+			// quoted spelling: sh <<<'curl ...' runs the
+			// curl command, so the retained text is the
+			// literal contents with the outer quotes
+			// removed, exactly as a heredoc body arrives.
 			src := fdSource{vars: collectParamRefs(redir.Word), present: true,
-				text: renderWordShallow(redir.Word)}
+				text: renderWordUnquotedShallow(redir.Word)}
 			extractHostsFromText(src.text, func(h string) { src.hosts = append(src.hosts, h) })
 			sources[fdOf(redir, "0")] = src
 		case syntax.RdrIn, syntax.RdrInOut:
@@ -946,20 +1141,10 @@ func (s *printedFileState) stdinSourceFull(stmt *syntax.Stmt) (hosts, possibleHo
 			}
 			src := fdSource{present: true}
 			for _, rec := range s.lookup(name) {
-				src.hosts = append(src.hosts, rec.hosts...)
-				src.possibleHosts = append(src.possibleHosts, rec.possibleHosts...)
-				if rec.text != "" {
-					if src.text != "" {
-						src.text += "\n"
-					}
-					src.text += rec.text
-				}
-				if rec.possibleText != "" {
-					if src.possibleText != "" {
-						src.possibleText += "\n"
-					}
-					src.possibleText += rec.possibleText
-				}
+				src.hosts = appendUniqueStrings(src.hosts, rec.hosts...)
+				src.possibleHosts = appendUniqueStrings(src.possibleHosts, rec.possibleHosts...)
+				src.text = joinRetainedText(s.budget(), src.text, rec.text, false)
+				src.possibleText = joinRetainedText(s.budget(), src.possibleText, rec.possibleText, false)
 				for v, ref := range rec.vars {
 					if ref.parentDepth >= 0 {
 						src.externalVars = append(src.externalVars,
@@ -990,14 +1175,25 @@ func (s *printedFileState) stdinSourceFull(stmt *syntax.Stmt) (hosts, possibleHo
 			def := "0"
 			if redir.Op == syntax.DplOut {
 				def = "1"
-				if redir.N == nil {
-					sources["1"] = fdSource{present: true}
-					sources["2"] = fdSource{present: true}
-					continue
-				}
 			}
 			target, ok := redirectFileName(redir)
 			if !ok {
+				continue
+			}
+			if redir.Op == syntax.DplOut && redir.N == nil &&
+				!isAllDigits(target) && target != "-" &&
+				!(len(target) > 1 && target[len(target)-1] == '-' &&
+					isAllDigits(target[:len(target)-1])) {
+				// >&file, with a file target and no left
+				// descriptor, sends both output
+				// descriptors to the file. A numeric
+				// target is duplication instead: >&0
+				// means 1>&0, and >&3- moves descriptor
+				// 3, so those fall through to the
+				// duplication below and keep the saved
+				// source a later <&1 restores.
+				sources["1"] = fdSource{present: true}
+				sources["2"] = fdSource{present: true}
 				continue
 			}
 			src := fdSource{present: true}
