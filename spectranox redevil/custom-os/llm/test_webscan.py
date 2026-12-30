@@ -611,6 +611,34 @@ def test_render_report_html():
     assert "<script>" not in html.lower() or "&lt;script&gt;" in html.lower()
 
 
+def test_analyze_csp():
+    f = ws.analyze_csp("default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'", "x")
+    titles = " ".join(x["title"] for x in f)
+    assert "unsafe-inline" in titles and "eval" in titles
+    assert ws.analyze_csp("", "x") == []
+    assert ws.analyze_csp("default-src 'self'; object-src 'none'; script-src 'self'", "x") == []
+
+
+def test_detect_mixed_content():
+    body = '<img src="http://cdn.example.com/a.png"><script src="https://ok/x.js"></script>'
+    f = ws.detect_mixed_content(body, "https://example.com", "example.com")
+    assert len(f) == 1 and "Mixed content" in f[0]["title"]
+    # On an HTTP page there is no mixed-content concept.
+    assert ws.detect_mixed_content(body, "http://example.com") == []
+
+
+def test_more_secret_patterns():
+    text = ('openai="sk-' + "A" * 40 + '";'
+            'gl="glpat-' + "B" * 24 + '";'
+            'npm="npm_' + "C" * 36 + '";'
+            '{"type": "service_account", "project_id": "x"}')
+    hits = {h["title"] for h in ws.scan_secrets(text, "app.js")}
+    assert "Exposed OpenAI API key" in hits
+    assert "Exposed GitLab personal token" in hits
+    assert "Exposed npm access token" in hits
+    assert "Exposed GCP service account key" in hits
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(

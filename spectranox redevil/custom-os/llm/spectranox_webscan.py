@@ -1342,6 +1342,59 @@ def analyze_cors_and_clickjacking(headers: dict[str, str] | None, target: str = 
     return out
 
 
+def analyze_csp(csp: str, target: str = "") -> list[dict[str, Any]]:
+    """Read a Content-Security-Policy for the settings that weaken it. Only runs when a CSP is
+    present (a missing CSP is reported as a missing header elsewhere)."""
+    if not csp or not csp.strip():
+        return []
+    low = csp.lower()
+    directives: dict[str, str] = {}
+    for part in low.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        name, _, val = part.partition(" ")
+        directives[name.strip()] = val.strip()
+    script_like = directives.get("script-src", directives.get("default-src", ""))
+    out: list[dict[str, Any]] = []
+    if "'unsafe-inline'" in script_like:
+        out.append(new_finding(title="CSP allows inline scripts ('unsafe-inline')", severity="medium",
+                   tool="csp", target=target, owasp="A05",
+                   description="'unsafe-inline' lets injected inline scripts run, which defeats much of what a CSP is for.",
+                   observed="script-src includes 'unsafe-inline'",
+                   remediation="Remove 'unsafe-inline'; use nonces or hashes for the scripts you trust."))
+    if "'unsafe-eval'" in script_like:
+        out.append(new_finding(title="CSP allows eval ('unsafe-eval')", severity="medium", tool="csp",
+                   target=target, owasp="A05", description="'unsafe-eval' allows string-to-code execution.",
+                   observed="script-src includes 'unsafe-eval'", remediation="Remove 'unsafe-eval' and the code paths that need it."))
+    if re.search(r"(?:^|\s)\*(?:\s|$)", script_like):
+        out.append(new_finding(title="CSP script source allows any site (*)", severity="medium", tool="csp",
+                   target=target, owasp="A05", description="A wildcard script source lets scripts load from anywhere.",
+                   observed="script-src/default-src is *", remediation="List the exact hosts your scripts load from."))
+    if "object-src" not in directives and "default-src" not in directives:
+        out.append(new_finding(title="CSP does not restrict plugins (object-src)", severity="low", tool="csp",
+                   target=target, owasp="A05", description="Without object-src 'none', old plugin content can still load.",
+                   observed="no object-src directive", remediation="Add object-src 'none'."))
+    return out
+
+
+def detect_mixed_content(body: str, final_url: str = "", target: str = "") -> list[dict[str, Any]]:
+    """On an HTTPS page, flag resources pulled over plain HTTP (mixed content), which browsers
+    block or warn about and which can be tampered with in transit."""
+    if not str(final_url).lower().startswith("https"):
+        return []
+    http_refs = re.findall(r'(?:src|href)\s*=\s*["\'](http://[^"\']+)["\']', body or "", re.I)
+    http_refs = [u for u in http_refs if not u.startswith("http://localhost")]
+    if not http_refs:
+        return []
+    uniq = sorted(set(http_refs))[:8]
+    return [new_finding(title=f"Mixed content: {len(set(http_refs))} resource(s) loaded over plain HTTP",
+            severity="medium", tool="mixed-content", target=target, owasp="A02",
+            description="An HTTPS page pulls resources over HTTP; those can be read or changed on the way, and browsers may block them.",
+            observed="; ".join(uniq),
+            remediation="Serve every resource over HTTPS (change the URLs to https:// or use protocol-relative/secured hosts).")]
+
+
 def build_site_profile(
     target: str,
     *,
@@ -1417,8 +1470,12 @@ def build_site_profile(
         # Technologies.
         for f in analyze_cors_and_clickjacking(headers, target):
             sec_findings.append(attach_evidence(f, ev_id))
+        for f in analyze_csp({str(k).lower(): str(v) for k, v in headers.items()}.get("content-security-policy", ""), target):
+            sec_findings.append(attach_evidence(f, ev_id))
         body_text = str(reply.get("body") or "")
         base = hdr.get("final_url") or target
+        for f in detect_mixed_content(body_text, base, target):
+            sec_findings.append(attach_evidence(f, ev_id))
         techs = fingerprint_technologies(headers, body=body_text,
                                          cookies=reply.get("cookies"), meta_tags=reply.get("meta"))
         _save("technologies", {"count": len(techs), "engine_can_name": fingerprint_db_size(),
@@ -1746,6 +1803,11 @@ _SECRET_PATTERNS: list[tuple[str, str, str, str, str]] = [
     ("Stripe test key", "info", r"\b[ps]k_test_[0-9A-Za-z]{10,}\b", "A05", "CWE-798"),
     ("JSON Web Token", "medium", r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b", "A05", "CWE-522"),
     ("Google OAuth client id", "low", r"\b\d{10,}-[0-9a-z]{32}\.apps\.googleusercontent\.com\b", "A05", "CWE-200"),
+    ("OpenAI API key", "high", r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}\b", "A05", "CWE-798"),
+    ("GCP service account key", "critical", r'"type"\s*:\s*"service_account"', "A05", "CWE-798"),
+    ("npm access token", "high", r"\bnpm_[A-Za-z0-9]{36}\b", "A05", "CWE-798"),
+    ("Azure storage key (AccountKey)", "critical", r"AccountKey=[A-Za-z0-9+/]{80,}==", "A05", "CWE-798"),
+    ("GitLab personal token", "high", r"\bglpat-[A-Za-z0-9_\-]{20,}\b", "A05", "CWE-798"),
 ]
 
 _SECRET_PLACEHOLDER = re.compile(r"xxxx|your[_-]?|example|changeme|placeholder|<[^>]+>|\{\{|\.\.\.|dummy|sample", re.I)
