@@ -71,7 +71,7 @@ func (c telegramChannel) Send(ctx context.Context, cfg map[string]any, m Message
 		"parse_mode":               "HTML",
 		"disable_web_page_preview": false,
 	}
-	raw, err := doJSON(ctx, "POST", endpoint, nil, payload)
+	raw, err := doRequest(ctx, sameOriginClient, "POST", endpoint, nil, payload, true)
 	if err != nil {
 		return 0, err
 	}
@@ -113,9 +113,15 @@ func telegramEndpoint(cfg map[string]any) (string, error) {
 		// point not even the address should be echoed.
 		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
 	}
-	endpoint := u.JoinPath("bot"+token, "sendMessage")
-	endpoint.RawQuery, endpoint.Fragment = "", ""
-	return endpoint.String(), nil
+	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/bot" + token + "/sendMessage"
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
+	}
+	u.Path = decoded
+	u.RawPath = escaped
+	return u.String(), nil
 }
 
 // telegramHTML renders the HTML body and returns it together with the number of
