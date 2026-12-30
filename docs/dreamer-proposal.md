@@ -92,7 +92,7 @@ original record still exists or remains unchanged.
 | --- | --- | --- |
 | `candidate_fact` | Observation recovered from a log; not a verified fact | Activity ID and exact quotation |
 | `relation` | Proposed `supports`, `contradicts`, `duplicates` or `supersedes` link | Both existing fact IDs and quotations |
-| `advice` | Note about missing records, inconsistencies or evidence gaps | Relevant activity/fact citations |
+| `advice` | Concrete next investigation direction grounded in an activity (at most 2 per batch; metadata/provenance audits are out of scope) | At least one activity citation |
 
 Relations point from `from_fact_id` to `to_fact_id`; for example, a newer fact may
 supersede an older one. Never silently merge, delete or overwrite original facts.
@@ -126,8 +126,9 @@ an existing `llm.Provider`, and pass a `DreamerSnapshot` to `Reflect`.
   them to the model; this library does not authenticate callers or load/redact
   database records itself.
 - At most 64 sources, 4 KiB per excerpt and 24 KiB of encoded source data. Large
-  inputs are rejected, not silently truncated. The one completion requests 4096
-  output tokens with a two-minute context deadline. The provider must honor
+  inputs are rejected, not silently truncated. Each completion (one, and at most two
+  repairs of an answer that failed validation) requests at least 4096 output tokens
+  (a caller may pass a larger MaxTokens), all within one two-minute context deadline. The provider must honor
   cancellation. Truncated output is rejected, with usage returned to the caller.
 - Input uses the existing nonce-tagged data envelope. No tools are supplied or
   executed. Output must be one bounded JSON object, with at most six proposals,

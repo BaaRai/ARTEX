@@ -14,6 +14,7 @@ import (
 )
 
 func TestPlannerDefaultToolsDescribeConfinedGrep(t *testing.T) {
+	t.Parallel()
 	tools := plannerDefaultTools(t.TempDir())
 	var grep actool.CoreTool
 	for _, tool := range tools {
@@ -42,12 +43,13 @@ func TestPlannerDefaultToolsDescribeConfinedGrep(t *testing.T) {
 }
 
 func TestPlannerSearchNoticeConditionalAndDeduplicated(t *testing.T) {
+	t.Parallel()
 	tools := append(plannerDefaultTools(t.TempDir()), NewToolSet(nil, "").PlannerTools()...)
 	note := plannerSearchNotice("base prompt", tools)
 	for _, want := range []string{
 		"Prefer the confined Grep tool over Bash",
 		"Grep reaches only the current working directory (the task's main directory)",
-		`relative paths or "."`, "task root", "worker intent directories", "spill files stored outside this directory",
+		`relative paths or "."`, "task root", "worker intent directories", "persisted-output message", "spill files of other tasks",
 		"get_worker_output", "get_worker_trace", "node_detail", "Before workers start", "limited initial probes",
 	} {
 		if !strings.Contains(note, want) {
@@ -67,6 +69,7 @@ func TestPlannerSearchNoticeConditionalAndDeduplicated(t *testing.T) {
 }
 
 func TestPlannerSearchNoticeFilteredReaders(t *testing.T) {
+	t.Parallel()
 	grep := actool.NewGrep()
 	const saved = "Grep reaches only the current working directory (the task's main directory)."
 	note := plannerSearchNotice(saved, []actool.CoreTool{grep, NewToolSet(nil, "").nodeDetail()})

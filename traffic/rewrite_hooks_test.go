@@ -73,7 +73,7 @@ func OnResponse(req *Request, resp *Response) error {
 	}
 	tr.SetTamperHooks(hs)
 
-	pURL, _ := url.Parse(tr.ProxyAddr())
+	pURL, _ := url.Parse(tr.PanelProxyURL())
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pURL)}}
 	req, _ := http.NewRequest(http.MethodPost, target.URL+"/api/item", strings.NewReader(`{"tampered":false}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -179,6 +179,7 @@ func OnRequest(req *Request) error {
 			{"port_change", rewrite.PhaseRequest, `package hook; func OnRequest(req *Request) error { req.SetHeader("X-Leak","1"); req.Port = "8080"; return nil }`, "forbidden_mutation"},
 			{"crlf_header", rewrite.PhaseRequest, `package hook; func OnRequest(req *Request) error { req.SetHeader("X-Leak","1"); req.SetHeader("X-Bad", "a\r\nInjected: 1"); return nil }`, "invalid_header"},
 			{"connect_method", rewrite.PhaseRequest, `package hook; func OnRequest(req *Request) error { req.SetHeader("X-Leak","1"); req.Method = "CONNECT"; return nil }`, "forbidden_method"},
+			{"trace_method", rewrite.PhaseRequest, `package hook; func OnRequest(req *Request) error { req.SetHeader("X-Leak","1"); req.Method = "TRACE"; return nil }`, "forbidden_method"},
 			{"forbidden_te_header", rewrite.PhaseRequest, `package hook; func OnRequest(req *Request) error { req.SetHeader("Transfer-Encoding", "chunked"); return nil }`, "forbidden_header"},
 			{"status_204", rewrite.PhaseResponse, `package hook; func OnResponse(req *Request, resp *Response) error { resp.SetHeader("X-Leak","1"); resp.Status = 204; return nil }`, "invalid_status"},
 			{"status_304", rewrite.PhaseResponse, `package hook; func OnResponse(req *Request, resp *Response) error { resp.SetHeader("X-Leak","1"); resp.Status = 304; return nil }`, "invalid_status"},

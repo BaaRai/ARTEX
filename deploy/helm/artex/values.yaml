@@ -84,8 +84,10 @@ panel:
     type: ClusterIP
     port: 8787
   # The traffic recording proxy listens on 127.0.0.1:8788 in the panel pod.
-  # enabled: it listens on the pod address too and the Service gets port 8788,
-  # reachable only from networkPolicy.recordingProxyFrom.
+  # enabled: it listens on the pod address too, exposes port 8788 on the panel
+  # Service, and wires the Kubernetes runner and NetworkPolicies so sandboxed
+  # task egress proxies chain HTTP(S) traffic through it while traffic capture
+  # is on (and also admits networkPolicy.recordingProxyFrom on 8788).
   recordingProxy:
     enabled: false
   nodeSelector: {}
@@ -154,6 +156,16 @@ sandbox:
   # Name of the cluster's globalDefault PriorityClass, if it has one: the
   # Priority admission plugin adds it to task pods.
   globalDefaultPriorityClass: ""
+  # Shared SELinux MCS level (pod securityContext.seLinuxOptions.level) for the
+  # panel, the runner and the task pods. Set it on SELinux-enforcing nodes with
+  # CSI storage (Longhorn, ...): each pod otherwise gets its own random
+  # categories, the kubelet relabels only the volume's mount root, and subPath
+  # mounts of pre-existing directories fail with EACCES even as root
+  # (mkdir /app/data/tasks/<id>: permission denied). Example: "s0:c900,c901".
+  # Use High number (0-1023) for category. They must be different to avoid collisions
+  # After a change, the next command of a running task replaces its pods:
+  # /workspace is kept, running processes, /tmp and /home/exec are lost.
+  selinuxLevel: ""
   # How long the runner waits for a task's pods and network policies.
   podReadyTimeout: 2m
   # At least the worker's requests (100m, 128Mi); the chart checks the CPU
@@ -162,6 +174,11 @@ sandbox:
   worker:
     cpuLimit: "2"
     memoryLimit: 2Gi
+    # Zero disables heavy workers. Otherwise set a limit in 512..32768 MiB
+    # greater than memoryLimit (whole Mi or Gi). See Optional heavy workers.
+    heavyMemoryMiB: 0
+    # Placement request for heavy pods. Increase independently up to their limit.
+    heavyMemoryRequestMiB: 128
   # Required. The cluster's pod, service and node CIDRs (IPv4 and IPv6,
   # network address form). No task scope can open them, nor their NAT64 forms,
   # and the panel's egress excepts them. List the node CIDR too: without it a
@@ -223,7 +240,7 @@ postgres:
   # Bundled single-instance PostgreSQL. Set false to use an external database
   # (postgres.external); the password comes from existingSecret in both cases.
   enabled: true
-  image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+  image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
   # Separate from images.pullPolicy, which may be Never for side-loaded images.
   pullPolicy: IfNotPresent
   user: artex

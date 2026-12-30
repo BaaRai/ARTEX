@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
 // metadataAddrs are instance-metadata addresses that lie outside the link-local
@@ -57,6 +59,9 @@ func ValidateExemptionHost(host string) error {
 			kind = "an instance-metadata"
 		}
 	}
+	if kind == "" && managementnet.IsMetadata(addr) {
+		kind = "an instance-metadata"
+	}
 	if kind != "" {
 		return fmt.Errorf("%s is %s address and can never be exempt from target approval", host, kind)
 	}
@@ -65,6 +70,8 @@ func ValidateExemptionHost(host string) error {
 
 // ErrInvalidExemption is wrapped by the reason an exemption entry is refused.
 var ErrInvalidExemption = errors.New("invalid exemption")
+
+type derivedExemptCtxKey struct{}
 
 // SetDerivedExemptions installs the function that lists the endpoints of the
 // platform's own services, as URLs or host:port: the LLM gateways, the search
@@ -76,6 +83,22 @@ var ErrInvalidExemption = errors.New("invalid exemption")
 func (i *Interceptor) SetDerivedExemptions(f func() []string) {
 	i.mu.Lock()
 	i.derivedExempt = f
+	i.firstUse.Delete(derivedExemptCtxKey{})
+	i.mu.Unlock()
+}
+
+// SetDerivedExemptionsContext installs a context-aware variant of
+// SetDerivedExemptions so callbacks that read configuration from a database
+// honor caller cancellation and deadlines.
+func (i *Interceptor) SetDerivedExemptionsContext(f func(context.Context) []string) {
+	i.mu.Lock()
+	if f == nil {
+		i.derivedExempt = nil
+		i.firstUse.Delete(derivedExemptCtxKey{})
+	} else {
+		i.derivedExempt = func() []string { return f(context.Background()) }
+		i.firstUse.Store(derivedExemptCtxKey{}, f)
+	}
 	i.mu.Unlock()
 }
 
@@ -87,15 +110,29 @@ var proxyPorts = map[string]int{"socks5": 1080, "socks5h": 1080}
 // exact host and port. An endpoint without a port gets the one net/http dials
 // (the scheme's default, 1080 for socks5); one with neither is not listed.
 func (i *Interceptor) DerivedExemptions() []db.TargetExemption {
+	return i.DerivedExemptionsContext(context.Background())
+}
+
+// DerivedExemptionsContext is DerivedExemptions honoring ctx cancellation and
+// deadlines when a context-aware provider was installed.
+func (i *Interceptor) DerivedExemptionsContext(ctx context.Context) []db.TargetExemption {
+	ctx = normalizeContext(ctx)
 	i.mu.RLock()
 	f := i.derivedExempt
+	fc, _ := i.firstUse.Load(derivedExemptCtxKey{})
 	i.mu.RUnlock()
 	out := []db.TargetExemption{}
-	if f == nil {
+	var rawList []string
+	switch {
+	case fc != nil:
+		rawList = fc.(func(context.Context) []string)(ctx)
+	case f != nil:
+		rawList = f()
+	default:
 		return out
 	}
 	seen := map[string]bool{}
-	for _, raw := range f() {
+	for _, raw := range rawList {
 		t, ok := NormalizeTarget(raw)
 		if scheme, _, found := strings.Cut(strings.TrimSpace(raw), "://"); ok && found && t.Port == 0 {
 			t.Port = proxyPorts[strings.ToLower(scheme)]
@@ -161,13 +198,21 @@ type exemptions struct {
 }
 
 func (i *Interceptor) loadExemptions() (exemptions, error) {
-	stored, digest, err := i.targets.Exemptions()
+	return i.loadExemptionsContext(context.Background())
+}
+
+func (i *Interceptor) loadExemptionsContext(ctx context.Context) (exemptions, error) {
+	ctx = normalizeContext(ctx)
+	stored, digest, err := i.targetExemptions(ctx)
 	if err != nil {
 		return exemptions{}, err
 	}
 	ex := exemptions{derived: map[string]bool{}, stored: map[string]bool{}, storedName: map[string]bool{}, digest: digest}
-	for _, e := range i.DerivedExemptions() {
+	for _, e := range i.DerivedExemptionsContext(ctx) {
 		ex.derived[db.TargetKey(e.Host, e.Port)] = true
+	}
+	if err := ctx.Err(); err != nil {
+		return exemptions{}, err
 	}
 	for _, e := range stored {
 		ex.stored[db.TargetKey(e.Host, e.Port)] = true

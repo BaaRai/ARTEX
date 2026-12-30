@@ -47,7 +47,7 @@ ASSUME_YES=0
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "· $*" >&2; }
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/, ""); print}' "$0"; exit 0; }
 
 # ---- Argument parsing -------------------------------------------------------
 while [[ $# -gt 0 ]]; do
@@ -365,14 +365,79 @@ else
   fi
 
   # psql credentials inside the container: command line first, then POSTGRES_* from .env, then compose defaults (artex)
-  if [[ -f .env ]]; then
-    # shellcheck disable=SC1091
-    set -a; . ./.env; set +a
+  # .env is Compose data, not shell code: sourcing it would run a value such as
+  # abc&def. Read only the key asked for. As in Compose, a variable already in
+  # the environment wins over the file.
+  # Succeeds if $1 holds an unescaped quote character $2.
+  closes_quote() {
+    local bs='\' rest
+    rest="${1//"$bs$bs"/}"
+    rest="${rest//"$bs$2"/}"
+    [[ "$rest" == *"$2"* ]]
+  }
+  # The result goes to REPLY: $(...) would drop trailing newlines.
+  env_value() {
+    local key="$1" line v="" re bare quoted open="" q first=1 rest dd='$$' d='$'
+    REPLY=""
+    if [[ -n "${!key+x}" ]]; then REPLY="${!key}"; return 0; fi
+    [[ -f .env ]] || return 0
+    # As in scripts/backup.sh: KEY=value, or KEY: value with space after the colon.
+    re="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*(=|:([[:space:]]|$))[[:space:]]*(.*)$"
+    bare="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*:[^[:space:]]"
+    quoted="^[[:space:]]*(export[[:space:]]+)?[^#=:[:space:]]+[[:space:]]*[=:][[:space:]]*([\"'])(.*)$"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      # Compose skips a UTF-8 byte order mark at the start of the file.
+      if [[ -n "$first" ]]; then line="${line#$'\xef\xbb\xbf'}"; first=""; fi
+      # Lines inside a multiline quoted value are data, not assignments.
+      if [[ -n "$open" ]]; then
+        if closes_quote "$line" "$open"; then open=""; fi
+        continue
+      fi
+      # KEY:value is refused, so that it never falls back to a default.
+      if [[ "$line" =~ $bare ]]; then return 1; fi
+      if [[ "$line" =~ $re ]]; then v="${BASH_REMATCH[4]}"; fi
+      if [[ "$line" =~ $quoted ]]; then
+        q="${BASH_REMATCH[2]}"
+        if ! closes_quote "${BASH_REMATCH[3]}" "$q"; then open="$q"; fi
+      fi
+    done < .env || return 1
+    [[ -z "$open" ]] || return 1
+    if [[ "$v" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
+      v="${BASH_REMATCH[1]}"
+    else
+      if [[ "$v" =~ ^\"([^\"]*)\"[[:space:]]*(#.*)?$ ]]; then
+        v="${BASH_REMATCH[1]}"
+      else
+        v="${v%%[[:space:]]#*}"
+        v="${v%"${v##*[![:space:]]}"}"
+        [[ "$v" != [\'\"]* ]] || return 1
+      fi
+      # $$ is a literal $. Interpolation and backslash escapes are refused.
+      rest="${v//"$dd"/}"
+      [[ "$rest" != *[\$\\]* ]] || return 1
+      v="${v//"$dd"/$d}"
+    fi
+    REPLY="$v"
+  }
+  unreadable() { die "cannot read $1 from .env; pass $2 instead"; }
+  DUSER="$USER"
+  if [[ -z "$DUSER" ]]; then
+    env_value POSTGRES_USER || unreadable POSTGRES_USER -U
+    DUSER="$REPLY"
   fi
-  DUSER="${USER:-${POSTGRES_USER:-artex}}"
-  DNAME="${DBNAME:-${POSTGRES_DB:-artex}}"
+  DUSER="${DUSER:-artex}"
+  DNAME="$DBNAME"
+  if [[ -z "$DNAME" ]]; then
+    env_value POSTGRES_DB || unreadable POSTGRES_DB -d
+    DNAME="$REPLY"
+  fi
+  DNAME="${DNAME:-artex}"
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
-  [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
+  if [[ -z "${PGPASSWORD:-}" ]]; then
+    env_value POSTGRES_PASSWORD || unreadable POSTGRES_PASSWORD -W
+    [[ -z "$REPLY" ]] || export PGPASSWORD="$REPLY"
+  fi
   # Like in local mode, PGDATABASE keeps a name holding "=" a plain name.
   export PGDATABASE="$DNAME"
 

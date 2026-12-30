@@ -1,5 +1,7 @@
 # Install ARTEX
 
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+
 ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
 together. You need an LLM API key for exploration, but the console starts without one and you can
 add it later in the UI.
@@ -7,7 +9,7 @@ add it later in the UI.
 | Path | Needs | Use it when |
 | --- | --- | --- |
 | One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
-| Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
+| Docker Compose | Docker Engine 28+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
 | Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL, Linux started as root | You cannot run Docker or want a single binary |
 
 ## Requirements
@@ -18,8 +20,9 @@ add it later in the UI.
   The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
   side from `ARTEX_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
   (`podman info`), validate it, and write it to `.env`. Set `ARTEX_DOCKER_SOCK` yourself for any other
-  engine path. Task networking, cgroup limits and port publishing under rootless Podman are not
-  verified yet (#742), so the scripts still warn rather than claiming full support.
+  engine path. Task networking, cgroup limits, port publishing and workspace ownership under
+  rootless Podman are not verified yet (#799; follow-up to #742), so the scripts still warn rather
+  than claiming full support.
 - PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
   existing database.
 - An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
@@ -265,8 +268,8 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
+`ghcr.io/baarai/artex:0.7.2` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.2` or
 `latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up

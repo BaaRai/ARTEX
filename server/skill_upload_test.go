@@ -19,6 +19,7 @@ import (
 )
 
 func TestValidSkillName(t *testing.T) {
+	t.Parallel()
 	ok := []string{"web-recon", "a", "nuclei2", "chinese-skill", "port-scan-x", "japanese-skill"}
 	bad := []string{
 		"", "Web-Recon", "-lead", "trail-", "dou--ble", "has space", "chinese skill",
@@ -38,6 +39,7 @@ func TestValidSkillName(t *testing.T) {
 }
 
 func TestSkillRelPath(t *testing.T) {
+	t.Parallel()
 	ok := map[string]string{
 		"SKILL.md":              "SKILL.md",
 		"scripts/run.py":        "scripts/run.py",
@@ -133,6 +135,7 @@ const zhSkillMD = "---\nname: chinese-skill\ndescription: test\n---\nbody\n"
 // A zstd-compressed archive (an optional WinZip compression method) used to blow up with
 // "zip: unsupported compression"; it now installs like any Deflate archive.
 func TestUploadSkillZstdAndChineseNames(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := buildZip(t,
 		zipFile{name: "chinese-skill/SKILL.md", body: zhSkillMD, method: zipMethodZstd},
@@ -156,6 +159,7 @@ func TestUploadSkillZstdAndChineseNames(t *testing.T) {
 // GBK-named entries (7-Zip / Explorer on Chinese Windows) must be decoded rather
 // than rejected as invalid UTF-8 paths.
 func TestUploadSkillGBKNames(t *testing.T) {
+	t.Parallel()
 	gbk := func(s string) string {
 		b, err := simplifiedchinese.GBK.NewEncoder().String(s)
 		if err != nil {
@@ -183,6 +187,7 @@ func TestUploadSkillGBKNames(t *testing.T) {
 // An archive we genuinely cannot decode should name the method in the error instead of
 // surfacing "zip: unsupported compression algorithm".
 func TestUploadSkillUnsupportedMethod(t *testing.T) {
+	t.Parallel()
 	data := buildZip(t,
 		zipFile{name: "demo/SKILL.md", body: "---\nname: demo\n---\n", method: zipMethodDeflate64},
 	)
@@ -197,6 +202,7 @@ func TestUploadSkillUnsupportedMethod(t *testing.T) {
 }
 
 func TestUploadSkillEncrypted(t *testing.T) {
+	t.Parallel()
 	data := buildZip(t, zipFile{name: "demo/SKILL.md", body: "---\nname: demo\n---\n", method: zip.Deflate})
 	// flip the "encrypted" general-purpose flag bit in the local file header
 	// (offset 6) and in the central directory copy (offset 8).
@@ -219,6 +225,7 @@ func TestUploadSkillEncrypted(t *testing.T) {
 
 // Zip-slip must still be refused now that the path check accepts Unicode.
 func TestUploadSkillRejectsTraversal(t *testing.T) {
+	t.Parallel()
 	data := buildZip(t,
 		zipFile{name: "demo/SKILL.md", body: "---\nname: demo\n---\n", method: zip.Deflate},
 		zipFile{name: "demo/../../evil.sh", body: "rm -rf /", method: zip.Deflate},
@@ -237,8 +244,9 @@ func TestUploadSkillRejectsTraversal(t *testing.T) {
 }
 
 func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
-	got := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
-	if got != "chinese-skill" {
+	t.Parallel()
+	got, err := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
+	if err != nil || got != "chinese-skill" {
 		t.Fatalf("name = %q, want chinese-skill", got)
 	}
 }
@@ -246,6 +254,7 @@ func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
 // Uploaded skills must be readable and traversable by the unprivileged executor
 // (0755 directories, 0644 files), matching skills created via the panel.
 func TestUploadSkillPermissions(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits are not enforced on Windows")
 	}

@@ -2,10 +2,12 @@ package traffic
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +24,14 @@ const (
 	maxTrackedEndpoints     = 4096
 	maxChangedFields        = 32
 	maxDiffDepth            = 8
+	// maxRetainedBodyBytes bounds the response bodies kept for the value
+	// oracles. maxTrackedEndpoints bounds how many endpoints are tracked, not
+	// how much they hold: every endpoint may keep the observer's whole body cap
+	// (64 KiB), so the count alone lets one wide scan pin a quarter of a
+	// gigabyte in a detector that only ever compares consecutive answers.
+	// Endpoints are given up least recently observed first, so a burst of new
+	// ones cannot drop the state of an endpoint that is still being probed.
+	maxRetainedBodyBytes = 32 << 20
 )
 
 // StagnationRepeat returns the first tier from ARTEX_STAGNATION_REPEAT,
@@ -116,6 +126,7 @@ type stagnationEndpoint struct {
 	streak            int
 	level             int // warning tiers already crossed
 	lastStatus        int
+	lastSeq           uint64 // observation order, for eviction
 	lastBody          []byte
 	lastContentType   string
 	lastBodyTruncated bool
@@ -128,10 +139,12 @@ type stagnationEndpoint struct {
 // with oracle protection for changing 200 scalar fields and for answers whose
 // delay alternates between two speeds.
 type StagnationTracker struct {
-	mu        sync.Mutex
-	base      int
-	nextGen   uint64
-	endpoints map[EndpointKey]*stagnationEndpoint
+	mu            sync.Mutex
+	base          int
+	nextGen       uint64
+	seq           uint64
+	retainedBytes int
+	endpoints     map[EndpointKey]*stagnationEndpoint
 }
 
 // NewStagnationTracker builds a tracker; base <= 0 reads StagnationRepeat().
@@ -164,16 +177,152 @@ func (t *StagnationTracker) ForgetIntent(taskID string, intentID int64) {
 	taskID = strings.TrimSpace(taskID)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for key := range t.endpoints {
+	for key, ep := range t.endpoints {
 		if key.TaskID == taskID && key.IntentID == intentID {
+			t.retainedBytes -= cap(ep.lastBody)
 			delete(t.endpoints, key)
 		}
 	}
 }
 
+func (t *StagnationTracker) nextSeqLocked() uint64 {
+	t.seq++
+	return t.seq
+}
+
+// storeBodyLocked replaces the body kept for an endpoint. The copy is fresh so
+// the old buffer is not charged to the new body, and it is charged at its
+// capacity: the allocator rounds a body up to a size class, and the budget is
+// about the memory held, not the bytes asked for.
+func (t *StagnationTracker) storeBodyLocked(ep *stagnationEndpoint, body []byte) {
+	t.retainedBytes -= cap(ep.lastBody)
+	ep.lastBody = append([]byte(nil), body...)
+	t.retainedBytes += cap(ep.lastBody)
+}
+
+// evictLocked gives up endpoints until both bounds hold, least recently
+// observed first, and never the endpoint the caller just observed. A tracker
+// holding nothing but the observed endpoint stays over budget rather than
+// forgetting the answer it was asked about.
+//
+// The candidates are ordered once: several endpoints may have to go, and one
+// scan per eviction would repeat the whole map inside the observation lock.
+func (t *StagnationTracker) evictLocked(keep EndpointKey) {
+	if len(t.endpoints) <= maxTrackedEndpoints && t.retainedBytes <= maxRetainedBodyBytes {
+		return
+	}
+	type candidate struct {
+		key EndpointKey
+		seq uint64
+	}
+	candidates := make([]candidate, 0, len(t.endpoints))
+	for k, v := range t.endpoints {
+		if k == keep {
+			continue
+		}
+		candidates = append(candidates, candidate{key: k, seq: v.lastSeq})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int { return cmp.Compare(a.seq, b.seq) })
+	for _, c := range candidates {
+		if len(t.endpoints) <= maxTrackedEndpoints && t.retainedBytes <= maxRetainedBodyBytes {
+			return
+		}
+		ep := t.endpoints[c.key]
+		if ep == nil {
+			continue
+		}
+		t.retainedBytes -= cap(ep.lastBody)
+		delete(t.endpoints, c.key)
+	}
+}
+
+// isStaticAssetSample reports whether s is a read-only static asset response
+// (scripts, stylesheets, images, fonts, media, source maps, or wasm) that must
+// not accumulate stagnation streaks or consume retained body memory.
+func isStaticAssetSample(s StagnationSample) bool {
+	method := strings.ToUpper(strings.TrimSpace(s.Method))
+	if method != "GET" && method != "HEAD" {
+		return false
+	}
+	switch s.StatusCode {
+	case 200, 206, 304:
+	default:
+		return false
+	}
+	mediaType := normalizeMediaType(s.ContentType)
+	if isStaticAssetMediaType(mediaType) {
+		return true
+	}
+	if !hasStaticAssetExtension(s.Template) {
+		return false
+	}
+	// A static-looking path such as /api/config.js still tracks stagnation when
+	// the server answers with a dynamic content type (HTML, JSON, XML, plain
+	// text, etc.); only treat it as static when Content-Type is absent or
+	// generic binary.
+	return mediaType == "" || mediaType == "application/octet-stream"
+}
+
+func normalizeMediaType(ct string) string {
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = ct[:semi]
+	}
+	return strings.ToLower(strings.TrimSpace(ct))
+}
+
+func isStaticAssetMediaType(mediaType string) bool {
+	switch mediaType {
+	case "text/css",
+		"text/javascript",
+		"application/javascript",
+		"application/x-javascript",
+		"application/ecmascript",
+		"application/wasm",
+		"application/font-woff",
+		"application/font-woff2",
+		"application/x-font-woff",
+		"application/x-font-ttf",
+		"application/font-sfnt",
+		"application/vnd.ms-fontobject":
+		return true
+	}
+	return strings.HasPrefix(mediaType, "image/") ||
+		strings.HasPrefix(mediaType, "font/") ||
+		strings.HasPrefix(mediaType, "audio/") ||
+		strings.HasPrefix(mediaType, "video/")
+}
+
+func hasStaticAssetExtension(template string) bool {
+	p := strings.TrimSpace(template)
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	if idx := strings.Index(p, "://"); idx >= 0 {
+		rest := p[idx+3:]
+		slash := strings.IndexByte(rest, '/')
+		if slash < 0 {
+			return false
+		}
+		p = rest[slash:]
+	}
+	slash := strings.LastIndexByte(p, '/')
+	base := p[slash+1:]
+	dot := strings.LastIndexByte(base, '.')
+	if dot <= 0 || dot == len(base)-1 {
+		return false
+	}
+	switch strings.ToLower(base[dot:]) {
+	case ".css", ".js", ".mjs", ".cjs", ".map",
+		".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".ico",
+		".woff", ".woff2", ".ttf", ".otf", ".eot", ".wasm":
+		return true
+	}
+	return false
+}
+
 // Observe records one response and returns its stagnation event.
 func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
-	if t == nil {
+	if t == nil || isStaticAssetSample(s) {
 		return StagnationEvent{}
 	}
 	if t.base <= 0 {
@@ -197,21 +346,18 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// Eviction runs after the observation so the endpoint just seen is never the
+	// one given up, whatever the map order is.
+	defer t.evictLocked(key)
 	if t.endpoints == nil {
 		t.endpoints = map[EndpointKey]*stagnationEndpoint{}
 	}
 	ep := t.endpoints[key]
 	if ep == nil {
-		if len(t.endpoints) >= maxTrackedEndpoints {
-			// Bounded memory: drop an arbitrary old endpoint under pressure.
-			for k := range t.endpoints {
-				delete(t.endpoints, k)
-				break
-			}
-		}
 		ep = &stagnationEndpoint{}
 		t.endpoints[key] = ep
 	}
+	ep.lastSeq = t.nextSeqLocked()
 	ep.durations = appendBoundedDuration(ep.durations, s.DurationMS, bashPreemptDurationKeep)
 	if !ep.hasCurrent || sig != ep.current {
 		t.nextGen++
@@ -221,7 +367,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		ep.streak = 1
 		ep.level = 0
 		ep.lastStatus = s.StatusCode
-		ep.lastBody = append([]byte(nil), s.Body...)
+		t.storeBodyLocked(ep, s.Body)
 		ep.lastContentType = s.ContentType
 		ep.lastBodyTruncated = s.BodyTruncated
 		ep.lastExchangeID = s.ExchangeID
@@ -254,7 +400,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 			ep.level = 0
 			ep.current = sig
 			ep.lastStatus = s.StatusCode
-			ep.lastBody = append([]byte(nil), s.Body...)
+			t.storeBodyLocked(ep, s.Body)
 			ep.lastContentType = s.ContentType
 			ep.lastBodyTruncated = s.BodyTruncated
 			ep.lastExchangeID = s.ExchangeID
@@ -265,7 +411,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	ep.streak++
 	ep.current = sig
 	ep.lastStatus = s.StatusCode
-	ep.lastBody = append([]byte(nil), s.Body...)
+	t.storeBodyLocked(ep, s.Body)
 	ep.lastContentType = s.ContentType
 	ep.lastBodyTruncated = s.BodyTruncated
 	ep.lastExchangeID = s.ExchangeID
