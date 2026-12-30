@@ -16,7 +16,10 @@ import (
 // reset, and rows from another installation still line up.
 //
 // Exchanges stored or exported before the column existed get a value made from
-// what they have, see legacyOrdinal.
+// what they have, see legacyOrdinal. The upgrade marks its rows with
+// exchanges.ordinal_backfilled, as such a value says nothing about the start time.
+// Archives and HAR exports carry the mark too, and exchanges that go back next to
+// such rows get it, see returnToLegacyPlaces.
 const (
 	ordinalSecond = int64(time.Second)
 	// maxOrdinalTS (year 2255) keeps ordinals inside int64. A later ts is still
@@ -26,9 +29,9 @@ const (
 	// Legacy exchanges use the first two slots of their second: imported ones by
 	// position, then recorded ones by the counter in their id.
 	legacyOrdinalSlot = 1_000_000
-	// In the database the positions begin here, behind the ones of a later import, so
-	// it stays visible which rows were there before the upgrade. The step leaves room
-	// for the entries of a HAR file between two of them, see returnToLegacyPlaces.
+	// In the database the positions begin here, behind the ones of a later import.
+	// The step leaves room for the entries of a HAR file between two of them, see
+	// returnToLegacyPlaces.
 	legacyOrdinalStart = 10_000
 	legacyOrdinalStep  = DefaultHARMaxImportEntries
 )
@@ -72,11 +75,12 @@ func recordedOrdinal(id string, ts int64) int64 {
 	return ordinalAt(ts, legacyOrdinalSlot+min(n, legacyOrdinalSlot-1))
 }
 
-// backfillOrdinals is legacyOrdinal in SQL for the rows without an ordinal. The
-// position is the order of these rows in the database, and it continues behind the
-// positions that are already used in that second. See legacyOrdinalStart for the
-// distances, which are smaller where a second has too many rows.
-var backfillOrdinals = fmt.Sprintf(`UPDATE exchanges SET ordinal=start+
+// backfillOrdinals is legacyOrdinal in SQL for the rows without an ordinal, and it
+// marks them. The position is the order of these rows in the database, and it
+// continues behind the positions that are already used in that second. See
+// legacyOrdinalStart for the distances, which are smaller where a second has too
+// many rows.
+var backfillOrdinals = fmt.Sprintf(`UPDATE exchanges SET ordinal_backfilled=1, ordinal=start+
   CASE WHEN id GLOB '[0-9]*-[0-9]*' AND replace(id,'-','') NOT GLOB '*[^0-9]*' AND instr(substr(id,instr(id,'-')+1),'-')=0
   THEN %[1]d+min(CAST(substr(id,instr(id,'-')+1) AS INTEGER),%[2]d)
   ELSE min(used+position*max(min((%[2]d-used)/(total+1),%[6]d),1),%[2]d) END
@@ -98,18 +102,20 @@ func storedOrdinal(v int64) bool {
 	return v > 0 && v < maxOrdinal
 }
 
-// ensureExchangesOrdinal adds the ordinal column to indexes created before it,
+// ensureExchangesOrdinal adds the ordinal columns to indexes created before them,
 // and gives an ordinal to every row without one. An older build that ran on this
 // database in between leaves such rows too, so this looks at every start. The
 // index makes that cheap, and the list sorted by time needs it.
 func ensureExchangesOrdinal(ctx context.Context, conn *sql.Conn) error {
-	var has bool
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*)>0 FROM pragma_table_info('exchanges') WHERE name='ordinal'`).Scan(&has); err != nil {
-		return err
-	}
-	if !has {
-		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0`); err != nil {
+	for _, column := range []string{"ordinal", "ordinal_backfilled"} {
+		var has bool
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*)>0 FROM pragma_table_info('exchanges') WHERE name=?`, column).Scan(&has); err != nil {
 			return err
+		}
+		if !has {
+			if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN `+column+` INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
 		}
 	}
 	var missing bool

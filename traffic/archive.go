@@ -37,6 +37,7 @@ type ArchiveExchange struct {
 	ID             string  `json:"id"`
 	TS             int64   `json:"ts"`
 	Ordinal        int64   `json:"ordinal,omitempty"` // absent in older archives
+	Backfilled     bool    `json:"ordinal_backfilled,omitempty"`
 	Host           string  `json:"host"`
 	Method         string  `json:"method"`
 	URLTemplate    string  `json:"url_template"`
@@ -78,7 +79,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	// Keep a single cursor even with a one-connection pool. Aggregate the
 	// trace separately so multiple applied rules never duplicate large bodies.
 	// No applied rows give SQL NULL, while applied hooks alone give JSON [].
-	rows, err := t.db.Query(`SELECT e.id,e.ts,e.ordinal,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,COALESCE(e.task_id,''),
+	rows, err := t.db.Query(`SELECT e.id,e.ts,e.ordinal,e.ordinal_backfilled,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,COALESCE(e.task_id,''),
   b.id IS NOT NULL, COALESCE(b.req_head,''), b.req_body, COALESCE(b.req_blob,''),
   COALESCE(b.resp_head,''), b.resp_body, COALESCE(b.resp_blob,''),
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
@@ -96,7 +97,7 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 		var legacyPath string
 		var hasBody bool
 		var ruleIDs sql.RawBytes
-		if err := rows.Scan(&item.ID, &item.TS, &item.Ordinal, &item.Host, &item.Method, &item.URLTemplate,
+		if err := rows.Scan(&item.ID, &item.TS, &item.Ordinal, &item.Backfilled, &item.Host, &item.Method, &item.URLTemplate,
 			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath, &item.TaskID,
 			&hasBody, &item.ReqHead, &item.ReqBody, &item.ReqBlob,
 			&item.RespHead, &item.RespBody, &item.RespBlob, &ruleIDs); err != nil {
@@ -288,9 +289,9 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 		if !storedOrdinal(ordinal) {
 			ordinal = legacyOrdinal(item.ID, item.TS, positions[item.TS])
 		}
-		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,ordinal)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.TaskID, ordinal)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,ordinal,ordinal_backfilled)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
+			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.TaskID, ordinal, item.Backfilled)
 		if err != nil {
 			return imported, err
 		}

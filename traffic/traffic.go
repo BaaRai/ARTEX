@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS exchanges (
   duration_ms  INTEGER NOT NULL DEFAULT 0,
   incomplete   INTEGER NOT NULL DEFAULT 0,
   wire_error   TEXT NOT NULL DEFAULT '',
-  ordinal      INTEGER NOT NULL DEFAULT 0 -- order inside one second, see ordinal.go
+  ordinal      INTEGER NOT NULL DEFAULT 0, -- order inside one second, see ordinal.go
+  ordinal_backfilled INTEGER NOT NULL DEFAULT 0 -- 1: the ordinal comes from an upgrade
 );
 -- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
 CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);

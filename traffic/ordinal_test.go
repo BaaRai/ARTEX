@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -217,7 +218,7 @@ VALUES(?,?,'a.example','GET','/','http://a.example/',200,'',0,0,'')`, id, ts); e
 		}
 	}
 	old := openLegacyIndex(t, dir)
-	if _, err := old.Exec(`ALTER TABLE exchanges DROP COLUMN ordinal; CREATE INDEX idx_ex_ts ON exchanges(ts)`); err != nil {
+	if _, err := old.Exec(`ALTER TABLE exchanges DROP COLUMN ordinal; ALTER TABLE exchanges DROP COLUMN ordinal_backfilled; CREATE INDEX idx_ex_ts ON exchanges(ts)`); err != nil {
 		t.Fatal(err)
 	}
 	rows := []struct {
@@ -269,6 +270,16 @@ VALUES(?,?,'a.example','GET','/','http://a.example/',200,'',0,0,'')`, id, ts); e
 			t.Errorf("%s: ordinal %d, want %d", r.id, got, want)
 		}
 	}
+	unmarked := func() (n int) {
+		t.Helper()
+		if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE ordinal_backfilled=0`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := unmarked(); n != 0 {
+		t.Errorf("%d rows are not marked", n)
+	}
 	for _, pair := range [][2]string{{"har-ff", "har-00"}, {"har-00", "1700000000-0003"}, {"1700000000-0003", "1700000000-0007"}} {
 		if ordinal(tr, pair[0]) >= ordinal(tr, pair[1]) {
 			t.Errorf("%s must come before %s", pair[0], pair[1])
@@ -286,6 +297,10 @@ VALUES(?,?,'a.example','GET','/','http://a.example/',200,'',0,0,'')`, id, ts); e
 	}
 	if got := ordinal(tr, "1700000000-0003"); got != before {
 		t.Errorf("ordinal changed from %d to %d by opening again", before, got)
+	}
+	tr.record(newFlow("a.example", "GET", "/", nil, nil))
+	if n := unmarked(); n != 1 {
+		t.Errorf("%d rows are not marked, want only the one recorded now", n)
 	}
 }
 
@@ -326,6 +341,10 @@ VALUES(?,1700000000,?,'GET','/',?,200,'',0,0,'',?)`, id, host, "http://"+host+"/
 		t.Fatalf("ImportArchive = %d, %v", n, err)
 	}
 	checkOrder(t, tr, "restored", want)
+	var marked int
+	if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE ordinal_backfilled<>0`).Scan(&marked); err != nil || marked != 0 {
+		t.Errorf("%d rows are marked, %v, want none", marked, err)
+	}
 }
 
 func readManifest(t *testing.T, dir string) (string, ArchiveSnapshot) {
@@ -434,6 +453,232 @@ func upgrade(t *testing.T, tr *Traffic) {
 	}
 }
 
+// upgradeIndex turns the index into the one of an older build and opens it again.
+func upgradeIndex(t *testing.T, tr *Traffic, dir string) *Traffic {
+	t.Helper()
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old := openLegacyIndex(t, dir)
+	if _, err := old.Exec(`DROP INDEX idx_ex_ts_ordinal; ALTER TABLE exchanges DROP COLUMN ordinal;
+ALTER TABLE exchanges DROP COLUMN ordinal_backfilled; CREATE INDEX idx_ex_ts ON exchanges(ts)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return reopen(t, tr, dir)
+}
+
+func reopen(t *testing.T, tr *Traffic, dir string) *Traffic {
+	t.Helper()
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	return tr
+}
+
+// The start times are so close to the beginning of the second that their ordinals
+// look like the ones of the upgrade. Only the mark tells them apart.
+func TestLegacyPlacesOfStartsWithinMicroseconds(t *testing.T) {
+	micros := []int{0, 15, 19, 20}
+	for purged := 1; purged < 1<<len(micros)-1; purged++ {
+		for _, by := range []string{"file", "HAR export", "archive"} {
+			t.Run(fmt.Sprintf("purged %04b, left ones from %s", purged, by), func(t *testing.T) {
+				tr, dir := openTraffic(t)
+				doc := HAR{Log: &HARLog{Version: HARVersion}}
+				var want []string
+				missing := 0
+				for i, us := range micros {
+					host := "left.example"
+					if purged>>i&1 == 1 {
+						host = "purged.example"
+						missing++
+					}
+					want = append(want, fmt.Sprintf("https://%s/%d", host, i))
+					doc.Log.Entries = append(doc.Log.Entries, foreignEntry(fmt.Sprintf("2026-01-02T03:04:05.%06dZ", us), want[i]))
+				}
+				importHAR(t, tr, doc, len(want))
+				tr = upgradeIndex(t, tr, dir)
+				checkOrder(t, tr, "upgraded", want)
+				purgeHost(t, tr, "purged.example")
+				switch by { // the rows that are left come back with their mark
+				case "HAR export":
+					export, _, err := tr.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					purgeHost(t, tr, "left.example")
+					importHAR(t, tr, export, len(want)-missing)
+				case "archive":
+					archive := filepath.Join(t.TempDir(), "traffic")
+					if _, err := tr.ExportHosts([]string{"left.example"}, archive); err != nil {
+						t.Fatal(err)
+					}
+					purgeHost(t, tr, "left.example")
+					if n, err := tr.ImportArchive(archive); err != nil || int(n) != len(want)-missing {
+						t.Fatalf("ImportArchive = %d, %v", n, err)
+					}
+				}
+				importHAR(t, tr, doc, missing)
+				checkOrder(t, tr, "imported again", want)
+				tr = reopen(t, tr, dir)
+				checkOrder(t, tr, "opened again", want)
+
+				// The ones that are back count as older rows too.
+				purgeHost(t, tr, "left.example")
+				importHAR(t, tr, doc, len(want)-missing)
+				checkOrder(t, tr, "the others imported again", want)
+			})
+		}
+	}
+}
+
+// The mark counts only if the row is still in the same second.
+func TestLegacyMarkOfAnotherSecond(t *testing.T) {
+	tr, _ := openTraffic(t)
+	file := func(entries ...[2]string) HAR { // start and path
+		doc := HAR{Log: &HARLog{Version: HARVersion}}
+		for _, e := range entries {
+			entry := foreignEntry("2026-01-02T03:04:"+e[0]+"Z", "https://a.example/"+e[1])
+			entry.ArtexExchangeID = "id-" + e[1]
+			doc.Log.Entries = append(doc.Log.Entries, entry)
+		}
+		return doc
+	}
+	importHAR(t, tr, file([2]string{"05", "moved"}), 1)
+	upgrade(t, tr)
+	importHAR(t, tr, file([2]string{"04.5", "1"}), 1)
+	importHAR(t, tr, file([2]string{"04.6", "2"}, [2]string{"04.7", "moved"}), 1)
+	checkOrder(t, tr, "start changed in the file", []string{"https://a.example/1", "https://a.example/2", "https://a.example/moved"})
+}
+
+// Without the mark, rows with such start times keep them, whatever the distance is.
+func TestStartsWithinMicrosecondsAreNoLegacyRows(t *testing.T) {
+	for _, mark := range []any{nil, false, "true", 1} {
+		tr, _ := openTraffic(t)
+		doc := HAR{Log: &HARLog{Version: HARVersion}}
+		var want []string
+		for i, us := range []int{15, 40, 500, 990} {
+			want = append(want, fmt.Sprintf("https://%c.example/%d", 'a'+i%2, i))
+			doc.Log.Entries = append(doc.Log.Entries, foreignEntry(fmt.Sprintf("2026-01-02T03:04:05.%06dZ", us), want[i]))
+		}
+		doc.Log.Entries[0].ArtexOrdinal = fmt.Sprint(1767323045*ordinalSecond + 12_000)
+		doc.Log.Entries[0].ArtexOrdinalBackfilled = mark
+		for _, n := range []int{4, 2} {
+			importHAR(t, tr, doc, n)
+			checkOrder(t, tr, fmt.Sprintf("mark %v", mark), want)
+			var got string
+			if err := tr.DB().QueryRow(`SELECT group_concat((ordinal%1000000000)||' '||ordinal_backfilled,', ' ORDER BY ordinal) FROM exchanges`).Scan(&got); err != nil ||
+				got != "12000 0, 40000 0, 500000 0, 990000 0" {
+				t.Errorf("mark %v: ordinals and marks %s, %v", mark, got, err)
+			}
+			export, _, err := tr.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := json.Marshal(export); err != nil || strings.Contains(string(raw), "_artexOrdinalBackfilled") {
+				t.Errorf("mark %v: the export has a mark, %v", mark, err)
+			}
+			purgeHost(t, tr, "b.example")
+		}
+	}
+}
+
+// Ordinals without the mark can be anywhere between the older rows. They do not say
+// where those rows are, but the exchanges that go back do not pass them either.
+func TestLegacyPlacesNextToUnmarkedOrdinals(t *testing.T) {
+	const second = 1767323045 * ordinalSecond
+	for name, c := range map[string]struct {
+		file []string       // "micros/ordinal/mark", with the ordinal and the mark in the file
+		rows map[int]string // of these entries in the index, -1 for one of another file
+		want string         // the ordinals and marks of the entries
+	}{
+		"in the file, behind the next older row": {[]string{"45", "49/49000/0", "60", "97", "98"},
+			map[int]string{3: "22000/1"}, "12000/1 49000/0 14000/1 22000/1 98000/0"},
+		"in the file, in front of the older row before": {[]string{"5", "6", "11/12500/0", "13"},
+			map[int]string{0: "12000/1", 1: "14000/1"}, "12000/1 14000/1 12500/0 16000/1"},
+		"in the file, in order": {[]string{"5", "13/13000/0", "14", "15"},
+			map[int]string{0: "12000/1", 3: "14000/1"}, "12000/1 13000/0 13500/1 14000/1"},
+		"in the file, not in the index": {[]string{"5", "6", "14/14000/0"},
+			map[int]string{0: "12000/1"}, "12000/1 13000/1 14000/0"},
+		"in the index, no room in front of it": {[]string{"5", "6", "7", "8", "12"},
+			map[int]string{0: "12000/1", 4: "12003/0"}, "12000/1 12001/1 12002/1 12002/1 12003/0"},
+		"in the index, between two older rows": {[]string{"5", "6", "13", "14", "15"},
+			map[int]string{0: "12000/1", 2: "13000/0", 4: "14000/1"}, "12000/1 12500/1 13000/0 13500/1 14000/1"},
+		"in the index, not in the order of the older row": {[]string{"1", "20", "21", "22", "40"},
+			map[int]string{1: "20000/0", 2: "21000/0", 4: "12000/1"}, "10666/1 20000/0 21000/0 11332/1 12000/1"},
+		"in the index, starts in front of the older rows": {[]string{"1", "8", "9", "20"},
+			map[int]string{1: "8000/0", 3: "16000/1"}, "2000/1 8000/0 10000/1 16000/1"},
+		"no room behind another file": {[]string{"1", "2"},
+			map[int]string{-1: "13999/1", 1: "14000/1"}, "11999/1 14000/1 13999/1"},
+		"in the index, by position": {[]string{"0", "0", "0", "0"},
+			map[int]string{1: "1/0", 3: "16000/1"}, "12000/1 1/0 14000/1 16000/1"},
+		"a recorded one is no older import": {[]string{"0", "0", "recorded"},
+			map[int]string{1: "2/0", 2: "1000007/1"}, "1/0 2/0 1000007/1"},
+		"behind an older row out of order": {[]string{"1", "2", "3", "4", "5"},
+			map[int]string{0: "12000/1", 1: "20000/1", 2: "13000/1", 4: "12500/1"}, "12000/1 20000/1 13000/1 22000/1 12500/1"},
+		"a recorded one is no place to go to": {[]string{"1", "recorded", "3", "4", "5", "6"},
+			map[int]string{0: "20000/1", 1: "1000007/1", 2: "12000/1", 3: "14000/1", 5: "13000/1"}, "20000/1 1000007/1 12000/1 14000/1 16000/1 13000/1"},
+		"in the index, behind the last older row": {[]string{"5", "500", "600"},
+			map[int]string{0: "12000/1", 1: "500000/0"}, "12000/1 500000/0 502000/1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr, _ := openTraffic(t)
+			doc, before := HAR{Log: &HARLog{Version: HARVersion}}, HAR{Log: &HARLog{Version: HARVersion}}
+			set := func(e HAREntry, ordinal, mark string) HAREntry {
+				offset, err := strconv.ParseInt(ordinal, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.ArtexOrdinal = fmt.Sprint(second + offset)
+				if mark == "1" {
+					e.ArtexOrdinalBackfilled = true
+				}
+				return e
+			}
+			if row, ok := c.rows[-1]; ok {
+				ordinal, mark, _ := strings.Cut(row, "/")
+				before.Log.Entries = append(before.Log.Entries, set(foreignEntry("2026-01-02T03:04:05Z", "https://other.example/"), ordinal, mark))
+			}
+			for i, f := range c.file {
+				part := strings.Split(f, "/")
+				micros, id := part[0], ""
+				if micros == "recorded" {
+					micros, id = "0", "1767323045-0007"
+				}
+				e := foreignEntry("2026-01-02T03:04:05."+strings.Repeat("0", 6-len(micros))+micros+"Z", fmt.Sprintf("https://a.example/%d", i))
+				e.ArtexExchangeID = id
+				if row, ok := c.rows[i]; ok {
+					ordinal, mark, _ := strings.Cut(row, "/")
+					before.Log.Entries = append(before.Log.Entries, set(e, ordinal, mark))
+				}
+				if len(part) == 3 {
+					e = set(e, part[1], part[2])
+				}
+				doc.Log.Entries = append(doc.Log.Entries, e)
+			}
+			importHAR(t, tr, before, len(c.rows))
+			missing := len(c.file)
+			for i := range c.rows {
+				if i >= 0 {
+					missing--
+				}
+			}
+			importHAR(t, tr, doc, missing)
+			var got string
+			if err := tr.DB().QueryRow(`SELECT group_concat((ordinal-?)||'/'||ordinal_backfilled,' ' ORDER BY url) FROM exchanges`, second).Scan(&got); err != nil || got != c.want {
+				t.Errorf("ordinals and marks %s, %v, want %s", got, err, c.want)
+			}
+		})
+	}
+}
+
 // An older build stored the rows of a HAR file without the fractions of a second.
 // Importing the file again after a purge of one host puts the exchanges back between
 // the rows that are left, also if the purge was before the upgrade, or if the index
@@ -516,11 +761,25 @@ func TestLegacyPlaceIsOnlyForUnknownOrder(t *testing.T) {
 	purgeHost(t, tr, "b.example")
 	importHAR(t, tr, doc, 5)
 	checkOrder(t, tr, "all but one imported again", want)
+	marks := func() (list string) {
+		t.Helper()
+		if err := tr.DB().QueryRow(`SELECT group_concat(ordinal_backfilled,' ' ORDER BY id) FROM exchanges`).Scan(&list); err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	if got := marks(); got != "1 1 1 1 1 1" {
+		t.Errorf("marks = %s, want one for every exchange that is back", got)
+	}
 
 	purgeHost(t, tr, "b.example")
 	const ordinal = 1767323045*ordinalSecond + 7
 	doc.Log.Entries[2].ArtexOrdinal = fmt.Sprint(ordinal)
+	doc.Log.Entries[3].ArtexOrdinal = fmt.Sprint(ordinal + 1) // a recorded one
 	importHAR(t, tr, doc, 3)
+	if got := marks(); got != "0 1 1 1 0 1" {
+		t.Errorf("marks = %s, want none for the ordinals in the file", got)
+	}
 	var got int64
 	if err := tr.DB().QueryRow(`SELECT ordinal FROM exchanges WHERE id='har-2'`).Scan(&got); err != nil || got != ordinal {
 		t.Errorf("ordinal = %d, %v, want the one in the file", got, err)
@@ -675,7 +934,7 @@ func TestLegacyImportReturnsToItsOrdinals(t *testing.T) {
 			}
 		}
 
-		plan, err := tr.harOrdinals(doc.Log.Entries) // what an import does first
+		plan, _, err := tr.harOrdinals(doc.Log.Entries) // what an import does first
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -738,6 +997,7 @@ func TestLegacyPlacesNextToOrdinalsInFile(t *testing.T) {
 					t.Fatal(err)
 				}
 				doc.Log.Entries[i].ArtexOrdinal, ordinals[i] = v, v
+				doc.Log.Entries[i].ArtexOrdinalBackfilled = true
 			}
 			n := 4
 			for _, host := range purged {
@@ -773,7 +1033,7 @@ func TestLegacyPlacesOfFilesWithMoreEntries(t *testing.T) {
 	}
 	set := func(u string, offset int64) {
 		t.Helper()
-		if _, err := tr.DB().Exec(`UPDATE exchanges SET ordinal=? WHERE url=?`, 1767323045*ordinalSecond+offset, u); err != nil {
+		if _, err := tr.DB().Exec(`UPDATE exchanges SET ordinal=?, ordinal_backfilled=1 WHERE url=?`, 1767323045*ordinalSecond+offset, u); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -847,6 +1107,7 @@ func TestLegacyPlacesOfFilesWithMoreEntries(t *testing.T) {
 	doc := file(first, "https://b.example/1", "https://b.example/2", "https://b.example/3", last)
 	doc.Log.Entries[0].ArtexOrdinal = "1767323045000012000"
 	doc.Log.Entries[4].ArtexOrdinal = "1767323045000012004"
+	doc.Log.Entries[0].ArtexOrdinalBackfilled, doc.Log.Entries[4].ArtexOrdinalBackfilled = true, true
 	importHAR(t, tr, doc, 5)
 	checkOrder(t, tr, "neighbours in the file", []string{first, "https://b.example/1", "https://b.example/2", "https://b.example/3", last})
 
@@ -886,6 +1147,11 @@ func TestLegacyPlacesKeepStartTimes(t *testing.T) {
 		}
 		return e
 	}
+	older := func(fraction, u string, ordinal int64) HAREntry {
+		e := entry(fraction, u, ordinal)
+		e.ArtexOrdinalBackfilled = true
+		return e
+	}
 	recorded := entry("", "https://a.example/recorded", 269_000)
 	recorded.ArtexExchangeID = "1767323045-5933"
 	recordedBefore := entry(".5", "https://a.example/recorded-before", 1_000_005)
@@ -895,13 +1161,13 @@ func TestLegacyPlacesKeepStartTimes(t *testing.T) {
 		want         []string
 	}{
 		"not in the index": {nil,
-			[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".8", "https://a.example/2", 800_000_000), entry(".9", "https://a.example/3", 0)},
+			[]HAREntry{older(".1", "https://a.example/1", 12_000), entry(".8", "https://a.example/2", 800_000_000), entry(".9", "https://a.example/3", 0)},
 			[]string{"https://a.example/1", "https://a.example/2", "https://a.example/3"}},
 		"in the index": {[]HAREntry{entry(".2", "https://a.example/2", 0), entry(".4", "https://a.example/4", 0)},
-			[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".2", "https://a.example/2", 14_000), entry(".3", "https://a.example/3", 0), entry(".4", "https://a.example/4", 0)},
+			[]HAREntry{older(".1", "https://a.example/1", 12_000), older(".2", "https://a.example/2", 14_000), entry(".3", "https://a.example/3", 0), entry(".4", "https://a.example/4", 0)},
 			[]string{"https://a.example/1", "https://a.example/2", "https://a.example/3", "https://a.example/4"}},
-		"with an older row behind": {[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".4", "https://a.example/4", 14_000)},
-			[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".2", "https://a.example/2", 200_000_000), entry(".3", "https://a.example/3", 0), entry(".4", "https://a.example/4", 14_000)},
+		"with an older row behind": {[]HAREntry{older(".1", "https://a.example/1", 12_000), older(".4", "https://a.example/4", 14_000)},
+			[]HAREntry{older(".1", "https://a.example/1", 12_000), entry(".2", "https://a.example/2", 200_000_000), entry(".3", "https://a.example/3", 0), older(".4", "https://a.example/4", 14_000)},
 			[]string{"https://a.example/1", "https://a.example/3", "https://a.example/4", "https://a.example/2"}},
 		"recorded before the upgrade": {[]HAREntry{entry(".4", "https://other.example/", 0)},
 			[]HAREntry{entry(".3", "https://a.example/1", 0), recordedBefore, entry(".6", "https://a.example/2", 0)},

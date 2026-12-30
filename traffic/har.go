@@ -98,6 +98,8 @@ type HAREntry struct {
 	// A string, as nanoseconds do not fit a JavaScript number. Anything else is
 	// ignored and does not make the file invalid.
 	ArtexOrdinal any `json:"_artexOrdinal,omitempty"`
+	// true if the ordinal comes from an upgrade, see ordinal.go.
+	ArtexOrdinalBackfilled any `json:"_artexOrdinalBackfilled,omitempty"`
 }
 
 type HARRequest struct {
@@ -238,7 +240,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 		}
 	}
 
-	ordinals, err := t.harOrdinals(doc.Log.Entries)
+	ordinals, backfilled, err := t.harOrdinals(doc.Log.Entries)
 	if err != nil {
 		return HARImportResult{}, err
 	}
@@ -259,7 +261,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 			break
 		}
 
-		parsed.ordinal = ordinals[parsed.id]
+		parsed.ordinal, parsed.backfilled = ordinals[parsed.id], backfilled[parsed.id]
 		inserted, err := t.insertHARExchange(parsed)
 		if err != nil {
 			res.Failed++
@@ -306,6 +308,7 @@ type parsedHARExchange struct {
 	id          string
 	ts          int64
 	ordinal     int64
+	backfilled  bool
 	host        string
 	method      string
 	urlTemplate string
@@ -450,7 +453,8 @@ func harExchangeID(ts int64, method, rawURL string, status int, reqBody, respBod
 	return "har-" + hex.EncodeToString(h.Sum(nil))
 }
 
-// harOrdinals returns the ordinals of the exchanges in a HAR file by id. An ARTEX
+// harOrdinals returns the ordinals of the exchanges in a HAR file by id, and which
+// of them are marked as the ones of an upgrade, see ordinal.go. An ARTEX
 // export brings them along. Any other entry gets one from its start time (see
 // harStartOffsets) or, as many tools write whole seconds only, from its place among
 // the exchanges of that second. That depends on the file alone, so importing it
@@ -459,8 +463,8 @@ func harExchangeID(ts int64, method, rawURL string, status int, reqBody, respBod
 //
 // ImportHAR parses the entries once more. That takes little time, and it avoids
 // keeping all decoded bodies in memory.
-func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
-	ordinals := map[string]int64{}
+func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, map[string]bool, error) {
+	ordinals, backfilled := map[string]int64{}, map[string]bool{}
 	inFile := map[string]int64{}    // the ordinals that the file brings along
 	positions := map[int64]int64{}  // exchanges so far in each second
 	seconds := map[int64][]string{} // ids of the exchanges in each second
@@ -473,7 +477,7 @@ func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
 		positions[ex.ts]++
 		text, _ := entry.ArtexOrdinal.(string)
 		if v, err := strconv.ParseInt(text, 10, 64); err == nil && storedOrdinal(v) {
-			inFile[ex.id] = v
+			inFile[ex.id], backfilled[ex.id] = v, entry.ArtexOrdinalBackfilled == true
 		}
 		seconds[ex.ts] = append(seconds[ex.ts], ex.id)
 		ordinals[ex.id] = legacyOrdinal(ex.id, ex.ts, positions[ex.ts])
@@ -481,9 +485,11 @@ func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
 			ordinals[ex.id] = ordinalAt(ex.ts, offsets[i])
 		}
 	}
-	err := t.returnToLegacyPlaces(seconds, inFile, ordinals)
+	marksInFile := maps.Clone(backfilled)
+	err := t.returnToLegacyPlaces(seconds, inFile, ordinals, backfilled)
 	maps.Copy(ordinals, inFile)
-	return ordinals, err
+	maps.Copy(backfilled, marksInFile)
+	return ordinals, backfilled, err
 }
 
 // returnToLegacyPlaces changes ordinals in the seconds where the index has rows of
@@ -492,14 +498,24 @@ func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
 // missing go back to them in the order of the file: right behind the rows before
 // or, at the beginning, in front of the first one. Rows that are not in this file,
 // such as those left out of a filtered copy, do not count. The rows keep their
-// ordinals, as archives and exports may already carry them. An exchange that brings
-// the ordinal of such a row along counts as one, whether the index has it or not.
-func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordinals map[string]int64) error {
+// ordinals, as archives and exports may already carry them.
+//
+// The mark in the index tells which rows are from before the upgrade, not their
+// ordinals: a start in the first millisecond gives a similar one. An entry with a
+// marked ordinal counts as such a row, whether the index has it or not. Exchanges
+// that go back get the mark too.
+func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordinals map[string]int64, backfilled map[string]bool) error {
 	raw, err := json.Marshal(slices.Collect(maps.Keys(ordinals)))
 	if err != nil {
 		return err
 	}
-	rows, err := t.db.Query(`SELECT id,ordinal FROM exchanges WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
+	second := map[string]int64{}
+	for ts, ids := range seconds {
+		for _, id := range ids {
+			second[id] = ts
+		}
+	}
+	rows, err := t.db.Query(`SELECT id,COALESCE(ts,0),ordinal,ordinal_backfilled FROM exchanges WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
 	if err != nil {
 		return fmt.Errorf("reading index: %w", err)
 	}
@@ -507,11 +523,14 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordin
 	stored := maps.Clone(inFile)
 	for rows.Next() {
 		var id string
-		var ordinal int64
-		if err := rows.Scan(&id, &ordinal); err != nil {
+		var ts, ordinal int64
+		var mark bool
+		if err := rows.Scan(&id, &ts, &ordinal, &mark); err != nil {
 			return fmt.Errorf("reading index: %w", err)
 		}
-		stored[id] = ordinal
+		if ts == second[id] { // or else the start in the file was changed
+			stored[id], backfilled[id] = ordinal, mark
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("reading index: %w", err)
@@ -519,20 +538,26 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordin
 
 	for ts, ids := range seconds {
 		start, end := ordinalAt(ts, legacyOrdinalStart), ordinalAt(ts, legacyOrdinalSlot)
-		first, legacy := end, false
-		var old []string // rows from before the upgrade, or put back next to them
 		for _, id := range ids {
-			v := stored[id]
-			imported := v > start && v < end && recordedOrdinal(id, ts) == 0
-			if imported {
-				first = min(first, v)
-				old = append(old, id)
+			// A row from after the upgrade can start in front of the older ones. If there is
+			// room in front of it too, the second begins there. A position has none.
+			begin, v := ordinalAt(ts, 0), stored[id]
+			if v > begin+int64(len(ids)) && v <= start && recordedOrdinal(id, ts) == 0 {
+				start = begin
 			}
-			// Entries with nearly the same start can move by a few nanoseconds from
-			// one file to another, see harStartOffsets.
-			moved := max(v-ordinals[id], ordinals[id]-v) > DefaultHARMaxImportEntries
-			if moved && (imported || v > 0 && inFile[id] == 0 && v == recordedOrdinal(id, ts)) {
-				legacy = true
+		}
+		first, legacy := end, false
+		var known, old []string // the exchanges with an ordinal, and the marked ones of them
+		for _, id := range ids {
+			// A recorded exchange has the same place without the mark, unless the file has
+			// another start for it.
+			legacy = legacy || backfilled[id] && ordinals[id] != recordedOrdinal(id, ts)
+			if v := stored[id]; v > start && recordedOrdinal(id, ts) == 0 {
+				first = min(first, v)
+				known = append(known, id)
+				if backfilled[id] {
+					old = append(old, id)
+				}
 			}
 		}
 		if !legacy {
@@ -551,7 +576,7 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordin
 			return fmt.Errorf("reading index: %w", err)
 		}
 		used = slices.Concat([]int64{start}, used, []int64{end})
-		for _, id := range old {
+		for _, id := range known {
 			used = append(used, stored[id]) // not in the index if it is from the file
 		}
 		slices.Sort(used)
@@ -563,7 +588,7 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordin
 		putBack := func() {
 			if last < end { // later on their start time decides
 				next := end // the next row of this file
-				for _, id := range old {
+				for _, id := range known {
 					if stored[id] > last {
 						next = min(next, stored[id])
 					}
@@ -587,6 +612,7 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordin
 					step = max(step/16, 1)
 				}
 				for n, id := range missing {
+					backfilled[id] = true
 					ordinals[id] = low + min(step, legacyOrdinalStep)*int64(n+1)
 				}
 				if high == 0 { // no such gap, so they take the free ordinals one by one
@@ -619,15 +645,18 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordin
 		var highestBefore, latest int64
 		for i, id := range ids {
 			if v := recordedOrdinal(id, ts); v > 0 {
-				ordinals[id] = v
+				ordinals[id], backfilled[id] = v, true
 				continue
 			}
 			v := stored[id]
-			if inFile[id] > 0 && v >= end { // no older row, so it does not move the others
+			if inFile[id] > 0 && !backfilled[id] { // no older row, does not move the others
 				latest = max(latest, v)
+				if v < end { // but the entries behind it do not pass it
+					highestBefore = max(highestBefore, v)
+				}
 				continue
 			}
-			if v == 0 && latest > 0 && ordinals[id] > latest && ordinals[id] < lowestAfter[i] {
+			if v == 0 && latest > 0 && ordinals[id] > max(latest, highestBefore) && ordinals[id] < lowestAfter[i] {
 				continue // the start time is right behind such an entry
 			}
 			if v == 0 {
@@ -983,9 +1012,9 @@ func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
-		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, ex.respCT, len(ex.reqBody), len(ex.respBody), ex.ordinal)
+	res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal,ordinal_backfilled)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
+		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, ex.respCT, len(ex.reqBody), len(ex.respBody), ex.ordinal, ex.backfilled)
 	if err != nil {
 		return false, fmt.Errorf("writing index: %w", err)
 	}
@@ -1055,6 +1084,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 		id          string
 		ts          int64
 		ordinal     int64
+		backfilled  bool
 		host        string
 		method      string
 		rawURL      string
@@ -1065,7 +1095,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 
 	// Fetch at most MaxEntries+1 rows so we know whether the entry cap fired.
 	// The order is the one of the list sorted by time, see Page.
-	sel := `SELECT id,ts,ordinal,host,method,url,status,content_type,path FROM exchanges` +
+	sel := `SELECT id,ts,ordinal,ordinal_backfilled,host,method,url,status,content_type,path FROM exchanges` +
 		where + ` ORDER BY ts ASC, ordinal ASC, id ASC LIMIT ?`
 	qargs := append(append([]any{}, args...), opts.MaxEntries+1)
 	rows, err := t.db.Query(sel, qargs...)
@@ -1075,7 +1105,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	var matched []exRow
 	for rows.Next() {
 		var r exRow
-		if err := rows.Scan(&r.id, &r.ts, &r.ordinal, &r.host, &r.method, &r.rawURL, &r.status, &r.contentType, &r.legacyPath); err != nil {
+		if err := rows.Scan(&r.id, &r.ts, &r.ordinal, &r.backfilled, &r.host, &r.method, &r.rawURL, &r.status, &r.contentType, &r.legacyPath); err != nil {
 			rows.Close()
 			return HAR{}, HARExportMeta{}, err
 		}
@@ -1167,6 +1197,9 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			Timings:         HARTimings{Send: -1, Wait: -1, Receive: -1},
 			ArtexExchangeID: r.id,
 			ArtexOrdinal:    strconv.FormatInt(r.ordinal, 10),
+		}
+		if r.backfilled {
+			entry.ArtexOrdinalBackfilled = true
 		}
 
 		entryJSON, err := json.Marshal(entry)
