@@ -3,7 +3,7 @@ import type { Settings } from "@/lib/types";
 
 /**
  * True when Global proxy is configured while sandbox mode is required and the
- * runner explicitly reports that ARTEX_EGRESS_UPSTREAM_PROXY is not set.
+ * runner explicitly reports that task egress has no upstream proxy.
  */
 export function showSandboxGlobalProxyWarning(settings: Settings | undefined, proxyRouteKnown = true): boolean {
   if (!settings || !proxyRouteKnown) return false;

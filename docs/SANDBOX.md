@@ -561,9 +561,9 @@ Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect s
 port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`
 is not recorded. The direct leg refuses any client that does not present the recording proxy's
 capture token, so a worker that reaches its port directly is refused, not served unrecorded.
-Chained traffic does not use the
-global proxy of the settings (the egress proxy dials targets, as it always did in sandbox mode, or
-goes through its own [upstream proxy](#upstream-proxy-for-task-egress)). Exchanges are stored by host
+Chained traffic leaves through the same [upstream proxy](#upstream-proxy-for-task-egress) as the
+rest of the task. When the global proxy in Settings is set, the panel gives that address to the
+runner, and the next command of each task recreates its egress proxy. Exchanges are stored by host
 like every other capture.
 
 On the Kubernetes backend, the same capture chain runs when `ARTEX_CAPTURE_UPSTREAM` and
@@ -666,6 +666,22 @@ default, keeps the direct connection. Runner health (`GET /v1/health`) reports
 `egress_upstream_proxy_configured` (boolean only; the URL and credentials are
 never exposed).
 
+When the panel has a global proxy, including the active proxy-pool entry, it
+sends that address to the Docker runner (`PUT /v1/egress-upstream-proxy`).
+The runner replaces the startup value and removes the egress proxy of each
+task, so the next command leaves through the new address. Clearing the global
+proxy restores the startup value: an install that set only the environment
+variable keeps that route. If the runner cannot take the address, the save
+is reported as failed and task egress does not fall back to a direct
+connection. The Kubernetes backend refuses the change.
+
+The proxy pool can hold several candidates. The panel checks the active entry.
+When that check fails, it tries the following enabled entries in list order,
+wrapping to the start of the list, and activates the first whose check passes.
+A target that answers with a ban is not a failed proxy check, and the pool
+does not switch for that reason. If no other entry passes, the current proxy
+stays.
+
 ```
 ARTEX_EGRESS_UPSTREAM_PROXY=http://user:p%40ssword@proxy.example:3128
 ARTEX_EGRESS_UPSTREAM_PROXY=https://user:p%40ssword@proxy.example:8443
@@ -705,10 +721,11 @@ ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
   and block its other addresses when the scope covers them. Do not run it at an address you want to test.
 - **Credentials** are not in the worker, the audit log, the errors or the logs of ARTEX. They are in the
   environment of the runner and of the egress proxy containers, so `docker inspect` shows them.
-- **After a change** run `docker compose up -d artex-runner`; `docker compose restart` keeps the old
-  value. The runner removes the egress proxies of all tasks when it starts, and each task gets its new
-  one with its next command. With the setting, the runner does not start when it cannot list or remove
-  the old ones.
+- **After a change of the environment variable** run `docker compose up -d artex-runner`;
+  `docker compose restart` keeps the old value. The runner removes the egress proxies of all tasks
+  when it starts, and each task gets its new one with its next command. With the setting, the runner
+  does not start when it cannot list or remove the old ones. A change of the global proxy in Settings
+  does not need that restart: the panel updates the runner, and the old task proxies are removed.
 
 What it does not cover:
 

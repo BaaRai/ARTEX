@@ -3370,7 +3370,7 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
   }
   const e = mockPool.find((x) => x.id === Number(seg[1]));
   if (!e) throw new Error("proxy pool entry not found");
-  const applied = { saved: true, recorder: "ok", browser_sync: "skipped", agents: "ok" } as const;
+  const applied = { saved: true, recorder: "ok", browser_sync: "skipped", agents: "ok", sandbox: "ok" } as const;
   if (seg.length === 2 && m === "PATCH") {
     if (b.enabled === false && e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
     const label = typeof b.label === "string" ? mockValidLabel(b.label) : undefined;

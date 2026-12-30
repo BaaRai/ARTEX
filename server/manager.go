@@ -462,7 +462,11 @@ type Manager struct {
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
+	// Sandboxed task commands follow it too, once the runner has taken it.
 	globalProxy string
+	// sandboxEgress pushes the global proxy to the sandbox runner. Nil when
+	// the sandbox is off or the runner client cannot do that.
+	sandboxEgress sandboxEgress
 	// globalProxyMu serializes each global proxy write from its store write
 	// through its apply (in memory, recorder, browser MCP), so the stored
 	// value, the active pool entry and what is applied all come from the same
@@ -1070,7 +1074,14 @@ func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSy
 	if u.globalProxy != nil {
 		st := m.applyGlobalProxy(*u.globalProxy)
 		if st.Recorder == applyFailed {
-			return st.BrowserSync, errors.New("the global proxy was saved but the recording proxy did not take it")
+			err := errors.New("the global proxy was saved but the recording proxy did not take it")
+			if st.Sandbox == applyFailed {
+				err = errors.Join(err, errGlobalProxySavedSandboxNotApplied)
+			}
+			return st.BrowserSync, err
+		}
+		if st.Sandbox == applyFailed {
+			return st.BrowserSync, errGlobalProxySavedSandboxNotApplied
 		}
 		return st.BrowserSync, nil
 	}
@@ -1363,6 +1374,11 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	return err
 }
 
+// errGlobalProxySavedSandboxNotApplied means the settings write committed and
+// the runner did not take the proxy. Callers that still have independent work,
+// such as rebuilding agents, finish that work and then report this failure.
+var errGlobalProxySavedSandboxNotApplied = errors.New("the global proxy was saved but the sandbox runner did not take it")
+
 // Apply outcomes of one step of a global proxy change.
 const (
 	applyOK      = "ok"
@@ -1377,6 +1393,7 @@ type globalProxyApply struct {
 	Recorder    string `json:"recorder"`     // the recording proxy's upstream
 	BrowserSync string `json:"browser_sync"` // the browser MCP row's --proxy-server; a running browser takes it on restart
 	Agents      string `json:"agents"`       // the agent rebuild Settings runs, for capture-off Bash and WebFetch (set by the server)
+	Sandbox     string `json:"sandbox"`      // the sandbox runner's task egress upstream
 }
 
 // applyGlobalProxy applies a global proxy that is already saved: in memory,
@@ -1384,7 +1401,11 @@ type globalProxyApply struct {
 // connections and tunnels keep their proxy, new ones take this one), then
 // the browser MCP. The caller holds globalProxyMu.
 func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
-	st := globalProxyApply{Saved: true, Recorder: applySkipped, Agents: applySkipped}
+	return m.applyGlobalProxyContext(context.Background(), raw)
+}
+
+func (m *Manager) applyGlobalProxyContext(ctx context.Context, raw string) globalProxyApply {
+	st := globalProxyApply{Saved: true, Recorder: applySkipped, Agents: applySkipped, Sandbox: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
@@ -1395,7 +1416,64 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 		}
 	}
 	st.BrowserSync = browserSyncResult(m.syncBrowserMCPProxy())
+	st.Sandbox = m.applySandboxProxyContext(ctx, raw)
 	return st
+}
+
+// sandboxEgress is the runner call that makes sandboxed task commands leave
+// through the same proxy as the rest of the panel.
+type sandboxEgress interface {
+	SetEgressUpstreamProxy(ctx context.Context, proxy string) error
+	RestoreStartupEgressUpstream(ctx context.Context) error
+}
+
+func (m *Manager) setSandboxEgress(sink sandboxEgress) {
+	m.mu.Lock()
+	m.sandboxEgress = sink
+	m.mu.Unlock()
+}
+
+// applySandboxProxy sends a saved global proxy to the runner. An empty proxy
+// restores the runner's startup upstream, so clearing Settings does not drop
+// an env-only install back to a direct connection. The returned step never
+// includes the proxy URL.
+func (m *Manager) applySandboxProxy(raw string) string {
+	return m.applySandboxProxyContext(context.Background(), raw)
+}
+
+// applySandboxProxyContext is applySandboxProxy, and the runner call stops
+// when ctx ends. Failover passes the server context so shutdown does not
+// wait out the runner timeout.
+func (m *Manager) applySandboxProxyContext(parent context.Context, raw string) string {
+	m.mu.RLock()
+	sink := m.sandboxEgress
+	m.mu.RUnlock()
+	if sink == nil {
+		return applySkipped
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	var err error
+	if strings.TrimSpace(raw) == "" {
+		err = sink.RestoreStartupEgressUpstream(ctx)
+	} else {
+		// Settings and the pool accept a URL with no port. The runner does not,
+		// so send the same address with the default port made explicit.
+		normalized, normErr := pgdb.NormalizeProxyAddress(raw)
+		if normErr != nil {
+			log.Printf("[sandbox] the global proxy was saved but the runner did not take it")
+			return applyFailed
+		}
+		err = sink.SetEgressUpstreamProxy(ctx, normalized)
+	}
+	if err != nil {
+		log.Printf("[sandbox] the global proxy was saved but the runner did not take it")
+		return applyFailed
+	}
+	return applyOK
 }
 
 // ActivateProxyPoolEntry makes a pool entry the global proxy: inside one
@@ -1403,16 +1481,41 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 // saves its address as the global proxy; then it is applied. Callers rebuild
 // agents afterwards, as for SetGlobalProxy.
 func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+	return m.activateProxyPoolEntry(context.Background(), id, nil)
+}
+
+// ActivateCheckedProxyPoolEntry activates a candidate only while that
+// candidate and the entry that failed its check are still the rows that
+// were checked. A manual choice made during the probes wins.
+func (m *Manager) ActivateCheckedProxyPoolEntry(ctx context.Context, next, failed pgdb.ProxyPoolEntry) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+	guard := pgdb.ProxyPoolActivationGuard{
+		Address: next.Address, Version: next.UpdatedAt,
+		ActiveID: failed.ID, ActiveAddress: failed.Address, ActiveVersion: failed.UpdatedAt,
+	}
+	return m.activateProxyPoolEntry(ctx, next.ID, &guard)
+}
+
+func (m *Manager) activateProxyPoolEntry(ctx context.Context, id int64, guard *pgdb.ProxyPoolActivationGuard) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
-	e, err := m.pg.ActivateProxyPoolEntry(id, func(addr string) error {
+	check := func(addr string) error {
 		if _, err := traffic.ValidateProxyURL(addr); err != nil {
 			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
 		}
 		return nil
-	})
+	}
+	var e pgdb.ProxyPoolEntry
+	var err error
+	if guard == nil {
+		e, err = m.pg.ActivateProxyPoolEntry(id, check)
+	} else {
+		e, err = m.pg.ActivateProxyPoolEntryIfCurrent(id, *guard, check)
+	}
 	if err != nil {
 		return e, globalProxyApply{}, err
+	}
+	if guard != nil {
+		return e, m.applyGlobalProxyContext(ctx, e.Address), nil
 	}
 	return e, m.applyGlobalProxy(e.Address), nil
 }

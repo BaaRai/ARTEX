@@ -230,6 +230,22 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	return out, err
 }
 
+// SetEgressUpstreamProxy asks the runner to send task egress through proxy.
+// An empty proxy makes new task proxies dial targets directly.
+func (c *Client) SetEgressUpstreamProxy(ctx context.Context, proxy string) error {
+	return c.doJSON(ctx, http.MethodPut, "/v1/egress-upstream-proxy", map[string]any{
+		"proxy": proxy,
+	}, nil)
+}
+
+// RestoreStartupEgressUpstream puts task egress back on the proxy the runner
+// was started with.
+func (c *Client) RestoreStartupEgressUpstream(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPut, "/v1/egress-upstream-proxy", map[string]any{
+		"restore_startup": true,
+	}, nil)
+}
+
 // DeleteIfCurrent removes only the sandbox observed in the runner inventory.
 func (c *Client) DeleteIfCurrent(ctx context.Context, taskID, generation string) (DeleteResponse, error) {
 	if err := ValidateTaskID(taskID); err != nil {

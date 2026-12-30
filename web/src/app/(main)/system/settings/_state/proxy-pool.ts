@@ -6,7 +6,7 @@ import type { ProxyPoolApplied, ProxyPoolEntry, Settings } from "@/lib/types";
 /** The best-effort steps of an activation that failed, in the order they run. */
 export function failedApplySteps(applied: ProxyPoolApplied | undefined): (keyof Omit<ProxyPoolApplied, "saved">)[] {
   if (!applied) return [];
-  return (["recorder", "browser_sync", "agents"] as const).filter((step) => applied[step] === "failed");
+  return (["recorder", "browser_sync", "agents", "sandbox"] as const).filter((step) => applied[step] === "failed");
 }
 
 /**

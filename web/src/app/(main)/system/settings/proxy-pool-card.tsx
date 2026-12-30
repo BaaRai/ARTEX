@@ -62,6 +62,7 @@ const stepLabels = {
   recorder: t("recording proxy upstream"),
   browser_sync: t("browser MCP proxy"),
   agents: t("agent rebuild"),
+  sandbox: t("sandbox egress proxy"),
 } as const;
 
 const handshakeLabels = {
@@ -285,7 +286,7 @@ export function ProxyPoolCard() {
         </CardTitle>
         <CardDescription>
           {t(
-            "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, and nothing more. Saving the global proxy by hand deactivates the pool.",
+            "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, sandboxed task commands included. If the active entry fails its check, the following enabled entries are tried in list order, wrapping to the start, and the first that passes becomes the global proxy. Saving the global proxy by hand deactivates the pool.",
           )}
           <br />
           {t(

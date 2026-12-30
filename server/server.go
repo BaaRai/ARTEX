@@ -62,7 +62,7 @@ type Server struct {
 	engine        *Engine
 	ctx           context.Context
 
-	proxyChecks sync.Map // ids of the proxy pool entries being checked
+	proxyChecks sync.Map // ids of the proxy pool entries being checked, value chan struct{} closed when the check ends
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
@@ -317,6 +317,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	if m != nil && s.sandboxMode == sandbox.ModeRequired {
+		if sink, ok := s.sandboxClient.(sandboxEgress); ok {
+			m.setSandboxEgress(sink)
+			go s.syncSandboxProxy(s.ctx)
+		}
+	}
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -479,6 +485,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startTaskArchiveWorker()
 	s.startDreamer()
 	s.startDNSLogWatcher()
+	s.startProxyPoolFailover()
 	s.wireTargetDecisions()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
@@ -5544,7 +5551,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		update.noise = &noise
 	}
 	browserSync, err := s.m.saveSettings(r.Context(), update)
-	if err != nil {
+	// A sandbox apply failure is already committed. Finish the other settings
+	// updates, including the agent rebuild, and report the runner failure after.
+	sandboxNotApplied := errors.Is(err, errGlobalProxySavedSandboxNotApplied)
+	if err != nil && !sandboxNotApplied {
 		if req.ProxyCheckURL != nil || req.GlobalProxy != nil {
 			// The error is logged, not returned: it can be about a secret setting.
 			log.Printf("[settings] settings not saved or applied: %v", err)
@@ -5583,6 +5593,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// failed, so it is reported in the answer instead of failing the request.
 	if req.TrafficCapture != nil {
 		out["browser_sync"] = browserSync
+	}
+	if sandboxNotApplied {
+		msg := "the settings were saved but the sandbox runner did not take the proxy"
+		if strings.Contains(err.Error(), "recording proxy did not take it") {
+			msg = "the settings were saved but the recording proxy and the sandbox runner did not take the proxy"
+		}
+		log.Printf("[settings] %s", msg)
+		writeErr(w, 500, msg)
+		return
 	}
 	writeJSON(w, 200, out)
 }
