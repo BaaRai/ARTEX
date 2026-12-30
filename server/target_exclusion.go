@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -106,6 +108,63 @@ func ipv6Mentions(text string) (h []hostMention) {
 	return h
 }
 
+// proseScripts are written without spaces, or with endings on a foreign name, so
+// one of their letters next to a name does not belong to it: "ทดสอบexample.com".
+var proseScripts = []*unicode.RangeTable{unicode.Thai, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Lao, unicode.Khmer, unicode.Myanmar}
+
+func isProse(r rune) bool { return unicode.In(r, proseScripts...) }
+
+func isIDNLetter(r rune) bool {
+	return r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsMark(r))
+}
+
+// findDomains is reDomain without the names that are only the ASCII part of a
+// longer one: "cher.example" in "bücher.example".
+func findDomains(text string) [][]int {
+	return slices.DeleteFunc(reDomain.FindAllStringSubmatchIndex(text, -1), func(m []int) bool {
+		before, after := text[:m[2]], text[m[3]:]
+		label := strings.TrimRight(before[max(0, len(before)-8):], "-_")
+		if up, ok := strings.CutSuffix(label, "."); ok { // a label of its own, in any script
+			if r, _ := utf8.DecodeLastRuneInString(up); isIDNLetter(r) {
+				return true
+			}
+		} else if r, _ := utf8.DecodeLastRuneInString(label); isIDNLetter(r) && !isProse(r) {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(strings.TrimPrefix(after, "."))
+		return isIDNLetter(r) && !isProse(r)
+	})
+}
+
+// idnMentions finds the bare names with letters outside of ASCII.
+func idnMentions(text string) (h []hostMention) {
+	for _, loc := range reNameToken.FindAllStringSubmatchIndex(text, -1) {
+		start, end := loc[2], loc[3]
+		name := text[start:end]
+		first, last := strings.IndexByte(name, '.'), strings.LastIndexByte(name, '.')
+		if first < 0 || strings.IndexFunc(name, isIDNLetter) < 0 {
+			continue
+		}
+		// Words written up to the name: "ทดสอบbücher.example".
+		if n := len(name[:first]) - len(strings.TrimLeftFunc(name[:first], isProse)); n < first {
+			start += n
+		}
+		if tld := name[last+1:]; strings.TrimRightFunc(tld, isProse) != "" {
+			end -= len(tld) - len(strings.TrimRightFunc(tld, isProse))
+		}
+		m := hostMention{start: start, end: end, host: strings.ToLower(text[start:end]), idn: true}
+		port := ""
+		if loc[4] >= 0 && end == loc[3] {
+			port, m.end = text[loc[4]:loc[5]], loc[1]
+		}
+		m.setHost(text[start:end], port)
+		if strings.IndexFunc(m.host, isIDNLetter) >= 0 && hasWebDomainTLD(m.name) {
+			h = append(h, m)
+		}
+	}
+	return h
+}
+
 // namedMentions finds the given hosts in text, whatever they look like.
 func namedMentions(text string, hosts []string) (h []hostMention) {
 	if len(hosts) == 0 {
@@ -125,23 +184,76 @@ func namedMentions(text string, hosts []string) (h []hostMention) {
 	return h
 }
 
-// exclusions are the hosts, networks and pages that a text excludes.
+// exclusions are the hosts, networks and pages that a text excludes. They are
+// looked up, not searched: a long text can exclude many pages of one host.
 type exclusions struct {
-	byName map[string][]hostMention
-	nets   []hostMention
+	hosts map[excludedName]bool
+	pages map[excludedName]*excludedPages
+	nets  []hostMention
+}
+
+type excludedName struct {
+	name             string
+	port             int
+	wildcard, others bool
+}
+
+type excludedPages struct {
+	paths   []string        // sorted, each with a "/" at its end and none below another
+	queries map[string]bool // path and query of single pages
 }
 
 func (h hostMentions) exclusions() exclusions {
-	x := exclusions{byName: map[string][]hostMention{}}
+	x := exclusions{hosts: map[excludedName]bool{}, pages: map[excludedName]*excludedPages{}}
 	for _, m := range h {
+		key := excludedName{m.name, m.port, m.wildcard, m.others}
 		switch {
 		case m.excluded && m.last.IsValid():
 			x.nets = append(x.nets, m)
-		case m.excluded || m.listed && m.page != nil:
-			x.byName[m.name] = append(x.byName[m.name], m)
+		case m.excluded:
+			x.hosts[key] = true
+		case m.listed && m.page != nil:
+			p := x.pages[key]
+			if p == nil {
+				p = &excludedPages{queries: map[string]bool{}}
+				x.pages[key] = p
+			}
+			switch dir := pagePath(m.page); {
+			case m.page.RawQuery != "":
+				p.queries[dir+"?"+m.page.RawQuery] = true
+			case dir != "/":
+				p.paths = append(p.paths, dir)
+			}
 		}
 	}
+	for _, p := range x.pages {
+		slices.Sort(p.paths)
+		above := ""
+		p.paths = slices.DeleteFunc(p.paths, func(dir string) bool {
+			if above != "" && strings.HasPrefix(dir, above) {
+				return true
+			}
+			above = dir
+			return false
+		})
+	}
 	return x
+}
+
+// cover reports whether page is an excluded one or below it. An excluded page
+// with a query is only that one.
+func (p *excludedPages) cover(page *url.URL) bool {
+	dir := pagePath(page)
+	if p.queries[dir+"?"+page.RawQuery] {
+		return true
+	}
+	i, exact := slices.BinarySearch(p.paths, dir)
+	return exact || i > 0 && strings.HasPrefix(dir, p.paths[i-1])
+}
+
+// pagePath is the cleaned path of u with a "/" at its end.
+func pagePath(u *url.URL) string {
+	return strings.TrimSuffix(path.Clean("/"+u.Path), "/") + "/"
 }
 
 // matches reports whether the text excludes the host and port of c, or page on
@@ -153,45 +265,38 @@ func (h hostMentions) exclusions() exclusions {
 // subdomains too, "*.example.com" example.com itself, and "all other
 // *.example.com" every host.
 func (x exclusions) matches(c seedTarget, page *url.URL, unnamed bool) bool {
-	if len(x.byName)+len(x.nets) == 0 {
+	if len(x.hosts)+len(x.pages)+len(x.nets) == 0 {
 		return false
 	}
 	host := canonicalTargetHost(c.host)
-	covers := func(m hostMention) bool {
-		return (m.port == 0 || m.port == c.port) && (m.excluded || page != nil && coversPage(m.page, page))
+	covered := func(name string, wildcard, others bool) bool {
+		for _, port := range []int{0, c.port} {
+			key := excludedName{name, port, wildcard, others}
+			if x.hosts[key] || page != nil && x.pages[key] != nil && x.pages[key].cover(page) {
+				return true
+			}
+		}
+		return false
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if slices.ContainsFunc(x.nets, func(m hostMention) bool {
-			return covers(m) && m.first.Compare(addr) <= 0 && addr.Compare(m.last) <= 0
+			return (m.port == 0 || m.port == c.port) && m.first.Compare(addr) <= 0 && addr.Compare(m.last) <= 0
 		}) {
 			return true
 		}
 	}
-	if slices.ContainsFunc(x.byName[host], func(m hostMention) bool { return covers(m) && (!m.wildcard || unnamed) }) {
+	if covered(host, false, false) || covered(host, false, true) || unnamed && (covered(host, true, false) || covered(host, true, true)) {
 		return true
 	}
 	if len(host) > 253 { // not a DNS name; keeps the walk below short
 		return false
 	}
 	for _, parent, more := strings.Cut(host, "."); more; _, parent, more = strings.Cut(parent, ".") {
-		if slices.ContainsFunc(x.byName[parent], func(m hostMention) bool {
-			return covers(m) && (unnamed || m.wildcard && !m.others)
-		}) {
+		if covered(parent, true, false) || unnamed && (covered(parent, true, true) || covered(parent, false, false) || covered(parent, false, true)) {
 			return true
 		}
 	}
 	return false
-}
-
-// coversPage reports whether page is the excluded one or below it. An excluded
-// page with a query is only that one.
-func coversPage(excluded, page *url.URL) bool {
-	clean := func(u *url.URL) string { return strings.ToLower(path.Clean("/" + u.Path)) }
-	e, p := clean(excluded), clean(page)
-	if excluded.RawQuery != "" {
-		return e == p && excluded.RawQuery == page.RawQuery
-	}
-	return e != "/" && (e == p || strings.HasPrefix(p, e+"/"))
 }
 
 // excludesRule reports whether the text contradicts an allow rule that names c.
@@ -211,6 +316,9 @@ func (h hostMentions) excludesRule(c seedTarget, offered []seedTarget) bool {
 	named, negated := false, true
 	for _, m := range h {
 		if m.name == host {
+			if m.unclear {
+				return true
+			}
 			named, negated = true, negated && m.negated
 		}
 	}
@@ -219,10 +327,25 @@ func (h hostMentions) excludesRule(c seedTarget, offered []seedTarget) bool {
 
 // pageOf returns the path and query of a bare name ("example.com/admin?x=1").
 func pageOf(suffix string) *url.URL {
-	if u, err := url.Parse(suffix); err == nil && strings.Trim(u.Path, "/") != "" {
+	if u, err := url.Parse(suffix); err == nil && hasPage(u) {
 		return u
 	}
 	return nil
+}
+
+// hasPage reports whether u names a page and not only its host. A query alone does
+// not: "exclude https://example.com/?q=1" excludes the host.
+func hasPage(u *url.URL) bool {
+	return strings.Trim(u.Path, "/") != ""
+}
+
+// barePath returns the path that after, the text behind m, starts with when m is
+// a bare name. A URL has its path in the mention.
+func barePath(m *hostMention, after string) string {
+	if m.page != nil && m.page.Host != "" {
+		return ""
+	}
+	return extractURLPathSuffix(after)
 }
 
 // seedTargetOf is the seedTarget of an http(s) URL.

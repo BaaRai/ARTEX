@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -328,7 +329,7 @@ func TestParseTargetNegatedExclusion(t *testing.T) {
 	}
 	for _, cue := range []string{"not", "never", "don't", "not test", "except", "exclude", "excluded", "excluding", "avoid", "skip", "without", "out of scope"} {
 		check(cue+" https://example.com; test https://shop.example.com", "shop.example.com")
-		for _, neg := range []string{"no", "nothing is", "not", "never", "don't", "shouldn’t", "cannot", "avoid", "skip", "without", "except", "不要"} {
+		for _, neg := range []string{"no", "nothing is", "not", "never", "don't", "shouldn’t", "cannot", "avoid", "skip", "without", "except", "不要", "请不要", "ไม่ต้อง", "กรุณาอย่า", "ไม่"} {
 			check(neg+" "+cue+" https://example.com; resolver https://resolver.example.net", "example.com")
 			check(neg+" "+cue+" example.com; report to ops.example.org", "example.com")
 		}
@@ -559,6 +560,121 @@ func TestNarrowExclusionKeepsWideTarget(t *testing.T) {
 		}
 		if _, scope, _, _ := parseInitialGoalTarget(c.goal, nil, false); got != c.root || scope != c.scope {
 			t.Errorf("%q: root %q, scope %q; want %q, %q", c.goal, got, scope, c.root, c.scope)
+		}
+	}
+}
+
+// Only a word that means "not" turns an exclusion round. Any other Thai or
+// Chinese text in front of it, also one that ends in such a syllable, does not.
+func TestExclusionAfterThaiOrChineseText(t *testing.T) {
+	allow := []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "docs.example.org"}}
+	for _, before := range []string{"กรุณา ", "กรุณา", "请 ", "请", "中 ", "分别 ", "特别", "差别 ", "非常 ", "不同 ", "หรือไม่ ", "ไม่นาน ", "อย่างไรก็ตาม ", "ไม่\n", "不\n"} {
+		for _, exclusion := range []string{
+			"exclude https://docs.example.org", "exclude docs.example.org", "out of scope: docs.example.org", "do not test https://docs.example.org",
+			"exclude โดเมน docs.example.org", "exclude docs.example.org ออก", "docs.example.org is out of scope",
+			"docs.example.org ถือว่า out of scope", "docs.example.org ให้ exclude ออก", "docs.example.org: exclude",
+		} {
+			for _, target := range []string{"; target https://shop.example.com", "\nTarget: shop.example.com", ""} {
+				text := before + exclusion + target
+				want := ""
+				if target != "" {
+					want = "shop.example.com"
+				}
+				candidates := targetCandidates(text, nil, false)
+				got := ""
+				if len(candidates) > 0 {
+					got = candidates[0].host
+				}
+				if got != want {
+					t.Errorf("%q gives %q, want %q", text, got, want)
+				}
+				if got, ok := firstPermittedTarget(text, candidates, nil, allow); ok {
+					t.Errorf("%q with an allow rule for the excluded host gives %q", text, got.host)
+				}
+				if _, scope, _, ok := parseInitialGoalTarget(text, nil, false); ok && scope != want {
+					t.Errorf("%q grants %q", text, scope)
+				}
+			}
+		}
+	}
+	// It is not clear which of the two hosts is meant: neither is approved.
+	for _, text := range []string{"docs.example.org ถือว่า out of scope ทดสอบ https://shop.example.com", "exclude ผู้ให้บริการ docs.example.org"} {
+		if c := targetCandidates(text, nil, false); len(c) > 0 {
+			t.Errorf("%q gives %+v, want no target", text, c)
+		}
+		if _, scope, _, ok := parseInitialGoalTarget(text, nil, false); ok {
+			t.Errorf("%q grants %q", text, scope)
+		}
+	}
+}
+
+// What the text says about names and pages that are not written like an ASCII URL.
+func TestExclusionOfListsPagesAndIDN(t *testing.T) {
+	for _, c := range []struct{ text, host, url, scope string }{
+		{"Do not use https://docs.example.org/guide and https://wiki.example.org/home; target shop.example.com", "shop.example.com", "", ""},
+		{"Do not use https://docs.example.org/a, https://wiki.example.org/b and https://faq.example.org/c; test https://shop.example.com", "shop.example.com", "https://shop.example.com", ""},
+		{"Do not use:\n- https://docs.example.org/a\n- https://wiki.example.org/b\n\nTarget: shop.example.com", "shop.example.com", "", ""},
+		{"Do not test https://shop.example.com/a and https://shop.example.com/b; test https://shop.example.com/c", "shop.example.com", "", ""},
+		{"Do not use https://docs.example.org/a. Do not test https://shop.example.com/b", "shop.example.com", "", ""},
+
+		{"shop.example.com/admin is out of scope.", "shop.example.com", "", ""},
+		{"Test https://shop.example.com/admin; shop.example.com/admin is out of scope", "shop.example.com", "", ""},
+		{"Test https://shop.example.com/; shop.example.com/admin is out of scope", "shop.example.com", "https://shop.example.com/", "shop.example.com"},
+		{"https://shop.example.com and docs.example.org/guide is out of scope", "", "", ""},
+		{"docs.example.org/guide, wiki.example.org are out of scope but test shop.example.com", "shop.example.com", "", ""},
+		{"docs.example.org/ is out of scope. Target: shop.example.com", "shop.example.com", "", ""},
+
+		{"Exclude https://docs.example.org/guide; target https://shop.example.com", "shop.example.com", "https://shop.example.com", ""},
+		{"Exclude https://docs.example.org/guide\nTarget: shop.example.com", "shop.example.com", "", ""},
+		{"Exclude https://docs.example.org/?q=1; test shop.example.com", "shop.example.com", "", ""},
+		{"Target https://shop.example.com/Admin; do not test https://shop.example.com/admin", "shop.example.com", "https://shop.example.com/Admin", "shop.example.com"},
+		{"Target https://shop.example.com/admin/x; do not test https://shop.example.com/admin", "shop.example.com", "", ""},
+		{"Target https://shop.example.com/admin-x; do not test https://shop.example.com/admin", "shop.example.com", "https://shop.example.com/admin-x", "shop.example.com"},
+
+		{"Do not test bücher.example", "", "", ""},
+		{"Do not test bücher.example; test https://xn--bcher-kva.example", "", "", ""},
+		{"Do not test *.bücher.example; test https://www.xn--bcher-kva.example", "", "", ""},
+		{"Do not test bu\u0308cher.example; test https://xn--bcher-kva.example", "", "", ""},
+		{"https://xn--bcher-kva.example\nbücher.example is out of scope", "", "", ""},
+		{"Do not test bücher.example. Target: shop.example.com", "shop.example.com", "", "shop.example.com"},
+		{"Test bücher.example with the resolver at resolver.example.net", "resolver.example.net", "", ""},
+		{"Test www.buücher.example", "", "", ""},
+		{"ทดสอบshop.example.comด้วย", "shop.example.com", "", "shop.example.com"},
+		{"请测试shop.example.com的登录", "shop.example.com", "", "shop.example.com"},
+	} {
+		var got seedTarget
+		if candidates := targetCandidates(c.text, nil, false); len(candidates) > 0 {
+			got = candidates[0]
+		}
+		if got.host != c.host || got.url != c.url {
+			t.Errorf("%q gives %q %q, want %q %q", c.text, got.host, got.url, c.host, c.url)
+		}
+		if _, scope, _, _ := parseInitialGoalTarget(c.text, nil, false); scope != c.scope {
+			t.Errorf("%q grants %q, want %q", c.text, scope, c.scope)
+		}
+	}
+}
+
+// The work grows with the length of the text, not with its square.
+func TestLongTargetTextIsLinear(t *testing.T) {
+	for name, part := range map[string]string{
+		"pages":   "Do not test https://a.example.org/adminN; Test https://a.example.org/safeN; ",
+		"paths":   "a.example.org/bN.example.org/",
+		"files":   "notesN.sh https://a.example.org/N ",
+		"queries": "Do not test https://a.example.org/p?q=N; Test https://a.example.org/p?p=N; ",
+	} {
+		var b strings.Builder
+		for i := range 200_000 / len(part) {
+			b.WriteString(strings.ReplaceAll(part, "N", strconv.Itoa(i)))
+		}
+		text := b.String()
+		start := time.Now()
+		targetCandidates(text, nil, false)
+		parseInitialGoalTarget(text, nil, false)
+		took := time.Since(start)
+		t.Logf("%s: %d bytes in %v", name, len(text), took)
+		if took > 10*time.Second {
+			t.Errorf("%s: %d bytes took %v", name, len(text), took)
 		}
 	}
 }

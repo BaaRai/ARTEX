@@ -177,7 +177,15 @@ func runFingerprintExtraProbes(
 	}
 	for i, p := range fingerprintExtraProbePaths {
 		probeURL, alsoAs := fingerprintProbeURLVariants(originBase, p)
-		if u, err := url.Parse(probeURL); err != nil || excluded.matches(seedTargetOf(u), u, false) {
+		u, err := url.Parse(probeURL)
+		if err != nil {
+			continue
+		}
+		if excluded.matches(seedTargetOf(u), u, false) {
+			if probeSkipped == nil {
+				probeSkipped = map[string]string{}
+			}
+			probeSkipped[p] = "skipped by task exclusion"
 			continue
 		}
 		if sandboxPolicy != nil {

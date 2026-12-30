@@ -4,6 +4,7 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -96,12 +97,8 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 
 	urlRanges := reURL.FindAllStringIndex(goal, -1)
 	overlapsURL := func(start, end int) bool {
-		for _, r := range urlRanges {
-			if start < r[1] && end > r[0] {
-				return true
-			}
-		}
-		return false
+		i, _ := slices.BinarySearchFunc(urlRanges, start+1, func(r []int, at int) int { return r[1] - at })
+		return i < len(urlRanges) && end > urlRanges[i][0]
 	}
 
 	if len(urlRanges) > 0 {
@@ -155,7 +152,7 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 	}
 
 	var fileLike *goalTargetCandidate
-	for _, idx := range reDomain.FindAllStringSubmatchIndex(goal, -1) {
+	for _, idx := range findDomains(goal) {
 		if overlapsURL(idx[0], idx[1]) {
 			continue
 		}
@@ -212,9 +209,13 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 		return "", "", "", false
 	}
 	mentions, _ := readHostMentions(goal)
+	primary := mentions.at(best.start)
 	u, err := url.Parse(best.targetURL)
-	if err != nil || mentions.at(best.start).listed || mentions.exclusions().matches(seedTargetOf(u), nil, false) {
+	if err != nil || primary.listed || primary.unclear || mentions.exclusions().matches(seedTargetOf(u), u, false) {
 		return "", "", "", false
+	}
+	if slices.ContainsFunc(mentions, func(m hostMention) bool { return m.idn && !m.listed && m.start < best.start }) {
+		return "", "", "", false // that name is the target, but is not read as one
 	}
 	return best.kind, best.value, best.targetURL, true
 }

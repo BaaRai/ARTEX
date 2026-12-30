@@ -2736,19 +2736,23 @@ var (
 	// reExcludedTarget matches text that ends by excluding the next name itself,
 	// not an action on it: "do not use ", "exclude the host ", "out of scope:\n- ".
 	// Group 1 negates the exclusion ("do not exclude ", "without excluding "), which
-	// then excludes nothing; so may a Thai or Chinese word directly before it.
+	// then excludes nothing. In Thai and Chinese only a word that means "not" does
+	// so, and only where it starts the phrase: 不 in 差不多 or ไม่ in หรือไม่ does not.
 	// Group 2 is "use": not using a page means not using its host.
-	reExcludedTarget = regexp.MustCompile(`(?i)(\b(?:no|none|nothing|not|never|cannot|dont|\w+n['’]t|avoid|skip|without|except)\s+(?:(?:is|are|to|be|ever)\s+)?|[\p{Thai}\p{Han}]\s*)?\b(?:(?:not|never|don['’]t)(?:\s+(?:(use)|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:(?:[-*•]|\d{1,3}[.)])\s+)?(?:\*\.)?$`)
+	reExcludedTarget = regexp.MustCompile(`(?i)(\b(?:no|none|nothing|not|never|cannot|dont|\w+n['’]t|avoid|skip|without|except)\s+(?:(?:is|are|to|be|ever)\s+)?|(?:^|[^\p{Thai}\p{Han}])(?:请|請|กรุณา|โปรด)?(?:不要|不用|无需|無需|不必|不可|不得|勿|别|別|不|非|ไม่ต้อง|อย่า|ไม่)[ \t]*)?\b(?:(?:not|never|don['’]t)(?:\s+(?:(use)|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning)|\s*(?:โดเมน|เว็บไซต์|เว็บ|โฮสต์|ระบบ|คือ|ทั้ง|域名|网站|網站|主机|主機))*\s*:?\s*(?:(?:[-*•]|\d{1,3}[.)])\s+)?(?:\*\.)?$`)
 	// reExcludedBefore matches text that starts by excluding the name before it:
 	// " is out of scope", " (excluded)". Without a verb it has to stand on the same
 	// line: on the next one it is the heading of what follows. Group 1 is "is",
 	// group 2 the mark that ties it to the one name before it, group 3 the colon
 	// before a reason (" (out of scope: third party)"). A reason ends before the next
 	// name: "out of scope: b.example.com" speaks of that one.
-	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:(is)|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|[ \t]*([(–-]*)[ \t]*(?:out[ -]of[ -]scope|excluded)[ \t]*(?:[).,;!\r\n]|$|(:)[ \t]*[^\s)][^\r\n]*?[)\r\n]))`)
+	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:(is)|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|[ \t]*([(:–-]*)[ \t]*(?:out[ -]of[ -]scope|excluded?)[ \t]*(?:[).,;!\r\n]|$|(:)[ \t]*[^\s)][^\r\n]*?[)\r\n]))`)
 	// reExclusionEnd matches what may follow an excluded name. Anything else limits
 	// a part or an action: "do not test example.com/admin", "... at night".
-	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;:!)]|\.?\s*$|\.\s|\s*\n|\s+[&-]|\s+(?:and|or|but|then|test|use|target)\b)`)
+	// The parser does not read Thai and Chinese, so such a word limits nothing.
+	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;:!)]|\s*[\p{Thai}\p{Han}]|\.?\s*$|\.\s|\s*\n|\s+[&-]|\s+(?:and|or|but|then|test|use|target)\b)`)
+	// reMixedExclusion matches an exclusion in English next to Thai or Chinese words.
+	reMixedExclusion = regexp.MustCompile(`(?i)[\p{Thai}\p{Han}].*\b(?:exclud\w*|out[ -]of[ -]scope)\b|\b(?:exclud\w*|out[ -]of[ -]scope)\b.*[\p{Thai}\p{Han}]`)
 	// reListJoin matches the text between two names of one list. The first may have
 	// a path. A comma may end the line, anything else ends the list there.
 	reListJoin = regexp.MustCompile(`(?i)^(?:/(?:[^\s,;]*[^\s,;.])?)?(?:[ \t]*,(?:[ \t]*\r?\n)?)?(?:\s*\b(?:and|or)\b|\s*&)?[ \t]*(?:\*\.)?$`)
@@ -2792,6 +2796,8 @@ type hostMention struct {
 	listed     bool   // the text excludes it, or only a part of it
 	excluded   bool   // the text excludes the host
 	negated    bool   // its clause is negated, which may only limit an action
+	unclear    bool   // an exclusion may speak of the host: never a target
+	idn        bool   // a bare name with letters outside of ASCII
 
 	name        string     // host in canonical form, without port and "*."
 	port        int        // 0 when the text has none
@@ -2823,9 +2829,9 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 	for _, loc := range reURL.FindAllStringIndex(text, -1) {
 		m := hostMention{start: loc[0], end: loc[0] + len(trimURLTail(text[loc[0]:loc[1]]))}
 		if u, err := url.Parse(text[m.start:m.end]); err == nil {
-			m.host, m.path = strings.ToLower(u.Host), strings.Trim(u.Path, "/") != ""
+			m.host, m.path = strings.ToLower(u.Host), hasPage(u)
 			m.setHost(u.Hostname(), u.Port())
-			if m.path || u.RawQuery != "" {
+			if m.path {
 				m.page = u
 			}
 		}
@@ -2833,8 +2839,8 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		copy(blank[m.start:m.end], strings.Repeat(" ", m.end-m.start))
 	}
 	masked = string(blank)
-	for _, re := range []*regexp.Regexp{reIPPort, reDomain} {
-		for _, loc := range re.FindAllStringSubmatchIndex(masked, -1) {
+	for _, found := range [][][]int{reIPPort.FindAllStringSubmatchIndex(masked, -1), findDomains(masked)} {
+		for _, loc := range found {
 			m := hostMention{start: loc[0], end: loc[1], host: strings.ToLower(text[loc[0]:loc[1]])}
 			port := ""
 			if loc[4] >= 0 {
@@ -2845,6 +2851,7 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		}
 	}
 	h = append(h, ipv6Mentions(masked)...)
+	h = append(h, idnMentions(masked)...)
 	h = append(h, namedMentions(masked, hosts)...)
 	for i := range h {
 		h[i].extendNetwork(masked)
@@ -2858,6 +2865,8 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 	})
 	var prev hostMention
 	heading := false // the names follow a line such as "Out of scope:"
+	use := false     // the list is of names not to use
+	pathEnd := 0
 	for i := range h {
 		m := &h[i]
 		gap, after := text[prev.end:m.start], text[m.end:]
@@ -2868,8 +2877,9 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		m.intro = lastClause(gap)
 		m.wildcard = m.wildcard || strings.HasSuffix(gap, "*.")
 		m.others = reOtherHosts.MatchString(m.intro)
-		if m.page == nil {
+		if m.page == nil && m.start >= pathEnd { // not a name in the path of another
 			suffix := extractURLPathSuffix(after)
+			pathEnd = m.end + len(suffix)
 			if m.page = pageOf(suffix); m.page == nil {
 				after = after[len(suffix):] // "example.com/"
 			}
@@ -2877,13 +2887,21 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		gap, after = trimQuotes(gap, after)
 		cue := reExcludedTarget.FindStringSubmatchIndex(gap)
 		if cue != nil {
-			heading = strings.Contains(gap[cue[0]:], "\n")
+			heading, use = strings.Contains(gap[cue[0]:], "\n"), cue[4] >= 0
 		}
 		m.listed = cue != nil && cue[2] < 0 || prev.listed && (reListJoin.MatchString(gap) || heading && (reBulletJoin.MatchString(gap) || reLineJoin.MatchString(gap)))
 		m.negated = m.listed || reNegation.MatchString(m.intro) || prev.negated && sameClause
-		if cue != nil && cue[4] >= 0 { // "do not use" a page
-			m.path, after = false, after[len(extractURLPathSuffix(after)):]
+		if m.listed && use { // "do not use" a page
+			m.path = false
+			if m.page != nil {
+				after = after[len(barePath(m, after)):]
+			}
 		}
+		part := m.intro
+		if i := strings.LastIndexByte(part, ','); strings.TrimSpace(part[i+1:]) != "" {
+			part = part[i+1:] // "..., test https://b.example.com"
+		}
+		m.unclear = cue == nil && reMixedExclusion.MatchString(part)
 		m.excluded = m.listed && !m.path && reExclusionEnd.MatchString(after)
 		prev = *m
 	}
@@ -2891,9 +2909,11 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 	// goes back to the start of its line, and to a name that is to be tested.
 	next := hostMention{start: len(text)}
 	var back, plural, lines bool // the list goes on; over commas; over lines
+	var parts []int              // the bare names of which only a page is excluded
 	for i := len(h) - 1; i >= 0; i-- {
 		m := &h[i]
 		raw := text[m.end:next.start]
+		raw = raw[len(barePath(m, raw)):]
 		next = *m
 		gap, _ := trimQuotes(raw, "")
 		if i == len(h)-1 {
@@ -2914,10 +2934,26 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 			bullets := lines && strings.Count(raw, "\n") == 1 && reBulletJoin.MatchString(gap) && reBullet.MatchString(m.intro)
 			back = back && plural && (sameLine || bullets)
 			if !back {
+				clause, _, _ := strings.Cut(strings.NewReplacer(". ", "\n", ";", "\n").Replace(raw), "\n")
+				m.unclear = m.unclear || reMixedExclusion.MatchString(clause) && (i == len(h)-1 || !reExcludedTarget.MatchString(gap))
+				m.negated = m.negated || m.unclear
 				continue
 			}
 		}
-		m.listed, m.negated, m.excluded = true, true, m.excluded || !m.path
+		m.listed, m.negated, m.excluded = true, true, m.excluded || !m.path && m.page == nil
+		if m.page != nil && m.page.Host == "" {
+			parts = append(parts, i)
+		}
+	}
+	// "a.example.com and b.example.com/x are out of scope" does not make b the target.
+	if len(parts) > 0 && slices.ContainsFunc(h, func(m hostMention) bool { return m.name != h[0].name }) {
+		wanted := map[string]bool{}
+		for _, m := range h {
+			wanted[m.name] = wanted[m.name] || !m.listed
+		}
+		for _, i := range parts {
+			h[i].unclear = !wanted[h[i].name]
+		}
 	}
 	return h, masked
 }
@@ -2946,11 +2982,13 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 	mentions, masked := readHostMentions(text)
 	excluded := mentions.exclusions()
 	skip := func(m hostMention, c seedTarget) bool {
-		return m.excluded || excluded.matches(c, nil, false)
+		return m.excluded || m.unclear || excluded.matches(c, nil, false)
 	}
 	var restricted []seedTarget // first candidates from a negated sentence
+	tested := ""                // the host of the first URL the text asks to test
 	var named, zoned *seedTarget
 	namedAt, firstURL := len(text), len(text)
+	firstTarget := len(text) // the first URL that is not an excluded page
 	for _, loc := range reURL.FindAllStringIndex(text, -1) {
 		raw := trimURLTail(text[loc[0]:loc[1]])
 		u, err := url.Parse(raw)
@@ -2967,6 +3005,9 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			c.url = ""
 		}
 		firstURL = min(firstURL, loc[0])
+		if !m.listed {
+			firstTarget = min(firstTarget, loc[0])
+		}
 		switch {
 		case strings.Contains(c.host, "%"): // an IPv6 zone: only this machine reaches it
 			if zoned == nil {
@@ -2974,9 +3015,16 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			}
 		case !m.negated:
 			urls = append(urls, c)
+			if tested == "" && reTestVerb.MatchString(m.intro) {
+				tested = c.host
+			}
 		case len(urls) == 0:
 			urls, restricted = append(urls, c), append(restricted, c)
 		}
+	}
+	// "Exclude https://a.example.com/x; test https://b.example.com": b is the target.
+	if tested != "" && len(restricted) > 0 && restricted[0].url == "" && restricted[0].host != tested {
+		urls = urls[1:]
 	}
 	add := func(list *[]seedTarget, c seedTarget, start, end int) {
 		m := mentions.at(start)
@@ -2990,8 +3038,8 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			return
 		}
 		*list = append(*list, c)
-		if start < min(namedAt, firstURL) && !reProductName.MatchString(c.host) && reNamedTarget.MatchString(m.intro) &&
-			!reLocatedAt.MatchString(text[end:firstURL]) {
+		if start < min(namedAt, firstTarget) && !reProductName.MatchString(c.host) && reNamedTarget.MatchString(m.intro) &&
+			!reLocatedAt.MatchString(text[end:firstTarget]) {
 			named, namedAt = &c, start
 		}
 	}
@@ -3010,7 +3058,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		}
 		add(&ips, seedTarget{schemeForPort(port), text[m[2]:m[3]], port, ""}, m[0], m[1])
 	}
-	for _, m := range reDomain.FindAllStringSubmatchIndex(masked, -1) {
+	for _, m := range findDomains(masked) {
 		c := seedTarget{"https", strings.ToLower(text[m[2]:m[3]]), 443, ""}
 		portStr := ""
 		if m[4] >= 0 {
