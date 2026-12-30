@@ -540,7 +540,8 @@ type kubeGrant struct {
 	role   *kubeAccess
 	review bool
 	ground int32
-	open   int32 // of a review
+	open   int32    // of a review
+	groups []string // that a review names
 }
 
 func (p *kubePrincipal) grant(space string, g *kubeGrant, shipped bool) {
@@ -677,7 +678,7 @@ func (k *kube) session(who *kubePrincipal, groups []*kubePrincipal) *kubePrincip
 	if len(who.denied) == 0 {
 		return nil
 	}
-	p := &kubePrincipal{many: true, grants: who.grants, denied: slices.Clone(who.denied)}
+	p := &kubePrincipal{many: true, grants: map[string][]*kubeGrant{}, denied: slices.Clone(who.denied)}
 	p.all = append([]*kubePrincipal{p}, who.all[1:]...)
 	var names, more []string
 	for _, g := range who.all[1:] {
@@ -694,6 +695,20 @@ func (k *kube) session(who *kubePrincipal, groups []*kubePrincipal) *kubePrincip
 			if !slices.Contains(p.all, one) {
 				p.all = append(p.all, one)
 			}
+		}
+	}
+	in := func(name string) bool {
+		return slices.ContainsFunc(p.all[1:], func(g *kubePrincipal) bool { return g.name == name })
+	}
+	for space, grants := range who.grants {
+		for _, g := range grants {
+			if !k.spend(1 + len(g.groups)*len(p.all)/8) {
+				return nil
+			}
+			if g.open != 0 && !slices.ContainsFunc(g.groups, func(name string) bool { return !in(name) }) { // an answer about these groups holds here
+				g = &kubeGrant{role: g.role, review: true, ground: g.ground, groups: g.groups}
+			}
+			p.grants[space] = append(p.grants[space], g)
 		}
 	}
 	if k.about.User != "" && len(k.about.Groups) > 0 && k.user(k.about.User) == who {
@@ -733,8 +748,9 @@ func (k *kube) refuted(p, g *kubePrincipal) bool {
 		member := &kubePrincipal{all: []*kubePrincipal{g}, denied: []kubeReview{d}} // with nothing but this group and this answer
 		for _, space := range slices.Compact([]string{"", d.Space}) {
 			for _, h := range k.held(member, space, d.Group, d.Resource, d.Verb) {
-				// Another answer can allow it, and a group that the question did not name can give it.
-				if h.denied != 0 && slices.ContainsFunc(k.held(p, space, d.Group, d.Resource, d.Verb), func(one kubeHold) bool { return one.name == h.name && one.denied != 0 }) {
+				// Another answer can allow it, and a group that the question did not name can give it. With
+				// an open point that is not enough: the way through this group has none.
+				if h.denied != 0 && slices.ContainsFunc(k.held(p, space, d.Group, d.Resource, d.Verb), func(one kubeHold) bool { return one.name == h.name && one.trust < kubeStated }) {
 					return true
 				}
 			}
@@ -896,7 +912,7 @@ func (k *kube) review(r kubeReview) {
 		rule.Names = []string{r.Name}
 	}
 	role := &kubeAccess{kubeRole: kubeRole{Rules: []kubeRule{rule}}, covers: map[kubeRight]*kubeCover{}}
-	p.grant(r.Space, &kubeGrant{role: role, review: true, ground: k.ground(r.text()), open: open}, false)
+	p.grant(r.Space, &kubeGrant{role: role, review: true, ground: k.ground(r.text()), open: open, groups: r.Groups}, false)
 }
 
 func (r *kubeReview) text() string {
@@ -1068,30 +1084,42 @@ func kubeBest(holds []kubeHold) (kubeHold, bool) {
 	return slices.MaxFunc(holds, func(a, b kubeHold) int { return cmp.Compare(a.trust, b.trust) }), true
 }
 
+// kubeFor gives the surest of the holds for all objects and for this one.
+func kubeFor(holds map[string]kubeHold, name string) (kubeHold, bool) {
+	all, ok := holds[""]
+	if h, one := holds[name]; one && (!ok || h.trust > all.trust) {
+		return h, true
+	}
+	return all, ok
+}
+
+func kubeByName(holds []kubeHold) map[string]kubeHold {
+	out := make(map[string]kubeHold, len(holds))
+	for _, h := range holds {
+		out[h.name] = h
+	}
+	return out
+}
+
 // kubePairs gives what two lists of holds have in common. The second of a pair has the name.
+// Rights for one object count next to those for all when they are surer.
 func kubePairs(a, b []kubeHold) [][2]kubeHold {
 	var out [][2]kubeHold
-	if h, ok := kubeWhole(a); ok {
-		for _, x := range b {
-			out = append(out, [2]kubeHold{h, x})
+	first, second := kubeByName(a), kubeByName(b)
+	for i, x := range slices.Concat(a, b) {
+		if _, twice := first[x.name]; twice && i >= len(a) {
+			continue
 		}
-		return out
-	}
-	names := map[string]kubeHold{}
-	for _, x := range a {
-		names[x.name] = x
-	}
-	if h, ok := kubeWhole(b); ok {
-		for _, x := range a {
-			h.name = x.name
-			out = append(out, [2]kubeHold{x, h})
+		one, ok := kubeFor(first, x.name)
+		two, ok2 := kubeFor(second, x.name)
+		if !ok || !ok2 {
+			continue
 		}
-		return out
-	}
-	for _, x := range b {
-		if h, ok := names[x.name]; ok {
-			out = append(out, [2]kubeHold{h, x})
+		if x.name != "" && len(out) > 0 && out[0][1].name == "" && min(one.trust, two.trust) <= min(out[0][0].trust, out[0][1].trust) {
+			continue
 		}
+		two.name = x.name
+		out = append(out, [2]kubeHold{one, two})
 	}
 	return out
 }
@@ -1631,6 +1659,7 @@ func (k *kube) passes(p *kubePrincipal, space, bindings, roles string) {
 		}
 		k.give(p, space, to, &kubeBind, holds, open)
 	}
+	have := kubeRefuted // how sure the ways for all are; one for a single role has to be surer
 	if create, ok := kubeWhole(k.held(p, space, kubeRBAC, bindings, "create")); ok {
 		for _, h := range bind {
 			if h.name == "" {
@@ -1644,9 +1673,10 @@ func (k *kube) passes(p *kubePrincipal, space, bindings, roles string) {
 				give(in, h.name, 0, h, create)
 			}
 		}
-		if create.denied == 0 {
+		if create.trust >= kubeStated {
 			return
 		}
+		have = create.trust
 	}
 	change := k.held(p, space, kubeRBAC, bindings, "update", "patch")
 	any, ok := kubeWhole(bind)
@@ -1657,20 +1687,23 @@ func (k *kube) passes(p *kubePrincipal, space, bindings, roles string) {
 			open = k.open("a binding that can be changed has a role with strong rights")
 		}
 		give(space, "", open, any, all)
-		return
+		if have = max(have, min(any.trust, all.trust)); have >= kubeStated {
+			return
+		}
 	}
+	changes, binds := kubeByName(change), kubeByName(bind)
 	for _, in := range k.within(space, wide) {
 		if len(change) == 0 {
 			return
 		}
 		for _, x := range k.bindings[in] {
-			if !k.spend(len(change) + len(bind)) {
+			if !k.spend(8) {
 				return
 			}
-			c := slices.IndexFunc(change, func(h kubeHold) bool { return h.name == "" || h.name == x.name })
-			r := slices.IndexFunc(bind, func(h kubeHold) bool { return h.name == "" || h.name == x.Role })
-			if c >= 0 && r >= 0 && x.OfSpace == (roles == "roles") {
-				give(in, x.Role, 0, bind[r], change[c])
+			c, fits := kubeFor(changes, x.name)
+			r, fits2 := kubeFor(binds, x.Role)
+			if fits && fits2 && x.OfSpace == (roles == "roles") && (min(c.trust, r.trust) > have || have == kubeRefuted && !(ok && ok2)) {
+				give(in, x.Role, 0, r, c)
 			}
 		}
 	}
@@ -1705,20 +1738,24 @@ func (k *kube) raises(p *kubePrincipal, space, roles string) {
 	if roles == "roles" {
 		to = k.class(kubeControl, space)
 	}
-	pairs := kubePairs(raise, k.held(p, space, kubeRBAC, roles, "update", "patch"))
-	for _, pair := range pairs {
+	some := false
+	for _, pair := range kubePairs(raise, k.held(p, space, kubeRBAC, roles, "update", "patch")) {
 		name, open := pair[1].name, int32(0)
 		if k.has(p, space, roles, name) {
 			// Its role decides where this helps, also when the right holds in the whole cluster.
 			pair[0].wide = space == ""
+			if !k.has(pair[0].from, space, roles, name) { // the group that gives the rights gains nothing by itself
+				pair[0].from = p
+			}
 		} else if name == "" {
 			open = k.open("a role that it can change is bound to it")
 		} else {
 			continue
 		}
 		k.give(p, space, to, &kubeEscalate, pair[:], open)
+		some = some || pair[0].denied == 0 && pair[1].denied == 0
 	}
-	if h, ok := kubeWhole(raise); ok && len(pairs) == 0 {
+	if h, ok := kubeWhole(raise); ok && !some {
 		if create, ok := kubeWhole(k.held(p, space, kubeRBAC, roles, "create")); ok {
 			k.give(p, space, to, &kubeEscalate, []kubeHold{h, create}, k.open("a new role gets a binding, or a role in use takes it over"))
 		}

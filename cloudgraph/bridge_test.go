@@ -1627,6 +1627,37 @@ func TestBridgeDeniedMappingOnly(t *testing.T) {
 	}
 }
 
+// An answer that names a group is certain for whoever signs in with this group, and open for who
+// does not. It keeps the way that another answer denies only when it is certain.
+func TestBridgeAllowedMappingOnly(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		groups []string // that the allowed answer names
+		sure   bool
+	}{
+		{"a group of the mapping", []string{"corp:dev"}, true},
+		{"both groups of the mapping", []string{"corp:ops", "corp:dev"}, true},
+		{"a group that is not in the mapping", []string{"corp:x"}, false},
+		{"only one of them is in the mapping", []string{"corp:dev", "corp:x"}, false},
+	} {
+		a := bridgeNew(t, "CONFIG_MAP", awsWorld{"role/ops": {}, "role/two": {}})
+		a.put(kindKubeCluster, kubeCluster{Mappings: []kubeMapped{
+			{Principal: awsARN("role/ops"), User: "ops", Groups: []string{"corp:ops", "corp:dev"}}, {Principal: awsARN("role/two"), User: "ops", Groups: []string{"corp:ops"}}}})
+		a.grant("", "all", "ServiceAccount:shop/root", kubeRules("*", "*", "*"))
+		a.put(kindKubeSecret, kubeSecret{Account: "root"}, "shop", "root-token")
+		a.grant("shop", "ops", "Group:corp:ops", kubeRules("get", "", "secrets"))
+		a.put(kindKubeReview, kubeReview{User: "ops", Groups: []string{"corp:ops"}, Verb: "get", Resource: "secrets", Space: "shop"}, "1")
+		a.put(kindKubeReview, kubeReview{User: "ops", Groups: tt.groups, Verb: "get", Resource: "secrets", Space: "shop", Allowed: true}, "2")
+		g := graphOf(t, a.c)
+		if got := len(kubeSure(t, g, awsARN("role/ops")).Paths) > 0; got != tt.sure || !reaches(g, awsARN("role/ops"), kubeAdminOf) {
+			t.Errorf("%s: a certain way: %v, %q", tt.name, got, edgeList(g))
+		}
+		if len(kubeSure(t, g, awsARN("role/two")).Paths) > 0 { // the same user, without the other group
+			t.Errorf("%s: a certain way without the group: %q", tt.name, edgeList(g))
+		}
+	}
+}
+
 // The identity of a node is a user in a group, like any other.
 func TestBridgeDeniedNode(t *testing.T) {
 	a := kubeNew(t)

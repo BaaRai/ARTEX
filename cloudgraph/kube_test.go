@@ -746,6 +746,32 @@ func TestKubeDeniedMember(t *testing.T) {
 	if g := graphOf(t, a.c); !reaches(g, alice, secrets) || reaches(g, alice, kubeClassID(kubeSecrets, "ops")) || reaches(g, alice, kubeClassID(kubeSecrets, "")) || blockedBy(g, alice, read, kubeClassID(kubeSecrets, "")) == "" {
 		t.Errorf("another group: %q", edgeList(g))
 	}
+	// One that has an open point does not: the certain way through the group is gone, the step
+	// itself is conditional, and the other rights of the group stay.
+	for name, allow := range map[string]func(kubeAt){
+		"an answer that names a group she is not known to be in": func(a kubeAt) {
+			a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Self, r.Groups, r.Allowed = false, []string{"corp:dev"}, true }), "2")
+		},
+		"a role that was not exported": func(a kubeAt) {
+			a.put(kindKubeCluster, kubeCluster{User: "alice", Groups: []string{"corp:dev"}})
+			a.put(kindKubeBinding, kubeBinding{Role: "edit", Subjects: []kubeSubject{kubeWho("Group:corp:dev")}}, "shop", "dev")
+		},
+	} {
+		a = kubeNew(t)
+		a.grant("", "all", "ServiceAccount:shop/root", kubeRules("*", "*", "*"))
+		a.put(kindKubeSecret, kubeSecret{Account: "root"}, "shop", "root-token")
+		a.grant("shop", "everybody", kubeEverybod, kubeRules("get", "", "secrets"))
+		a.grant("ops", "more", kubeEverybod, kubeRules("create", "", "pods/exec"))
+		a.put(kindKubeReview, kubeDenied(func(r *kubeReview) { r.Self, r.Groups = false, []string{kubeSignedIn} }), "1")
+		allow(a)
+		g := graphOf(t, a.c)
+		if p := kubeSure(t, g, alice); len(p.Paths) != 0 || related(g, alice, "member of", group) != "" || !reaches(g, alice, kubeAdminOf) {
+			t.Errorf("%s: %+v, %q", name, p.Paths, edgeList(g))
+		}
+		if related(g, alice, act, kubeClassID(kubePods, "ops")) != "static_snapshot" || len(kubeSure(t, g, group).Paths) != 1 {
+			t.Errorf("%s: another right or the group itself changed: %q", name, edgeList(g))
+		}
+	}
 	// What two groups may not, their members do not get from them. No membership changes.
 	a = kubeNew(t)
 	a.grant("shop", "everybody", kubeEverybod, kubeRules("get", "", "secrets"))
@@ -857,6 +883,59 @@ func TestKubeDeniedAdministrator(t *testing.T) {
 				t.Errorf("%s, asked by herself %v: her other rights: %v, %q", group, own, got, edgeList(g))
 			}
 		}
+	}
+}
+
+// What is open or denied for all objects hides nothing that is certain for one of them.
+func TestKubeRightsForOneName(t *testing.T) {
+	const alice, roles, bindings = "k8s:prod:user:alice", "clusterroles", "clusterrolebindings"
+	rule := func(verb, resource string, names ...string) kubeRule {
+		return kubeRules(verb, kubeRBAC, resource, names...)
+	}
+	answer := func(verb, resource, name string, allowed bool) kubeReview {
+		return kubeReview{User: "alice", Self: true, Verb: verb, Group: kubeRBAC, Resource: resource, Name: name, Allowed: allowed}
+	}
+	open := func(verb, resource string) kubeReview { // she is not known to be in the group
+		return kubeReview{User: "alice", Groups: []string{"corp:x"}, Verb: verb, Group: kubeRBAC, Resource: resource, Allowed: true}
+	}
+	for _, tt := range []struct {
+		name      string
+		rules     []kubeRule
+		reviews   []kubeReview
+		sure, any bool // a way to the administrator
+	}{
+		{"bind one role with one binding", []kubeRule{rule("bind", roles, "root"), rule("update", bindings, "to-root")}, nil, true, true},
+		{"any binding is open", []kubeRule{rule("bind", roles, "root"), rule("update", bindings, "to-root")}, []kubeReview{open("update", bindings)}, true, true},
+		{"a new binding is open", []kubeRule{rule("bind", roles, "root"), rule("update", bindings, "to-root")}, []kubeReview{open("create", bindings)}, true, true},
+		{"any role is open", []kubeRule{rule("bind", roles, "root"), rule("update", bindings)}, []kubeReview{open("bind", roles)}, true, true},
+		{"any role is denied, and one is allowed", []kubeRule{rule("bind", roles), rule("update", bindings)}, []kubeReview{answer("bind", roles, "", false), answer("bind", roles, "root", true)}, true, true},
+		{"any role is denied", []kubeRule{rule("bind", roles), rule("update", bindings)}, []kubeReview{answer("bind", roles, "", false)}, false, false},
+		{"the right for the one binding is open", []kubeRule{rule("bind", roles, "root")}, []kubeReview{open("update", bindings)}, false, true},
+		{"change a role of her own", []kubeRule{rule("escalate", roles, "own"), rule("update", roles, "own")}, nil, true, true},
+		{"any role to raise is open", []kubeRule{rule("escalate", roles, "own"), rule("update", roles, "own")}, []kubeReview{open("escalate", roles)}, true, true},
+		{"any role to change is open", []kubeRule{rule("escalate", roles, "own"), rule("update", roles, "own")}, []kubeReview{open("update", roles)}, true, true},
+		{"any role to change is denied, and one is allowed", []kubeRule{rule("escalate", roles), rule("update", roles)}, []kubeReview{answer("update", roles, "", false), answer("update", roles, "own", true)}, true, true},
+		{"changes are denied, and new roles are not", []kubeRule{rule("escalate", roles), rule("update,create", roles)}, []kubeReview{answer("update", roles, "", false)}, false, true},
+		{"changes are denied", []kubeRule{rule("escalate", roles), rule("update", roles)}, []kubeReview{answer("update", roles, "", false)}, false, false},
+	} {
+		a := kubeNew(t)
+		a.grant("", "root", "ServiceAccount:shop/root", kubeRules("*", "*", "*"))
+		a.grant("", "own", kubeAlice, tt.rules...)
+		for i, r := range tt.reviews {
+			a.put(kindKubeReview, r, fmt.Sprint(i))
+		}
+		g := graphOf(t, a.c)
+		if sure, any := len(kubeSure(t, g, alice).Paths) > 0, reaches(g, alice, kubeAdminOf); sure != tt.sure || any != tt.any {
+			t.Errorf("%s: certain %v, any %v: %q", tt.name, sure, any, edgeList(g))
+		}
+	}
+	// The group may change a role that only one of its members has.
+	a := kubeNew(t)
+	a.put(kindKubeCluster, kubeCluster{User: "alice", Groups: []string{"corp:dev"}})
+	a.grant("", "own", kubeAlice, kubeRules("get", "", "pods"))
+	a.grant("", "change", "Group:corp:dev", rule("escalate", roles, "own"), rule("update", roles, "own"))
+	if g := graphOf(t, a.c); len(kubeSure(t, g, alice).Paths) == 0 || reaches(g, "k8s:prod:group:corp:dev", kubeAdminOf) {
+		t.Errorf("a role of her own, and the right of her group: %q", edgeList(g))
 	}
 }
 
