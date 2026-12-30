@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -2388,9 +2389,82 @@ func (t *ToolSet) validTaskAssetsHint() string {
 	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
 }
 
-// Match private workspace directory names in prose, including quoted paths.
-// A URL path or a longer filename such as /workspace/main.go is not the directory.
-var privateIntentWorkspace = regexp.MustCompile(`(^|[\s\x60'"([{=])/workspace/(main|i[0-9]+)(/|[.,:;!?]?($|[\s\x60'"\])}]))`)
+// workspacePathPrefix matches /workspace/main or /workspace/i<N> prefixes in
+// intent summaries so each workspace reference is inspected independently,
+// including multiple references joined by commas, semicolons, pipes, or brackets.
+var workspacePathPrefix = regexp.MustCompile(`/workspace/(?:main|i[0-9]+)`)
+
+func isWorkspaceLeftDelim(c byte) bool {
+	return strings.IndexByte(" \t\r\n\f\v`'\"([{=,;|:>", c) >= 0
+}
+
+func isWorkspaceRightDelim(c byte) bool {
+	return strings.IndexByte(" \t\r\n\f\v`'\"])},;|:>", c) >= 0
+}
+
+func isWorkspaceTrailPunct(c byte) bool {
+	return strings.IndexByte(".,:;!?", c) >= 0
+}
+
+func isTaskUploadWorkspacePath(raw string) bool {
+	if strings.ContainsRune(raw, '\\') {
+		return false
+	}
+	if slices.Contains(strings.Split(raw, "/"), "..") {
+		return false
+	}
+	clean := path.Clean(raw)
+	return clean == "/workspace/main/uploads" || strings.HasPrefix(clean, "/workspace/main/uploads/")
+}
+
+func containsPrivateIntentWorkspace(summary string) bool {
+	rawMatches := workspacePathPrefix.FindAllStringIndex(summary, -1)
+	matches := make([][2]int, 0, len(rawMatches))
+	for _, loc := range rawMatches {
+		if loc[0] == 0 || isWorkspaceLeftDelim(summary[loc[0]-1]) {
+			matches = append(matches, [2]int{loc[0], loc[1]})
+		}
+	}
+	for i, loc := range matches {
+		start, prefixEnd := loc[0], loc[1]
+		if prefixEnd == len(summary) || summary[prefixEnd] != '/' {
+			// Bare /workspace/main or /workspace/i<N>: require a right boundary
+			// so /workspace/main.go or /workspace/i42.bak are not treated as dirs.
+			if prefixEnd < len(summary) {
+				next := summary[prefixEnd]
+				if !isWorkspaceRightDelim(next) {
+					if !isWorkspaceTrailPunct(next) || (prefixEnd+1 < len(summary) && !isWorkspaceRightDelim(summary[prefixEnd+1])) {
+						continue
+					}
+				}
+			}
+			return true
+		}
+		// Extend through the path until whitespace, quote/closing bracket, or
+		// the start of the next /workspace/... reference.
+		end := prefixEnd
+		limit := len(summary)
+		if i+1 < len(matches) {
+			limit = matches[i+1][0]
+		}
+		for end < limit && strings.IndexByte(" \t\r\n\f\v`'\"])}", summary[end]) < 0 {
+			end++
+		}
+		// Strip sentence-ending punctuation without stripping path dot segments ("." or "..").
+		trimmed := summary[start:end]
+		for len(trimmed) > 0 && isWorkspaceTrailPunct(trimmed[len(trimmed)-1]) {
+			if trimmed[len(trimmed)-1] == '.' && (strings.HasSuffix(trimmed, "/.") || strings.HasSuffix(trimmed, "/..")) {
+				break
+			}
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if isTaskUploadWorkspacePath(trimmed) {
+			continue
+		}
+		return true
+	}
+	return false
+}
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
 // Constraint: an intent may anchor only on confirmed knowledge — every parent_id must
@@ -2402,8 +2476,8 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
-	if privateIntentWorkspace.MatchString(it.Summary) {
-		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use ../shared/<file> for shared task files or remove the private path from the worker instructions")
+	if containsPrivateIntentWorkspace(it.Summary) {
+		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use /workspace/main/uploads/<file> for uploaded task files, ../shared/<file> for shared task files, or remove the private path from the worker instructions")
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {
