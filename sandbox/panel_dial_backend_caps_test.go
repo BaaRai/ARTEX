@@ -136,6 +136,57 @@ func TestKubernetesBackendEnsureEgressDialAppliesCaps(t *testing.T) {
 	}
 }
 
+// TestKubernetesBackendEnsureEgressDialRetainsCapsOnSetupFailure checks that a
+// Kubernetes setup failure does not drop the run's caps: the caps are retained
+// on the task record (cleared only on delete), so a later dial that omits the
+// caps still renders a capped proxy rather than an uncapped one.
+func TestKubernetesBackendEnsureEgressDialRetainsCapsOnSetupFailure(t *testing.T) {
+	t.Parallel()
+	rate := ratecap.RateCap{RunRPS: 5, RunBurst: 10, MaxWait: time.Second}
+	f, srv := newFakeKubeAPI(t)
+	panelLabels := map[string]string{"app.kubernetes.io/name": "artex", "app.kubernetes.io/component": "panel"}
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.CapturePodLabels = panelLabels })
+	b.podDeletePoll = 5 * time.Millisecond
+	f.podLinger = 2
+	ctx := context.Background()
+
+	h := kubeTaskHash("task-capfail")
+	f.mu.Lock()
+	f.podMode["artex-p-"+h] = "pull-error"
+	f.mu.Unlock()
+
+	// First dial carries the cap, but the proxy pod cannot come up.
+	if _, err := b.EnsureEgressDial(ctx, "task-capfail", EgressDialRequest{
+		ScopeDomains: []string{"app.example.test"},
+		ScopeCIDRs:   []string{"198.51.100.0/24"},
+		RateCap:      &rate,
+	}); err == nil {
+		t.Fatal("first dial should fail (proxy pod pull-error)")
+	}
+
+	// Let the proxy come up and retry WITHOUT caps. The run's cap must have
+	// survived the failed setup, so the new proxy is still capped.
+	f.mu.Lock()
+	delete(f.podMode, "artex-p-"+h)
+	f.mu.Unlock()
+	if _, err := b.EnsureEgressDial(ctx, "task-capfail", EgressDialRequest{
+		ScopeDomains: []string{"app.example.test"},
+		ScopeCIDRs:   []string{"198.51.100.0/24"},
+	}); err != nil {
+		t.Fatalf("retry dial (nil caps): %v", err)
+	}
+	kt := b.getTask("task-capfail")
+	if kt == nil || kt.proxyPod == "" {
+		t.Fatalf("no proxy pod after retry: %+v", kt)
+	}
+	if kt.rateCap.Off() {
+		t.Fatal("the failed setup dropped the run cap (regression)")
+	}
+	if env := kubePodEnvMap(f.obj("pods", kt.proxyPod)); env[EnvRateRunRPS] == "" {
+		t.Fatal("retry after a failed setup rendered an uncapped proxy: the cap was not retained")
+	}
+}
+
 // TestRunnerEgressDialValidatesAndCarriesCaps checks the runner door: the dial
 // endpoint carries the caps through to the backend and validates them with the
 // same rule as exec, so a mutation cap without capture is refused.
