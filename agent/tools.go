@@ -15,10 +15,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
