@@ -195,13 +195,11 @@ export default function AssetsPage() {
   });
   const companyDeleting = companyDeletion.isPending;
 
-  // Switching tabs resets query + page + selection, and tab, size and query changes reset the page,
-  // inside the reducer. The company switcher lives outside it, so its page reset stays here.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a company change intentionally resets server pagination.
-  React.useEffect(() => {
-    dispatch({ type: "pagination/pageChanged", page: 0 });
-    dispatch({ type: "selection/cleared" });
-  }, [companyId]);
+  const [shownCompany, setShownCompany] = React.useState(companyId);
+  if (shownCompany !== companyId) {
+    setShownCompany(companyId);
+    dispatch({ type: "companyChanged" });
+  }
 
   const dslMode = query.trim() !== "";
 
@@ -230,16 +228,18 @@ export default function AssetsPage() {
         ? previous
         : undefined,
   });
-  const rows = (!listQuery.isError && listQuery.data?.assets) || [];
-  const total = (!listQuery.isError && listQuery.data?.total) || 0;
-  const dslError = listQuery.error ? String(listQuery.error.message ?? listQuery.error) : "";
+  const inScope = requested.tab === tab && requested.companyId === companyId;
+  const shown = inScope && !listQuery.isError ? listQuery.data : undefined;
+  const rows = shown?.assets ?? [];
+  const total = shown?.total ?? 0;
+  const listError = settled && listQuery.isError ? listQuery.error : null;
+  const dslError = listError ? String(listError.message ?? listError) : "";
   const listReadFresh = useFreshRead(listKey, { silent: true });
   const listFresh = settled && listReadFresh && !listQuery.isPlaceholderData && !listQuery.isFetching;
   const loading = tab !== "company" && (!settled || listQuery.isFetching);
-  const loaded = requested.tab === tab && !listQuery.isPending;
-  const listError = requested.tab === tab && listQuery.isError ? listQuery.error : null;
-  const retryList = () => void listQuery.refetch();
-  const rowsTab = requested.tab === tab && listQuery.data ? tab : "";
+  const loaded = settled && !listQuery.isPending;
+  const retryList = () => void (settled && listQuery.refetch());
+  const rowsTab = shown ? tab : "";
 
   const totalSettled = settled && listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   React.useEffect(() => {

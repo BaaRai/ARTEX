@@ -47,6 +47,7 @@ export type AssetsPageAction =
   | PaginationAction
   | SelectionAction<number>
   | { type: "tabChanged"; tab: string }
+  | { type: "companyChanged" }
   | { type: "queryChanged"; query: string }
   | { type: "pageSizeChanged"; size: NumberUpdate }
   | { type: "pageChanged"; page: NumberUpdate }
@@ -88,6 +89,14 @@ export function assetsPageReducer(state: AssetsPageState, action: AssetsPageActi
         filters: { tab: action.tab, query: "" },
         pagination: toFirstPage(state.pagination),
         selection: selectionReducer(state.selection, { type: "selection/cleared" }),
+      };
+    case "companyChanged":
+      return {
+        ...state,
+        pagination: toFirstPage(state.pagination),
+        selection: selectionReducer(state.selection, { type: "selection/cleared" }),
+        assetDelete: initialAssetsPageState.assetDelete,
+        companyDelete: initialAssetsPageState.companyDelete,
       };
     case "queryChanged":
       if (action.query === state.filters.query) return state;

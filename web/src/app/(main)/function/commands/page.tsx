@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { BarChart3Icon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, SearchIcon, TerminalIcon } from "lucide-react";
 
 import { ReadErrorNotice } from "@/components/read-error-notice";
@@ -57,7 +57,10 @@ export default function CommandsPage() {
   const listQuery = useQuery({
     queryKey: queryKeys.commands({ ...filterParams, page, size }),
     queryFn: () => api.commands({ ...filterParams, page, size }),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) => {
+      const q = previousQuery?.queryKey[1];
+      return q?.task === filterParams.task && q?.q === filterParams.q ? previous : undefined;
+    },
   });
   const commands = (!listQuery.isError && listQuery.data?.commands) || [];
   const total = (!listQuery.isError && listQuery.data?.total) || 0;
@@ -89,7 +92,6 @@ export default function CommandsPage() {
     queryKey: queryKeys.commandStats(filterParams),
     queryFn: () => api.commandStats(filterParams),
     enabled: stats.open,
-    placeholderData: keepPreviousData,
   });
   const statsItems = (!statsQuery.isError && statsQuery.data?.stats) || [];
   const statsLoading = statsQuery.isFetching;

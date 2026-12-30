@@ -19,6 +19,23 @@ test("switching tabs resets query, page and selection", () => {
   assert.equal(s.selection.size, 0);
 });
 
+test("switching company resets page, selection and both delete dialogs, and keeps the query", () => {
+  const before = reduce([
+    { type: "tabChanged", tab: "ip" },
+    { type: "queryChanged", query: "port=443" },
+    { type: "pageChanged", page: 2 },
+    { type: "selection/toggled", id: 1 },
+    { type: "assetDeleteChanged", patch: { ids: [1], open: true } },
+    { type: "companyDeleteRequested", company: { id: 7, name: "Acme" } },
+  ]);
+  const s = assetsPageReducer(before, { type: "companyChanged" });
+  assert.deepEqual(s.filters, { tab: "ip", query: "port=443" });
+  assert.equal(s.pagination.page, 0);
+  assert.equal(s.selection.size, 0);
+  assert.deepEqual(s.assetDelete, { ids: [], open: false });
+  assert.deepEqual(s.companyDelete, { target: null, deleteAssets: false });
+});
+
 test("page and size accept values and updater functions", () => {
   const s = reduce([
     { type: "pageChanged", page: 3 },
