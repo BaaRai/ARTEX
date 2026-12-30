@@ -16,7 +16,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   ArrowDownIcon,
@@ -2026,7 +2026,10 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
       }
       return result;
     },
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) => {
+      const shown = previousQuery?.queryKey[1];
+      return shown?.q === archivesInput.q && shown?.state === archivesInput.state ? previous : undefined;
+    },
     refetchInterval: 2_000,
     ...POLL,
   });
