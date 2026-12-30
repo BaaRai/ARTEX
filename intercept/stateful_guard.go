@@ -882,7 +882,14 @@ func httpieLocalOnly(prog string, rest []callWord) bool {
 // while HTTPie applies --no-offline after parsing all arguments, so
 // the reset wins there even when --offline comes later. The second
 // result reports a local-only mode, so the caller can skip the shallow
-// body-flag patterns (--form, --json) for it as well.
+// body-flag patterns (--form, --json) for it as well. A truncated
+// brace expansion marker stands for every omitted word, not one: an
+// option that consumes it as its value still leaves the words after
+// that value unenumerated, and a local-only mode is only proven when
+// the omitted suffix cannot hold a reset option. After -- the omitted
+// words are items and cannot reset anything; for xh a reset before a
+// later --offline does not cancel it either, while HTTPie applies
+// --no-offline wherever it sits.
 func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyMode bool) {
 	var positionals []callWord
 	hasBody := false
@@ -890,13 +897,42 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	noOffline := false
 	curlMode := false
 	curlLongMode := false
+	offlineAt, curlAt, curlLongAt := -1, -1, -1
+	var markerAt []int
+	markerConsumed := false
 	isXH := prog == "xh"
 	localOnly := func() bool {
 		return (offline && (isXH || !noOffline)) || curlMode || curlLongMode
 	}
+	provenLocalOnly := func() bool {
+		markerAfter := func(at int) bool {
+			for _, m := range markerAt {
+				if m > at {
+					return true
+				}
+			}
+			return false
+		}
+		if offline {
+			if isXH {
+				if !markerAfter(offlineAt) {
+					return true
+				}
+			} else if !noOffline && len(markerAt) == 0 {
+				return true
+			}
+		}
+		if curlMode && !markerAfter(curlAt) {
+			return true
+		}
+		return curlLongMode && !markerAfter(curlLongAt)
+	}
 	endOfOptions := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
+		if w.braceTruncated && !endOfOptions {
+			markerAt = append(markerAt, i)
+		}
 		if endOfOptions || httpieWordUnknown(w) {
 			// A word built at run time still occupies a positional slot, so
 			// a literal item after it is not read as the method or URL.
@@ -915,19 +951,26 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 			switch name {
 			case "offline":
 				offline = true
+				offlineAt = i
 			case "no-offline":
 				offline = false
 				noOffline = true
 			case "curl":
 				curlMode = true
+				curlAt = i
 			case "no-curl":
 				curlMode = false
 			case "curl-long":
 				curlLongMode = true
+				curlLongAt = i
 			case "no-curl-long":
 				curlLongMode = false
 			}
 			if httpieLongValueOptions[name] && !hasValue && i+1 < len(rest) {
+				if rest[i+1].braceTruncated {
+					markerAt = append(markerAt, i+1)
+					markerConsumed = true
+				}
 				i++
 			}
 		case len(tok) > 1 && tok[0] == '-':
@@ -939,6 +982,10 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 					continue
 				}
 				if j == len(tok)-1 && i+1 < len(rest) {
+					if rest[i+1].braceTruncated {
+						markerAt = append(markerAt, i+1)
+						markerConsumed = true
+					}
 					i++
 				}
 				break
@@ -951,17 +998,17 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	if len(positionals) >= 2 && httpieWordUnknown(positionals[0]) && httpieURLLike(positionals[1]) {
 		// The URL comes second, so the expanded word before it is the
 		// method, and it may be a mutating one.
-		return !localOnly(), localOnly()
+		return !provenLocalOnly(), provenLocalOnly()
 	}
 
 	items := positionals
 	if len(positionals) >= 2 && !httpieWordUnknown(positionals[0]) {
 		if isMutatingHTTPMethod(positionals[0].Value) {
-			return true, localOnly()
+			return true, provenLocalOnly()
 		}
 		switch strings.ToUpper(strings.TrimSpace(positionals[0].Value)) {
 		case "GET", "HEAD", "OPTIONS", "TRACE":
-			return false, localOnly()
+			return false, provenLocalOnly()
 		}
 		if httpieMethodLike(positionals[0].Value) {
 			// A custom explicit method: the URL follows it, then the items.
@@ -974,8 +1021,15 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	} else if len(positionals) >= 1 {
 		items = positionals[1:]
 	}
-	if localOnly() {
+	if provenLocalOnly() {
 		return false, true
+	}
+	if markerConsumed || localOnly() {
+		// The marker was consumed as one option value, so the
+		// omitted words after that value may hold a body item,
+		// or the local-only mode above is unproven because the
+		// omitted suffix may reset it and then send a body.
+		return true, false
 	}
 	if hasBody {
 		return true, false
@@ -3045,6 +3099,11 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		}
 	}()
 	for len(words) > 0 {
+		if words[0].braceTruncated {
+			// The program itself is among the omitted words,
+			// so no reading of the retained suffix is complete.
+			return wrappedCommand{rest: words}, others, true
+		}
 		if words[0].word != nil {
 			// A brace group in command position expands before
 			// the program runs: {curl,-d} URL runs curl with
@@ -3111,6 +3170,16 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		if !isCommandWrapperName(prog) {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
+		// A brace group in the wrapper's arguments expands
+		// before the wrapper runs: sudo {-u,root,curl} passes
+		// -u, root and curl, so the expanded words are wrapper
+		// options and the wrapped command. Selecting the group
+		// itself as the command candidate would expand it only
+		// after stripping and read -u as the program.
+		if expanded, changed := expandBraceCallWords(rest); changed {
+			rest = expanded
+			words = slices.Concat(words[:1], expanded)
+		}
 		switch prog {
 		case "time":
 			i := 0
@@ -3139,6 +3208,16 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		}
 		candidates, more := wrappedCandidates(prog, rest)
 		truncated = truncated || more
+		for _, candidate := range candidates {
+			// Stripping that consumes the truncation marker
+			// as an option value leaves the wrapped command
+			// itself among the omitted words, so the reading
+			// is incomplete even when a candidate remains.
+			if len(candidate) <= len(rest) && slices.ContainsFunc(rest[:len(rest)-len(candidate)], func(w callWord) bool { return w.braceTruncated }) {
+				truncated = true
+				break
+			}
+		}
 		if len(candidates) == 0 {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}

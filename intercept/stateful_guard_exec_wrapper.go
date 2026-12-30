@@ -295,8 +295,8 @@ func appendBraceWords(dst, expanded []callWord, truncated bool) []callWord {
 // in a client's argv makes the request a possible mutation: the
 // remainder may hold a body flag or body item the retained prefix
 // does not show. HTTPie reads the marker as an unknown request
-// item, so an explicit read-only method and offline mode keep
-// their verdicts there. For the other clients a marker after --
+// item, so an explicit read-only method and a proven local-only
+// mode keep their verdicts there. For the other clients a marker after --
 // stands for operands, not options, and does not mutate by itself.
 func braceTruncatedMutating(prog string, rest []callWord) bool {
 	marker := false

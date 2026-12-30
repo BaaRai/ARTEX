@@ -118,6 +118,7 @@ func TestClassifyHTTPActionDynamicLoader(t *testing.T) {
 // spellings, an explicit read-only method and offline mode keep
 // their read-only verdicts.
 func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
+	q15 := strings.Repeat("q==1,", 15)
 	q16 := strings.Repeat("q==1,", 16)
 	s16 := strings.Repeat("-s,", 16)
 	cases := []struct {
@@ -130,7 +131,10 @@ func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 		{"curl body past brace bound", `curl {` + s16 + `-d=1} https://api.example.test/x`, true},
 		{"find child httpie body past brace bound", `find . -exec http https://api.example.test/x {` + q16 + `body=1} \;`, true},
 		{"parallel child httpie body past brace bound", `parallel http https://api.example.test/x {` + q16 + `body=1} ::: a`, true},
-		{"httpie offline body past brace bound", `http --offline https://api.example.test/x {` + q16 + `body=1}`, false},
+		// The omitted suffix can hold --no-offline after the
+		// retained --offline, so local-only mode is unproven
+		// here, in a child as on the direct path.
+		{"httpie offline body past brace bound", `http --offline https://api.example.test/x {` + q16 + `body=1}`, true},
 		{"find child quoted space brace body", `find . -exec curl {a" b",-d=1} https://api.example.test/x \;`, true},
 		{"parallel child quoted space brace body", `parallel curl {a" b",-d=1} https://api.example.test/x ::: a`, true},
 		{"direct quoted space brace body", `curl {a" b",-d=1} https://api.example.test/x`, true},
@@ -154,10 +158,42 @@ func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 		{"brace program echo truncated prints request", `{echo,` + s16 + `-s} curl -d a=1 https://api.example.test/x`, false},
 		{"brace wrapper program post", `{sudo,env} curl -X POST https://api.example.test/x`, true},
 		{"curl truncated operands after end of options", `curl -- https://api.example.test/x {` + s16 + `-d=1}`, false},
-		{"find child httpie offline truncated", `find . -exec http --offline https://api.example.test/x {` + q16 + `body=1} \;`, false},
-		{"parallel child httpie offline truncated", `parallel http --offline https://api.example.test/x {` + q16 + `body=1} ::: a`, false},
+		{"find child httpie offline truncated", `find . -exec http --offline https://api.example.test/x {` + q16 + `body=1} \;`, true},
+		{"parallel child httpie offline truncated", `parallel http --offline https://api.example.test/x {` + q16 + `body=1} ::: a`, true},
 		{"httpie offline built by brace group", `http {--offline,q==1} https://api.example.test/x body=1`, false},
-		{"xh curl mode truncated", `xh --curl https://api.example.test/x {` + q16 + `body=1}`, false},
+		{"xh curl mode truncated", `xh --curl https://api.example.test/x {` + q16 + `body=1}`, true},
+		// An option that consumes the truncation marker as its
+		// value does not consume the omitted words: the suffix
+		// after the value can still hold a body item.
+		{"httpie auth consumes truncation marker", `http --ignore-stdin https://api.example.test/x {` + q15 + `--auth,user:pass,body=1}`, true},
+		{"find child httpie auth consumes truncation marker", `find . -exec http --ignore-stdin https://api.example.test/x {` + q15 + `--auth,user:pass,body=1} \;`, true},
+		{"parallel child httpie auth consumes truncation marker", `parallel http --ignore-stdin https://api.example.test/x {` + q15 + `--auth,user:pass,body=1} ::: a`, true},
+		{"httpie short auth consumes truncation marker", `http --ignore-stdin https://api.example.test/x {` + q15 + `-a,user:pass,body=1}`, true},
+		{"httpie explicit get auth consumes truncation marker", `http GET https://api.example.test/x {` + q15 + `--auth,user:pass,body=1}`, false},
+		// Local-only mode built inside the group is unproven
+		// when the omitted suffix can reset it. It stays proven
+		// when the suffix cannot: after -- the omitted words
+		// are items, and for xh a reset before a later
+		// --offline does not cancel it, while HTTPie applies
+		// --no-offline wherever it sits.
+		{"httpie offline reset past brace bound", `http --ignore-stdin https://api.example.test/x {--offline,` + q15 + `--no-offline,body=1}`, true},
+		{"find child httpie offline reset past brace bound", `find . -exec http --ignore-stdin https://api.example.test/x {--offline,` + q15 + `--no-offline,body=1} \;`, true},
+		{"parallel child httpie offline reset past brace bound", `parallel http --ignore-stdin https://api.example.test/x {--offline,` + q15 + `--no-offline,body=1} ::: a`, true},
+		{"httpie offline marker after end of options", `http --offline -- https://api.example.test/x {` + q16 + `body=1}`, false},
+		{"xh offline after truncation marker", `xh https://api.example.test/x {` + q16 + `body=1} --offline`, false},
+		{"httpie offline after truncation marker", `http https://api.example.test/x {` + q16 + `body=1} --offline`, true},
+		// A brace group in a wrapper's arguments expands before
+		// the wrapper runs, so its words are wrapper options
+		// and the wrapped command, not one command candidate.
+		{"sudo brace options post", `sudo {-u,root,curl} -X POST https://api.example.test/x`, true},
+		{"loader brace options post", `/lib64/ld-linux-x86-64.so.2 {--argv0,x,/usr/bin/curl} -X POST https://api.example.test/x`, true},
+		{"sudo brace options read-only", `sudo {-u,root,curl} https://api.example.test/x`, false},
+		{"sudo brace options echo prints request", `sudo {-u,root,echo} curl -d a=1 https://api.example.test/x`, false},
+		// Wrapper stripping that consumes the marker as an
+		// option value leaves the wrapped command itself among
+		// the omitted words.
+		{"sudo truncated brace program", `{sudo,` + strings.Repeat("-n,", 14) + `-u,root,curl} -d a=1 https://api.example.test/x`, true},
+		{"loader truncated brace program", `{/lib64/ld-linux-x86-64.so.2,` + strings.Repeat("--inhibit-cache,", 14) + `--argv0,x,/usr/bin/curl} -d a=1 https://api.example.test/x`, true},
 		{"curl brace product past bound", `curl {-s,-v}{a,b,c,d,e,f,g,h,i} https://api.example.test/x`, true},
 		{"httpie glob query item in brace group", `http https://api.example.test/x {q==*,x==1}`, false},
 		{"httpie expanded header item in brace group", `http https://api.example.test/x {Authorization:Bearer$TOKEN,q==1}`, false},
