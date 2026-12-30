@@ -325,4 +325,49 @@ func TestPEImportsEdgeCases(t *testing.T) {
 	if im.ImportTotal != 0 || len(im.Imports) != 0 {
 		t.Errorf("corrupt 64-bit thunk: aliased into %d imports %+v", im.ImportTotal, im.Imports)
 	}
+
+	// PE32+ named thunks must have reserved bits 62..31 clear even when a section
+	// is mapped at RVA 0x80000000.
+	bHigh := peSpec{
+		imports: []peImport{{dll: "KERNEL32.dll", names: []string{"ExitProcess"}}},
+		extra:   []extraSection{{name: ".high", data: []byte("\x00\x00WinExec\x00"), flags: 0x40000040}},
+	}.build()
+	peOffH := bytes.Index(bHigh, []byte("PE\x00\x00"))
+	secStartH := peOffH + 24 + 112 + 16*8
+	le.PutUint32(bHigh[secStartH+2*40+12:], 0x80000000) // map .high at RVA 0x80000000
+	impRVAH := le.Uint32(bHigh[peOffH+24+112+1*8:])
+	rdataOffH := le.Uint32(bHigh[secStartH+1*40+20:])
+	impOffH := int(rdataOffH) + int(impRVAH-peDataRVA)
+	thunkRVAH := le.Uint32(bHigh[impOffH:])
+	thunkOffH := int(rdataOffH) + int(thunkRVAH-peDataRVA)
+	le.PutUint64(bHigh[thunkOffH:], 0x80000000) // bit 31 set (reserved in PE32+ named thunk)
+	s, im = read(t, bHigh)
+	if !slices.Contains(s.Warnings, "could not read: imported functions") {
+		t.Errorf("reserved bit31 thunk: warnings %q", s.Warnings)
+	}
+	if im.ImportTotal != 0 || len(im.Imports) != 0 {
+		t.Errorf("reserved bit31 thunk: parsed %d imports %+v", im.ImportTotal, im.Imports)
+	}
+
+	// A thunk whose target maps beyond EOF (declared SizeOfRawData > actual file)
+	// must warn and must not increment ImportTotal with an empty name.
+	bEOF := peSpec{pe32: true, imports: []peImport{
+		{dll: "ADVAPI32.dll", names: []string{"RegSetValueExW"}, delay: true, delayVA: true},
+	}}.build()
+	peOffE := bytes.Index(bEOF, []byte("PE\x00\x00"))
+	secStartE := peOffE + 24 + 96 + 16*8
+	le.PutUint32(bEOF[secStartE+1*40+16:], 0x20000) // inflate .rdata SizeOfRawData past EOF
+	delayRVAE := le.Uint32(bEOF[peOffE+24+96+13*8:])
+	rdataOffE := le.Uint32(bEOF[secStartE+1*40+20:])
+	delayOffE := int(rdataOffE) + int(delayRVAE-peDataRVA)
+	intVA := le.Uint32(bEOF[delayOffE+16:])
+	intOff := int(rdataOffE) + int((intVA-peBase)-peDataRVA)
+	le.PutUint32(bEOF[intOff:], peBase+peDataRVA+0x10000) // maps inside inflated .rdata, beyond EOF
+	s, im = read(t, bEOF)
+	if !slices.Contains(s.Warnings, "could not read: imported functions") {
+		t.Errorf("beyond-eof delay thunk: warnings %q", s.Warnings)
+	}
+	if im.ImportTotal != 0 || len(im.Imports) != 0 {
+		t.Errorf("beyond-eof delay thunk: counted %d imports %+v", im.ImportTotal, im.Imports)
+	}
 }

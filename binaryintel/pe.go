@@ -263,16 +263,21 @@ func (im *image) peImports(dir region, size, nameAt, lookupAt, addressAt uint64,
 				im.addOrdinal(library, uint16(v))
 			} else {
 				rva, ok := toRVA(v)
-				if !ok || rva == 0 {
+				if !ok || rva == 0 || rva > 0x7fffffff {
 					im.a.warn("imported functions")
 					break
 				}
 				off, ok := im.offset(rva + 2)
-				if !ok {
+				if !ok || off >= uint64(im.size) {
 					im.a.warn("imported functions")
 					break
 				}
-				im.addImport(im.name(off))
+				name := im.name(off)
+				if name == "" {
+					im.a.warn("imported functions")
+					break
+				}
+				im.addImport(name)
 			}
 		}
 	}
