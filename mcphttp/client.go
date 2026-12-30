@@ -819,6 +819,7 @@ func (c *Client) releaseFailedSession(ctx context.Context) {
 func (c *Client) closeSession(ctx context.Context) {
 	c.mu.Lock()
 	sid := c.sessionID
+	initialized, version := c.initialized, c.protocol
 	c.mu.Unlock()
 	if sid == "" {
 		return
@@ -827,8 +828,11 @@ func (c *Client) closeSession(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	req.Header.Set("Mcp-Session-Id", sid)
+	if initialized && version != "" {
+		req.Header.Set("MCP-Protocol-Version", version)
+	}
 	applyHeaders(req, c.headers)
+	req.Header.Set("Mcp-Session-Id", sid)
 	if resp, err := c.http.Do(req); err == nil {
 		resp.Body.Close()
 	}

@@ -15,15 +15,16 @@ import (
 // sessionServer is a Streamable HTTP MCP server that accepts only the session of
 // its last initialize and answers 404 to any other, as the spec requires.
 type sessionServer struct {
-	mu          sync.Mutex
-	inits       int
-	calls       int
-	live        string
-	initCode    int // status of the next initialize requests, 0 = accept
-	notifyCode  int // status of notifications/initialized, 0 = accept
-	deletedSIDs []string
-	stuck       bool
-	problems    []string
+	mu              sync.Mutex
+	inits           int
+	calls           int
+	live            string
+	initCode        int // status of the next initialize requests, 0 = accept
+	notifyCode      int // status of notifications/initialized, 0 = accept
+	deletedSIDs     []string
+	deletedVersions []string
+	stuck           bool
+	problems        []string
 }
 
 func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +32,7 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if r.Method == http.MethodDelete {
 		s.deletedSIDs = append(s.deletedSIDs, r.Header.Get("Mcp-Session-Id"))
+		s.deletedVersions = append(s.deletedVersions, r.Header.Get("MCP-Protocol-Version"))
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -216,6 +218,9 @@ func TestFailedInitReleasesAllocatedSession(t *testing.T) {
 		s.set(func() {
 			if len(s.deletedSIDs) != 1 || s.deletedSIDs[0] != "s1" {
 				t.Fatalf("deletedSIDs = %v, want [s1]", s.deletedSIDs)
+			}
+			if len(s.deletedVersions) != 1 || s.deletedVersions[0] != "2025-06-18" {
+				t.Fatalf("deletedVersions = %v, want [2025-06-18]", s.deletedVersions)
 			}
 		})
 	})
