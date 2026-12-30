@@ -469,8 +469,12 @@ func (im *image) machoEntitlements(plist []byte) bool {
 					continue
 				}
 				if t.Name.Local == "key" {
+					if expectVal {
+						finish()
+						return false
+					}
 					inKey, key, keyCut = true, "", false
-					expectVal, pendingIdx = false, -1
+					pendingIdx = -1
 					continue
 				}
 				if expectVal && t.Name.Local == "true" {
@@ -512,6 +516,10 @@ func (im *image) machoEntitlements(plist []byte) bool {
 			}
 			switch depth {
 			case 2:
+				if inRootDict && expectVal {
+					finish()
+					return false
+				}
 				inRootDict = false
 				expectVal, pendingIdx = false, -1
 			case 1:
