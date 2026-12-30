@@ -443,6 +443,7 @@ def _file_problem(exc: BaseException, path: Any, done: str = "read") -> str:
 # What a tool does, in everyday words: for refusals and failures, where its own name is not shown.
 _TOOL_WORDS: dict[str, str] = {
     "run_nmap": "a port scan", "full_recon_scan": "a full scan", "run_whois": "a domain owner lookup",
+    "run_webscan": "a full website weakness scan",
     "run_subdomains": "a subdomain search", "run_builtwith": "a website technology check",
     "run_tls_check": "a certificate check", "run_traceroute": "a route trace",
     "browser_open_and_study": "opening pages in the Spectranox browser",
@@ -586,6 +587,7 @@ DEFAULT_GUARDRAILS_POLICY: dict[str, Any] = {
     "tools": {
         "run_nmap": {"mode": "ask", "ai_initiated_mode": "ask"},
         "full_recon_scan": {"mode": "ask", "ai_initiated_mode": "ask"},
+        "run_webscan": {"mode": "ask", "ai_initiated_mode": "ask"},
         "run_whois": {"mode": "allow", "ai_initiated_mode": "ask"},
         "run_subdomains": {"mode": "allow", "ai_initiated_mode": "ask"},
         "run_builtwith": {"mode": "allow", "ai_initiated_mode": "ask"},
@@ -747,6 +749,7 @@ GUARDRAIL_PRESETS: dict[str, dict[str, Any]] = {
         "tools": {
             "run_nmap": {"mode": "ask", "ai_initiated_mode": "ask"},
             "full_recon_scan": {"mode": "ask", "ai_initiated_mode": "ask"},
+            "run_webscan": {"mode": "ask", "ai_initiated_mode": "ask"},
             "run_whois": {"mode": "ask", "ai_initiated_mode": "ask"},
             "run_subdomains": {"mode": "ask", "ai_initiated_mode": "ask"},
             "run_builtwith": {"mode": "ask", "ai_initiated_mode": "ask"},
@@ -799,6 +802,7 @@ GUARDRAIL_PRESETS: dict[str, dict[str, Any]] = {
         "tools": {
             "run_nmap": {"mode": "allow", "ai_initiated_mode": "ask"},
             "full_recon_scan": {"mode": "allow", "ai_initiated_mode": "ask"},
+            "run_webscan": {"mode": "allow", "ai_initiated_mode": "ask"},
             "run_whois": {"mode": "allow", "ai_initiated_mode": "allow"},
             "run_subdomains": {"mode": "allow", "ai_initiated_mode": "allow"},
             "run_builtwith": {"mode": "allow", "ai_initiated_mode": "allow"},
@@ -844,6 +848,7 @@ GUARDRAIL_PRESETS: dict[str, dict[str, Any]] = {
         "tools": {
             "run_nmap": {"mode": "deny", "ai_initiated_mode": "deny"},
             "full_recon_scan": {"mode": "deny", "ai_initiated_mode": "deny"},
+            "run_webscan": {"mode": "deny", "ai_initiated_mode": "deny"},
             "run_whois": {"mode": "allow", "ai_initiated_mode": "allow"},
             "run_subdomains": {"mode": "allow", "ai_initiated_mode": "allow"},
             "run_builtwith": {"mode": "allow", "ai_initiated_mode": "allow"},
@@ -2200,7 +2205,7 @@ class GuardrailEngine:
                           "the output of a tool), so it needs your confirmation")
 
         # Network & Target Scope Guard
-        net_tools = {"run_nmap", "full_recon_scan", "run_whois", "run_subdomains", "run_builtwith", "run_tls_check", "run_traceroute"}
+        net_tools = {"run_nmap", "full_recon_scan", "run_webscan", "run_whois", "run_subdomains", "run_builtwith", "run_tls_check", "run_traceroute"}
         if tname in net_tools or tname == "browser_open_and_study":
             net_cfg = self.policy.get("network_scope", {})
             raw_targets: list[str] = []
@@ -6836,6 +6841,9 @@ def _run_targeted_action(
     if _off:
         return f"# This tool is turned off\n{_off}", f"{tname}(disabled)"
 
+    if tname == "run_webscan":
+        return _webscan_ai_tool(tool_args)
+
     if tname == "full_recon_scan":
         raw_t = str(tool_args.get("target") or tool_args.get("domain") or tool_args.get("url") or "")
         prof = str(tool_args.get("profile") or default_nmap_profile)
@@ -7463,7 +7471,7 @@ def detect_action_intent(user_text: str) -> dict[str, Any] | None:
                     if re.search(pat, s, re.IGNORECASE):
                         out_action = {"tool": tool, **dict(alias.get("default_args") or {})}
                         tgt = _extract_first_domain(s)
-                        if tgt and "target" not in out_action and tool in ("run_nmap", "run_whois", "run_subdomains", "run_builtwith", "full_recon_scan", "run_tls_check", "run_traceroute"):
+                        if tgt and "target" not in out_action and tool in ("run_nmap", "run_whois", "run_subdomains", "run_builtwith", "full_recon_scan", "run_webscan", "run_tls_check", "run_traceroute"):
                             out_action["target"] = tgt
                         return out_action
                 except re.error:
@@ -8093,7 +8101,7 @@ CHAT_SYSTEM_PROMPT = (
     '{"tool":"manage_packages","pack":"blackarch","action":"search|info|install|stats","package":"<tool>"} '
     '- use this when the user asks for a BlackArch-specific tool that apt does not have.\n'
     '- Installed Apps & OS State: {"tool":"list_apps","query":""} | {"tool":"open_app","app":"wireshark"} | {"tool":"study_app","app":"nmap"} | {"tool":"inspect_system","focus":""} | {"tool":"query_rag","query":"..."}\n'
-    '- Defensive Recon shortcuts: {"tool":"run_nmap","target":"example.com","profile":"quick"} | {"tool":"run_whois","target":"..."} | {"tool":"run_subdomains","target":"..."} | {"tool":"run_builtwith","target":"..."} | {"tool":"full_recon_scan","target":"..."} | {"tool":"run_tls_check","target":"..."} | {"tool":"run_traceroute","target":"..."} | {"tool":"browser_open_and_study","urls":["https://..."]} | {"tool":"browser_inspect_tabs"}\n'
+    '- Defensive Recon shortcuts: {"tool":"run_nmap","target":"example.com","profile":"quick"} | {"tool":"run_whois","target":"..."} | {"tool":"run_subdomains","target":"..."} | {"tool":"run_builtwith","target":"..."} | {"tool":"full_recon_scan","target":"..."} | {"tool":"run_webscan","target":"..."} | {"tool":"run_tls_check","target":"..."} | {"tool":"run_traceroute","target":"..."} | {"tool":"browser_open_and_study","urls":["https://..."]} | {"tool":"browser_inspect_tabs"}\n'
     '- Run ANY installed Spectranox OS tool or command — you are NOT limited to the shortcuts above: {"tool":"run_spectranox_tool","name":"sqlmap","command":"sqlmap -u https://target/?id=1 --batch --level 2"}. Omit "command" to launch a tool by name (GUI/TUI tools like wireshark, burpsuite, msfconsole are handled automatically). Discover what is installed with {"tool":"discover_spectranox_tools","query":"sql injection"}. For raw shell/pipelines use {"tool":"run_system_command","command":"...","as_user":true}. Pick whichever tool the task needs (nmap, sqlmap, nikto, gobuster, ffuf, hydra, nuclei, wpscan, enum4linux, metasploit, ...).\n'
     "AGENTIC LOOP: operate like an autonomous pentester. PLAN which tools/scans fit the goal, emit ONE tool call, WAIT for its `[TOOL_RESULT]`, READ that output as evidence, then PLAN and emit the NEXT tool call driven by what you found (e.g. nmap reveals 443 -> fingerprint the service -> run a targeted check -> verify). Keep chaining tool calls until the goal is met; do not stop after a single call when the result warrants a next step. "
     "After `[TOOL_RESULT]`, never repeat the same call; recover if a step failed, continue multi-step plans, or give a concise confirmation. "
@@ -9465,7 +9473,7 @@ def _match_explicit_user_alias(user_text: str) -> dict[str, Any] | None:
                     if re.search(pat, s, re.IGNORECASE):
                         out_action = {"tool": tool, **dict(alias.get("default_args") or {})}
                         tgt = _extract_first_domain(s)
-                        if tgt and "target" not in out_action and tool in ("run_nmap", "run_whois", "run_subdomains", "run_builtwith", "full_recon_scan", "run_tls_check", "run_traceroute"):
+                        if tgt and "target" not in out_action and tool in ("run_nmap", "run_whois", "run_subdomains", "run_builtwith", "full_recon_scan", "run_webscan", "run_tls_check", "run_traceroute"):
                             out_action["target"] = tgt
                         return out_action
                 except re.error:
@@ -11540,7 +11548,7 @@ def run_agentic_turn(
                     "list_apps", "find_files", "read_path", "inspect_system", "query_rag", "study_app",
                     "discover_spectranox_tools",
                     "browser_inspect_tabs", "run_whois", "run_subdomains", "run_builtwith", "run_nmap",
-                    "run_tls_check", "run_traceroute", "full_recon_scan",
+                    "run_tls_check", "run_traceroute", "full_recon_scan", "run_webscan",
                 }
                 last_tc = turn_executed_calls[-1] if turn_executed_calls else {}
                 last_t = str(last_tc.get("tool") or "")
@@ -12569,6 +12577,58 @@ def export_owasp(source: str, gr: GuardrailEngine, auto_yes: bool = False) -> in
     except (ValueError, RecursionError) as exc:
         log_err("OWASP", _said(exc, MSG_BAD_EVIDENCE, "bad_evidence", source))
         return 1
+
+
+def _webscan_ai_tool(tool_args: dict[str, Any]) -> tuple[str, str]:
+    """The `run_webscan` AI tool: profile a target and scan it for weaknesses, with every
+    category and finding written to the evidence ledger. Kept quick (reads the reply, runs the
+    installed web scanners, skips the slow port/subdomain sweep) so the AI loop stays responsive.
+    Returns compact Markdown for the model plus a short label. Guardrails gate the call before here."""
+    raw_t = str(tool_args.get("target") or tool_args.get("url") or tool_args.get("domain") or "")
+    library = "/usr/local/lib/spectranox"
+    if Path(library).is_dir() and library not in sys.path:
+        sys.path.insert(0, library)
+    try:
+        import spectranox_webscan as ws
+        from spectranox_osint_evidence import OsintCaseStore
+    except Exception as exc:
+        _note_module_failure("spectranox_webscan", exc)
+        return "The web weakness scanner is not installed on this computer.", "run_webscan(error)"
+    try:
+        host, reg_domain, url = normalize_target(raw_t)
+    except ValueError:
+        return f'{{"ok": false, "error": "{MSG_BAD_TARGET}"}}', "run_webscan(bad_target)"
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + host
+    try:
+        case = OsintCaseStore(detect_knowledge_dir() / "webscan",
+                              f"webscan-{host}-{time.strftime('%Y%m%d-%H%M%S')}",
+                              title=f"Web weakness scan: {host}")
+        rec = case.record_evidence
+        reply = ws.fetch_reply(url)
+        reply = reply if reply.get("ok") else None
+        profile = ws.build_site_profile(host, record_evidence=rec, reply=reply,
+                                        logger=lambda c, m: log_info(c, m))
+        report = ws.scan_web(url, record_evidence=rec, reply=reply,
+                             tools=["nikto", "nuclei", "wpscan", "zap"],
+                             workdir=str(case.case_dir / "scanners"),
+                             logger=lambda c, m: log_info(c, m))
+    except Exception as exc:
+        _detail("webscan_tool", f"run_webscan failed for {host}: {_exc_text(exc)}")
+        return "The web weakness scan could not finish on this computer.", f"run_webscan({host})"
+    summ = report.get("summary", {})
+    by = summ.get("by_severity", {})
+    lines = [f"# Web weakness scan: {host}",
+             f"- Info categories (all evidence-backed): {profile.get('category_count', 0)}",
+             f"- Firewall: {(report.get('waf') or {}).get('note', 'not read')}",
+             f"- Weakness findings: {summ.get('total', 0)} "
+             f"(critical {by.get('critical', 0)}, high {by.get('high', 0)}, medium {by.get('medium', 0)}, low {by.get('low', 0)})"]
+    if report.get("tools_missing"):
+        lines.append(f"- Scanners not installed: {', '.join(t['tool'] for t in report['tools_missing'])}")
+    for f in report.get("findings", [])[:12]:
+        lines.append(f"  - [{f['severity']}] {f['title']} (evidence {f['evidence_id']})")
+    lines.append(f"- Evidence ledger: {case.manifest_path}")
+    return "\n".join(lines), f"run_webscan({host})"
 
 
 def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
