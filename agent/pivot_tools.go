@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/chatbridge"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
@@ -270,13 +271,15 @@ func (t *ToolSet) registerPivot() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("not registered: " + err.Error()), nil
 			}
+			var secrets []db.TaskSecret
 			for _, c := range creds {
 				for _, secret := range c.SecretValues() {
-					if len(secret) > 3 { // a shorter one is a part of many words
-						a.Note = strings.ReplaceAll(a.Note, secret, "[redacted]")
+					if len(secret.Value) > 3 { // a shorter one is a part of many words
+						secrets = append(secrets, secret)
 					}
 				}
 			}
+			a.Note = chatbridge.MaskSecrets(a.Note, secrets)
 			p, err := t.checkPivot(ctx, a.pivot)
 			if err != nil {
 				return actool.Errorf("not registered: " + err.Error()), nil

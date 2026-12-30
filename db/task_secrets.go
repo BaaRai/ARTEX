@@ -43,8 +43,9 @@ func (s TaskSecret) Expired() bool { return s.ExpiresAt != nil && !s.ExpiresAt.A
 var ErrTaskSecretInvalid = errors.New("invalid secret")
 
 const (
-	// taskSecretsPrefix starts the text of an account with typed secrets.
-	taskSecretsPrefix = "artex-secrets:v1:"
+	// taskSecretsPrefix starts the text of an account with typed secrets. No password can
+	// start with a line break: normalize trims it, and every version before did the same.
+	taskSecretsPrefix = "\nartex-secrets:v1:"
 
 	taskSecretPathMax = 1024
 	taskSecretSPNMax  = 512
@@ -131,7 +132,7 @@ func packTaskSecrets(secrets []TaskSecret) (string, error) {
 	if len(secrets) == 0 {
 		return "", nil
 	}
-	if s := secrets[0]; len(secrets) == 1 && s.plainPassword() && !strings.HasPrefix(s.Value, taskSecretsPrefix) {
+	if s := secrets[0]; len(secrets) == 1 && s.plainPassword() {
 		return s.Value, nil
 	}
 	raw, err := json.Marshal(secrets)
@@ -172,21 +173,35 @@ func (c *TaskCredential) setSecrets(secrets []TaskSecret) {
 	}
 }
 
-// SecretValues returns every secret value of the account, for the lists of texts to mask.
-// A key in hexadecimal is there in both cases, because tools print either.
-func (c TaskCredential) SecretValues() []string {
-	var out []string
-	if c.Password != "" {
-		out = append(out, c.Password)
+// SecretValues returns every secret of the account, for the lists of texts to mask.
+func (c TaskCredential) SecretValues() []TaskSecret {
+	if len(c.Secrets) == 0 && c.Password != "" {
+		return []TaskSecret{{Kind: SecretPassword, Value: c.Password, Source: c.Source}}
 	}
-	for _, s := range c.Secrets {
-		switch s.Kind {
-		case SecretPassword:
-		case SecretNTHash, SecretAES256Key:
-			out = append(out, s.Value, strings.ToUpper(s.Value))
-		default:
-			out = append(out, s.Value)
+	return c.Secrets
+}
+
+// AnyCase reports whether the value is a key in hexadecimal: it is the same secret in any
+// mix of upper and lower case, and LowerHex makes a text comparable with it.
+func (s TaskSecret) AnyCase() bool { return s.Kind == SecretNTHash || s.Kind == SecretAES256Key }
+
+// MaskFrom returns where a mask has to begin for the value found at i of a text from LowerHex.
+// Tools print an nt_hash as the pair LM:NT, and the half in front is of the same password.
+func (s TaskSecret) MaskFrom(text string, i int) int {
+	if s.Kind == SecretNTHash && i > 32 && text[i-1] == ':' && isHexKey(text[i-33:i-1], 32) {
+		return i - 33
+	}
+	return i
+}
+
+// LowerHex returns text with the letters of hexadecimal digits in lower case. Every byte
+// keeps its place, which strings.ToLower does not promise.
+func LowerHex(text string) string {
+	b := []byte(text)
+	for i, c := range b {
+		if 'A' <= c && c <= 'F' {
+			b[i] = c + 'a' - 'A'
 		}
 	}
-	return out
+	return string(b)
 }

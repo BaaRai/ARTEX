@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/chatbridge"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/traffic"
@@ -95,7 +96,8 @@ func TestTaskSecretsAPI(t *testing.T) {
 	}
 	// The masks are in the answer only.
 	stored, err := s.m.pg.TaskCredentials(id)
-	if err != nil || len(stored) != 1 || !slices.Equal(stored[0].SecretValues(), []string{"Not-A-Real-2", fakeNTHash, strings.ToUpper(fakeNTHash), "shared/t.ccache"}) {
+	if err != nil || len(stored) != 1 || !slices.EqualFunc(stored[0].SecretValues(), []string{"Not-A-Real-2", fakeNTHash, "shared/t.ccache"},
+		func(s db.TaskSecret, value string) bool { return s.Value == value }) {
 		t.Fatalf("stored %+v, %v", stored, err)
 	}
 
@@ -222,6 +224,68 @@ func TestTypedSecretsAreMasked(t *testing.T) {
 		}
 		if !strings.Contains(text, "seen ") || !strings.Contains(text, " there") {
 			t.Errorf("%s: the text around the secrets is gone: %s", where, text)
+		}
+	}
+}
+
+// mixedCase returns a key in hexadecimal as no tool of ours writes it.
+func mixedCase(key string) string {
+	b := []byte(strings.ToUpper(key))
+	for i := 0; i < len(b); i += 3 {
+		b[i] = strings.ToLower(string(b[i]))[0]
+	}
+	return string(b)
+}
+
+// A key in hexadecimal is the same secret in any mix of upper and lower case. A password
+// and a path are not, not even a password that has the form of a key.
+func TestKeysAreMaskedInAnyCase(t *testing.T) {
+	skipWithoutDSN(t)
+	s, task, tr := bridgeCommandServer(t)
+	s.ctx = t.Context() // the reply runs on it
+	setBridgeShareText(t, s, true)
+	hashLike := strings.Repeat("ab", 16)
+	for _, in := range []db.TaskCredentialInput{
+		{Username: "svc", Password: fakeNTHash, SecretKind: db.SecretNTHash},
+		{Username: "svc", Password: fakeAESKey, SecretKind: db.SecretAES256Key},
+		{Username: "svc", Password: "shared/ticket.ccache", SecretKind: db.SecretCcachePath},
+		{Username: "web", Password: "Not-A-Real-1"},
+		{Username: "odd", Password: hashLike},
+	} {
+		in.Domain, in.Source = "corp.test", "user"
+		if _, err := s.m.pg.UpsertTaskCredential(mustTaskID(t, task.ID), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hidden := []string{mixedCase(fakeNTHash), mixedCase(fakeAESKey), strings.ToUpper(fakeNTHash), fakeAESKey, "shared/ticket.ccache", "Not-A-Real-1", hashLike}
+	kept := []string{"SHARED/ticket.ccache", "not-a-real-1", mixedCase(hashLike)}
+	// The capital I with a dot has a longer lower case: what follows must still be found.
+	text := "seen \u0130\u0130\u0130 " + strings.Join(slices.Concat(hidden, kept), " and\nseen ") + " there"
+
+	fact := mustDreamerFact(t, task, map[string]any{"summary": text})
+	record := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: text})
+	s.bridgeRelayAnswer(chatbridge.Request{Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate, UserID: "7"}, task.ID, text, nil)
+	if len(tr.sent["100"]) != 1 {
+		t.Fatalf("sent %q", tr.sent)
+	}
+	snapshot, _ := mustDreamerSnapshot(t, s, task)
+	for where, got := range map[string]string{
+		"chat":     tr.sent["100"][0],
+		"fact":     dreamerSourceText(t, snapshot, "fact", fact),
+		"activity": dreamerSourceText(t, snapshot, "activity", record),
+	} {
+		for _, value := range hidden {
+			if strings.Contains(got, value) {
+				t.Errorf("%s: %s is readable: %s", where, value, got)
+			}
+		}
+		for _, value := range kept {
+			if !strings.Contains(got, value) {
+				t.Errorf("%s: %s is masked: %s", where, value, got)
+			}
+		}
+		if !strings.Contains(got, "seen \u0130\u0130\u0130 "+chatbridge.Redacted+" and") || !strings.HasSuffix(strings.Split(got, "\n\nFull")[0], " there") {
+			t.Errorf("%s: the text around the secrets is not whole: %s", where, got)
 		}
 	}
 }

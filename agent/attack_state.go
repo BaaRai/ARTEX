@@ -439,8 +439,8 @@ func buildAttackState(held []provenAccess, assets []*db.Asset, creds []db.TaskCr
 	}
 	for _, c := range creds {
 		for _, secret := range c.SecretValues() {
-			if secret = strings.ToLower(secret); !s.users[secret] {
-				s.passwords = append(s.passwords, secret)
+			if low := strings.ToLower(secret.Value); !s.users[low] {
+				s.passwords = append(s.passwords, low)
 			}
 		}
 	}

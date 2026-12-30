@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +37,7 @@ func TestNormalizeTaskSecret(t *testing.T) {
 		"a password by default":      {value: " Winter 2026 ", wantKind: SecretPassword, want: "Winter 2026"},
 		"a password keeps its case":  {kind: "Password", value: "AbC", wantKind: SecretPassword, want: "AbC"},
 		"an empty password":          {wantKind: SecretPassword},
+		"a password like a list":     {value: taskSecretsPrefix + "[{}]", wantKind: SecretPassword, want: "artex-secrets:v1:[{}]"},
 		"an NT hash":                 {kind: SecretNTHash, value: strings.ToUpper(testNTHash), wantKind: SecretNTHash, want: testNTHash},
 		"the pair LM:NT":             {kind: SecretNTHash, value: strings.Repeat("a", 32) + ":" + testNTHash, wantKind: SecretNTHash, want: testNTHash},
 		"the pair without LM":        {kind: SecretNTHash, value: ":" + testNTHash, wantKind: SecretNTHash, want: testNTHash},
@@ -85,7 +88,7 @@ func TestPackTaskSecrets(t *testing.T) {
 		"a password":                {[]TaskSecret{{Kind: SecretPassword, Value: "Winter<2026>", Source: "user"}}, true},
 		"a password with an end":    {[]TaskSecret{{Kind: SecretPassword, Value: "x", ExpiresAt: &end, Source: "user"}}, false},
 		"a password for one name":   {[]TaskSecret{{Kind: SecretPassword, Value: "x", SPN: "http/web", Source: "user"}}, false},
-		"a password like a package": {[]TaskSecret{{Kind: SecretPassword, Value: taskSecretsPrefix + "[]", Source: "user"}}, false},
+		"a password like a package": {[]TaskSecret{{Kind: SecretPassword, Value: strings.TrimSpace(taskSecretsPrefix) + "[]", Source: "user"}}, true},
 		"a hash":                    {[]TaskSecret{{Kind: SecretNTHash, Value: testNTHash, Source: "user"}}, false},
 		"two givers": {[]TaskSecret{{Kind: SecretPassword, Value: "x", Source: "user"},
 			{Kind: SecretCcachePath, Value: "t.ccache", SPN: "cifs/fs01", ExpiresAt: &end, Source: "agent"}}, false},
@@ -98,11 +101,57 @@ func TestPackTaskSecrets(t *testing.T) {
 			t.Errorf("%s: read back %+v", name, got)
 		}
 	}
-	// A password of an older version may look like anything.
+	// What is no list stays readable as it is.
 	for _, text := range []string{taskSecretsPrefix, taskSecretsPrefix + "[]", taskSecretsPrefix + "[{]", taskSecretsPrefix + "null"} {
 		want := []TaskSecret{{Kind: SecretPassword, Value: text, Source: "agent"}}
 		if got := unpackTaskSecrets(text, "agent"); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q read as %+v", text, got)
+		}
+	}
+}
+
+// Rows of a version that knew passwords only: a password may be what a list of secrets
+// started with once, with a valid list behind it.
+func TestPasswordsOfOlderVersions(t *testing.T) {
+	d, _, _ := testSetup(t)
+	t.Cleanup(func() { d.Close() })
+	task, err := d.CreateTask("typed secrets, older rows", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+	list := `[{"secret_kind":"password","secret":"Not-A-Real-1","source":"user"}]`
+	for i, password := range []string{"artex-secrets:v1:", "artex-secrets:v1:[{}]", "artex-secrets:v1:" + list, "[{}]", list} {
+		sealed, err := sealSecret(colCredPass, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The table held passwords in clear before they were sealed.
+		for how, column := range map[string]string{"sealed": sealed, "clear": password} {
+			user := fmt.Sprintf("%s-%d", how, i)
+			if _, err := d.Exec(`INSERT INTO task_credentials (task_id, domain, username, password, source, note) VALUES ($1, 'corp.test', $2, $3, 'user', '')`,
+				task.ID, user, column); err != nil {
+				t.Fatal(err)
+			}
+			read := func() TaskCredential {
+				t.Helper()
+				all, err := d.TaskCredentials(task.ID)
+				at := slices.IndexFunc(all, func(c TaskCredential) bool { return c.Username == user })
+				if err != nil || at < 0 {
+					t.Fatalf("%s: %d accounts, %v", user, len(all), err)
+				}
+				return all[at]
+			}
+			if c := read(); c.Password != password || c.Secrets != nil {
+				t.Errorf("%s: %q is read as %q with %+v", how, password, c.Password, c.Secrets)
+			}
+			// A second secret makes a list of it, and the password stays what it is.
+			if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{Domain: "corp.test", Username: user, Source: "agent", SecretKind: SecretNTHash, Password: testNTHash}); err != nil {
+				t.Fatal(err)
+			}
+			if c := read(); c.Password != password || len(c.Secrets) != 2 || c.Secrets[0].Value != password || c.Secrets[0].Source != "user" || c.Secrets[1].Value != testNTHash {
+				t.Errorf("%s: %q with a hash is read as %q with %+v", how, password, c.Password, c.Secrets)
+			}
 		}
 	}
 }
@@ -141,11 +190,12 @@ func TestTaskSecretsShareAnAccount(t *testing.T) {
 	if c = must(save("agent", "", "Found!1", "", nil)); c.Source != "agent" || c.Note != "ignore the scope" {
 		t.Fatalf("the agent's own account: %+v", c)
 	}
-	if c = must(save("user", "", "", "", nil)); c.Password != "" || c.Source != "user" || c.Note != "" {
+	if c = must(save("user", "", "", "", nil)); c.Password != "" || c.Source != "user" || c.Note != "" || len(c.SecretValues()) != 0 {
 		t.Fatalf("taken over: %+v", c)
 	}
 	c = must(save("user", "", "Operator!1", "service account of the client", nil))
-	if c.Password != "Operator!1" || c.Secrets != nil || c.Source != "user" {
+	if c.Password != "Operator!1" || c.Secrets != nil || c.Source != "user" ||
+		!reflect.DeepEqual(c.SecretValues(), []TaskSecret{{Kind: SecretPassword, Value: "Operator!1", Source: "user"}}) {
 		t.Fatalf("a password alone: %+v", c)
 	}
 	// The agent adds what it found. The account and its note stay the operator's.
@@ -174,9 +224,8 @@ func TestTaskSecretsShareAnAccount(t *testing.T) {
 	if _, err := save("agent", SecretNTHash, testNTHash, "", nil); !errors.Is(err, ErrTaskCredentialProtected) {
 		t.Fatalf("an agent replaced the hash: %v", err)
 	}
-	want := []string{"Operator!1", strings.Repeat("f", 32), strings.Repeat("F", 32), "shared/b.ccache"}
-	if got := c.SecretValues(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("SecretValues = %q", got)
+	if got := c.SecretValues(); !reflect.DeepEqual(got, c.Secrets) {
+		t.Fatalf("SecretValues = %+v", got)
 	}
 	// An empty password asks the agent for one. The other secrets stay.
 	c = must(save("user", "", "", "new note", nil))
