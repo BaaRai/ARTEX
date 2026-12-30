@@ -88,6 +88,7 @@ func (c *kubeClient) token() (string, error) {
 	token := strings.TrimSpace(string(raw))
 
 	if token == "" {
+		log.Printf("[runner] kubernetes service account token is empty")
 		return "", fmt.Errorf(
 			"%w: service account token is empty",
 			ErrDockerUnavailable,
