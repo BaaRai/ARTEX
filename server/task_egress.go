@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -86,7 +87,7 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		resp.CIDRs = info.ScopeCIDRs
 	}
 	if scopeErr == nil {
-		resp.ReferenceHosts, resp.ReferenceHostsNote = referenceHostsEgressView(info.ScopeDomains, info.ScopeCIDRs, info.ReferenceHosts)
+		resp.ReferenceHosts, resp.ReferenceHostsNote = referenceHostsEgressView(info.ScopeDomains, info.ScopeCIDRs, info.ReferenceHosts, info.DenyRules, agent.SandboxDropsPrivateScopeCIDRs(r.Context()))
 	}
 	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
 	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tailEgressLog(s.m.dir, strconv.FormatInt(tid, 10))
@@ -96,11 +97,15 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 // referenceHostsEgressView returns the operator reference hosts actually applied
 // to a task and the note explaining any configured hosts left out (no task
 // egress of its own, overflow of the egress scope limits, or an invalid list).
-func referenceHostsEgressView(domains, cidrs, refs []string) (applied []string, note string) {
+func referenceHostsEgressView(domains, cidrs, refs []string, denyRules []sandbox.DenyRule, dropPrivateCIDRs bool) (applied []string, note string) {
+	if dropPrivateCIDRs {
+		cidrs = sandbox.FilterPrivateScopeCIDRs(cidrs)
+	}
 	_, got, note, err := sandbox.EgressScopeWithReferenceHosts(domains, cidrs, refs)
 	if err != nil {
-		return []string{}, "reference hosts could not be applied: invalid reference_hosts setting"
+		return []string{}, "reference hosts could not be applied: invalid task scope or reference_hosts setting"
 	}
+	got = sandbox.UnblockedReferenceHosts(got, denyRules)
 	if got == nil {
 		got = []string{}
 	}

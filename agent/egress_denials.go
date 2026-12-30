@@ -85,6 +85,7 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 		return ""
 	}
 	var approved, reference, pending, unresolved []EgressDeniedHost
+	unresolvedReference := false
 	for _, h := range hosts {
 		// One host, one line: a host that is not a host name is not shown,
 		// and a time that is not one is not repeated.
@@ -96,17 +97,20 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 		if _, err := time.Parse(time.RFC3339, h.LastDeny); err != nil {
 			h.LastDeny = "unknown"
 		}
-		if h.Reference {
-			reference = append(reference, h)
-		} else if h.Unresolved {
+		if h.Unresolved {
+			if h.Reference {
+				unresolvedReference = true
+			}
 			unresolved = append(unresolved, h)
 		} else if h.Approved {
 			approved = append(approved, h)
+		} else if h.Reference {
+			reference = append(reference, h)
 		} else {
 			pending = append(pending, h)
 		}
 	}
-	ordered := append(append(append(approved, reference...), unresolved...), pending...)
+	ordered := append(append(append(approved, unresolved...), pending...), reference...)
 	if len(ordered) == 0 {
 		return ""
 	}
@@ -119,12 +123,12 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 	for _, h := range ordered {
 		state := "not_approved"
 		switch {
-		case h.Reference:
-			state = "reference_host"
 		case h.Unresolved:
 			state = "no_dns_address"
 		case h.Approved:
 			state = "approved_now"
+		case h.Reference:
+			state = "reference_host"
 		}
 		dest := h.Host
 		if h.Port > 0 && h.Port <= 65535 {
@@ -149,6 +153,9 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 	}
 	if len(unresolved) > 0 {
 		b.WriteString("Hosts marked no_dns_address are in scope, but the proxy's DNS lookup found no address for them (HTTP 502): the name has no public A/AAAA record right now, so do not retry them in a loop; record that fact and work on hosts that resolve. ")
+	}
+	if unresolvedReference {
+		b.WriteString("A no_dns_address host that also comes from the operator's reference_hosts setting keeps its look-up-only restriction: reference host: look-ups only, not a target; it has no DNS address to reach right now. ")
 	}
 	if len(pending) > 0 {
 		b.WriteString("Hosts marked not_approved stay refused until an operator approves them: do independent work meanwhile and do not conclude they are down. ")

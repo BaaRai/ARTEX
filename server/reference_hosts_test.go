@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -103,7 +105,7 @@ func TestPutSettingsReferenceHostsValidationAndRoundTrip(t *testing.T) {
 	if stored[settingReferenceHosts] != `["github.com","raw.githubusercontent.com","crt.sh"]` {
 		t.Fatalf("stored = %q", stored[settingReferenceHosts])
 	}
-	if refs := settingsReferenceHosts(s.m.pg); !reflect.DeepEqual(refs, []string{"github.com", "raw.githubusercontent.com", "crt.sh"}) {
+	if refs := settingsReferenceHosts(t.Context(), s.m.pg); !reflect.DeepEqual(refs, []string{"github.com", "raw.githubusercontent.com", "crt.sh"}) {
 		t.Fatalf("settingsReferenceHosts = %v", refs)
 	}
 
@@ -115,22 +117,22 @@ func TestPutSettingsReferenceHostsValidationAndRoundTrip(t *testing.T) {
 	if stored := storedSettings(t, rawDB); stored[settingReferenceHosts] != `[]` {
 		t.Fatalf("cleared stored = %q, want []", stored[settingReferenceHosts])
 	}
-	if refs := settingsReferenceHosts(s.m.pg); refs == nil || len(refs) != 0 {
+	if refs := settingsReferenceHosts(t.Context(), s.m.pg); refs == nil || len(refs) != 0 {
 		t.Fatalf("cleared refs = %#v, want non-nil empty", refs)
 	}
 }
 
 func TestReferenceHostsEgressView(t *testing.T) {
-	applied, note := referenceHostsEgressView([]string{"target.example"}, nil, []string{"github.com"})
+	applied, note := referenceHostsEgressView([]string{"target.example"}, nil, []string{"github.com"}, nil, false)
 	if !reflect.DeepEqual(applied, []string{"github.com"}) || note != "" {
 		t.Fatalf("applied=%v note=%q", applied, note)
 	}
-	applied, note = referenceHostsEgressView(nil, nil, []string{"github.com"})
+	applied, note = referenceHostsEgressView(nil, nil, []string{"github.com"}, nil, false)
 	if len(applied) != 0 || applied == nil || !strings.Contains(note, "no approved egress") {
 		t.Fatalf("no egress: applied=%#v note=%q", applied, note)
 	}
 	// Scope wins: a reference host already covered is not listed separately.
-	applied, note = referenceHostsEgressView([]string{"target.example"}, nil, []string{"api.target.example"})
+	applied, note = referenceHostsEgressView([]string{"target.example"}, nil, []string{"api.target.example"}, nil, false)
 	if len(applied) != 0 || note != "" {
 		t.Fatalf("scope-covered: applied=%v note=%q", applied, note)
 	}
@@ -139,14 +141,45 @@ func TestReferenceHostsEgressView(t *testing.T) {
 	for i := range domains {
 		domains[i] = "d.example"
 	}
-	applied, note = referenceHostsEgressView(domains, nil, []string{"github.com"})
+	applied, note = referenceHostsEgressView(domains, nil, []string{"github.com"}, nil, false)
 	if len(applied) != 0 || !strings.Contains(note, "left out") {
 		t.Fatalf("overflow: applied=%v note=%q", applied, note)
 	}
 	// Invalid list fails closed in the view as well.
-	applied, note = referenceHostsEgressView([]string{"target.example"}, nil, []string{"localhost"})
+	applied, note = referenceHostsEgressView([]string{"target.example"}, nil, []string{"localhost"}, nil, false)
 	if len(applied) != 0 || !strings.Contains(note, "could not be applied") {
 		t.Fatalf("invalid: applied=%v note=%q", applied, note)
+	}
+	// Blocked reference hosts are not reported as applied/reachable.
+	applied, note = referenceHostsEgressView(
+		[]string{"target.example"}, nil,
+		[]string{"github.com", "crt.sh"},
+		[]sandbox.DenyRule{{Kind: "fuzzy_domain", Pattern: "github.com"}}, false,
+	)
+	if !reflect.DeepEqual(applied, []string{"crt.sh"}) || note != "" {
+		t.Fatalf("blocked reference host: applied=%v note=%q", applied, note)
+	}
+	// A Kubernetes runner without ClusterCIDRs drops a private-only CIDR scope,
+	// so reference hosts are not reported as applied for it.
+	applied, note = referenceHostsEgressView(nil, []string{"10.0.0.0/24"}, []string{"github.com"}, nil, true)
+	if len(applied) != 0 || !strings.Contains(note, "no approved egress") {
+		t.Fatalf("dropped private CIDR: applied=%v note=%q", applied, note)
+	}
+	applied, note = referenceHostsEgressView(nil, []string{"10.0.0.0/24"}, []string{"github.com"}, nil, false)
+	if !reflect.DeepEqual(applied, []string{"github.com"}) || note != "" {
+		t.Fatalf("kept private CIDR: applied=%v note=%q", applied, note)
+	}
+}
+
+func TestLoadReferenceHostsHonorsCancellation(t *testing.T) {
+	s, rawDB := settingsTestServer(t)
+	if _, err := rawDB.Exec(`INSERT INTO settings(key, value) VALUES ($1, $2)`, settingReferenceHosts, `["github.com"]`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := loadReferenceHosts(ctx, s.m.pg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("loadReferenceHosts(canceled) error = %v, want context.Canceled", err)
 	}
 }
 

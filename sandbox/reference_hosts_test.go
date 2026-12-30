@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -12,6 +14,8 @@ func TestCanonicalReferenceHost(t *testing.T) {
 		"raw.githubusercontent.com": "raw.githubusercontent.com",
 		"crt.sh":                    "crt.sh",
 		"bücher.example":            "xn--bcher-kva.example",
+		"İ.example":                 "xn--i-9bb.example",
+		"i\u0307.example":           "xn--i-9bb.example",
 		"a-b.c0.example":            "a-b.c0.example",
 		"sub.domain.example.co.uk":  "sub.domain.example.co.uk",
 	}
@@ -180,10 +184,20 @@ func TestEgressScopeWithReferenceHosts(t *testing.T) {
 	})
 
 	t.Run("byte cap overflow leaves the whole list out", func(t *testing.T) {
-		domains := []string{strings.Repeat("a", MaxScopeBytes-1)}
-		eff, applied, note, err := EgressScopeWithReferenceHosts(domains, nil, []string{"github.com"})
-		if err != nil || len(applied) != 0 || len(eff) != 1 || eff[0] != domains[0] {
-			t.Fatalf("eff=%v applied=%v note=%q err=%v", eff, applied, note, err)
+		entry := strings.Repeat("a", 63) + ".example" // valid, length 71
+		n := MaxScopeBytes / (len(entry) + 1)
+		domains := make([]string, n)
+		for i := range domains {
+			domains[i] = entry
+		}
+		remaining := MaxScopeBytes - n*(len(entry)+1)
+		ref := strings.Repeat("a", remaining-3) + ".com"
+		if len(ref)+2 <= remaining {
+			t.Fatalf("test setup: ref len %d does not overflow remaining %d", len(ref), remaining)
+		}
+		eff, applied, note, err := EgressScopeWithReferenceHosts(domains, nil, []string{ref})
+		if err != nil || len(applied) != 0 || len(eff) != len(domains) {
+			t.Fatalf("eff len=%d applied=%v note=%q err=%v", len(eff), applied, note, err)
 		}
 		if !strings.Contains(note, "left out") {
 			t.Fatalf("note = %q, want a left-out explanation", note)
@@ -195,6 +209,74 @@ func TestEgressScopeWithReferenceHosts(t *testing.T) {
 			t.Fatal("invalid reference host accepted")
 		}
 	})
+}
+
+func TestEgressScopeWithReferenceHostsMatchesRunnerValidation(t *testing.T) {
+	// An entry accepted by the panel's stored scope but dropped by the runner's
+	// ValidateExecRequest (canonScopeDomain) must not count as task egress.
+	eff, applied, note, err := EgressScopeWithReferenceHosts([]string{"bücher。example"}, nil, []string{"github.com"})
+	if err != nil || len(eff) != 0 || len(applied) != 0 || !strings.Contains(note, "no approved egress") {
+		t.Fatalf("invalid base scope: eff=%v applied=%v note=%q err=%v", eff, applied, note, err)
+	}
+	// Invalid CIDRs are dropped the same way; a CIDR-only invalid scope opens nothing.
+	eff, applied, note, err = EgressScopeWithReferenceHosts(nil, []string{"not-a-cidr"}, []string{"github.com"})
+	if err != nil || len(eff) != 0 || len(applied) != 0 || !strings.Contains(note, "no approved egress") {
+		t.Fatalf("invalid CIDR scope: eff=%v applied=%v note=%q err=%v", eff, applied, note, err)
+	}
+
+	// 8191 invalid entries + one valid entry fill MaxScopeEntries raw, so the
+	// unreduced count would omit references; after runner validation only the
+	// valid entry remains and references apply.
+	domains := make([]string, 0, MaxScopeEntries)
+	domains = append(domains, "target.example")
+	for i := 0; i < MaxScopeEntries-1; i++ {
+		domains = append(domains, fmt.Sprintf("a..%d.test", i))
+	}
+	eff, applied, note, err = EgressScopeWithReferenceHosts(domains, nil, []string{"github.com"})
+	if err != nil || note != "" || !reflect.DeepEqual(eff, []string{"target.example", "=github.com"}) || !reflect.DeepEqual(applied, []string{"github.com"}) {
+		t.Fatalf("filtered cap scope: eff=%v applied=%v note=%q err=%v", eff, applied, note, err)
+	}
+	// Invalid entries below the cap are dropped before counting/coverage.
+	domains = []string{"target.example"}
+	for i := 0; i < MaxScopeEntries-2; i++ {
+		domains = append(domains, fmt.Sprintf("a..%d.test", i))
+	}
+	eff, applied, note, err = EgressScopeWithReferenceHosts(domains, nil, []string{"github.com"})
+	if err != nil || note != "" || len(applied) != 1 || len(eff) != 2 {
+		t.Fatalf("mostly-invalid scope: eff=%v applied=%v note=%q err=%v", eff, applied, note, err)
+	}
+	// Raw over-cap scope is rejected by ValidateExecRequest before filtering.
+	domains = append(domains, "extra.example", "extra2.example")
+	if _, _, _, err := EgressScopeWithReferenceHosts(domains, nil, []string{"github.com"}); err == nil {
+		t.Fatal("over-cap raw scope was accepted")
+	}
+}
+
+func TestFilterPrivateScopeCIDRs(t *testing.T) {
+	in := []string{"198.51.100.0/24", "10.0.0.0/24", "127.0.0.0/8", "192.168.1.0/24", "203.0.113.7"}
+	got := FilterPrivateScopeCIDRs(in)
+	want := []string{"198.51.100.0/24", "203.0.113.7"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("FilterPrivateScopeCIDRs(%v) = %v, want %v", in, got, want)
+	}
+	if k := (&KubernetesBackend{}).scopeForCluster(in); !reflect.DeepEqual(k, want) {
+		t.Fatalf("kube scopeForCluster = %v, want %v", k, want)
+	}
+}
+
+func TestUnblockedReferenceHosts(t *testing.T) {
+	refs := []string{"github.com", "reference.gov", "crt.sh"}
+	deny := []DenyRule{
+		{Kind: "fuzzy_domain", Pattern: ".gov"},
+		{Kind: "exact_domain", Pattern: "crt.sh"},
+	}
+	got := UnblockedReferenceHosts(refs, deny)
+	if !reflect.DeepEqual(got, []string{"github.com"}) {
+		t.Fatalf("UnblockedReferenceHosts = %v, want [github.com]", got)
+	}
+	if got := UnblockedReferenceHosts(refs, []DenyRule{{Kind: "bogus", Pattern: "x"}}); len(got) != 0 {
+		t.Fatalf("malformed deny rule = %v, want none (fail closed)", got)
+	}
 }
 
 func TestReferenceHostMatchesIsExact(t *testing.T) {

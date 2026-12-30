@@ -454,6 +454,9 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 		if pol == nil {
 			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
 		}
+		if pol.ReferenceHostsEnabled() {
+			dctx = withReferenceHostsDial(dctx)
+		}
 		targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
 		useSandboxProxy := SandboxTaskDialEnabled()
 

@@ -344,10 +344,14 @@ type DeleteResponse struct {
 // capture state so panel-executed target tools traverse the exact same
 // per-task egress proxy as worker commands.
 type EgressDialRequest struct {
-	ScopeDomains []string     `json:"scope_domains,omitempty"`
-	ScopeCIDRs   []string     `json:"scope_cidrs,omitempty"`
-	DenyRules    []DenyRule   `json:"deny_rules,omitempty"`
-	Capture      *ExecCapture `json:"capture,omitempty"`
+	ScopeDomains []string `json:"scope_domains,omitempty"`
+	ScopeCIDRs   []string `json:"scope_cidrs,omitempty"`
+	// ReferenceHosts are the operator reference hosts for reference-enabled
+	// panel dials (WebFetch), kept separate and combined by the runner exactly
+	// as for ExecRequest. Target-only dials leave this empty.
+	ReferenceHosts []string     `json:"reference_hosts,omitempty"`
+	DenyRules      []DenyRule   `json:"deny_rules,omitempty"`
+	Capture        *ExecCapture `json:"capture,omitempty"`
 }
 
 // EgressDialResponse is the response body for POST /v1/tasks/{id}/egress-dial.
@@ -428,6 +432,10 @@ type HealthResponse struct {
 	// errored or timed out), distinguishing discovery failure from a
 	// successful empty NeverCIDRs list.
 	NeverCIDRsUnavailable bool `json:"never_cidrs_unavailable,omitempty"`
+	// DropPrivateScopeCIDRs reports that the runner filters private/loopback/
+	// link-local CIDRs from task scope before building proxy policy (Kubernetes
+	// when ARTEX_KUBE_CLUSTER_CIDRS is unset), so panel reporting can match it.
+	DropPrivateScopeCIDRs bool `json:"drop_private_scope_cidrs,omitempty"`
 	// WorkerMemoryProfiles reports worker memory profiles when supported.
 	WorkerMemoryProfiles *WorkerMemoryProfilesHealth `json:"worker_memory_profiles,omitempty"`
 }

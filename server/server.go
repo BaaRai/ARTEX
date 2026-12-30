@@ -5218,7 +5218,7 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 		// Operator reference hosts: exact host names sandbox egress may reach for
 		// look-ups (not targets), only for tasks that already have egress of their
 		// own. Empty by default; no built-in hosts.
-		"reference_hosts": settingsReferenceHosts(s.m.pg),
+		"reference_hosts": settingsReferenceHosts(ctx, s.m.pg),
 	}
 }
 

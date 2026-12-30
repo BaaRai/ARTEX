@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -37,10 +38,11 @@ func CanonicalReferenceHost(raw string) (string, error) {
 	if s == "" {
 		return "", errors.New("empty host name")
 	}
-	ascii, err := idna.Lookup.ToASCII(strings.ToLower(s))
+	ascii, err := idna.Lookup.ToASCII(s)
 	if err != nil || ascii == "" {
 		return "", errors.New("not a valid host name")
 	}
+	ascii = strings.ToLower(ascii)
 	if _, err := netip.ParseAddr(ascii); err == nil {
 		return "", errors.New("is an IP address, not a host name")
 	}
@@ -139,15 +141,22 @@ func EgressScopeWithReferenceHosts(domains, cidrs, referenceHosts []string) (eff
 	if err != nil {
 		return nil, nil, "", err
 	}
+	// Match the runner's ValidateExecRequest base-scope validation before
+	// deciding eligibility, coverage and limits. The panel otherwise counts or
+	// honors entries the runner drops (and vice versa).
+	baseDomains, baseCIDRs, ok := validatedReferenceBaseScope(domains, cidrs)
+	if !ok {
+		return nil, nil, "", errors.New("task egress scope is invalid or exceeds the scope limits")
+	}
 	hasEgress := false
-	for _, d := range domains {
+	for _, d := range baseDomains {
 		if strings.TrimSpace(d) != "" {
 			hasEgress = true
 			break
 		}
 	}
 	if !hasEgress {
-		for _, c := range cidrs {
+		for _, c := range baseCIDRs {
 			if strings.TrimSpace(c) != "" {
 				hasEgress = true
 				break
@@ -155,27 +164,80 @@ func EgressScopeWithReferenceHosts(domains, cidrs, referenceHosts []string) (eff
 		}
 	}
 	if !hasEgress {
-		return domains, nil, "reference hosts are not applied: this task has no approved egress of its own", nil
+		return baseDomains, nil, "reference hosts are not applied: this task has no approved egress of its own", nil
 	}
 	var add []string
 	for _, ref := range refs {
-		if referenceCoveredByScope(domains, ref) {
+		if referenceCoveredByScope(baseDomains, ref) {
 			continue
 		}
 		add = append(add, ref)
 	}
 	if len(add) == 0 {
-		return domains, nil, "", nil
+		return baseDomains, nil, "", nil
 	}
-	candidate := make([]string, 0, len(domains)+len(add))
-	candidate = append(candidate, domains...)
+	candidate := make([]string, 0, len(baseDomains)+len(add))
+	candidate = append(candidate, baseDomains...)
 	for _, ref := range add {
 		candidate = append(candidate, "="+ref)
 	}
 	if len(candidate) > MaxScopeEntries || joinedLen(candidate) > MaxScopeBytes {
-		return domains, nil, "reference hosts were left out: the task scope plus reference_hosts would exceed the egress scope limits", nil
+		return baseDomains, nil, "reference hosts were left out: the task scope plus reference_hosts would exceed the egress scope limits", nil
 	}
 	return candidate, add, "", nil
+}
+
+// validatedReferenceBaseScope applies the same entry/byte limits and canonical
+// filtering ValidateExecRequest applies to a task's own scope before the runner
+// builds its egress policy.
+func validatedReferenceBaseScope(domains, cidrs []string) ([]string, []string, bool) {
+	if len(domains) > MaxScopeEntries || len(cidrs) > MaxScopeEntries {
+		return nil, nil, false
+	}
+	validDomains, _ := filterScope(domains, canonScopeDomain)
+	validCIDRs, _ := filterScope(cidrs, canonScopeCIDR)
+	if joinedLen(validDomains) > MaxScopeBytes || joinedLen(validCIDRs) > MaxScopeBytes {
+		return nil, nil, false
+	}
+	return validDomains, validCIDRs, true
+}
+
+// FilterPrivateScopeCIDRs drops scope CIDRs that overlap private, loopback or
+// link-local ranges, matching what the Kubernetes runner does when
+// ARTEX_KUBE_CLUSTER_CIDRS is unset. Panel reporting uses it to avoid claiming
+// reference hosts apply to a task whose only scope CIDR the runner drops.
+func FilterPrivateScopeCIDRs(cidrs []string) []string {
+	out := make([]string, 0, len(cidrs))
+	for _, c := range cidrs {
+		if ps := scopePrefixes([]string{c}); len(ps) == 1 && !slices.ContainsFunc(defaultDeniedPrefixes, ps[0].Overlaps) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// UnblockedReferenceHosts returns the canonical reference hosts not matched by
+// any enabled domain block rule in denyRules. A malformed deny rule fails
+// closed (no reference host is reported reachable).
+func UnblockedReferenceHosts(referenceHosts []string, denyRules []DenyRule) []string {
+	if len(referenceHosts) == 0 {
+		return nil
+	}
+	refs, err := NormalizeReferenceHosts(referenceHosts)
+	if err != nil {
+		return nil
+	}
+	pol := &EgressPolicy{}
+	if err := pol.SetDeny(denyRules); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if _, blocked := pol.deniedDomain(ref); !blocked {
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 // referenceCoveredByScope reports whether an exact reference host is already

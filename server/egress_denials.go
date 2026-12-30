@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -53,8 +54,12 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 				grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: cidr, Port: port})
 			}
 		}
-		if _, applied, _, refErr := sandbox.EgressScopeWithReferenceHosts(info.ScopeDomains, info.ScopeCIDRs, info.ReferenceHosts); refErr == nil {
-			references = applied
+		refCIDRs := info.ScopeCIDRs
+		if agent.SandboxDropsPrivateScopeCIDRs(context.Background()) {
+			refCIDRs = sandbox.FilterPrivateScopeCIDRs(refCIDRs)
+		}
+		if _, applied, _, refErr := sandbox.EgressScopeWithReferenceHosts(info.ScopeDomains, refCIDRs, info.ReferenceHosts); refErr == nil {
+			references = sandbox.UnblockedReferenceHosts(applied, info.DenyRules)
 		}
 	}
 	return egressDenialsWithReferences(entries, grants, references)

@@ -120,7 +120,11 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if err != nil || taskID <= 0 || info.TaskID != strconv.FormatInt(taskID, 10) {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: current task policy is unavailable; do not diagnose or bypass the network"), nil
 	}
-	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	effectiveCIDRs := info.ScopeCIDRs
+	if SandboxDropsPrivateScopeCIDRs(ctx) {
+		effectiveCIDRs = sandbox.FilterPrivateScopeCIDRs(effectiveCIDRs)
+	}
+	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, effectiveCIDRs, nil)
 	if err != nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: invalid task scope"), nil
 	}
@@ -153,8 +157,8 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
 		return jsonResult(result)
 	}
-	if _, applied, _, refErr := sandbox.EgressScopeWithReferenceHosts(info.ScopeDomains, info.ScopeCIDRs, info.ReferenceHosts); refErr != nil {
-		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: invalid reference hosts"), nil
+	if _, applied, _, refErr := sandbox.EgressScopeWithReferenceHosts(info.ScopeDomains, effectiveCIDRs, info.ReferenceHosts); refErr != nil {
+		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: invalid reference hosts or task scope"), nil
 	} else if len(applied) > 0 && sandbox.ReferenceHostMatches(applied, target.Host) {
 		result["status"] = "reference_host"
 		result["next_action"] = "reference host: look-ups only, not a target; the operator's reference_hosts setting opens this host for tasks that have egress of their own. Use it for read-only look-ups; do not treat it as a target or add it to task scope. Runtime block rules and IP checks still apply"

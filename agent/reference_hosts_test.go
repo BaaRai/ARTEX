@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -70,8 +71,12 @@ func TestSandboxEgressPolicyRefreshesReferenceHosts(t *testing.T) {
 	}
 	ctx := WithSandboxRunInfo(t.Context(), info)
 	pol := SandboxEgressPolicy(ctx)
+	targetPol := SandboxTargetEgressPolicy(ctx)
 	if !pol.AllowsDomain("github.com") || pol.AllowsDomain("crt.sh") {
 		t.Fatal("initial reference hosts wrong")
+	}
+	if !targetPol.AllowsDomain("target.example") || targetPol.AllowsDomain("github.com") {
+		t.Fatal("target policy misclassified reference-enabled scope")
 	}
 	refs = []string{"crt.sh"}
 	if pol.AllowsDomain("github.com") || !pol.AllowsDomain("crt.sh") {
@@ -85,7 +90,14 @@ func TestSandboxEgressPolicyRefreshesReferenceHosts(t *testing.T) {
 		t.Fatal("ResolveSandboxRunInfo reported usable grants after reference hosts read failure")
 	}
 	if pol.AllowsDomain("crt.sh") || pol.HostInScope("target.example") {
-		t.Fatal("policy used stale grants after reference hosts read failure")
+		t.Fatal("reference-enabled policy used stale grants after reference hosts read failure")
+	}
+	// Target-only policy does not depend on reference_hosts: its scope still works.
+	if !targetPol.AllowsDomain("target.example") {
+		t.Fatal("target policy was disabled by a reference_hosts read failure")
+	}
+	if targetPol.AllowsDomain("crt.sh") || targetPol.AllowsDomain("github.com") {
+		t.Fatal("target policy allowed a reference host after refresh failure")
 	}
 }
 
@@ -233,8 +245,133 @@ func TestRenderEgressDenialsReferenceHost(t *testing.T) {
 			t.Fatalf("block misses %q:\n%s", want, out)
 		}
 	}
-	if strings.Index(out, "approved_now") > strings.Index(out, "reference_host") ||
-		strings.Index(out, "reference_host") > strings.Index(out, "not_approved dns.google") {
-		t.Fatalf("ordering wrong:\n%s", out)
+	// Reference hosts are appended after approval/unresolved/pending buckets so
+	// they cannot displace approval-needed hosts from the planner's line cap.
+	iA := strings.Index(out, "approved_now www.example.co.th")
+	iP := strings.Index(out, "not_approved dns.google")
+	iR := strings.Index(out, "reference_host github.com")
+	if iA < 0 || iP < 0 || iR < 0 || !(iA < iP && iP < iR) {
+		t.Fatalf("ordering wrong (approved=%d pending=%d reference=%d):\n%s", iA, iP, iR, out)
+	}
+}
+
+func TestRenderEgressDenialsReferenceHostUnresolvedAndCap(t *testing.T) {
+	env := newDataEnvelope()
+	out := renderEgressDenials([]EgressDeniedHost{
+		{Host: "ref-dns.example", LastDeny: "2026-12-11T02:12:00Z", Reference: true, Unresolved: true},
+		{Host: "pending.example", LastDeny: "2026-12-11T02:11:00Z"},
+	}, env)
+	if !strings.Contains(out, "no_dns_address ref-dns.example") {
+		t.Fatalf("DNS-failure label lost for reference host:\n%s", out)
+	}
+	if strings.Contains(out, "reference_host ref-dns.example") {
+		t.Fatalf("unresolved reference host was labelled reachable:\n%s", out)
+	}
+	for _, want := range []string{"reference host: look-ups only, not a target", "no public A/AAAA record"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+
+	var hosts []EgressDeniedHost
+	for i := 0; i < plannerMaxEgressDenials; i++ {
+		hosts = append(hosts, EgressDeniedHost{Host: fmt.Sprintf("ref%d.example", i), LastDeny: "t", Reference: true})
+	}
+	hosts = append(hosts, EgressDeniedHost{Host: "pending.example", LastDeny: "t"})
+	out = renderEgressDenials(hosts, env)
+	if !strings.Contains(out, "not_approved pending.example") {
+		t.Fatalf("pending host displaced by reference hosts:\n%s", out)
+	}
+	if strings.Index(out, "not_approved pending.example") > strings.Index(out, "reference_host ref0.example") {
+		t.Fatalf("pending host must precede reference hosts:\n%s", out)
+	}
+	if !strings.Contains(out, "(+1 more)") {
+		t.Fatalf("missing overflow line after cap:\n%s", out)
+	}
+}
+
+type referenceDialStub struct {
+	reqs []sandbox.EgressDialRequest
+	h    sandbox.HealthResponse
+}
+
+func (r *referenceDialStub) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	return sandbox.ExecResponse{}, nil
+}
+func (r *referenceDialStub) CancelExec(context.Context, string, string) error { return nil }
+func (r *referenceDialStub) EnsureEgressDial(_ context.Context, _ string, req sandbox.EgressDialRequest) (sandbox.EgressDialResponse, error) {
+	r.reqs = append(r.reqs, req)
+	return sandbox.EgressDialResponse{Addr: "127.0.0.1:3130", Token: strings.Repeat("a", 32)}, nil
+}
+func (r *referenceDialStub) Health(context.Context) (sandbox.HealthResponse, error) {
+	return r.h, nil
+}
+
+func TestResolveEgressDialCarriesReferenceHostsOnlyWhenEnabled(t *testing.T) {
+	runner := &referenceDialStub{}
+	ex := &SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner}
+	info := SandboxRunInfo{TaskID: "task-plain", ScopeDomains: []string{"target.example"}, ReferenceHosts: []string{"github.com"}}
+	if _, err := ex.resolveEgressDial(context.Background(), info, false); err != nil {
+		t.Fatalf("resolve plain: %v", err)
+	}
+	info.TaskID = "task-ref"
+	if _, err := ex.resolveEgressDial(withReferenceHostsDial(context.Background()), info, false); err != nil {
+		t.Fatalf("resolve reference: %v", err)
+	}
+	if len(runner.reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(runner.reqs))
+	}
+	if len(runner.reqs[0].ReferenceHosts) != 0 {
+		t.Fatalf("target-only dial sent reference hosts: %v", runner.reqs[0].ReferenceHosts)
+	}
+	if len(runner.reqs[1].ReferenceHosts) != 1 || runner.reqs[1].ReferenceHosts[0] != "github.com" {
+		t.Fatalf("reference-enabled dial ReferenceHosts = %v, want [github.com]", runner.reqs[1].ReferenceHosts)
+	}
+	if egressDialPolicyFingerprint(runner.reqs[0]) == egressDialPolicyFingerprint(runner.reqs[1]) {
+		t.Fatal("reference_hosts did not change the egress dial policy fingerprint")
+	}
+}
+
+func TestSandboxPoliciesMarkReferenceHostsProvenance(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
+		TaskID: "7", ScopeDomains: []string{"target.example"}, ReferenceHosts: []string{"github.com"},
+	})
+	if !SandboxEgressPolicy(ctx).ReferenceHostsEnabled() {
+		t.Fatal("SandboxEgressPolicy not marked reference-enabled")
+	}
+	if SandboxTargetEgressPolicy(ctx).ReferenceHostsEnabled() {
+		t.Fatal("SandboxTargetEgressPolicy marked reference-enabled")
+	}
+}
+
+func TestNetworkAccessDropsPrivateScopeCIDRsBeforeReferenceHosts(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	runner := &referenceDialStub{h: sandbox.HealthResponse{OK: true, NeverCIDRs: []string{"127.0.0.0/8"}, DropPrivateScopeCIDRs: true}}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+	if !SandboxDropsPrivateScopeCIDRs(t.Context()) {
+		t.Fatal("DropPrivateScopeCIDRs health flag not propagated")
+	}
+	noRules := func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil }
+	info := SandboxRunInfo{
+		TaskID:             "7",
+		ScopeCIDRs:         []string{"10.0.0.0/24"},
+		ReferenceHosts:     []string{"github.com"},
+		NetworkAccessRules: noRules,
+	}
+	store := &networkScopeRecorder{}
+	in, _ := json.Marshal(map[string]string{"host": "github.com", "reason": "references"})
+	res, err := declareNetworkAccess(WithSandboxRunInfo(t.Context(), info), 7, store, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Flatten(), `"status":"approval_pending"`) || strings.Contains(res.Flatten(), `"status":"reference_host"`) {
+		t.Fatalf("private CIDR dropped by runner still reported reference host: %s", res.Flatten())
+	}
+	pol := SandboxEgressPolicy(WithSandboxRunInfo(t.Context(), info))
+	if pol.AllowsDomain("github.com") {
+		t.Fatal("panel policy allowed reference host on a CIDR the runner drops")
 	}
 }
