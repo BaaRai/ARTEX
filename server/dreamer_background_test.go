@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -344,9 +346,20 @@ func TestDreamerStrictGatewayRejectsThinkingField(t *testing.T) {
 			if err != nil || claim == nil {
 				t.Fatal(claim, err)
 			}
+			var logBuf bytes.Buffer
+			oldLog := log.Writer()
+			log.SetOutput(&logBuf)
+			defer log.SetOutput(oldLog)
 			s.runDreamerPass(ctx, task, *claim, nil)
+			log.SetOutput(oldLog)
 			if rejected.Load() != 1 || accepted.Load() != 1 {
 				t.Fatalf("strict gateway requests: rejected=%d accepted=%d", rejected.Load(), accepted.Load())
+			}
+			summary := logBuf.String()
+			for _, want := range []string{"outcome=published", "failure=none", "fallback=true", "1:provider_rejected/", "2:ok/end_turn/"} {
+				if !strings.Contains(summary, want) {
+					t.Fatalf("strict gateway diagnostic summary missing %q: %s", want, summary)
+				}
 			}
 			batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
 			if err != nil || len(batches) != 1 {
@@ -404,9 +417,26 @@ func TestDreamerStrictGatewayFallbackFailure(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatal(claim, err)
 	}
+	var logBuf bytes.Buffer
+	oldLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLog)
 	s.runDreamerPass(ctx, task, *claim, nil)
+	log.SetOutput(oldLog)
 	if rejected.Load() != 1 || fallback.Load() != 1 {
 		t.Fatalf("fallback failure requests: rejected=%d fallback=%d", rejected.Load(), fallback.Load())
+	}
+	fallbackLogs := logBuf.String()
+	if !strings.Contains(fallbackLogs, "fallback=true") ||
+		!strings.Contains(fallbackLogs, "provider_rejected") ||
+		!strings.Contains(fallbackLogs, "provider_transport") ||
+		!strings.Contains(fallbackLogs, "outcome=reflection_failed") {
+		t.Fatalf("fallback diagnostic summary missing expected fields: %s", fallbackLogs)
+	}
+	for _, forbidden := range []string{"unknown field", "backend unavailable"} {
+		if strings.Contains(fallbackLogs, forbidden) {
+			t.Fatalf("fallback diagnostic log leaked %q: %s", forbidden, fallbackLogs)
+		}
 	}
 	batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
 	if err != nil || len(batches) != 0 {

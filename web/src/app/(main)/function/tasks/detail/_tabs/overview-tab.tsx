@@ -46,7 +46,13 @@ import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
 import { usePendingVariables } from "@/lib/query/use-pending";
-import { scopeAddTarget } from "@/lib/scope-approval";
+import {
+  formatScopeRowLabel,
+  parseScopePort,
+  scopeAddTarget,
+  scopeKindSupportsPort,
+  splitScopeValuePort,
+} from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -81,17 +87,36 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+function explicitScopePort(kind: TaskScopeRow["kind"], value: string, portInput: string): number {
+  if (!scopeKindSupportsPort(kind)) return 0;
+  const invalid = () => new Error(t("Port must be 1–65535 (or http/https)."));
+  let explicit = 0;
+  const trimmed = portInput.trim();
+  if (trimmed) {
+    const parsed = parseScopePort(trimmed);
+    if (parsed === null) throw invalid();
+    explicit = parsed;
+  }
+  const split = splitScopeValuePort(kind, value);
+  if (!split.ok && split.reason === "invalid_port") throw invalid();
+  if (split.ok && split.port > 0 && explicit > 0 && split.port !== explicit) {
+    throw new Error(
+      t("Value port ({inline}) conflicts with port field ({explicit}).", { inline: split.port, explicit }),
+    );
+  }
+  return explicit;
+}
+
 // Cache hit rate = cache read / input (InputTokens already includes the cache_read subset, so the ratio is 0–100%).
 function cacheHitRate(cacheRead: number, input: number): string {
   if (input <= 0) return "—";
   return Math.round((cacheRead / input) * 100) + "%";
 }
 
-// Display value of one test-scope row: domain / CIDR / company.
+// Display value of one test-scope row: domain / CIDR / company (with :port when pinned).
 function scopeValue(row: TaskScopeRow): string {
-  if (row.value) return row.value;
-  if (row.domain) return row.domain;
-  if (row.net) return row.net;
+  const formatted = formatScopeRowLabel(row);
+  if (formatted) return formatted;
   if (row.company_id) return row.company_name?.trim() ? row.company_name : t("Company #{id}", { id: row.company_id });
   return "—";
 }
@@ -150,7 +175,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { rerunning } = state;
   const { cell: waiveCell, reason: waiveReason } = state.frontierWaive;
-  const { kind: scopeKind, value: scopeValueInput } = state.scope.form;
+  const { kind: scopeKind, value: scopeValueInput, port: scopePortInput } = state.scope.form;
+  const scopePortAllowed = scopeKindSupportsPort(scopeKind);
   const { text: goalText, vulnclass: goalVuln } = state.goals.form;
   const { id: editingGoalId, text: editText, vulnclass: editVuln } = state.goals.editor;
   // Inline operator-waiver form for a single goal (see waiveGoal below).
@@ -339,13 +365,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const scopeAdd = useMutation({
-    mutationFn: async (v: { task: string; kind: typeof scopeKind; value: string }) => {
+    mutationFn: async (v: { task: string; kind: typeof scopeKind; value: string; port: string }) => {
+      const explicitPort = explicitScopePort(v.kind, v.value, v.port);
       // Read scope first: the banner may have approved a host since this tab
       // loaded, and reusing a stale row would create a second grant because the
-      // server's conflict key includes kind.
+      // server's conflict key includes kind and port.
       const current = (await api.taskScope(v.task)).scope;
-      const target = scopeAddTarget(v.kind, v.value, current, v.task);
-      return api.addTaskScope(v.task, target.kind, target.value);
+      const target = scopeAddTarget(v.kind, v.value, current, v.task, explicitPort || undefined);
+      return api.addTaskScope(v.task, target.kind, target.value, undefined, target.port);
     },
     onSuccess: (_, v) => {
       if (v.task === taskId) dispatch({ type: "scopeAdded" });
@@ -358,7 +385,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const addScope = () => {
     const value = scopeValueInput.trim();
     if (!value) return;
-    scopeAdd.mutate({ task: taskId, kind: scopeKind, value });
+    scopeAdd.mutate({ task: taskId, kind: scopeKind, value, port: scopePortInput });
   };
 
   const removeScope = (row: TaskScopeRow) => {
@@ -1086,6 +1113,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             >
               <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
               <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
+              <NativeSelectOption value="exact_host">{t("Exact host")}</NativeSelectOption>
               <NativeSelectOption value="ip">IP</NativeSelectOption>
               <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
               <NativeSelectOption value="icp">ICP</NativeSelectOption>
@@ -1093,17 +1121,17 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
             </NativeSelect>
             <Input
-              className="h-7 w-56 text-sm"
+              className="h-7 w-60 text-sm"
               placeholder={
                 scopeKind === "company"
                   ? t("Company name or id")
                   : scopeKind === "ip" || scopeKind === "cidr"
-                    ? t("e.g. 10.0.0.1 or 10.0.0.0/24")
+                    ? t("e.g. 10.0.0.1:8080 or 10.0.0.0/24:443")
                     : scopeKind === "icp"
                       ? t("e.g. Beijing ICP No.12345678-1")
                       : scopeKind === "keyword"
                         ? t("e.g. a company-name keyword")
-                        : t("e.g. example.com")
+                        : t("e.g. example.com or example.com:8443")
               }
               value={scopeValueInput}
               onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
@@ -1112,6 +1140,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               }}
               disabled={scopeBusy}
             />
+            {scopePortAllowed ? (
+              <Input
+                className="h-7 w-28 text-sm"
+                inputMode="numeric"
+                aria-label={t("Port (optional)")}
+                placeholder={t("Port (optional)")}
+                value={scopePortInput}
+                onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { port: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addScope();
+                }}
+                disabled={scopeBusy}
+              />
+            ) : null}
             <Button
               size="sm"
               variant="outline"
@@ -1132,6 +1174,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     {SCOPE_KIND_LABELS[row.kind] ?? row.kind}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
+                  {row.port && row.port > 0 ? (
+                    <Badge variant="outline" className="shrink-0 font-mono text-xs">
+                      {t("Port {port}", { port: row.port })}
+                    </Badge>
+                  ) : null}
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
                   {row.task_id.toString() === taskId ? (
                     <Button
@@ -1334,8 +1381,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 }
 
 function egressDecisionVariant(decision: string) {
-  if (decision === "deny") return "destructive" as const;
-  if (decision === "error") return "secondary" as const;
+  if (decision === "deny" || decision.startsWith("deny_")) return "destructive" as const;
+  if (decision === "error" || decision === "resolve_failed") return "secondary" as const;
   return "default" as const;
 }
 
