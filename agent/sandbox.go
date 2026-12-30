@@ -808,6 +808,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeDomains:        info.ScopeDomains,
 		ScopeCIDRs:          info.ScopeCIDRs,
 		DenyRules:           info.DenyRules,
+		Tunnels:             meta.tunnels,
 		Capture:             capCfg,
 		WorkerMemoryProfile: sandbox.WireWorkerMemoryProfile(info.WorkerMemoryProfile),
 	}

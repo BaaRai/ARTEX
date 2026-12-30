@@ -691,8 +691,8 @@ func lockExplorationGraphMutation(ctx context.Context, tx *sql.Tx, explorationID
 // CancelIntent physically deletes an intent plus all exclusively-owned
 // descendant nodes "supported only by that intent" — nodes reachable downward
 // from the intent along yields/derived_from whose every parent (the source of
-// every edge pointing at them) falls inside the deletion set. Goals and origin
-// facts are never deleted; shared nodes still referenced by intents/digests
+// every edge pointing at them) falls inside the deletion set. Goals, origin
+// facts and registered tunnels are never deleted; shared nodes still referenced by intents/digests
 // outside the deletion set are kept, so other branches are not broken and no
 // dangling links appear. Each deleted intent gets a token rollup first (to
 // preserve irreversible metering) and then has its activity and side sessions
@@ -736,7 +736,10 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	reReported := map[[2]int64]bool{}
 	parentsOf := map[int64][]int64{} // dst -> src of every edge pointing at it (any rel, including covers: members covered by a digest thus have a digest parent and are kept)
 	downOf := map[int64][]int64{}    // src -> downward neighbors along yields/derived_from
-	rows, err := tx.Query(`SELECT 0 AS row_kind, id, 0::bigint AS dst_id, kind, state, COALESCE(origin,''),
+	// A registered tunnel counts as an origin fact here: the egress proxy routes into it
+	// until remove_pivot takes it off the list.
+	rows, err := tx.Query(`SELECT 0 AS row_kind, id, 0::bigint AS dst_id, kind,
+		CASE WHEN kind='fact' AND state='confirmed' AND payload->>'subtype'='`+FactSubtypeNetworkPivot+`' THEN '`+StateOrigin+`' ELSE state END, COALESCE(origin,''),
 		COALESCE(CASE WHEN kind='intent' AND origin='`+OriginTournament+`' AND jsonb_typeof(payload->'branch_reported_findings')='array'
 			THEN payload->>'branch_reported_findings' END, '')
 		FROM exploration_nodes WHERE exploration_id=$1

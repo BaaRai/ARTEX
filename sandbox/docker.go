@@ -199,6 +199,8 @@ type taskContainers struct {
 	proxyAddr        string
 	proxyCaptureAddr string
 	proxyStarted     int64
+	// tunnelMu serializes the changes of TunnelsFile. No other lock is taken under it.
+	tunnelMu sync.Mutex
 }
 
 // setProxyAddr records an inspect of the proxy, after retireProxyAddr. The
@@ -2463,6 +2465,15 @@ func (b *DockerBackend) EnsureEgressDial(ctx context.Context, taskID string, req
 	if err := b.ensureProxyLocked(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, sh, extraHostsHash, true); err != nil {
 		return EgressDialResponse{}, err
 	}
+	// A panel dial needs no worker. Without one the tunnels open nothing: the last address
+	// of the worker can be the one of another container of the task by now.
+	err = b.syncTunnels(ctx, tc, tc.workerID, nil)
+	if err != nil && ctx.Err() == nil {
+		err = b.syncTunnels(ctx, tc, "", nil)
+	}
+	if err != nil {
+		return EgressDialResponse{}, err
+	}
 	captureIP := tc.getProxyCaptureAddr()
 	if captureIP == "" {
 		captureIP, _ = b.containerAddr(ctx, tc.proxyID, b.cfg.CaptureNet)
@@ -2618,6 +2629,21 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		},
 	}
 
+	syncTunnels := func(list *[]Tunnel) error {
+		err := b.syncTunnels(ctx, tc, workerID, list)
+		if err != nil {
+			// A worker that another command removed meanwhile has no address: that is
+			// not a failure of the runner, which would pause the task.
+			if gone := admit.check(); gone != nil {
+				return gone
+			}
+		}
+		return err
+	}
+	if err := syncTunnels(nil); err != nil {
+		return ExecResponse{}, err
+	}
+
 	// The worker always asks for a policy; MCP containers below pass "" instead,
 	// which keeps the argv an administrator's older MCP image was built for.
 	replaced := false
@@ -2635,6 +2661,12 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 	resp.ProxyRevision = tc.proxyStarted
 	tc.proxyMu.Unlock()
+	if err == nil && req.Tunnels != nil {
+		// Not before the end of the command: when a pause or a stop cuts the call off, the
+		// egress proxy keeps the list that the ledger of the panel still has.
+		err = syncTunnels(req.Tunnels)
+		resp.TunnelsRouted = err == nil
+	}
 	if err != nil && replaced && ctx.Err() == nil {
 		// This command did not fail on its own and the runner is not broken:
 		// the cleanup of another command had already removed the worker.

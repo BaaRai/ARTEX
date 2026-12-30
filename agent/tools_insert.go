@@ -935,6 +935,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		// the tunnels of the task into networks without a direct route (pivot_tools.go).
+		t.registerPivot(), t.listPivots(), t.removePivot(),
 		// py_exec: a Python interpreter that keeps its state between calls (py_exec.go).
 		t.pyExec(),
 		// The following tools are still [not given] to workers, reserved for

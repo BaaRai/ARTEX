@@ -238,6 +238,10 @@ func platformRecordTools() map[string]bool {
 			out[name] = true
 		}
 	}
+	// These keep the list of tunnels: they record nothing about a target.
+	for _, name := range []string{"register_pivot", "list_pivots", "remove_pivot"} {
+		delete(out, name)
+	}
 	return out
 }
 
