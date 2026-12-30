@@ -135,8 +135,10 @@ func (r *Recorder) WithPromptBudgetDedup(d *PromptBudgetDedup) *Recorder {
 
 // maybeWarnPromptBudget logs the first-turn prompt-budget warning for a call
 // that is about to go out. A first turn is a worker/planner call whose
-// history holds no assistant message yet. Each session warns at most once,
-// so planner rounds and sibling workers do not repeat the same line.
+// history holds no assistant message yet. Deduplication is bounded to the
+// most recent 1,024 warned sessions per role (promptBudgetSeenCap), so
+// planner rounds and sibling workers do not repeat the same line — but a
+// session evicted from that set may warn again.
 func (r *Recorder) maybeWarnPromptBudget(c *recordedCall) {
 	if !promptBudgetWarnEnabled() || r.contextWindowK <= 0 {
 		return
