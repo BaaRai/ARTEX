@@ -660,6 +660,7 @@ type machoSpec struct {
 	signed   bool
 	second   bool // another code directory, without flags
 	plist    string
+	der      []byte // CSSLOT_DER_ENTITLEMENTS (0xfade7172)
 	data     []byte
 }
 
@@ -683,6 +684,9 @@ func (s machoSpec) signature() []byte {
 	}
 	if s.plist != "" {
 		blobs = append(blobs, machoBlob(0xfade7171, []byte(s.plist)))
+	}
+	if s.der != nil {
+		blobs = append(blobs, machoBlob(0xfade7172, s.der))
 	}
 	index := be.AppendUint32(nil, uint32(len(blobs)))
 	var body []byte

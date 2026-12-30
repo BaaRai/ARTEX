@@ -147,20 +147,110 @@ func TestMachOEntitlements(t *testing.T) {
 	if want := []string{"app.off", "app.on=true", "groups", "nested", "z.last"}; !slices.Equal(im.Entitlements, want) {
 		t.Errorf("got %q, want %q", im.Entitlements, want)
 	}
+	const runtime = 0x10000
 	for name, list := range map[string]string{
-		"deep":   plist("<key>a</key>" + strings.Repeat("<array>", 5000) + strings.Repeat("</array>", 5000)),
-		"cut":    "<plist><dict><key>a</key",
-		"entity": plist("<key>&unknown;</key><true/>"),
-		"large":  plist(strings.Repeat(" ", maxMachO)),
+		"deep":             plist("<key>a</key>" + strings.Repeat("<array>", 5000) + strings.Repeat("</array>", 5000)),
+		"cut":              "<plist><dict><key>a</key",
+		"entity":           plist("<key>&unknown;</key><true/>"),
+		"nested-key":       plist("<key>com.apple.security.cs.disable-library-<string>validation</string></key><true/>"),
+		"consecutive-keys": plist("<key>com.example.a</key><key>com.example.b</key><true/>"),
+		"trailing-key":     plist("<key>com.example.a</key><true/><key>com.example.dangling</key>"),
+		"large":            plist(strings.Repeat(" ", maxMachO)),
+		"empty":            " ",
 	} {
-		s, _ := read(t, machoSpec{signed: true, plist: list}.build())
+		s, im := read(t, machoSpec{signed: true, csFlags: runtime, plist: list}.build())
 		if !slices.Equal(s.Warnings, []string{"could not read: entitlements"}) {
 			t.Errorf("%s: warnings %q", name, s.Warnings)
 		}
+		for _, check := range []string{"safe_entitlements", "library_validation"} {
+			if got := state(t, im, check); got.State != Unknown {
+				t.Errorf("%s: %s got %s (%s), want %s", name, check, got.State, got.Detail, Unknown)
+			}
+		}
 	}
-	s, im = read(t, machoSpec{signed: true, plist: plist(strings.Repeat("<key>k</key><true/>", maxListed+1))}.build())
+
+	// Unread trailing XML must not hide a weakening entitlement parsed before the error.
+	s, im = read(t, machoSpec{signed: true, csFlags: runtime,
+		plist: `<plist version="1.0"><dict><key>com.apple.security.cs.disable-library-validation</key><true/><key>cut`}.build())
+	if !slices.Equal(s.Warnings, []string{"could not read: entitlements"}) {
+		t.Errorf("partial cut: warnings %q", s.Warnings)
+	}
+	for _, check := range []string{"safe_entitlements", "library_validation"} {
+		if got := state(t, im, check); got.State != Absent {
+			t.Errorf("partial cut: %s got %s (%s), want %s", check, got.State, got.Detail, Absent)
+		}
+	}
+
+	// Truncating the displayed list at maxListed must neither mutate the last
+	// false entitlement into =true nor hide weakening entitlements past the cap.
+	var sb strings.Builder
+	for i := range maxListed - 1 {
+		fmt.Fprintf(&sb, "<key>com.example.k%03d</key><false/>", i)
+	}
+	sb.WriteString("<key>com.apple.security.cs.allow-jit</key><false/>")
+	sb.WriteString("<key>com.example.extra</key><true/>")
+	s, im = read(t, machoSpec{signed: true, csFlags: runtime, plist: plist(sb.String())}.build())
+	noWarnExcept := len(s.Warnings) == 0 && slices.Equal(s.Truncated, []string{"entitlements"})
+	if len(im.Entitlements) != maxListed || !noWarnExcept {
+		t.Errorf("false at cap: %d entitlements, warnings %q, truncated %q", len(im.Entitlements), s.Warnings, s.Truncated)
+	}
+	if slices.Contains(im.Entitlements, "com.apple.security.cs.allow-jit=true") {
+		t.Errorf("false entitlement at cap was mutated to =true")
+	}
+	if got := state(t, im, "safe_entitlements"); got.State != Present {
+		t.Errorf("false at cap: safe_entitlements got %s (%s), want %s", got.State, got.Detail, Present)
+	}
+
+	sb.Reset()
+	for i := range maxListed {
+		fmt.Fprintf(&sb, "<key>com.example.k%03d</key><true/>", i)
+	}
+	sb.WriteString("<key>com.apple.security.cs.disable-library-validation</key><true/>")
+	sb.WriteString("<key>com.apple.security.get-task-allow</key><true/>")
+	s, im = read(t, machoSpec{signed: true, csFlags: runtime, plist: plist(sb.String())}.build())
 	if len(im.Entitlements) != maxListed || !slices.Equal(s.Truncated, []string{"entitlements"}) {
-		t.Errorf("%d entitlements, truncated %q", len(im.Entitlements), s.Truncated)
+		t.Errorf("weakening past cap: %d entitlements, truncated %q", len(im.Entitlements), s.Truncated)
+	}
+	if got := state(t, im, "library_validation"); got.State != Absent {
+		t.Errorf("weakening past cap: library_validation got %s (%s), want %s", got.State, got.Detail, Absent)
+	}
+	if got := state(t, im, "safe_entitlements"); got.State != Absent ||
+		!strings.Contains(got.Detail, "com.apple.security.cs.disable-library-validation") ||
+		!strings.Contains(got.Detail, "com.apple.security.get-task-allow") {
+		t.Errorf("weakening past cap: safe_entitlements got %s (%s)", got.State, got.Detail)
+	}
+
+	// DER-only entitlements cannot be checked here and must fail closed as unknown;
+	// a DER blob alongside a readable XML plist keeps normal results without warnings.
+	s, im = read(t, machoSpec{signed: true, csFlags: runtime, der: []byte{0x30, 0x00}}.build())
+	if !slices.Equal(s.Warnings, []string{"could not read: entitlements"}) {
+		t.Errorf("der-only: warnings %q", s.Warnings)
+	}
+	for _, check := range []string{"safe_entitlements", "library_validation"} {
+		if got := state(t, im, check); got.State != Unknown {
+			t.Errorf("der-only: %s got %s (%s), want %s", check, got.State, got.Detail, Unknown)
+		}
+	}
+	s, im = read(t, machoSpec{signed: true, csFlags: runtime, plist: plist("<key>com.example.ok</key><true/>"), der: []byte{0x30, 0x00}}.build())
+	noWarnings(t, s)
+	for _, check := range []string{"safe_entitlements", "library_validation"} {
+		if got := state(t, im, check); got.State != Present {
+			t.Errorf("xml+der: %s got %s (%s), want %s", check, got.State, got.Detail, Present)
+		}
+	}
+
+	// A damaged entitlements slot in an otherwise readable SuperBlob must not report Present.
+	damaged := machoSpec{signed: true, csFlags: runtime, plist: plist("<key>com.apple.security.get-task-allow</key><true/>")}.build()
+	at := bytes.Index(damaged, []byte{0xfa, 0xde, 0x71, 0x71})
+	binary.BigEndian.PutUint32(damaged[at+4:], 0xffffffff)
+	s, im = read(t, damaged)
+	if !slices.Contains(s.Warnings, "could not read: code signature") {
+		t.Errorf("damaged slot: warnings %q", s.Warnings)
+	}
+	for _, check := range []string{"safe_entitlements", "library_validation"} {
+		if got := state(t, im, check); got.State != Unknown {
+			t.Errorf("damaged slot: %s got %s (%s), want %s", check, got.State, got.Detail, Unknown)
+		}
 	}
 }
 
