@@ -2787,7 +2787,13 @@ var (
 	reLineJoin   = regexp.MustCompile(`^(?:/\S*)?[ \t]*\r?\n[ \t]*(?:\*\.)?$`)
 	reBullet     = regexp.MustCompile(`^[ \t]*(?:[-*•]|\d{1,3}[.)])[ \t]*$`)
 	// reAndJoin matches a list that goes on with "and".
-	reAndJoin = regexp.MustCompile(`(?i)(?:\b(?:and|or)\b|&)[ \t]*$`)
+	reAndJoin   = regexp.MustCompile(`(?i)(?:\b(?:and|or)\b|&)[ \t]*$`)
+	reItemStart = regexp.MustCompile(`^[ \t]*(?:[-•]|\*[ \t]|\d{1,3}[.)][ \t])`)
+	// reExclusionTitle matches a line that is a heading of excluded names.
+	reExclusionTitle  = regexp.MustCompile(`(?i)^[^\p{L}\p{N}]*(?:(?:hosts?|systems?|domains?|sites?|รายการ|สิ่งที่|ระบบที่|โดเมนที่|เว็บที่)[ \t]*)?(?:(?:is|are|อยู่|ถือว่า|ให้)[ \t]*)?(?:exclu(?:ded|sions?)\b|out[ -]of[ -]scope\b|not in scope\b|do not test\b|นอก[ \t]*(?:ขอบเขต|scope)|ยกเว้น|ห้ามทดสอบ)[^\p{L}\p{N}]*$`)
+	reNothingExcluded = regexp.MustCompile(`(?i)\b(?:no|none|nothing)\b|ไม่มี`)
+	// reLimited matches what limits or excludes the name before it on its line.
+	reLimited = regexp.MustCompile(`(?i)\b(?:not|never|exclud\w*|skip|out[ -]of[ -]scope)\b|ไม่|นอก|ห้าม|ยกเว้น|ละเว้น|ข้าม`)
 	// reTestVerb matches text that ends by asking to test the next name.
 	reTestVerb = regexp.MustCompile(`(?i)\b(?:test|audit|assess|scan|pentest|check|review|targets?)(?:\s+(?:the|host|domain|site|url))*\s*:?\s*$`)
 	// reLocatedAt matches the text between a name and the URL it is served from:
@@ -3018,7 +3024,62 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 			h[i].unclear = !wanted[h[i].name]
 		}
 	}
+	h.excludeLists(text)
 	return h, masked
+}
+
+// excludeLists marks the names of a list below a line that excludes: a heading such
+// as "## Exclusions", or "Test a.example.com - out of scope", which speaks of that
+// name or of the list. A list has bullets, or names at the start of its lines.
+func (h hostMentions) excludeLists(text string) {
+	const bullet, name = 1, 2
+	last, next := 0, 0         // the kind of the line before; the first mention not yet read
+	title, out := false, false // the line before excludes what is below; so does the title of this list
+	blank := false
+	for start := 0; start < len(text); {
+		line, _, _ := strings.Cut(text[start:], "\n")
+		end := start + len(line)
+		first := next
+		for next < len(h) && h[next].start <= end {
+			next++
+		}
+		names, indent := h[first:next], len(line)-len(strings.TrimLeft(line, " \t"))
+		start = end + 1
+		if strings.TrimSpace(line) == "" {
+			blank = true
+			continue
+		}
+		kind := 0
+		if reItemStart.MatchString(line) {
+			kind = bullet
+		} else if len(names) > 0 && names[0].start == end-len(line)+indent {
+			kind = name
+		}
+		if kind != last {
+			out = title && kind != 0
+		}
+		out = out && !(blank && kind == name)
+		if out {
+			for i := range names {
+				if m := &names[i]; !m.asked() {
+					m.listed, m.negated, m.excluded = true, true, m.excluded || !m.path && m.page == nil
+				}
+			}
+		}
+		switch len(names) {
+		case 0:
+			title = kind == 0 && reExclusionTitle.MatchString(line) && !reNothingExcluded.MatchString(line)
+		case 1:
+			m := names[0]
+			behind := text[min(m.end, end):end] + "\n"
+			before := strings.TrimRight(text[end-len(line):m.start], " \t")
+			title = (strings.HasPrefix(text[m.start:], "http") || strings.HasSuffix(before, ":") || m.asked()) &&
+				(reExcludedBefore.MatchString(behind) || tiedExclusion(behind, false) > 0)
+		default:
+			title = false
+		}
+		last, blank = kind, false
+	}
 }
 
 // tiedExclusion returns the length of the exclusion at the start of gap, the text
@@ -3115,6 +3176,16 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 	if tested != "" && len(restricted) > 0 && restricted[0].url == "" && restricted[0].host != tested {
 		urls = urls[1:]
 	}
+	limited := func(behind string) bool { // "Target: a.example.com must not be tested"
+		if i := strings.IndexAny(behind, "\n;,.!?"); i >= 0 {
+			behind = behind[:i]
+		}
+		if firstTarget == len(text) || !reLimited.MatchString(behind) {
+			return false
+		}
+		u := mentions.at(firstTarget)
+		return u.asked() && !u.negated
+	}
 	add := func(list *[]seedTarget, c seedTarget, start, end int) {
 		m := mentions.at(start)
 		if skip(m, c) || passed && len(urls) == 0 && !m.asked() {
@@ -3128,7 +3199,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		}
 		*list = append(*list, c)
 		if start < min(namedAt, firstTarget) && !reProductName.MatchString(c.host) && reNamedTarget.MatchString(m.intro) &&
-			!reLocatedAt.MatchString(text[end:firstTarget]) {
+			!reLocatedAt.MatchString(text[end:firstTarget]) && !limited(text[end:firstTarget]) {
 			named, namedAt = &c, start
 		}
 	}

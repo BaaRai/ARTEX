@@ -863,3 +863,42 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 		}
 	}
 }
+
+// A list below a line that excludes is never the target, nor is a name that its
+// own line excludes put ahead of the URL.
+func TestListBelowExclusionIsNoTarget(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{"Test https://shop.example.com ถือว่า out of scope\n- docs.example.org", ""},
+		{"Target: shop.example.com - out of scope\n- docs.example.org", ""},
+		{"Target: shop.example.com is out of scope\n\n1. docs.example.org\n2. mail.example.org", ""},
+		{"https://shop.example.com = out of scope\n- docs.example.org\nReport in Thai", ""},
+		{"Website: shop.example.com เป็น out of scope\ndocs.example.org", ""},
+		{"## Exclusions\n- https://docs.example.org (third party)\n\n## Scope\n- https://shop.example.com", "shop.example.com"},
+		{"Not in scope:\nhttps://docs.example.org (third party)\nhttps://mail.example.org\n\nTest https://shop.example.com", "shop.example.com"},
+		{"Target: docs.example.org must not be tested\n\nTest https://shop.example.com", "shop.example.com"},
+		{"Target: docs.example.org ไม่อยู่ใน scope\n\nทดสอบ https://shop.example.com", "shop.example.com"},
+		// These keep their target.
+		{"Scope:\n- docs.example.org is out of scope\n- shop.example.com", "shop.example.com"},
+		{"docs.example.org is out of scope\n- shop.example.com", "shop.example.com"},
+		{"Nothing is out of scope:\n- https://shop.example.com", "shop.example.com"},
+		{"Out of scope: docs.example.org\n- https://shop.example.com", "shop.example.com"},
+	} {
+		for _, text := range []string{c.text, strings.ReplaceAll(c.text, "\n", "\r\n")} {
+			candidates := targetCandidates(text, nil, false)
+			got := ""
+			if len(candidates) > 0 {
+				got = candidates[0].host
+			}
+			if got != c.want {
+				t.Errorf("%q gives %q, want %q", text, got, c.want)
+			}
+			allow := []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "docs.example.org"}}
+			if !strings.Contains(text, "docs.example.org") || strings.HasPrefix(text, "Target: docs") {
+				continue
+			}
+			if got, _ := firstPermittedTarget(text, candidates, nil, allow); got.host == "docs.example.org" {
+				t.Errorf("%q with an allow rule for docs.example.org gives that host", text)
+			}
+		}
+	}
+}
