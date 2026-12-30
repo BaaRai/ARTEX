@@ -245,7 +245,7 @@ type gcpRule struct {
 	to      string   // the class that it reaches
 	open    string   // what the exports leave open each time
 	only    []string // counts only as part of one of these roles
-	with    []string // one of these has to be in the role as well
+	with    []string // one of these is needed as well, from this role or another one
 	instead []string // with one of these in the role, the rule adds nothing
 }
 
@@ -295,6 +295,28 @@ var gcpRules = slices.Concat([]gcpRule{
 	{perm: "container.clusterRoleBindings.create", with: []string{"container.clusterRoles.bind"}, to: gcpPods, instead: []string{"container.pods.create"},
 		kind: gcpKind("container.clusterRoleBindings.create", 2, "Bind any cluster role in the clusters of the project, also the one of an administrator.", "", "Leave the bindings to few administrators.")},
 }, gcpMakes())
+
+// gcpCompanions are the rules that ask for a second permission.
+var gcpCompanions = func() []*gcpRule {
+	var out []*gcpRule
+	for i := range gcpRules {
+		if gcpRules[i].with != nil {
+			out = append(out, &gcpRules[i])
+		}
+	}
+	return out
+}()
+
+// gcpReached has the classes that a rule reaches.
+var gcpReached = func() []string {
+	var out []string
+	for _, rule := range gcpRules {
+		if !slices.Contains(out, rule.to) {
+			out = append(out, rule.to)
+		}
+	}
+	return out
+}()
 
 // gcpMakes has a rule for each permission of gcpMakeRights.
 func gcpMakes() []gcpRule {

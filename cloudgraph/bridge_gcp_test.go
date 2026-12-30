@@ -486,6 +486,75 @@ func TestGKEBindingNeedsBind(t *testing.T) {
 	}
 }
 
+// A right that does not include another one does not hide it, whatever the order of the table.
+func TestGKEIndependentRights(t *testing.T) {
+	const exec, read, issue, start = "container.pods.exec", "container.secrets.get", "container.serviceAccounts.createToken", "container.pods.create"
+	to := map[string]string{
+		exec: kubeClassID(kubePods, ""), read: kubeClassID(kubeSecrets, ""), issue: kubeClassID(kubeAccounts, ""), start: kubeClassID(kubeStart, ""), "container.jobs.create": kubeClassID(kubeStart, ""),
+		"container.roleBindings.create + container.clusterRoles.bind": kubeClassID(kubeControl, ""), "container.clusterRoleBindings.create + container.clusterRoles.bind": kubeAdminOf,
+	}
+	for _, tt := range []struct {
+		name, perms, deny, condition string
+		want, wantNot                []string
+	}{
+		{name: "running and reading", perms: exec + " " + read, want: []string{exec, read}},
+		{name: "running alone", perms: exec, want: []string{exec}, wantNot: []string{read}},
+		{name: "tokens, running and reading", perms: read + " " + issue + " " + exec, want: []string{exec, read, issue}},
+		{name: "pods and reading", perms: start + " " + read, want: []string{start, read}},
+		{name: "running denied", perms: exec + " " + read, deny: "pods.exec", want: []string{read}, wantNot: []string{exec}},
+		{name: "reading denied", perms: exec + " " + read, deny: "secrets.get", want: []string{exec}, wantNot: []string{read}},
+		{name: "two ways to the same", perms: start + " container.jobs.create", want: []string{start}, wantNot: []string{"container.jobs.create"}},
+		{name: "two ways to the same, the first not certain", perms: start + " container.jobs.create", deny: "pods.create", condition: gcpTestTag, want: []string{"container.jobs.create"}},
+		{name: "the control of the cluster", perms: "container.clusterRoleBindings.create container.clusterRoles.bind " + exec + " " + read,
+			want: []string{"container.clusterRoleBindings.create + container.clusterRoles.bind"}, wantNot: []string{exec, read}},
+		{name: "the control of every namespace", perms: "container.roleBindings.create container.clusterRoles.bind " + exec + " " + read,
+			want: []string{"container.roleBindings.create + container.clusterRoles.bind"}, wantNot: []string{exec, read}},
+		{name: "the control of every namespace, not certain", perms: "container.roleBindings.create container.clusterRoles.bind " + exec + " " + read, deny: "roleBindings.create", condition: gcpTestTag,
+			want: []string{exec, read}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := gkeNew(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{"projects/demo-app/roles/some", gcpTestAna})})
+			a.c.put(kindGCPRole, "projects/demo-app/roles/some", gcpRole{Listed: true, Permissions: strings.Fields(tt.perms)})
+			if tt.deny != "" {
+				a.c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, gcpTestDenyAna, "container.googleapis.com/"+tt.deny, tt.condition))
+			}
+			// An administrator whose token is in a Secret that no pod mounts.
+			a.account("ops", "root")
+			a.grant("", "everything", "ServiceAccount:ops/root", kubeRules("*", "*", "*"))
+			a.put(kindKubeSecret, kubeSecret{Account: "root"}, "ops", "root-token")
+			g := bridged(t, a.c, gkeTestID, true)
+			edge := func(name string) string {
+				if !strings.Contains(name, "+") {
+					name += " in the cluster"
+				}
+				return name
+			}
+			for _, name := range tt.want {
+				checkBridge(t, g, bridgeWant{gcpTestAnaID, edge(name), to[name], gkeCertain})
+			}
+			for _, name := range tt.wantNot {
+				checkBridge(t, g, bridgeWant{gcpTestAnaID, edge(name), to[name], ""})
+			}
+			if slices.Contains(tt.want, read) && !reaches(g, gcpTestAnaID, kubeAdminOf) {
+				t.Error("the token in the Secret is not reached")
+			}
+		})
+	}
+}
+
+// The right to bind may come from a group as well, or the group has the other one.
+func TestGKEBindingOfGroup(t *testing.T) {
+	const bind = "container.clusterRoleBindings.create + container.clusterRoles.bind"
+	for _, roles := range [][2]string{{"create", "bind"}, {"bind", "create"}} {
+		a := gkeNew(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{"projects/demo-app/roles/" + roles[0], gcpTestAna}, []string{"projects/demo-app/roles/" + roles[1], "group:dev@corp.example"})})
+		a.c.put(kindGCPRole, "projects/demo-app/roles/create", gcpRole{Listed: true, Permissions: []string{"container.clusterRoleBindings.create"}})
+		a.c.put(kindGCPRole, "projects/demo-app/roles/bind", gcpRole{Listed: true, Permissions: []string{"container.clusterRoles.bind"}})
+		a.c.put(kindGCPGroup, "dev@corp.example", gcpGroup{Members: []string{gcpTestAna}})
+		g := bridged(t, a.c, gkeTestID, true)
+		checkBridge(t, g, bridgeWant{gcpTestAnaID, bind, kubeAdminOf, gkeCertain}, bridgeWant{"gcp:group:dev@corp.example", bind, kubeAdminOf, ""})
+	}
+}
+
 // A way that is only conditional does not hide the next one.
 func TestGKENextWay(t *testing.T) {
 	for _, deny := range []string{"clusterRoleBindings.create", "clusterRoles.bind"} {

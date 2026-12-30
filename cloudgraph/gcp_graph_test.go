@@ -472,6 +472,8 @@ func TestGCPAttaches(t *testing.T) {
 		{gcpTestProject, "projects/side", gcpTestAll, "conditional"},
 		{"serviceAccounts/ops@side.iam.gserviceaccount.com", "projects/side", side, "static_snapshot"},
 		{"serviceAccounts/old@demo-app.iam.gserviceaccount.com", gcpTestProject, "gcp:serviceAccount:old@demo-app.iam.gserviceaccount.com", ""},
+		{gcpTestSA, gcpTestSA, gcpTestRobotID, ""}, // an account has no services
+		{gcpTestProject, gcpTestSA, gcpTestAll, ""},
 	} {
 		if got := related(graph(run, tt.act, tt.deploy), gcpTestAnaID, name, tt.to); got != tt.want {
 			t.Errorf("actAs on %s, deploy on %s: %q to %s, want %q", tt.act, tt.deploy, got, tt.to, tt.want)
@@ -683,6 +685,15 @@ func TestGCPDenyBelow(t *testing.T) {
 		t.Error("signing is left when tokens are denied")
 	}
 
+	// Each part names its own tag.
+	c = gcpWith(t, map[string]gcpPolicy{"folders/1": gcpAccess([]string{"roles/iam.workloadIdentityUser", gcpTestAna})})
+	for name, on := range map[string]string{"above": "folders/1", "guard": gcpTestProject} {
+		c.put(kindGCPDeny, "policies/x/denypolicies/"+name, gcpDenyOf(on, gcpTestDenyAna, "serviceAccounts.*", gcpTestTag))
+	}
+	if g := graphOf(t, c); !strings.Contains(strings.Join(edgeList(g), "\n"), "["+gcpToken+"] "+gcpTestAll+" (conditional): deny policy guard on") || related(g, gcpTestAnaID, gcpToken, "gcp:accounts:projects/side") != "conditional" {
+		t.Errorf("two denies that depend on tags: %q", edgeList(g))
+	}
+
 	// Pairs: a deny of either half takes the edge away.
 	for _, perm := range []string{"iam.googleapis.com/serviceAccounts.actAs", "run.googleapis.com/services.*"} {
 		c := gcpWith(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{"roles/iam.serviceAccountUser", gcpTestAna}, []string{"roles/run.developer", gcpTestAna})})
@@ -789,6 +800,518 @@ func TestGCPDelegation(t *testing.T) {
 	c.put(kindGCPPolicy, app, gcpAccess([]string{"roles/iam.serviceAccountTokenCreator", gcpTestRobot, gcpTestPast}))
 	if g := graphOf(t, c); reaches(g, gcpTestAnaID, "gcp:serviceAccount:app@demo-app.iam.gserviceaccount.com") {
 		t.Error("a delegation over a grant that has expired")
+	}
+}
+
+// gcpDenyOf is a deny policy on one resource for ana, of permissions of iam.googleapis.com or with the service in front.
+func gcpDenyOf(on, who, perms, condition string) gcpDeny {
+	d := gcpTestDeny(who, "", "", "")
+	d.Resource, d.Rules[0].Condition = on, condition
+	for _, perm := range strings.Fields(perms) {
+		if !strings.Contains(perm, "/") {
+			perm = "iam.googleapis.com/" + perm
+		}
+		d.Rules[0].Permissions = append(d.Rules[0].Permissions, perm)
+	}
+	return d
+}
+
+const (
+	gcpTestDenyAna   = "principal://goog/subject/ana@corp.example"
+	gcpTestDenyRobot = "principal://iam.googleapis.com/projects/-/serviceAccounts/" + gcpTestDeploy
+)
+
+// gcpWant is an edge of one kind that has to be there with this status, or "" for none.
+type gcpWant struct{ to, status string }
+
+func checkGCP(t *testing.T, g *Graph, from, kind string, wants ...gcpWant) {
+	t.Helper()
+	for _, w := range wants {
+		if got := related(g, from, kind, w.to); got != w.status {
+			t.Errorf("%s [%s] %s: %q, want %q in %q", from, kind, w.to, got, w.status, edgeList(g))
+		}
+	}
+}
+
+// To enable an account gives nothing to who cannot use it afterwards. The second permission can
+// come from any binding, and deny policies count for it as well.
+func TestGCPCompanion(t *testing.T) {
+	const (
+		demo, side, folder = "gcp:disabled:" + gcpTestProject, "gcp:disabled:projects/side", "gcp:disabled:folders/1"
+		old, dev           = "serviceAccounts/old@demo-app.iam.gserviceaccount.com", "group:dev@corp.example"
+		enable, user       = "organizations/9/roles/enable", "roles/iam.workloadIdentityUser"
+		both, three        = "organizations/9/roles/both", "organizations/9/roles/three"
+		token              = "serviceAccounts.getAccessToken"
+	)
+	type rows map[string]gcpPolicy
+	on := func(on, role, member string, condition ...string) rows {
+		return rows{on: gcpAccess(append([]string{role, member}, condition...))}
+	}
+	for _, tt := range []struct {
+		name            string
+		policies        rows
+		denyOn, perms   string
+		condition       string
+		wants           []gcpWant
+		blocked, target string // what the deny policy stops, and whether the other project is reached
+	}{
+		{name: "both in one role", policies: on(gcpTestProject, both, gcpTestAna), wants: []gcpWant{{demo, "static_snapshot"}}, target: "yes"},
+		{name: "the second denied", policies: on(gcpTestProject, both, gcpTestAna), denyOn: gcpTestProject, perms: token, wants: []gcpWant{{demo, ""}}, blocked: demo},
+		{name: "the first denied", policies: on(gcpTestProject, both, gcpTestAna), denyOn: gcpTestProject, perms: "serviceAccounts.enable", wants: []gcpWant{{demo, ""}}, blocked: demo},
+		{name: "the second denied if a tag is there", policies: on(gcpTestProject, both, gcpTestAna), denyOn: gcpTestProject, perms: token, condition: gcpTestTag,
+			wants: []gcpWant{{demo, "conditional"}}, target: "yes"},
+		{name: "one of two denied", policies: on(gcpTestProject, three, gcpTestAna), denyOn: gcpTestProject, perms: token, wants: []gcpWant{{demo, "static_snapshot"}}, target: "yes"},
+		{name: "both of two denied", policies: on(gcpTestProject, three, gcpTestAna), denyOn: gcpTestProject, perms: token + " serviceAccountKeys.*", wants: []gcpWant{{demo, ""}}, blocked: demo},
+		{name: "denied elsewhere", policies: on(gcpTestProject, both, gcpTestAna), denyOn: "projects/side", perms: token, wants: []gcpWant{{demo, "static_snapshot"}}, target: "yes"},
+		{name: "denied in one project below", policies: on("folders/1", both, gcpTestAna), denyOn: gcpTestProject, perms: token,
+			wants: []gcpWant{{demo, ""}, {folder, ""}, {side, "static_snapshot"}}, blocked: demo},
+		{name: "one of two denied in one project below", policies: on("folders/1", three, gcpTestAna), denyOn: gcpTestProject, perms: token,
+			wants: []gcpWant{{demo, "static_snapshot"}, {side, "static_snapshot"}}, target: "yes"},
+		{name: "another right denied below", policies: on("folders/1", both, gcpTestAna), denyOn: gcpTestProject, perms: "serviceAccounts.actAs", wants: []gcpWant{{folder, "static_snapshot"}}, target: "yes"},
+
+		{name: "the first alone", policies: on(gcpTestProject, enable, gcpTestAna), wants: []gcpWant{{demo, ""}}},
+		{name: "in two bindings", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}, []string{user, gcpTestAna})}, wants: []gcpWant{{demo, "static_snapshot"}}, target: "yes"},
+		{name: "in two bindings, the second denied", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}, []string{user, gcpTestAna})}, denyOn: gcpTestProject, perms: token,
+			wants: []gcpWant{{demo, ""}}, blocked: demo},
+		{name: "in two bindings, the second expired", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}, []string{user, gcpTestAna, gcpTestPast})}, wants: []gcpWant{{demo, ""}}},
+		{name: "in two bindings, the second with a condition", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}, []string{user, gcpTestAna, gcpTestTag})},
+			wants: []gcpWant{{demo, "conditional"}}, target: "yes"},
+		{name: "the second from above", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}), "folders/1": gcpAccess([]string{user, gcpTestAna})},
+			wants: []gcpWant{{demo, "static_snapshot"}, {side, ""}}, target: "yes"},
+		{name: "the first from above", policies: rows{"folders/1": gcpAccess([]string{enable, gcpTestAna}), old: gcpAccess([]string{user, gcpTestAna})},
+			wants: []gcpWant{{"gcp:serviceAccount:old@demo-app.iam.gserviceaccount.com", "static_snapshot"}, {demo, ""}, {side, ""}}, target: "yes"},
+		{name: "in another project", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}), "projects/side": gcpAccess([]string{user, gcpTestAna})}, wants: []gcpWant{{demo, ""}, {side, ""}}},
+		{name: "the second from a group", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}, []string{user, dev})}, wants: []gcpWant{{demo, "static_snapshot"}}, target: "yes"},
+		{name: "the first from a group", policies: rows{gcpTestProject: gcpAccess([]string{enable, dev}, []string{user, gcpTestAna})}, wants: []gcpWant{{demo, "static_snapshot"}}, target: "yes"},
+		{name: "the second from a group in one project below", policies: rows{"folders/1": gcpAccess([]string{enable, gcpTestAna}), gcpTestProject: gcpAccess([]string{user, dev})},
+			wants: []gcpWant{{demo, "static_snapshot"}, {side, ""}}, target: "yes"},
+		{name: "the first from a group in one project below", policies: rows{"folders/1": gcpAccess([]string{user, gcpTestAna}), gcpTestProject: gcpAccess([]string{enable, dev})},
+			wants: []gcpWant{{demo, "static_snapshot"}, {side, ""}}, target: "yes"},
+		{name: "both from a group, its second denied below", policies: rows{"folders/1": gcpAccess([]string{both, dev}, []string{"roles/iam.serviceAccountKeyAdmin", gcpTestAna})}, denyOn: gcpTestProject, perms: token,
+			wants: []gcpWant{{demo, "static_snapshot"}}, target: "yes"},
+		{name: "the second of somebody else", policies: rows{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}, []string{user, "user:bob@corp.example"})}, wants: []gcpWant{{demo, ""}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := gcpWith(t, tt.policies)
+			c.put(kindGCPPolicy, "projects/other", gcpAccess([]string{"roles/owner", "serviceAccount:old@demo-app.iam.gserviceaccount.com"}))
+			c.put(kindGCPAccount, "gone@side.iam.gserviceaccount.com", gcpAccount{Project: "side", Disabled: true})
+			c.put(kindGCPGroup, "dev@corp.example", gcpGroup{Members: []string{gcpTestAna}})
+			for name, perms := range map[string][]string{enable: {gcpEnable}, both: {gcpEnable, gcpToken}, three: {gcpEnable, gcpToken, gcpNewKey}} {
+				c.put(kindGCPRole, name, gcpRole{Listed: true, Permissions: perms})
+			}
+			if tt.denyOn != "" {
+				c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(tt.denyOn, gcpTestDenyAna, tt.perms, tt.condition))
+			}
+			g := graphOf(t, c)
+			checkGCP(t, g, gcpTestAnaID, gcpEnable, tt.wants...)
+			if got := reaches(g, gcpTestAnaID, "gcp:control:projects/other"); got != (tt.target == "yes") {
+				t.Errorf("what the disabled account controls is reached: %v", got)
+			}
+			if tt.blocked != "" && !strings.HasPrefix(blockedBy(g, gcpTestAnaID, gcpEnable, tt.blocked), "deny policy guard") {
+				t.Errorf("not explained: %q", blockedBy(g, gcpTestAnaID, gcpEnable, tt.blocked))
+			}
+			if tt.blocked == "" && slices.ContainsFunc(g.blocked, func(x blocked) bool { return x.kind == gcpReenable }) {
+				t.Error("something is called blocked")
+			}
+		})
+	}
+
+	// The same for the bindings of a cluster.
+	c := gcpWith(t, map[string]gcpPolicy{
+		gcpTestProject: gcpAccess([]string{"organizations/9/roles/create", gcpTestAna}, []string{"organizations/9/roles/bind", gcpTestAna}),
+		gcpTestSA:      gcpAccess([]string{"roles/iam.workloadIdentityUser", "serviceAccount:demo-app.svc.id.goog[web/front]"}),
+	})
+	c.put(kindGCPRole, "organizations/9/roles/create", gcpRole{Listed: true, Permissions: []string{"container.clusterRoleBindings.create"}})
+	c.put(kindGCPRole, "organizations/9/roles/bind", gcpRole{Listed: true, Permissions: []string{"container.clusterRoles.bind"}})
+	checkGCP(t, graphOf(t, c), gcpTestAnaID, "container.clusterRoleBindings.create", gcpWant{"gcp:pods:" + gcpTestProject, "static_snapshot"})
+	c.put(kindGCPRole, "organizations/9/roles/bind", gcpRole{Listed: true, Permissions: []string{gcpEnable, gcpToken, "container.clusterRoles.bind"}})
+	g := graphOf(t, c)
+	checkGCP(t, g, gcpTestAnaID, "container.clusterRoleBindings.create", gcpWant{"gcp:pods:" + gcpTestProject, "static_snapshot"})
+	checkGCP(t, g, gcpTestAnaID, gcpEnable, gcpWant{"gcp:disabled:" + gcpTestProject, "static_snapshot"})
+}
+
+// Two groups that have one half each give the edge to who is in both, and to nobody else.
+func TestGCPCompanionOfTwoGroups(t *testing.T) {
+	const a, b, demo, folder = "group:a@corp.example", "group:b@corp.example", "gcp:disabled:" + gcpTestProject, "gcp:disabled:folders/1"
+	for _, tt := range []struct {
+		name            string
+		enable, token   string // who has it
+		on              string // where the token right is
+		denied, perms   string
+		both, to, found string // the node of both, the class, and how sure it is
+	}{
+		{name: "one half each", enable: a, token: b, on: gcpTestProject, both: a + " and " + b, to: demo, found: "static_snapshot"},
+		{name: "the other way round", enable: b, token: a, on: gcpTestProject, both: b + " and " + a, to: demo, found: "static_snapshot"},
+		{name: "the second from above", enable: a, token: b, on: "folders/1", both: a + " and " + b, to: demo, found: "static_snapshot"},
+		{name: "the second elsewhere", enable: a, token: b, on: "projects/side", both: a + " and " + b, to: demo},
+		{name: "the second denied for its group", enable: a, token: b, on: gcpTestProject, denied: "principalSet://goog/group/b@corp.example", perms: "serviceAccounts.getAccessToken", both: a + " and " + b, to: demo},
+		{name: "the second denied for one member", enable: a, token: b, on: gcpTestProject, denied: gcpTestDenyAna, perms: "serviceAccounts.*", both: a + " and " + b, to: demo, found: "conditional"},
+		{name: "both in one group", enable: a, token: a, on: gcpTestProject, both: a, to: demo, found: "static_snapshot"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{"organizations/9/roles/enable", tt.enable})}
+			p := rows[tt.on]
+			p.Bindings = append(p.Bindings, gcpBinding{Role: "roles/iam.workloadIdentityUser", Members: []string{tt.token}})
+			rows[tt.on] = p
+			c := gcpWith(t, rows)
+			c.put(kindGCPRole, "organizations/9/roles/enable", gcpRole{Listed: true, Permissions: []string{gcpEnable}})
+			c.put(kindGCPGroup, "a@corp.example", gcpGroup{Members: []string{gcpTestAna, "user:bob@corp.example"}})
+			c.put(kindGCPGroup, "b@corp.example", gcpGroup{Members: []string{gcpTestAna}})
+			if tt.denied != "" {
+				c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, tt.denied, tt.perms, ""))
+			}
+			g := graphOf(t, c)
+			checkGCP(t, g, "gcp:"+tt.both, gcpEnable, gcpWant{tt.to, tt.found}, gcpWant{folder, ""})
+			if got := reaches(g, gcpTestAnaID, demo); got != (tt.found != "") {
+				t.Errorf("the member of both reaches the disabled accounts: %v in %q", got, edgeList(g))
+			}
+			if tt.enable != tt.token && reaches(g, "gcp:user:bob@corp.example", demo) {
+				t.Error("the member of one group reaches the disabled accounts")
+			}
+			if tt.enable == tt.token && strings.Contains(strings.Join(edgeList(g), "\n"), a+" and ") {
+				t.Error("the way of the group is repeated")
+			}
+		})
+	}
+}
+
+// When both halves of a right are open for reasons of their own, each reason is named, and once.
+func TestGCPTwoOpenPoints(t *testing.T) {
+	c := gcpWith(t, map[string]gcpPolicy{"folders/1": gcpAccess([]string{"organizations/9/roles/both", gcpTestAna})})
+	c.put(kindGCPRole, "organizations/9/roles/both", gcpRole{Listed: true, Permissions: []string{gcpEnable, gcpToken}})
+	c.put(kindGCPAccount, "gone@side.iam.gserviceaccount.com", gcpAccount{Project: "side", Disabled: true})
+	c.put(kindGCPDeny, "policies/x/denypolicies/first", gcpDenyOf("folders/1", gcpTestDenyAna, "serviceAccounts.enable", gcpTestTag))
+	c.put(kindGCPDeny, "policies/x/denypolicies/second", gcpDenyOf(gcpTestProject, gcpTestDenyAna, "serviceAccounts.getAccessToken", gcpTestTag))
+	g := graphOf(t, c)
+	checkGCP(t, g, gcpTestAnaID, gcpEnable, gcpWant{"gcp:disabled:" + gcpTestProject, "conditional"}, gcpWant{"gcp:disabled:projects/side", "conditional"}, gcpWant{"gcp:disabled:folders/1", ""})
+	for _, line := range edgeList(g) {
+		if strings.HasPrefix(line, gcpTestAnaID+" ["+gcpEnable+"]") && (!strings.Contains(line, "deny policy first on folders/1") || strings.Contains(line, "deny policy second on") != strings.Contains(line, "gcp:disabled:"+gcpTestProject)) {
+			t.Errorf("the open points are not those of this part: %s", line)
+		}
+	}
+
+	const group = gcpActAs + " + compute.instanceTemplates.create"
+	c = gcpWith(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{"roles/iam.serviceAccountUser", gcpTestAna}, []string{"roles/compute.instanceAdmin.v1", gcpTestAna})})
+	c.put(kindGCPDeny, "policies/x/denypolicies/first", gcpDenyOf("folders/1", gcpTestDenyAna, "serviceAccounts.actAs compute.googleapis.com/instanceGroupManagers.*", gcpTestTag))
+	c.put(kindGCPDeny, "policies/x/denypolicies/second", gcpDenyOf("folders/1", gcpTestDenyAna, "compute.googleapis.com/instanceTemplates.create", gcpTestTag))
+	if line := bridgeGrounds(graphOf(t, c), gcpTestAnaID, group, gcpTestAll); strings.Count(line, "deny policy first") != 1 || strings.Count(line, "deny policy second") != 1 {
+		t.Errorf("each reason is named once: %q", line)
+	}
+
+	c = gcpWith(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{"organizations/9/roles/both", gcpTestAna})})
+	c.put(kindGCPRole, "organizations/9/roles/both", gcpRole{Listed: true, Permissions: []string{gcpEnable, gcpToken}})
+	c.put(kindGCPDeny, "policies/x/denypolicies/first", gcpDenyOf("folders/1", gcpTestDenyAna, "serviceAccounts.enable", ""))
+	c.put(kindGCPDeny, "policies/x/denypolicies/second", gcpDenyOf(gcpTestProject, gcpTestDenyAna, "serviceAccounts.getAccessToken", gcpTestTag))
+	if by := blockedBy(graphOf(t, c), gcpTestAnaID, gcpEnable, "gcp:disabled:"+gcpTestProject); by != "deny policy first on folders/1" {
+		t.Errorf("only the policy that applies for certain stops it: %q", by)
+	}
+}
+
+// Two groups that are strong together in both ways get one node. A group that has a right alone
+// is not repeated for its members.
+func TestGCPCompanionOnce(t *testing.T) {
+	const a, b, dev, enable = "group:a@corp.example", "group:b@corp.example", "group:dev@corp.example", "organizations/9/roles/enable"
+	c := gcpWith(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{"roles/iam.serviceAccountUser", a}, []string{"roles/compute.instanceAdmin.v1", b}, []string{"roles/iam.workloadIdentityUser", a}, []string{enable, b})})
+	c.put(kindGCPRole, enable, gcpRole{Listed: true, Permissions: []string{gcpEnable}})
+	c.put(kindGCPGroup, "a@corp.example", gcpGroup{Members: []string{gcpTestAna}})
+	c.put(kindGCPGroup, "b@corp.example", gcpGroup{Members: []string{gcpTestAna}})
+	g := graphOf(t, c)
+	checkGCP(t, g, "gcp:"+a+" and "+b, gcpEnable, gcpWant{"gcp:disabled:" + gcpTestProject, "static_snapshot"})
+	if strings.Contains(strings.Join(edgeList(g), "\n"), b+" and "+a) {
+		t.Error("the two groups have two nodes")
+	}
+
+	c = gcpWith(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{enable, dev}, []string{"roles/iam.workloadIdentityUser", dev}, []string{enable, gcpTestAna, gcpTestTag})})
+	c.put(kindGCPRole, enable, gcpRole{Listed: true, Permissions: []string{gcpEnable}})
+	c.put(kindGCPGroup, "dev@corp.example", gcpGroup{Members: []string{gcpTestAna}})
+	g = graphOf(t, c)
+	checkGCP(t, g, "gcp:"+dev, gcpEnable, gcpWant{"gcp:disabled:" + gcpTestProject, "static_snapshot"})
+	checkGCP(t, g, gcpTestAnaID, gcpEnable, gcpWant{"gcp:disabled:" + gcpTestProject, ""})
+
+	c = gcpWith(t, map[string]gcpPolicy{gcpTestProject: gcpAccess([]string{enable, gcpTestAna}), gcpTestSA: gcpAccess([]string{"roles/iam.workloadIdentityUser", "serviceAccount:demo-app.svc.id.goog[shop/web]"})})
+	c.put(kindGCPRole, enable, gcpRole{Listed: true, Permissions: []string{"container.clusterRoleBindings.create", "container.clusterRoles.bind", "container.pods.create"}})
+	if line := strings.Join(edgeList(graphOf(t, c)), "\n"); !strings.Contains(line, "[container.pods.create]") || strings.Contains(line, "[container.clusterRoleBindings.create]") {
+		t.Errorf("the weaker way is there next to the stronger one: %s", line)
+	}
+}
+
+// Somebody in very many groups gives a node only for those pairs of groups that are strong
+// together, and the deny policies are not gone through for each pair.
+func TestGCPManyGroups(t *testing.T) {
+	const groups = 150
+	c := gcpWorld(t)
+	for i := range groups {
+		id, group := fmt.Sprintf("p%d", i), fmt.Sprintf("g%d@corp.example", i)
+		c.put(kindGCPResource, "projects/"+id, gcpResource{Parent: "folders/1"})
+		c.put(kindGCPAccount, "old@"+id+".iam.gserviceaccount.com", gcpAccount{Project: id, Disabled: true})
+		c.put(kindGCPPolicy, "projects/"+id, gcpAccess([]string{"roles/iam.serviceAccountAdmin", "group:" + group}))
+		c.put(kindGCPGroup, group, gcpGroup{Members: []string{gcpTestAna}})
+		c.put(kindGCPDeny, "policies/x/denypolicies/"+id, gcpDeny{Resource: "projects/" + id, Rules: gcpTestDeny(gcpTestDenyAna, "", "iam.googleapis.com/roles.update", "").Rules})
+	}
+	c.put(kindGCPPolicy, "projects/p0", gcpAccess([]string{"organizations/9/roles/enable", "group:g0@corp.example"}, []string{"roles/iam.workloadIdentityUser", "group:g1@corp.example"}))
+	c.put(kindGCPRole, "organizations/9/roles/enable", gcpRole{Listed: true, Permissions: []string{gcpEnable}})
+	b := gcpBuilder(c)
+	var both []string
+	for _, n := range b.nodes {
+		if n.kind == "members of both" {
+			both = append(both, n.name)
+		}
+	}
+	if want := []string{"group:g0@corp.example and group:g1@corp.example"}; !slices.Equal(both, want) {
+		t.Errorf("%d nodes for pairs of groups, want %q", len(both), want)
+	}
+	if work := c.lim.Work - b.work; work > 3_000_000 {
+		t.Errorf("it took %d steps", work)
+	}
+}
+
+// A delegation reaches the accounts whose tokens the account in the middle may get, so its deny
+// policies count, and those of the caller only for the delegation.
+func TestGCPDelegationBelow(t *testing.T) {
+	const demo, side, folder = gcpTestAll, "gcp:accounts:projects/side", "gcp:accounts:folders/1"
+	for _, tt := range []struct {
+		name, denyOn, who, perms, condition string
+		wants                               []gcpWant
+		blocked                             string
+	}{
+		{name: "no deny policy", wants: []gcpWant{{folder, "static_snapshot"}}},
+		{name: "one project below", denyOn: gcpTestProject, who: gcpTestDenyRobot, perms: "serviceAccounts.*", wants: []gcpWant{{folder, ""}, {demo, ""}, {side, "static_snapshot"}}, blocked: demo},
+		{name: "the other project", denyOn: "projects/side", who: gcpTestDenyRobot, perms: "serviceAccounts.*", wants: []gcpWant{{folder, ""}, {demo, "static_snapshot"}, {side, ""}}, blocked: side},
+		{name: "one project if a tag is there", denyOn: gcpTestProject, who: gcpTestDenyRobot, perms: "serviceAccounts.*", condition: gcpTestTag,
+			wants: []gcpWant{{folder, ""}, {demo, "conditional"}, {side, "static_snapshot"}}},
+		{name: "another right of the account", denyOn: gcpTestProject, who: gcpTestDenyRobot, perms: "serviceAccounts.actAs", wants: []gcpWant{{folder, "static_snapshot"}}},
+		{name: "the tokens of the caller", denyOn: "folders/1", who: gcpTestDenyAna, perms: "serviceAccounts.getAccessToken", wants: []gcpWant{{folder, "static_snapshot"}}},
+		{name: "the delegation of the caller", denyOn: gcpTestProject, who: gcpTestDenyAna, perms: "serviceAccounts.implicitDelegation", wants: []gcpWant{{folder, ""}, {demo, ""}, {side, ""}}},
+		{name: "the whole folder", denyOn: "folders/1", who: gcpTestDenyRobot, perms: "serviceAccounts.*", wants: []gcpWant{{folder, ""}, {demo, ""}, {side, ""}}, blocked: folder},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := gcpWith(t, map[string]gcpPolicy{
+				gcpTestSA:   gcpAccess([]string{"organizations/9/roles/chain", gcpTestAna}),
+				"folders/1": gcpAccess([]string{"roles/iam.serviceAccountTokenCreator", gcpTestRobot}),
+			})
+			c.put(kindGCPRole, "organizations/9/roles/chain", gcpRole{Listed: true, Permissions: []string{gcpDelegation}})
+			if tt.denyOn != "" {
+				c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(tt.denyOn, tt.who, tt.perms, tt.condition))
+			}
+			g := graphOf(t, c)
+			checkGCP(t, g, gcpTestAnaID, gcpDelegation, tt.wants...)
+			if got := blockedBy(g, gcpTestAnaID, gcpDelegation, tt.blocked); (got != "") != (tt.blocked != "") {
+				t.Errorf("blocked by %q", got)
+			}
+			if tt.denyOn == gcpTestProject && tt.blocked != "" && reaches(g, gcpTestAnaID, "gcp:serviceAccount:app@demo-app.iam.gserviceaccount.com") {
+				t.Error("an account of the denied project is reached")
+			}
+		})
+	}
+}
+
+// A deny policy for the tokens of an account leaves the way through it to others, also with a role
+// that has both rights and with one that its holder can change.
+func TestGCPDelegationLeft(t *testing.T) {
+	const (
+		own, creator, side = "organizations/9/roles/own", "roles/iam.serviceAccountTokenCreator", "gcp:accounts:projects/side"
+		chain              = "organizations/9/roles/chain"
+		tokens             = "serviceAccounts.get* serviceAccounts.sign*"
+		all                = tokens + " serviceAccounts.actAs serviceAccounts.setIamPolicy serviceAccountKeys.* serviceAccountApiKeyBindings.*"
+	)
+	for _, tt := range []struct {
+		name, role, on, perms, condition string
+		kind, want                       string
+		disabled                         bool // the account in the middle
+	}{
+		{name: "tokens denied", role: creator, on: gcpTestSA, perms: tokens, kind: gcpDelegation, want: "static_snapshot"},
+		{name: "tokens denied below the grant", role: creator, on: "folders/1", perms: tokens, kind: gcpDelegation, want: "static_snapshot"},
+		{name: "tokens denied if a tag is there", role: creator, on: gcpTestSA, perms: tokens, condition: gcpTestTag, kind: gcpDelegation, want: "static_snapshot"},
+		{name: "tokens denied, signing left", role: creator, on: gcpTestSA, perms: "serviceAccounts.get*", kind: gcpDelegation},
+		{name: "another right denied", role: creator, on: gcpTestSA, perms: "serviceAccounts.actAs", kind: gcpDelegation},
+		{name: "the delegation denied as well", role: creator, on: gcpTestSA, perms: tokens + " serviceAccounts.implicitDelegation", kind: gcpDelegation},
+		{name: "an own role", role: own, on: gcpTestSA, perms: all, kind: gcpRoleUpdate, want: "static_snapshot"},
+		{name: "an own role, the delegation denied as well", role: own, on: gcpTestSA, perms: all + " serviceAccounts.implicitDelegation", kind: gcpRoleUpdate},
+		{name: "through a disabled account", role: chain, on: gcpTestSA, perms: "serviceAccounts.actAs", kind: gcpDelegation, disabled: true},
+		{name: "an own role on a disabled account", role: own, on: gcpTestSA, perms: all, kind: gcpRoleUpdate, disabled: true},
+		{name: "an own role that gives the control", role: own, on: gcpTestProject, perms: all, kind: gcpRoleUpdate},
+		{name: "an own role, tokens left", role: own, on: gcpTestSA, perms: "serviceAccounts.actAs", kind: gcpRoleUpdate},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := gcpWith(t, map[string]gcpPolicy{
+				"organizations/9": gcpAccess([]string{"roles/iam.organizationRoleAdmin", gcpTestAna}), "projects/side": gcpAccess([]string{creator, gcpTestRobot}), tt.on: gcpAccess([]string{tt.role, gcpTestAna}),
+			})
+			c.put(kindGCPRole, own, gcpRole{Listed: true})
+			c.put(kindGCPRole, chain, gcpRole{Listed: true, Permissions: []string{gcpDelegation}})
+			c.put(kindGCPAccount, gcpTestDeploy, gcpAccount{Project: "demo-app", Disabled: tt.disabled})
+			c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, gcpTestDenyAna, tt.perms, tt.condition))
+			g := graphOf(t, c)
+			checkGCP(t, g, gcpTestAnaID, tt.kind, gcpWant{side, tt.want})
+			if got := reaches(g, gcpTestAnaID, side); tt.role != chain && got == (tt.disabled || strings.Contains(tt.name, "as well")) {
+				t.Errorf("what is behind the account is reached: %v", got)
+			}
+			if tt.perms == all && related(g, gcpTestAnaID, tt.kind, gcpTestRobotID) != "" {
+				t.Error("the account in the middle is reached, and only those behind it are")
+			}
+		})
+	}
+}
+
+// Who can change a custom role that he has gets every permission, but not what is denied to him.
+func TestGCPWidenedDeny(t *testing.T) {
+	const (
+		role     = "organizations/9/roles/own"
+		demo     = gcpTestControl
+		accounts = "serviceAccounts.* serviceAccountKeys.* serviceAccountApiKeyBindings.*"
+		direct   = "serviceAccounts.getAccessToken serviceAccounts.sign* serviceAccounts.setIamPolicy serviceAccountKeys.* serviceAccountApiKeyBindings.*"
+		policies = " cloudresourcemanager.googleapis.com/*.setIamPolicy"
+		sure     = "static_snapshot"
+	)
+	for _, tt := range []struct {
+		name, on, denyOn, perms, condition string
+		left                               string // a permission that the deny policy does not have
+		deploys                            bool   // it has a right to deploy in the project already
+		wants                              []gcpWant
+		blocked                            string
+	}{
+		{name: "one account", on: gcpTestSA, wants: []gcpWant{{gcpTestRobotID, sure}}},
+		{name: "one account, nothing left", on: gcpTestSA, denyOn: gcpTestProject, perms: accounts, wants: []gcpWant{{gcpTestRobotID, ""}}, blocked: gcpTestRobotID},
+		{name: "one account, denied elsewhere", on: gcpTestSA, denyOn: "projects/side", perms: accounts, wants: []gcpWant{{gcpTestRobotID, sure}}},
+		{name: "one account, keys left", on: gcpTestSA, denyOn: gcpTestProject, perms: "serviceAccounts.* serviceAccountApiKeyBindings.*", wants: []gcpWant{{gcpTestRobotID, sure}}},
+		{name: "one account, tokens left", on: gcpTestSA, denyOn: gcpTestProject, perms: "serviceAccounts.sign* serviceAccounts.setIamPolicy serviceAccountKeys.* serviceAccountApiKeyBindings.*",
+			wants: []gcpWant{{gcpTestRobotID, sure}}},
+		{name: "one account, bindings of API keys left", on: gcpTestSA, denyOn: gcpTestProject, perms: "serviceAccounts.* serviceAccountKeys.*", wants: []gcpWant{{gcpTestRobotID, "conditional"}}},
+		{name: "one account, denied if a tag is there", on: gcpTestSA, denyOn: gcpTestProject, perms: accounts, condition: gcpTestTag, wants: []gcpWant{{gcpTestRobotID, "conditional"}}},
+		{name: "one account, use left, nothing to deploy", on: gcpTestSA, denyOn: gcpTestProject, perms: direct, wants: []gcpWant{{gcpTestRobotID, ""}}, blocked: gcpTestRobotID},
+		{name: "one account, use left and a right to deploy", on: gcpTestSA, denyOn: gcpTestProject, perms: direct, deploys: true, wants: []gcpWant{{gcpTestRobotID, sure}}},
+		{name: "one account, a right to deploy alone", on: gcpTestSA, denyOn: gcpTestProject, perms: accounts, deploys: true, wants: []gcpWant{{gcpTestRobotID, ""}}, blocked: gcpTestRobotID},
+
+		{name: "a project", on: gcpTestProject, wants: []gcpWant{{demo, sure}, {gcpTestAll, ""}}},
+		{name: "a project, accounts denied", on: gcpTestProject, denyOn: gcpTestProject, perms: accounts, wants: []gcpWant{{demo, sure}}},
+		{name: "a project, its policy denied", on: gcpTestProject, denyOn: gcpTestProject, perms: policies, wants: []gcpWant{{demo, ""}, {gcpTestAll, sure}}, blocked: demo},
+		{name: "a project, its policy denied if a tag is there", on: gcpTestProject, denyOn: gcpTestProject, perms: policies, condition: gcpTestTag, wants: []gcpWant{{demo, "conditional"}, {gcpTestAll, sure}}},
+		{name: "a project, keys denied", on: gcpTestProject, denyOn: gcpTestProject, perms: "serviceAccountKeys.* serviceAccounts.setIamPolicy" + policies,
+			wants: []gcpWant{{demo, ""}, {gcpTestAll, sure}, {"gcp:disabled:" + gcpTestProject, sure}}, blocked: demo},
+		{name: "a project, enabling denied", on: gcpTestProject, denyOn: gcpTestProject, perms: "serviceAccounts.enable" + policies,
+			wants: []gcpWant{{gcpTestAll, sure}, {"gcp:disabled:" + gcpTestProject, ""}}, blocked: "gcp:disabled:" + gcpTestProject},
+		{name: "a project, only deployments left", on: gcpTestProject, denyOn: gcpTestProject, perms: direct + policies, wants: []gcpWant{{demo, ""}, {gcpTestAll, sure}, {"gcp:disabled:" + gcpTestProject, ""}}, blocked: demo},
+		{name: "a project, use left and nothing to deploy", on: gcpTestProject, denyOn: gcpTestProject, perms: "*/*", left: "iam.googleapis.com/serviceAccounts.actAs",
+			wants: []gcpWant{{demo, ""}, {gcpTestAll, ""}}, blocked: gcpTestAll},
+		{name: "a project, nothing left", on: gcpTestProject, denyOn: gcpTestProject, perms: accounts + policies, wants: []gcpWant{{demo, ""}, {gcpTestAll, ""}}, blocked: gcpTestAll},
+		{name: "a project, denied elsewhere", on: gcpTestProject, denyOn: "projects/side", perms: accounts + policies, wants: []gcpWant{{demo, sure}}},
+
+		{name: "a folder, its policy denied", on: "folders/1", denyOn: "folders/1", perms: "cloudresourcemanager.googleapis.com/folders.setIamPolicy",
+			wants: []gcpWant{{"gcp:control:folders/1", ""}, {"gcp:projects:folders/1", sure}}, blocked: "gcp:control:folders/1"},
+		{name: "a folder, policies denied", on: "folders/1", denyOn: "folders/1", perms: policies,
+			wants: []gcpWant{{"gcp:control:folders/1", ""}, {"gcp:projects:folders/1", ""}, {"gcp:accounts:folders/1", sure}}, blocked: "gcp:control:folders/1"},
+		{name: "a folder, policies denied in a project below", on: "folders/1", denyOn: gcpTestProject, perms: policies, wants: []gcpWant{{"gcp:control:folders/1", sure}}},
+		{name: "a folder, nothing left", on: "folders/1", denyOn: "folders/1", perms: accounts + policies, wants: []gcpWant{{"gcp:control:folders/1", ""}, {"gcp:accounts:folders/1", ""}}, blocked: "gcp:accounts:folders/1"},
+		// It can also get the right to change deny policies, unless that is denied as well.
+		{name: "the organization, nothing left", on: "organizations/9", denyOn: "organizations/9", perms: accounts + policies, wants: []gcpWant{{"gcp:control:organizations/9", "conditional"}}},
+		{name: "the organization, everything denied", on: "organizations/9", denyOn: "organizations/9", perms: "*.*" + policies, wants: []gcpWant{{"gcp:control:organizations/9", ""}, {"gcp:accounts:organizations/9", ""}},
+			blocked: "gcp:control:organizations/9"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := map[string]gcpPolicy{"organizations/9": gcpAccess([]string{"roles/iam.organizationRoleAdmin", gcpTestAna})}
+			own := rows[tt.on]
+			own.Bindings = append(own.Bindings, gcpBinding{Role: role, Members: []string{gcpTestAna}})
+			rows[tt.on] = own
+			if tt.deploys {
+				rows[gcpTestProject] = gcpAccess([]string{"roles/run.developer", gcpTestAna})
+			}
+			c := gcpWith(t, rows)
+			c.put(kindGCPRole, role, gcpRole{Listed: true})
+			if tt.denyOn != "" {
+				d := gcpDenyOf(tt.denyOn, gcpTestDenyAna, tt.perms, tt.condition)
+				d.Rules[0].ExceptPermissions = []string{"iam.googleapis.com/roles.update", tt.left}
+				c.put(kindGCPDeny, "policies/x/denypolicies/guard", d)
+			}
+			g := graphOf(t, c)
+			checkGCP(t, g, gcpTestAnaID, gcpRoleUpdate, tt.wants...)
+			if tt.blocked != "" && !strings.HasPrefix(blockedBy(g, gcpTestAnaID, gcpRoleUpdate, tt.blocked), "deny policy guard") {
+				t.Errorf("not explained: %q", blockedBy(g, gcpTestAnaID, gcpRoleUpdate, tt.blocked))
+			}
+			if tt.blocked == "" && slices.ContainsFunc(g.blocked, func(x blocked) bool { return x.kind == gcpWidened }) {
+				t.Error("something is called blocked")
+			}
+		})
+	}
+
+	// A role on a folder keeps the projects below it in which nothing is denied.
+	c := gcpWith(t, map[string]gcpPolicy{"organizations/9": gcpAccess([]string{"roles/iam.organizationRoleAdmin", gcpTestAna}), "folders/1": gcpAccess([]string{role, gcpTestAna})})
+	c.put(kindGCPRole, role, gcpRole{Listed: true})
+	c.put(kindGCPDeny, "policies/x/denypolicies/above", gcpDenyOf("folders/1", gcpTestDenyAna, policies, ""))
+	c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, gcpTestDenyAna, accounts, ""))
+	g := graphOf(t, c)
+	checkGCP(t, g, gcpTestAnaID, gcpRoleUpdate, gcpWant{"gcp:accounts:folders/1", ""}, gcpWant{gcpTestAll, ""}, gcpWant{"gcp:accounts:projects/side", sure})
+	if got := blockedBy(g, gcpTestAnaID, gcpRoleUpdate, gcpTestAll); got != "deny policy guard on "+gcpTestProject {
+		t.Errorf("the project is blocked by %q", got)
+	}
+
+	// Everything that is not certain is named: here the tag, and what the last permission is good for.
+	c = gcpWith(t, map[string]gcpPolicy{"organizations/9": gcpAccess([]string{"roles/iam.organizationRoleAdmin", gcpTestAna}), gcpTestSA: gcpAccess([]string{role, gcpTestAna})})
+	c.put(kindGCPRole, role, gcpRole{Listed: true})
+	c.put(kindGCPDeny, "policies/x/denypolicies/above", gcpDenyOf("folders/1", gcpTestDenyAna, "serviceAccounts.* serviceAccountKeys.*", ""))
+	c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, gcpTestDenyAna, "serviceAccountApiKeyBindings.*", gcpTestTag))
+	if got := strings.Join(edgeList(graphOf(t, c)), "\n"); !strings.Contains(got, "deny policy guard on "+gcpTestProject+" applies unless its condition on tags is false for the resource; check whether an API key") {
+		t.Errorf("an open point is missing: %s", got)
+	}
+
+	// A role on one machine gives nothing over its account, only over the machine.
+	const machine = "projects/demo-app/zones/z/instances/vm"
+	c = gcpWith(t, map[string]gcpPolicy{"organizations/9": gcpAccess([]string{"roles/iam.organizationRoleAdmin", gcpTestAna}), machine: gcpAccess([]string{role, gcpTestAna}),
+		gcpTestProject: gcpAccess([]string{"roles/compute.instanceAdmin.v1", gcpTestAna})})
+	c.put(kindGCPRole, role, gcpRole{Listed: true})
+	c.put(kindGCPWorkload, machine, gcpWorkload{Kind: "compute instance", Name: "vm", Account: gcpTestDeploy, Scopes: []string{gcpAllScopes}})
+	line := gcpTestAnaID + " [" + gcpRoleUpdate + "] gcp:" + machine + " (conditional): " + gcpOpenMetadata
+	if got := strings.Join(edgeList(graphOf(t, c)), "\n"); !strings.Contains(got, line) {
+		t.Errorf("the metadata of the machine is not open: %s", got)
+	}
+}
+
+// A condition on the roles that may be granted limits the changes of policies that a widened role
+// gives, and none of its other permissions.
+func TestGCPWidenedLimited(t *testing.T) {
+	const role, disabled = "organizations/9/roles/own", "gcp:disabled:" + gcpTestProject
+	owner := strings.Replace(gcpTestLimited, "roles/viewer", "roles/owner", 1)
+	for _, tt := range []struct {
+		name, on, limit, perms string
+		wants                  []gcpWant
+		blocked, by            string
+	}{
+		{name: "harmless roles", on: gcpTestProject, limit: gcpTestLimited, wants: []gcpWant{{gcpTestControl, ""}, {gcpTestAll, "static_snapshot"}, {disabled, "static_snapshot"}}, blocked: gcpTestControl, by: "policy of " + gcpTestProject},
+		{name: "strong roles", on: gcpTestProject, limit: owner, wants: []gcpWant{{gcpTestControl, "conditional"}, {gcpTestAll, "static_snapshot"}}},
+		{name: "harmless roles, one account", on: gcpTestSA, limit: gcpTestLimited, wants: []gcpWant{{gcpTestRobotID, "static_snapshot"}}},
+		{name: "harmless roles, only the policy of the account is left", on: gcpTestSA, limit: gcpTestLimited, perms: "serviceAccounts.get* serviceAccounts.sign* serviceAccounts.actAs serviceAccountKeys.* serviceAccountApiKeyBindings.*",
+			wants: []gcpWant{{gcpTestRobotID, ""}}, blocked: gcpTestRobotID, by: "deny policy guard"},
+		{name: "strong roles, only the policy of the account is left", on: gcpTestSA, limit: owner, perms: "serviceAccounts.get* serviceAccounts.sign* serviceAccounts.actAs serviceAccountKeys.* serviceAccountApiKeyBindings.*",
+			wants: []gcpWant{{gcpTestRobotID, "conditional"}}},
+		{name: "another condition", on: gcpTestProject, limit: gcpTestTag, wants: []gcpWant{{gcpTestControl, "conditional"}, {gcpTestAll, ""}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := gcpWith(t, map[string]gcpPolicy{"organizations/9": gcpAccess([]string{"roles/iam.organizationRoleAdmin", gcpTestAna}), tt.on: gcpAccess([]string{role, gcpTestAna, tt.limit})})
+			c.put(kindGCPRole, role, gcpRole{Listed: true})
+			if tt.perms != "" {
+				c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, gcpTestDenyAna, tt.perms, ""))
+			}
+			g := graphOf(t, c)
+			checkGCP(t, g, gcpTestAnaID, gcpRoleUpdate, tt.wants...)
+			if got := blockedBy(g, gcpTestAnaID, gcpRoleUpdate, tt.blocked); (got != "") != (tt.blocked != "") || !strings.HasPrefix(got, tt.by) {
+				t.Errorf("blocked by %q", got)
+			}
+		})
+	}
+}
+
+// Of permissions of which one is enough, a deny policy below has to take all of them away.
+func TestGCPDenyBelowOneOfTwo(t *testing.T) {
+	const run = gcpActAs + " + run.services.create"
+	for perms, want := range map[string]string{"run.googleapis.com/services.create": "static_snapshot", "run.googleapis.com/services.*": ""} {
+		c := gcpWith(t, map[string]gcpPolicy{"folders/1": gcpAccess([]string{"roles/iam.serviceAccountUser", gcpTestAna}, []string{"roles/run.developer", gcpTestAna})})
+		c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, gcpTestDenyAna, perms, ""))
+		checkGCP(t, graphOf(t, c), gcpTestAnaID, run, gcpWant{gcpTestAll, want}, gcpWant{"gcp:accounts:projects/side", "static_snapshot"})
+	}
+	// The right to use the accounts is from above, the one to deploy from the project where the first is denied.
+	c := gcpWith(t, map[string]gcpPolicy{"organizations/9": gcpAccess([]string{"roles/iam.serviceAccountUser", gcpTestAna}), gcpTestProject: gcpAccess([]string{"roles/run.developer", gcpTestAna})})
+	c.put(kindGCPDeny, "policies/x/denypolicies/guard", gcpDenyOf(gcpTestProject, gcpTestDenyAna, "serviceAccounts.actAs", ""))
+	g := graphOf(t, c)
+	if checkGCP(t, g, gcpTestAnaID, run, gcpWant{gcpTestAll, ""}); blockedBy(g, gcpTestAnaID, run, gcpTestAll) == "" {
+		t.Error("the denied use of the accounts is not explained")
 	}
 }
 

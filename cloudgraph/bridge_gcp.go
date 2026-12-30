@@ -57,6 +57,12 @@ type gkeRight struct {
 
 const gkeFixSpace = "Give rights in single namespaces with Kubernetes roles instead of a role on the project."
 
+// includes tells whether a right has all of a later one of gkeRights in it: the control of the
+// cluster or of every namespace has, and any other right only what is of the same class.
+func (r *gkeRight) includes(later *gkeRight) bool {
+	return r.to == "" || r.to == kubeControl || r.to == later.to
+}
+
 // gkeRights are the permissions of IAM that hold inside a cluster, the strongest first. An
 // empty class is the control of the cluster.
 var gkeRights = slices.Concat([]gkeRight{
@@ -196,16 +202,22 @@ func (x *gke) control() {
 			if !x.spend(16) || x.gcpOwned(g.member, x.id) {
 				continue
 			}
+			var sure []*gkeRight
 			for way := range gkeRights {
 				w := &gkeRights[way]
-				if !g.role.holds[w.perm] || w.role != "" && w.role != g.name || g.limit.at(w.perm) == no {
+				perm, with := w.perm, w.with
+				if with != "" && !g.role.holds[perm] {
+					perm, with = with, perm // a group may have the first one
+				}
+				if !g.role.holds[perm] || w.role != "" && w.role != g.name || g.limit.at(perm) == no ||
+					slices.ContainsFunc(sure, func(s *gkeRight) bool { return s.includes(w) }) {
 					continue
 				}
-				state, guard := x.gcpDenied(g.member, x.id, w.perm)
-				h := held{x.find(gcpMemberID(g.member)), way, guard, []int32{guard, x.gcpGround(g.member, g, w.perm)}}
+				state, guard := x.gcpDenied(g.member, x.id, perm)
+				h := held{x.find(gcpMemberID(g.member)), way, guard, []int32{guard, x.gcpGround(g.member, g, perm)}}
 				also := gcpRight{state: yes}
-				if w.with != "" {
-					also = x.gcpHolds(g.member, x.id, w.with)
+				if with != "" {
+					also = x.gcpHolds(g.member, x.id, with)
 					h.grounds = append(h.grounds, x.gcpGroundsOf(g.member, also)...)
 				}
 				if also.state == no {
@@ -219,7 +231,7 @@ func (x *gke) control() {
 				}
 				rights = append(rights, h)
 				if w.open == "" && state == no && also.state == yes {
-					break
+					sure = append(sure, w)
 				}
 			}
 		}
