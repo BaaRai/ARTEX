@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -481,7 +482,7 @@ ON CONFLICT DO NOTHING`
 	if ts.ApprovedByOperator {
 		// Operator or Turbo path may promote an existing unapproved coverage row to
 		// approved_by_operator=true (and clear expanded). Non-Turbo agent/auto paths
-		// never enter this branch and always use ON CONFLICT DO NOTHING with false.
+		// never enter this branch and never approve a row.
 		if src == "manual" {
 			query = `
 INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, port, source, reason, expanded, approved_by_operator)
@@ -500,6 +501,16 @@ DO UPDATE SET
 	expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 		}
+	} else if src == "agent" {
+		// An explicit request takes over the unapproved row discovery left for the
+		// same target. Otherwise the request and its reason would be lost, and
+		// approving it would not count as answering a request.
+		query = `
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, port, source, reason, expanded, approved_by_operator)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,$8,NULLIF($9,''),$10,$11)
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), port)
+DO UPDATE SET source = 'agent', reason = EXCLUDED.reason, expanded = EXCLUDED.expanded
+WHERE task_scope.source = 'auto' AND NOT task_scope.approved_by_operator`
 	}
 	var (
 		result sql.Result
@@ -819,8 +830,10 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 			return ts, err
 		}
 		for _, r := range rows {
-			if r.Source == "agent" && !r.ApprovedByOperator &&
-				(scopeRowCovers(ts, r) || (r.Kind == ts.Kind && r.Domain != "" && r.Domain == ts.Domain && scopePortCovers(ts.Port, r.Port))) {
+			// A covering grant leaves the request row itself unapproved, so a
+			// request an earlier grant already answered must not count again.
+			answered := func(g TaskScope) bool { return g.ApprovedByOperator && scopeRowCovers(g, r) }
+			if r.Source == "agent" && !r.ApprovedByOperator && scopeRowCovers(ts, r) && !slices.ContainsFunc(rows, answered) {
 				ts.ApprovedRequest = true
 				break
 			}
