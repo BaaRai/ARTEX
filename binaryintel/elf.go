@@ -89,7 +89,7 @@ func (im *image) openELF() bool {
 	phentsize, phnum, shentsize, shnum, shstrndx := half(1), half(2), half(3), half(4), half(5)
 
 	var dynamic region
-	var notes []region
+	var notes []elfNoteRegion
 	im.Symbols = Unknown
 	im.a.part("program headers", func() { dynamic, notes = im.elfSegments(phoff, phentsize, phnum) })
 	im.a.part("section headers", func() { notes = append(notes, im.elfSections(shoff, shentsize, shnum, shstrndx)...) })
@@ -115,7 +115,12 @@ func (im *image) openELF() bool {
 	return true
 }
 
-func (im *image) elfSegments(off, entsize, num uint64) (dynamic region, notes []region) {
+type elfNoteRegion struct {
+	region
+	align uint64
+}
+
+func (im *image) elfSegments(off, entsize, num uint64) (dynamic region, notes []elfNoteRegion) {
 	if num == 0 {
 		return
 	}
@@ -134,13 +139,16 @@ func (im *image) elfSegments(off, entsize, num uint64) (dynamic region, notes []
 		typ := elf.ProgType(im.order.Uint32(b))
 		var flags elf.ProgFlag
 		var g region
+		var align uint64
 		if im.Bits == 64 {
 			flags = elf.ProgFlag(im.order.Uint32(b[4:]))
 			g = region{off: im.order.Uint64(b[8:]), addr: im.order.Uint64(b[16:]),
 				size: im.order.Uint64(b[32:]), mem: im.order.Uint64(b[40:])}
+			align = im.order.Uint64(b[48:])
 		} else {
 			flags = elf.ProgFlag(im.order.Uint32(b[24:]))
 			g = region{off: im.word(b[4:]), addr: im.word(b[8:]), size: im.word(b[16:]), mem: im.word(b[20:])}
+			align = im.word(b[28:])
 		}
 		g.read, g.write, g.exec = flags&elf.PF_R != 0, flags&elf.PF_W != 0, flags&elf.PF_X != 0
 		switch typ {
@@ -156,7 +164,7 @@ func (im *image) elfSegments(off, entsize, num uint64) (dynamic region, notes []
 				continue
 			}
 			if len(notes) < maxNoteParts {
-				notes = append(notes, g)
+				notes = append(notes, elfNoteRegion{region: g, align: align})
 			} else {
 				im.elf.notesUnread = true
 				im.a.warn("notes")
@@ -172,7 +180,7 @@ func (im *image) elfSegments(off, entsize, num uint64) (dynamic region, notes []
 	return
 }
 
-func (im *image) elfSections(off, entsize, num, names uint64) (notes []region) {
+func (im *image) elfSections(off, entsize, num, names uint64) (notes []elfNoteRegion) {
 	if off == 0 {
 		return
 	}
@@ -194,12 +202,15 @@ func (im *image) elfSections(off, entsize, num, names uint64) (notes []region) {
 		typ := elf.SectionType(im.order.Uint32(b[4:]))
 		var flags elf.SectionFlag
 		var g region
+		var align uint64
 		if im.Bits == 64 {
 			flags = elf.SectionFlag(im.order.Uint64(b[8:]))
 			g = region{addr: im.order.Uint64(b[16:]), off: im.order.Uint64(b[24:]), size: im.order.Uint64(b[32:])}
+			align = im.order.Uint64(b[48:])
 		} else {
 			flags = elf.SectionFlag(im.order.Uint32(b[8:]))
 			g = region{addr: im.word(b[12:]), off: im.word(b[16:]), size: im.word(b[20:])}
+			align = im.word(b[32:])
 		}
 		g.packed = flags&elf.SHF_COMPRESSED != 0
 		if flags&elf.SHF_ALLOC != 0 {
@@ -215,7 +226,7 @@ func (im *image) elfSections(off, entsize, num, names uint64) (notes []region) {
 		switch {
 		case typ == elf.SHT_NOTE && g.size > 0:
 			if len(notes) < maxNoteParts {
-				notes = append(notes, g)
+				notes = append(notes, elfNoteRegion{region: g, align: align})
 			} else {
 				im.elf.notesUnread = true
 				im.a.warn("notes")
@@ -475,7 +486,7 @@ func (im *image) elfSymbolCount(tags map[elf.DynTag]uint64) uint64 {
 }
 
 // elfNotes reads one note segment or section.
-func (im *image) elfNotes(g region) {
+func (im *image) elfNotes(g elfNoteRegion) {
 	if g.size == 0 {
 		return
 	}
@@ -489,13 +500,16 @@ func (im *image) elfNotes(g region) {
 		im.elf.notesUnread = true
 		im.a.warn("notes")
 	}
+	align := uint64(4)
+	if im.Bits == 64 && g.align == 8 {
+		align = 8
+	}
+	pad := func(n uint64) uint64 { return (n + align - 1) &^ (align - 1) }
 	off := g.off
 	for len(b) >= 12 {
 		namesz, descsz, typ := uint64(im.order.Uint32(b)), uint64(im.order.Uint32(b[4:])), im.order.Uint32(b[8:])
-		// Names are padded to 4 bytes. So are descriptions, but for the
-		// properties of a 64-bit file, which are a multiple of 8 anyway.
-		descOff := 12 + (namesz+3)&^3
-		next := descOff + (descsz+3)&^3
+		descOff := pad(12 + namesz)
+		next := pad(descOff + descsz)
 		if descOff+descsz > uint64(len(b)) {
 			im.elf.notesUnread = true
 			im.a.warn("notes")

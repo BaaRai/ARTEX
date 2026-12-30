@@ -584,4 +584,34 @@ func TestELFFailClosedParsing(t *testing.T) {
 	if got := state(t, im, "cet"); got.State != Partial {
 		t.Errorf("empty SHT_NOTE flood: cet got %s (%s), want %s", got.State, got.Detail, Partial)
 	}
+
+	// 10. 8-byte aligned 64-bit note segment/section (e.g., 4-byte build-ID followed
+	// by 4 bytes of padding and a GNU property note) must parse cleanly without warnings.
+	bAlign8 := elfSpec{interp: testInterp, features: 1}.build()
+	seg8 := findSegment(bAlign8, elf.PT_NOTE)
+	sec8, propOff8, propSz8 := findSection(bAlign8, elf.SHT_NOTE)
+	var notes8 []byte
+	notes8 = le.AppendUint32(notes8, 4) // namesz = len("GNU\0")
+	notes8 = le.AppendUint32(notes8, 4) // descsz = 4-byte build ID
+	notes8 = le.AppendUint32(notes8, 3) // NT_GNU_BUILD_ID
+	notes8 = append(notes8, "GNU\x00"...)
+	notes8 = append(notes8, 0xde, 0xad, 0xbe, 0xef)
+	notes8 = append(notes8, 0, 0, 0, 0) // 8-byte alignment padding
+	notes8 = append(notes8, bAlign8[propOff8:propOff8+propSz8]...)
+	off8 := uint64(len(bAlign8))
+	bAlign8 = append(bAlign8, notes8...)
+	le.PutUint64(bAlign8[seg8+8:], off8)
+	le.PutUint64(bAlign8[seg8+32:], uint64(len(notes8)))
+	le.PutUint64(bAlign8[seg8+48:], 8) // p_align = 8
+	le.PutUint64(bAlign8[sec8+24:], off8)
+	le.PutUint64(bAlign8[sec8+32:], uint64(len(notes8)))
+	le.PutUint64(bAlign8[sec8+48:], 8) // sh_addralign = 8
+	s, im = read(t, bAlign8)
+	noWarnings(t, s)
+	if im.Build.GNUBuildID != "deadbeef" {
+		t.Errorf("8-byte aligned notes: buildID=%q, want deadbeef", im.Build.GNUBuildID)
+	}
+	if got := state(t, im, "cet"); got.State != Partial {
+		t.Errorf("8-byte aligned notes: cet got %s (%s), want %s", got.State, got.Detail, Partial)
+	}
 }
