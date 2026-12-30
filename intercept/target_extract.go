@@ -65,6 +65,13 @@ var noTargetTools = strSet(
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals", "traffic_state_twin",
 )
 
+// IsNoTargetTool reports whether name is a built-in tool whose input never
+// names a network target (file, session, coordination, inspection, or platform
+// record tools).
+func IsNoTargetTool(name string) bool {
+	return noTargetTools[name]
+}
+
 // ExtractTargets returns the network targets a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.
 //

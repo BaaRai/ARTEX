@@ -2403,7 +2403,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
 	if privateIntentWorkspace.MatchString(it.Summary) {
-		return 0, errors.New("intent summary names a private workspace directory; remove the private path from the worker instructions")
+		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use ../shared/<file> for shared task files or remove the private path from the worker instructions")
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {
