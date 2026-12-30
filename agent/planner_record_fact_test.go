@@ -23,6 +23,7 @@ func TestPlannerRecordFactWithoutIntentUsesTaskToolResult(t *testing.T) {
 	}
 
 	planner := NewToolSet(store, "planner")
+	planner.SetOwnerNode(root) // the task root, not an intent
 	input := `{"summary":"read the uploaded file","detail":"read uploads/test.txt with the Read tool","evidence":"Hello ARTEX","source":"tool_output","confidence":"observed"}`
 	result := callGuardTool(t, planner.recordFact(), input)
 	if result.IsError {
@@ -41,7 +42,7 @@ func TestPlannerRecordFactWithoutIntentUsesTaskToolResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	if payload["provenance"] != "recorded" {
-		t.Errorf("provenance = %v, want recorded", payload["provenance"])
+		t.Errorf("provenance = %v (note %v), want recorded", payload["provenance"], payload["provenance_note"])
 	}
 	if got := payload["provenance_activity_id"]; got != float64(step) {
 		t.Errorf("provenance_activity_id = %v, want %d", got, step)
