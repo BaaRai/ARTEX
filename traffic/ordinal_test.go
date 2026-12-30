@@ -641,17 +641,23 @@ func TestLegacyPlacesNextToRowOutOfOrder(t *testing.T) {
 // or an export from before the purge. This holds also if the purge ends while the
 // import is running.
 func TestLegacyImportReturnsToItsOrdinals(t *testing.T) {
-	for _, fraction := range []string{"", ".%d"} {
+	for _, fraction := range []string{"", ".%02d"} {
 		tr, _ := openTraffic(t)
 		doc := HAR{Log: &HARLog{Version: HARVersion}}
-		for i := range 8 {
+		purged := map[string]int{}
+		for i := range 48 {
 			start := "2026-01-02T03:04:05Z"
 			if fraction != "" {
 				start = fmt.Sprintf("2026-01-02T03:04:05"+fraction+"Z", i+1)
 			}
-			doc.Log.Entries = append(doc.Log.Entries, foreignEntry(start, fmt.Sprintf("https://%c.example/%d", 'a'+i%2, i)))
+			host := []string{"a.example", "b.example"}[i%2]
+			if i >= 8 {
+				host = "end.example"
+			}
+			purged[host]++
+			doc.Log.Entries = append(doc.Log.Entries, foreignEntry(start, fmt.Sprintf("https://%s/%d", host, i)))
 		}
-		importHAR(t, tr, doc, 8)
+		importHAR(t, tr, doc, 48)
 		upgrade(t, tr)
 		ordinals := func() (list string) {
 			t.Helper()
@@ -661,9 +667,9 @@ func TestLegacyImportReturnsToItsOrdinals(t *testing.T) {
 			return list
 		}
 		want := ordinals()
-		for _, host := range []string{"a.example", "b.example"} {
+		for host, n := range purged {
 			purgeHost(t, tr, host)
-			importHAR(t, tr, doc, 4)
+			importHAR(t, tr, doc, n)
 			if got := ordinals(); got != want {
 				t.Errorf("%s imported again: %s, want %s", host, got, want)
 			}
@@ -704,6 +710,240 @@ func TestLegacyPlacesOfGrowingFile(t *testing.T) {
 	}
 	if got := urlsByTime(t, tr, "asc"); !slices.Equal(got, append(want, "https://other.example/")) {
 		t.Errorf("wrong order: %v", got)
+	}
+}
+
+// An edited or merged file can have entries with an ordinal and entries without one.
+// The ones without go between the others, also if the index has none of them.
+func TestLegacyPlacesNextToOrdinalsInFile(t *testing.T) {
+	for _, fraction := range []string{"", ".%d"} {
+		for _, purged := range [][]string{{"b.example"}, {"a.example", "b.example"}, {"b.example", "c.example"}, {"a.example", "b.example", "c.example"}} {
+			tr, _ := openTraffic(t)
+			doc := HAR{Log: &HARLog{Version: HARVersion}}
+			var want []string
+			for i, host := range []string{"b", "a", "b", "b", "c", "b"} {
+				start := "2026-01-02T03:04:05Z"
+				if fraction != "" {
+					start = fmt.Sprintf("2026-01-02T03:04:05"+fraction+"Z", i+1)
+				}
+				want = append(want, fmt.Sprintf("https://%s.example/%d", host, i))
+				doc.Log.Entries = append(doc.Log.Entries, foreignEntry(start, want[i]))
+			}
+			importHAR(t, tr, doc, 6)
+			upgrade(t, tr)
+			ordinals := map[int]string{}
+			for _, i := range []int{1, 4} {
+				var v string
+				if err := tr.DB().QueryRow(`SELECT ordinal FROM exchanges WHERE url=?`, want[i]).Scan(&v); err != nil {
+					t.Fatal(err)
+				}
+				doc.Log.Entries[i].ArtexOrdinal, ordinals[i] = v, v
+			}
+			n := 4
+			for _, host := range purged {
+				purgeHost(t, tr, host)
+				if host != "b.example" {
+					n++
+				}
+			}
+			importHAR(t, tr, doc, n)
+			when := fmt.Sprintf("fraction %q, purged %v", fraction, purged)
+			checkOrder(t, tr, when, want)
+			for i, v := range ordinals {
+				var got string
+				if err := tr.DB().QueryRow(`SELECT ordinal FROM exchanges WHERE url=?`, want[i]).Scan(&got); err != nil || got != v {
+					t.Errorf("%s: ordinal of %s = %s, %v, want the one in the file, %s", when, want[i], got, err, v)
+				}
+			}
+		}
+	}
+}
+
+// Copies of a file with more entries each time come one after the other. Every entry
+// gets an ordinal of its own as long as there is a free one between its neighbours.
+func TestLegacyPlacesOfFilesWithMoreEntries(t *testing.T) {
+	tr, _ := openTraffic(t)
+	first, last, other := "https://left.example/first", "https://left.example/last", "https://other.example/"
+	file := func(urls ...string) HAR {
+		doc := HAR{Log: &HARLog{Version: HARVersion}}
+		for _, u := range urls {
+			doc.Log.Entries = append(doc.Log.Entries, foreignEntry("2026-01-02T03:04:05Z", u))
+		}
+		return doc
+	}
+	set := func(u string, offset int64) {
+		t.Helper()
+		if _, err := tr.DB().Exec(`UPDATE exchanges SET ordinal=? WHERE url=?`, 1767323045*ordinalSecond+offset, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noneShared := func(when string) {
+		t.Helper()
+		var shared int
+		if err := tr.DB().QueryRow(`SELECT count(*)-count(DISTINCT ordinal) FROM exchanges`).Scan(&shared); err != nil || shared != 0 {
+			t.Errorf("%s: %d exchanges have the ordinal of another one, %v", when, shared, err)
+		}
+	}
+	for _, where := range []string{"in front", "behind", "in the middle"} {
+		tr, _ = openTraffic(t)
+		importHAR(t, tr, file(first, last), 2)
+		upgrade(t, tr)
+		urls := []string{first, last}
+		for i := range 8 {
+			at := map[string]int{"in front": 1, "behind": len(urls) - 1, "in the middle": len(urls) / 2}[where]
+			urls = slices.Insert(urls, at, fmt.Sprintf("https://b.example/%d", i))
+			importHAR(t, tr, file(urls...), 1)
+		}
+		checkOrder(t, tr, "one more entry "+where, urls)
+		noneShared(where)
+	}
+
+	// In front of all rows of the file, also when the gap behind another file is full.
+	tr, _ = openTraffic(t)
+	importHAR(t, tr, file(other), 1)
+	importHAR(t, tr, file(first), 1)
+	upgrade(t, tr)
+	urls := []string{first}
+	for i := range 20 {
+		urls = slices.Insert(urls, 0, fmt.Sprintf("https://b.example/%d", i))
+		importHAR(t, tr, file(urls...), 1)
+	}
+	noneShared("at the beginning")
+	if got := slices.DeleteFunc(urlsByTime(t, tr, "asc"), func(u string) bool { return u == other }); !slices.Equal(got, urls) {
+		t.Errorf("at the beginning: %v", got)
+	}
+
+	// Exactly enough room, in one piece and behind the row of another file.
+	for _, offsets := range [][3]int64{{12000, 12004, 14000}, {12000, 12001, 12005}, {12000, 12003, 12007}} {
+		tr, _ = openTraffic(t)
+		importHAR(t, tr, file(first, other, last), 3)
+		set(first, offsets[0])
+		set(other, offsets[1])
+		set(last, offsets[2])
+		importHAR(t, tr, file(first, "https://b.example/1", "https://b.example/2", "https://b.example/3", last), 3)
+		noneShared(fmt.Sprint(offsets))
+		if got := slices.DeleteFunc(urlsByTime(t, tr, "asc"), func(u string) bool { return u == other }); !slices.Equal(got,
+			[]string{first, "https://b.example/1", "https://b.example/2", "https://b.example/3", last}) {
+			t.Errorf("%v: %v", offsets, got)
+		}
+	}
+
+	// The first row is not in the order of the file, but the entry is behind it too. There
+	// is no free ordinal between that row and the last one.
+	tr, _ = openTraffic(t)
+	importHAR(t, tr, file(first, "https://left.example/1", "https://left.example/2", last), 4)
+	set(first, 12005)
+	set("https://left.example/1", 11000)
+	set("https://left.example/2", 12000)
+	set(last, 12006)
+	importHAR(t, tr, file(first, "https://left.example/1", "https://left.example/2", "https://b.example/", last), 1)
+	var ordinal int64
+	if err := tr.DB().QueryRow(`SELECT ordinal%1000000000 FROM exchanges WHERE host='b.example'`).Scan(&ordinal); err != nil || ordinal != 12005 {
+		t.Errorf("ordinal behind a row out of order = %d, %v, want 12005", ordinal, err)
+	}
+
+	// The neighbours are only in the file.
+	tr, _ = openTraffic(t)
+	doc := file(first, "https://b.example/1", "https://b.example/2", "https://b.example/3", last)
+	doc.Log.Entries[0].ArtexOrdinal = "1767323045000012000"
+	doc.Log.Entries[4].ArtexOrdinal = "1767323045000012004"
+	importHAR(t, tr, doc, 5)
+	checkOrder(t, tr, "neighbours in the file", []string{first, "https://b.example/1", "https://b.example/2", "https://b.example/3", last})
+
+	// The entries take the first gap that has enough room, or else the free ordinals
+	// one by one. If there is none, they share the one of the row before.
+	for _, c := range []struct {
+		offsets [3]int64
+		want    string // of the three entries, the first, the last and the other row
+	}{
+		{[3]int64{12000, 12004, 14000}, "12001 12002 12003 12000 14000 12004"},
+		{[3]int64{12000, 12002, 12005}, "12001 12003 12004 12000 12005 12002"},
+		{[3]int64{12000, 12002, 12004}, "12001 12003 12003 12000 12004 12002"},
+		{[3]int64{12000, 12003, 12004}, "12001 12002 12002 12000 12004 12003"},
+		{[3]int64{12000, 12001, 12004}, "12002 12003 12003 12000 12004 12001"},
+		{[3]int64{12000, 12001, 12002}, "12000 12000 12000 12000 12002 12001"},
+	} {
+		tr, _ = openTraffic(t)
+		importHAR(t, tr, file(first, other, last), 3)
+		set(first, c.offsets[0])
+		set(other, c.offsets[1])
+		set(last, c.offsets[2])
+		importHAR(t, tr, file(first, "https://b.example/1", "https://b.example/2", "https://b.example/3", last), 3)
+		var got string
+		if err := tr.DB().QueryRow(`SELECT group_concat(ordinal%1000000000,' ' ORDER BY url) FROM exchanges`).Scan(&got); err != nil || got != c.want {
+			t.Errorf("%v: ordinals = %s, %v, want %s", c.offsets, got, err, c.want)
+		}
+	}
+}
+
+// An entry behind one with a later ordinal in the file keeps its start time, if that
+// fits. A recorded exchange is no older row either, even in the first millisecond.
+func TestLegacyPlacesKeepStartTimes(t *testing.T) {
+	entry := func(fraction, u string, ordinal int64) HAREntry {
+		e := foreignEntry("2026-01-02T03:04:05"+fraction+"Z", u)
+		if ordinal > 0 {
+			e.ArtexOrdinal = fmt.Sprint(1767323045*ordinalSecond + ordinal)
+		}
+		return e
+	}
+	recorded := entry("", "https://a.example/recorded", 269_000)
+	recorded.ArtexExchangeID = "1767323045-5933"
+	recordedBefore := entry(".5", "https://a.example/recorded-before", 1_000_005)
+	recordedBefore.ArtexExchangeID = "1767323045-0005"
+	for name, c := range map[string]struct {
+		before, file []HAREntry
+		want         []string
+	}{
+		"not in the index": {nil,
+			[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".8", "https://a.example/2", 800_000_000), entry(".9", "https://a.example/3", 0)},
+			[]string{"https://a.example/1", "https://a.example/2", "https://a.example/3"}},
+		"in the index": {[]HAREntry{entry(".2", "https://a.example/2", 0), entry(".4", "https://a.example/4", 0)},
+			[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".2", "https://a.example/2", 14_000), entry(".3", "https://a.example/3", 0), entry(".4", "https://a.example/4", 0)},
+			[]string{"https://a.example/1", "https://a.example/2", "https://a.example/3", "https://a.example/4"}},
+		"with an older row behind": {[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".4", "https://a.example/4", 14_000)},
+			[]HAREntry{entry(".1", "https://a.example/1", 12_000), entry(".2", "https://a.example/2", 200_000_000), entry(".3", "https://a.example/3", 0), entry(".4", "https://a.example/4", 14_000)},
+			[]string{"https://a.example/1", "https://a.example/3", "https://a.example/4", "https://a.example/2"}},
+		"recorded before the upgrade": {[]HAREntry{entry(".4", "https://other.example/", 0)},
+			[]HAREntry{entry(".3", "https://a.example/1", 0), recordedBefore, entry(".6", "https://a.example/2", 0)},
+			[]string{"https://a.example/recorded-before", "https://a.example/1", "https://other.example/", "https://a.example/2"}},
+		"recorded": {nil,
+			[]HAREntry{recorded, entry(".3", "https://a.example/1", 0), entry(".6", "https://a.example/2", 0)},
+			[]string{"https://a.example/recorded", "https://a.example/1", "https://a.example/2"}},
+	} {
+		tr, _ := openTraffic(t)
+		if len(c.before) > 0 {
+			importHAR(t, tr, HAR{Log: &HARLog{Version: HARVersion, Entries: c.before}}, len(c.before))
+		}
+		importHAR(t, tr, HAR{Log: &HARLog{Version: HARVersion, Entries: c.file}}, len(c.want)-len(c.before))
+		checkOrder(t, tr, name, c.want)
+		purgeHost(t, tr, "a.example")
+		importHAR(t, tr, HAR{Log: &HARLog{Version: HARVersion, Entries: c.file}}, len(c.file))
+		checkOrder(t, tr, name+", imported again", c.want)
+	}
+}
+
+// Ordinals in the file from any other time than the upgrade do not say where the older
+// rows are, so the entries around them go by those rows alone.
+func TestLegacyPlacesIgnoreOtherOrdinalsInFile(t *testing.T) {
+	for _, ordinal := range []string{"1767323045000000003", "1767323045002000000", "1767323045500000000"} {
+		tr, _ := openTraffic(t)
+		doc := HAR{Log: &HARLog{Version: HARVersion}}
+		for _, u := range []string{"https://a.example/1", "https://b.example/2", "https://c.example/3", "https://b.example/4"} {
+			doc.Log.Entries = append(doc.Log.Entries, foreignEntry("2026-01-02T03:04:05Z", u))
+		}
+		importHAR(t, tr, doc, 4)
+		upgrade(t, tr)
+		purgeHost(t, tr, "b.example")
+		purgeHost(t, tr, "c.example")
+		doc.Log.Entries[2].ArtexOrdinal = ordinal
+		for _, n := range []int{3, 2} { // the second time the index has that row too
+			importHAR(t, tr, doc, n)
+			got := slices.DeleteFunc(urlsByTime(t, tr, "asc"), func(u string) bool { return u == "https://c.example/3" })
+			if !slices.Equal(got, []string{"https://a.example/1", "https://b.example/2", "https://b.example/4"}) {
+				t.Errorf("ordinal %s: %v", ordinal, got)
+			}
+			purgeHost(t, tr, "b.example")
+		}
 	}
 }
 

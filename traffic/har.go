@@ -461,8 +461,9 @@ func harExchangeID(ts int64, method, rawURL string, status int, reqBody, respBod
 // keeping all decoded bodies in memory.
 func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
 	ordinals := map[string]int64{}
+	inFile := map[string]int64{}    // the ordinals that the file brings along
 	positions := map[int64]int64{}  // exchanges so far in each second
-	seconds := map[int64][]string{} // ids of the exchanges without an ordinal in the file
+	seconds := map[int64][]string{} // ids of the exchanges in each second
 	offsets := harStartOffsets(entries)
 	for i, entry := range entries {
 		ex, err := parseHAREntry(entry)
@@ -472,8 +473,7 @@ func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
 		positions[ex.ts]++
 		text, _ := entry.ArtexOrdinal.(string)
 		if v, err := strconv.ParseInt(text, 10, 64); err == nil && storedOrdinal(v) {
-			ordinals[ex.id] = v
-			continue
+			inFile[ex.id] = v
 		}
 		seconds[ex.ts] = append(seconds[ex.ts], ex.id)
 		ordinals[ex.id] = legacyOrdinal(ex.id, ex.ts, positions[ex.ts])
@@ -481,7 +481,9 @@ func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
 			ordinals[ex.id] = ordinalAt(ex.ts, offsets[i])
 		}
 	}
-	return ordinals, t.returnToLegacyPlaces(seconds, ordinals)
+	err := t.returnToLegacyPlaces(seconds, inFile, ordinals)
+	maps.Copy(ordinals, inFile)
+	return ordinals, err
 }
 
 // returnToLegacyPlaces changes ordinals in the seconds where the index has rows of
@@ -490,8 +492,9 @@ func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
 // missing go back to them in the order of the file: right behind the rows before
 // or, at the beginning, in front of the first one. Rows that are not in this file,
 // such as those left out of a filtered copy, do not count. The rows keep their
-// ordinals, as archives and exports may already carry them.
-func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[string]int64) error {
+// ordinals, as archives and exports may already carry them. An exchange that brings
+// the ordinal of such a row along counts as one, whether the index has it or not.
+func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordinals map[string]int64) error {
 	raw, err := json.Marshal(slices.Collect(maps.Keys(ordinals)))
 	if err != nil {
 		return err
@@ -501,7 +504,7 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[
 		return fmt.Errorf("reading index: %w", err)
 	}
 	defer rows.Close()
-	stored := map[string]int64{}
+	stored := maps.Clone(inFile)
 	for rows.Next() {
 		var id string
 		var ordinal int64
@@ -520,7 +523,7 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[
 		var old []string // rows from before the upgrade, or put back next to them
 		for _, id := range ids {
 			v := stored[id]
-			imported := v > start && v < end
+			imported := v > start && v < end && recordedOrdinal(id, ts) == 0
 			if imported {
 				first = min(first, v)
 				old = append(old, id)
@@ -528,7 +531,7 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[
 			// Entries with nearly the same start can move by a few nanoseconds from
 			// one file to another, see harStartOffsets.
 			moved := max(v-ordinals[id], ordinals[id]-v) > DefaultHARMaxImportEntries
-			if moved && (imported || v > 0 && v == recordedOrdinal(id, ts)) {
+			if moved && (imported || v > 0 && inFile[id] == 0 && v == recordedOrdinal(id, ts)) {
 				legacy = true
 			}
 		}
@@ -548,20 +551,56 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[
 			return fmt.Errorf("reading index: %w", err)
 		}
 		used = slices.Concat([]int64{start}, used, []int64{end})
+		for _, id := range old {
+			used = append(used, stored[id]) // not in the index if it is from the file
+		}
+		slices.Sort(used)
+		used = slices.Compact(used)
 
 		i, _ := slices.BinarySearch(used, first)
-		last := used[i-1] // the ordinal of the row before
+		lowest, last := start, used[i-1] // the ordinals of the row before, in this file and in all
 		var missing []string
 		putBack := func() {
 			if last < end { // later on their start time decides
-				i, _ := slices.BinarySearch(used, last+1)
-				room, parts := used[i]-last, int64(len(missing)+1)
-				step := int64(legacyOrdinalStep)
-				if step*parts > room {
-					step = max(room/(16*parts), 1) // later imports need room too
+				next := end // the next row of this file
+				for _, id := range old {
+					if stored[id] > last {
+						next = min(next, stored[id])
+					}
+				}
+				count := int64(len(missing))
+				// Rows of other files can be in between, so this looks for the first gap with
+				// enough room.
+				var low, high int64
+				for _, from := range []int64{last, lowest} {
+					i, _ := slices.BinarySearch(used, from+1)
+					for ; high == 0 && used[i-1] < next; i++ {
+						if used[i]-used[i-1] > count {
+							low, high = used[i-1], used[i]
+						}
+					}
+				}
+				// A later import can bring more exchanges between these, so they are spread
+				// evenly. Behind the last row of the file more can only follow at the end.
+				step := (high - low) / (count + 1)
+				if step < legacyOrdinalStep && next == end {
+					step = max(step/16, 1)
 				}
 				for n, id := range missing {
-					ordinals[id] = min(last+step*int64(n+1), used[i]-1)
+					ordinals[id] = low + min(step, legacyOrdinalStep)*int64(n+1)
+				}
+				if high == 0 { // no such gap, so they take the free ordinals one by one
+					free, v := lowest, lowest+1
+					for _, id := range missing {
+						for ; v < next; v++ {
+							if _, taken := slices.BinarySearch(used, v); !taken {
+								free = v
+								v++
+								break
+							}
+						}
+						ordinals[id] = free // the last ones share one if there are too few
+					}
 				}
 			}
 			missing = nil
@@ -577,17 +616,24 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[
 				lowestAfter[i] = min(lowestAfter[i], v)
 			}
 		}
-		var highestBefore int64
+		var highestBefore, latest int64
 		for i, id := range ids {
 			if v := recordedOrdinal(id, ts); v > 0 {
 				ordinals[id] = v
 				continue
 			}
 			v := stored[id]
+			if inFile[id] > 0 && v >= end { // no older row, so it does not move the others
+				latest = max(latest, v)
+				continue
+			}
+			if v == 0 && latest > 0 && ordinals[id] > latest && ordinals[id] < lowestAfter[i] {
+				continue // the start time is right behind such an entry
+			}
 			if v == 0 {
 				if highestBefore > last && highestBefore < lowestAfter[i] {
 					putBack()
-					last = highestBefore
+					lowest, last = highestBefore, highestBefore
 				}
 				missing = append(missing, id)
 				continue
@@ -600,7 +646,7 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[
 				continue
 			}
 			putBack()
-			last = v
+			lowest, last = v, v
 		}
 		putBack()
 	}
