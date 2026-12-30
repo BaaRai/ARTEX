@@ -3579,10 +3579,15 @@ func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status 
 		var id int64
 		var ok, echoed, incomplete bool
 		var err error
-		if intent <= 0 {
-			id, _, ok, echoed, incomplete, err = t.ts.ToolResultActivityContainingEvidenceInExploration(lines, quoted)
-		} else {
+		switch {
+		case intent > 0:
 			id, _, ok, echoed, incomplete, err = t.ts.ToolResultActivityContainingEvidence(intent, lines, quoted)
+		case t.worker == "planner":
+			// Only the planner may use the task-wide lookup, and only its own
+			// observations; every other ToolSet without an intent stays closed.
+			id, _, ok, echoed, incomplete, err = t.ts.ToolResultActivityContainingEvidenceInExploration(lines, quoted)
+		default:
+			return factProvenanceUnverified, 0, "no intent was recorded, so no activity could corroborate the evidence"
 		}
 		if err != nil {
 			return factProvenanceUnverified, 0, "the recorded tool activity could not be read, so the evidence is unverified"
