@@ -315,9 +315,9 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		if !r.Enabled {
 			return
 		}
-		// Apply the same validation as the write path to older stored rules.
+		// A stored rule may be older than the checks of the write path.
 		req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
-		if err := validateAssetInterceptRuleReq(&req); err != nil {
+		if err := validateStoredBlockRule(&req); err != nil {
 			errs = append(errs, fmt.Errorf("deny rule %d: %w", r.ID, err))
 			return
 		}

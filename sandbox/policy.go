@@ -788,6 +788,13 @@ func parseDenyRule(r DenyRule) (parsedDenyRule, error) {
 	}
 }
 
+// CheckDenyRule reports whether the egress policy can enforce a block rule. One rule that
+// it cannot enforce makes it refuse the whole policy, so check before a rule is stored.
+func CheckDenyRule(r DenyRule) error {
+	_, err := parseDenyRule(r)
+	return err
+}
+
 // checkDenyDomainPattern rejects a host pattern that can never match a name: a
 // block rule is a host or a host fragment, not a URL, a glob or a host:port.
 func checkDenyDomainPattern(pat, kind string) error {
