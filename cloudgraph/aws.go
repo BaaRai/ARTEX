@@ -33,6 +33,8 @@ type awsView struct {
 	masks    map[string]awsMask
 	guarded  map[string][]*awsRule // the statements of organization policies, by ID
 	texts    map[awsReason]int32
+	fresh    map[string]awsNames // names for new resources, by the patterns that they have to pass
+	widening map[awsChange]awsVerdict
 
 	// clusterRights are the principals that can make themselves administrators of an EKS cluster.
 	clusterRights []awsClusterRight
@@ -56,11 +58,14 @@ type awsSubject struct {
 	inline, attached, shared []*awsRule // of its own policies, and of its groups
 	rules                    []*awsRule // all of them
 	holds                    awsMask    // the actions that they allow for something
+	denies                   bool       // one of them takes something away
 	limit                    *awsLimit
 	levels                   []awsLevel
 	decided                  map[int][]awsDecision // answers of the policy simulator, by action
+	gone                     []string              // the managed policies that a change has detached
 	trust                    []*awsRule
 
+	wide    bool // has every right that the organization leaves to the account
 	literal bool // has every right
 	strong  bool // can get them
 	service bool // a service-linked role, which only its service can use
@@ -106,6 +111,8 @@ type awsAccount struct {
 	trusting              []*awsFamily            // the roles anywhere that trust the whole account
 	chosen                *awsFamily              // the same when the trust depends on who asks
 	levels                []awsLevel
+	admins                []*awsSubject          // the users and roles that have every right which the organization leaves
+	led                   map[string][]awsMember // of the things, those that run with the role of such an administrator
 	management, populated bool
 }
 
@@ -152,6 +159,7 @@ func (b *builder) aws() {
 		profiles: map[string]string{}, issuers: load[awsIssuer](b.Collector, kindAWSIssuer),
 		clusters: load[awsCluster](b.Collector, kindAWSCluster), direct: map[string][]*awsSubject{}, tokens: map[string][]*awsSubject{},
 		profiled: map[string]bool{}, classes: map[string]int32{}, masks: map[string]awsMask{}, guarded: map[string][]*awsRule{}, texts: map[awsReason]int32{},
+		fresh: map[string]awsNames{}, widening: map[awsChange]awsVerdict{},
 	}
 	b.awsView = v
 	for arn, p := range inOrder(load[awsProfile](b.Collector, kindAWSProfile)) {
@@ -252,6 +260,9 @@ func (v *awsView) identities() {
 		} else if s.kind == "role" && !s.locked && a.open != a.roles {
 			a.open.members = append(a.open.members, f.members[len(f.members)-1])
 		}
+		if s.wide = v.unlimited(s).answer == yes; s.wide && s.kind != "group" {
+			a.admins = append(a.admins, s)
+		}
 		if admin := v.administrator(s); admin.answer == yes {
 			s.literal, s.strong = true, true
 			if s.kind != "group" {
@@ -332,7 +343,7 @@ func (v *awsView) account(id, partition string) *awsAccount {
 		users: family("user", "user/*"), groups: family("group", "group/*"), roles: family("role", "role/*"),
 		policies: family("policy", "policy/*"), saml: family("role that trusts an identity provider", "saml-provider/*"),
 		chosen: family("role that chooses among the identities", "role/*"),
-		things: map[string]*awsFamily{}, served: map[string][]*awsFamily{},
+		things: map[string]*awsFamily{}, led: map[string][]awsMember{}, served: map[string][]*awsFamily{},
 	}
 	a.open = a.roles
 	a.chosen.pattern = "arn:" + partition + ":iam::*:role/*"
@@ -448,9 +459,11 @@ func (v *awsView) collect(s *awsSubject) {
 }
 
 func (s *awsSubject) hold(lists ...[]*awsRule) {
-	s.rules = slices.Concat(lists...)
+	s.rules, s.denies = slices.Concat(lists...), false
 	for _, r := range s.rules {
-		if !r.Deny {
+		if r.Deny {
+			s.denies = true
+		} else {
 			s.holds.add(r.about)
 		}
 	}
@@ -537,7 +550,7 @@ func (v *awsView) resources() {
 			if s == nil || s.service {
 				continue
 			}
-			if one.who == nil || s.literal {
+			if one.who == nil || s.wide {
 				one.who = s
 			}
 			if r.NoIMDS {
@@ -558,6 +571,9 @@ func (v *awsView) resources() {
 			}
 			if len(f.members) == 0 || f.members[len(f.members)-1].arn != arn {
 				f.members = append(f.members, m)
+				if m.who != nil && m.who.wide && !r.NoIMDS {
+					a.led[key] = append(a.led[key], m)
+				}
 			}
 		}
 		add(what, one)
@@ -621,16 +637,12 @@ func (v *awsView) hold(s *awsSubject, steps []awsStep, target string, context ma
 		return out
 	}
 	// Several permissions are about the same new thing, so one name has to do for all of them.
-	var best awsVerdict
-	for _, name := range v.newNames(s, steps, on) {
-		if best = best.or(v.holdNamed(s, steps, target, context, on, name)); best.answer == yes {
-			break
-		}
-	}
-	return best
+	return v.oneName(s, steps, on, s.typeARN(on), context, out.answer, func(name string) awsVerdict {
+		return v.holdNamed(s, steps, target, context, on, name)
+	})
 }
 
-// holdNamed is hold with the names that what the caller creates can have, for one type.
+// holdNamed is hold with the name that what the caller creates has, for one type.
 func (v *awsView) holdNamed(s *awsSubject, steps []awsStep, target string, context map[string][]string, on, name string) awsVerdict {
 	out := awsVerdict{answer: yes, verified: true}
 	for _, step := range steps {
@@ -642,7 +654,7 @@ func (v *awsView) holdNamed(s *awsSubject, steps []awsStep, target string, conte
 			case "*":
 				q.resource = "*"
 			case on:
-				q.resource, q.some = name, true
+				q.resource = name
 			default:
 				q.resource, q.some = s.typeARN(act.on), true
 			}
@@ -681,43 +693,6 @@ func awsRepeated(steps []awsStep) string {
 		}
 	}
 	return ""
-}
-
-// newNames gives the names, as patterns, that all steps about a type allow together.
-func (v *awsView) newNames(s *awsSubject, steps []awsStep, on string) []string {
-	const most = 32 // policies that are written by hand have a few; what is behind is not found
-	names := []string{s.typeARN(on)}
-	for _, step := range steps {
-		if !step.isOn(on) {
-			continue
-		}
-		var next []string
-		for _, act := range step {
-			if act.on != on {
-				next = append(next, names...) // this alternative demands nothing of the name
-				continue
-			}
-			for _, name := range names {
-				q := &awsAsk{action: act.action, resource: name, some: true}
-				for _, d := range s.decided[act.action] {
-					if d.Resource == "*" {
-						next = append(next, name)
-					} else if v.b.like(name, d.Resource) {
-						next = append(next, d.Resource)
-					}
-				}
-				for r, patterns := range allowing(s.rules, act.action) {
-					if some, _, _ := v.covers(r, patterns, s, q, name); some != no {
-						next = append(next, v.narrow(patterns, r, s, q))
-					}
-				}
-			}
-		}
-		slices.Sort(next)
-		names = slices.Compact(next)
-		names = names[:min(most, len(names))]
-	}
-	return names
 }
 
 // candidates gives the members of a family that a policy of the identity can mean with the
@@ -873,24 +848,205 @@ type awsGain struct {
 	awsVerdict
 }
 
-// widen gives the ways on which an identity can give itself every right. A boundary stays
-// where it is, so it takes that away again unless it allows everything.
-func (v *awsView) widen(s *awsSubject) (out []awsGain) {
-	stays := awsVerdict{answer: yes, verified: true}
-	var context map[string][]string
-	if s.limit != nil {
-		context = map[string][]string{"iam:permissionsboundary": {s.limit.arn}}
-		if s.limit.missing {
-			stays = awsOpen(s.limit.name + ": the exports do not have its document")
-		} else if !s.limit.open(v, s) {
-			stays = awsVerdict{blocked: &awsReason{text: s.limit.name + " stays and does not allow everything"}}
+// awsChange is a change of the policies of another identity: its action and what it is about.
+type awsChange struct {
+	who    *awsSubject
+	action int
+	target string
+}
+
+// widen gives the ways on which an identity can give itself every right. With deep it may also
+// take away afterwards what stays and limits it.
+func (v *awsView) widen(s *awsSubject, deep bool) (out []awsGain) {
+	v.selfWays(s, func(w *awsWay, target string) {
+		one := v.hold(s, w.steps, target, s.capped(target))
+		if one.answer != no {
+			one = one.and(v.gains(s, w.steps[0][0].action, target, deep))
+		}
+		if one.answer != no || one.blocked != nil {
+			out = append(out, awsGain{w, one})
+		}
+	})
+	return out
+}
+
+// capped gives the context of a change by the identity itself. A request names the boundary of the
+// one whose policies change, and nothing for a group or a policy.
+func (s *awsSubject) capped(target string) map[string][]string {
+	if s.limit == nil || target != s.arn {
+		return nil
+	}
+	return map[string][]string{"iam:permissionsboundary": {s.limit.arn}}
+}
+
+// gains tells whether an identity has every right after a change that puts a statement into its
+// policies that allows everything.
+func (v *awsView) gains(x *awsSubject, action int, target string, deep bool) awsVerdict {
+	if x.limit == nil && !x.denies {
+		return awsVerdict{answer: yes, verified: true}
+	}
+	return v.keeps(v.widened(x, action, target), deep)
+}
+
+// widened gives the identity as it is after such a change of itself, of one of its groups or of a
+// managed policy. An inline policy can be written over each other one, and a new version takes the
+// place of the old one, but what is attached is only added.
+func (v *awsView) widened(x *awsSubject, action int, target string) *awsSubject {
+	all := v.compile(awsAllowAll(), awsRule{source: "the new policy", policy: target})
+	put := strings.HasPrefix(awsActions[action], "iam:Put")
+	rules := slices.DeleteFunc(slices.Clone(x.rules), func(r *awsRule) bool { return r.policy == target })
+	change := func(o *awsSubject) *awsSubject {
+		after := *o
+		switch {
+		case o.arn == target && put:
+			rules = slices.DeleteFunc(rules, func(r *awsRule) bool { return slices.Contains(o.inline, r) })
+			after.inline = all
+		case o.arn == target:
+			after.attached = slices.Concat(o.attached, all)
+		case slices.Contains(o.own.Attached, target):
+			after.attached = slices.Concat(slices.DeleteFunc(slices.Clone(o.attached), func(r *awsRule) bool { return r.policy == target }), all)
+		default:
+			return o
+		}
+		after.rules = slices.Concat(after.inline, after.attached) // of a group; the others follow below
+		return &after
+	}
+	after := *change(x)
+	after.groups, after.shared = nil, nil
+	for _, g := range x.groups {
+		if g.arn == x.arn {
+			after.groups = append(after.groups, &after)
+			continue
+		}
+		g = change(g)
+		after.groups, after.shared = append(after.groups, g), append(after.shared, g.rules...)
+	}
+	if x.limit != nil && x.limit.arn == target {
+		after.limit = &awsLimit{name: x.limit.name, arn: target, rules: all}
+	}
+	after.decided, after.holds = nil, awsMask{}
+	after.hold(rules, all)
+	return &after
+}
+
+// keeps tells whether an identity that got a statement which allows everything can use every right
+// in spite of its denies and its boundary. That is so when what they leave is enough to get another
+// identity that has every right, or with deep to take them away. The policies of the organization
+// hold for each identity of the account, so they are no reason by themselves.
+func (v *awsView) keeps(x *awsSubject, deep bool) awsVerdict {
+	// A boundary without its document is an open point of every step of the identity already.
+	capped := x.limit != nil && !x.limit.missing && !x.limit.open(v, x)
+	if !capped && v.everything(x.rules, x).answer == yes { // who leaves a group has lost its new statement
+		return awsVerdict{answer: yes, verified: true}
+	}
+	var best awsVerdict
+	try := func(with string, one awsVerdict) {
+		if one.answer != no {
+			one = awsVerdict{answer: one.answer, by: slices.DeleteFunc(slices.Clone(one.by), func(r awsReason) bool { return !r.open })}
+			one.by = append(one.by, awsReason{text: "a deny or a boundary stays, and " + with + " gets around it"})
+		}
+		best = best.or(one)
+	}
+	for _, w := range awsNew {
+		if best.answer != yes {
+			try(w.name, v.hold(x, w.steps, "", nil))
 		}
 	}
+	a := v.accounts[x.account]
+	take, seize, assume := v.most(x, awsTakeUser, a.users, nil), v.most(x, awsRoleWays[0].steps, a.open, nil), yes
+	if x.limit == nil { // it holds for a user in another way when the role names him
+		assume = v.most(x, awsAssumeSteps, a.roles, nil)
+	}
+	for _, y := range a.admins {
+		if best.answer >= max(take, seize, assume) || !v.b.spend(1) {
+			break
+		}
+		with := "the use of " + y.kind + " " + y.name
+		if y.kind == "user" {
+			try(with, v.hold(x, awsTakeUser, y.arn, nil))
+			continue
+		}
+		if try(with, v.assume(x, y)); !y.locked && best.answer != yes {
+			try(with, v.hold(x, awsRoleWays[0].steps, y.arn, nil))
+		}
+	}
+	if best.answer != yes && deep {
+		v.lead(x, &best, try)
+		again := func(w *awsWay, target string, after func() *awsSubject) {
+			if best.answer == yes || !v.b.spend(1) {
+				return
+			}
+			one := v.hold(x, w.steps, target, x.capped(target))
+			if one.answer != no {
+				one = one.and(v.keeps(after(), false))
+			}
+			try(w.name, one)
+		}
+		v.changes(x, func(w *awsWay, target string, after *awsSubject) {
+			again(w, target, func() *awsSubject { return after })
+		})
+		v.selfWays(x, func(w *awsWay, target string) {
+			again(w, target, func() *awsSubject { return v.widened(x, w.steps[0][0].action, target) })
+		})
+	}
+	if best.answer == no && capped {
+		return awsVerdict{blocked: &awsReason{text: x.limit.name + " stays and does not allow everything"}}
+	}
+	return best
+}
+
+// most gives the best answer that these steps can get for any of a family.
+func (v *awsView) most(s *awsSubject, steps []awsStep, f *awsFamily, context map[string][]string) answer {
+	if whole := v.hold(s, steps, f.pattern, context); !whole.mixed {
+		return whole.answer
+	}
+	return yes
+}
+
+// lead tries more ways of an identity to every right that can be better than the best so far: over a
+// role of an administrator that a service takes or something runs with, and over the policies of
+// another identity.
+func (v *awsView) lead(x *awsSubject, best *awsVerdict, try func(with string, one awsVerdict)) {
+	a := v.accounts[x.account]
+	v.services(x, a, func(k *kind, f *awsFamily, context map[string][]string, more awsVerdict) bool {
+		if len(f.open) > 0 {
+			more = more.and(awsVerdict{answer: unknown, by: f.open})
+		}
+		top := min(more.answer, v.most(x, awsPassRole, f, context))
+		for _, y := range a.admins {
+			if best.answer >= top || !v.b.spend(1) {
+				break
+			}
+			if f.has(y.arn) {
+				try(k.name, v.hold(x, awsPassRole, y.arn, context).and(more))
+			}
+		}
+		return best.answer != yes
+	})
+	for _, w := range awsRunWays {
+		if len(a.led[w.thing]) == 0 || best.answer == yes {
+			continue
+		}
+		top := v.most(x, w.steps, a.things[w.thing], nil)
+		for _, m := range a.led[w.thing] {
+			if best.answer >= top || !v.b.spend(1) {
+				break
+			}
+			one := v.hold(x, w.steps, m.arn, nil).and(w.condition())
+			if len(m.also) > 0 {
+				one = one.and(awsVerdict{answer: unknown, by: m.also})
+			}
+			try(w.name, one)
+		}
+	}
+	v.raise(x, best, func(w *awsWay, one awsVerdict) { try(w.name, one) })
+}
+
+// selfWays gives the ways to write into the policies of an identity, with what they change.
+func (v *awsView) selfWays(s *awsSubject, use func(w *awsWay, target string)) {
 	try := func(w *awsWay, target string) {
 		if s.can(w.steps) {
-			if one := v.hold(s, w.steps, target, context).and(stays); one.answer != no || one.blocked != nil {
-				out = append(out, awsGain{w, one})
-			}
+			use(w, target)
 		}
 	}
 	switch {
@@ -908,19 +1064,18 @@ func (v *awsView) widen(s *awsSubject) (out []awsGain) {
 			try(w, g.arn)
 		}
 		for _, arn := range g.own.Attached {
-			if editable(arn) {
+			if editable(arn) && !slices.Contains(s.gone, arn) {
 				try(awsSelfPolicy, arn)
 			}
 		}
 	}
 	if s.kind != "group" {
 		for _, arn := range s.own.Attached {
-			if editable(arn) {
+			if editable(arn) && !slices.Contains(s.gone, arn) {
 				try(awsSelfPolicy, arn)
 			}
 		}
 	}
-	return out
 }
 
 // editable tells whether a policy belongs to the account and not to AWS.
@@ -932,7 +1087,7 @@ func editable(arn string) bool {
 // best gives the best way of an identity to every right, or that it has them.
 func (v *awsView) best(s *awsSubject) awsVerdict {
 	out := v.administrator(s)
-	for _, g := range v.widen(s) {
+	for _, g := range v.widen(s, false) {
 		out = out.or(g.awsVerdict)
 	}
 	return out
@@ -953,25 +1108,35 @@ func (v *awsView) rise(s *awsSubject) {
 			v.b.block(s.node, control, &w.kind, v.grounds(*one.blocked)[0])
 		}
 	}
-	for _, g := range v.widen(s) {
+	gains := v.widen(s, false)
+	sure = slices.ContainsFunc(gains, func(g awsGain) bool { return g.answer == yes })
+	if !sure || s.limit != nil && !s.limit.open(v, s) { // that somebody can lift a boundary is worth an edge as well
+		v.changes(s, func(w *awsWay, target string, after *awsSubject) {
+			if !s.can(w.steps) {
+				return
+			}
+			if one := v.hold(s, w.steps, target, s.capped(target)); one.answer != no || one.blocked != nil {
+				if then := v.best(after); then.answer != no {
+					add(w, one.and(then))
+				}
+			}
+		})
+	}
+	if !sure {
+		gains = v.widen(s, true)
+	}
+	for _, g := range gains {
 		add(g.way, g.awsVerdict)
 	}
 	if sure {
 		return
 	}
-	v.changes(s, func(w *awsWay, target string, after *awsSubject) {
-		if !s.can(w.steps) {
-			return
+	for _, w := range awsNew {
+		if s.can(w.steps) {
+			add(w, v.hold(s, w.steps, "", nil))
 		}
-		if one := v.hold(s, w.steps, target, nil); one.answer != no || one.blocked != nil {
-			if then := v.best(after); then.answer != no {
-				add(w, one.and(then))
-			}
-		}
-	})
-	if !sure {
-		v.raise(s, add)
 	}
+	v.raise(s, nil, add)
 }
 
 // changes gives the ways to take away what limits an identity, and the identity as it is
@@ -999,6 +1164,15 @@ func (v *awsView) changes(s *awsSubject, try func(w *awsWay, target string, afte
 	v.dropDenies(s, func(w *awsWay, target string, groups []*awsSubject, rules ...[]*awsRule) {
 		after := variant(s.limit, rules...)
 		after.groups = groups
+		kept := map[string]bool{}
+		for _, r := range after.rules {
+			kept[r.policy] = true
+		}
+		for _, r := range s.rules {
+			if !kept[r.policy] {
+				after.gone = append(after.gone, r.policy)
+			}
+		}
 		try(w, target, after)
 	})
 	if !s.can(awsOlder.steps) {
@@ -1036,10 +1210,13 @@ func (v *awsView) changes(s *awsSubject, try func(w *awsWay, target string, afte
 	}
 }
 
+func denies(list []*awsRule) bool {
+	return slices.ContainsFunc(list, func(r *awsRule) bool { return r.Deny })
+}
+
 // dropDenies gives the ways to remove a policy that denies something, with the groups and the
 // statements that the identity has afterwards. What the policy allows is gone with it.
 func (v *awsView) dropDenies(s *awsSubject, try func(w *awsWay, target string, groups []*awsSubject, rules ...[]*awsRule)) {
-	denies := func(list []*awsRule) bool { return slices.ContainsFunc(list, func(r *awsRule) bool { return r.Deny }) }
 	// each tries every policy of a list by itself, and all that deny something together.
 	each := func(w *awsWay, target string, list []*awsRule, rest ...[]*awsRule) {
 		if !s.can(w.steps) || !denies(list) {
@@ -1087,46 +1264,132 @@ func (v *awsView) dropDenies(s *awsSubject, try func(w *awsWay, target string, g
 	}
 }
 
-// raise finds another identity whose rights the caller can change and that it can use, or that
-// it can make. One is enough.
-func (v *awsView) raise(s *awsSubject, add func(w *awsWay, one awsVerdict)) {
+// raise finds another identity whose rights the caller can change and that it can use. One is
+// enough. The ways to change them leave different things behind, so each is looked at by itself.
+// With best, which is the best way so far, only better ones are of interest, and only over an
+// identity that nothing of its own limits.
+func (v *awsView) raise(s *awsSubject, best *awsVerdict, add func(w *awsWay, one awsVerdict)) {
 	a := v.accounts[s.account]
-	first := func(w *awsWay, f *awsFamily, also func(m *awsMember) awsVerdict) {
+	limited := func(x *awsSubject) bool { return x.limit != nil || best != nil && x.denies }
+	gains := func(x *awsSubject, action int, target string) awsVerdict {
+		if best != nil {
+			return awsVerdict{answer: answerOf(!x.denies), verified: true}
+		}
+		change := awsChange{x, action, target}
+		out, done := v.widening[change]
+		if !done {
+			out = v.gains(x, action, target, true)
+			v.widening[change] = out
+		}
+		return out
+	}
+	// over is the same when the caller can take away as well what denies the other identity the rest.
+	drops := map[*awsSubject][2]awsVerdict{}
+	over := func(x *awsSubject, action int, target string) awsVerdict {
+		out := gains(x, action, target)
+		drop := awsDropUser
+		if x.kind == "role" {
+			drop = awsDropRole
+		}
+		if best != nil || out.answer == yes || x.kind == "group" || x.locked {
+			return out
+		}
+		can, done := drops[x]
+		if !done {
+			for i, list := range [][]*awsRule{x.inline, x.attached} {
+				if s.can(drop[i].steps) && denies(list) {
+					can[i] = v.hold(s, drop[i].steps, x.arn, nil)
+				}
+			}
+			drops[x] = can
+		}
+		if max(can[0].answer, can[1].answer) <= out.answer {
+			return out
+		}
+		after, one, with := v.widened(x, action, target), awsVerdict{answer: yes}, ""
+		for i, list := range []*[]*awsRule{&after.inline, &after.attached} {
+			if can[i].answer != no && denies(*list) {
+				*list = slices.DeleteFunc(slices.Clone(*list), func(r *awsRule) bool { return r.Deny })
+				one, with = one.and(can[i]), drop[i].name
+			}
+		}
+		if with == "" {
+			return out
+		}
+		after.hold(after.inline, after.attached, after.shared)
+		one.by = append(slices.Clip(one.by), awsReason{text: "a deny stays, and " + with + " gets around it"})
+		if after.denies {
+			one = one.and(v.keeps(after, true))
+		}
+		return out.or(one)
+	}
+	itself := func(m *awsMember, action int) awsVerdict { return over(m.who, action, m.arn) }
+	most := func(w *awsWay, f *awsFamily) answer { // no: there is no use in a look at each of the family
 		if !s.can(w.steps) {
+			return no
+		}
+		if best != nil {
+			if top := v.most(s, w.steps, f, nil); top > best.answer {
+				return top
+			}
+			return no
+		}
+		return yes
+	}
+	first := func(w *awsWay, f *awsFamily, also func(m *awsMember, action int) awsVerdict) {
+		top := most(w, f)
+		if top == no {
 			return
 		}
-		var best awsVerdict
+		var found awsVerdict
 		for _, i := range v.candidates(s, w.steps, f) {
+			if !v.b.spend(1) {
+				break
+			}
 			m := &f.members[i]
-			if m.who == s || m.who != nil && m.who.limit != nil {
+			if m.arn == s.arn || m.who != nil && limited(m.who) { // s can be a copy
 				continue
 			}
-			one := v.hold(s, w.steps, m.arn, nil)
-			if one.answer != no && also != nil {
-				one = one.and(also(m))
+			for _, act := range w.steps[0] {
+				one := v.hold(s, slices.Concat([]awsStep{{act}}, w.steps[1:]), m.arn, nil)
+				if one.answer != no {
+					one = one.and(also(m, act.action))
+				}
+				if found = found.or(one); found.answer >= top {
+					break
+				}
 			}
-			if best = best.or(one); best.answer == yes || !v.b.spend(1) {
+			if found.answer >= top {
 				break
 			}
 		}
-		add(w, best)
+		add(w, found)
 	}
-	for _, w := range awsNew {
-		if s.can(w.steps) {
-			add(w, v.hold(s, w.steps, "", nil))
+	first(awsRaiseUser, a.users, itself)
+	first(awsRaiseTrust, a.open, itself)
+	first(awsRaiseGroup, a.groups, func(m *awsMember, action int) awsVerdict {
+		if s.kind == "role" || s.limit != nil { // it takes a user that the exports do not name
+			return itself(m, action).and(s.joins())
 		}
-	}
-	first(awsRaiseUser, a.users, nil)
-	first(awsRaiseTrust, a.open, nil)
-	first(awsRaiseGroup, a.groups, func(*awsMember) awsVerdict { return s.joins() })
-	first(awsRaiseRole, a.open, func(m *awsMember) awsVerdict { return v.assume(s, m.who) })
+		member := *s // who joins has the statements of both
+		if !slices.Contains(s.groups, m.who) {
+			member.groups = append(slices.Clip(s.groups), m.who)
+			member.rules, member.denies = slices.Concat(s.rules, m.who.rules), s.denies || m.who.denies
+		}
+		if best != nil {
+			return gains(&member, action, m.arn)
+		}
+		return v.gains(&member, action, m.arn, true)
+	})
+	first(awsRaiseRole, a.open, func(m *awsMember, action int) awsVerdict { return v.assume(s, m.who).and(itself(m, action)) })
 	type service struct { // that runs what the caller wants with one of these roles
 		roles   *awsFamily
 		context map[string][]string
 		more    awsVerdict
 	}
 	var services []service
-	if s.can(awsRaisePassed.steps) || s.can(awsRaisePolicy.steps) {
+	top := most(awsRaisePassed, a.open)
+	if top != no || most(awsRaisePolicy, a.policies) != no {
 		v.services(s, a, func(_ *kind, f *awsFamily, context map[string][]string, more awsVerdict) bool {
 			if len(f.open) > 0 {
 				more = more.and(awsVerdict{answer: unknown, by: f.open})
@@ -1139,45 +1402,56 @@ func (v *awsView) raise(s *awsSubject, add func(w *awsWay, one awsVerdict)) {
 	}
 	var passed awsVerdict
 	for _, x := range services {
-		if !s.can(awsRaisePassed.steps) || passed.answer == yes || v.b.work < 0 {
+		if passed.answer >= top || v.b.work < 0 {
 			break
 		}
 		if passed.answer == unknown && x.more.answer == unknown {
 			continue // it cannot be surer
 		}
 		for _, i := range v.candidates(s, awsRaisePassed.steps, x.roles) {
+			if !v.b.spend(1) {
+				break
+			}
 			m := &x.roles.members[i]
-			if m.who.limit != nil || m.who.locked {
+			if m.who.locked || limited(m.who) {
 				continue
 			}
-			one := v.hold(s, awsRaisePassed.steps, m.arn, nil)
-			if one.answer != no {
-				one = one.and(v.hold(s, awsPassRole, m.arn, x.context)).and(x.more)
+			for _, act := range awsRaisePassed.steps[0] {
+				one := v.hold(s, []awsStep{{act}}, m.arn, nil)
+				if one.answer != no {
+					if one = one.and(v.hold(s, awsPassRole, m.arn, x.context)).and(x.more); one.answer != no {
+						one = one.and(itself(m, act.action))
+					}
+				}
+				if passed = passed.or(one); passed.answer >= top {
+					break
+				}
 			}
-			if passed = passed.or(one); passed.answer == yes || !v.b.spend(1) {
+			if passed.answer >= top {
 				break
 			}
 		}
 	}
 	add(awsRaisePassed, passed)
-	first(awsRaisePolicy, a.policies, func(m *awsMember) (best awsVerdict) {
+	first(awsRaisePolicy, a.policies, func(m *awsMember, action int) (best awsVerdict) {
 		for _, x := range v.holders[m.arn] {
-			if x == s || x.limit != nil || x.service {
+			if x.arn == s.arn || x.limit != nil || x.service || x.kind == "group" {
 				continue
 			}
+			then := over(x, action, m.arn)
 			switch x.kind {
 			case "user":
-				best = best.or(v.hold(s, awsTakeUser, x.arn, nil))
+				best = best.or(v.hold(s, awsTakeUser, x.arn, nil).and(then))
 			case "role":
-				if best = best.or(v.assume(s, x)); !x.locked {
-					best = best.or(v.hold(s, awsRoleWays[0].steps, x.arn, nil))
+				if best = best.or(v.assume(s, x).and(then)); !x.locked {
+					best = best.or(v.hold(s, awsRoleWays[0].steps, x.arn, nil).and(then))
 				}
 				for _, by := range services {
 					if best.answer == yes || !v.b.spend(1) {
 						break
 					}
-					if _, takes := slices.BinarySearchFunc(by.roles.members, x.arn, func(m awsMember, arn string) int { return cmp.Compare(m.arn, arn) }); takes {
-						best = best.or(v.hold(s, awsPassRole, x.arn, by.context).and(by.more))
+					if by.roles.has(x.arn) {
+						best = best.or(v.hold(s, awsPassRole, x.arn, by.context).and(by.more).and(then))
 					}
 				}
 			}
@@ -1202,7 +1476,7 @@ func (v *awsView) ways(s *awsSubject) {
 	if s.kind == "user" {
 		for _, g := range s.groups {
 			// Otherwise the user has less than the group, and its own edges say what.
-			if s.limit == nil && !slices.ContainsFunc(s.rules, func(r *awsRule) bool { return r.Deny }) {
+			if s.limit == nil && !s.denies {
 				v.b.edge(s.node, g.node, &awsBelongs, false, v.b.ground("user "+s.name+" is a member of group "+g.name))
 			}
 		}
@@ -1227,7 +1501,7 @@ func (v *awsView) ways(s *awsSubject) {
 // joins tells whether the identity can itself be a member of a group and has all its rights then.
 func (s *awsSubject) joins() awsVerdict {
 	if s.kind != "role" && s.limit == nil {
-		if slices.ContainsFunc(s.rules, func(r *awsRule) bool { return r.Deny }) {
+		if s.denies {
 			return awsOpen("what the policies of the caller deny leaves the rights of the group that matter")
 		}
 		return awsVerdict{answer: yes, verified: true}
@@ -1260,6 +1534,12 @@ func (v *awsView) pass(s *awsSubject, a *awsAccount) {
 		v.link(s, k, awsPassRole, f, context, more)
 		return true
 	})
+}
+
+// has tells whether something is in the family.
+func (f *awsFamily) has(arn string) bool {
+	_, ok := slices.BinarySearchFunc(f.members, arn, func(m awsMember, arn string) int { return cmp.Compare(m.arn, arn) })
+	return ok
 }
 
 // services gives the ways to use a service with a role of a family that it may assume: with the

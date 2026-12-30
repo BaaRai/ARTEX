@@ -203,6 +203,12 @@ Scaling, ECS, Batch, Glue, CloudFormation, CodeBuild, SageMaker, Data Pipeline, 
 Runner, Step Functions, Systems Manager or EKS, and changes of what already runs with
 a role, such as `lambda:UpdateFunctionCode`. `iam:PassRole` alone is no step, and neither
 is the right to change a role that the caller can neither assume nor pass to a service.
+For something new, such as a role, there has to be one name that every policy allows for
+all permissions of the step and that no known user or role has yet. A change of policies
+counts as a way to every right only when the denies and the boundary that stay afterwards
+leave enough for that, or the caller can remove the denies as well; what a policy of the
+organization takes away holds for every identity of the account and shows in the later
+steps.
 
 **Google Cloud.** Bindings on every level with inheritance, basic, predefined and custom
 roles, groups whose members are known, and deny policies. The main steps are the

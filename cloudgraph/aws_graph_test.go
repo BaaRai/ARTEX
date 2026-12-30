@@ -2,6 +2,7 @@ package cloudgraph
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -220,6 +221,8 @@ func TestAWSRaise(t *testing.T) {
 		{"the policy of a role with a boundary that he passes", []string{"Allow iam:CreatePolicyVersion on " + capped, "Allow iam:PassRole on *", awsTestFunction}, awsRaisePolicy.name, ""},
 		{"a new role", []string{"Allow iam:CreateRole,iam:AttachRolePolicy on arn:aws:iam::*:role/tmp-*"}, awsNew[0].name, awsStatic},
 		{"a new role without rights", []string{"Allow iam:CreateRole on *"}, awsNew[0].name, ""},
+		{"a new role with a name that fits both patterns", []string{"Allow iam:CreateRole on arn:aws:iam::*:role/ci-a?", "Allow iam:PutRolePolicy on arn:aws:iam::*:role/ci-?b"}, awsNew[0].name, awsStatic},
+		{"no name fits both patterns", []string{"Allow iam:CreateRole on arn:aws:iam::*:role/ci-a?", "Allow iam:PutRolePolicy on arn:aws:iam::*:role/ci-b?"}, awsNew[0].name, ""},
 		{"a new role under a boundary", []string{"Allow iam:CreateRole on * if StringEquals iam:PermissionsBoundary = x", "Allow iam:AttachRolePolicy on *"}, awsNew[0].name, ""},
 		{"a new user", []string{"Allow iam:CreateUser,iam:PutUserPolicy,iam:CreateLoginProfile on arn:aws:iam::*:user/tmp-*"}, awsNew[1].name, awsStatic},
 		{"a new user without a credential", []string{"Allow iam:CreateUser,iam:PutUserPolicy on arn:aws:iam::*:user/tmp-*"}, awsNew[1].name, ""},
@@ -965,6 +968,22 @@ func TestAWSNewNames(t *testing.T) {
 			t.Errorf("%s: got %q, want %q\n%s", tt.name, got, tt.want, strings.Join(edgeList(g), "\n"))
 		}
 	}
+	// The name of a role or a user that exists is none for a new one, under each path.
+	for _, tt := range []struct{ line, there, edge, want string }{
+		{"Allow iam:CreateRole,iam:AttachRolePolicy on arn:aws:iam::*:role/ci", "role/ci", awsNew[0].name, ""},
+		{"Allow iam:CreateRole,iam:AttachRolePolicy on arn:aws:iam::*:role/ci", "role/app/ci", awsNew[0].name, ""},
+		{"Allow iam:CreateRole,iam:AttachRolePolicy on arn:aws:iam::*:role/ci", "user/ci", awsNew[0].name, awsStatic},
+		{"Allow iam:CreateRole,iam:AttachRolePolicy on arn:aws:iam::*:role/ci*", "role/ci", awsNew[0].name, awsStatic},
+		{"Allow iam:CreateRole,iam:AttachRolePolicy on arn:aws:iam::*:role/ci,arn:aws:iam::*:role/cd", "role/ci", awsNew[0].name, awsStatic},
+		{"Allow iam:CreateRole on arn:aws:iam::*:role/ci*,arn:aws:iam::*:role/cd|Allow iam:AttachRolePolicy on arn:aws:iam::*:role/ci*", "role/ci", awsNew[0].name, awsStatic},
+		{"Allow iam:CreateUser,iam:AttachUserPolicy on arn:aws:iam::*:user/ci|Allow iam:CreateAccessKey on *", "user/ci", awsNew[1].name, ""},
+		{"Allow iam:CreateUser,iam:AttachUserPolicy on arn:aws:iam::*:user/ci|Allow iam:CreateAccessKey on *", "role/ci", awsNew[1].name, awsStatic},
+	} {
+		g := awsGraphOf(t, awsWorld{"user/dana": awsInline(strings.Split(tt.line, "|")...), tt.there: {}})
+		if got := related(g, awsARN("user/dana"), tt.edge, awsControl); got != tt.want {
+			t.Errorf("%s with %s: got %q, want %q", tt.line, tt.there, got, tt.want)
+		}
+	}
 	// An answer of the simulator is about one name as well.
 	for on, want := range map[string]string{function("a-*"): awsStatic, function("b-*"): ""} {
 		g := awsGraphOf(t, awsWorld{
@@ -976,6 +995,474 @@ func TestAWSNewNames(t *testing.T) {
 		})
 		awsWant(t, g, awsARN("user/dana"), awsPassWays[0].name, awsARN("role/admin"), want)
 	}
+}
+
+// One name has to pass the denies, the boundary and the organization together. What each of them
+// leaves by itself is not enough.
+func TestAWSOneNameForAllLayers(t *testing.T) {
+	const both = "iam:CreateRole,iam:PutRolePolicy"
+	role := func(name string) string { return "arn:aws:iam::*:role/" + name }
+	for _, tt := range []struct {
+		name          string
+		own, cap, scp []string
+		want          string
+	}{
+		{name: "two denies cover all names", own: []string{"Allow " + both + " on *", "Deny iam:CreateRole on " + role("prod*"), "Deny iam:CreateRole on !" + role("prod*")}, want: ""},
+		{name: "two denies leave one name", own: []string{"Allow " + both + " on *", "Deny iam:CreateRole on " + role("prod*"), "Deny iam:CreateRole on !" + role("prod*") + "," + role("dev")}, want: awsStatic},
+		{name: "two denies leave each step another name", own: []string{"Allow " + both + " on *", "Deny iam:CreateRole on !" + role("a*"), "Deny iam:PutRolePolicy on " + role("a*")}, want: ""},
+		{name: "boundary and organization have no name together", own: []string{"Allow " + both + " on " + role("*")},
+			cap: []string{"Allow " + both + " on " + role("dev-*")}, scp: []string{"Allow " + both + " on " + role("prod-*")}, want: ""},
+		{name: "boundary and organization have one name together", own: []string{"Allow " + both + " on " + role("*")},
+			cap: []string{"Allow " + both + " on " + role("dev-*")}, scp: []string{"Allow " + both + " on " + role("*-prod")}, want: awsStatic},
+		{name: "a name of one character", own: []string{"Allow " + both + " on " + role("?")}, cap: []string{"Allow " + both + " on " + role("a")}, want: awsStatic},
+		{name: "a name of two characters", own: []string{"Allow " + both + " on " + awsARN("role/a?")}, cap: []string{"Allow " + both + " on " + awsARN("role/ab*")}, want: awsStatic},
+		{name: "a part of the name is not known", own: []string{"Allow " + both + " on " + role("${aws:PrincipalTag/team}-x")}, want: awsConditional},
+		{name: "the common name is denied", own: []string{"Allow " + both + " on " + role("*"), "Deny iam:PutRolePolicy on " + role("*v-p*")},
+			cap: []string{"Allow " + both + " on " + role("dev-*")}, scp: []string{"Allow " + both + " on " + role("dev-prod")}, want: ""},
+		{name: "a condition on the only name that is left", own: []string{"Allow " + both + " on *", "Deny iam:CreateRole on !" + role("dev"), "Deny iam:CreateRole on " + role("d*") + " if Bool aws:MultiFactorAuthPresent = false"},
+			want: awsConditional},
+		{name: "a condition on the shortest names", own: []string{"Allow " + both + " on *", "Deny iam:CreateRole on " + role("?") + " if Bool aws:MultiFactorAuthPresent = false"}, want: awsStatic},
+		{name: "a condition that another name avoids", own: []string{"Allow " + both + " on *", "Deny iam:CreateRole on !" + role("dev") + "," + role("x"), "Deny iam:CreateRole on " + role("d*") + " if Bool aws:MultiFactorAuthPresent = false"},
+			want: awsStatic},
+		{name: "more names than a list of 32", own: append([]string{"Allow iam:PutRolePolicy on " + role("z")}, func() (out []string) {
+			for i := range 40 {
+				out = append(out, fmt.Sprintf("Allow iam:CreateRole on %s", role(fmt.Sprintf("a%02d", i))))
+			}
+			return append(out, "Allow iam:CreateRole on "+role("z"))
+		}()...), want: awsStatic},
+	} {
+		dana := awsInline(tt.own...)
+		dana.Inline[0].Variables = true
+		if tt.cap != nil {
+			dana.Boundary = awsARN("policy/cap")
+		}
+		g := awsGraphOf(t, awsWorld{"user/dana": dana}, func(c *Collector) {
+			if tt.cap != nil {
+				awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{dana.Boundary: {Current: awsDoc(tt.cap...)}})
+			}
+			if tt.scp != nil {
+				awsKeep(t, c, kindAWSUnit, map[string]awsUnit{awsHome: {Kind: "account", Guards: []string{"p-1"}, Listed: true}})
+				awsKeep(t, c, kindAWSGuard, map[string]awsGuard{"p-1": {Name: "names", Document: awsDoc(tt.scp...)}})
+			}
+		})
+		if got := related(g, awsARN("user/dana"), awsNew[0].name, awsControl); got != tt.want {
+			t.Errorf("%s: got %q, want %q\n%s", tt.name, got, tt.want, strings.Join(edgeList(g), "\n"))
+		}
+		if tt.want == "" && reaches(g, awsARN("user/dana"), awsControl) {
+			t.Errorf("%s: there is another way", tt.name)
+		}
+	}
+	// A boundary without its document stays open and a part of the organization that is not listed
+	// may allow more, also when nothing that is known of them allows one of the names.
+	for boundary, want := range map[string]string{awsARN("policy/lost"): awsConditional, "": awsStatic} {
+		dana := awsInline("Allow "+both+" on "+role("dev-*"), "Deny "+both+" on "+role("dev-a*"))
+		dana.Boundary = boundary
+		g := awsGraphOf(t, awsWorld{"user/dana": dana}, func(c *Collector) {
+			if boundary == "" {
+				awsKeep(t, c, kindAWSUnit, map[string]awsUnit{awsHome: {Kind: "account", Guards: []string{"p-1"}}})
+				awsKeep(t, c, kindAWSGuard, map[string]awsGuard{"p-1": {Name: "part", Document: awsDoc("Allow * on " + role("prod-*"))}})
+			}
+		})
+		awsWant(t, g, awsARN("user/dana"), awsNew[0].name, awsControl, want)
+	}
+	// What the simulator allows for everything holds for the name that the other step needs.
+	g := awsGraphOf(t, awsWorld{"user/dana": awsInline("Allow iam:CreateRole on "+role("x"), "Allow iam:PutRolePolicy on "+role("app-z"))}, func(c *Collector) {
+		c.put(kindAWSDecision, "x", awsDecision{Principal: awsARN("user/dana"), Action: "iam:CreateRole", Resource: "*", Decision: "allowed"})
+	})
+	awsWant(t, g, awsARN("user/dana"), awsNew[0].name, awsControl, awsStatic)
+	// What the simulator denies is about one name, and another one is still free.
+	g = awsGraphOf(t, awsWorld{"user/dana": awsInline("Allow "+both+" on *", "Deny "+both+" on "+role("prod*"))}, func(c *Collector) {
+		for _, name := range []string{"x", "y", "z"} {
+			c.put(kindAWSDecision, name, awsDecision{Principal: awsARN("user/dana"), Action: "iam:CreateRole", Resource: awsARN("role/" + name), Decision: "implicitDeny"})
+		}
+	})
+	awsWant(t, g, awsARN("user/dana"), awsNew[0].name, awsControl, awsStatic)
+	// A long list of names is no reason to leave it open.
+	long := func(action string, from, to int) string {
+		var names []string
+		for i := from; i < to; i++ {
+			names = append(names, fmt.Sprintf("arn:aws:lambda:*:*:function:report-%03d", i))
+		}
+		return "Allow " + action + " on " + strings.Join(names, ",")
+	}
+	for from, want := range map[int]string{199: awsStatic, 200: ""} {
+		g := awsGraphOf(t, awsWorld{
+			"user/dana":  awsInline("Allow iam:PassRole on *", long("lambda:CreateFunction", 0, 200), long("lambda:InvokeFunction", from, from+200)),
+			"role/admin": awsAdmin("Allow sts:AssumeRole to Service:lambda.amazonaws.com"),
+		})
+		awsWant(t, g, awsARN("user/dana"), awsPassWays[0].name, awsARN("role/admin"), want)
+	}
+	// What the simulator allows for one name counts for this name, and a pattern that it was asked
+	// about stands for itself.
+	for resource, want := range map[string]string{"a-1": awsConfirmed, "*": awsConfirmed, "b-1": ""} {
+		c := NewCollector(Limits{})
+		awsWorld{"user/dana": awsInline(), "role/admin": awsAdmin("Allow sts:AssumeRole to Service:lambda.amazonaws.com")}.in(t, awsHome, c)
+		for action, on := range map[string]string{"iam:PassRole": "*", "lambda:CreateFunction": resource, "lambda:InvokeFunction": strings.Replace(resource, "b-", "a-", 1)} {
+			if on != "*" || action != "iam:PassRole" {
+				on = "arn:aws:lambda:eu-west-1:111122223333:function:" + on
+			}
+			c.put(kindAWSDecision, action, awsDecision{Principal: awsARN("user/dana"), Action: action, Resource: on, Decision: "allowed"})
+		}
+		awsWant(t, graphOf(t, c), awsARN("user/dana"), awsPassWays[0].name, awsARN("role/admin"), want)
+	}
+	// It has to stand for all of itself: here the second step is allowed for a part.
+	g = awsGraphOf(t, awsWorld{
+		"user/dana": awsInline("Allow iam:PassRole on *", "Allow lambda:InvokeFunction on arn:aws:lambda:*:*:function:b-*"), "role/admin": awsAdmin("Allow sts:AssumeRole to Service:lambda.amazonaws.com"),
+	}, func(c *Collector) {
+		c.put(kindAWSDecision, "x", awsDecision{Principal: awsARN("user/dana"), Action: "lambda:CreateFunction", Resource: "arn:aws:lambda:eu-west-1:111122223333:function:*", Decision: "allowed"})
+	})
+	awsWant(t, g, awsARN("user/dana"), awsPassWays[0].name, awsARN("role/admin"), "")
+}
+
+// Who can give himself any policy has every right only when what stays afterwards does not take
+// it away again.
+func TestAWSDeniesThatStay(t *testing.T) {
+	inline := func(lines ...string) []awsDocument { return []awsDocument{*awsDoc(lines...)} }
+	const attach, put = "iam:AttachUserPolicy", "iam:PutUserPolicy"
+	for _, tt := range []struct {
+		name string
+		id   awsIdentity
+		edge string
+		want string
+		by   string // in the reason, of the edge or of what takes it away
+	}{
+		{"all else is denied", awsIdentity{Inline: inline("Allow iam:AttachUserPolicy on *", "Deny !iam:AttachUserPolicy on *")}, attach, "", "inline policy  of user x, statement 2: Deny iam:CreateRole"},
+		{"the deny is overwritten", awsIdentity{Inline: inline("Allow iam:PutUserPolicy on *", "Deny !iam:PutUserPolicy on *")}, put, awsStatic, "Allow iam:PutUserPolicy"},
+		{"the deny is in another kind of policy", awsIdentity{Inline: inline("Allow iam:PutUserPolicy on *"), Attached: []string{awsARN("policy/only")}}, put, "", "policy only, statement 1: Deny iam:CreateRole"},
+		{"the deny is in the policy that is replaced", awsIdentity{Attached: []string{awsARN("policy/version")}}, "iam:CreatePolicyVersion", awsStatic, "Allow iam:CreatePolicyVersion"},
+		{"the deny is in another policy", awsIdentity{Attached: []string{awsARN("policy/version"), awsARN("policy/only")}}, "iam:CreatePolicyVersion", "", "policy only, statement 1: Deny iam:CreateRole"},
+		{"the deny can be replaced later", awsIdentity{Inline: inline("Allow iam:PutUserPolicy on *"), Attached: []string{awsARN("policy/weak")}}, put, awsStatic, "iam:CreatePolicyVersion gets around it"},
+		{"the deny takes little away", awsIdentity{Inline: inline("Allow iam:AttachUserPolicy on *", "Deny s3:DeleteBucket on *")}, attach, awsStatic, "iam:CreateRole + iam:AttachRolePolicy gets around it"},
+		{"the deny can be detached", awsIdentity{Inline: inline("Allow iam:AttachUserPolicy on *"), Attached: []string{awsARN("policy/loose")}}, attach, awsStatic, "iam:DetachUserPolicy gets around it"},
+		{"the deny can be overwritten later", awsIdentity{Inline: inline("Allow iam:AttachUserPolicy on *", "Deny iam:Create*,iam:Update*,iam:D*,iam:SetDefault*,sts:* on *")}, attach, awsStatic, "iam:PutUserPolicy gets around it"},
+		{"only the second factor is missing", awsIdentity{Inline: inline("Allow iam:AttachUserPolicy on *"), Attached: []string{awsARN("policy/mfa")}}, attach, awsConditional, "BoolIfExists aws:MultiFactorAuthPresent"},
+		{"a condition that cannot be met", awsIdentity{Inline: inline("Allow iam:AttachUserPolicy on *", "Deny * on * if Bool aws:SecureTransport = false")}, attach, awsStatic, "Allow iam:AttachUserPolicy"},
+		{"the group gives and the user denies", awsIdentity{Inline: inline("Deny !iam:PutGroupPolicy on *"), Groups: []string{"team"}}, "iam:PutGroupPolicy", "", "inline policy  of user x, statement 1: Deny iam:CreateRole"},
+		{"the deny of the group is overwritten", awsIdentity{Groups: []string{"strict"}}, "iam:PutGroupPolicy", awsStatic, "Allow iam:PutGroupPolicy"},
+		{"the boundary leaves enough", awsIdentity{Inline: inline("Allow iam:PutUserPolicy on *"), Boundary: awsARN("policy/iam")}, put, awsStatic, "iam:CreateRole + iam:AttachRolePolicy gets around it"},
+		{"the boundary leaves too little", awsIdentity{Inline: inline("Allow iam:PutUserPolicy on *"), Boundary: awsARN("policy/put")}, put, "", "policy/put stays and does not allow everything"},
+		{"the condition names the boundary", awsIdentity{Inline: inline("Allow iam:PutUserPolicy on * if StringEquals iam:PermissionsBoundary = " + awsARN("policy/iam")), Boundary: awsARN("policy/iam")}, put, awsStatic, "gets around it"},
+		{"the condition of the boundary names itself", awsIdentity{Inline: inline("Allow iam:PutUserPolicy on *"), Boundary: awsARN("policy/self")}, put, "", "policy/self stays and does not allow everything"},
+		{"the boundary is the policy that is replaced", awsIdentity{Attached: []string{awsARN("policy/version")}, Boundary: awsARN("policy/version")}, "iam:CreatePolicyVersion", awsStatic, "Allow iam:CreatePolicyVersion"},
+	} {
+		g := awsGraphOf(t, awsWorld{
+			"user/x": tt.id, "group/team": awsInline("Allow iam:PutGroupPolicy on *"), "group/strict": awsInline("Allow iam:PutGroupPolicy on *", "Deny !iam:PutGroupPolicy on *"),
+		}, func(c *Collector) {
+			awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{
+				awsARN("policy/only"): {Current: awsDoc("Deny !iam:PutUserPolicy,iam:CreatePolicyVersion on *", "Deny iam:* on "+awsARN("policy/only"))}, awsARN("policy/weak"): {Current: awsDoc("Deny !iam:PutUserPolicy,iam:CreatePolicyVersion on *")}, awsARN("policy/version"): {Current: awsDoc("Allow iam:CreatePolicyVersion on *", "Deny !iam:CreatePolicyVersion on *")},
+				awsARN("policy/loose"): {Current: awsDoc("Deny !iam:AttachUserPolicy,iam:DetachUserPolicy on *")}, awsARN("policy/mfa"): {Current: awsDoc("Deny * on * if BoolIfExists aws:MultiFactorAuthPresent = false")},
+				awsARN("policy/iam"): {Current: awsDoc("Allow iam:* on *")}, awsARN("policy/put"): {Current: awsDoc("Allow iam:PutUserPolicy,s3:* on *")},
+				awsARN("policy/self"): {Current: awsDoc("Allow iam:PutUserPolicy,iam:PutUserPermissionsBoundary on * if StringEquals iam:PermissionsBoundary = " + awsARN("policy/self"))},
+			})
+		})
+		if got := related(g, awsARN("user/x"), tt.edge, awsControl); got != tt.want {
+			t.Errorf("%s: got %q, want %q\n%s", tt.name, got, tt.want, strings.Join(edgeList(g), "\n"))
+		}
+		by := awsGrounds(g, awsARN("user/x"), tt.edge, awsControl)
+		if blocked := blockedBy(g, awsARN("user/x"), tt.edge, awsControl); tt.want == "" {
+			by = blocked
+		} else if blocked != "" {
+			t.Errorf("%s: it is there, and %q takes it away", tt.name, blocked)
+		}
+		if !strings.Contains(by, tt.by) {
+			t.Errorf("%s: the reason is %q", tt.name, by)
+		}
+	}
+	// The organization limits everybody, so it is no reason against the way of one identity, and a
+	// boundary without its document stays open under it.
+	for boundary, want := range map[string]string{"": awsStatic, awsARN("policy/lost"): awsConditional} {
+		g := awsGraphOf(t, awsWorld{"user/x": {Inline: inline("Allow iam:PutUserPolicy on *"), Boundary: boundary}}, func(c *Collector) {
+			awsKeep(t, c, kindAWSUnit, map[string]awsUnit{awsHome: {Kind: "account", Guards: []string{"p-1"}, Listed: true}})
+			awsKeep(t, c, kindAWSGuard, map[string]awsGuard{"p-1": {Name: "identities", Document: awsDoc("Allow * on *", "Deny iam:Create*,iam:Delete*,iam:PutUserPermissionsBoundary on *")}})
+		})
+		awsWant(t, g, awsARN("user/x"), put, awsControl, want)
+	}
+	// What the simulator said before the change does not hold after it.
+	g := awsGraphOf(t, awsWorld{"user/x": awsInline("Allow iam:AttachUserPolicy on *", "Deny s3:DeleteBucket,iam:PutUserPolicy,iam:DeleteUserPolicy on *")}, func(c *Collector) {
+		for action, on := range map[string]string{"iam:CreateRole": "role/*", "iam:CreateUser": "user/*"} {
+			c.put(kindAWSDecision, action, awsDecision{Principal: awsARN("user/x"), Action: action, Resource: awsARN(on), Decision: "implicitDeny"})
+		}
+	})
+	awsWant(t, g, awsARN("user/x"), attach, awsControl, awsStatic)
+	// Without new identities the rights are still enough to use an administrator that exists.
+	for what, admin := range map[string]awsIdentity{"user/boss": awsInline("Allow * on *"), "role/open": awsAdmin(awsTrustHome), "role/closed": awsAdmin()} {
+		for line, want := range map[string]string{
+			"Deny iam:* on *": map[string]string{"role/open": awsStatic}[what], "Deny iam:CreateRole,iam:CreateUser,iam:CreatePolicy*,iam:Detach* on *": awsStatic,
+			"Deny iam:*,sts:* on *": "", // the target cannot use anybody
+		} {
+			g := awsGraphOf(t, awsWorld{"user/dana": awsInline("Allow iam:AttachUserPolicy,iam:CreateAccessKey on " + awsARN("user/x")), "user/x": {Attached: []string{awsARN("policy/guard")}}, what: admin},
+				func(c *Collector) {
+					awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{awsARN("policy/guard"): {Current: awsDoc(line)}})
+				})
+			if got := related(g, awsARN("user/dana"), awsRaiseUser.name, awsControl); got != want {
+				t.Errorf("%s with %s: got %q, want %q", line, what, got, want)
+			}
+		}
+	}
+}
+
+// The same for the policies of another identity that the caller uses then.
+func TestAWSDeniesOfTheTarget(t *testing.T) {
+	held, guard := awsARN("policy/held"), awsARN("policy/guard")
+	open, lambda := awsDoc(awsTrustHome), awsDoc("Allow sts:AssumeRole to Service:lambda.amazonaws.com")
+	for _, tt := range []struct {
+		way    *awsWay
+		target string
+		trust  *awsDocument
+		put    string // the permission that overwrites an inline policy, and the one that only adds
+		attach string
+		more   []string
+	}{
+		{awsRaiseUser, "user/x", nil, "iam:PutUserPolicy", "iam:AttachUserPolicy", []string{"Allow iam:CreateAccessKey on *"}},
+		{awsRaiseTrust, "role/x", nil, "iam:PutRolePolicy", "iam:AttachRolePolicy", []string{"Allow iam:UpdateAssumeRolePolicy on *"}},
+		{awsRaiseRole, "role/x", open, "iam:PutRolePolicy", "iam:AttachRolePolicy", []string{"Allow sts:AssumeRole on *"}},
+		{awsRaisePassed, "role/x", lambda, "iam:PutRolePolicy", "iam:AttachRolePolicy", []string{"Allow iam:PassRole on *", awsTestFunction}},
+		{awsRaiseGroup, "group/x", nil, "iam:PutGroupPolicy", "iam:AttachGroupPolicy", []string{"Allow iam:AddUserToGroup on *"}},
+		{awsRaisePolicy, "user/x", nil, "", "iam:CreatePolicyVersion", []string{"Allow iam:CreateAccessKey on *"}},
+		{awsRaisePolicy, "role/x", open, "", "iam:CreatePolicyVersion", []string{"Allow sts:AssumeRole on *"}},
+		{awsRaisePolicy, "role/x", nil, "", "iam:CreatePolicyVersion", []string{"Allow iam:UpdateAssumeRolePolicy on *"}},
+		{awsRaisePolicy, "role/x", lambda, "", "iam:CreatePolicyVersion", []string{"Allow iam:PassRole on *", awsTestFunction}},
+	} {
+		run := func(action string, inline []string, attached ...string) (string, string) {
+			x := awsInline(inline...)
+			x.Trust, x.Attached = tt.trust, append(attached, held)
+			g := awsGraphOf(t, awsWorld{"user/dana": awsInline(append([]string{"Allow " + action + " on " + held + "," + awsARN(tt.target)}, tt.more...)...), tt.target: x}, func(c *Collector) {
+				awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{held: {Current: awsDoc("Allow s3:* on *", "Deny ec2:* on *")}, guard: {Current: awsDoc("Deny * on *")}})
+			})
+			return related(g, awsARN("user/dana"), tt.way.name, awsControl), blockedBy(g, awsARN("user/dana"), tt.way.name, awsControl)
+		}
+		want := func(what, action string, inline []string, want, by string, attached ...string) {
+			t.Helper()
+			if got, blocked := run(action, inline, attached...); got != want || !strings.Contains(blocked, by) || (blocked == "") != (by == "") {
+				t.Errorf("%s of %s, %s with %s: got %q, blocked by %q", tt.way.name, tt.target, what, action, got, blocked)
+			}
+		}
+		want("a deny of everything", tt.attach, []string{"Deny * on *"}, "", "Deny iam:CreateRole on *")
+		want("a deny of little", tt.attach, []string{"Deny s3:DeleteBucket on *"}, awsStatic, "")
+		want("a second factor", tt.attach, []string{"Deny * on * if BoolIfExists aws:MultiFactorAuthPresent = false"}, awsConditional, "")
+		if tt.put == "" {
+			want("the deny in the policy that goes", tt.attach, nil, awsStatic, "")
+			want("an attached deny that the caller detaches", tt.attach+",iam:DetachUserPolicy,iam:DetachRolePolicy", nil, awsStatic, "", guard)
+			continue
+		}
+		want("an inline deny", tt.put, []string{"Deny * on *"}, awsStatic, "")
+		want("the better of two", tt.put+","+tt.attach, []string{"Deny * on *"}, awsStatic, "")
+		want("an attached deny", tt.put, nil, "", "policy guard, statement 1: Deny iam:CreateRole on *", guard)
+		if kind, _, _ := strings.Cut(tt.target, "/"); kind != "group" {
+			want("an attached deny that the caller detaches", tt.put+",iam:Detach"+strings.ToUpper(kind[:1])+kind[1:]+"Policy", nil, awsStatic, "", guard)
+		}
+	}
+	// Who joins a group keeps the own denies.
+	for own, want := range map[string]string{"Deny !iam:AttachGroupPolicy,iam:AddUserToGroup on *": "", "Deny s3:DeleteBucket on *": awsStatic} {
+		g := awsGraphOf(t, awsWorld{"user/dana": awsInline("Allow iam:AttachGroupPolicy,iam:AddUserToGroup on *", own), "group/x": awsInline()})
+		awsWant(t, g, awsARN("user/dana"), awsRaiseGroup.name, awsControl, want)
+	}
+	// A role needs a user for that, and the denies of the group hold for each member.
+	for own, want := range map[string]string{"Deny * on *": "", "Deny s3:DeleteBucket on *": awsConditional} {
+		g := awsGraphOf(t, awsWorld{"role/ci": awsRoleOf(nil, "Allow iam:AttachGroupPolicy,iam:AddUserToGroup on *"), "group/x": awsInline(own)})
+		awsWant(t, g, awsARN("role/ci"), awsRaiseGroup.name, awsControl, want)
+	}
+	// Nobody can detach anything from a role of IAM Identity Center.
+	const reserved = "role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_x"
+	g := awsGraphOf(t, awsWorld{
+		"user/dana": awsInline("Allow iam:CreatePolicyVersion on "+held, "Allow sts:AssumeRole,iam:DetachRolePolicy on "+awsARN("role/*")),
+		reserved:    {Attached: []string{held, guard}, Trust: open},
+	}, func(c *Collector) {
+		awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{held: {Current: awsDoc("Allow s3:* on *")}, guard: {Current: awsDoc("Deny * on *")}})
+	})
+	awsWant(t, g, awsARN("user/dana"), awsRaisePolicy.name, awsControl, "")
+	// What the caller itself is told does not depend on who asked first about the same target.
+	w := awsWorld{"user/x": awsInline("Deny * on *")}
+	for i := range 3 {
+		w[fmt.Sprintf("user/caller%d", i)] = awsInline("Allow iam:" + []string{"Attach", "Put", "Attach"}[i] + "UserPolicy,iam:CreateAccessKey on " + awsARN("user/x"))
+	}
+	g = awsGraphOf(t, w)
+	for i, want := range []string{"", awsStatic, ""} {
+		awsWant(t, g, awsARN(fmt.Sprintf("user/caller%d", i)), awsRaiseUser.name, awsControl, want)
+	}
+}
+
+// The documents of AWS that run any command belong to no account, and the caller cannot make one.
+func TestAWSCommandDocuments(t *testing.T) {
+	const box, documents = "arn:aws:ec2:eu-west-1:111122223333:instance/i-01", "arn:aws:ssm:*::document/"
+	three := documents + "AWS-RunShellScript," + documents + "AWS-RunPowerShellScript," + documents + "AWS-RunRemoteScript"
+	for _, tt := range []struct {
+		lines []string
+		want  string
+	}{
+		{[]string{"Allow ssm:SendCommand on " + box + ",arn:aws:ssm:eu-west-1::document/AWS-RunShellScript"}, awsStatic},
+		{[]string{"Allow ssm:SendCommand on " + box + "," + documents + "AWS-*"}, awsStatic},
+		{[]string{"Allow ssm:SendCommand on " + box + "," + documents + "AWS-RunRemoteScript"}, awsStatic},
+		{[]string{"Allow ssm:SendCommand on *", "Deny ssm:SendCommand on " + documents + "AWS-RunShellScript"}, awsStatic},
+		{[]string{"Allow ssm:SendCommand on *", "Deny ssm:SendCommand on " + three}, ""},
+		{[]string{"Allow ssm:SendCommand on " + box + "," + documents + "AWS-UpdateSSMAgent"}, ""},
+	} {
+		g := awsGraphOf(t, awsWorld{"user/dana": awsInline(tt.lines...), "role/web": awsRoleOf(nil)}, func(c *Collector) {
+			awsKeep(t, c, kindAWSResource, map[string]awsResource{box: {Name: "web", Roles: []string{awsARN("role/web")}, State: "running"}})
+		})
+		if got := related(g, awsARN("user/dana"), "ssm:SendCommand", box); got != tt.want {
+			t.Errorf("%q: got %q, want %q", tt.lines, got, tt.want)
+		}
+	}
+}
+
+// Names are asked for one by one when a pattern is allowed for a part only, or its end is free.
+func TestAWSPartOfNames(t *testing.T) {
+	admin := awsAdmin("Allow sts:AssumeRole to Service:ecs-tasks.amazonaws.com")
+	const run = "ecs:RegisterTaskDefinition,ecs:RunTask"
+	id := awsInline("Allow iam:PassRole on *", "Allow "+run+" on arn:aws:ecs:*:*:task-definition/app-*")
+	id.Boundary = awsARN("policy/cap")
+	g := awsGraphOf(t, awsWorld{"user/dana": id, "role/admin": admin}, func(c *Collector) {
+		awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{id.Boundary: {Current: awsDoc("Allow iam:PassRole on *", "Allow "+run+" on arn:aws:ecs:*:*:task-definition/*:*")}})
+	})
+	if !reaches(g, awsARN("user/dana"), awsARN("role/admin")) {
+		t.Errorf("app-x:1 is allowed by both:\n%s", strings.Join(edgeList(g), "\n"))
+	}
+	// A name does not end with a slash, so nothing is left here.
+	g = awsGraphOf(t, awsWorld{"user/dana": awsInline("Allow iam:CreateRole,iam:PutRolePolicy on "+awsARN("role/app/*"), "Deny iam:CreateRole on "+awsARN("role/app/?*"))})
+	awsWant(t, g, awsARN("user/dana"), awsNew[0].name, awsControl, "")
+}
+
+// A search for names goes to the names that every layer allows, so many patterns cost little.
+func TestAWSNamesOfManyPatterns(t *testing.T) {
+	deny := "Deny lambda:* on "
+	for i, word := range []string{"prod", "secret", "admin", "audit", "core", "infra", "vault", "billing", "legal", "payroll", "deploy", "backup"} {
+		deny += strings.Repeat(",", min(i, 1)) + "arn:aws:lambda:*:*:function:*" + word + "*"
+	}
+	c := NewCollector(Limits{})
+	w := awsWorld{"role/admin": awsAdmin("Allow sts:AssumeRole to Service:lambda.amazonaws.com")}
+	for i := range 20 {
+		w[fmt.Sprintf("user/u%02d", i)] = awsInline("Allow iam:PassRole on *", fmt.Sprintf("Allow lambda:* on arn:aws:lambda:*:*:function:application-of-the-team-%02d-*", i))
+	}
+	w.in(t, awsHome, c)
+	awsKeep(t, c, kindAWSUnit, map[string]awsUnit{awsHome: {Kind: "account", Guards: []string{"p-1"}, Listed: true}})
+	awsKeep(t, c, kindAWSGuard, map[string]awsGuard{"p-1": {Name: "words", Document: awsDoc("Allow * on *", deny)}})
+	v := awsViewOf(c)
+	if took := v.b.lim.Work - v.b.work; took > 5_000_000 {
+		t.Errorf("20 users took %d steps", took)
+	}
+	awsWant(t, graphOf(t, c), awsARN("user/u07"), awsPassWays[0].name, awsARN("role/admin"), awsStatic)
+}
+
+// What somebody else denies a target leaves other ways to every right, and each of them counts.
+func TestAWSWaysAroundDenies(t *testing.T) {
+	const box = "arn:aws:ec2:eu-west-1:111122223333:instance/i-01"
+	guard, x := awsARN("policy/guard"), awsARN("user/x")
+	attach := "Allow iam:AttachUserPolicy,iam:CreateAccessKey on " + x
+	lambda := "Allow sts:AssumeRole to Service:lambda.amazonaws.com"
+	noIAM := "Deny iam:Create*,iam:Put*,iam:Attach*,iam:Detach*,iam:Update*,iam:Delete*,iam:Set*,sts:* on *"
+	noUser := "Deny iam:Create*,iam:*User*,iam:Set* on *"
+	for _, tt := range []struct {
+		name  string
+		own   string
+		deny  string // of the attached policy, and an inline one
+		keep  string
+		role  awsIdentity
+		other awsWorld
+		on    string // what runs with the role
+		box   awsResource
+		scp   []string
+		want  string
+		by    string
+	}{
+		{name: "a role for a service", own: attach, deny: noIAM, role: awsAdmin(lambda), want: awsStatic, by: "iam:PassRole + lambda:CreateFunction gets around it"},
+		{name: "a role that no service takes", own: attach, deny: noIAM, role: awsAdmin(), other: awsWorld{"role/job": awsRoleOf(awsDoc(lambda))}},
+		{name: "a role for a service, but no right to pass it", own: attach, deny: noIAM + "|Deny iam:PassRole on *", role: awsAdmin(lambda)},
+		{name: "a role for a service on a condition", own: attach, deny: noIAM, role: awsAdmin(lambda + " if StringEquals aws:SourceVpc = vpc-1"), want: awsConditional},
+		{name: "an instance with the role", own: attach, deny: "Deny iam:* on *", role: awsAdmin(), on: box, box: awsResource{State: "running"}, want: awsStatic, by: "ssm:SendCommand gets around it"},
+		{name: "an instance that gives no credentials", own: attach, deny: "Deny iam:* on *", role: awsAdmin(), on: box, box: awsResource{State: "running", NoIMDS: true}},
+		{name: "an instance without a state", own: attach, deny: "Deny iam:*,ec2:* on *", role: awsAdmin(), on: box, want: awsConditional},
+		{name: "an instance without a right on it", own: attach, deny: "Deny iam:*,ssm:*,ec2:*,ec2-instance-connect:* on *", role: awsAdmin(), on: box, box: awsResource{State: "running"}},
+		{name: "an instance with another role", own: attach, deny: "Deny iam:* on *", role: awsRoleOf(nil), on: box, box: awsResource{State: "running"}},
+		{name: "a task that may be closed", own: attach, deny: "Deny iam:* on *", role: awsAdmin(), on: "arn:aws:ecs:eu-west-1:111122223333:task-definition/app:1", want: awsConditional},
+		{name: "another role", own: attach, deny: noUser, role: awsRoleOf(nil), want: awsStatic, by: "iam:PutRolePolicy + iam:UpdateAssumeRolePolicy gets around it"},
+		{name: "another role with denies of its own", own: attach, deny: noUser, role: awsRoleOf(nil, "Deny * on *")},
+		{name: "another user", own: attach, deny: "Deny iam:CreateUser,iam:*Role*,iam:CreatePolicy*,iam:Set* on *|Deny iam:* on " + x, role: awsRoleOf(nil), other: awsWorld{"user/y": awsInline()}, want: awsStatic, by: "iam:PutUserPolicy + iam:CreateAccessKey gets around it"},
+		{name: "an administrator under an organization that denies a little", own: attach, deny: noIAM, role: awsAdmin(lambda), scp: []string{"Allow * on *", "Deny s3:DeleteBucket on *"}, want: awsStatic},
+		{name: "the caller detaches the deny", own: attach + "|Allow iam:DetachUserPolicy on " + x, deny: "Deny * on *", role: awsRoleOf(nil), want: awsStatic, by: "a deny stays, and iam:DetachUserPolicy gets around it"},
+		{name: "the caller detaches it on a condition", own: attach + "|Allow iam:DetachUserPolicy on " + x + " if IpAddress aws:SourceIp = 192.0.2.0/24", deny: "Deny * on *", role: awsRoleOf(nil), want: awsConditional},
+		{name: "the caller can only delete inline policies", own: attach + "|Allow iam:DeleteUserPolicy on " + x, deny: "Deny * on *", role: awsRoleOf(nil)},
+		{name: "the caller detaches it, and little stays", own: attach + "|Allow iam:DetachUserPolicy on " + x, deny: "Deny * on *", keep: "Deny s3:DeleteBucket on *", role: awsRoleOf(nil), want: awsStatic},
+		{name: "the caller detaches it, and another one stays", own: attach + "|Allow iam:DetachUserPolicy on " + x, deny: "Deny * on *", keep: "Deny * on *", role: awsRoleOf(nil)},
+		{name: "the caller overwrites the inline deny and detaches the other", own: "Allow iam:PutUserPolicy,iam:CreateAccessKey,iam:DetachUserPolicy on " + x + "|Allow iam:DeleteUserPolicy on * if IpAddress aws:SourceIp = 192.0.2.0/24", deny: "Deny * on *", keep: "Deny * on *", role: awsRoleOf(nil), want: awsStatic},
+		{name: "the caller detaches from another user", own: attach + "|Allow iam:DetachUserPolicy on " + awsARN("user/y"), deny: "Deny * on *", role: awsRoleOf(nil)},
+	} {
+		w := awsWorld{"user/dana": awsInline(strings.Split(tt.own, "|")...), "user/x": {Attached: []string{guard}}, "role/r": tt.role}
+		if tt.keep != "" {
+			w["user/x"] = awsIdentity{Attached: []string{guard}, Inline: []awsDocument{*awsDoc(tt.keep)}}
+		}
+		maps.Copy(w, tt.other)
+		g := awsGraphOf(t, w, func(c *Collector) {
+			awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{guard: {Current: awsDoc(strings.Split(tt.deny, "|")...)}})
+			if tt.on != "" {
+				tt.box.Name, tt.box.Roles = "web", []string{awsARN("role/r")}
+				awsKeep(t, c, kindAWSResource, map[string]awsResource{tt.on: tt.box})
+			}
+			if tt.scp != nil {
+				awsKeep(t, c, kindAWSUnit, map[string]awsUnit{awsHome: {Kind: "account", Guards: []string{"p-1"}, Listed: true}})
+				awsKeep(t, c, kindAWSGuard, map[string]awsGuard{"p-1": {Name: "all", Document: awsDoc(tt.scp...)}})
+			}
+		})
+		if got := related(g, awsARN("user/dana"), awsRaiseUser.name, awsControl); got != tt.want {
+			t.Errorf("%s: got %q, want %q (%q)", tt.name, got, tt.want, blockedBy(g, awsARN("user/dana"), awsRaiseUser.name, awsControl))
+		} else if by := awsGrounds(g, awsARN("user/dana"), awsRaiseUser.name, awsControl); !strings.Contains(by, tt.by) {
+			t.Errorf("%s: the reason is %q", tt.name, by)
+		}
+	}
+}
+
+// An own way to every right under an organization that denies something still goes over the
+// administrators that the account has.
+func TestAWSAdministratorsOfAnOrganization(t *testing.T) {
+	g := awsGraphOf(t, awsWorld{
+		"user/dana": awsInline("Allow iam:AttachUserPolicy on "+awsARN("user/dana"), "Deny iam:* on !"+awsARN("user/boss")+","+awsARN("user/dana"), "Deny iam:Detach*,iam:Delete*,iam:Put*,iam:CreateUser on *", "Deny iam:Attach* on "+awsARN("user/boss")),
+		"user/boss": awsInline("Allow * on *"),
+	}, func(c *Collector) {
+		awsKeep(t, c, kindAWSUnit, map[string]awsUnit{awsHome: {Kind: "account", Guards: []string{"p-1"}, Listed: true}})
+		awsKeep(t, c, kindAWSGuard, map[string]awsGuard{"p-1": {Name: "all", Document: awsDoc("Allow * on *", "Deny s3:DeleteBucket on *")}})
+	})
+	awsWant(t, g, awsARN("user/dana"), "iam:AttachUserPolicy", awsControl, awsStatic)
+	if by := awsGrounds(g, awsARN("user/dana"), "iam:AttachUserPolicy", awsControl); !strings.Contains(by, "the use of user boss gets around it") {
+		t.Errorf("the reason is %q", by)
+	}
+	awsWant(t, g, awsARN("user/boss"), "administrator policy", awsControl, "")
+	// That the first of them depends on something does not end the search.
+	const use = "Deny iam:CreateAccessKey,iam:CreateLoginProfile,iam:UpdateLoginProfile on "
+	g = awsGraphOf(t, awsWorld{
+		"user/dana": awsInline("Allow iam:AttachUserPolicy on "+awsARN("user/dana"), "Deny sts:*,iam:Detach*,iam:Delete*,iam:Put*,iam:*Role*,iam:CreateUser,iam:*Group*,iam:*PolicyVersion on *",
+			use+"!"+awsARN("user/boss")+","+awsARN("user/a-boss"), use+awsARN("user/a-boss")+" if Bool aws:MultiFactorAuthPresent = false"),
+		"user/a-boss": awsInline("Allow * on *"), "user/boss": awsInline("Allow * on *"),
+	})
+	awsWant(t, g, awsARN("user/dana"), "iam:AttachUserPolicy", awsControl, awsStatic)
+	// A role that names a user opens for him whatever his boundary allows.
+	dana := awsInline("Allow iam:PutUserPolicy on *")
+	dana.Boundary = awsARN("policy/cap")
+	g = awsGraphOf(t, awsWorld{"user/dana": dana, "role/admin": awsAdmin("Allow sts:AssumeRole to AWS:" + awsARN("user/dana"))}, func(c *Collector) {
+		awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{dana.Boundary: {Current: awsDoc("Allow iam:PutUserPolicy on *")}})
+	})
+	awsWant(t, g, awsARN("user/dana"), "iam:PutUserPolicy", awsControl, awsStatic)
+}
+
+// Many identities with a deny on a condition, which can all change each other and never be sure,
+// stay far from the budget.
+func TestAWSManyGuardedRoles(t *testing.T) {
+	c := NewCollector(Limits{})
+	w := awsWorld{}
+	for i := range 30 {
+		w[fmt.Sprintf("role/admin%02d", i)] = awsAdmin()
+	}
+	for i := range 120 {
+		id := awsRoleOf(awsDoc(awsTrustHome), "Allow iam:PutRolePolicy,iam:AttachRolePolicy,iam:UpdateAssumeRolePolicy on arn:aws:iam::*:role/r*")
+		id.Attached = []string{awsARN("policy/guard")}
+		w[fmt.Sprintf("role/r%03d", i)] = id
+	}
+	w.in(t, awsHome, c)
+	awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{awsARN("policy/guard"): {Current: awsDoc("Deny !iam:Get* on * if BoolIfExists aws:MultiFactorAuthPresent = false")}})
+	v := awsViewOf(c)
+	if took := v.b.lim.Work - v.b.work; took > 4_000_000 {
+		t.Errorf("it took %d steps", took)
+	}
+	awsWant(t, graphOf(t, c), awsARN("role/r007"), "iam:PutRolePolicy", awsControl, awsConditional)
 }
 
 // A deny can come from a group, and the group or the membership can change.
@@ -1011,6 +1498,78 @@ func TestAWSDropGroupDenies(t *testing.T) {
 	awsWant(t, g, awsARN("user/dana"), awsDropGroup[1].name, awsControl, awsStatic)
 }
 
+// TestAWSChangesTogether checks changes after each other: the second one must not take away what the
+// first one gave, and cannot use what the first one removed.
+func TestAWSChangesTogether(t *testing.T) {
+	guard, both, plain := awsARN("policy/guard"), awsARN("policy/both"), awsARN("policy/plain")
+	noVersion := "Deny iam:CreatePolicyVersion on *"
+	for _, tt := range []struct {
+		name  string
+		own   string // of dana
+		out   bool   // she is not in the group
+		at    []string
+		team  string
+		on    []string
+		other string // an inline policy of another user
+		edge  string
+		want  string
+	}{
+		{name: "who leaves the group loses its new statement", own: "Allow iam:AttachGroupPolicy on *", team: "Deny !iam:RemoveUserFromGroup,iam:AttachGroupPolicy on *", edge: "iam:AttachGroupPolicy"},
+		{name: "the own new statement stays", own: "Allow iam:AttachUserPolicy on *", team: "Deny !iam:RemoveUserFromGroup,iam:AttachUserPolicy on *", edge: "iam:AttachUserPolicy", want: awsStatic},
+		{name: "who joins is no other user", out: true, own: "Allow iam:AttachGroupPolicy,iam:AddUserToGroup on *", team: "Deny !iam:PutUserPolicy,iam:CreateAccessKey on *", edge: awsRaiseGroup.name},
+		{name: "another user without denies", out: true, own: "Allow iam:AttachGroupPolicy,iam:AddUserToGroup on *", team: "Deny !iam:PutUserPolicy,iam:CreateAccessKey on *", other: "Allow s3:Get* on *", edge: awsRaiseGroup.name, want: awsStatic},
+		{name: "a policy of who joins", out: true, own: "Allow iam:AttachGroupPolicy,iam:AddUserToGroup on *", at: []string{plain}, team: "Deny !iam:CreatePolicyVersion,iam:CreateAccessKey on *", edge: awsRaiseGroup.name},
+		{name: "a policy that the user has no more", own: "Allow iam:DetachUserPolicy,iam:CreatePolicyVersion on *", at: []string{guard}, edge: "iam:DetachUserPolicy"},
+		{name: "a policy that the group has no more", own: "Allow iam:DetachGroupPolicy,iam:CreatePolicyVersion on *", on: []string{guard}, edge: "iam:DetachGroupPolicy"},
+		{name: "a policy that the group still has", own: "Allow iam:DetachUserPolicy,iam:CreatePolicyVersion on *", at: []string{guard, both}, on: []string{both}, edge: "iam:DetachUserPolicy", want: awsStatic},
+	} {
+		dana, team := awsInline(tt.own), awsIdentity{Attached: tt.on}
+		if dana.Attached = tt.at; !tt.out {
+			dana.Groups = []string{"team"}
+		}
+		if tt.team != "" {
+			team.Inline = awsInline(tt.team).Inline
+		}
+		w := awsWorld{"user/dana": dana, "group/team": team}
+		if tt.other != "" {
+			w["user/y"] = awsInline(tt.other)
+		}
+		g := awsGraphOf(t, w, func(c *Collector) {
+			awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{guard: {Current: awsDoc(noVersion)}, both: {Current: awsDoc("Deny !iam:DetachUserPolicy,iam:CreatePolicyVersion on *")}, plain: {Current: awsDoc("Allow s3:Get* on *")}})
+		})
+		if got := related(g, awsARN("user/dana"), tt.edge, awsControl); got != tt.want {
+			t.Errorf("%s: got %q, want %q\n%s", tt.name, got, tt.want, strings.Join(edgeList(g), "\n"))
+		}
+	}
+}
+
+// TestAWSBoundaryOfTheRole checks iam:PermissionsBoundary in a change of a trust policy: it is the
+// boundary of the role, and not one of the caller.
+func TestAWSBoundaryOfTheRole(t *testing.T) {
+	const open, change = "Allow iam:UpdateAssumeRolePolicy on *", "iam:UpdateAssumeRolePolicy"
+	is, not := " if StringEquals iam:PermissionsBoundary = "+awsARN("policy/cap"), " if StringNotEquals iam:PermissionsBoundary = "+awsARN("policy/cap")
+	for _, tt := range []struct {
+		lines     []string
+		cap, free string
+	}{
+		{[]string{open, "Deny iam:UpdateAssumeRolePolicy on *" + is}, "", awsStatic},
+		{[]string{open, "Deny iam:UpdateAssumeRolePolicy on *" + not}, awsStatic, ""},
+		{[]string{open + is}, awsStatic, ""},
+		{[]string{open + " if Null iam:PermissionsBoundary = true"}, "", awsStatic},
+	} {
+		capped := awsAdmin()
+		capped.Boundary = awsARN("policy/cap")
+		g := awsGraphOf(t, awsWorld{"user/dana": awsInline(tt.lines...), "role/cap": capped, "role/free": awsAdmin()}, func(c *Collector) {
+			awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{awsARN("policy/cap"): {Current: awsDoc("Allow s3:* on *")}})
+		})
+		for role, want := range map[string]string{"role/cap": tt.cap, "role/free": tt.free} {
+			if got := related(g, awsARN("user/dana"), change, awsARN(role)); got != want {
+				t.Errorf("%q for %s: got %q, want %q", tt.lines, role, got, want)
+			}
+		}
+	}
+}
+
 // A boundary that forbids its own removal holds, in the two forms that are in use.
 func TestAWSBoundaryGuardsItself(t *testing.T) {
 	for line, want := range map[string]string{
@@ -1025,6 +1584,26 @@ func TestAWSBoundaryGuardsItself(t *testing.T) {
 		})
 		if got := related(g, awsARN("user/dana"), awsLiftUser.name, awsControl); got != want {
 			t.Errorf("%s: got %q, want %q", line, got, want)
+		}
+	}
+}
+
+// A condition on the boundary is met when somebody changes the policies of an identity that has it.
+// A request about a group does not have the key.
+func TestAWSChangesUnderABoundary(t *testing.T) {
+	limit := awsARN("policy/cap")
+	for _, tt := range []struct{ edge, allow, boundary, want string }{
+		{"iam:DetachUserPolicy", "iam:AttachUserPolicy", limit, awsStatic},
+		{"iam:DetachUserPolicy", "iam:AttachUserPolicy", awsARN("policy/other"), ""},
+		{"iam:PutGroupPolicy", "s3:GetObject", limit, ""},
+	} {
+		dana := awsInline("Allow "+tt.allow+" on *", "Allow "+tt.edge+" on * if StringEquals iam:PermissionsBoundary = "+tt.boundary)
+		dana.Boundary, dana.Attached, dana.Groups = limit, []string{awsARN("policy/guard")}, []string{"team"}
+		g := awsGraphOf(t, awsWorld{"user/dana": dana, "group/team": awsInline()}, func(c *Collector) {
+			awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{limit: {Current: awsDoc("Allow iam:* on *")}, awsARN("policy/guard"): {Current: awsDoc("Deny iam:AttachUserPolicy on *")}})
+		})
+		if got := related(g, awsARN("user/dana"), tt.edge, awsControl); got != tt.want {
+			t.Errorf("%s with the boundary %s: got %q, want %q\n%s", tt.edge, tt.boundary, got, tt.want, strings.Join(edgeList(g), "\n"))
 		}
 	}
 }

@@ -1,8 +1,9 @@
 package cloudgraph
 
 import (
-	"iter"
+	"encoding/binary"
 	"maps"
+	"math/bits"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -230,15 +231,321 @@ func (a awsVerdict) or(b awsVerdict) awsVerdict {
 // ask evaluates one question. Of the managed policies that somebody can attach, two give every
 // right, so a condition has to keep out both.
 func (v *awsView) ask(s *awsSubject, q awsAsk) awsVerdict {
-	out := v.answer(s, q)
+	out := v.settled(s, q)
 	if out.answer != yes && strings.HasPrefix(awsActions[q.action], "iam:Attach") {
 		q.context = maps.Clone(q.context)
 		if q.context == nil {
 			q.context = map[string][]string{}
 		}
 		q.context["iam:policyarn"] = []string{"arn:" + s.partition + ":iam::aws:policy/IAMFullAccess"}
-		out = out.or(v.answer(s, q))
+		out = out.or(v.settled(s, q))
 	}
+	if awsActions[q.action] == "iam:UpdateAssumeRolePolicy" && strings.Contains(q.resource, "*") && slices.ContainsFunc(out.by, func(r awsReason) bool {
+		return r.cond != nil && strings.EqualFold(r.cond.Key, "iam:PermissionsBoundary")
+	}) {
+		out.mixed = true // each role has a boundary of its own
+	}
+	return out
+}
+
+// settled gives an answer that holds for one name when the caller can choose it. Each statement by
+// itself may leave a part of the names, and all together none.
+func (v *awsView) settled(s *awsSubject, q awsAsk) awsVerdict {
+	out := v.answer(s, q)
+	if out.answer == no || !out.part {
+		return out
+	}
+	q.some = false
+	return v.oneName(s, []awsStep{{{action: q.action}}}, "", q.resource, q.context, out.answer, func(name string) awsVerdict {
+		q.resource = name
+		return v.answer(s, q)
+	})
+}
+
+// oneName gives the best answer that a name of a new resource gets for all steps about its type.
+// No name gets a better one than most. The names that the simulator was asked about come first,
+// because it confirms its answers. A name that a user or a role has already is none for a new one.
+func (v *awsView) oneName(s *awsSubject, steps []awsStep, on, whole string, context map[string][]string, most answer, ask func(name string) awsVerdict) awsVerdict {
+	var best awsVerdict
+	var patterns []string
+	try := func(name string) bool {
+		if (on == "user" || on == "role") && v.names[awsName(s.account, on, name)] != nil && slices.ContainsFunc(patterns, func(p string) bool {
+			return !strings.ContainsAny(lastPart(p), "*?") && v.b.like(p, name) // otherwise the name stands for many, and most of them are free
+		}) {
+			return v.b.spend(1)
+		}
+		if one := ask(name); !one.mixed { // the simulator can be asked about a pattern, which has to hold as a whole then
+			best = best.or(one)
+		}
+		return best.answer < most && v.b.spend(1)
+	}
+	patterns, needs := v.choices(s, steps, on, whole, context)
+	for _, step := range steps {
+		for _, act := range step {
+			for _, d := range s.decided[act.action] {
+				if act.on == on && d.Decision == "allowed" && d.Resource != "*" && v.b.like(whole, d.Resource) && !try(d.Resource) {
+					best.part = true
+					return best
+				}
+			}
+		}
+	}
+	key := whole + "\n" + strings.Join(patterns, "\n") // many identities have the same policies
+	for _, need := range needs {
+		key += "\n\n" + strings.Join(need, "\n")
+	}
+	known := v.fresh[key]
+	again := v.b.spend(1+len(key)/16) && !slices.ContainsFunc(known.texts, func(name string) bool { return !try(name) })
+	if again && !known.all {
+		i := 0
+		found := v.b.names(whole, patterns, needs, func(name string) bool {
+			i++
+			return i <= len(known.texts) || try(name)
+		})
+		size := len(key)
+		for _, text := range found.texts {
+			size += len(text) + 16
+		}
+		if v.b.spend(awsKept / 8 * size) { // for the memory
+			v.fresh[key] = found
+		}
+		known = found
+	}
+	if best.answer == no && known.more {
+		best = awsOpen("the policies have too many patterns to find a name that all of them allow")
+	}
+	best.part = true
+	return best
+}
+
+// choices gives the patterns about these steps that some names for a new resource fit and others do
+// not. A name has to fit at least one pattern of each list in needs, because nothing else in a
+// policy or in a limit allows the step.
+func (v *awsView) choices(s *awsSubject, steps []awsStep, on, whole string, context map[string][]string) (patterns []string, needs [][]string) {
+	for _, step := range steps {
+		from := func(rules []*awsRule, limits bool) {
+			var need []string
+			for _, act := range step {
+				if act.on != on || len(s.decided[act.action]) > 0 {
+					limits = false // it does without a name, or without a policy
+				}
+				if act.on != on || !v.b.spend(len(rules)/awsScanned) {
+					continue
+				}
+				q := &awsAsk{action: act.action, resource: whole, context: context}
+				for _, r := range rules {
+					if !r.about.has(q.action) {
+						continue
+					}
+					limits = limits && (r.Deny || len(r.NotResources) == 0)
+					for _, list := range [][]string{r.Resources, r.NotResources} {
+						for _, pattern := range list {
+							state := yes
+							if r.variables {
+								pattern, state = v.expand(pattern, s, q)
+							}
+							if state == no {
+								continue
+							}
+							if v.contains(pattern, whole) {
+								limits = limits && r.Deny
+							} else if v.meets(pattern, whole, true) {
+								patterns = append(patterns, pattern)
+								if !r.Deny {
+									need = append(need, pattern)
+								}
+							}
+						}
+					}
+				}
+			}
+			if limits {
+				slices.Sort(need)
+				needs = append(needs, slices.Compact(need))
+			}
+		}
+		from(s.rules, true)
+		if s.limit != nil {
+			from(s.limit.rules, !s.limit.missing)
+		}
+		for _, level := range s.levels {
+			from(level.rules, level.complete)
+		}
+		for _, act := range step {
+			for _, d := range s.decided[act.action] {
+				if act.on == on && d.Resource != "*" && v.b.like(whole, d.Resource) {
+					patterns = append(patterns, d.Resource)
+				}
+			}
+		}
+	}
+	slices.Sort(patterns)
+	return slices.Compact(patterns), needs
+}
+
+// awsNames are texts that fit a pattern. All says that the search went to its end and does not have
+// to be repeated, and more that this end was its bound, so that there may be others that differ.
+type awsNames struct {
+	texts     []string
+	all, more bool
+}
+
+// awsNameSteps bounds the search for names in one list of patterns. Real policies need a few
+// thousand steps, but the sets of patterns that a text can fit can also double with each pattern.
+const awsNameSteps = 1 << 18
+
+// names walks through all patterns together, one character after the other, and gives a shortest
+// text for each set of patterns that a text can fit. Every text fits whole, in which a "*" stands for
+// at least one character and never for a colon. Behind a colon it is a region, a revision or a name
+// without a path, so it has no slash either, and no name ends with one. The text also fits a pattern
+// of each list in needs. The search ends when use gives false.
+func (b *builder) names(whole string, patterns []string, needs [][]string, use func(text string) bool) (out awsNames) {
+	all := append([]string{strings.ReplaceAll(whole, "*", "?*")}, patterns...)
+	needs = needs[:min(64, len(needs))]
+	needed := make([]uint64, len(all)) // the lists that a pattern is in, as bits
+	for n, need := range needs {
+		for _, pattern := range need {
+			if p, ok := slices.BinarySearch(patterns, pattern); ok {
+				needed[p+1] |= 1 << n
+			}
+		}
+	}
+	flat := make([]bool, len(all[0]))
+	for i := range flat {
+		flat[i] = strings.HasSuffix(strings.TrimRight(all[0][:i], "?*"), ":")
+	}
+	colons := make([][]int, len(all)) // that are still to come from a position on
+	for p, pattern := range all {
+		colons[p] = make([]int, len(pattern)+1)
+		for i := len(pattern) - 1; i >= 0; i-- {
+			if colons[p][i] = colons[p][i+1]; pattern[i] == ':' {
+				colons[p][i]++
+			}
+		}
+	}
+	// A place is the number of a pattern and a position in it.
+	place := func(p, i int) uint64 { return uint64(p)<<32 | uint64(i) }
+	at := func(x uint64) (p, i int, next byte) {
+		p, i = int(x>>32), int(uint32(x))
+		if i < len(all[p]) {
+			next = all[p][i]
+		}
+		return p, i, next
+	}
+	type state struct {
+		text   string
+		places []uint64 // where the rest of the text can go on, sorted
+	}
+	var queue []state
+	seen, ends := map[string]bool{}, map[string]bool{}
+	first := func(set map[string]bool, places []uint64, slash bool) bool {
+		key := make([]byte, 0, 1+4*len(places))
+		if slash {
+			key = append(key, '/')
+		}
+		for _, x := range places {
+			key = binary.AppendUvarint(key, x)
+		}
+		if set[string(key)] {
+			return false
+		}
+		set[string(key)] = true
+		return true
+	}
+	enter := func(places []uint64, p, i int) []uint64 {
+		places = append(places, place(p, i))
+		for ; i < len(all[p]) && all[p][i] == '*'; i++ { // it can stand for nothing
+			places = append(places, place(p, i+1))
+		}
+		return places
+	}
+	push := func(text string, places []uint64) {
+		slices.Sort(places)
+		if places[0]>>32 != 0 {
+			return // it is no name of this kind
+		}
+		places = slices.Compact(places)
+		_, i, _ := at(places[0])
+		left := colons[0][i]
+		// Behind a "*" that was reached, the places before it add nothing. In whole they do,
+		// because its "*" does not stand for everything.
+		keep, passed, fits := len(places), 0, uint64(0)
+		for _, x := range slices.Backward(places) {
+			p, i, next := at(x)
+			if p > 0 && (p == passed || colons[p][i] > left) { // a name brings no colon
+				continue
+			}
+			if next == '*' {
+				passed = p
+			}
+			keep--
+			places[keep] = x
+			fits |= needed[p]
+		}
+		if places = places[keep:]; bits.OnesCount64(fits) == len(needs) && first(seen, places, strings.HasSuffix(text, "/")) {
+			queue = append(queue, state{text, places})
+		}
+	}
+	var begin []uint64
+	for p := range all {
+		begin = enter(begin, p, 0)
+	}
+	push("", begin)
+	steps := 0
+	for n := 0; n < len(queue); n++ {
+		now := queue[n]
+		queue[n].places = nil
+		var next []byte // the characters that make a difference
+		var fits []uint64
+		free, end := false, false
+		for _, x := range now.places {
+			p, i, c := at(x)
+			switch {
+			case i == len(all[p]):
+				end = end || p == 0
+				fits = append(fits, x)
+			case c != '*' && c != '?':
+				next = append(next, c)
+			case p == 0:
+				free = true
+			}
+		}
+		if end && !strings.HasSuffix(now.text, "/") && first(ends, fits, false) {
+			out.texts = append(out.texts, now.text)
+			if !use(now.text) {
+				return out
+			}
+		}
+		slices.Sort(next)
+		next = slices.Compact(next)
+		if free { // and one that no pattern has here
+			const others = "xyzabcdefghijklmnopqrstuvwXYZABCDEFGHIJKLMNOPQRSTUVW0123456789-_.@=,+"
+			if i := strings.IndexFunc(others, func(r rune) bool { return !slices.Contains(next, byte(r)) }); i >= 0 {
+				next = slices.Insert(next, 0, others[i])
+			}
+		}
+		cost := len(next)*len(now.places) + len(now.text)/16
+		if steps += cost; steps > awsNameSteps || !b.spend(1+cost/2) {
+			out.all, out.more = true, true
+			return out
+		}
+		for _, c := range next {
+			var places []uint64
+			for _, x := range now.places {
+				switch p, i, want := at(x); {
+				case i == len(all[p]) || p == 0 && (want == '?' || want == '*') && (c == ':' || c == '/' && flat[i]):
+				case want == '*':
+					places = enter(places, p, i)
+				case want == '?' || want == c:
+					places = enter(places, p, i+1)
+				}
+			}
+			if len(places) > 0 {
+				push(now.text+string([]byte{c}), places)
+			}
+		}
+	}
+	out.all = true
 	return out
 }
 
@@ -260,22 +567,9 @@ func (v *awsView) answer(s *awsSubject, q awsAsk) awsVerdict {
 	if q.given {
 		return v.limits(awsVerdict{answer: yes}, s, &q, q.resource)
 	}
-	var out awsVerdict
-	if !q.some {
-		if out = v.allowed(s.rules, s, &q, q.resource); out.answer != no {
-			out = v.limits(out, s, &q, q.resource)
-		}
-	} else {
-		// A limit may take away the names that one statement allows and leave those of another.
-		for r, patterns := range allowing(s.rules, q.action) {
-			one := v.allows(r, patterns, s, &q, q.resource)
-			if one.answer == no {
-				continue
-			}
-			if out = out.or(v.limits(one, s, &q, v.narrow(patterns, r, s, &q))); out.answer == yes && !out.part || !v.b.spend(1) {
-				break
-			}
-		}
+	out := v.allowed(s.rules, s, &q, q.resource)
+	if out.answer != no {
+		out = v.limits(out, s, &q, q.resource)
 	}
 	if out.answer == no && out.blocked == nil && maybe != nil {
 		return v.limits(awsVerdict{answer: unknown, by: []awsReason{*maybe}}, s, &q, q.resource)
@@ -313,50 +607,6 @@ func awsSimulated(key string) bool {
 		return true
 	}
 	return strings.HasPrefix(key, "aws:principal") && !strings.HasPrefix(key, "aws:principaltag/")
-}
-
-// allowing walks the allows for an action, each resource of a statement by itself. With
-// NotResource there is only one step, without a pattern.
-func allowing(rules []*awsRule, action int) iter.Seq2[*awsRule, []string] {
-	return func(yield func(*awsRule, []string) bool) {
-		for _, r := range rules {
-			if r.Deny || !r.about.has(action) {
-				continue
-			}
-			if len(r.NotResources) > 0 && !yield(r, nil) {
-				return
-			}
-			for i := range r.Resources {
-				if !yield(r, r.Resources[i:i+1]) {
-					return
-				}
-			}
-		}
-	}
-}
-
-// narrow gives the names that a statement allows of those that the caller can choose from.
-func (v *awsView) narrow(patterns []string, r *awsRule, s *awsSubject, q *awsAsk) string {
-	if len(patterns) == 0 {
-		return q.resource
-	}
-	pattern := patterns[0]
-	if r.variables {
-		pattern, _ = v.expand(pattern, s, q)
-	}
-	if v.contains(pattern, q.resource) {
-		return q.resource
-	}
-	have, want := strings.SplitN(q.resource, ":", 6), strings.SplitN(pattern, ":", 6)
-	if len(have) != 6 || len(want) != 6 {
-		return pattern
-	}
-	for i := range have {
-		if !v.contains(want[i], have[i]) {
-			have[i] = want[i]
-		}
-	}
-	return strings.Join(have, ":")
 }
 
 // limits applies everything that can take a right away.
@@ -451,16 +701,16 @@ func (v *awsView) allowed(rules []*awsRule, s *awsSubject, q *awsAsk, resource s
 		if r.Deny || !r.about.has(q.action) {
 			continue
 		}
-		if out = out.or(v.allows(r, r.Resources, s, q, resource)); out.answer == yes && !out.part {
+		if out = out.or(v.allows(r, s, q, resource)); out.answer == yes && !out.part {
 			break
 		}
 	}
 	return out
 }
 
-// allows gives what one statement allows with these of its resources.
-func (v *awsView) allows(r *awsRule, patterns []string, s *awsSubject, q *awsAsk, resource string) awsVerdict {
-	some, every, at := v.covers(r, patterns, s, q, resource)
+// allows gives what one statement allows.
+func (v *awsView) allows(r *awsRule, s *awsSubject, q *awsAsk, resource string) awsVerdict {
+	some, every, at := v.covers(r, r.Resources, s, q, resource)
 	if some == no {
 		return awsVerdict{}
 	}
@@ -499,7 +749,10 @@ func (v *awsView) denied(out *awsVerdict, rules []*awsRule, s *awsSubject, q *aw
 		}
 		c, open := v.conditions(r, s, q)
 		switch {
-		case c == no || every == no && q.some: // another name is still free
+		case c == no:
+			continue
+		case every == no && q.some: // another name is still free
+			out.part = true
 			continue
 		case every != some && !q.some:
 			out.answer, out.mixed = min(out.answer, unknown), true
@@ -678,7 +931,8 @@ func (v *awsView) expand(pattern string, s *awsSubject, q *awsAsk) (string, answ
 // value gives what is known of a condition key. Known without a value means that the request
 // does not have the key.
 func (v *awsView) value(s *awsSubject, q *awsAsk, key string) (values []string, known bool) {
-	if values, known = q.context[key]; known {
+	boundary := key == "iam:permissionsboundary" && strings.HasPrefix(awsActions[q.action], "iam:Put") && strings.HasSuffix(awsActions[q.action], "PermissionsBoundary")
+	if values, known = q.context[key]; known && !boundary { // the key has the new one then, which the caller chooses
 		return values, true
 	}
 	switch key {
@@ -707,10 +961,15 @@ func (v *awsView) value(s *awsSubject, q *awsAsk, key string) (values []string, 
 		return nil, !strings.HasPrefix(action, "iam:Detach")
 	case "iam:permissionsboundary":
 		switch {
-		case strings.HasPrefix(action, "iam:Put") && strings.HasSuffix(action, "PermissionsBoundary"):
+		case boundary:
 			return []string{"arn:" + s.partition + awsAdminPolicy}, true
 		case strings.HasSuffix(action, "PermissionsBoundary") && s.limit != nil:
 			return []string{s.limit.arn}, true
+		case action == "iam:UpdateAssumeRolePolicy": // the one of the role that changes
+			if x := v.subjects[q.resource]; x != nil && x.limit != nil {
+				return []string{x.limit.arn}, true
+			}
+			return nil, !strings.Contains(q.resource, "*")
 		}
 		return nil, true // none, unless the question says so
 	}
@@ -926,11 +1185,19 @@ func (v *awsView) free(rules []*awsRule, s *awsSubject, q *awsAsk) bool {
 	})
 }
 
+// unlimited tells whether an identity has every right that the organization leaves to the account.
+func (v *awsView) unlimited(s *awsSubject) awsVerdict {
+	if s.limit != nil && !s.limit.open(v, s) {
+		return awsVerdict{}
+	}
+	return v.everything(s.rules, s)
+}
+
 // administrator tells whether an identity has every right on everything, after all limits.
 func (v *awsView) administrator(s *awsSubject) awsVerdict {
-	out := v.everything(s.rules, s)
-	if out.answer == no || s.limit != nil && !s.limit.open(v, s) {
-		return awsVerdict{}
+	out := v.unlimited(s)
+	if out.answer == no {
+		return out
 	}
 	for _, level := range s.levels {
 		if !v.free(level.rules, s, &awsAsk{}) || level.complete && v.everything(level.rules, s).answer == no {

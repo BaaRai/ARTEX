@@ -71,7 +71,9 @@ var awsTypes = map[string]string{
 	"batch-job":            "batch:*:ACCOUNT:job/*",
 	"state-machine":        "states:*:ACCOUNT:stateMachine:*",
 	"document":             "ssm:*:ACCOUNT:document/*",
-	"run-document":         "ssm:*:*:document/AWS-Run*Script", // the ones that run what the caller gives them
+	"shell-document":       "ssm:*::document/AWS-RunShellScript", // these run what the caller gives them; AWS has no account in its ARNs
+	"windows-document":     "ssm:*::document/AWS-RunPowerShellScript",
+	"remote-document":      "ssm:*::document/AWS-RunRemoteScript",
 	"automation":           "ssm:*:ACCOUNT:automation-execution/*",
 	"cluster":              "eks:*:ACCOUNT:cluster/*",
 	"identity-center":      "sso:::instance/*",
@@ -309,7 +311,7 @@ var awsRunWays = []*awsWay{
 	awsRun("lambda:function", "lambda:UpdateFunctionConfiguration", 3, "It changes the layers and the environment of the function, and with them the code that runs.",
 		"Something calls the function, or the caller can do it.", "lambda:UpdateFunctionConfiguration"),
 	awsRun("ec2:instance running", "ssm:SendCommand", 1, "It runs commands on the instance.", needsAgent,
-		"ssm:SendCommand", "ssm:SendCommand run-document"),
+		"ssm:SendCommand", "ssm:SendCommand shell-document | ssm:SendCommand windows-document | ssm:SendCommand remote-document"),
 	awsRun("ec2:instance running", "ssm:StartSession", 1, "It opens a shell on the instance.", needsAgent, "ssm:StartSession"),
 	awsRun("ec2:instance running", "ec2-instance-connect:SendSSHPublicKey", 1, "It lets the caller log in to the instance.", needsNetwork,
 		"ec2-instance-connect:SendSSHPublicKey"),

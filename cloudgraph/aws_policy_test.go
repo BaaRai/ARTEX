@@ -2,7 +2,11 @@ package cloudgraph
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"math"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -394,6 +398,191 @@ func TestAWSSimulation(t *testing.T) {
 		if got := v.ask(v.subjects[awsARN("user/dana")], awsAsk{action: awsDoPass, resource: role}); got.answer != tt.want || got.verified != tt.verified {
 			t.Errorf("%s: got %+v", tt.name, got)
 		}
+	}
+}
+
+// awsChosen tells whether a text fits a pattern in which "*" is a name that somebody chooses. What
+// ends with a slash has no name.
+func awsChosen(whole, s string, behind bool) bool {
+	if whole == "" {
+		return s == ""
+	}
+	if strings.HasSuffix(s, "/") {
+		return false
+	}
+	if whole[0] != '*' {
+		return s != "" && s[0] == whole[0] && awsChosen(whole[1:], s[1:], whole[0] == ':')
+	}
+	for i := 0; i < len(s) && s[i] != ':' && !(behind && s[i] == '/'); i++ {
+		if awsChosen(whole[1:], s[i+1:], false) {
+			return true
+		}
+	}
+	return false
+}
+
+// awsTexts gives every text of up to n of these characters.
+func awsTexts(characters string, n int) []string {
+	out := []string{""}
+	for from := 0; n > 0; n-- {
+		to := len(out)
+		for _, s := range out[from:to] {
+			for i := range characters {
+				out = append(out, s+characters[i:i+1])
+			}
+		}
+		from = to
+	}
+	return out
+}
+
+// For each set of patterns that some text fits there is one name, and none is shorter.
+func TestAWSNamesAgainstAllTexts(t *testing.T) {
+	const longest = 5
+	texts := awsTexts("abc:/", longest)
+	wholes := []string{"*", "a*", "*b", "a:*", "*:*", "a/*", "*/b", "b:*/*", "a*b", "ab"}
+	most, longer := 0, 0
+	for round := range 250 {
+		d := awsDice{rand.New(rand.NewPCG(2, uint64(round)))}
+		whole, patterns := d.one(wholes...), make([]string, 1+d.IntN(7))
+		for i := range patterns {
+			for range 1 + d.IntN(4) {
+				patterns[i] += d.one("a", "a", "b", "b", ":", "/", "?", "*", "*", "*")
+			}
+		}
+		fits := func(s string) string {
+			var out strings.Builder
+			for _, p := range patterns {
+				fmt.Fprint(&out, plainGlob(p, s), " ")
+			}
+			return out.String()
+		}
+		want := map[string]int{} // the length of a shortest text
+		for _, s := range texts {
+			if _, ok := want[fits(s)]; !ok && awsChosen(whole, s, false) {
+				want[fits(s)] = len(s)
+			}
+		}
+		b := newBuilder(t.Context(), NewCollector(Limits{}))
+		names := b.names(whole, patterns, nil, func(string) bool { return true })
+		got := map[string]int{}
+		for _, s := range names.texts {
+			if _, twice := got[fits(s)]; twice || !awsChosen(whole, s, false) {
+				t.Errorf("%q and %q: the name %q, twice %v", whole, patterns, s, twice)
+			}
+			if got[fits(s)] = len(s); len(s) > longest {
+				longer++
+				delete(got, fits(s))
+			}
+		}
+		if !maps.Equal(got, want) || names.more {
+			t.Errorf("%q and %q: got %v (%q), want %v", whole, patterns, got, names.texts, want)
+		}
+		most = max(most, len(want))
+	}
+	if most < 8 {
+		t.Errorf("at most %d sets, so the patterns are too much alike", most)
+	}
+	t.Logf("at most %d sets, %d names are longer than what was tried", most, longer)
+}
+
+// A question about a new name, and one about several permissions for the same new name, get a
+// yes exactly when one of all names passes the statements of every layer.
+func TestAWSNewNameAgainstAllNames(t *testing.T) {
+	texts := slices.DeleteFunc(awsTexts("abx/", 4)[1:], func(name string) bool { return strings.HasSuffix(name, "/") })
+	create, attach := awsAction("iam:CreateRole"), awsAction("iam:AttachRolePolicy")
+	steps := awsSteps("iam:CreateRole role", "iam:AttachRolePolicy role")
+	var answers [3][3]int
+	for round := range 300 {
+		d := awsDice{rand.New(rand.NewPCG(3, uint64(round)))}
+		document := func(wide bool) *awsDocument {
+			doc := &awsDocument{Variables: true}
+			for i := range 1 + d.IntN(4) {
+				st := awsStatement{Deny: i > 0 && d.IntN(5) < 3, Actions: []string{d.one("iam:CreateRole", "iam:AttachRolePolicy", "iam:*Role*", "iam:*")}}
+				var names []string
+				for _, name := range d.some("*", "a*", "*b", "?", "??", "a", "ab", "b?", "*a*", "a*b", "*/*", "x*") {
+					names = append(names, "arn:aws:iam::*:role/"+name)
+				}
+				if d.IntN(3) == 0 {
+					st.NotResources = names
+				} else {
+					st.Resources = names
+				}
+				if wide && i == 0 {
+					st = awsStatements("Allow * on *")[0]
+				}
+				doc.Statements = append(doc.Statements, st)
+			}
+			return doc
+		}
+		who := awsARN("user/dana")
+		p := &plainIdentity{arn: who, account: awsHome, policies: []*awsDocument{document(false)}, levels: []*awsDocument{document(true), document(d.IntN(2) == 0)}}
+		c := NewCollector(Limits{})
+		id := awsIdentity{Inline: []awsDocument{*policyClone(p.policies[0])}}
+		if d.IntN(2) == 0 {
+			p.boundary, id.Boundary = document(d.IntN(2) == 0), awsARN("policy/limit")
+			awsKeep(t, c, kindAWSPolicy, map[string]awsPolicy{id.Boundary: {Current: policyClone(p.boundary)}})
+		}
+		awsKeep(t, c, kindAWSIdentity, map[string]awsIdentity{who: id})
+		awsKeep(t, c, kindAWSUnit, map[string]awsUnit{
+			awsHome: {Kind: "account", Parent: "r-1", Guards: []string{"p-1"}, Listed: true}, "r-1": {Kind: "root", Guards: []string{"p-0"}, Listed: true},
+		})
+		awsKeep(t, c, kindAWSGuard, map[string]awsGuard{"p-0": {Name: "0", Document: policyClone(p.levels[0])}, "p-1": {Name: "1", Document: policyClone(p.levels[1])}})
+		may := func(actions ...string) answer {
+			return answerOf(slices.ContainsFunc(texts, func(name string) bool {
+				return !slices.ContainsFunc(actions, func(action string) bool {
+					return !p.may(&plain{action: action, resource: awsARN("role/" + name), keys: map[string][]string{}}, false)
+				})
+			}))
+		}
+		v := awsViewOf(c)
+		s := v.subjects[who]
+		q := awsAsk{action: create, resource: s.typeARN("role"), some: true}
+		got := [3]answer{v.ask(s, q).answer, 0, v.hold(s, steps, "", nil).answer}
+		q.action = attach
+		got[1] = v.ask(s, q).answer
+		want := [3]answer{may("iam:CreateRole"), may("iam:AttachRolePolicy"), may("iam:CreateRole", "iam:AttachRolePolicy")}
+		if got != want {
+			t.Errorf("round %d: got %v, want %v", round, got, want)
+		}
+		for i := range got {
+			answers[i][got[i]]++
+		}
+	}
+	for i, n := range answers {
+		if n[no] < 40 || n[yes] < 40 {
+			t.Errorf("question %d: %v, so the policies are too much alike", i, n)
+		}
+	}
+}
+
+// A search that does not end leaves the question open, and says so.
+func TestAWSTooManyNames(t *testing.T) {
+	lines := []string{"Allow iam:PassRole on arn:aws:iam::*:role/*z"}
+	for i := range 20 {
+		lines = append(lines, fmt.Sprintf("Deny iam:PassRole on arn:aws:iam::*:role/*%c%c*", 'a'+i, 'b'+i))
+	}
+	c := NewCollector(Limits{})
+	awsKeep(t, c, kindAWSIdentity, map[string]awsIdentity{awsARN("user/dana"): awsInline(append(slices.Clip(lines), "Deny iam:PassRole on arn:aws:iam::*:role/?*z", "Deny iam:PassRole on arn:aws:iam::*:role/z")...)})
+	v := awsViewOf(c)
+	got := v.ask(v.subjects[awsARN("user/dana")], awsAsk{action: awsDoPass, resource: awsARN("role/*"), some: true})
+	if open := awsOpenTexts(v, got); got.answer != unknown || len(open) != 1 || !strings.Contains(open[0], "too many patterns") {
+		t.Errorf("got %+v, open %q", got, open)
+	}
+	if v.b.work < v.b.lim.Work/2 {
+		t.Errorf("one question took %d steps", v.b.lim.Work-v.b.work)
+	}
+}
+
+// When the simulator misses a value for a pattern, the policies decide about single names again.
+func TestAWSSimulatedPattern(t *testing.T) {
+	c := NewCollector(Limits{})
+	const part = "arn:aws:iam::111122223333:role/a*"
+	awsKeep(t, c, kindAWSIdentity, map[string]awsIdentity{awsARN("user/dana"): awsInline("Allow iam:PassRole on *", "Deny iam:PassRole on "+part, "Deny iam:PassRole on !"+part)})
+	c.put(kindAWSDecision, "x", awsDecision{Principal: awsARN("user/dana"), Action: "iam:PassRole", Resource: awsARN("role/*"), Decision: "allowed", Missing: []string{"aws:SourceIp"}})
+	v := awsViewOf(c)
+	if got := v.ask(v.subjects[awsARN("user/dana")], awsAsk{action: awsDoPass, resource: awsARN("role/*"), some: true}); got.answer != no || got.blocked == nil {
+		t.Errorf("got %+v", got)
 	}
 }
 
