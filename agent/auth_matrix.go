@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
 	"github.com/Autumn-27/norma/permission"
@@ -627,6 +628,11 @@ func (s *authMatrixSender) deliverExchange(req wire.RawHTTPRequest, mutation, bl
 		switch {
 		case s.ctx.Err() != nil:
 			s.stopped = "time_or_cancel"
+		case errors.Is(err, sandbox.ErrPanelDialRateLimited):
+			// The egress proxy refused the panel dial on the run's rate cap, before
+			// dialing the target. It is transient, not a policy block: report it as
+			// such and do not stop the sweep, so the caller can retry.
+			shown.Error = "rate_limited"
 		case wire.IsLocalError(err):
 			shown.Error, s.stopped = "blocked_by_policy", "blocked_by_policy"
 		}
