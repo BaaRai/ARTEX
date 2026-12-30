@@ -3944,6 +3944,11 @@ function CreateTaskSheet({
                       "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.",
                     )}
                   </p>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "Budgets under 50,000 tokens or 10 turns normally start no worker; useful runs need considerably more.",
+                    )}
+                  </p>
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="heartbeat-min">{t("planner heartbeat (minutes)")}</Label>

@@ -50,3 +50,54 @@ func TestCreateTaskRejectsInvalidBudgetBeforeWriting(t *testing.T) {
 		}
 	}
 }
+
+// Different token and turn numbers, so a swapped column shows up. Needs
+// PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestTaskBudgetPersists(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	for _, tc := range []struct {
+		name          string
+		tokens, turns int64
+	}{
+		{"both", 70_000, 13},
+		{"tokens only", 70_000, 0},
+		{"turns only", 0, 13},
+		{"inherit", 0, 0},
+		{"largest", MaxTaskBudget, MaxTaskBudget - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			created, err := d.CreateTaskWithOptions("budget persist", "budget persist", TaskCreateOptions{BudgetTokens: tc.tokens, BudgetTurns: tc.turns})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = d.DeleteTask(created.ID) })
+			check := func(path string, got *Task) {
+				t.Helper()
+				if got == nil || got.BudgetTokens != tc.tokens || got.BudgetTurns != tc.turns {
+					t.Fatalf("%s: task = %+v, want budget %d / %d", path, got, tc.tokens, tc.turns)
+				}
+			}
+			check("create", created)
+			got, err := d.GetTask(created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("get", got)
+			list, err := d.ListTasks()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var listed *Task
+			for _, task := range list {
+				if task.ID == created.ID {
+					listed = task
+				}
+			}
+			check("list", listed)
+		})
+	}
+}

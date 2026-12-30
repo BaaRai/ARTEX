@@ -66,6 +66,7 @@ import type {
   TaskScopeRow,
 } from "@/lib/types";
 
+import { configuredBudget } from "../../_state/task-budget";
 import { initialOverviewTabState, overviewTabReducer } from "../_state/overview-tab.reducer";
 import {
   initialTaskInterceptRulesCardState,
@@ -103,6 +104,11 @@ const SCOPE_SOURCE_LABELS: Record<TaskScopeRow["source"], string> = {
   manual: t("Manual"),
   turbo: t("Turbo"),
 };
+
+// The server sends its warning in English, so show the client's translation instead.
+function warnGoalNotResumed() {
+  toast.warning(t("Goal saved, but the task could not resume. It may be paused, or its budget may be used up."));
+}
 
 function StatCard({
   label,
@@ -188,7 +194,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     dispatch({ type: "request/started", key: "goals" });
     try {
       const goal = await api.addGoal(taskId, text, goalVuln.trim() || undefined);
-      if (goal.warning) toast.warning(goal.warning);
+      if (goal.warning) warnGoalNotResumed();
       dispatch({ type: "goalAdded" });
       await loadGoals();
     } catch (e) {
@@ -204,7 +210,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     dispatch({ type: "request/started", key: "goals" });
     try {
       const goal = await api.updateGoal(taskId, g.id, text, editVuln.trim() || undefined);
-      if (goal.warning) toast.warning(goal.warning);
+      if (goal.warning) warnGoalNotResumed();
       dispatch({ type: "goalEditCancelled" });
       await loadGoals();
     } catch (e) {
@@ -232,7 +238,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     setGoalWaiveErr("");
     try {
       const goal = await api.waiveGoal(taskId, g.id, reason);
-      if (goal.warning) toast.warning(goal.warning);
+      if (goal.warning) warnGoalNotResumed();
       setGoalWaiveId(null);
       setGoalWaiveReason("");
       await loadGoals();
@@ -476,6 +482,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   const frontierPct = frontier ? frontierProgressPct(frontier) : null;
+  const budget = task?.id === taskId ? configuredBudget(task) : null;
   const submitFrontierWaive = async () => {
     if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
     dispatch({ type: "request/started", key: "frontierWaive" });
@@ -531,6 +538,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               )}
             </div>
           </div>
+          {budget && (
+            <div className="flex flex-col gap-1.5 sm:col-span-2">
+              <div className="text-xs font-medium text-muted-foreground">{t("Configured budget limits")}</div>
+              <div className="flex flex-wrap gap-1.5">
+                <Badge variant="secondary">
+                  {t("Token limit: {limit}", {
+                    limit: budget.tokens === null ? t("Server default") : formatTokens(budget.tokens),
+                  })}
+                </Badge>
+                <Badge variant="secondary">
+                  {t("Turn limit: {limit}", { limit: budget.turns ?? t("Server default") })}
+                </Badge>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
       {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;

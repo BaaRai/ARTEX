@@ -70,6 +70,8 @@ type TaskDTO struct {
 	CompanyIDs          []int64            `json:"company_ids"`
 	CoverageEnabled     bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	TaskMode            string             `json:"task_mode"`
+	BudgetTokens        int64              `json:"budget_tokens"` // configured limit; 0 = server default
+	BudgetTurns         int64              `json:"budget_turns"`  // configured limit; 0 = server default
 	WorkerMemoryProfile string             `json:"worker_memory_profile"`
 	CoverageProfile     string             `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
@@ -182,6 +184,8 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CompanyIDs:          lifecycle.CompanyIDs,
 		CoverageEnabled:     t.CoverageEnabled,
 		TaskMode:            t.TaskMode,
+		BudgetTokens:        t.BudgetTokens,
+		BudgetTurns:         t.BudgetTurns,
 		WorkerMemoryProfile: t.WorkerMemoryProfile,
 		CoverageProfile:     t.CoverageProfile,
 		CoverageRiskClasses: t.CoverageRiskClasses,

@@ -22,6 +22,8 @@ export interface Task {
   created_unix?: number; // created_at as unix seconds (run-duration calc)
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
+  budget_tokens?: number; // configured token limit; 0/absent = server default
+  budget_turns?: number; // configured turn limit; 0/absent = server default
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
   queued?: boolean;
