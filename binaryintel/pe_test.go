@@ -216,13 +216,14 @@ func TestPEDebugAndLoadConfigFailClosed(t *testing.T) {
 	}
 
 	// PointerToRawData == 0 with valid AddressOfRawData (mapped-only debug data)
-	// still resolves via RVA without warning.
-	bMapped := peSpec{exFlags: 1}.build()
+	// still resolves via RVA without warning; use exFlags=2 (bit 0 clear) so a
+	// bogus read at file offset 0 ("MZ", bit 0 set) would fail as Present.
+	bMapped := peSpec{exFlags: 2}.build()
 	le.PutUint32(bMapped[dbgOff+24:], 0) // clear PointerToRawData, keep AddressOfRawData
 	s, im = read(t, bMapped)
 	noWarnings(t, s)
-	if got := state(t, im, "cet"); got.State != Present {
-		t.Errorf("rva-only ex_dllcharacteristics: cet got %s (%s), want %s", got.State, got.Detail, Present)
+	if got := state(t, im, "cet"); got.State != Absent {
+		t.Errorf("rva-only ex_dllcharacteristics: cet got %s (%s), want %s", got.State, got.Detail, Absent)
 	}
 
 	// A truncated debug directory (< 28 bytes) must fail closed as Unknown.
