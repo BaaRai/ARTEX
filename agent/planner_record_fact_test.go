@@ -41,8 +41,8 @@ func TestPlannerRecordFactWithoutIntentUsesTaskToolResult(t *testing.T) {
 	if err := json.Unmarshal(fact.Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload["provenance"] != "recorded" {
-		t.Errorf("provenance = %v (note %v), want recorded", payload["provenance"], payload["provenance_note"])
+	if payload["provenance"] != "recorded_activity" {
+		t.Errorf("provenance = %v (note %v), want recorded_activity", payload["provenance"], payload["provenance_note"])
 	}
 	if got := payload["provenance_activity_id"]; got != float64(step) {
 		t.Errorf("provenance_activity_id = %v, want %d", got, step)
