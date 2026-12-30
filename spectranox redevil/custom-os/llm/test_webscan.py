@@ -556,6 +556,43 @@ def test_detect_subdomain_takeover():
     assert ws.detect_subdomain_takeover([{"host": "x", "name": "x"}]) == []  # no cname/body
 
 
+def test_parse_security_txt():
+    txt = "Contact: mailto:security@example.com\nExpires: 2027-01-01T00:00:00Z\n# comment\nPolicy: https://example.com/policy"
+    s = ws.parse_security_txt(txt)
+    assert s["present"] and "mailto:security@example.com" in s["contact"]
+    assert s["expires"].startswith("2027")
+    assert not ws.parse_security_txt("")["present"]
+
+
+def test_parse_robots_txt_sensitive():
+    r = ws.parse_robots_txt("User-agent: *\nDisallow: /wp-admin/\nDisallow: /public/\n"
+                            "Disallow: /backup.sql\nSitemap: https://example.com/sitemap.xml")
+    assert "/wp-admin/" in r["sensitive_paths"] and "/backup.sql" in r["sensitive_paths"]
+    assert "/public/" not in r["sensitive_paths"]
+    assert "https://example.com/sitemap.xml" in r["sitemaps"]
+
+
+def test_parse_sitemap_xml():
+    xml = "<urlset><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</loc></url></urlset>"
+    s = ws.parse_sitemap_xml(xml)
+    assert s["url_count"] == 2 and "https://example.com/a" in s["urls"]
+
+
+def test_profile_site_metadata_and_robots_finding():
+    rec = _Recorder()
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200, "body": "<html></html>",
+               "final_url": "https://example.com"},
+        well_known={"security_txt": "Contact: mailto:sec@example.com",
+                    "robots": "Disallow: /admin/\nDisallow: /images/",
+                    "sitemap": "<urlset><url><loc>https://example.com/x</loc></url></urlset>"},
+    )
+    assert "site_metadata" in profile["categories"]
+    assert any("robots.txt: /admin/" in g["title"] for g in profile["security_gaps"])
+    assert all(g["evidence_id"] for g in profile["security_gaps"])
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(

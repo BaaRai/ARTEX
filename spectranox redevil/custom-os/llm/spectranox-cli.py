@@ -12781,11 +12781,23 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
         except Exception:
             scripts = []
 
+    well_known: dict[str, str] = {}
+    if not args.ws_quick:
+        import urllib.parse as _uwk
+        for wk_key, wk_path in (("security_txt", "/.well-known/security.txt"),
+                                ("robots", "/robots.txt"), ("sitemap", "/sitemap.xml")):
+            try:
+                wr = ws.fetch_reply(_uwk.urljoin(url, wk_path), timeout=8.0)
+                if wr.get("ok") and wr.get("status") == 200:
+                    well_known[wk_key] = wr.get("body") or ""
+            except Exception:
+                pass
+
     try:
         profile = ws.build_site_profile(
             host, record_evidence=rec, reply=reply, tls=tls, dns=dns, whois=whois,
             subdomains=subs, open_ports=ports, ip_rdap=ip_rdap, legal=legal,
-            scripts=scripts, logger=logger,
+            scripts=scripts, well_known=well_known, logger=logger,
         )
     except ValueError as exc:
         log_err("WEBSCAN", _said(exc, "The information profile could not be put together.", "profile_failed", source))

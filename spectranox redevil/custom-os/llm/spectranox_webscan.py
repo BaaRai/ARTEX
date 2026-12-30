@@ -1357,6 +1357,7 @@ def build_site_profile(
     ip_rdap: Any = None,
     legal: Any = None,
     scripts: Sequence[tuple[str, str]] | None = None,
+    well_known: dict[str, Any] | None = None,
     logger: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Gather the critical information of a target into one profile in which EVERY category
@@ -1488,6 +1489,24 @@ def build_site_profile(
         _save("software_versions", sw, f"Server and service versions for {target}")
     if osint:
         _save("osint", osint, f"Public-source OSINT for {target}")
+    if well_known:
+        meta = {
+            "security_txt": parse_security_txt(str(well_known.get("security_txt") or "")),
+            "robots": parse_robots_txt(str(well_known.get("robots") or "")),
+            "sitemap": parse_sitemap_xml(str(well_known.get("sitemap") or "")),
+        }
+        if meta["security_txt"]["present"] or meta["robots"]["present"] or meta["sitemap"]["present"]:
+            meta_ev = _save("site_metadata", meta,
+                            f"security.txt / robots / sitemap for {target}")
+            for path in meta["robots"]["sensitive_paths"][:15]:
+                sec_findings.append(attach_evidence(new_finding(
+                    title=f"Sensitive path revealed in robots.txt: {path}", severity="info",
+                    tool="robots", target=target, owasp="A05",
+                    description="robots.txt lists a path it does not want indexed; this often points an attacker "
+                                "straight at an admin or private area.",
+                    observed=f"Disallow: {path}",
+                    remediation="Do not rely on robots.txt to hide sensitive areas; protect them with authentication."),
+                    meta_ev))
 
     profile["security_gaps"] = finalize_findings(sec_findings) if sec_findings else []
     # Turn the fixable gaps into a config the owner can paste in (the 'patch' step).
@@ -1776,6 +1795,50 @@ def scan_secrets(text: str, source_label: str = "") -> list[dict[str, Any]]:
             observed=f"{field} = {masked}", raw_excerpt=masked,
         ))
     return out
+
+
+def parse_security_txt(text: str) -> dict[str, Any]:
+    """Read a /.well-known/security.txt (RFC 9116): who to contact about security and the policy."""
+    fields: dict[str, list[str]] = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        fields.setdefault(k.strip().lower(), []).append(v.strip())
+    return {"present": bool(fields), "contact": fields.get("contact", []),
+            "expires": (fields.get("expires") or [""])[0], "policy": fields.get("policy", []),
+            "encryption": fields.get("encryption", []), "acknowledgments": fields.get("acknowledgments", [])}
+
+
+_ROBOTS_SENSITIVE = re.compile(
+    r"admin|backup|config|\.git|private|secret|login|wp-admin|/api|passwd|password|/db|\.sql|\.env|staging|internal", re.I)
+
+
+def parse_robots_txt(text: str) -> dict[str, Any]:
+    """Read a robots.txt: the paths it hides (often a map of admin/private areas) and the sitemaps."""
+    disallow, sitemaps, uas = [], [], []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        k, v = k.strip().lower(), v.strip()
+        if k == "disallow" and v:
+            disallow.append(v)
+        elif k == "sitemap":
+            sitemaps.append(v)
+        elif k == "user-agent":
+            uas.append(v)
+    sensitive = [d for d in disallow if _ROBOTS_SENSITIVE.search(d)]
+    return {"present": bool(disallow or sitemaps), "disallow": disallow[:200],
+            "sitemaps": sitemaps, "user_agents": uas, "sensitive_paths": sensitive}
+
+
+def parse_sitemap_xml(text: str) -> dict[str, Any]:
+    """Read a sitemap.xml (or sitemap index): the URLs it lists."""
+    locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", text or "", re.I)
+    return {"present": bool(locs), "url_count": len(locs), "urls": locs[:500]}
 
 
 def parse_rdap_ip(data: Any) -> dict[str, Any]:
