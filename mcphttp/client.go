@@ -223,6 +223,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 		renewing: make(chan struct{}, 1),
 	}
 	if err := c.initialize(ctx); err != nil {
+		c.releaseFailedSession(ctx)
 		return nil, err
 	}
 	return c, nil
@@ -773,23 +774,7 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 	}
 	fresh := &Client{server: c.server, url: c.url, headers: c.headers, http: c.http}
 	if err := fresh.initialize(ctx); err != nil {
-		if fresh.sessionID != "" {
-			cleanupTimeout := 5 * time.Second
-			if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
-				cleanupTimeout = c.http.Timeout
-			}
-			if ctx.Err() != nil {
-				go func() {
-					cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
-					defer cancel()
-					fresh.closeSession(cctx)
-				}()
-			} else {
-				cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-				defer cancel()
-				fresh.closeSession(cctx)
-			}
-		}
+		fresh.releaseFailedSession(ctx)
 		return err
 	}
 	c.mu.Lock()
@@ -803,6 +788,32 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 	c.sessionID, c.protocol = fresh.sessionID, fresh.protocol
 	c.mu.Unlock()
 	return nil
+}
+
+// releaseFailedSession sends a bounded best-effort DELETE when an initialize
+// handshake fails after the server already allocated a session id.
+func (c *Client) releaseFailedSession(ctx context.Context) {
+	c.mu.Lock()
+	hasSession := c.sessionID != ""
+	c.mu.Unlock()
+	if !hasSession {
+		return
+	}
+	cleanupTimeout := mcpCloseTimeout
+	if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
+		cleanupTimeout = c.http.Timeout
+	}
+	if ctx.Err() != nil {
+		go func() {
+			cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+			defer cancel()
+			c.closeSession(cctx)
+		}()
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	c.closeSession(cctx)
 }
 
 func (c *Client) closeSession(ctx context.Context) {
