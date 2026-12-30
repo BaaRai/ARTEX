@@ -33,8 +33,27 @@ const askOperatorTurboReply = "No operator is attending this task (Turbo mode): 
 var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true}
 
 // askOperatorMisuseRe rejects requests that offload execution/credentials to
-// the operator. Captcha/OTP/2FA/decision questions do not match.
-var askOperatorMisuseRe = regexp.MustCompile(`(?i)(run|execute|paste|type).{0,60}(terminal|command|curl|pip install|headers?|output)|curl\s+https?://|pip3?\s+install|api[_ ]?key|password|approve.{0,30}(egress|scope|domain)|your own terminal|copy-pastable|allow-host|network_access|sudo\s|grant.{0,30}(egress|network access)|enable.{0,30}egress|whitelist.{0,30}(host|domain|egress)`)
+// the operator: run a command/shell, paste output, hand over a credential,
+// approve egress. Captcha/OTP/2FA/decision/authorization questions do not
+// match — a password is only misuse when the operator is asked to provide
+// it, not when it is merely mentioned ("may I reset the test account
+// password?"). One-time-password phrasing is stripped before matching (see
+// askOperatorMisuse) so OTP requests stay permitted.
+var askOperatorMisuseRe = regexp.MustCompile(`(?i)(run|execute|paste|type).{0,60}(terminal|shell|command|curl|pip install|headers?|output)|` +
+	`(run|execute)[^?]{0,60}` + "`" + `|` +
+	`curl\s+https?://|pip3?\s+install|` +
+	`(provide|give|send|share|paste|tell|disclose|reveal|what( is|'s)).{0,50}(api[ _-]?key|password|secret|access token|credentials?)|` +
+	`approve.{0,30}(egress|scope|domain)|your( own)? (terminal|shell)|copy-pastable|allow-host|network_access|sudo\s|` +
+	`grant.{0,30}(egress|network access)|enable.{0,30}egress|whitelist.{0,30}(host|domain|egress)|` +
+	`终端|命令行|执行命令|运行命令|粘贴输出`)
+
+var askOperatorOTPPhraseRe = regexp.MustCompile(`(?i)one[- ]time (password|passcode|code)`)
+
+// askOperatorMisuse reports whether a question offloads execution or
+// credentials to the operator.
+func askOperatorMisuse(q string) bool {
+	return askOperatorMisuseRe.MatchString(askOperatorOTPPhraseRe.ReplaceAllString(q, "OTP"))
+}
 
 // toolAskOperator lets a worker formally request operator input (captcha, OTP,
 // 2FA, a decision): the question and an optional screenshot land in the intent's
@@ -68,7 +87,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if q == "" {
 				return actool.Errorf("Error: question is required"), nil
 			}
-			if askOperatorMisuseRe.MatchString(q) {
+			if askOperatorMisuse(q) {
 				return actool.Errorf("Error: ask_operator rejected: do not ask the operator to run terminal/curl/pip commands, paste output/headers, provide API keys/passwords, or approve egress. Keys are preconfigured in the environment; use your own tools/shell, record the block, use fallback tools, or conclude. Scope approval happens through the operator UI flow, not ask_operator. ask_operator is only for captcha/OTP/2FA or a genuine authorization/decision question."), nil
 			}
 			ri := agent.RunInfoFrom(ctx)

@@ -200,6 +200,13 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				return finalText, reason, ErrPollLoopDetected
 			}
 			if rerr := repeatDet.onToolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); rerr != nil {
+				// Emit the terminal result row before returning: this early
+				// return skips KindResult, and callers key bookkeeping off
+				// the result activity (worker debrief attachment, the
+				// engine's result id for the planner wake-up).
+				flush()
+				rec(activityWithUsage(db.Activity{Kind: "result", IsError: true,
+					Summary: firstLine(rerr.Error(), 400), Detail: rerr.Error()}, lastUsage))
 				cancelPoll(rerr)
 				return finalText, reason, rerr
 			}

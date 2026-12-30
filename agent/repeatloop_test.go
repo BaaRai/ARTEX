@@ -2,11 +2,62 @@ package agent
 
 import "testing"
 
-func TestRepeatLoopGoalMetTerminal(t *testing.T) {
+// A successful goal_met must not be cut short by the detector: the planner's
+// terminal-proof provider ends the run via KindResult (completed reason,
+// result activity, usage). Refused repeats still trip the loop guard.
+func TestRepeatLoopGoalMetSuccessPassesThrough(t *testing.T) {
 	d := newRepeatLoopDetector()
 	d.onToolUse("1", "goal_met", `{"reason":"done"}`)
-	if err := d.onToolResult("1", "acknowledged: goal marked met", false); err != ErrGoalMetTerminal {
-		t.Fatalf("want ErrGoalMetTerminal, got %v", err)
+	if err := d.onToolResult("1", "acknowledged: goal marked met", false); err != nil {
+		t.Fatalf("successful goal_met must pass through, got %v", err)
+	}
+	for i := 2; i <= 4; i++ {
+		id := string(rune('0' + i))
+		d.onToolUse(id, "goal_met", `{"reason":"done"}`)
+		err := d.onToolResult(id, "goal_met already acknowledged in this round", true)
+		if i < 4 && err != nil {
+			t.Fatalf("refused repeat %d: unexpected %v", i, err)
+		}
+		if i == 4 && err == nil {
+			t.Fatal("third refused goal_met repeat must trip repeat loop")
+		}
+	}
+}
+
+// Productive intervening work resets traffic_search counts: search, inspect
+// a distinct record, record a new fact, search again — repeatedly — is work,
+// not a loop. Interleaved calls with no new progress do not reset.
+func TestRepeatLoopProgressResetsCounts(t *testing.T) {
+	d := newRepeatLoopDetector()
+	call := func(id, tool, in, out string) error {
+		d.onToolUse(id, tool, in)
+		return d.onToolResult(id, out, false)
+	}
+	for round := 0; round < 4; round++ {
+		r := string(rune('a' + round))
+		if err := call(r+"s", "traffic_search", `{"host":"a.example"}`, `[{"id":1}]`); err != nil {
+			t.Fatalf("round %d search tripped despite progress: %v", round, err)
+		}
+		if err := call(r+"g", "traffic_get", `{"id":`+string(rune('1'+round))+`}`, `{"id":`+string(rune('1'+round))+`,"body":"x"}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := call(r+"f", "record_fact", `{"facts":[{"summary":"fact `+r+`"}]}`, `{"ids":[`+string(rune('1'+round))+`]}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Same traffic_get result repeated is not new progress: counts survive.
+	d2 := newRepeatLoopDetector()
+	call2 := func(id, tool, in, out string) error {
+		d2.onToolUse(id, tool, in)
+		return d2.onToolResult(id, out, false)
+	}
+	_ = call2("1", "traffic_search", `{"host":"a.example"}`, `[]`)
+	_ = call2("2", "traffic_get", `{"id":1}`, `{"id":1}`)
+	_ = call2("3", "traffic_search", `{"host":"a.example"}`, `[]`)
+	_ = call2("4", "traffic_search", `{"host":"a.example"}`, `[]`)
+	_ = call2("5", "traffic_get", `{"id":1}`, `{"id":1}`)
+	if err := call2("6", "traffic_search", `{"host":"a.example"}`, `[]`); err == nil {
+		t.Fatal("repeats without new progress must still trip")
 	}
 }
 

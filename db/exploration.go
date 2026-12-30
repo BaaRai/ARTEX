@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 // ErrIntentStateConflict marks a failed compare-and-set transition. Callers use
@@ -332,29 +331,39 @@ func (e *MissingAnchorAssetsError) Error() string {
 }
 
 // NormalizeFactText canonicalizes fact text for duplicate detection:
-// lowercased, punctuation dropped, whitespace collapsed. Two facts in one
-// exploration (task) whose summary+detail normalize to the same text are the
-// same fact recorded twice (a looping worker can re-record one fact 100+ times).
+// whitespace runs collapsed, everything else preserved. Case and punctuation
+// are meaningful in recorded values ("offset -1" vs "offset 1", "/Admin" vs
+// "/admin", "/a-b" vs "/a/b" are different observations), so only the
+// whitespace a looping worker might vary is normalized away.
 func NormalizeFactText(text string) string {
-	var b strings.Builder
-	lastSpace := true
-	for _, r := range strings.ToLower(text) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-			lastSpace = false
-		} else if !lastSpace {
-			b.WriteByte(' ')
-			lastSpace = true
-		}
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// factProofKey is the canonical form of a fact payload's proof-relevant
+// fields: everything except the summary/detail text (compared separately)
+// and the volatile provenance bookkeeping. Two facts with the same text but
+// different source/provenance/confidence/outcome/evidence are different
+// submissions — deduplicating across them would discard corrected evidence
+// and let grants read a stale verification state — so they must not merge.
+func factProofKey(raw []byte) string {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return string(raw)
 	}
-	return strings.TrimSpace(b.String())
+	for _, k := range []string{"summary", "detail", "provenance_activity_id", "provenance_note"} {
+		delete(m, k)
+	}
+	out, _ := json.Marshal(m) // map keys marshal in sorted order
+	return string(out)
 }
 
 // AddFactNodeDeduped inserts a fact node unless an identical fact (same
-// normalized summary+detail) already exists in this exploration, in which
-// case it returns the existing id with deduped=true and inserts nothing.
-// A transaction-scoped advisory lock on (exploration, normalized text) makes
-// concurrent identical calls safe: exactly one inserts.
+// normalized summary+detail AND same proof-relevant payload fields) already
+// exists in this exploration, in which case it returns the existing id with
+// deduped=true and inserts nothing. A transaction-scoped advisory lock on
+// (exploration, fact identity) makes concurrent identical calls safe:
+// exactly one inserts. The exploration graph mutation lock is taken first
+// so a reuse cannot race CancelIntent's snapshot/deletion of the fact.
 func (s *ExplorationStore) AddFactNodeDeduped(payload map[string]any, priority int, state, origin string, anchors []int64, links ...NodeLink) (id int64, deduped bool, err error) {
 	summary, _ := payload["summary"].(string)
 	detail, _ := payload["detail"].(string)
@@ -364,15 +373,19 @@ func (s *ExplorationStore) AddFactNodeDeduped(payload map[string]any, priority i
 		return id, false, err
 	}
 	raw, _ := json.Marshal(payload)
+	proofKey := factProofKey(raw)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("fact:%d:%s", s.expID, key)); err != nil {
+	if err := lockExplorationGraphMutation(context.Background(), tx, s.expID); err != nil {
 		return 0, false, err
 	}
-	rows, err := tx.Query(`SELECT id, COALESCE(payload->>'summary',''), COALESCE(payload->>'detail','')
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("fact:%d:%s\x00%s", s.expID, key, proofKey)); err != nil {
+		return 0, false, err
+	}
+	rows, err := tx.Query(`SELECT id, payload
 		FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state<>'origin' ORDER BY id`, s.expID)
 	if err != nil {
 		return 0, false, err
@@ -380,12 +393,19 @@ func (s *ExplorationStore) AddFactNodeDeduped(payload map[string]any, priority i
 	var existing int64
 	for rows.Next() {
 		var rid int64
-		var rsum, rdet string
-		if err := rows.Scan(&rid, &rsum, &rdet); err != nil {
+		var rpayload []byte
+		if err := rows.Scan(&rid, &rpayload); err != nil {
 			rows.Close()
 			return 0, false, err
 		}
-		if NormalizeFactText(rsum+"\n"+rdet) == key {
+		var rp struct {
+			Summary string `json:"summary"`
+			Detail  string `json:"detail"`
+		}
+		if json.Unmarshal(rpayload, &rp) != nil {
+			continue
+		}
+		if NormalizeFactText(rp.Summary+"\n"+rp.Detail) == key && factProofKey(rpayload) == proofKey {
 			existing = rid
 			break
 		}
