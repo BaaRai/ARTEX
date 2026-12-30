@@ -39,7 +39,7 @@ func TestSOCKS5ConnRateServerSpeaksFirst(t *testing.T) {
 	}()
 	// Connections open freely; the request bucket admits one (host burst 1), so
 	// the first answer is relayed and the second is held.
-	rate := ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 100, ConnBurst: 100, HostRPS: 1, HostBurst: 1, MaxWait: 0}, nil)
+	rate := ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 100, ConnBurst: 100, HostRPS: 1, HostBurst: 1, MaxWait: 0}, frozen())
 	_, _, socksAddr, _, _ := limitedProxy(t, 8, time.Minute, rate)
 
 	// conn1 reads the banner without sending anything: it must arrive.
@@ -90,7 +90,7 @@ func TestSOCKS5ConnRateSplitsConnAndRequest(t *testing.T) {
 	// Connections open freely (burst 100); the request bucket admits one (host
 	// burst 1, no refill in the test window), MaxWait 0 refuses the rest at once.
 	// The limiter is set before the proxy serves, so the handler never races it.
-	rate := ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 100, ConnBurst: 100, HostRPS: 1, HostBurst: 1, MaxWait: 0}, nil)
+	rate := ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 100, ConnBurst: 100, HostRPS: 1, HostBurst: 1, MaxWait: 0}, frozen())
 	_, _, socksAddr, echo, _ := limitedProxy(t, 8, time.Minute, rate)
 
 	// A connection that sends a byte spends the one request token and is relayed.

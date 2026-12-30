@@ -302,6 +302,61 @@ func TestLooserThan(t *testing.T) {
 	}
 }
 
+// TestLooserThanConnectionAxis covers the connection bucket, which does not act
+// alone: with it off a SOCKS5 open takes a request token, so setting it when the
+// base had none loosens the opens whenever the base paced them through a request
+// bucket. Base fully off left opens unlimited, so setting a bucket is a tightening.
+func TestLooserThanConnectionAxis(t *testing.T) {
+	type pair struct {
+		name       string
+		c, base    RateCap
+		wantLooser bool
+	}
+	cases := []pair{
+		{
+			name:       "set conn, base off with a run bucket pacing opens",
+			c:          RateCap{RunRPS: 1, RunBurst: 1, ConnRPS: 1000, ConnBurst: 1000},
+			base:       RateCap{RunRPS: 1, RunBurst: 1},
+			wantLooser: true,
+		},
+		{
+			name:       "set conn, base off with a host bucket pacing opens",
+			c:          RateCap{HostRPS: 1, HostBurst: 1, ConnRPS: 1000, ConnBurst: 1000},
+			base:       RateCap{HostRPS: 1, HostBurst: 1},
+			wantLooser: true,
+		},
+		{
+			name:       "set conn, base fully off (opens already unlimited) is a tightening",
+			c:          RateCap{ConnRPS: 1000, ConnBurst: 1000},
+			base:       RateCap{},
+			wantLooser: false,
+		},
+		{
+			name:       "drop conn, base had one is looser",
+			c:          RateCap{RunRPS: 1, RunBurst: 1},
+			base:       RateCap{RunRPS: 1, RunBurst: 1, ConnRPS: 1000, ConnBurst: 1000},
+			wantLooser: true,
+		},
+		{
+			name:       "both set, higher conn rate is looser",
+			c:          RateCap{RunRPS: 1, RunBurst: 1, ConnRPS: 20, ConnBurst: 20},
+			base:       RateCap{RunRPS: 1, RunBurst: 1, ConnRPS: 10, ConnBurst: 10},
+			wantLooser: true,
+		},
+		{
+			name:       "both set, lower conn rate is a tightening",
+			c:          RateCap{RunRPS: 1, RunBurst: 1, ConnRPS: 5, ConnBurst: 5},
+			base:       RateCap{RunRPS: 1, RunBurst: 1, ConnRPS: 10, ConnBurst: 10},
+			wantLooser: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := tc.c.LooserThan(tc.base); got != tc.wantLooser {
+			t.Errorf("%s: LooserThan = %v, want %v", tc.name, got, tc.wantLooser)
+		}
+	}
+}
+
 func TestRetryAfterSeconds(t *testing.T) {
 	cases := map[time.Duration]string{
 		0:                       "0",

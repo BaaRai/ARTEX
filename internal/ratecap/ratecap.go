@@ -117,7 +117,7 @@ var ErrRateLimited = errors.New("ratecap: run rate cap exceeded")
 func (c RateCap) LooserThan(base RateCap) bool {
 	return bucketLooser(c.RunRPS, c.RunBurst, base.RunRPS, base.RunBurst) ||
 		bucketLooser(c.HostRPS, c.HostBurst, base.HostRPS, base.HostBurst) ||
-		bucketLooser(c.ConnRPS, c.ConnBurst, base.ConnRPS, base.ConnBurst) ||
+		c.connLooser(base) ||
 		c.MaxWait > base.MaxWait
 }
 
@@ -134,6 +134,34 @@ func bucketLooser(rps, burst, baseRPS, baseBurst float64) bool {
 		return false
 	}
 	return rps > baseRPS || burst > baseBurst
+}
+
+// connLooser reports whether c's connection gating admits more SOCKS5 opens than
+// base's. The connection bucket does not act alone: when it is off a SOCKS5 open
+// takes a request token (run and host, see sandbox/proxy.go), so an off
+// connection bucket backed by a run or host request bucket still paces opens.
+// Setting a connection bucket then stops opens taking a request token and paces
+// them by the connection rate instead, which is looser when base was pacing
+// opens through its request buckets. So, unlike a plain per-axis compare:
+//   - c sets a connection bucket, base has none: looser iff base had a run or
+//     host request bucket pacing opens; base fully off left opens unlimited, so
+//     setting a bucket is a tightening.
+//   - c has no connection bucket, base has one: dropping it is looser (the open
+//     stops being connection-paced), as an off bucket is looser on any axis.
+//   - both set: the usual rate/burst compare.
+func (c RateCap) connLooser(base RateCap) bool {
+	cOff := c.ConnRPS <= 0
+	baseOff := base.ConnRPS <= 0
+	switch {
+	case cOff && baseOff:
+		return false
+	case cOff:
+		return true
+	case baseOff:
+		return base.RunRPS > 0 || base.HostRPS > 0 || base.RunBurst > 0 || base.HostBurst > 0
+	default:
+		return c.ConnRPS > base.ConnRPS || c.ConnBurst > base.ConnBurst
+	}
 }
 
 // Fingerprint is a stable short string identifying the cap, for the proxy

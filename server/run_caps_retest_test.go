@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -277,15 +278,21 @@ func TestRetestRecordingLegCapsEveryTurn(t *testing.T) {
 		t.Fatal("deleted capped task: no error from the cap path; the run would proceed uncapped")
 	}
 
-	// A later turn whose source is gone keeps the caps the retest already had: the
-	// entry is not cleared, and resolveRunCaps for the retest id returns no source
-	// (findings.task_id is ON DELETE SET NULL) with no error, so the stored caps
-	// stand. The safe side: the retest stays capped at the rate it was given.
-	if err := g.m.applyRetestTrafficCaps(context.Background(), retestID); err != nil {
-		t.Fatalf("retest with nulled source: unexpected error: %v", err)
+	// A later turn whose source task was deleted fails the turn closed, not run
+	// uncapped. The live finding's task_id is nulled (ON DELETE SET NULL), but the
+	// retest snapshot still records the source task, so resolveRunCaps tells this
+	// from a retest that never had a source and returns errRetestSourceTaskGone.
+	// The already-stored entry is not cleared (applyRetestTrafficCaps only stores),
+	// so a request still in flight stays capped while the turn is failed.
+	err = g.m.applyRetestTrafficCaps(context.Background(), retestID)
+	if err == nil {
+		t.Fatal("retest whose source task was deleted: no error; the recording leg would run uncapped")
+	}
+	if !errors.Is(err, errRetestSourceTaskGone) {
+		t.Fatalf("retest deleted source: err = %v, want errRetestSourceTaskGone", err)
 	}
 	if rc, _, ok := g.m.runCaps(retestID); !ok || rc.RunRPS != 9 {
-		t.Fatalf("retest with nulled source: lost the caps it already had: ok=%v rc=%+v", ok, rc)
+		t.Fatalf("retest deleted source: the stored entry was dropped: ok=%v rc=%+v", ok, rc)
 	}
 }
 

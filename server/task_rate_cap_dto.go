@@ -85,5 +85,12 @@ func mutationCapInputFrom(c *ratecap.MutationCap) *taskMutationCapInput {
 // kept negative (not clamped to zero) so Validate rejects it rather than reading
 // it as off.
 func secondsToDuration(s float64) time.Duration {
-	return time.Duration(s * float64(time.Second))
+	d := time.Duration(s * float64(time.Second))
+	if d == 0 && s < 0 {
+		// A negative input smaller than a nanosecond truncates to 0, which
+		// validation would accept as a valid zero wait. Keep it negative, however
+		// small, so a negative cap value is rejected rather than read as zero.
+		return -1
+	}
+	return d
 }

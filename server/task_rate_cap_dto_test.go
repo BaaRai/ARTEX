@@ -49,4 +49,15 @@ func TestTaskRateCapInputConversion(t *testing.T) {
 	if secondsToDuration(-5) != -5*time.Second {
 		t.Fatalf("a negative seconds value must stay negative, got %s", secondsToDuration(-5))
 	}
+	// A negative smaller than a nanosecond must not truncate to zero: it stays
+	// negative so Validate rejects it rather than reading it as a valid no-wait.
+	if d := secondsToDuration(-1e-10); d >= 0 {
+		t.Fatalf("a sub-nanosecond negative must stay negative, got %s", d)
+	}
+	if rcNeg := (&taskRateCapInput{RunRPS: 1, RunBurst: 1, MaxWaitSeconds: -1e-10}).toCap(); rcNeg == nil || rcNeg.Validate() == nil {
+		t.Fatalf("a rate cap with a tiny negative MaxWait must fail Validate, got %+v", rcNeg)
+	}
+	if mcNeg := (&taskMutationCapInput{WindowSeconds: -1e-10, Max: 1, PauseSeconds: 1}).toCap(); mcNeg == nil || mcNeg.Validate() == nil {
+		t.Fatalf("a mutation cap with a tiny negative window must fail Validate, got %+v", mcNeg)
+	}
 }

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,6 +11,37 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/ratecap"
 )
+
+// errRetestSourceTaskGone is returned by resolveRunCaps when a retest's snapshot
+// recorded a source task but the live finding no longer links to one, i.e. the
+// source task was deleted after the retest started. It is deliberately distinct
+// from db.ErrTaskNotFound so a caller fails the turn closed rather than treat
+// the retest as having no source to cap.
+var errRetestSourceTaskGone = errors.New("retest source task is gone")
+
+// retestSnapshotSourceTaskID reads the source task id the retest snapshot
+// recorded at creation (jsonb_build_object('finding', to_jsonb(f), ...)). It
+// survives the live finding's task_id being nulled by the source task's deletion
+// (findings.task_id is ON DELETE SET NULL), so it tells a deleted source from a
+// retest that never had one. The second return is false when the snapshot named
+// no source task.
+func retestSnapshotSourceTaskID(snapshot json.RawMessage) (int64, bool) {
+	if len(snapshot) == 0 {
+		return 0, false
+	}
+	var snap struct {
+		Finding struct {
+			TaskID *int64 `json:"task_id"`
+		} `json:"finding"`
+	}
+	if err := json.Unmarshal(snapshot, &snap); err != nil {
+		return 0, false
+	}
+	if snap.Finding.TaskID == nil || *snap.Finding.TaskID <= 0 {
+		return 0, false
+	}
+	return *snap.Finding.TaskID, true
+}
 
 // ctf reports whether the task runs in ctf mode. The mode is fixed at creation.
 func (t *Task) ctf() bool { return t != nil && t.TaskMode == db.TaskModeCTF }
@@ -119,10 +152,12 @@ func (m *Manager) applyRetestTrafficCaps(ctx context.Context, retestID string) e
 // resolveRunCaps reads a traffic id's enforced caps from the task record, for a
 // normal task directly and for a "retest-<conv>" id from its source task. The
 // third return is true when a source task was found and its caps read; false
-// with a nil error means there is nothing to cap (a retest with no source task).
-// A non-nil error (including db.ErrTaskNotFound for a deleted source) means the
-// caps could not be read, and a caller that must cap has to fail closed rather
-// than treat it as uncapped.
+// with a nil error means there is nothing to cap (a retest whose snapshot names
+// no source task). A non-nil error means the caps could not be read and a caller
+// that must cap has to fail closed rather than treat it as uncapped: a direct
+// task id whose row is gone returns db.ErrTaskNotFound, and a retest whose
+// snapshot named a source task that has since been deleted returns
+// errRetestSourceTaskGone.
 func (m *Manager) resolveRunCaps(ctx context.Context, trafficID string) (ratecap.RateCap, ratecap.MutationCap, bool, error) {
 	var rc ratecap.RateCap
 	var mc ratecap.MutationCap
@@ -143,7 +178,15 @@ func (m *Manager) resolveRunCaps(ctx context.Context, trafficID string) (ratecap
 			return rc, mc, false, fmt.Errorf("load retest finding: %w", err)
 		}
 		if finding == nil || finding.TaskID == nil || *finding.TaskID <= 0 {
-			// A retest with no source task has no caps to inherit.
+			// The live finding no longer names a source task. Tell a retest that
+			// never had one (nothing to cap) from one whose source was deleted after
+			// it started: the retest snapshot still records the source task even
+			// after findings.task_id is nulled on delete. A deleted source fails the
+			// turn closed (a distinct error, not db.ErrTaskNotFound) rather than run
+			// the recording leg uncapped; a snapshot with no source caps nothing.
+			if _, had := retestSnapshotSourceTaskID(retest.Snapshot); had {
+				return rc, mc, false, fmt.Errorf("retest %s: %w", trafficID, errRetestSourceTaskGone)
+			}
 			return rc, mc, false, nil
 		}
 		srcID = strconv.FormatInt(*finding.TaskID, 10)
