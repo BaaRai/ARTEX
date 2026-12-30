@@ -200,9 +200,9 @@ type kubeTaskLock struct {
 // comes from pod security settings and per-task NetworkPolicies.
 type KubernetesBackend struct {
 	*kubeClient
-	cfg            KubeConfig
-	mu             sync.Mutex
-	tasks          map[string]*kubeTask
+	cfg   KubeConfig
+	mu    sync.Mutex
+	tasks map[string]*kubeTask
 	// caps holds each task's accepted run caps, the retained source of truth for
 	// the no-loosen guard and the proxy render. It outlives the kubeTask record
 	// (which a failed setup replaces or clears) and is dropped only when the task
