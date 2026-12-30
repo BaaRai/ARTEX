@@ -528,6 +528,13 @@ func (im *image) elfNotes(g elfNoteRegion) {
 		step := min(next, uint64(len(b)))
 		b, off = b[step:], off+step
 	}
+	for _, c := range b {
+		if c != 0 {
+			im.elf.notesUnread = true
+			im.a.warn("notes")
+			break
+		}
+	}
 }
 
 // elfProperties reads which branch protections every linked object supports.
@@ -548,6 +555,13 @@ func (im *image) elfProperties(noteOff uint64, b []byte) {
 			mask, found = im.order.Uint32(b[8:]), true
 		}
 		b = b[min(8+(size+align-1)&^(align-1), uint64(len(b))):]
+	}
+	for _, c := range b {
+		if c != 0 {
+			im.elf.notesUnread = true
+			im.a.warn("notes")
+			break
+		}
 	}
 	if !found || im.elf.featureConflict {
 		return

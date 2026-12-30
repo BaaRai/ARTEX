@@ -614,4 +614,54 @@ func TestELFFailClosedParsing(t *testing.T) {
 	if got := state(t, im, "cet"); got.State != Partial {
 		t.Errorf("8-byte aligned notes: cet got %s (%s), want %s", got.State, got.Detail, Partial)
 	}
+
+	// 11. Trailing non-zero partial note/property headers must fail closed as Unknown,
+	// while trailing all-zero padding stays clean.
+	bTrailNote := slices.Clone(noteBase)
+	trailNoteSeg := findSegment(bTrailNote, elf.PT_NOTE)
+	trailNoteSec, trailNoteOff, trailNoteSz := findSection(bTrailNote, elf.SHT_NOTE)
+	// Append 4 zero bytes: should stay clean (Absent, no warnings).
+	zeroPadOff := uint64(len(bTrailNote))
+	bTrailNote = append(bTrailNote, bTrailNote[trailNoteOff:trailNoteOff+trailNoteSz]...)
+	bTrailNote = append(bTrailNote, 0, 0, 0, 0)
+	le.PutUint64(bTrailNote[trailNoteSeg+8:], zeroPadOff)
+	le.PutUint64(bTrailNote[trailNoteSeg+32:], trailNoteSz+4)
+	le.PutUint64(bTrailNote[trailNoteSec+24:], zeroPadOff)
+	le.PutUint64(bTrailNote[trailNoteSec+32:], trailNoteSz+4)
+	s, im = read(t, bTrailNote)
+	noWarnings(t, s)
+	if got := state(t, im, "cet"); got.State != Absent {
+		t.Errorf("trailing zero-padded note: cet got %s (%s), want %s", got.State, got.Detail, Absent)
+	}
+	// Replace trailing padding with a non-zero partial 4-byte note header: must warn and report Unknown.
+	bTrailNote[len(bTrailNote)-4] = 4
+	s, im = read(t, bTrailNote)
+	if !slices.Contains(s.Warnings, "could not read: notes") {
+		t.Errorf("trailing partial note header: warnings %q", s.Warnings)
+	}
+	if got := state(t, im, "cet"); got.State != Unknown {
+		t.Errorf("trailing partial note header: cet got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
+
+	// Trailing non-zero partial property header (< 8 bytes) inside NT_GNU_PROPERTY_TYPE_0.
+	bTrailProp := elfSpec{interp: testInterp, features: 4}.build()
+	tpSeg := findSegment(bTrailProp, elf.PT_NOTE)
+	tpSec, tpOff, tpSz := findSection(bTrailProp, elf.SHT_NOTE)
+	rawPropNote := slices.Clone(bTrailProp[tpOff : tpOff+tpSz])
+	origDescSz := le.Uint32(rawPropNote[4:])
+	le.PutUint32(rawPropNote[4:], origDescSz+4)
+	rawPropNote = append(rawPropNote, 0x02, 0x00, 0x00, 0xc0) // truncated 4-byte property header
+	tpNewOff := uint64(len(bTrailProp))
+	bTrailProp = append(bTrailProp, rawPropNote...)
+	le.PutUint64(bTrailProp[tpSeg+8:], tpNewOff)
+	le.PutUint64(bTrailProp[tpSeg+32:], uint64(len(rawPropNote)))
+	le.PutUint64(bTrailProp[tpSec+24:], tpNewOff)
+	le.PutUint64(bTrailProp[tpSec+32:], uint64(len(rawPropNote)))
+	s, im = read(t, bTrailProp)
+	if !slices.Contains(s.Warnings, "could not read: notes") {
+		t.Errorf("trailing partial property header: warnings %q", s.Warnings)
+	}
+	if got := state(t, im, "cet"); got.State != Unknown {
+		t.Errorf("trailing partial property header: cet got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
 }
