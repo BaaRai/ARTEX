@@ -408,6 +408,11 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	code := "canceled"
+	noSources := false
+	diag := dreamerPassDiagnostic{started: time.Now()}
+	defer func() {
+		diag.logSummary(code, noSources)
+	}()
 	defer func() {
 		if code == "" {
 			return // Successful commits include usage.
@@ -415,7 +420,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		cleanup, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
 		if err := s.m.pg.FinishDreamerAttempt(cleanup, claim, code); err != nil {
-			log.Printf("[dreamer] could not confirm usage for task %d (%s)", claim.TaskID, code)
+			log.Printf("[dreamer] could not confirm usage")
 		}
 	}()
 	profile, revision, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
@@ -484,11 +489,23 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	for _, id := range processed {
 		next = max(next, id)
 	}
+	snapshotJSON, marshalErr := json.Marshal(snapshot.Sources)
+	if marshalErr == nil {
+		diag.snapshotBytes = len(snapshotJSON)
+	}
+	for _, source := range snapshot.Sources {
+		if source.Kind == "activity" {
+			diag.activitySources++
+		} else if source.Kind == "fact" {
+			diag.factSources++
+		}
+	}
 	if err != nil {
 		code = "source_error"
 		return
 	}
 	if len(snapshot.Sources) == 0 {
+		noSources = true
 		if ctx.Err() == nil && valid() {
 			code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, "", nil, nil))
 		}
@@ -501,11 +518,13 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			code = "model_unavailable"
 			return
 		}
+		provider = s.llmLimits.Wrap(profile.ID, provider)
 	}
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(ctx, snapshot)
+	result, used, reflectDiag, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).ReflectWithDiagnostics(ctx, snapshot)
+	diag.addAgentDiagnostics(reflectDiag)
 	setDreamerClaimUsage(&claim, used)
 	var completionErr *agent.DreamerCompletionError
 	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
@@ -519,12 +538,16 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		fallbackCfg.MaxTokens = cfg.MaxTokens
 		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
 		if buildErr == nil {
+			fallbackProvider = s.llmLimits.Wrap(profile.ID, fallbackProvider)
+			diag.fallbackUsed = true
 			var retryUsed llm.Usage
 			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
-			result, retryUsed, err = (agent.Dreamer{
+			var fallbackDiag agent.DreamerDiagnostics
+			result, retryUsed, fallbackDiag, err = (agent.Dreamer{
 				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
 				MaxAttempts: fallbackAttempts,
-			}).Reflect(ctx, snapshot)
+			}).ReflectWithDiagnostics(ctx, snapshot)
+			diag.addAgentDiagnostics(fallbackDiag)
 			setDreamerClaimUsage(&claim, used, retryUsed)
 		}
 	}
@@ -535,15 +558,22 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "reflection_failed"
 		return
 	}
+	diag.proposals = len(result.Proposals)
 	payload, err := json.Marshal(result)
 	if err != nil {
+		diag.failure = "internal_error"
 		code = "reflection_failed"
 		return
 	}
-	input, _ := json.Marshal(snapshot.Sources)
+	input := snapshotJSON
+	if input == nil {
+		input, _ = json.Marshal(snapshot.Sources)
+	}
 	hash := sha256.Sum256(input)
 	writebacks := dreamerWritebacks(result)
-	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks))
+	published, pubErr := s.m.pg.PublishDreamerPassResult(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks)
+	diag.batchInserted = published.Inserted
+	code = dreamerCommitStatus(published.Committed, pubErr)
 	if code == "" && slices.ContainsFunc(writebacks, func(wb db.DreamerWriteback) bool { return wb.Kind == db.KindIntent && wb.NodeID > 0 }) {
 		t.Notify()
 	}

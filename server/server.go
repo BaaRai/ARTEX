@@ -221,6 +221,7 @@ type Server struct {
 	provCacheMu   sync.Mutex
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
+	llmLimits     llmpool.ProfileLimits // shared by old and new clients across profile reloads
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
@@ -300,6 +301,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	rawMaxInFlight := os.Getenv("ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE")
+	maxInFlight, ok := parseProfileMaxInFlight(rawMaxInFlight)
+	if !ok {
+		log.Printf("[llm] ignoring invalid ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE=%q (expected 0/off or 1-%d); defaulting to unlimited",
+			strings.TrimSpace(rawMaxInFlight), llmpool.MaxProfileInFlight)
+	}
+	s.llmLimits = llmpool.NewProfileLimits(maxInFlight)
 	for _, o := range opts {
 		o(s)
 	}
@@ -409,8 +417,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}
 		if m.oob != nil && m.oob.store != nil {
-			if err := s.seedOOBProbe(); err != nil {
-				log.Printf("[tools] seed oob_probe failed: %v", err)
+			if err := s.seedOOBTools(); err != nil {
+				log.Printf("[tools] seed oob tools failed: %v", err)
 			}
 		}
 		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
@@ -712,7 +720,8 @@ func (s *Server) Wait(ctx context.Context) error {
 	}()
 	select {
 	case <-done:
-		return nil
+		// Producers may have published after the side-question ticker stopped.
+		return s.flushSideSnapshotsAt(ctx, time.Time{}, 0)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -969,6 +978,8 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		}
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 		prov = bindSideProvider(prov, cfg, 0, profName)
+		// Wait outside both recorders so a cancelled waiter never starts a call.
+		prov = s.llmLimits.Wrap(0, prov)
 		direct = prov
 	}
 	// No global planner/worker pair: every task runs on its own task-routed pair
@@ -1175,7 +1186,26 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 	}
 	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 	prov = bindSideProvider(prov, cfg, p.ID, p.Name)
+	// Wait outside both recorders so a cancelled waiter never starts a call.
+	prov = s.llmLimits.Wrap(p.ID, prov)
 	return &provEntry{name: p.Name, prov: prov, cfg: cfg}
+}
+
+// parseProfileMaxInFlight parses ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE.
+// Empty, "0", "off", "false", "none", or "unlimited" disables the cap (0, true).
+// Integers 1..MaxProfileInFlight enable a per-process ceiling. Anything else
+// returns (0, false) so startup logs one warning and falls back to unlimited.
+func parseProfileMaxInFlight(raw string) (int, bool) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
+	case "", "0", "off", "false", "none", "unlimited":
+		return 0, true
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > llmpool.MaxProfileInFlight {
+		return 0, false
+	}
+	return n, true
 }
 
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
@@ -1388,9 +1418,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
 	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
 	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
+	s.handle(mux, "GET /api/exploration/findings/{id}/poc-bundle", perm.Authenticated, s.getFindingPoCBundle)
+	s.handle(mux, "POST /api/exploration/findings/{id}/verify-replay", perm.Authenticated, s.verifyFindingReplay)
 	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.patchFinding)
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
+	s.handle(mux, "POST /api/exploration/findings/bulk-delete", perm.Authenticated, s.bulkDeleteFindings)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
 	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
 	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
@@ -3178,14 +3211,23 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind   string `json:"kind"`
 		Value  string `json:"value"`
+		Port   *int   `json:"port,omitempty"`
 		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
+	explicitPort := 0
+	if body.Port != nil {
+		if *body.Port < 0 || *body.Port > 65535 {
+			writeErr(w, 400, fmt.Sprintf("invalid port %d: must be between 0 and 65535", *body.Port))
+			return
+		}
+		explicitPort = *body.Port
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	ts, err := as.AddOperatorScopeWithPort(taskID, body.Kind, body.Value, explicitPort, body.Reason)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -3215,7 +3257,13 @@ func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
 
 // scopeApprovalTarget names a task scope row in an approval trigger.
 func scopeApprovalTarget(ts db.TaskScope) string {
-	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+	if ts.Domain != "" {
+		return db.FormatScopeDomainWire(ts.Domain, false, ts.Port)
+	}
+	if ts.Net != "" {
+		return db.FormatScopeCIDRWire(ts.Net, ts.Port)
+	}
+	for _, label := range []string{ts.Value, ts.CompanyName} {
 		if label != "" {
 			return label
 		}
@@ -3834,7 +3882,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, findingFromDB(f, s.resolveAssetIDs(f.AssetIDs)))
 }
 
-// maxBulkFindingStatus caps one bulk status request. The UI acts on a page at a
+// maxBulkFindingStatus caps one bulk findings request. The UI acts on a page at a
 // time, so this is far above a normal selection and still bounds the work.
 const maxBulkFindingStatus = 500
 
@@ -3895,6 +3943,14 @@ func normalizeFindingIDs(ids []int64, capN int) []int64 {
 	return out
 }
 
+func bulkDeleteFindingIDs(raw []int64) ([]int64, error) {
+	ids := normalizeFindingIDs(raw, 0)
+	if len(ids) > maxBulkFindingStatus {
+		return nil, errors.New(fmt.Sprintf("too many finding ids: max %d", maxBulkFindingStatus))
+	}
+	return ids, nil
+}
+
 // bulkPatchFindingReportState sets the same report stage on a batch of findings
 // in one transaction. Same cap/dedupe/per-id result as bulk status, without
 // status-change notifications: report_state is a workflow stage, not a verdict.
@@ -3931,6 +3987,43 @@ func (s *Server) bulkPatchFindingReportState(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	writeJSON(w, 200, map[string]any{"updated": updated, "missing": missing, "results": results})
+}
+
+// bulkDeleteFindings permanently removes a batch of findings in one
+// transaction. Like the single-delete endpoint, deletion does not emit a
+// notification; missing ids are reported per id so they do not hide successful
+// deletions in the same request.
+func (s *Server) bulkDeleteFindings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	ids, err := bulkDeleteFindingIDs(body.IDs)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(ids) == 0 {
+		writeErr(w, 400, "no finding ids")
+		return
+	}
+	results, err := s.m.pg.DeleteFindings(r.Context(), ids)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	deleted, missing := 0, 0
+	for _, res := range results {
+		if res.Found {
+			deleted++
+		} else {
+			missing++
+		}
+	}
+	writeJSON(w, 200, map[string]any{"deleted": deleted, "missing": missing, "results": results})
 }
 
 // deleteFinding removes a finding (findings row + originating exploration node).
@@ -5933,7 +6026,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			// Splice the list of [absolute paths] of uploaded attachments into the message sent to the agent; it uses them to open files via Read/Bash.
 			// mainDir = the main agent's run directory (its CWD, tasks/<id>/main), the same call as chatUpload's target dir and the agent itself.
 			mainDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
-			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, mainDir)
+			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, taskChatAttachmentBase(mainDir))
 			// Tag the turn for the target gate: the task, the "mainagent" lane and the approval scope.
 			gctx := intercept.WithTaskContext(ctx, t.ID, "mainagent", func(a db.Activity) {
 				a.Worker = "mainagent"

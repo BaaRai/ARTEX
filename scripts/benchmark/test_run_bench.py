@@ -168,8 +168,8 @@ class JudgeTests(unittest.TestCase):
                 out = pathlib.Path(tmp)
                 run_bench.write_report(out, "fixture", self.args, {"id": 1}, "done",
                                        self.findings, result, scores)
-                self.assertEqual(json.loads((out / "results.json").read_text())["verdicts"], result)
-                self.assertIn("| GT-A | True |", (out / "report.md").read_text())
+                self.assertEqual(json.loads((out / "results.json").read_text(encoding="utf-8"))["verdicts"], result)
+                self.assertIn("| GT-A | True |", (out / "report.md").read_text(encoding="utf-8"))
 
     def test_invalid_responses_can_recover_within_existing_retry_budget(self):
         self.llm.side_effect = [
@@ -490,8 +490,8 @@ class BenchV2R2AndR5Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out_dir = pathlib.Path(td)
             run_bench.write_report(out_dir, "juice-shop", args, {"id": 99}, "done", findings, verdicts, res)
-            data = json.loads((out_dir / "results.json").read_text())
-            md = (out_dir / "report.md").read_text()
+            data = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
+            md = (out_dir / "report.md").read_text(encoding="utf-8")
             self.assertEqual(data["method_version"], "bench-v2")
             self.assertEqual(data["ground_truth_sha256"], h1)
             self.assertTrue(data["judge_model_pinned"])
