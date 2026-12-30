@@ -26,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
@@ -2746,13 +2747,38 @@ var (
 	// group 2 the mark that ties it to the one name before it, group 3 the colon
 	// before a reason (" (out of scope: third party)"). A reason ends before the next
 	// name: "out of scope: b.example.com" speaks of that one.
-	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:(is)|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|[ \t]*([(:–-]*)[ \t]*(?:out[ -]of[ -]scope|excluded?)[ \t]*(?:[).,;!\r\n]|$|(:)[ \t]*[^\s)][^\r\n]*?[)\r\n]))`)
+	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:(is)|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|[ \t]*([(–-]*)[ \t]*(?:out[ -]of[ -]scope|excluded)[ \t]*(?:[).,;!\r\n]|$|(:)[ \t]*[^\s)][^\r\n]*?[)\r\n]))`)
 	// reExclusionEnd matches what may follow an excluded name. Anything else limits
 	// a part or an action: "do not test example.com/admin", "... at night".
 	// The parser does not read Thai and Chinese, so such a word limits nothing.
 	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;:!)]|\s*[\p{Thai}\p{Han}]|\.?\s*$|\.\s|\s*\n|\s+[&-]|\s+(?:and|or|but|then|test|use|target)\b)`)
-	// reMixedExclusion matches an exclusion in English next to Thai or Chinese words.
-	reMixedExclusion = regexp.MustCompile(`(?i)[\p{Thai}\p{Han}].*\b(?:exclud\w*|out[ -]of[ -]scope)\b|\b(?:exclud\w*|out[ -]of[ -]scope)\b.*[\p{Thai}\p{Han}]`)
+	// reTiedExclusion matches an exclusion in English that Thai or Chinese words or
+	// signs tie to the name before it: "docs.example.org ถือว่า out of scope". Any
+	// word that is not listed here begins a new subject, as in "shop.example.com
+	// ระบบชำระเงิน out of scope". Group 1 are the words, group 2 is an "exclude",
+	// which may have an object behind it.
+	reTiedExclusion = regexp.MustCompile(`(?i)^[ \t:：(|=>–—-]*((?:(?:ถือว่า|ถือเป็น|นับเป็น|เป็น|อยู่|ให้|ขอ|ต้อง|ถูก|โดน|จะ|(?:อัน|ตัว|ระบบ|โดเมน|เว็บ|เครื่อง)?นี้|นั้น|是|属于|被|视为|算)[ \t]*)*)\b(?:(exclude)|excluded|out[ -]of[ -]scope)\b`)
+	// reNoObject matches what may stand behind an "exclude" without an object.
+	reNoObject = regexp.MustCompile(`(?i)^[ \t]*(?:$|[\r\n.,;!?)|。；，]|ออก|แล้ว|ด้วย|ไป|ไว้|เลย|เพราะ|เนื่องจาก|แต่|ครับ|ค่ะ|นะ|(?:and|but|then|test|because|since|please)\b|(?:ให้)?ทดสอบ(?:เว็บ|เฉพาะ)?\s*$)`)
+	// reBelow and reNamesNext match the text between an exclusion and the name it is
+	// the heading of, on the next line or on the same one.
+	reBelow     = regexp.MustCompile(`^[^\n]*(?:[:：]|ดังนี้|ต่อไปนี้)[ \t]*\r?\n[\s*•>-]*(?:\d{1,3}[.)]\s*)?$`)
+	reNamesNext = regexp.MustCompile(`^[ \t]*(?:(?:[:：(]|มี|ดังนี้|ต่อไปนี้|ได้แก่|คือ|包括)[ \t]*)*$`)
+	// reThaiSubject matches a Thai or Chinese word before an exclusion at the end of
+	// the line of a name. The exclusion is about that word, "shop.example.com
+	// ระบบชำระเงิน out of scope", and not the heading of the lines below, unless the
+	// word is a relative one: "โดเมนที่ out of scope".
+	reThaiSubject  = regexp.MustCompile(`[\p{Thai}\p{Han}]\s*$`)
+	reThaiRelative = regexp.MustCompile(`ที่\s*(?:(?:ถือว่า|ถือเป็น|เป็น|อยู่|ให้|ขอ|ต้อง|ถูก)\s*)*$`)
+	// reLooseExclusion matches text in which an exclusion in English and Thai or
+	// Chinese words stand before a name, unless it ends by asking to test the name.
+	reLooseExclusion = regexp.MustCompile(`(?i)[\p{Thai}\p{Han}].*\b(?:exclud\w*|out[ -]of[ -]scope)\b|\b(?:exclud\w*|out[ -]of[ -]scope)\b.*[\p{Thai}\p{Han}]`)
+	reAsksToTest     = regexp.MustCompile(`(?:^|[^\p{Thai}\p{Han}])(?:ให้|แล้ว|แต่)?(?:(?:ทดสอบ|测试)(?:เว็บ|เฉพาะ)?|(?:เป้าหมาย|目标)(?:คือ|是)?\s*[:：]?)\s*$`)
+	// reThaiAnd matches a list of two names that goes on with "and" in Thai or Chinese.
+	reThaiAnd = regexp.MustCompile(`^[ \t]*,?[ \t]*(?:และ|หรือ|กับ|和|或|及)[ \t]*$`)
+	// reBareExclude matches "a.example.com: exclude\n- ", which may speak of the name
+	// before it or be the heading of the next one.
+	reBareExclude = regexp.MustCompile(`(?i)^[ \t(:–-]*exclude[ \t]*\r?\n\s*(?:(?:[-*•]|\d{1,3}[.)])\s+)?$`)
 	// reListJoin matches the text between two names of one list. The first may have
 	// a path. A comma may end the line, anything else ends the list there.
 	reListJoin = regexp.MustCompile(`(?i)^(?:/(?:[^\s,;]*[^\s,;.])?)?(?:[ \t]*,(?:[ \t]*\r?\n)?)?(?:\s*\b(?:and|or)\b|\s*&)?[ \t]*(?:\*\.)?$`)
@@ -2821,6 +2847,21 @@ func (h hostMentions) at(start int) hostMention {
 	return h[i]
 }
 
+// asked reports whether the text right before the name asks to test it.
+func (m hostMention) asked() bool {
+	return reTestVerb.MatchString(m.intro) || reAsksToTest.MatchString(m.intro)
+}
+
+// doubt returns whether a name may be excluded. That is also so for the names
+// behind an unclear one, which can stand in a list that the parser does not read,
+// unless the text asks to test them.
+func (h hostMentions) doubt() func(hostMention) bool {
+	first := slices.IndexFunc(h, func(m hostMention) bool { return m.unclear && !m.listed })
+	return func(m hostMention) bool {
+		return m.unclear || first >= 0 && m.start > h[first].start && !m.asked()
+	}
+}
+
 // readHostMentions also returns text with its URLs blanked, so that their parts
 // are not read as names. It also finds the given hosts, spelled like
 // canonicalTargetHost, where they do not look like a domain or an IP.
@@ -2871,8 +2912,14 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		m := &h[i]
 		gap, after := text[prev.end:m.start], text[m.end:]
 		sameClause := lastClause(gap) == gap
+		either := i > 0 && reBareExclude.MatchString(gap)
 		if i > 0 { // "a.example.com is out of scope" does not speak of the next name
-			gap = gap[len(reExcludedBefore.FindString(gap)):]
+			suffix := barePath(&prev, gap)
+			if n := tiedExclusion(gap[len(suffix):], true); n > 0 {
+				gap = gap[len(suffix)+n:]
+			} else {
+				gap = gap[len(reExcludedBefore.FindString(gap)):]
+			}
 		}
 		m.intro = lastClause(gap)
 		m.wildcard = m.wildcard || strings.HasSuffix(gap, "*.")
@@ -2886,6 +2933,16 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		}
 		gap, after = trimQuotes(gap, after)
 		cue := reExcludedTarget.FindStringSubmatchIndex(gap)
+		if cue != nil && i > 0 {
+			before, match := gap[:cue[0]], gap[cue[0]:]
+			if cue[2] >= 0 {
+				before = gap[:cue[3]]
+			}
+			if strings.Contains(match, "\n") && !strings.Contains(match, ":") && !strings.Contains(before, "\n") &&
+				reThaiSubject.MatchString(before) && !reThaiRelative.MatchString(before) {
+				cue = nil
+			}
+		}
 		if cue != nil {
 			heading, use = strings.Contains(gap[cue[0]:], "\n"), cue[4] >= 0
 		}
@@ -2901,7 +2958,7 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		if i := strings.LastIndexByte(part, ','); strings.TrimSpace(part[i+1:]) != "" {
 			part = part[i+1:] // "..., test https://b.example.com"
 		}
-		m.unclear = cue == nil && reMixedExclusion.MatchString(part)
+		m.unclear = either || cue == nil && reLooseExclusion.MatchString(part) && !reAsksToTest.MatchString(part)
 		m.excluded = m.listed && !m.path && reExclusionEnd.MatchString(after)
 		prev = *m
 	}
@@ -2920,10 +2977,14 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 			gap += "\n" // ends a reason at the end of the text
 		}
 		cue := reExcludedBefore.FindStringSubmatchIndex(gap)
+		tied := cue == nil && tiedExclusion(gap, i < len(h)-1) > 0
 		if cue != nil && cue[6] >= 0 && reTestVerb.MatchString(m.intro) {
 			cue = nil // "Test a.example.com (out of scope: denial of service)"
 		}
-		if cue != nil {
+		if tied {
+			sign, _ := utf8.DecodeRuneInString(strings.TrimLeft(gap, " \t")) // a sign ties it to this name alone
+			back, plural, lines = unicode.IsLetter(sign), false, false
+		} else if cue != nil {
 			back = cue[4] < 0 || cue[4] == cue[5]
 			plural = cue[2] < 0
 			lead := gap[:len(gap)-len(strings.TrimLeft(gap, " \t\r\n"))]
@@ -2932,10 +2993,12 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 			plural = plural || reAndJoin.MatchString(gap)
 			sameLine := !strings.Contains(raw, "\n") && reListJoin.MatchString(gap) && (m.negated || !reTestVerb.MatchString(m.intro))
 			bullets := lines && strings.Count(raw, "\n") == 1 && reBulletJoin.MatchString(gap) && reBullet.MatchString(m.intro)
-			back = back && plural && (sameLine || bullets)
+			mixed := back && reThaiAnd.MatchString(gap) // "a.example.com และ b.example.com ถือว่า out of scope"
+			if mixed && h[i+1].page != nil {
+				h[i+1].unclear = true // the page or its host
+			}
+			back = mixed || back && plural && (sameLine || bullets)
 			if !back {
-				clause, _, _ := strings.Cut(strings.NewReplacer(". ", "\n", ";", "\n").Replace(raw), "\n")
-				m.unclear = m.unclear || reMixedExclusion.MatchString(clause) && (i == len(h)-1 || !reExcludedTarget.MatchString(gap))
 				m.negated = m.negated || m.unclear
 				continue
 			}
@@ -2956,6 +3019,29 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		}
 	}
 	return h, masked
+}
+
+// tiedExclusion returns the length of the exclusion at the start of gap, the text
+// behind a name, that is tied to that name (see reTiedExclusion), or 0. more tells
+// that another name follows.
+func tiedExclusion(gap string, more bool) int {
+	m := reTiedExclusion.FindStringSubmatchIndex(gap)
+	if m == nil {
+		return 0
+	}
+	behind := gap[m[1]:]
+	next, words := more && reNamesNext.MatchString(behind), strings.TrimSpace(gap[m[2]:m[3]])
+	switch {
+	case more && reBelow.MatchString(behind): // "shop.example.com ถือว่า out of scope ดังนี้:\n- docs.example.org"
+		return 0
+	case m[4] >= 0 && (next || !reNoObject.MatchString(behind)): // "ให้ exclude docs.example.org"
+		return 0
+	case words == "" && strings.HasPrefix(strings.TrimSpace(behind), ":"): // "out of scope: denial of service"
+		return 0
+	case next && (words == "ให้" || strings.TrimSpace(behind) != ""): // "(out of scope: docs.example.org)"
+		return 0
+	}
+	return m[1]
 }
 
 // trimQuotes drops the quotes and brackets around the names on both sides of gap,
@@ -2981,10 +3067,12 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 	var urls, ips, domains []seedTarget
 	mentions, masked := readHostMentions(text)
 	excluded := mentions.exclusions()
+	doubt := mentions.doubt()
 	skip := func(m hostMention, c seedTarget) bool {
-		return m.excluded || m.unclear || excluded.matches(c, nil, false)
+		return m.excluded || doubt(m) || excluded.matches(c, nil, false)
 	}
 	var restricted []seedTarget // first candidates from a negated sentence
+	passed := false             // a URL is not used because it may be excluded
 	tested := ""                // the host of the first URL the text asks to test
 	var named, zoned *seedTarget
 	namedAt, firstURL := len(text), len(text)
@@ -2999,6 +3087,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		c := seedTarget{scheme, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(scheme)), raw}
 		m := mentions.at(loc[0])
 		if skip(m, c) {
+			passed = passed || doubt(m) && !m.excluded
 			continue
 		}
 		if m.listed || excluded.matches(c, u, false) { // only this page is excluded: not a URL to fetch
@@ -3028,7 +3117,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 	}
 	add := func(list *[]seedTarget, c seedTarget, start, end int) {
 		m := mentions.at(start)
-		if skip(m, c) {
+		if skip(m, c) || passed && len(urls) == 0 && !m.asked() {
 			return
 		}
 		if m.negated {

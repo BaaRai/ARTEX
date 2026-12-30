@@ -115,7 +115,13 @@ var proseScripts = []*unicode.RangeTable{unicode.Thai, unicode.Han, unicode.Hira
 func isProse(r rune) bool { return unicode.In(r, proseScripts...) }
 
 func isIDNLetter(r rune) bool {
-	return r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsMark(r))
+	return r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsMark(r)) && !unicode.Is(unicode.Variation_Selector, r) // part of an emoji
+}
+
+// isItemLetter reports the Thai letter of a list item, "ก." in "ข้อ ก.example.com".
+func isItemLetter(label string) bool {
+	r, size := utf8.DecodeRuneInString(label)
+	return size == len(label) && unicode.Is(unicode.Thai, r)
 }
 
 // findDomains is reDomain without the names that are only the ASCII part of a
@@ -125,7 +131,7 @@ func findDomains(text string) [][]int {
 		before, after := text[:m[2]], text[m[3]:]
 		label := strings.TrimRight(before[max(0, len(before)-8):], "-_")
 		if up, ok := strings.CutSuffix(label, "."); ok { // a label of its own, in any script
-			if r, _ := utf8.DecodeLastRuneInString(up); isIDNLetter(r) {
+			if r, size := utf8.DecodeLastRuneInString(up); isIDNLetter(r) && !(isItemLetter(up[len(up)-size:]) && !endsInWord(up[:len(up)-size])) {
 				return true
 			}
 		} else if r, _ := utf8.DecodeLastRuneInString(label); isIDNLetter(r) && !isProse(r) {
@@ -136,6 +142,11 @@ func findDomains(text string) [][]int {
 	})
 }
 
+func endsInWord(text string) bool {
+	r, _ := utf8.DecodeLastRuneInString(text)
+	return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) || r == '-' || r == '.'
+}
+
 // idnMentions finds the bare names with letters outside of ASCII.
 func idnMentions(text string) (h []hostMention) {
 	for _, loc := range reNameToken.FindAllStringSubmatchIndex(text, -1) {
@@ -144,6 +155,14 @@ func idnMentions(text string) (h []hostMention) {
 		first, last := strings.IndexByte(name, '.'), strings.LastIndexByte(name, '.')
 		if first < 0 || strings.IndexFunc(name, isIDNLetter) < 0 {
 			continue
+		}
+		if isItemLetter(name[:first]) {
+			start, name = start+first+1, name[first+1:]
+			first = strings.IndexByte(name, '.')
+			if first < 0 {
+				continue
+			}
+			last = strings.LastIndexByte(name, '.')
 		}
 		// Words written up to the name: "ทดสอบbücher.example".
 		if n := len(name[:first]) - len(strings.TrimLeftFunc(name[:first], isProse)); n < first {
@@ -313,16 +332,16 @@ func (h hostMentions) excludesRule(c seedTarget, offered []seedTarget) bool {
 	}
 	// "Target a.example.com; do not use the docs at docs.example.org" passes
 	// docs.example.org over.
-	named, negated := false, true
+	named, negated, doubtful, doubt := false, true, true, h.doubt()
 	for _, m := range h {
 		if m.name == host {
 			if m.unclear {
 				return true
 			}
-			named, negated = true, negated && m.negated
+			named, negated, doubtful = true, negated && m.negated, doubtful && doubt(m)
 		}
 	}
-	return unnamed && named && negated && len(offered) > 0
+	return named && doubtful || unnamed && named && negated && len(offered) > 0
 }
 
 // pageOf returns the path and query of a bare name ("example.com/admin?x=1").

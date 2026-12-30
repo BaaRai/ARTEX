@@ -597,12 +597,73 @@ func TestExclusionAfterThaiOrChineseText(t *testing.T) {
 			}
 		}
 	}
-	// It is not clear which of the two hosts is meant: neither is approved.
-	for _, text := range []string{"docs.example.org ถือว่า out of scope ทดสอบ https://shop.example.com", "exclude ผู้ให้บริการ docs.example.org"} {
+	// It is not clear what is excluded: the host is not approved.
+	for _, text := range []string{"exclude ผู้ให้บริการ docs.example.org", "docs.example.org - exclude\n- wiki.example.org"} {
 		if c := targetCandidates(text, nil, false); len(c) > 0 {
 			t.Errorf("%q gives %+v, want no target", text, c)
 		}
 		if _, scope, _, ok := parseInitialGoalTarget(text, nil, false); ok {
+			t.Errorf("%q grants %q", text, scope)
+		}
+	}
+}
+
+// An English exclusion in Thai or Chinese text excludes the host that it is tied
+// to. One about a part of the target, about the hosts below or about nothing leaves
+// the target alone.
+func TestMixedTextExcludesOnlyItsHost(t *testing.T) {
+	for behind, other := range map[string]string{
+		" โดเมนที่ out of scope\n- docs.example.org":                       "",
+		" : ระบบที่ out of scope\ndocs.example.org":                        "",
+		" รายการที่ให้ exclude\n- https://docs.example.org":                "",
+		" ระบบชำระเงิน out of scope":                                       "",
+		" (ระบบชำระเงินถือว่า out of scope)":                               "",
+		" (ดู out of scope ด้านล่าง)\n\nOut of scope:\n- docs.example.org": "",
+		" ไม่ถูก exclude":                                                  "",
+		" ไม่มีอะไร out of scope":                                          "",
+		" 没有任何 out of scope":                                               "",
+		" (ถูก exclude จาก WAF แล้ว)":                                      "",
+		" ให้ exclude docs.example.org":                                    "",
+		" ให้ exclude เป้าหมาย docs.example.org":                           "",
+		" ให้ out of scope: docs.example.org":                              "",
+		" (out of scope มีดังนี้ docs.example.org)":                        "",
+		" ระบบชำระเงิน out of scope\n- wiki.example.org":                   "wiki.example.org",
+	} {
+		for _, before := range []string{"เป้าหมาย: ", "ทดสอบ https://", "Target: ", "Scope:\n- https://", "目标: "} {
+			for _, end := range []string{"\n", "\r\n"} {
+				text := strings.ReplaceAll(before+"shop.example.com"+behind, "\n", end)
+				candidates := targetCandidates(text, nil, false)
+				if len(candidates) == 0 || candidates[0].host != "shop.example.com" && candidates[0].host != other {
+					t.Errorf("%q gives %+v, want shop.example.com", text, candidates)
+				}
+				if _, scope, _, _ := parseInitialGoalTarget(text, nil, false); scope != "shop.example.com" {
+					t.Errorf("%q grants %q, want shop.example.com", text, scope)
+				}
+			}
+		}
+	}
+	for text, want := range map[string]string{
+		"เป้าหมาย: docs.example.org ถูก exclude ให้ทดสอบ https://shop.example.com แทน": "shop.example.com",
+		"docs.example.org ถือว่า out of scope ทดสอบ https://shop.example.com":          "shop.example.com",
+		"Scope:\n- docs.example.org ถือว่า out of scope\n- shop.example.com":           "shop.example.com",
+		"docs.example.org และ wiki.example.org ถือว่า out of scope":                    "",
+		"เป้าหมาย: shop.example.com และ docs.example.org/guide ให้ exclude":            "",
+		// Which of the two is excluded?
+		"Target: docs.example.org - exclude\n- wiki.example.org":  "",
+		"Target: docs.example.org: exclude\r\nwiki.example.org":   "",
+		"Out of scope:\n- bücher.example\n- docs.example.org":     "",
+		"Out of scope:\n- ธนาคาร.example.net\n- docs.example.org": "",
+		"Test ➡️shop.example.com":                                 "shop.example.com",
+		"ข้อ ก.shop.example.com":                                  "shop.example.com",
+	} {
+		got := ""
+		if candidates := targetCandidates(text, nil, false); len(candidates) > 0 {
+			got = candidates[0].host
+		}
+		if got != want {
+			t.Errorf("%q gives %q, want %q", text, got, want)
+		}
+		if _, scope, _, ok := parseInitialGoalTarget(text, nil, false); ok && scope != want {
 			t.Errorf("%q grants %q", text, scope)
 		}
 	}
