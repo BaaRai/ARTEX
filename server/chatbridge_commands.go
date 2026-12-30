@@ -305,9 +305,7 @@ func (s *Server) bridgeTaskSecrets(taskID string) []string {
 	}
 	out := make([]string, 0, len(creds))
 	for _, c := range creds {
-		if c.Password != "" {
-			out = append(out, c.Password)
-		}
+		out = append(out, c.SecretValues()...)
 	}
 	return out
 }

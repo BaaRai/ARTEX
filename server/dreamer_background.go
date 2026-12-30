@@ -636,9 +636,7 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	}
 	secrets := []string{}
 	for _, c := range creds {
-		if c.Password != "" {
-			secrets = append(secrets, c.Password)
-		}
+		secrets = append(secrets, c.SecretValues()...)
 	}
 	// Cut only the result of clean: a cut before the masking could leave a part of
 	// a secret, and one before the neutralising could grow beyond the limits.
