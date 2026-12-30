@@ -47,6 +47,7 @@ func wireTestContext(taskID string, cidrs []string, rec WireRecorder) context.Co
 }
 
 func TestRawHTTPToolRecordsExchangeWithTaskID(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("X-Test", "yes")
@@ -85,6 +86,7 @@ func TestRawHTTPToolRecordsExchangeWithTaskID(t *testing.T) {
 }
 
 func TestRawHTTPToolRefusesOutOfScopeCIDR(t *testing.T) {
+	t.Parallel()
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
@@ -109,6 +111,7 @@ func TestRawHTTPToolRefusesOutOfScopeCIDR(t *testing.T) {
 }
 
 func TestRaceHTTPToolMixedRequestsAndSummary(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("X-Test", "yes")
@@ -165,6 +168,7 @@ func TestRaceHTTPToolMixedRequestsAndSummary(t *testing.T) {
 }
 
 func TestRaceHTTPToolRefusesMixedOutOfScopeRequest(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
 	defer srv.Close()
 	rec := &fakeWireRecorder{}
@@ -199,6 +203,7 @@ func (f *failingWireRecorder) RecordWireExchange(e traffic.WireExchange) (string
 }
 
 func TestRawHTTPToolPreservesResponseWhenRecorderFails(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("response-body"))
 	}))
@@ -224,6 +229,7 @@ func TestRawHTTPToolPreservesResponseWhenRecorderFails(t *testing.T) {
 }
 
 func TestRaceHTTPToolPreservesCommittedAttemptsOnPartialRecorderFailure(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	}))
@@ -267,6 +273,7 @@ func TestRaceHTTPToolPreservesCommittedAttemptsOnPartialRecorderFailure(t *testi
 }
 
 func TestRawHTTPToolIncompleteReadReturnsErrorAndStoresIncomplete(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +285,7 @@ func TestRawHTTPToolIncompleteReadReturnsErrorAndStoresIncomplete(t *testing.T) 
 			return
 		}
 		defer conn.Close()
-		_, _ = io.ReadAll(conn)
+		readSent(conn)
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort")
 	}()
 	rec := &fakeWireRecorder{}
@@ -302,6 +309,7 @@ func TestRawHTTPToolIncompleteReadReturnsErrorAndStoresIncomplete(t *testing.T) 
 }
 
 func TestRaceHTTPToolTruncatedAttemptIsErrorAndReported(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +323,7 @@ func TestRaceHTTPToolTruncatedAttemptIsErrorAndReported(t *testing.T) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				_, _ = io.ReadAll(c)
+				readSent(c)
 				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab")
 			}(conn)
 		}
@@ -401,6 +409,7 @@ func TestWireToolsRejectOutOfScopeBeforeAcquiringLease(t *testing.T) {
 }
 
 func TestWirePolicyDialRoutesThroughGlobalProxy(t *testing.T) {
+	t.Parallel()
 	backend, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -492,6 +501,7 @@ func (r *toggledWireRuntime) Recorder() WireRecorder { return r.rec }
 func (r *toggledWireRuntime) UpstreamProxy() string  { return r.proxy }
 
 func TestWireRuntimeRevokesRecorderMidRun(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
 	defer srv.Close()
 	rec := &fakeWireRecorder{}
@@ -507,5 +517,21 @@ func TestWireRuntimeRevokesRecorderMidRun(t *testing.T) {
 	res, err = tool.Call(ctx, in, &actool.ToolContext{})
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "requires task traffic recording") {
 		t.Fatalf("disabled runtime did not revoke wire tools: err=%v res=%s", err, res.Flatten())
+	}
+}
+
+// readSent returns what the client sent, taking 150 ms of silence as the end: the
+// client keeps its write side open, so there is no EOF to wait for.
+func readSent(conn net.Conn) []byte {
+	var data []byte
+	buf := make([]byte, 32<<10)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		n, err := conn.Read(buf)
+		data = append(data, buf[:n]...)
+		if err != nil {
+			return data
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 	}
 }

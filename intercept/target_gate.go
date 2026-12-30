@@ -2,10 +2,12 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,14 +57,83 @@ type targetStore interface {
 	LogDecision(db.TargetDecision) error
 }
 
+// targetStoreContext is an optional extension of targetStore that honors caller
+// cancellation and deadlines on database operations. Production stores
+// (dbTargetStore) implement it; test doubles that implement only targetStore
+// fall back to the non-context methods.
+type targetStoreContext interface {
+	BlockRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
+	TaskAllowRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
+	ScopePinsContext(ctx context.Context, scope db.TargetScopeRef) ([]*db.TargetPin, error)
+	EgressGrantsContext(ctx context.Context, scope db.TargetScopeRef) ([]db.ScopeEgress, error)
+	ExemptionsContext(ctx context.Context) ([]db.TargetExemption, string, error)
+	LogDecisionContext(ctx context.Context, r db.TargetDecision) error
+}
+
 type dbTargetStore struct{ d *db.DB }
 
+var _ targetStoreContext = dbTargetStore{}
+
+func normalizeContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (i *Interceptor) blockRules(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.BlockRulesContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.BlockRules(scope)
+}
+
+func (i *Interceptor) taskAllowRules(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.TaskAllowRulesContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.TaskAllowRules(scope)
+}
+
+func (i *Interceptor) scopePins(ctx context.Context, scope db.TargetScopeRef) ([]*db.TargetPin, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.ScopePinsContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.ScopePins(scope)
+}
+
+func (i *Interceptor) egressGrants(ctx context.Context, scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.EgressGrantsContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.EgressGrants(scope)
+}
+
+func (i *Interceptor) targetExemptions(ctx context.Context) ([]db.TargetExemption, string, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.ExemptionsContext(normalizeContext(ctx))
+	}
+	return i.targets.Exemptions()
+}
+
+func (i *Interceptor) logDecision(ctx context.Context, r db.TargetDecision) error {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.LogDecisionContext(normalizeContext(ctx), r)
+	}
+	return i.targets.LogDecision(r)
+}
+
 func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
-	rules, err := s.d.ListAssetInterceptRules()
+	return s.BlockRulesContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) BlockRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	ctx = normalizeContext(ctx)
+	rules, err := s.d.ListAssetInterceptRulesContext(ctx)
 	if err != nil || scope.TaskID == 0 {
 		return rules, err
 	}
-	block, _, err := s.d.Assets().TaskInterceptRulesSplit(scope.TaskID)
+	block, _, err := s.d.Assets().TaskInterceptRulesSplitContext(ctx, scope.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,12 +141,20 @@ func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptR
 }
 
 func (s dbTargetStore) TaskAllowRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
-	_, allow, err := s.d.Assets().TaskInterceptRulesSplit(scope.TaskID)
+	return s.TaskAllowRulesContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) TaskAllowRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	_, allow, err := s.d.Assets().TaskInterceptRulesSplitContext(normalizeContext(ctx), scope.TaskID)
 	return allow, err
 }
 
 func (s dbTargetStore) ScopePins(scope db.TargetScopeRef) ([]*db.TargetPin, error) {
-	pins, err := s.d.ListTargetPins(scope)
+	return s.ScopePinsContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) ScopePinsContext(ctx context.Context, scope db.TargetScopeRef) ([]*db.TargetPin, error) {
+	pins, err := s.d.ListTargetPinsContext(normalizeContext(ctx), scope)
 	if err != nil {
 		return nil, err
 	}
@@ -98,14 +177,22 @@ func pinsFor(pins []*db.TargetPin, host string, port int) []*db.TargetPin {
 }
 
 func (s dbTargetStore) EgressGrants(scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
+	return s.EgressGrantsContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) EgressGrantsContext(ctx context.Context, scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
 	if scope.TaskID == 0 {
 		return nil, nil // a conversation scope has no task egress grants
 	}
-	return s.d.TaskEgressGrants(scope.TaskID)
+	return s.d.TaskEgressGrantsContext(normalizeContext(ctx), scope.TaskID)
 }
 
 func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
-	list, raw, err := s.d.TargetExemptions()
+	return s.ExemptionsContext(context.Background())
+}
+
+func (s dbTargetStore) ExemptionsContext(ctx context.Context) ([]db.TargetExemption, string, error) {
+	list, raw, err := s.d.TargetExemptionsContext(normalizeContext(ctx))
 	if raw == "" {
 		raw = "[]"
 	}
@@ -113,7 +200,11 @@ func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
 }
 
 func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
-	_, err := s.d.LogTargetDecision(r)
+	return s.LogDecisionContext(context.Background(), r)
+}
+
+func (s dbTargetStore) LogDecisionContext(ctx context.Context, r db.TargetDecision) error {
+	_, err := s.d.LogTargetDecisionContext(normalizeContext(ctx), r)
 	return err
 }
 
@@ -147,11 +238,65 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		}
 	}
 	declared := extractDeclared(toolName, input)
-	if len(declared.targets) == 0 {
+	if len(declared.targets) == 0 && declared.incompleteReason == "" {
 		return nil, TargetResult{}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
 		workerCommand: workerCommandTool(toolName, input)}
+	if declared.incompleteReason != "" {
+		hasTargets := i != nil && i.targets != nil
+		if hasTargets {
+			if ds, ok := i.targets.(dbTargetStore); ok && ds.d == nil {
+				hasTargets = false
+			}
+		}
+		if len(declared.targets) > 0 && hasTargets {
+			if _, res := c.run(declared.targets); res.Code != "" {
+				return nil, res
+			}
+		}
+		if hasTargets {
+			if ref, err := scope.ref(); err == nil {
+				c.ref = ref
+				return c.block(TargetGateUnavailable, "gate_unavailable", &checkedTarget{}, declared.incompleteReason)
+			}
+		}
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: declared.incompleteReason}
+	}
+	return c.run(declared.targets)
+}
+
+// CheckPinnedURL evaluates a URL whose destination host:port has already been
+// resolved and pinned to addr, using addr as the preresolved IP list so a DNS
+// change cannot bypass pins, grants, or IP block rules for an open connection.
+func (i *Interceptor) CheckPinnedURL(ctx context.Context, scope TargetScope, toolName, rawURL, host string, port int, addr netip.Addr) ([]TargetRequest, TargetResult) {
+	if scope.Enabled == nil || !scope.Enabled() {
+		return nil, TargetResult{}
+	}
+	if !addr.IsValid() || addr.Zone() != "" {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: "the connection has no valid pinned address"}
+	}
+	input, err := json.Marshal(map[string]string{"url": rawURL})
+	if err != nil {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
+	}
+	declared := extractDeclared(toolName, input)
+	if len(declared.targets) == 0 {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: "the URL of the pinned connection declared no target"}
+	}
+	pinnedIP := addr.Unmap().WithZone("").String()
+	var preresolved *preresolvedTarget
+	if kind, canon, ok := normalizeHost(host, true); ok {
+		if kind == TargetDomain {
+			preresolved = &preresolvedTarget{host: canon, port: port, ips: []string{pinnedIP}}
+		} else if kind == TargetIP && canon != pinnedIP {
+			return nil, TargetResult{Code: TargetRuleBlocked, Host: canon, Port: port, Reason: "pinned address does not match URL host"}
+		}
+	}
+	c := &targetCheck{
+		i: i, ctx: ctx, scope: scope, tool: toolName, input: input,
+		urls: declared.urls, fresh: true, direct: true, preresolved: preresolved,
+	}
 	return c.run(declared.targets)
 }
 
@@ -174,9 +319,9 @@ type targetCheck struct {
 	// connection goes only to the addresses the run compared.
 	direct bool
 	// workerCommand marks a check of a command the sandbox worker runs when the
-	// task is sandboxed (Bash, shell_open, shell_send, and rendered command and
-	// script handlers): only those may name the task's own egress proxy without
-	// an approval.
+	// task is sandboxed (Bash, py_exec, shell_open, shell_send, and rendered
+	// command and script handlers): only those may name the task's own egress
+	// proxy without an approval.
 	workerCommand bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget
@@ -236,7 +381,7 @@ func (c *targetCheck) readPins() error {
 	if c.pinsRead {
 		return nil
 	}
-	pins, err := c.i.targets.ScopePins(c.ref)
+	pins, err := c.i.scopePins(c.ctx, c.ref)
 	if err != nil {
 		return err
 	}
@@ -283,11 +428,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: err.Error()}
 	}
 	first := &checkedTarget{Target: targets[0]}
-	rules, err := i.targets.BlockRules(c.ref)
+	rules, err := i.blockRules(c.ctx, c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read: "+err.Error())
 	}
-	ex, err := i.loadExemptions()
+	ex, err := i.loadExemptionsContext(c.ctx)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
 	}
@@ -296,7 +441,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			ex.derived[key] = true
 		}
 	}
-	grants, err := i.targets.EgressGrants(c.ref)
+	grants, err := i.egressGrants(c.ctx, c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the egress grants could not be read: "+err.Error())
 	}
@@ -564,7 +709,7 @@ func (c *targetCheck) log(status, reason, configDigest string, targets ...db.Int
 	}
 	audit.Targets = targets
 	_, agentName := taskInfoFromCtx(c.ctx)
-	_ = c.i.targets.LogDecision(db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
+	_ = c.i.logDecision(c.ctx, db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
 		ToolInput: c.input, Status: status, Reason: reason, Audit: audit})
 }
 
@@ -595,12 +740,28 @@ func (c *targetCheck) pinUsed(ct *checkedTarget, pin *db.TargetPin, nameOnly boo
 // target. It mirrors the sandbox proxy's allowlist rules (sandbox/policy.go)
 // exactly: a domain must match a granted domain (exact or subdomain), and an
 // IP literal or a range must fall inside granted CIDRs; a range target is
-// covered only when the whole range sits inside one grant. Ports play no role
-// in a grant, which is why a grant can never be answered by the pin lookup
-// alone: pins are keyed by host and port, grants by address.
+// covered only when the whole range sits inside one grant. A portless grant
+// (Port == 0) covers every port (including targets with Port == 0); a
+// port-restricted grant (Port > 0) covers only targets with that exact port.
 func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
+	return scopeGrantCoverMode(grants, ct, false)
+}
+
+// scopeGrantCoverAnyPort is scopeGrantCover ignoring grant port restrictions,
+// used only by LookupAllowed for portless DNS-only enrichment checks.
+func scopeGrantCoverAnyPort(grants []db.ScopeEgress, ct *checkedTarget) bool {
+	return scopeGrantCoverMode(grants, ct, true)
+}
+
+func scopeGrantCoverMode(grants []db.ScopeEgress, ct *checkedTarget, ignorePort bool) bool {
 	if len(grants) == 0 {
 		return false
+	}
+	portMatches := func(grantPort, targetPort int) bool {
+		if ignorePort || grantPort == 0 {
+			return true
+		}
+		return targetPort > 0 && grantPort == targetPort
 	}
 	inCIDR := func(v string, addr netip.Addr) bool {
 		if pfx, err := netip.ParsePrefix(v); err == nil {
@@ -620,7 +781,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		for _, g := range grants {
 			// exact_host is an egress grant for that name. It does not replace
 			// the pin: revoking the pin must make the next call ask again.
-			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
+			if g.Kind == "domain" && portMatches(g.Port, ct.Port) && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
 				return true
 			}
 		}
@@ -631,7 +792,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		}
 		pfx = pfx.Masked()
 		for _, g := range grants {
-			if g.Kind != "cidr" {
+			if g.Kind != "cidr" || !portMatches(g.Port, ct.Port) {
 				continue
 			}
 			gp, err := netip.ParsePrefix(g.Value)
@@ -655,7 +816,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		}
 		addr = addr.Unmap()
 		for _, g := range grants {
-			if g.Kind == "cidr" && inCIDR(g.Value, addr) {
+			if g.Kind == "cidr" && portMatches(g.Port, ct.Port) && inCIDR(g.Value, addr) {
 				return true
 			}
 		}
@@ -670,7 +831,11 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 func canonicalGrantDigest(grants []db.ScopeEgress) string {
 	lines := make([]string, 0, len(grants))
 	for _, g := range grants {
-		lines = append(lines, g.Kind+"|"+strings.ToLower(g.Value))
+		line := g.Kind + "|" + strings.ToLower(g.Value)
+		if g.Port > 0 {
+			line += ":" + strconv.Itoa(g.Port)
+		}
+		lines = append(lines, line)
 	}
 	sort.Strings(lines)
 	return digestInput([]byte(strings.Join(lines, "\n")))

@@ -525,6 +525,7 @@ type IntentMeter struct {
 	l        *BudgetLedger
 	spent    Spend // guarded by l.mu
 	finished bool  // guarded by l.mu
+	onCost   func(int64)
 }
 
 // StartIntent opens the meter of one worker run.
@@ -550,12 +551,39 @@ func (m *IntentMeter) AddCostMicros(costMicros int64) {
 		return
 	}
 	m.l.mu.Lock()
-	defer m.l.mu.Unlock()
 	m.spent.CostMicros += costMicros
 	m.l.spent.CostMicros += costMicros
 	if m.finished && m.spent.Turns > 0 {
 		m.l.workerSpent.CostMicros += costMicros
 	}
+	onCost := m.onCost
+	m.l.mu.Unlock()
+	if onCost != nil {
+		onCost(costMicros)
+	}
+}
+
+// OnCostReconciled registers fn to receive cost reconciled after this call and
+// returns the run's cost recorded up to this point. Reading both under the
+// ledger lock guarantees every reconciled micro-unit is counted once.
+func (m *IntentMeter) OnCostReconciled(fn func(int64)) int64 {
+	if m == nil || m.l == nil {
+		return 0
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	m.onCost = fn
+	return m.spent.CostMicros
+}
+
+// Spent is what the run has used so far; zero without a budget.
+func (m *IntentMeter) Spent() Spend {
+	if m == nil || m.l == nil {
+		return Spend{}
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	return m.spent
 }
 
 // Remaining is zero once the run finishes or task wrap-up starts.
@@ -729,7 +757,7 @@ func PlannerWrapupBlocks(tool string) bool {
 	switch tool {
 	case "add_intent", "set_goals", "set_constraints",
 		"add_task_scope", "add_company_scope",
-		"Bash", "WebFetch", "web_search",
+		"Bash", "py_exec", "WebFetch", "web_search",
 		"Write", "Edit", "MultiEdit",
 		"shell_open", "shell_exec", "shell_write", "shell_read", "shell_close":
 		return true

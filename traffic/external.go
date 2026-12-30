@@ -69,9 +69,8 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	reqB := t.spill([]byte(e.RequestBody), reqCT)
 	respB := t.spill([]byte(e.ResponseBody), respCT)
 
-	n := t.seq.Add(1)
 	now := time.Now()
-	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	id := t.newExchangeID(now)
 
 	if err := t.insertExchange(id, now.Unix(), host, method, db.TemplatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
 		slog.Error("[traffic] failed to ingest external exchange", "url", u.String(), "err", err)
@@ -90,10 +89,11 @@ func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate,
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return fmt.Errorf("clearing rewrite trace: %w", err)
+	// An id can repeat (seconds plus a rolling counter); remove every
+	// dependent row of the exchange it replaces — including ex_fts and
+	// ex_fts_pending — before INSERT OR REPLACE assigns a new rowid.
+	if err := clearReplacedExchange(tx, id, t.fts); err != nil {
+		return err
 	}
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
@@ -139,6 +139,9 @@ func validateExternalHeaders(h map[string]string) error {
 		if !httpguts.ValidHeaderFieldName(k) {
 			return fmt.Errorf("invalid header name %q", k)
 		}
+		if strings.EqualFold(k, "set-cookie") {
+			v = strings.ReplaceAll(v, "\n", "") // one cookie per line, see toHeaderMap
+		}
 		if strings.ContainsAny(v, "\r\n\x00") {
 			return fmt.Errorf("header %s contains a line break", k)
 		}
@@ -146,9 +149,19 @@ func validateExternalHeaders(h map[string]string) error {
 	return nil
 }
 
+// toHeaderMap keeps each line of Set-Cookie as its own header: cookies cannot be
+// joined with a comma, which their dates contain.
 func toHeaderMap(flat map[string]string) map[string][]string {
 	m := make(map[string][]string, len(flat))
 	for k, v := range flat {
+		if strings.EqualFold(k, "set-cookie") {
+			for _, cookie := range strings.Split(v, "\n") {
+				if strings.TrimSpace(cookie) != "" {
+					m[k] = append(m[k], cookie)
+				}
+			}
+			continue
+		}
 		m[k] = []string{v}
 	}
 	return m

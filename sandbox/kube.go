@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/landlock"
@@ -38,10 +39,17 @@ const (
 	// so a runner started with a different mode replaces the pod (and the
 	// interactive sessions it holds) instead of reusing a weaker one.
 	AnnotationLandlock = "artex.landlock"
-	kubeSATokenPath    = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	kubeSACAPath       = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-	kubeSANSPath       = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-	kubeDefaultTimeout = 2 * time.Minute
+	// AnnotationCaptureCA marks a worker pod created with the read-only
+	// capture CA mount at WorkerCaptureDir, so an adopted worker created
+	// without it is replaced when traffic capture turns on.
+	AnnotationCaptureCA       = "artex.capture_ca"
+	kubeSATokenPath           = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	kubeSACAPath              = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	kubeSANSPath              = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	kubeDefaultTimeout        = 2 * time.Minute
+	kubePodReadyPollInterval  = 500 * time.Millisecond
+	kubePodDeletePollInterval = 300 * time.Millisecond
+	kubeNetProbePollInterval  = 500 * time.Millisecond
 )
 
 // KubeConfig configures the KubernetesBackend for artex-runner.
@@ -92,14 +100,35 @@ type KubeConfig struct {
 	// must share a node.
 	PinNode string
 
+	// SELinuxLevel, when set, is put on every task pod as
+	// securityContext.seLinuxOptions.level, matching the panel and the runner:
+	// on SELinux-enforcing nodes every pod otherwise gets its own MCS
+	// categories, the kubelet relabels only the volume's mount root, and
+	// subPath mounts of pre-existing directories fail with EACCES even as root.
+	SELinuxLevel string
+
 	// Worker resources; defaults mirror DockerBackend (2 CPU, 2Gi).
-	WorkerCPULimit    string
-	WorkerMemoryLimit string
+	WorkerCPULimit              string
+	WorkerMemoryLimit           string
+	WorkerHeavyMemoryMiB        int64 // opt-in, zero disables heavy workers
+	WorkerHeavyMemoryRequestMiB int64 // placement request, default 128 MiB
 
 	// Landlock is the filesystem policy mode passed to artex-exec-wrap:
 	// LandlockEnforce when empty, LandlockRequired to fail closed where a node
 	// cannot enforce it, or LandlockOff.
 	Landlock string
+
+	// CaptureUpstream is the recording proxy's host:port in the cluster (for
+	// example "<release>-panel:8788"). Set, a task's egress proxy is chained to
+	// it while an exec request says capture is on, and every new worker mounts
+	// the task's capture CA directory read-only at WorkerCaptureDir. Empty keeps
+	// traffic capture out of the Kubernetes sandbox.
+	CaptureUpstream string
+	// CapturePodLabels selects the recording proxy pods in the runner's
+	// namespace for per-task proxy NetworkPolicies (egress to CaptureUpstream's
+	// port and ingress from those pods on DefaultCaptureDirectPort). Required
+	// whenever CaptureUpstream is set.
+	CapturePodLabels map[string]string
 
 	// allowPlainHTTP lets tests use an http:// fake API server. Never set in
 	// production: the service-account token would travel in clear.
@@ -118,19 +147,47 @@ type kubeTask struct {
 	// workerLandlock is the policy mode the worker pod was created with, from
 	// its annotation (empty for a pod created before the annotation existed).
 	workerLandlock string
-	proxyPod       string
-	proxyUID       string
-	proxyIP        string // ClusterIP of the per-task proxy Service
-	proxyCreated   int64  // the Service's creation time, which orders its ClusterIPs
+	// workerCapture reports whether the worker pod mounts the capture CA
+	// directory read-only at WorkerCaptureDir.
+	workerCapture bool
+	proxyPod      string
+	proxyUID      string
+	proxyIP       string // ClusterIP of the per-task proxy Service
+	proxyCreated  int64  // the Service's creation time, which orders its ClusterIPs
+	// panelDialToken is the per-task cryptographic token passed to the current
+	// proxy pod as ARTEX_PANEL_DIAL_TOKEN (never persisted in pod annotations).
+	panelDialToken string
+	// capture and captureToken record the traffic capture chain state of the
+	// task's current proxy pod and NetworkPolicy.
+	capture      bool
+	captureToken string
+	// selinuxStale marks an adopted task with a pod that does not run at the
+	// configured SELinux level: its pods are replaced on first use.
+	selinuxStale bool
 	// verified is set once this process has applied the task's policies and
-	// probed its network; adopted tasks (Recover) are re-checked on first use.
-	verified bool
+	// probed both worker and proxy networks; adopted tasks (Recover) are
+	// re-checked on first use. proxyVerified is set once the proxy pod and its
+	// policy probes have passed (even if no worker pod has been created yet).
+	verified      bool
+	proxyVerified bool
+
+	workerMemory   kubeWorkerMemory
+	heavyExecs     *atomic.Int64 // per pod, shared across snapshots of this generation
+	cleanupPending bool          // setup failed and Kill must retry cleanup before freeing the slot
+	pendingPod     *pendingPodCreate
+}
+
+// A POST with a lost response can commit after an empty list. The name
+// includes the creation generation. Pin the first verified UID across
+// cleanup retries. Access is serialized by the per-task lock.
+type pendingPodCreate struct {
+	name, component, uid string
 }
 
 type kubeTaskLock struct {
 	sync.Mutex
-	refs    int
-	deletes int // Deletes done under this lock, so a queued exec does not resurrect the task
+	refs  int
+	stops int // Deletes and explicit heavy stops fence queued execs
 }
 
 // KubernetesBackend implements Backend by creating per-task worker and egress-proxy
@@ -149,13 +206,26 @@ type KubernetesBackend struct {
 	// never: prefixes no task scope may open (neverCIDRs, ClusterCIDRs, API
 	// server, NAT64 forms of ProxyDeniedCIDRs).
 	never []netip.Prefix
+	// capturePort is the parsed TCP port of cfg.CaptureUpstream (0 when unset).
+	capturePort int
+	// Optional poll interval overrides for unit tests (0 uses production defaults).
+	podReadyPoll  time.Duration
+	podDeletePoll time.Duration
+	netProbePoll  time.Duration
+}
+
+func kubePollInterval(override, fallback time.Duration) time.Duration {
+	if override > 0 {
+		return override
+	}
+	return fallback
 }
 
 // DefaultProxyDeniedCIDRs mirrors the proxy's default-denied IPv4 prefixes that a
 // NetworkPolicy ipBlock can express inside 0.0.0.0/0.
 var DefaultProxyDeniedCIDRs = []string{
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "100.100.100.200/32", "127.0.0.0/8",
-	"168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+	"168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.192/32", "192.168.0.0/16",
 	"224.0.0.0/4", "240.0.0.0/4",
 }
 
@@ -221,6 +291,12 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.AuditSubPath == "" {
 		cfg.AuditSubPath = "egress-audit"
 	}
+	if seLinuxLevel := cfg.SELinuxLevel; seLinuxLevel != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(seLinuxLevel)
+		if m == nil || m[1] == m[2] {
+			return nil, fmt.Errorf("Invalid seLinux level: %q (want s0:cN,cM with N != M in 0..1023)", seLinuxLevel)
+		}
+	}
 	// Workers mount <tasks>/<id>, proxies <audit>/<id>: the two trees must be
 	// distinct and not nested, or a task ID could name the other tree.
 	sub := []string{path.Clean(cfg.TasksSubPath), path.Clean(cfg.AuditSubPath)}
@@ -283,8 +359,48 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.WorkerMemoryLimit == "" {
 		cfg.WorkerMemoryLimit = "2Gi"
 	}
+	if cfg.WorkerHeavyMemoryRequestMiB == 0 {
+		cfg.WorkerHeavyMemoryRequestMiB = 128
+	}
+	if heavy := cfg.WorkerHeavyMemoryMiB; heavy != 0 {
+		standard := kubeMemoryMiB(cfg.WorkerMemoryLimit)
+		if standard < 128 || heavy <= standard {
+			return nil, fmt.Errorf("ARTEX_KUBE_WORKER_MEMORY_LIMIT must be whole Mi or Gi, at least 128Mi and below %s", EnvWorkerHeavyMemoryMiB)
+		}
+		if !validKubeHeavyMemory(cfg.WorkerHeavyMemoryRequestMiB, heavy) {
+			return nil, fmt.Errorf("%s must be %d..%d MiB with a request between 128 MiB and the limit", EnvWorkerHeavyMemoryMiB, MinWorkerMemoryMiB, MaxWorkerMemoryMiB)
+		}
+	} else if cfg.WorkerHeavyMemoryRequestMiB != 128 {
+		return nil, errors.New("a custom heavy memory request requires an enabled heavy limit")
+	}
 	if cfg.PodReadyTimeout <= 0 {
 		cfg.PodReadyTimeout = kubeDefaultTimeout
+	}
+	if len(cfg.CapturePodLabels) > 0 {
+		cloned := make(map[string]string, len(cfg.CapturePodLabels))
+		for k, v := range cfg.CapturePodLabels {
+			if strings.TrimSpace(k) == "" {
+				return nil, errors.New("kubernetes backend: capture pod label key must not be empty")
+			}
+			cloned[k] = v
+		}
+		cfg.CapturePodLabels = cloned
+	}
+	cfg.CaptureUpstream = strings.TrimSpace(cfg.CaptureUpstream)
+	capturePort := 0
+	if cfg.CaptureUpstream != "" {
+		host, portStr, err := net.SplitHostPort(cfg.CaptureUpstream)
+		if err != nil || strings.TrimSpace(host) == "" || strings.ContainsAny(host, " \t/\\") {
+			return nil, fmt.Errorf("kubernetes backend: invalid capture upstream %q (want host:port)", cfg.CaptureUpstream)
+		}
+		p, err := strconv.Atoi(portStr)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("kubernetes backend: invalid capture upstream port %q", cfg.CaptureUpstream)
+		}
+		if len(cfg.CapturePodLabels) == 0 {
+			return nil, errors.New("kubernetes backend: capture pod labels are required when capture upstream is set")
+		}
+		capturePort = p
 	}
 
 	client, err := newKubeClient(cfg.APIServer, cfg.TokenPath, cfg.CAPath, cfg.Namespace, cfg.allowPlainHTTP)
@@ -292,12 +408,43 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		return nil, err
 	}
 	return &KubernetesBackend{
-		kubeClient: client,
-		cfg:        cfg,
-		tasks:      map[string]*kubeTask{},
-		locks:      map[string]*kubeTaskLock{},
-		never:      never,
+		kubeClient:  client,
+		cfg:         cfg,
+		tasks:       map[string]*kubeTask{},
+		locks:       map[string]*kubeTaskLock{},
+		never:       never,
+		capturePort: capturePort,
 	}, nil
+}
+
+func validKubeHeavyMemory(request, limit int64) bool {
+	return request >= 128 && request <= limit && limit >= MinWorkerMemoryMiB && limit <= MaxWorkerMemoryMiB
+}
+
+// kubeMemoryMiB accepts the exact units used by the opt-in profile and by
+// the API server when it canonicalizes those quantities (e.g. 6144Mi to 6Gi).
+// Other Kubernetes quantities still pass through on standard-only installs.
+func kubeMemoryMiB(limit string) int64 {
+	if len(limit) < 3 {
+		return 0
+	}
+	n, err := strconv.ParseUint(limit[:len(limit)-2], 10, 32)
+	if err != nil {
+		return 0
+	}
+	switch limit[len(limit)-2:] {
+	case "Mi":
+		return int64(n)
+	case "Gi":
+		return int64(n) * 1024
+	}
+	return 0
+}
+
+// WorkerMemoryProfiles advertises limits for new pods. The panel can only
+// display an exact MiB value, so leave other standard-only quantities unset.
+func (b *KubernetesBackend) WorkerMemoryProfiles() (standardMiB, heavyMiB int64) {
+	return kubeMemoryMiB(b.cfg.WorkerMemoryLimit), b.cfg.WorkerHeavyMemoryMiB
 }
 
 // LandlockMode reports the worker filesystem policy mode this backend uses.
@@ -327,12 +474,18 @@ func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 //	ARTEX_KUBE_DNS_LABELS           comma list of k=v; default k8s-app=kube-dns
 //	ARTEX_KUBE_POD_READY_TIMEOUT    Go duration; default 2m
 //	ARTEX_KUBE_PIN_NODE             node name task pods must run on (ReadWriteOnce data volume)
+//	ARTEX_KUBE_SELINUX_LEVEL        shared SELinux MCS level for panel, runner and task pods
 //	ARTEX_KUBE_WORKER_CPU_LIMIT     default "2"
 //	ARTEX_KUBE_WORKER_MEMORY_LIMIT  default "2Gi"
+//	ARTEX_WORKER_HEAVY_MEMORY_MIB   optional heavy limit, above the standard worker limit
+//	ARTEX_KUBE_WORKER_HEAVY_MEMORY_REQUEST_MIB  optional scheduling request, default 128
 //	ARTEX_LANDLOCK                  worker filesystem policy: "enforce" (default, degrades
 //	                                with a warning on a node that cannot enforce it),
 //	                                "required" (fails such an exec closed) or "off";
 //	                                see docs/SANDBOX.md (gVisor support is version dependent)
+//	ARTEX_CAPTURE_UPSTREAM          recording proxy host:port (empty disables capture chain)
+//	ARTEX_KUBE_CAPTURE_LABELS       comma list of k=v selecting the recording proxy pods
+//	                                (required when ARTEX_CAPTURE_UPSTREAM is set)
 func KubeConfigFromEnv() (KubeConfig, error) {
 	get := func(k string) string { return strings.TrimSpace(os.Getenv(k)) }
 	cfg := KubeConfig{
@@ -345,10 +498,24 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		ServiceAccount:   get("ARTEX_KUBE_SERVICE_ACCOUNT"),
 		DNSNamespace:     get("ARTEX_KUBE_DNS_NAMESPACE"),
 		PinNode:          get("ARTEX_KUBE_PIN_NODE"),
+		SELinuxLevel:     get("ARTEX_KUBE_SELINUX_LEVEL"),
 		ClusterCIDRs:     ParseCSV(get("ARTEX_KUBE_CLUSTER_CIDRS")),
+		CaptureUpstream:  get(EnvCaptureUpstream),
 
 		WorkerCPULimit:    get("ARTEX_KUBE_WORKER_CPU_LIMIT"),
 		WorkerMemoryLimit: get("ARTEX_KUBE_WORKER_MEMORY_LIMIT"),
+	}
+	for key, dst := range map[string]*int64{
+		EnvWorkerHeavyMemoryMiB:                      &cfg.WorkerHeavyMemoryMiB,
+		"ARTEX_KUBE_WORKER_HEAVY_MEMORY_REQUEST_MIB": &cfg.WorkerHeavyMemoryRequestMiB,
+	} {
+		if raw := get(key); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n <= 0 {
+				return KubeConfig{}, fmt.Errorf("%s must be a positive integer in MiB", key)
+			}
+			*dst = n
+		}
 	}
 	landlockMode, err := ParseLandlockMode(get(EnvLandlockMode))
 	if err != nil {
@@ -374,12 +541,28 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 			cfg.DNSPodLabels[k] = val
 		}
 	}
+	if v := get("ARTEX_KUBE_CAPTURE_LABELS"); v != "" {
+		cfg.CapturePodLabels = map[string]string{}
+		for _, kv := range ParseCSV(v) {
+			k, val, ok := strings.Cut(kv, "=")
+			if !ok || k == "" {
+				return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_CAPTURE_LABELS: %q is not key=value", kv)
+			}
+			cfg.CapturePodLabels[k] = val
+		}
+	}
 	if v := get("ARTEX_KUBE_POD_READY_TIMEOUT"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
 			return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_POD_READY_TIMEOUT: %q is not a positive duration", v)
 		}
 		cfg.PodReadyTimeout = d
+	}
+	if v := cfg.SELinuxLevel; v != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(v)
+		if m == nil || m[1] == m[2] {
+			return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_SELINUX_LEVEL: %q (want s0:cN,cM with N != M in 0..1023)", v)
+		}
 	}
 	switch cfg.ImagePullPolicy {
 	case "", "Always", "IfNotPresent", "Never":
@@ -388,6 +571,11 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 	}
 	return cfg, nil
 }
+
+// kubeSELinuxLevelRE matches the MCS levels the chart admits
+// (sandbox.selinuxLevel in deploy/helm/artex): s0 and two categories in
+// c0..c1023, without leading zeros, so equal strings are equal categories.
+var kubeSELinuxLevelRE = regexp.MustCompile(`^s0:(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3])),(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3]))$`)
 
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -420,6 +608,24 @@ func kubePodName(prefix, hash, old string) string {
 			return n
 		}
 	}
+}
+
+type kubeObjectRef struct{ Metadata kubeObjectMeta }
+
+// Recovery, replacement and cleanup require a complete inventory. An empty
+// page with a continuation token cannot establish that a worker is gone.
+func listKubeObjects[T any](ctx context.Context, b *KubernetesBackend, kind, selector string) ([]T, error) {
+	var list struct {
+		Metadata struct{ Continue string }
+		Items    []T
+	}
+	if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+selector, nil, &list); err != nil {
+		return nil, err
+	}
+	if list.Items == nil || list.Metadata.Continue != "" {
+		return nil, fmt.Errorf("incomplete Kubernetes %s list", kind)
+	}
+	return list.Items, nil
 }
 
 func taskSelector(hash string) string {
@@ -475,31 +681,23 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 	b.mu.Lock()
 	b.inventoryReady = false
 	b.mu.Unlock()
-	var list struct {
-		Items []kubePod `json:"items"`
-	}
-	sel := url.QueryEscape(LabelManagedBy + "=" + ManagedByRunner)
-	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+"?labelSelector="+sel, nil, &list); err != nil {
+	sel := "?labelSelector=" + url.QueryEscape(LabelManagedBy+"="+ManagedByRunner)
+	list, err := listKubeObjects[kubePod](ctx, b, "pods", sel)
+	if err != nil {
 		return 0, err
 	}
-	var svcs struct {
-		Items []struct {
-			Metadata kubeObjectMeta `json:"metadata"`
-			Spec     struct {
-				ClusterIP string `json:"clusterIP"`
-			} `json:"spec"`
-		} `json:"items"`
+	type service struct {
+		Metadata kubeObjectMeta
+		Spec     struct{ ClusterIP string }
 	}
-	if err := b.do(ctx, http.MethodGet, b.nsPath("services")+"?labelSelector="+sel, nil, &svcs); err != nil {
+	svcs, err := listKubeObjects[service](ctx, b, "services", sel)
+	if err != nil {
 		return 0, err
 	}
-	var policies struct {
-		Items []struct{ Metadata kubeObjectMeta } `json:"items"`
-	}
-	policyErr := b.do(ctx, http.MethodGet, b.nsPath("networkpolicies")+"?labelSelector="+sel, nil, &policies)
+	policies, policyErr := listKubeObjects[kubeObjectRef](ctx, b, "networkpolicies", sel)
 	svcIP := map[string]string{}
 	svcCreated := map[string]int64{}
-	for _, s := range svcs.Items {
+	for _, s := range svcs {
 		if h := s.Metadata.Labels[LabelTaskHash]; s.Metadata.Name == "artex-p-"+h && net.ParseIP(s.Spec.ClusterIP) != nil {
 			svcIP[h] = s.Spec.ClusterIP
 			svcCreated[h] = s.Metadata.createdNano()
@@ -507,7 +705,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, p := range list.Items {
+	for _, p := range list {
 		if p.Metadata.Labels[LabelManagedBy] != ManagedByRunner {
 			continue
 		}
@@ -533,10 +731,19 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		switch p.Metadata.Labels[LabelComponent] {
 		case ComponentWorker:
 			kt.workerPod, kt.workerUID = p.Metadata.Name, p.Metadata.UID
+			kt.workerMemory = p.workerMemory()
 			kt.workerLandlock = p.Metadata.Annotations[AnnotationLandlock]
+			kt.workerCapture = p.Metadata.Annotations[AnnotationCaptureCA] == "1"
 		case ComponentProxy:
 			kt.proxyPod, kt.proxyUID = p.Metadata.Name, p.Metadata.UID
 			kt.scopeHash = p.Metadata.Annotations[AnnotationScope]
+		}
+		// The scope hash covers the level, but it is only an annotation: check
+		// the spec too. Without a configured level nothing is checked, because
+		// a platform may assign one itself (OpenShift does).
+		if want := b.cfg.SELinuxLevel; want != "" && !p.runsAtSELinuxLevel(want) {
+			log.Printf("[runner] task %s: pod %s does not run at SELinux level %s, its pods will be replaced", tid, p.Metadata.Name, want)
+			kt.selinuxStale, kt.verified = true, false
 		}
 		kt.generation = workerGeneration("kube", kt.workerUID)
 		b.tasks[tid] = kt
@@ -555,13 +762,13 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			b.tasks[id] = &kubeTask{taskID: id, hash: hash, generation: workerGeneration("kube", "")}
 		}
 	}
-	for _, svc := range svcs.Items {
+	for _, svc := range svcs {
 		trackResidual(svc.Metadata, false)
 	}
 	if policyErr != nil {
 		return len(b.tasks), policyErr
 	}
-	for _, policy := range policies.Items {
+	for _, policy := range policies {
 		trackResidual(policy.Metadata, true)
 	}
 	b.inventoryReady = true
@@ -590,16 +797,49 @@ func (b *KubernetesBackend) meta(name string, kt *kubeTask, component string, ex
 	return m
 }
 
+func (b *KubernetesBackend) localCaptureDir(taskID string) string {
+	return filepath.Join(b.cfg.AuditRoot, "_capture-ca", taskID)
+}
+
+// writeCaptureCA atomically replaces the task's capture CA file when its
+// contents change and keeps the wget config next to it, mirroring
+// DockerBackend.writeCaptureCA; captureExecEnv sets WGETRC on both backends.
+// The PEM was validated (certificates only) by ValidateExecRequest.
+func (b *KubernetesBackend) writeCaptureCA(taskID, pem string) error {
+	dir := b.localCaptureDir(taskID)
+	// The wget config is written even when ca.pem is unchanged: an upgraded
+	// runner must add it to a capture directory that already holds the same CA.
+	if err := writeCaptureFileIn(dir, captureWgetRCFile, ".wgetrc-*", []byte(captureWgetRCContent)); err != nil {
+		return fmt.Errorf("write capture %s: %w", captureWgetRCFile, err)
+	}
+	return writeCaptureFileIn(dir, captureCAFile, ".ca-*.pem", []byte(pem))
+}
+
 // prepareDirs creates the per-task workspace and audit directories owned by the
 // worker uid, mirroring DockerBackend (best effort: the runner may lack CAP_CHOWN
-// when the volume is already owned by 10001).
+// when the volume is already owned by 10001). When capture chaining is enabled,
+// it also ensures the per-task capture CA directory exists so kubelet can mount
+// it read-only into the worker pod even while capture is off.
 func (b *KubernetesBackend) prepareDirs(taskID string) {
 	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
 		if err := os.MkdirAll(dir, 0o775); err != nil {
-			log.Printf("[runner] mkdir %s: %v", dir, err)
+			if os.IsPermission(err) {
+				log.Printf("[runner] mkdir %s: %v (SELinux enforcing on the node? set sandbox.selinuxLevel in the Helm chart)", dir, err)
+			} else {
+				log.Printf("[runner] mkdir %s: %v", dir, err)
+			}
 			continue
 		}
 		_ = os.Chown(dir, WorkerUID, WorkerGID)
+	}
+	auditFile := filepath.Join(b.cfg.AuditRoot, taskID, "egress.jsonl")
+	if fi, err := os.Lstat(auditFile); err == nil && fi.Mode().IsRegular() {
+		_ = os.Chown(auditFile, WorkerUID, WorkerGID)
+	}
+	if b.cfg.CaptureUpstream != "" {
+		if err := os.MkdirAll(b.localCaptureDir(taskID), 0o755); err != nil {
+			log.Printf("[runner] mkdir %s: %v", b.localCaptureDir(taskID), err)
+		}
 	}
 }
 
@@ -617,6 +857,12 @@ func (b *KubernetesBackend) podSecurity() (map[string]any, map[string]any) {
 		"readOnlyRootFilesystem":   true,
 		"privileged":               false,
 		"capabilities":             map[string]any{"drop": []string{"ALL"}},
+	}
+	if b.cfg.SELinuxLevel != "" {
+		// The admission policy requires the same level on the pod and the
+		// container security contexts.
+		pod["seLinuxOptions"] = map[string]any{"level": b.cfg.SELinuxLevel}
+		ctr["seLinuxOptions"] = map[string]any{"level": b.cfg.SELinuxLevel}
 	}
 	return pod, ctr
 }
@@ -654,6 +900,19 @@ func (b *KubernetesBackend) basePodSpec() map[string]any {
 
 func (b *KubernetesBackend) neverList() string { return joinPrefixes(b.never) }
 
+// InfrastructureNeverCIDRs returns the runner's hard-deny CIDRs (common
+// never-list plus cluster/API CIDRs and NAT64 forms) for runner health.
+func (b *KubernetesBackend) InfrastructureNeverCIDRs(context.Context) ([]string, error) {
+	if len(b.never) == 0 {
+		return nil, nil
+	}
+	out := make([]string, len(b.never))
+	for i, p := range b.never {
+		out[i] = p.String()
+	}
+	return out, nil
+}
+
 func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (map[string]any, error) {
 	raw, err := json.Marshal(denyRules)
 	if err != nil {
@@ -666,24 +925,46 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 	spec := b.basePodSpec()
 	// ndots 1: scope names are looked up as given, not first as *.svc.cluster.local.
 	spec["dnsConfig"] = map[string]any{"options": []any{map[string]any{"name": "ndots", "value": "1"}}}
+	panelToken := kt.panelDialToken
+	if !IsValidPanelDialToken(panelToken) {
+		var terr error
+		panelToken, terr = newPanelDialToken()
+		if terr != nil {
+			return nil, terr
+		}
+		kt.panelDialToken = panelToken
+	}
+	env := []any{
+		map[string]any{"name": "ARTEX_TASK_ID", "value": kt.taskID},
+		map[string]any{"name": "ARTEX_SCOPE_DOMAINS", "value": strings.Join(scopeDomains, ",")},
+		map[string]any{"name": "ARTEX_SCOPE_CIDRS", "value": strings.Join(scopeCIDRs, ",")},
+		map[string]any{"name": "ARTEX_PROXY_PORT", "value": strconv.Itoa(DefaultProxyPort)},
+		map[string]any{"name": "ARTEX_SOCKS_PORT", "value": strconv.Itoa(DefaultSocksPort)},
+		map[string]any{"name": "ARTEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
+		map[string]any{"name": "ARTEX_NEVER_CIDRS", "value": b.neverList()},
+		map[string]any{"name": "ARTEX_DENY_RULES", "value": denyJSON},
+		map[string]any{"name": EnvPanelDialPort, "value": strconv.Itoa(DefaultPanelDialPort)},
+		map[string]any{"name": EnvPanelDialToken, "value": panelToken},
+	}
+	ports := []any{
+		map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
+		map[string]any{"name": "socks", "containerPort": DefaultSocksPort, "protocol": "TCP"},
+		map[string]any{"name": "panel-dial", "containerPort": DefaultPanelDialPort, "protocol": "TCP"},
+	}
+	if kt.capture {
+		env = append(env,
+			map[string]any{"name": EnvCaptureUpstream, "value": b.cfg.CaptureUpstream},
+			map[string]any{"name": EnvCaptureToken, "value": kt.captureToken},
+			map[string]any{"name": "ARTEX_CAPTURE_DIRECT_PORT", "value": strconv.Itoa(DefaultCaptureDirectPort)},
+		)
+		ports = append(ports, map[string]any{"name": "capture-direct", "containerPort": DefaultCaptureDirectPort, "protocol": "TCP"})
+	}
 	spec["containers"] = []any{map[string]any{
 		"name":            kubeProxyName,
 		"image":           b.cfg.ProxyImage,
 		"imagePullPolicy": b.cfg.ImagePullPolicy,
-		"env": []any{
-			map[string]any{"name": "ARTEX_TASK_ID", "value": kt.taskID},
-			map[string]any{"name": "ARTEX_SCOPE_DOMAINS", "value": strings.Join(scopeDomains, ",")},
-			map[string]any{"name": "ARTEX_SCOPE_CIDRS", "value": strings.Join(scopeCIDRs, ",")},
-			map[string]any{"name": "ARTEX_PROXY_PORT", "value": strconv.Itoa(DefaultProxyPort)},
-			map[string]any{"name": "ARTEX_SOCKS_PORT", "value": strconv.Itoa(DefaultSocksPort)},
-			map[string]any{"name": "ARTEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
-			map[string]any{"name": "ARTEX_NEVER_CIDRS", "value": b.neverList()},
-			map[string]any{"name": "ARTEX_DENY_RULES", "value": denyJSON},
-		},
-		"ports": []any{
-			map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
-			map[string]any{"name": "socks", "containerPort": DefaultSocksPort, "protocol": "TCP"},
-		},
+		"env":             env,
+		"ports":           ports,
 		"readinessProbe": map[string]any{
 			"tcpSocket":     map[string]any{"port": DefaultProxyPort},
 			"periodSeconds": 2,
@@ -741,6 +1022,34 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 	// proxy ClusterIP); a resolver pointing nowhere keeps lookups from leaking.
 	spec["dnsPolicy"] = "None"
 	spec["dnsConfig"] = map[string]any{"nameservers": []string{"127.0.0.1"}}
+	mounts := []any{
+		map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
+		map[string]any{"name": "tmp", "mountPath": "/tmp"},
+		map[string]any{"name": "home", "mountPath": "/home/exec"},
+		// Only the pycache subtrees for writable source directories are
+		// writable, as in DockerBackend; the prebuilt stdlib entries stay on
+		// the read-only rootfs.
+		map[string]any{"name": "pycache-workspace", "mountPath": WorkerPycachePrefix + "/workspace"},
+		map[string]any{"name": "pycache-tmp", "mountPath": WorkerPycachePrefix + "/tmp"},
+		map[string]any{"name": "pycache-home", "mountPath": WorkerPycachePrefix + "/home/exec"},
+	}
+	ann := map[string]string{AnnotationLandlock: b.LandlockMode()}
+	if b.cfg.CaptureUpstream != "" {
+		mounts = append(mounts, map[string]any{
+			"name":      "data",
+			"mountPath": WorkerCaptureDir,
+			"subPath":   path.Join(b.cfg.AuditSubPath, "_capture-ca", kt.taskID),
+			"readOnly":  true,
+		})
+		ann[AnnotationCaptureCA] = "1"
+	}
+	meta := b.meta(name, kt, ComponentWorker, ann)
+	request, limit := "128Mi", b.cfg.WorkerMemoryLimit
+	if kt.workerMemory.profile == WorkerMemoryProfileHeavy {
+		request = strconv.FormatInt(kt.workerMemory.requestMiB, 10) + "Mi"
+		limit = strconv.FormatInt(kt.workerMemory.limitMiB, 10) + "Mi"
+		meta["labels"].(map[string]string)[LabelWorkerMemoryProfile] = string(WorkerMemoryProfileHeavy)
+	}
 	spec["containers"] = []any{map[string]any{
 		"name":            kubeWorkerName,
 		"image":           b.cfg.WorkerImage,
@@ -750,20 +1059,10 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 		"env":             env,
 		"securityContext": ctrSec,
 		"resources": map[string]any{
-			"requests": map[string]string{"cpu": "100m", "memory": "128Mi"},
-			"limits":   map[string]string{"cpu": b.cfg.WorkerCPULimit, "memory": b.cfg.WorkerMemoryLimit, "ephemeral-storage": "1Gi"},
+			"requests": map[string]string{"cpu": "100m", "memory": request},
+			"limits":   map[string]string{"cpu": b.cfg.WorkerCPULimit, "memory": limit, "ephemeral-storage": "1Gi"},
 		},
-		"volumeMounts": []any{
-			map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
-			map[string]any{"name": "tmp", "mountPath": "/tmp"},
-			map[string]any{"name": "home", "mountPath": "/home/exec"},
-			// Only the pycache subtrees for writable source directories are
-			// writable, as in DockerBackend; the prebuilt stdlib entries stay on
-			// the read-only rootfs.
-			map[string]any{"name": "pycache-workspace", "mountPath": WorkerPycachePrefix + "/workspace"},
-			map[string]any{"name": "pycache-tmp", "mountPath": WorkerPycachePrefix + "/tmp"},
-			map[string]any{"name": "pycache-home", "mountPath": WorkerPycachePrefix + "/home/exec"},
-		},
+		"volumeMounts": mounts,
 	}}
 	spec["volumes"] = []any{
 		map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": b.cfg.DataClaim}},
@@ -776,7 +1075,7 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 	return map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"metadata":   b.meta(name, kt, ComponentWorker, map[string]string{AnnotationLandlock: b.LandlockMode()}),
+		"metadata":   meta,
 		"spec":       spec,
 	}
 }
@@ -792,6 +1091,7 @@ func (b *KubernetesBackend) proxyServiceObj(name string, kt *kubeTask) map[strin
 			"ports": []any{
 				map[string]any{"name": "http-proxy", "port": DefaultProxyPort, "targetPort": DefaultProxyPort, "protocol": "TCP"},
 				map[string]any{"name": "socks", "port": DefaultSocksPort, "targetPort": DefaultSocksPort, "protocol": "TCP"},
+				map[string]any{"name": "panel-dial", "port": DefaultPanelDialPort, "targetPort": DefaultPanelDialPort, "protocol": "TCP"},
 			},
 		},
 	}
@@ -873,6 +1173,26 @@ scope:
 	if len(scopeBlocks) > 0 {
 		egress = append(egress, map[string]any{"to": scopeBlocks})
 	}
+	ingress := []any{map[string]any{
+		"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentWorker)}}},
+		"ports": proxyPorts(),
+	}}
+	if len(b.cfg.CapturePodLabels) > 0 {
+		ingress = append(ingress, map[string]any{
+			"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.cfg.CapturePodLabels}}},
+			"ports": []any{map[string]any{"protocol": "TCP", "port": DefaultPanelDialPort}},
+		})
+	}
+	if kt.capture {
+		ingress = append(ingress, map[string]any{
+			"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.cfg.CapturePodLabels}}},
+			"ports": []any{map[string]any{"protocol": "TCP", "port": DefaultCaptureDirectPort}},
+		})
+		egress = append(egress, map[string]any{
+			"to":    []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.cfg.CapturePodLabels}}},
+			"ports": []any{map[string]any{"protocol": "TCP", "port": b.capturePort}},
+		})
+	}
 	return map[string]any{
 		"apiVersion": "networking.k8s.io/v1",
 		"kind":       "NetworkPolicy",
@@ -880,11 +1200,8 @@ scope:
 		"spec": map[string]any{
 			"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentProxy)},
 			"policyTypes": []string{"Ingress", "Egress"},
-			"ingress": []any{map[string]any{
-				"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentWorker)}}},
-				"ports": proxyPorts(),
-			}},
-			"egress": egress,
+			"ingress":     ingress,
+			"egress":      egress,
 		},
 	}
 }
@@ -902,21 +1219,24 @@ func configPrefix(c string) (netip.Prefix, error) {
 	return p.Masked(), nil
 }
 
-// scopePrefixes parses scope CIDRs and IPs; ValidateExecRequest
-// (sandbox/validate.go) checks and canonicalizes entries.
+// scopePrefixes parses scope CIDRs and IPs (including optional :port suffixes);
+// ValidateExecRequest (sandbox/validate.go) checks and canonicalizes entries.
 // An IPv4-mapped prefix is read as the IPv4 range it maps, so the private-range
-// filter and the never-reachable excepts apply to it.
+// filter and the never-reachable excepts apply to it. Duplicate prefixes (for
+// example two ports on the same host) are deduplicated for NetworkPolicy blocks.
 func scopePrefixes(cidrs []string) []netip.Prefix {
 	var out []netip.Prefix
+	seen := make(map[netip.Prefix]struct{}, len(cidrs))
 	for _, c := range cidrs {
-		if p, err := netip.ParsePrefix(c); err == nil {
-			if p.Addr().Is4In6() && p.Bits() >= 96 {
-				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
-			}
-			out = append(out, p.Masked())
-		} else if a, err := netip.ParseAddr(c); err == nil {
-			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		p, _, _, err := parseScopeCIDREntry(c)
+		if err != nil {
+			continue
 		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
 	}
 	return out
 }
@@ -968,7 +1288,7 @@ func (b *KubernetesBackend) applyPolicy(ctx context.Context, obj map[string]any)
 
 // waitPodReady polls until every container of the pod is ready. It fails fast on
 // image pull and container creation errors, crash loops and exited containers.
-func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error {
+func (b *KubernetesBackend) waitPodReady(ctx context.Context, name, uid string, memory kubeWorkerMemory) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
 	for {
@@ -997,13 +1317,17 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 				}
 			}
 			if ready {
+				if p.Metadata.Deletion != nil || p.Metadata.UID != uid || uid == "" ||
+					(memory.profile != "" && p.workerMemory() != memory) {
+					return fmt.Errorf("pod %s changed during setup", name)
+				}
 				return nil
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("pod %s not ready after %s: %w", name, b.cfg.PodReadyTimeout, ctx.Err())
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(kubePollInterval(b.podReadyPoll, kubePodReadyPollInterval)):
 		}
 	}
 }
@@ -1011,7 +1335,7 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 // podAlive reports whether the pod is running and ready and, when uid is set, is
 // still the exact pod the runner created. Any other API error (a cancelled
 // request too) is returned: it says nothing about the pod.
-func (b *KubernetesBackend) podAlive(ctx context.Context, name, uid string) (bool, error) {
+func (b *KubernetesBackend) podAlive(ctx context.Context, name, uid string, memory kubeWorkerMemory) (bool, error) {
 	if name == "" {
 		return false, nil
 	}
@@ -1022,12 +1346,22 @@ func (b *KubernetesBackend) podAlive(ctx context.Context, name, uid string) (boo
 		}
 		return false, err
 	}
+	if memory.profile != "" && p.workerMemory() != memory {
+		return false, fmt.Errorf("%w: worker memory profile changed", ErrBadRequest)
+	}
 	for _, cs := range p.Status.ContainerStatuses {
 		if !cs.Ready {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// A successful delete or a conflict alone cannot confirm the pod is gone.
+func (b *KubernetesBackend) podGone(ctx context.Context, name, uid string) bool {
+	p, err := b.getPod(ctx, name)
+	return isKubeStatus(err, http.StatusNotFound) ||
+		(err == nil && uid != "" && p.Metadata.UID != "" && p.Metadata.UID != uid)
 }
 
 // deletePodAndWait removes a pod immediately and waits until it is gone, so its
@@ -1041,20 +1375,19 @@ func (b *KubernetesBackend) deletePodAndWait(ctx context.Context, name, uid stri
 	wctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	for {
-		p, err := b.getPod(wctx, name)
-		if isKubeStatus(err, http.StatusNotFound) || (err == nil && uid != "" && p.Metadata.UID != uid) {
+		if b.podGone(wctx, name, uid) {
 			return true, nil
 		}
 		select {
 		case <-wctx.Done():
 			return true, fmt.Errorf("pod %s still present after delete: %w", name, wctx.Err())
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(kubePollInterval(b.podDeletePoll, kubePodDeletePollInterval)):
 		}
 	}
 }
 
 // lockTask takes the per-task lock and returns its unlock function, and whether
-// a Delete completed while this caller waited.
+// a Delete or a heavy stop occurred while this caller waited.
 func (b *KubernetesBackend) lockTask(taskID string) (func(), bool) {
 	b.mu.Lock()
 	l := b.locks[taskID]
@@ -1063,11 +1396,11 @@ func (b *KubernetesBackend) lockTask(taskID string) (func(), bool) {
 		b.locks[taskID] = l
 	}
 	l.refs++
-	gen := l.deletes
+	gen := l.stops
 	b.mu.Unlock()
 	l.Lock()
 	b.mu.Lock()
-	deleted := l.deletes != gen
+	stopped := l.stops != gen
 	b.mu.Unlock()
 	return func() {
 		l.Unlock()
@@ -1076,7 +1409,13 @@ func (b *KubernetesBackend) lockTask(taskID string) (func(), bool) {
 			delete(b.locks, taskID)
 		}
 		b.mu.Unlock()
-	}, deleted
+	}, stopped
+}
+
+func (b *KubernetesBackend) fenceQueuedExecs(taskID string) {
+	b.mu.Lock()
+	b.locks[taskID].stops++ // the caller holds a reference
+	b.mu.Unlock()
 }
 
 func (b *KubernetesBackend) getTask(taskID string) *kubeTask {
@@ -1100,18 +1439,35 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 // until they are gone, then the service and, last, the network policies. When a
 // pod cannot be removed the policies stay so it never runs without isolation.
 // found reports whether anything existed. Must be called with the task lock.
-func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found bool, err error) {
+func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string, pending *pendingPodCreate) (found bool, err error) {
 	for _, kind := range []string{"pods", "services", "networkpolicies"} {
-		var list struct {
-			Items []struct {
-				Metadata kubeObjectMeta `json:"metadata"`
-			} `json:"items"`
-		}
-		if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+taskSelector(hash), nil, &list); err != nil {
+		list, err := listKubeObjects[kubeObjectRef](ctx, b, kind, taskSelector(hash))
+		if err != nil {
 			return found, err
 		}
+		if kind == "pods" && pending != nil {
+			// Do not dismantle isolation or report a successful stop until
+			// this exact generation is accounted for. Deletes below use UID
+			// preconditions, including after a failed first removal.
+			seen := false
+			for _, it := range list {
+				m := it.Metadata
+				if m.Name != pending.name {
+					continue
+				}
+				if !owned(m, hash) || kubeTaskHash(m.Annotations[AnnotationTaskID]) != hash ||
+					m.Labels[LabelComponent] != pending.component || m.UID == "" ||
+					(pending.uid != "" && m.UID != pending.uid) {
+					return false, fmt.Errorf("cannot verify pending pod %s", pending.name)
+				}
+				pending.uid, seen = m.UID, true
+			}
+			if !seen && (pending.uid == "" || !b.podGone(ctx, pending.name, pending.uid)) {
+				return false, fmt.Errorf("creation of pod %s is still unconfirmed", pending.name)
+			}
+		}
 		var errs []error
-		for _, it := range list.Items {
+		for _, it := range list {
 			var ok bool
 			var err error
 			if kind == "pods" {
@@ -1130,63 +1486,241 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 }
 
 func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
-	unlock, deleted := b.lockTask(taskID)
+	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil, WorkerMemoryProfileStandard)
+}
+
+func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, profile WorkerMemoryProfile) (*kubeTask, error) {
+	unlock, stopped := b.lockTask(taskID)
 	defer unlock()
-	if deleted {
-		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
+	if stopped {
+		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
 	}
 
 	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
 	if cur := b.getTask(taskID); cur != nil {
-		cp := *cur
-		kt = &cp
+		if cur.cleanupPending {
+			if _, err := b.cleanupTask(ctx, cur.hash, cur.pendingPod); err != nil {
+				return nil, err
+			}
+			b.setTask(taskID, nil)
+		} else {
+			cp := *cur
+			kt = &cp
+		}
 	}
-	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules))
-	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
+	// Record admission before releasing the lock, including on warm reuse.
+	admit := func() (*kubeTask, error) {
+		if kt.heavyExecs != nil {
+			kt.heavyExecs.Add(1)
+		}
+		return kt, nil
+	}
+	if m := kt.workerMemory; kt.workerPod != "" || m.profile != "" {
+		if m.profile != profile {
+			return nil, fmt.Errorf("%w: task worker uses memory profile %q, requested %q", ErrBadRequest, m.profile, profile)
+		}
+		if profile == WorkerMemoryProfileHeavy && !validKubeHeavyMemory(m.requestMiB, m.limitMiB) {
+			return nil, fmt.Errorf("%w: invalid resources on recovered heavy worker", ErrBadRequest)
+		}
+	}
+	captureOn := kt.capture
+	captureToken := kt.captureToken
+	if capture != nil {
+		captureOn = capture.on && b.cfg.CaptureUpstream != ""
+		if captureOn {
+			captureToken = capture.token
+		} else {
+			captureToken = ""
+		}
+	}
+	rawScope := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	if captureOn {
+		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
+	}
+	// Pods of another level lose the shared volume. Only a set level is added,
+	// so the pods of installations without one keep their hash.
+	if b.cfg.SELinuxLevel != "" {
+		rawScope += "|selinux=" + b.cfg.SELinuxLevel
+	}
+	sh := sha256Hex(rawScope)
+	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID, kubeWorkerMemory{})
 	workerOK := false
 	if err == nil {
-		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID)
+		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID, kt.workerMemory)
 	}
 	if err != nil {
 		return nil, err // the pods may be fine: fail this exec only
 	}
-	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() {
-		return kt, nil
+	if captureOn && capture != nil {
+		if err := b.writeCaptureCA(taskID, capture.caPEM); err != nil {
+			return nil, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	captureMountOK := !captureOn || kt.workerCapture
+	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK {
+		return admit()
 	}
 	kt.verified = false
-	// A scope change replaces both pods, so the probes run in a worker no command
-	// has touched (a hostile process in a used worker could fake them).
-	keep := kt.scopeHash == sh
-	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode()
+	kt.capture = captureOn
+	kt.captureToken = captureToken
+	// A scope, capture or SELinux level change replaces both pods, so the probes
+	// run in a worker no command has touched (a hostile process in a used worker
+	// could fake them).
+	keep := kt.scopeHash == sh && !kt.selinuxStale
+	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK
 	if keep && !keepWorker && workerOK {
-		// The policy mode is part of the worker pod's contract: a pod created
-		// under another mode may hold background processes and interactive tmux
-		// sessions the current mode would not allow. Replace it; /workspace is
-		// the volume and survives.
-		log.Printf("[runner] task %s: replacing worker pod %s created with landlock=%q for configured %q", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode())
+		// The policy mode and capture CA mount are part of the worker pod's
+		// contract: a pod created under another mode or without the capture CA
+		// mount must be replaced; /workspace is the volume and survives.
+		log.Printf("[runner] task %s: replacing worker pod %s (landlock=%q/%q capture_ca=%t/%t)", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode(), kt.workerCapture, captureOn)
 	}
-	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
+	if !keepWorker {
+		kt.workerMemory = kubeWorkerMemory{profile: profile}
+		if profile == WorkerMemoryProfileHeavy {
+			// Reusing a recovered pod cannot prove its old launches finished.
+			kt.heavyExecs = new(atomic.Int64)
+			kt.workerMemory.requestMiB = b.cfg.WorkerHeavyMemoryRequestMiB
+			kt.workerMemory.limitMiB = b.cfg.WorkerHeavyMemoryMiB
+		}
+	}
+	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, true, scopeDomains, scopeCIDRs, denyRules); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		if _, cerr := b.cleanupTask(cctx, kt.hash); cerr != nil {
+		if _, cerr := b.cleanupTask(cctx, kt.hash, kt.pendingPod); cerr != nil {
 			log.Printf("[runner] cleanup after failed setup of task %s: %v", taskID, cerr)
 			// Report both, but do not let a policy refusal hide the outage: the
 			// refusal only becomes a command result (exit 126) when the setup
 			// failed for that reason alone, so the cleanup error is the one that
 			// keeps its identity for the runner-availability classification.
 			err = fmt.Errorf("worker setup failed: %v; cleanup failed: %w", err, cerr)
+			// Keep failed setup visible to the panel and retry cleanup on Kill.
+			b.setTask(taskID, &kubeTask{taskID: taskID, hash: kt.hash, cleanupPending: true, pendingPod: kt.pendingPod})
+		} else {
+			b.setTask(taskID, nil)
 		}
-		b.setTask(taskID, nil)
 		return nil, err
 	}
 	kt.verified = true
+	kt.proxyVerified = true
+	kt.cleanupPending = false
+	kt.selinuxStale = false
 	kt.workerLandlock = b.LandlockMode()
+	if !keepWorker {
+		kt.workerCapture = b.cfg.CaptureUpstream != ""
+	}
 	b.setTask(taskID, kt)
-	return kt, nil
+	return admit()
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
+// EnsureEgressDial ensures the task's egress proxy pod, Service, and
+// NetworkPolicies are up to date with req and returns the ClusterIP address
+// for DefaultPanelDialPort along with the per-task panel-dial secret. It does
+// not create a worker pod so it never fixes a task's worker memory profile
+// ahead of Exec.
+func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string, req EgressDialRequest) (EgressDialResponse, error) {
+	if err := kubeTaskID(taskID); err != nil {
+		return EgressDialResponse{}, err
+	}
+	if len(b.cfg.CapturePodLabels) == 0 {
+		return EgressDialResponse{}, fmt.Errorf("%w: kubernetes backend requires ARTEX_KUBE_CAPTURE_LABELS (panel pod labels) for panel egress dial", ErrBadRequest)
+	}
+	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
+	capture := req.Capture != nil
+	var state *captureRequest
+	if capture {
+		state = &captureRequest{on: true, token: req.Capture.Token, caPEM: req.Capture.CACertPEM}
+	} else {
+		state = &captureRequest{on: false}
+	}
+
+	unlock, stopped := b.lockTask(taskID)
+	defer unlock()
+	if stopped {
+		return EgressDialResponse{}, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
+	}
+
+	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
+	if cur := b.getTask(taskID); cur != nil {
+		if cur.cleanupPending {
+			if _, err := b.cleanupTask(ctx, cur.hash, cur.pendingPod); err != nil {
+				return EgressDialResponse{}, err
+			}
+			b.setTask(taskID, nil)
+		} else {
+			cp := *cur
+			kt = &cp
+		}
+	}
+	captureOn := state.on && b.cfg.CaptureUpstream != ""
+	captureToken := ""
+	if captureOn {
+		captureToken = state.token
+	}
+	rawScope := scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	if captureOn {
+		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
+	}
+	if b.cfg.SELinuxLevel != "" {
+		rawScope += "|selinux=" + b.cfg.SELinuxLevel
+	}
+	sh := sha256Hex(rawScope)
+	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID, kubeWorkerMemory{})
+	if err != nil {
+		return EgressDialResponse{}, err
+	}
+	if captureOn && state != nil {
+		if err := b.writeCaptureCA(taskID, state.caPEM); err != nil {
+			return EgressDialResponse{}, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	if kt.proxyVerified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && IsValidPanelDialToken(kt.panelDialToken) {
+		return EgressDialResponse{
+			Addr:  net.JoinHostPort(kt.proxyIP, strconv.Itoa(DefaultPanelDialPort)),
+			Token: kt.panelDialToken,
+		}, nil
+	}
+	workerOK := false
+	if kt.workerPod != "" {
+		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID, kt.workerMemory)
+		if err != nil {
+			return EgressDialResponse{}, err
+		}
+	}
+	kt.capture = captureOn
+	kt.captureToken = captureToken
+	keep := kt.scopeHash == sh && !kt.selinuxStale
+	keepProxy := keep && proxyOK && IsValidPanelDialToken(kt.panelDialToken)
+	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && (!captureOn || kt.workerCapture)
+	if !keepWorker {
+		kt.verified = false
+		kt.workerPod, kt.workerUID, kt.heavyExecs = "", "", nil
+		kt.workerMemory = kubeWorkerMemory{}
+	}
+	kt.proxyVerified = false
+	if err := b.setupTask(ctx, kt, sh, keepProxy, keepWorker, false, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules); err != nil {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if _, cerr := b.cleanupTask(cctx, kt.hash, kt.pendingPod); cerr != nil {
+			log.Printf("[runner] cleanup after failed proxy setup of task %s: %v", taskID, cerr)
+			err = fmt.Errorf("proxy setup failed: %v; cleanup failed: %w", err, cerr)
+			b.setTask(taskID, &kubeTask{taskID: taskID, hash: kt.hash, cleanupPending: true, pendingPod: kt.pendingPod})
+		} else {
+			b.setTask(taskID, nil)
+		}
+		return EgressDialResponse{}, err
+	}
+	kt.proxyVerified = true
+	kt.cleanupPending = false
+	kt.selinuxStale = false
+	b.setTask(taskID, kt)
+	return EgressDialResponse{
+		Addr:  net.JoinHostPort(kt.proxyIP, strconv.Itoa(DefaultPanelDialPort)),
+		Token: kt.panelDialToken,
+	}, nil
+}
+
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker, wantWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
@@ -1225,13 +1759,11 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 
 	// Every task pod except the kept ones goes first (found by label, deleted
 	// by UID), so the Service and the policies only ever match current pods.
-	var pods struct {
-		Items []kubePod `json:"items"`
-	}
-	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
+	pods, err := listKubeObjects[kubeObjectRef](ctx, b, "pods", taskSelector(kt.hash))
+	if err != nil {
 		return err
 	}
-	for _, p := range pods.Items {
+	for _, p := range pods {
 		m := p.Metadata
 		if !(keepProxy && m.Name == kt.proxyPod) && !(keepWorker && m.Name == kt.workerPod) {
 			if _, err := b.deletePodAndWait(ctx, m.Name, m.UID); err != nil {
@@ -1239,33 +1771,68 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 			}
 		}
 	}
-	var created kubePod
+	// Once sent, a pod POST may commit even if Exec is canceled. Keep the
+	// task lock through its response (bounded by the API client's 30s
+	// timeout), then honor cancellation before doing any more setup.
+	createPod := func(name, component string, obj map[string]any, created *kubePod) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := b.create(context.WithoutCancel(ctx), "pods", obj, created)
+		if errors.Is(err, errKubeTokenEmpty) {
+			return err // token validation failed before the request was sent
+		}
+		if err != nil || created.Metadata.UID == "" {
+			var apiErr *kubeAPIError
+			if errors.As(err, &apiErr) && apiErr.Code >= 400 && apiErr.Code < 500 && apiErr.Code != http.StatusRequestTimeout {
+				return err // definitive rejection
+			}
+			kt.pendingPod = &pendingPodCreate{name: name, component: component}
+			if err == nil {
+				return errors.New("pod creation response missing UID")
+			}
+			return err
+		}
+		return ctx.Err()
+	}
 	if !keepProxy {
+		var created kubePod
 		kt.scopeHash = sh
+		panelToken, err := newPanelDialToken()
+		if err != nil {
+			return err
+		}
+		kt.panelDialToken = panelToken
 		n := kubePodName("artex-p-", kt.hash, kt.proxyPod)
 		obj, err := b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, denyRules)
 		if err != nil {
 			return err
 		}
-		if err := b.create(ctx, "pods", obj, &created); err != nil {
+		if err := createPod(n, ComponentProxy, obj, &created); err != nil {
 			return fmt.Errorf("create proxy pod: %w", err)
 		}
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
-	if !keepWorker {
+	if wantWorker && !keepWorker {
 		n := kubePodName("artex-w-", kt.hash, kt.workerPod)
-		if err := b.create(ctx, "pods", b.workerPodObj(n, kt), &created); err != nil {
+		var created kubePod
+		if err := createPod(n, ComponentWorker, b.workerPodObj(n, kt), &created); err != nil {
 			return fmt.Errorf("create worker pod: %w", err)
+		}
+		if created.workerMemory() != kt.workerMemory {
+			return errors.New("worker pod admitted with a different memory profile or resources")
 		}
 		kt.workerPod, kt.workerUID = n, created.Metadata.UID
 	}
-	if err := b.waitPodReady(ctx, kt.proxyPod); err != nil {
+	if err := b.waitPodReady(ctx, kt.proxyPod, kt.proxyUID, kubeWorkerMemory{}); err != nil {
 		return err
 	}
-	if err := b.waitPodReady(ctx, kt.workerPod); err != nil {
-		return err
+	if wantWorker {
+		if err := b.waitPodReady(ctx, kt.workerPod, kt.workerUID, kt.workerMemory); err != nil {
+			return err
+		}
 	}
-	return b.waitNetworkReady(ctx, kt)
+	return b.waitNetworkReady(ctx, kt, wantWorker)
 }
 
 // waitNetworkReady blocks until the task's NetworkPolicies are in effect for its
@@ -1279,7 +1846,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 // error (no timeout binary, failed fork, ...) fails setup. The worker probes are
 // trustworthy in a fresh worker (new task, dead worker, scope change); in an
 // adopted one they only re-check. The proxy probe is out of the worker's reach.
-func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) error {
+func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask, checkWorker bool) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
 	wrap := []string{"/usr/local/bin/artex-exec-wrap", landlockExecFlag(b.LandlockMode()), "8000", "--", "bash", "-c"}
@@ -1291,16 +1858,21 @@ for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ` + targets + `; do
 124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo artex-probe:open; exit;; *) echo artex-probe:error; exit;;
 esac; done; echo ` + kubeProbeBlocked
 	}
-	for _, p := range []struct {
+	type netProbe struct {
 		pod, container string
 		argv           []string
 		what           string
-	}{
-		{kt.workerPod, kubeWorkerName, workerProbe, "worker to proxy"},
-		{kt.proxyPod, kubeProxyName, proxyProbe, "proxy to cluster DNS"},
-		{kt.workerPod, kubeWorkerName, append(slices.Clone(wrap), deny(kubeProbePublicAddr)), "worker egress deny"},
-		{kt.proxyPod, kubeProxyName, []string{"bash", "-c", deny("")}, "proxy deny of the API server"},
-	} {
+	}
+	probes := make([]netProbe, 0, 4)
+	if checkWorker {
+		probes = append(probes, netProbe{kt.workerPod, kubeWorkerName, workerProbe, "worker to proxy"})
+	}
+	probes = append(probes, netProbe{kt.proxyPod, kubeProxyName, proxyProbe, "proxy to cluster DNS"})
+	if checkWorker {
+		probes = append(probes, netProbe{kt.workerPod, kubeWorkerName, append(slices.Clone(wrap), deny(kubeProbePublicAddr)), "worker egress deny"})
+	}
+	probes = append(probes, netProbe{kt.proxyPod, kubeProxyName, []string{"bash", "-c", deny("")}, "proxy deny of the API server"})
+	for _, p := range probes {
 		isDeny := strings.Contains(p.what, "deny")
 		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
 		for {
@@ -1329,7 +1901,7 @@ esac; done; echo ` + kubeProbeBlocked
 			case <-ctx.Done():
 				log.Printf("[runner] %s", last)
 				return fmt.Errorf("network path %s not in effect after %s (network policy not applied?)", p.what, b.cfg.PodReadyTimeout)
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(kubePollInterval(b.netProbePoll, kubeNetProbePollInterval)):
 			}
 		}
 	}
@@ -1431,9 +2003,18 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	if err := ValidateExecRequest(&req); err != nil {
 		return ExecResponse{}, err
 	}
+	if req.WorkerMemoryProfile == WorkerMemoryProfileHeavy && b.cfg.WorkerHeavyMemoryMiB == 0 {
+		return ExecResponse{}, fmt.Errorf("%w: heavy worker memory profile is disabled", ErrBadRequest)
+	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
+	capture := req.Capture != nil
+	chained := capture && b.cfg.CaptureUpstream != ""
+	state := &captureRequest{on: capture}
+	if capture {
+		state.token, state.caPEM = req.Capture.Token, req.Capture.CACertPEM
+	}
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	kt, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.WorkerMemoryProfile)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot
@@ -1444,6 +2025,10 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		}
 		return ExecResponse{}, err
 	}
+	req.Env = captureExecEnv(req.Env, capture, chained, kt.workerCapture, "", "")
+	if !chained {
+		req.Capture = nil
+	}
 	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 	execCtx, cancel := context.WithTimeout(ctx, timeout+12*time.Second)
 	defer cancel()
@@ -1451,7 +2036,11 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	stdout, stderr, truncated, code, err := b.podExec(execCtx, kt.workerPod, kubeExecArgv(req, kt.proxyIP, b.LandlockMode()), MaxOutputBytes)
 	if err != nil {
 		// The command may still run (cancelled, stream broken, read limit hit).
+		// Keep an unconfirmed heavy exec counted until its pod is gone.
 		return ExecResponse{}, errors.Join(err, b.killWorker(context.WithoutCancel(ctx), taskID, kt.workerUID))
+	}
+	if kt.heavyExecs != nil {
+		kt.heavyExecs.Add(-1)
 	}
 	// Same rule as DockerBackend: artex-exec-wrap exits 124 when it enforces
 	// timeout_ms, but the command can exit 124 itself. Only the wrapper's timeout
@@ -1501,8 +2090,8 @@ func (b *KubernetesBackend) CancelExec(ctx context.Context, taskID, execID strin
 }
 
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)
-// with artex-exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
-// process survives; /workspace stays on the volume for the next exec.
+// with artex-exec-wrap --kill-uid. A failed sweep or an outstanding heavy exec
+// requires deleting the pod. /workspace stays on the volume for the next exec.
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 	if err := kubeTaskID(taskID); err != nil {
 		return err
@@ -1517,29 +2106,58 @@ func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) 
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
 	kt := b.getTask(taskID)
+	if uid == "" && (kt == nil || kt.workerMemory.profile != WorkerMemoryProfileStandard) {
+		defer b.fenceQueuedExecs(taskID)
+	}
 	if kt == nil || kt.workerPod == "" {
 		if uid != "" {
 			return nil
 		}
-		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
+		if kt == nil {
+			return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
+		}
+		if kt.cleanupPending {
+			if _, err := b.cleanupTask(ctx, kt.hash, kt.pendingPod); err != nil {
+				return err
+			}
+			b.setTask(taskID, nil)
+			return nil
+		}
+		// Recovery tracks terminating pods without adopting them for reuse.
+		sel := taskSelector(kt.hash) + url.QueryEscape(","+LabelComponent+"="+ComponentWorker)
+		pods, err := listKubeObjects[kubeObjectRef](ctx, b, "pods", sel)
+		if err != nil {
+			return err
+		}
+		if len(pods) != 0 {
+			return errors.New("worker pod absence not confirmed after recovery")
+		}
+		return nil
 	}
 	if uid != "" && kt.workerUID != uid {
 		return nil
 	}
-	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, _, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/artex-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}, 4096)
-	if err == nil && code == 0 {
-		return nil
+	// A queued pods/exec can still start after a successful UID sweep.
+	// Retire that pod before releasing a heavy slot. A newly recovered
+	// heavy pod has no record of outstanding execs from the old runner.
+	if kt.workerMemory.profile != WorkerMemoryProfileHeavy || (kt.heavyExecs != nil && kt.heavyExecs.Load() == 0) {
+		kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, _, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/artex-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}, 4096)
+		if err == nil && code == 0 {
+			return nil
+		}
+		log.Printf("[runner] kill-uid for task %s failed (code=%d err=%v); deleting worker pod", taskID, code, err)
 	}
-	log.Printf("[runner] kill-uid for task %s failed (code=%d err=%v); deleting worker pod", taskID, code, err)
 	dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer dcancel()
-	if _, derr := b.deletePodAndWait(dctx, kt.workerPod, kt.workerUID); derr != nil && !isKubeStatus(derr, http.StatusConflict) {
-		return derr
+	if _, derr := b.deletePodAndWait(dctx, kt.workerPod, kt.workerUID); derr != nil {
+		if !isKubeStatus(derr, http.StatusConflict) || !b.podGone(dctx, kt.workerPod, kt.workerUID) {
+			return derr
+		}
 	}
 	cp := *kt
-	cp.workerPod, cp.workerUID = "", ""
+	cp.workerPod, cp.workerUID, cp.heavyExecs = "", "", nil
 	b.setTask(taskID, &cp)
 	return nil
 }
@@ -1563,14 +2181,18 @@ func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID, generation s
 	if generation != "" && (tracked == nil || tracked.generation != generation) {
 		return ErrNotFound
 	}
-	found, err := b.cleanupTask(ctx, kubeTaskHash(taskID))
+	var pending *pendingPodCreate
+	if tracked != nil {
+		pending = tracked.pendingPod
+	}
+	found, err := b.cleanupTask(ctx, kubeTaskHash(taskID), pending)
 	if err != nil {
 		return err
 	}
+	// The capture CA is a public certificate; nothing else lives there.
+	_ = os.RemoveAll(b.localCaptureDir(taskID))
 	b.setTask(taskID, nil)
-	b.mu.Lock()
-	b.locks[taskID].deletes++ // this call holds a reference: the entry exists
-	b.mu.Unlock()
+	b.fenceQueuedExecs(taskID)
 	if !found && tracked == nil {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
 	}

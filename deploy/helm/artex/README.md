@@ -136,6 +136,48 @@ CPU limit must be at least the worker's 100m request, in millicores such as `500
 most three decimals such as `0.5`), `sandbox.runtimeClassName` and `jepa`.
 `deploy/helm/test/values/` has more examples.
 
+### Optional heavy workers
+
+Use a higher limit for tasks with short memory peaks. For example, with the
+following values a standard worker requests 128Mi and has a 2Gi limit. A heavy
+worker also requests 128Mi and can use up to 6Gi. The request still
+counts toward node placement while the pod is idle.
+
+```yaml
+sandbox:
+  worker:
+    memoryLimit: 2Gi
+    heavyMemoryMiB: 6144
+```
+
+`heavyMemoryMiB` defaults to zero (off). Enabling it requires 512–32768 MiB
+and a smaller `memoryLimit` in whole Mi or Gi, at least 128Mi. Increase
+`sandbox.worker.heavyMemoryRequestMiB` separately (128 through the heavy limit)
+when the scheduler should account for more memory per resident heavy pod.
+The chart sets both values on the runner and admits the heavy label only
+on worker pods with that exact request and limit. Upgrade the chart and
+runner together. Existing pods keep their limits until replaced. If no node
+can fit the request, a pod can remain Pending until the runner's
+`sandbox.podReadyTimeout` expires.
+
+On stop, the runner keeps a known idle heavy worker warm. If a command
+is still in flight or its outcome is unknown after a runner restart, the
+runner removes the worker pod before releasing the slot. Workspace files
+survive on the volume.
+
+If a pod creation response is lost, the runner keeps the task and its
+network policies until it can identify the pod and confirm removal by UID.
+An empty list alone cannot rule out a late creation. If the request never
+commits, stop new admissions and confirm the request has settled and no
+task pods remain before restarting the runner to reconcile inventory.
+
+A client must explicitly request the [heavy profile](../../../docs/SANDBOX.md#worker-memory-profiles).
+Enabling the runner limit alone does not queue tasks. Only panels that
+support heavy task scheduling honor `panel.env.ARTEX_HEAVY_TASK_CONCURRENCY`.
+On those panels set it to a string from `"1"` to `"100"` to limit active
+heavy tasks. Omitting it or setting `"0"` disables the extra cap. Leave
+memory for resident pods, proxies and node services.
+
 ## 3. Install
 
 Helm creates the admission policies after the runner's Role and Deployment (it installs kinds it
@@ -382,3 +424,8 @@ They do not cover:
   images from this checkout, installs the chart on a local k3d cluster, runs one task through the
   runner (over a local port kubectl picks) and checks the admission policies against the live API
   server. It needs docker, k3d, kubectl, helm 3.10 or later, curl and jq; CI does not run it.
+- `ARTEX_SANDBOX_KUBE_E2E=1 go test ./sandbox/ -run TestKubeSandboxE2E` drives the runner of an
+  installed release. With `ARTEX_E2E_HELM_RELEASE` it also changes `sandbox.selinuxLevel` with
+  `helm upgrade` and checks that task pods are replaced (pass `-timeout 60m`, and use a test
+  release: the panel and the runner restart each time); only a node with SELinux enforcing also
+  tests access to the files. `sandbox/kube_e2e_test.go` lists the variables.

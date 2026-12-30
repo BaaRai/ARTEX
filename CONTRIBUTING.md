@@ -1,6 +1,6 @@
 # Contributing
 
-[Deutsch](CONTRIBUTING.de.md)
+[English](CONTRIBUTING.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [Русский](CONTRIBUTING.ru.md) · [简体中文](CONTRIBUTING.zh-CN.md)
 
 ## First contribution
 
@@ -18,23 +18,33 @@
 - **Every PR gets a first answer.** A parked PR stays open; address the split request and ask for review again. Duplicate or superseded PRs are closed with the reason and the number of the PR that replaces them.
 - **First come, first served on overlapping work.** When two or more PRs address the same issue or the same fix, the earliest one gets the first chance. Post the review findings on that PR and give its author time to address them. Merge a later duplicate, or open a maintainer-side replacement, only if the earlier PR is abandoned or cannot be fixed. When you replace it, say so in the closing comment and credit the original author.
 - **Describe the change.** State the problem, the behavior change and what you tested. A pull request with no description is a request for changes.
+- **Keep "Allow edits by maintainers" enabled.** Leave the maintainer-edit checkbox checked on pull requests from personal forks so maintainers can resolve small conflicts or apply minor polish fixes directly on your branch without extra back-and-forth.
+- **Do not edit `CHANGELOG.md`.** Maintainers update the changelog at release time; leaving `CHANGELOG.md` untouched avoids unnecessary merge conflicts while `main` moves quickly.
 - **Provider support stays generic.** Any OpenAI- or Anthropic-compatible endpoint works through a model profile; provider convenience goes in as a neutral preset (name and base URL) or a docs recipe, with no vendor logos, promotional codes, baked vendor endpoints, or vendor-specific environment variables. A new wire format needs a schema migration, a profile save/load test, and a live connection test.
 
 ## Checking the web app
 
 Use Node 22 and run `bash scripts/verify.sh --web-only --keep-going` from the
-repository root. This checks TypeScript and runs every `test:*` script in
-`web/package.json`. The failure summary gives the command to rerun each
-failed check. Omit `--keep-going` to stop at the first failure.
+repository root. This checks TypeScript and runs the web tests. The summary
+shows how to rerun each failed step. Omit `--keep-going` to stop at the
+first failed step or pre-test validator.
+
+CI and `scripts/verify.sh` both use `web/scripts/run-tests.mjs`, which
+automatically discovers all `test:*` scripts in `web/package.json`. From
+`web/`, run `node scripts/run-tests.mjs` to run just the web tests in
+parallel, or `npm run test:i18n` to rerun a single suite, for example.
 
 Add `--full` for Biome and the static build. Use a checkout with LF line
 endings for Biome and a POSIX shell for the static build. To reproduce a
 clean CI install, run `(cd web && npm ci)` first. The verifier reuses an
 existing `web/node_modules` unless the lockfile is newer.
 
-For each new `test:*` script, add a matching `npm run test:…` step to the
-`web` job in `.github/workflows/ci.yml`. Run `bash scripts/test-verify.sh`
-to check that the local and CI commands agree without installing dependencies.
+On memory-constrained hosts (< 4 GiB RAM), cap build workers with
+`NEXT_BUILD_CPUS=1 npm run build:static` in `web/`.
+
+From the repository root, run `bash scripts/test-verify.sh` to check that
+the verifier and CI use the same commands. This neither installs dependencies
+nor runs the web tests.
 
 ## Checking Go dependencies
 
@@ -45,6 +55,15 @@ If the first check shows a diff, run `go mod tidy` with the project's Go version
 and review the changes to `go.mod` and `go.sum` together. If every line of
 `go.sum` shows up as changed in an existing Windows checkout, save it with LF
 line endings and repeat the check.
+
+In Git Bash or WSL, `scripts/verify.sh` tries `go.exe` if `go` is missing
+from `PATH` and `gofmt.exe` if `gofmt` is missing. To override either choice,
+set `GO_CMD` or `GOFMT_CMD` to an executable name or path without arguments.
+For example, to select the Windows tools explicitly:
+
+```bash
+GO_CMD=go.exe GOFMT_CMD=gofmt.exe bash scripts/verify.sh --go-only
+```
 
 ## Updating Docker image pins
 

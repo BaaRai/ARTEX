@@ -184,8 +184,17 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 	if err := ValidateTaskID(taskID); err != nil {
 		return ExecResponse{}, err
 	}
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		return ExecResponse{}, err
+	}
+	req.WorkerMemoryProfile = WireWorkerMemoryProfile(profile)
 	var out ExecResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec", req, &out)
+	endpoint := "/exec"
+	if req.WorkerMemoryProfile == WorkerMemoryProfileHeavy {
+		endpoint = "/exec-heavy"
+	}
+	err = c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+endpoint, req, &out)
 	return out, err
 }
 
@@ -231,5 +240,17 @@ func (c *Client) DeleteIfCurrent(ctx context.Context, taskID, generation string)
 	}
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID)+"/idle?generation="+url.QueryEscape(generation), nil, &out)
+	return out, err
+}
+
+// EnsureEgressDial calls POST /v1/tasks/{id}/egress-dial to ensure the task's
+// egress proxy is running with the latest scope, deny rules, and capture state,
+// returning its panel-dial listener address and per-task authentication token.
+func (c *Client) EnsureEgressDial(ctx context.Context, taskID string, req EgressDialRequest) (EgressDialResponse, error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return EgressDialResponse{}, err
+	}
+	var out EgressDialResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/egress-dial", req, &out)
 	return out, err
 }
