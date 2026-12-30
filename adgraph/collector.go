@@ -257,10 +257,7 @@ func firstByte(br *bufio.Reader) byte {
 
 func (c *Collector) readJSON(j *jsonReader, first byte, src *Source) error {
 	if first == '[' {
-		if err := c.readLDAPDump(j, src); err != nil {
-			return err
-		}
-		return j.end()
+		return c.readLDAPDump(j, src)
 	}
 	bh := &bloodhound{c: c, src: src}
 	ce := &certipy{c: c, src: src}

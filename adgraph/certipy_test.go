@@ -185,11 +185,16 @@ func TestCertipyCASettings(t *testing.T) {
 		{policy + `,"Disabled Extensions":null`, FlagNoSIDExtensionCA, unknown},
 		{policy + `,"Disabled Extensions":{"a":1}`, FlagNoSIDExtensionCA, unknown},
 		{`"Disabled Extensions":["1.2.3","1.3.6.1.4.1.311.25.2"]`, FlagNoSIDExtensionCA, yes},
+		{`"Disabled Extensions":[{},"1.3.6.1.4.1.311.25.2"]`, FlagNoSIDExtensionCA, yes},
+		{`"Disabled Extensions":["1.2.3",{}]`, FlagNoSIDExtensionCA, unknown},
 		{`"Enrollment Agent Restrictions":{}`, FlagAgentRestrictions, yes},
 		{`"Enrollment Agent Restrictions":null`, FlagAgentRestrictions, unknown},
 		{`"Enrollment Agent Restrictions":"x"`, FlagAgentRestrictions, unknown},
 		{`"Permissions":{"Owner":"CORP.EXAMPLE\\Administrators"}`, FlagPermissionsKnown, yes},
 		{`"Permissions":{"Access Rights":{}}`, FlagPermissionsKnown, yes},
+		{`"Permissions":{"Access Rights":{"1":[null],"512":["CORP.EXAMPLE\\Staff"]}}`, FlagPermissionsKnown, yes},
+		{`"Permissions":{"Access Rights":{"512":["CORP.EXAMPLE\\Staff",{}]}}`, FlagPermissionsKnown, no},
+		{`"Permissions":{"Access Rights":{"512":null}}`, FlagPermissionsKnown, no},
 		{`"Permissions":{"Access Rights":"Unknown"}`, FlagPermissionsKnown, unknown},
 		{`"Permissions":null`, FlagPermissionsKnown, unknown},
 		{`"Permissions":[1]`, FlagPermissionsKnown, unknown},
@@ -223,6 +228,9 @@ func TestCertipyTemplateSettings(t *testing.T) {
 		{`"Extended Key Usage":["2.5.29.37.0"]`, FlagSchannelEKU, yes},
 		{`"Extended Key Usage":["1.3.6.1.5.5.7.3.2"]`, FlagSchannelEKU, yes},
 		{`"Extended Key Usage":["Smart Card Logon"]`, FlagSchannelEKU, no},
+		{`"Extended Key Usage":["Server Authentication",null]`, FlagSchannelEKU, unknown},
+		{`"Extended Key Usage":["Server Authentication",null]`, FlagAgentEKU, unknown},
+		{`"Extended Key Usage":["Client Authentication",null]`, FlagSchannelEKU, yes},
 		{`"Extended Key Usage":[]`, FlagSchannelEKU, yes},
 		{`"Extended Key Usage":null`, FlagSchannelEKU, unknown},
 		{`"Any Purpose":true`, FlagSchannelEKU, yes},
@@ -237,6 +245,10 @@ func TestCertipyTemplateSettings(t *testing.T) {
 		{`"Enrollment Flag":["524288"]`, FlagNoSIDExtension, yes},
 		{`"Enrollment Flag":[1,null,524288]`, FlagNoSIDExtension, yes},
 		{`"Enrollment Flag":[1048576,-524288,"Something New"]`, FlagNoSIDExtension, no},
+		{`"Enrollment Flag":[1048576,null]`, FlagNoSIDExtension, unknown},
+		{`"Certificate Name Flag":[2147483648,null]`, FlagSubjectUPN, unknown},
+		{`"Certificate Name Flag":[2147483648,null]`, FlagSubjectDNS, unknown},
+		{`"RA Application Policies":["Smart Card Logon",{}]`, FlagAgentSignature, unknown},
 		{`"Certificate Name Flag":["SubjectAltRequireSpn"]`, FlagSubjectUPN, yes},
 		{`"Certificate Name Flag":[8388608]`, FlagSubjectUPN, yes},
 		{`"Certificate Name Flag":["SubjectAltRequireUpn"]`, FlagSubjectUPN, yes},
@@ -542,6 +554,50 @@ func TestCertipyOtherSections(t *testing.T) {
 		c := collect(t, "x.json", `{"Certificate Authorities":`+value+`,"Certificate Templates":`+value+`,"Issuance Policies":`+value+`}`)
 		if len(c.objects) != 0 || c.Sources[0].Records != 0 {
 			t.Errorf("%s: %+v", value, c.Sources)
+		}
+	}
+}
+
+// Templates that an export left out, or that cannot be read, can be ones that the CA publishes.
+func TestCertipyMoreTemplates(t *testing.T) {
+	const web, ends = `"0":{"Template Name":"Web","Certificate Authorities":["CORP-CA"]}`, `"Issuance Policies":{"0":{"Issuance Policy Name":"400.AB"}`
+	export := func(templates, rest string) string {
+		return `{"Certificate Authorities":{"0":{"CA Name":"CORP-CA","Certificate Subject":"DC=corp,DC=example"}},"Certificate Templates":{` + templates + rest
+	}
+	large := `,"1":{"Template Name":"` + strings.Repeat("x", certipyRecord) + `"}`
+	for _, tt := range []struct {
+		text string
+		want answer
+	}{
+		{export(web, `}}`), no},
+		{export(web, `},`+ends), no}, // it ends behind the templates
+		{export(web+`,"1":{"Template Name":"Mail","[!] Vulnerabilities":{"ESC1":"x"}}`, `}}`), no},
+		{export(web, `},"Certificate Authorities":{"0":{"CA Name":"`+strings.Repeat("x", certipyRecord)+`"}}}`), no},
+		{export(web, ``), yes},
+		{export(web, `,"1":{"Template N`), yes},
+		{export(web+`,"1":7`, `}}`), yes},
+		{export(web+`,"1":{"Template Name":""}`, `}}`), yes},
+		{export(`"1":{},`+web, `}}`), yes},
+		{export(web+large, `}}`), yes},
+	} {
+		c := NewCollector(Limits{})
+		_, err := certipyRead(c, tt.text)
+		if (err == nil) != strings.HasSuffix(tt.text, `}}}`) && (err == nil) != strings.HasSuffix(tt.text, `}}`) {
+			t.Fatalf("%.300s: %v", tt.text, err)
+		}
+		if got := find(t, c, certipyTestCA).is(FlagMoreTemplates); got != tt.want || !related(c, certipyTestCA, RelPublishes, certipyTestTemplate) {
+			t.Errorf("%.300s: %v, want %v, %v", tt.text, got, tt.want, relations(c))
+		}
+		if _, err := certipyRead(c, export(web, `}}`)); err != nil || find(t, c, certipyTestCA).is(FlagMoreTemplates) != no {
+			t.Errorf("%.300s: %v, and the complete file does not count", tt.text, err)
+		}
+	}
+	// The same for who may enroll.
+	const rights = `,"Permissions":{"Access Rights":{"512":%s}}`
+	whole, part := certipyExport(fmt.Sprintf(rights, `[]`), "", ""), certipyExport(fmt.Sprintf(rights, `[null]`), "", "")
+	for _, files := range [][]string{{"a", whole, "b", part}, {"b", part, "a", whole}} {
+		if got := find(t, collect(t, files...), certipyTestCA).is(FlagPermissionsKnown); got != yes {
+			t.Errorf("%s first: %v", files[0], got)
 		}
 	}
 }

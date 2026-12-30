@@ -1090,6 +1090,66 @@ func TestMergeOfTwoExports(t *testing.T) {
 	}
 }
 
+// Each of two exports of a domain has its trusts, one by the SID of the domain and one by its
+// name. The one that leaves something open counts, whatever the order.
+func TestMergeOfTrusts(t *testing.T) {
+	const foreign, rights = graphOther + "-1200", `"Aces":[{"PrincipalSID":"CORP.EXAMPLE-S-1-5-11","RightName":"GetChanges"},
+		{"PrincipalSID":"` + graphOther + `-1200","RightName":"GetChangesAll"}]`
+	bloodhound := func(sid, trusts string) string {
+		return `{"meta":{"type":"domains","version":6,"methods":32},"data":[{"ObjectIdentifier":"` + sid + `","Properties":{"name":"CORP.EXAMPLE","domain":"CORP.EXAMPLE"},` + rights + `,"Trusts":` + trusts + `}]}`
+	}
+	dump := func(attributes string) string {
+		return ldapEntryJSON("trustedDomain", `"trustPartner":["other.example"],"trustDirection":[2],"trustAttributes":[`+attributes+`]`)
+	}
+	const other = `{"meta":{"type":"groups","version":6},"data":[{"ObjectIdentifier":"` + foreign + `","Properties":{"name":"FOREIGN@OTHER.EXAMPLE","domain":"OTHER.EXAMPLE"}}]}`
+	const inbound = `[{"TargetDomainSid":"S-1-5-21-4-5-6","TargetDomainName":"third.example","TrustDirection":"Inbound","TrustType":"External"}]`
+	for _, tt := range []struct {
+		name, trusts, attributes string
+		known                    answer
+		open                     Open
+		way                      bool
+	}{
+		{"no trust, and one that is selective", `[]`, "24", no, OpenTrust, true},
+		{"another trust, and one that is selective", inbound, "24", no, OpenTrust, true},
+		{"no trust, and one that is not", `[]`, "0", yes, 0, true},
+		{"an entry that cannot be read", `[7]`, "8", no, 0, true},
+	} {
+		files := []string{"bloodhound", bloodhound(graphDomain, tt.trusts), "ldap", dump(tt.attributes), "groups", other}
+		for _, order := range [][]int{{0, 1, 2}, {1, 0, 2}, {2, 1, 0}} {
+			var exports []string
+			for _, i := range order {
+				exports = append(exports, files[2*i], files[2*i+1])
+			}
+			g := graphOf(t, collect(t, exports...))
+			if got := g.nodes[g.index[graphDomain]].is(FlagTrustsKnown); got != tt.known {
+				t.Errorf("%s, %v: the trusts are known: %v, want %v", tt.name, order, got, tt.known)
+			}
+			if open, ok := graphEdge(g, foreign, EdgeDCSync, graphDomain); ok != tt.way || open != tt.open {
+				t.Errorf("%s, %v: DCSync %v, %q, want %v, %q", tt.name, order, ok, open.Texts(), tt.way, tt.open.Texts())
+			}
+		}
+	}
+}
+
+// Two domains with one name are two nodes: a directory that was made again, or two of them. Neither
+// speaks for the other.
+func TestTrustsOfTwoDomainsWithOneName(t *testing.T) {
+	domain := func(sid, trusts string) string {
+		return `{"meta":{"type":"domains","version":6,"methods":32},"data":[{"ObjectIdentifier":"` + sid + `","Properties":{"name":"CORP.EXAMPLE","domain":"CORP.EXAMPLE"},
+			"Aces":[{"PrincipalSID":"CORP.EXAMPLE-S-1-5-11","RightName":"GetChanges"},{"PrincipalSID":"` + graphOther + `-1200","RightName":"GetChangesAll"}],"Trusts":` + trusts + `}]}`
+	}
+	const other = `{"meta":{"type":"groups","version":6},"data":[{"ObjectIdentifier":"` + graphOther + `-1200","Properties":{"name":"FOREIGN@OTHER.EXAMPLE","domain":"OTHER.EXAMPLE"}}]}`
+	const host = `{"meta":{"type":"computers","version":6},"data":[{"ObjectIdentifier":"` + graphDomain + `-1301","Properties":{"name":"CORP.EXAMPLE","domain":"CORP.EXAMPLE"}}]}` // no domain
+	for second, want := range map[string]bool{`[]`: false, `[7]`: true, `null`: true} {
+		a, b := domain(graphDomain, `[]`), domain("S-1-5-21-77-77-77", second)
+		for _, files := range [][]string{{"a", a, "b", b, "c", other, "d", host}, {"b", b, "a", a, "c", other, "d", host}} {
+			if open, ok := graphEdge(graphOf(t, collect(t, files...)), graphOther+"-1200", EdgeDCSync, graphDomain); ok != want || ok && open != OpenTrust {
+				t.Errorf("%s, %s first: DCSync %v, %q", second, files[0], ok, open.Texts())
+			}
+		}
+	}
+}
+
 // Two scans of a host can differ, for example because one of them failed. The one that finds a
 // setting not required counts, whatever the order, and both count more than the directory.
 func TestScansOfOneHost(t *testing.T) {
@@ -1464,7 +1524,9 @@ func TestReplicationForAnotherDomain(t *testing.T) {
 		name string
 		rel  Rel
 		in   answer
-	}{{"not known", 0, unknown}, {"trusted", RelTrust, yes}, {"no trust", 0, no}} {
+		cut  string // the limit that was reached: the trust can be among what is missing
+	}{{"not known", 0, unknown, ""}, {"trusted", RelTrust, yes, ""}, {"no trust", 0, no, ""},
+		{"no trust, but objects are missing", 0, unknown, fullObjects}, {"no trust, but relations are missing", 0, unknown, fullRelations}} {
 		for _, rights := range [][2]Rel{{RelGetChanges, RelGetChangesAll}, {RelGetChangesAll, RelGetChanges}} {
 			col := graphBase()
 			graphPut(col, graphPC, KindComputer, FlagLAPS)
@@ -1478,8 +1540,11 @@ func TestReplicationForAnotherDomain(t *testing.T) {
 			if c.rel != 0 {
 				col.relate(graphOther, c.rel, graphDomain)
 			}
-			if c.in == no {
+			if c.in == no || c.cut != "" {
 				col.object(graphDomain, KindDomain).flag(FlagTrustsKnown, true)
+			}
+			if c.cut != "" {
+				col.full[c.cut] = true
 			}
 			g := graphOf(t, col)
 			open, ok := graphEdge(g, foreign, EdgeDCSync, graphDomain)

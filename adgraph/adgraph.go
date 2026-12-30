@@ -134,7 +134,7 @@ const (
 	FlagWebHTTP           // web enrollment without TLS
 	FlagWebHTTPSUnbound   // web enrollment with TLS and without channel binding
 	FlagAgentRestrictions // limits what enrollment agents may do
-	FlagPermissionsKnown  // the export shows who may enroll at the CA
+	FlagPermissionsKnown  // the export shows who may enroll at the CA; off when it shows only some of them
 
 	FlagOwnerRightsControl // the entry for OWNER RIGHTS gives the owner control of the object
 	FlagNoNTLM             // the host refuses NTLM
@@ -231,6 +231,15 @@ func answerOf(v bool) answer {
 		return yes
 	}
 	return no
+}
+
+// found tells whether a value is in a list. When it is not, and the list is not whole, it can be
+// among what is missing.
+func found(in, whole bool) answer {
+	if !in && !whole {
+		return unknown
+	}
+	return answerOf(in)
 }
 
 // is tells whether o has the setting f.

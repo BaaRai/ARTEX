@@ -551,8 +551,11 @@ func TestBloodhoundDesktopLogon(t *testing.T) {
 		right + `true,"Results":[{"ObjectIdentifier":"` + bhSID + `-1301-555"}]}]`:                                true,
 		right + `true,"Results":[{"ObjectIdentifier":"` + bhSID + `-513"},{"ObjectIdentifier":"S-1-5-32-544"}]}]`: true,
 		right + `true,"Results":[{"ObjectIdentifier":"` + bhSID + `-1301-544"}]}]`:                                false,
-		right + `true,"Results":[]}]`:                                  false,
-		`[{"Privilege":"SeOtherRight","Collected":true,"Results":[]}]`: true,
+		right + `true,"Results":[]}]`:                                      false,
+		right + `true,"Results":[{"ObjectIdentifier":"S-1-5-32-544"},7]}]`: true, // who the last one is is not known
+		right + `true,"Results":null}]`:                                    true,
+		right + `true}]`:                                                   true,
+		`[{"Privilege":"SeOtherRight","Collected":true,"Results":[]}]`:     true,
 	} {
 		c, _ := bloodhoundOne(t, "computers", bhSID+"-1301", `"UserRights":`+rights+`,"LocalGroups":[
 			{"ObjectIdentifier":"`+bhSID+`-1301-555","Collected":true,"Results":[{"ObjectIdentifier":"`+bhSID+`-1101"}]},
@@ -705,6 +708,16 @@ func TestBloodhoundTemplate(t *testing.T) {
 		{`"effectiveekus":["1.3.6.1.5.5.7.3.2"]`, FlagAnyPurpose, no},
 		{`"effectiveekus":null`, FlagAnyPurpose, unknown},
 		{`"effectiveekus":{}`, FlagAnyPurpose, unknown},
+		{`"effectiveekus":"1.3.6.1.5.5.7.3.1"`, FlagAnyPurpose, no},
+		{`"effectiveekus":[null]`, FlagAnyPurpose, unknown}, // not an empty list
+		{`"effectiveekus":[null]`, FlagSchannelEKU, unknown},
+		{`"effectiveekus":["1.3.6.1.5.5.7.3.1",{}]`, FlagAnyPurpose, unknown},
+		{`"effectiveekus":["1.3.6.1.5.5.7.3.1",{}]`, FlagSchannelEKU, unknown},
+		{`"effectiveekus":["1.3.6.1.5.5.7.3.1",{}]`, FlagAgentEKU, unknown},
+		{`"effectiveekus":["1.3.6.1.5.5.7.3.1",""]`, FlagAgentEKU, no},
+		{`"effectiveekus":["1.3.6.1.5.5.7.3.2",{}]`, FlagSchannelEKU, yes},
+		{`"effectiveekus":["2.5.29.37.0",{}]`, FlagAnyPurpose, yes},
+		{`"effectiveekus":["1.3.6.1.4.1.311.20.2.1",{}]`, FlagAgentEKU, yes},
 		{`"effectiveekus":["1.3.6.1.4.1.311.20.2.1"]`, FlagAgentEKU, yes},
 		{`"effectiveekus":["1.3.6.1.5.5.7.3.2"]`, FlagAgentEKU, no},
 		{`"effectiveekus":["1.3.6.1.5.5.7.3.2"]`, FlagSchannelEKU, yes},
@@ -712,6 +725,8 @@ func TestBloodhoundTemplate(t *testing.T) {
 		{`"effectiveekus":["1.3.6.1.5.5.7.3.2"],"schannelauthenticationenabled":false`, FlagSchannelEKU, no},
 		{`"effectiveekus":[]`, FlagSchannelEKU, yes},
 		{`"applicationpolicies":["1.3.6.1.4.1.311.20.2.1"]`, FlagAgentSignature, yes},
+		{`"applicationpolicies":["1.3.6.1.4.1.311.20.2.1",null]`, FlagAgentSignature, yes},
+		{`"applicationpolicies":["1.2.3",null]`, FlagAgentSignature, unknown},
 		{`"applicationpolicies":[]`, FlagAgentSignature, no},
 		{`"applicationpolicies":null`, FlagAgentSignature, unknown},
 		{`"schemaversion":2`, FlagEnabledTemplate, unknown},
@@ -764,6 +779,68 @@ func TestBloodhoundAuthority(t *testing.T) {
 	}
 }
 
+// A list with an entry that cannot be read does not show that there is nothing else.
+func TestBloodhoundListsOfAnAuthority(t *testing.T) {
+	const good = `{"ObjectIdentifier":"` + bhOther + `","ObjectType":"CertTemplate"}`
+	for list, want := range map[string]answer{
+		`[]`: no, `[` + good + `]`: no, `[` + good + `,7]`: yes, `[7,` + good + `]`: yes, `[` + good + `,{"ObjectIdentifier":null}]`: yes, `7`: unknown, `null`: unknown,
+	} {
+		if _, o := bloodhoundOne(t, "enterprisecas", bhGUID, `"EnabledCertTemplates":`+list); o.is(FlagMoreTemplates) != want {
+			t.Errorf("templates %s: %v, want %v", list, o.is(FlagMoreTemplates), want)
+		}
+	}
+	for list, want := range map[string]answer{`[]`: no, `[{}]`: yes, `[7]`: yes, `7`: unknown, `null`: unknown} {
+		if _, o := bloodhoundOne(t, "enterprisecas", bhGUID, `"CARegistryData":{"EnrollmentAgentRestrictions":{"Collected":true,"Restrictions":`+list+`}}`); o.is(FlagAgentRestrictions) != want {
+			t.Errorf("limits %s: %v, want %v", list, o.is(FlagAgentRestrictions), want)
+		}
+	}
+	const sid, staff = `"1.3.6.1.4.1.311.25.2"`, `{"PrincipalSID":"` + bhSID + `-1201","RightName":"Enroll"}`
+	for list, want := range map[string]answer{`[]`: no, `["1.2.3"]`: no, `["1.2.3",{}]`: unknown, `[null]`: unknown, `[null,` + sid + `]`: yes, `null`: unknown} {
+		if _, o := bloodhoundOne(t, "enterprisecas", bhGUID, `"CARegistryData":{"DisabledExtensions":{"Collected":true,"Data":`+list+`}}`); o.is(FlagNoSIDExtensionCA) != want {
+			t.Errorf("extensions %s: %v, want %v", list, o.is(FlagNoSIDExtensionCA), want)
+		}
+	}
+	// Then the entries of its object in the directory count too.
+	for list, want := range map[string]answer{`[]`: yes, `[` + staff + `]`: yes, `[7]`: no, `[` + staff + `,7]`: no, `[{"PrincipalSID":"x","RightName":"Enroll"},` + staff + `]`: no} {
+		c, o := bloodhoundOne(t, "enterprisecas", bhGUID, `"Aces":[{"PrincipalSID":"`+bhSID+`-1202","RightName":"Enroll"}],"CARegistryData":{"CASecurity":{"Collected":true,"Data":`+list+`}}`)
+		if o.is(FlagPermissionsKnown) != want || related(c, bhSID+"-1202", RelDirectoryEnroll, bhGUID) != (want == no) || related(c, bhSID+"-1201", RelEnroll, bhGUID) != strings.Contains(list, "1201") {
+			t.Errorf("permissions %s: %v, want %v, %v", list, o.is(FlagPermissionsKnown), want, relations(c))
+		}
+	}
+	// The collector lists the templates for which it found no object.
+	for list, want := range map[string]answer{`["Gone"]`: yes, `[]`: no, `null`: no} {
+		if _, o := bloodhoundOne(t, "enterprisecas", bhGUID, `"EnabledCertTemplates":[`+good+`],"Properties":{"unresolvedpublishedtemplates":`+list+`}`); o.is(FlagMoreTemplates) != want {
+			t.Errorf("templates without an object %s: %v, want %v", list, o.is(FlagMoreTemplates), want)
+		}
+	}
+	// Of two files, the one that has the whole list counts, whatever the order.
+	record := func(templates, permissions string) string {
+		return bloodhoundFile(`{"type":"enterprisecas","version":6}`, `{"ObjectIdentifier":"`+bhGUID+`","EnabledCertTemplates":`+templates+`,"CARegistryData":{"CASecurity":{"Collected":true,"Data":`+permissions+`}}}`)
+	}
+	whole, part := record(`[`+good+`]`, `[`+staff+`]`), record(`[7]`, `[7]`)
+	for _, files := range [][]string{{"a", whole, "b", part}, {"b", part, "a", whole}} {
+		if o := find(t, collect(t, files...), bhGUID); o.is(FlagMoreTemplates) != no || o.is(FlagPermissionsKnown) != yes {
+			t.Errorf("%s first: %v and %v", files[0], o.is(FlagMoreTemplates), o.is(FlagPermissionsKnown))
+		}
+	}
+}
+
+// With a part of a store or of a chain, a certificate that is not in it can still be trusted.
+func TestBloodhoundThumbprints(t *testing.T) {
+	many := `"AA"`
+	for i := range maxList {
+		many += fmt.Sprintf(`,"%d"`, i)
+	}
+	for list, want := range map[string][2]int{`["AA","BB"]`: {2, 2}, `["AA",null]`: {0, 1}, `["AA",{},"BB"]`: {0, 1}, `[null]`: {}, `[]`: {}, `null`: {}, `[` + many + `]`: {0, maxList}} {
+		if _, o := bloodhoundOne(t, "ntauthstores", bhGUID, `"Properties":{"certthumbprints":`+list+`}`); len(o.Lists[listThumbprints]) != want[0] {
+			t.Errorf("store %.60s: %q", list, o.Lists)
+		}
+		if _, o := bloodhoundOne(t, "enterprisecas", bhGUID, `"Properties":{"certchain":`+list+`}`); len(o.Lists[listChain]) != want[1] {
+			t.Errorf("chain %.60s: %q", list, o.Lists)
+		}
+	}
+}
+
 func TestBloodhoundWebEnrollment(t *testing.T) {
 	endpoint := func(http, https, epa string) string {
 		return `{"Collected":true,"Result":{"Url":"` + marker + `","ADCSWebEnrollmentHTTP":` + http + `,"ADCSWebEnrollmentHTTPS":` + https + `,"ADCSWebEnrollmentEPA":` + epa + `}}`
@@ -780,6 +857,8 @@ func TestBloodhoundWebEnrollment(t *testing.T) {
 		{endpoint("false", "true", "true"), no, no},
 		{endpoint("false", "true", "null"), no, unknown},
 		{failed + "," + endpoint("true", "false", "false"), yes, unknown},
+		{endpoint("false", "false", "false") + ",7", unknown, unknown},
+		{"7," + endpoint("true", "false", "false"), yes, unknown},
 		{endpoint("false", "false", "false") + "," + endpoint("false", "true", "false"), no, yes},
 	} {
 		if _, o := bloodhoundOne(t, "enterprisecas", bhGUID, `"HttpEnrollmentEndpoints":[`+tc.endpoints+`]`); o.is(FlagWebHTTP) != tc.plain || o.is(FlagWebHTTPSUnbound) != tc.unbound {
@@ -896,6 +975,12 @@ func TestBloodhoundLongLists(t *testing.T) {
 	if got := p.texts("sidhistory"); len(got) != maxTexts/2 {
 		t.Errorf("%d values", len(got))
 	}
+	for n, want := range map[int]bool{maxTexts: true, maxTexts + 1: false} {
+		p := readProps([]byte(`{"a":[` + strings.TrimSuffix(strings.Repeat(`"x",`, n), ",") + `]}`))
+		if got, whole := p.list("a"); len(got) != maxTexts || whole != want {
+			t.Errorf("%d values of %d, and that is all: %v", len(got), n, whole)
+		}
+	}
 }
 
 // Names at the limit of their length must not make a snapshot that is refused.
@@ -938,6 +1023,13 @@ func TestBloodhoundTrustsThatAreKnown(t *testing.T) {
 			t.Errorf("%.60q: %v, want no", files, got)
 		}
 	}
+	// The record of a domain that was not collected has an empty list too.
+	for collected, want := range map[string]answer{`true`: yes, `null`: yes, `false`: unknown} {
+		text := strings.Replace(domain(`32`, `[]`), `"Properties":{`, `"Properties":{"collected":`+collected+`,`, 1)
+		if got := find(t, collect(t, "a", text), bhSID).is(FlagTrustsKnown); got != want {
+			t.Errorf("collected %s: %v, want %v", collected, got, want)
+		}
+	}
 	for _, tt := range []struct {
 		methods, trusts string
 		want            answer
@@ -949,7 +1041,12 @@ func TestBloodhoundTrustsThatAreKnown(t *testing.T) {
 		{`96`, `[]`, yes},
 		{`64`, `[` + external + `]`, yes},
 		{`96`, `null`, unknown},
-		{`32`, `[7]`, unknown},
+		{`32`, `[7]`, no},
+		{`32`, `[` + external + `,7]`, no}, // what the last entry said is not known
+		{`32`, `[7,` + external + `]`, no},
+		{`32`, `7`, unknown},
+		{`32`, `[` + strings.Replace(selective, `:24`, `:{}`, 1) + `]`, no},                                              // maybe a selective one
+		{`32`, `[` + strings.Replace(selective, `:24`, `:null`, 1) + `]`, yes},                                           // as in older files
 		{`32`, `[{"TargetDomainSid":"S-1-5-21-4000-5000-6000","TrustDirection":"Outbound","TrustType":"External"}]`, no}, // whose accounts?
 		{`32`, `[` + external + `,` + selective + `]`, no},
 		{`32`, `[` + selective + `,` + external + `]`, no},

@@ -920,10 +920,38 @@ func TestLDAPDumpTrustsThatAreKnown(t *testing.T) {
 	for text, want := range map[string]answer{
 		external: yes, inbound: yes, selective: no, external + "," + selective: no, selective + "," + external: no,
 		external + "," + nameless: no, nameless + "," + external: no, onlySID: no,
+		// Without the attributes it is not known whether it is one of forests, or a selective one.
+		strings.Replace(inbound, `"trustAttributes"`, `"x"`, 1): no, strings.Replace(inbound, `[24]`, `24`, 1): no, trust("a.example", "2", "null"): no,
+		// An entry that cannot be read can be a trust too.
+		inbound + ",7": no, `{"dn":"x"},` + inbound: no, inbound + `,{"attributes":{"objectClass":["leaf"]},"dn":"CN=X"}`: no,
 	} {
 		c := collect(t, "a.json", "["+text+"]")
 		if got := find(t, c, "DOMAIN:CORP.EXAMPLE").is(FlagTrustsKnown); got != want {
 			t.Errorf("%s: %v, want %v", text, got, want)
+		}
+	}
+	// A list that was complete does not count any more when another file has a trust with a nameless partner.
+	if got := find(t, collect(t, "a", "["+inbound+"]", "b", "["+nameless+"]"), "DOMAIN:CORP.EXAMPLE").is(FlagTrustsKnown); got != no {
+		t.Errorf("after a trust without a name: %v", got)
+	}
+	// A file that ends early, or that has more behind the list, keeps the trusts that were read and
+	// does not say that these are all. The complete file does, also when it is read after it.
+	for text, want := range map[string]answer{
+		"[" + inbound + "," + external[:20]: unknown, "[" + inbound + ",": unknown, "[" + inbound: unknown,
+		"[" + inbound + "] [" + external + "]": unknown, "[" + selective + "," + external[:20]: no,
+	} {
+		c := NewCollector(Limits{})
+		if _, err := c.Read(context.Background(), "trusts.json", strings.NewReader(text)); err == nil {
+			t.Fatalf("%s: no error", text)
+		}
+		if got := find(t, c, "DOMAIN:CORP.EXAMPLE").is(FlagTrustsKnown); got != want || len(c.rels) == 0 && want == unknown {
+			t.Errorf("%s: %v with %d relations, want %v", text, got, len(c.rels), want)
+		}
+		if _, err := c.Read(context.Background(), "trusts.json", strings.NewReader("["+inbound+"]")); err != nil {
+			t.Fatal(err)
+		}
+		if got := find(t, c, "DOMAIN:CORP.EXAMPLE").is(FlagTrustsKnown); (got == yes) != (want == unknown) {
+			t.Errorf("%s: %v after the complete file", text, got)
 		}
 	}
 }

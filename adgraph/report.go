@@ -377,8 +377,10 @@ func (g *Graph) notAssessed() []string {
 	}
 	entries := g.src.left[leftTierZero] > 0 || slices.Contains(rels[RelGenericAll:RelManageCertificates+1], true)
 	pki, binding, mapping, policies, names, certipy := false, false, false, false, true, false
-	computers, unmeasured := 0, 0
-	for _, o := range g.nodes {
+	// How many computers there are and for how many SMB signing is not known. The same for domain
+	// controllers and LDAP, where one setting that is off is enough of an answer.
+	var smb, ldap struct{ all, open int }
+	for i, o := range g.nodes {
 		_, hasBinding := o.Numbers[numBinding]
 		_, hasMapping := o.Numbers[numMapping]
 		pki = pki || o.Kind == KindTemplate || o.Kind == KindCA
@@ -386,16 +388,26 @@ func (g *Graph) notAssessed() []string {
 		names = names && (o.Kind != KindCA || o.is(FlagRequesterSAN) != unknown)
 		certipy = certipy || strings.HasPrefix(o.ID, byTemplate)
 		binding, mapping = binding || hasBinding, mapping || hasMapping
-		if o.Kind == KindComputer && o.is(FlagEnabled) != no {
-			computers++
-			if o.Known&measured == 0 {
-				unmeasured++
+		if o.Kind != KindComputer || !o.usable() {
+			continue
+		}
+		smb.all++
+		if o.is(FlagSMBSigning) == unknown {
+			smb.open++
+		}
+		if g.isDC(int32(i)) || o.Known&(FlagLDAPSigning|FlagLDAPChannelBinding) != 0 { // no other computer has these settings
+			ldap.all++
+			if all(o.is(FlagLDAPSigning), o.is(FlagLDAPChannelBinding)) == unknown {
+				ldap.open++
 			}
 		}
 	}
-	signing := "SMB and LDAP signing: the exports do not show it for any host"
-	if unmeasured < computers {
-		signing = fmt.Sprintf("SMB and LDAP signing: the exports show nothing of it for %d of %d computers", unmeasured, computers)
+	smbSigning, ldapSigning := "SMB signing: the exports do not show it for any host", "LDAP signing and channel binding: the exports do not show them for any domain controller"
+	if smb.open < smb.all {
+		smbSigning = fmt.Sprintf("SMB signing: the exports do not show it for %d of %d computers", smb.open, smb.all)
+	}
+	if ldap.open < ldap.all {
+		ldapSigning = fmt.Sprintf("LDAP signing and channel binding: the exports do not show both for %d of %d domain controllers", ldap.open, ldap.all)
 	}
 	out := []string{}
 	for _, gap := range []struct {
@@ -408,7 +420,8 @@ func (g *Graph) notAssessed() []string {
 		{!rels[RelMember], "memberships: the exports have none, so ways that need a member of two groups, or lead through a group, are missing"},
 		{!rels[RelLocalAdmin] && !rels[RelRemoteDesktop] && !rels[RelDCOM] && !rels[RelPSRemote], "local groups of the hosts: the exports have none"},
 		{!rels[RelSession], "sessions: the exports do not show who is logged on where"},
-		{computers == 0 || unmeasured > 0, signing},
+		{smb.all == 0 || smb.open > 0, smbSigning},
+		{ldap.all == 0 || ldap.open > 0, ldapSigning},
 		{!pki, "certificate services: the exports have no certificate authority and no template"},
 		{pki && (!binding || !mapping), "certificate settings of the domain controllers: the exports do not show how strictly they bind a certificate to an account"},
 		{certipy, "rights to change certificate templates: certipy leaves some of them out, so a template without such a way can still have one"},

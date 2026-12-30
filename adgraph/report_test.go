@@ -321,6 +321,30 @@ func TestCertipyShowsNoPermissionsOfAccounts(t *testing.T) {
 	}
 }
 
+// A scan of SMB alone says nothing about LDAP, and the other way round.
+func TestNotAssessedAfterOneScan(t *testing.T) {
+	for flags, want := range map[Flag][2]bool{
+		FlagEnabled:                              {true, true},
+		FlagSMBSigning:                           {false, true},
+		FlagSMBSigning | FlagLDAPSigning:         {false, true}, // channel binding is still open
+		FlagLDAPSigning | FlagLDAPChannelBinding: {true, false},
+		measured:                                 {false, false},
+	} {
+		l := newLab()
+		for id, name := range map[string]string{"1301": "DC01", "1302": "DC02"} {
+			l.computer(id, name).flag(FlagDC|flags, true)
+		}
+		var got [2]bool
+		for _, text := range surface(t, l.graph(t)).NotAssessed {
+			got[0] = got[0] || strings.HasPrefix(text, "SMB signing: ")
+			got[1] = got[1] || strings.HasPrefix(text, "LDAP signing and channel binding: ")
+		}
+		if got != want {
+			t.Errorf("%b is known: SMB and LDAP are mentioned: %v, want %v", flags, got, want)
+		}
+	}
+}
+
 // TestEmptySurface shows that lists are lists in JSON also when they are empty.
 func TestEmptySurface(t *testing.T) {
 	g, err := NewCollector(Limits{}).Graph(context.Background())
@@ -352,12 +376,27 @@ func TestNotAssessed(t *testing.T) {
 		{"sites", false, func(l lab) { l.named("GPO", KindGPO, "BASELINE@"+corp) }, nil},
 		{"local groups", true, func(l lab) { l.right("513", RelDCOM, "1301") }, nil},
 		{"sessions", true, func(l lab) { l.right("1301", RelSession, "1101") }, nil},
-		{"SMB and LDAP signing: the exports do not show it for any host", true, func(l lab) { l.computer("1301", "FILES01").flag(FlagSMBSigning, true) }, nil},
-		{"SMB and LDAP signing: the exports show nothing of it for 1 of 2 computers", false, func(l lab) {
+		{"SMB signing: the exports do not show it for any host", true, func(l lab) { l.computer("1301", "FILES01").flag(FlagSMBSigning, true) }, nil},
+		{"SMB signing: the exports do not show it for 1 of 2 computers", false, func(l lab) {
 			l.computer("1301", "FILES01").flag(FlagSMBSigning, false)
-			l.computer("1302", "FILES02")
+			l.computer("1302", "FILES02").flag(FlagLDAPSigning, true)
 			l.computer("1303", "OLD").flag(FlagEnabled, false)
-		}, func(l lab) { l.computer("1302", "FILES02").flag(FlagLDAPSigning, true) }},
+		}, func(l lab) { l.computer("1302", "FILES02").flag(FlagSMBSigning, true) }},
+		{"LDAP signing and channel binding: the exports do not show them for any domain controller", true, func(l lab) {
+			l.computer("1301", "DC01").flag(FlagLDAPSigning, false) // an LDAP scan: the host is a domain controller
+		}, nil},
+		{"LDAP signing and channel binding: the exports do not show both for 1 of 2 domain controllers", false, func(l lab) {
+			l.computer("1301", "DC01").flag(FlagDC|FlagSMBSigning|FlagLDAPSigning|FlagLDAPChannelBinding, true)
+			l.computer("1302", "DC02").flag(FlagDC|FlagSMBSigning|FlagLDAPSigning, true)
+			l.computer("1303", "FILES01").flag(FlagSMBSigning, true)
+			l.computer("1304", "OLD").flag(FlagDC, true)
+			l.computer("1304", "OLD").flag(FlagEnabled, false)
+		}, func(l lab) { l.computer("1302", "DC02").flag(FlagLDAPChannelBinding, true) }},
+		{"LDAP signing and channel binding: the exports do not show both for 1 of 2 domain controllers", false, func(l lab) {
+			l.computer("1301", "DC01").flag(FlagLDAPSigning|FlagLDAPChannelBinding, true)
+			l.computer("1302", "DC02").flag(FlagSMBSigning, true) // only its group shows what it is
+			l.member("1302", "516")
+		}, func(l lab) { l.computer("1302", "DC02").flag(FlagLDAPSigning|FlagLDAPChannelBinding, true) }},
 		{"certificate services", true, ca, nil},
 		{"ESC12, ESC14 and ESC17", false, ca, nil},
 		{"memberships", false, func(l lab) { l.rels = nil }, func(l lab) { l.member("512", "544") }},

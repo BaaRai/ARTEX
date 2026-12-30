@@ -46,6 +46,7 @@ type builder struct {
 	rels    []relation         // by rel, to, from
 	members []int32            // the members of node i are rels[members[i]:members[i+1]]
 	edges   []edge
+	sources []Source
 	full    map[string]bool
 	work    int
 }
@@ -53,7 +54,7 @@ type builder struct {
 // Graph computes who can get control of what. It leaves the collector as it is.
 func (c *Collector) Graph(ctx context.Context) (*Graph, error) {
 	b := c.link()
-	b.ctx, b.work, b.full = ctx, c.lim.Work, maps.Clone(c.full)
+	b.ctx, b.work, b.full, b.sources = ctx, c.lim.Work, maps.Clone(c.full), c.Sources
 	b.implicitMembers()
 	b.sort()
 	for _, step := range []func(){
@@ -108,6 +109,16 @@ func (c *Collector) link() *builder {
 		if to := refs.meant(o.ID); to >= 0 {
 			place[i] = place[to]
 			b.nodes[place[i]].complete(o, &scanned[place[i]])
+		}
+	}
+	if c.full[fullObjects] || c.full[fullRelations] { // what is missing can be a trust or a template
+		for _, o := range b.nodes {
+			switch o.Kind {
+			case KindDomain:
+				o.trustsKnown(false)
+			case KindCA:
+				o.flag(FlagMoreTemplates, true)
+			}
 		}
 	}
 	for _, r := range c.rels {
@@ -275,7 +286,9 @@ func isReference(id string) bool {
 const measured = FlagSMBSigning | FlagLDAPSigning | FlagLDAPChannelBinding
 
 // complete adds what another export says about the same object. Of two scans, the one that
-// does not find a setting required counts: see weaker.
+// does not find a setting required counts: see weaker. Of two lists of trusts, the one that
+// leaves something open does: see trustsKnown. Of the templates or the permissions of a CA, it is
+// the one that has all of them.
 func (o *Object) complete(other *Object, scanned *Flag) {
 	if o.Kind == KindUnknown {
 		o.Kind = other.Kind
@@ -289,10 +302,10 @@ func (o *Object) complete(other *Object, scanned *Flag) {
 	}
 	take := other.Known &^ (o.Known&^measured | *scanned)
 	o.Set = o.Set&^take | other.Set&take
-	o.Set &^= other.Known & *scanned &^ other.Set
+	o.Set &^= other.Known & (*scanned | FlagTrustsKnown | FlagMoreTemplates) &^ other.Set
 	o.Known |= take
 	*scanned |= other.Known & measured
-	o.Set |= other.Set & (FlagWebHTTP | FlagWebHTTPSUnbound) // a scan that did not reach the CA says no
+	o.Set |= other.Set & (FlagWebHTTP | FlagWebHTTPSUnbound | FlagPermissionsKnown) // a scan that did not reach the CA says no, and so does a part of a list
 	o.Numbers, o.Lists = maps.Clone(o.Numbers), maps.Clone(o.Lists)
 	for key, n := range other.Numbers {
 		if _, ok := o.Numbers[key]; !ok {
@@ -486,9 +499,11 @@ func (b *builder) implicitMembers() {
 	}
 	b.logons(accounts, slices.Sorted(maps.Keys(domains)), member)
 	shown := map[string]bool{} // forests where the exports show the trusts of every domain
-	for domain, i := range b.domains {
-		all, seen := shown[b.forest(domain)]
-		shown[b.forest(domain)] = b.nodes[i].has(FlagTrustsKnown) && (all || !seen)
+	for _, o := range b.nodes {
+		if o.Kind == KindDomain { // two can have one name
+			all, seen := shown[b.forest(o.Name)]
+			shown[b.forest(o.Name)] = o.has(FlagTrustsKnown) && (all || !seen)
+		}
 	}
 	b.showsIn, b.showsTo = maps.Clone(shown), maps.Clone(shown)
 	for pair := range b.letsAll { // a forest that is not shown can have more domains than those that are known
@@ -638,10 +653,7 @@ func (b *builder) circle(top []int32) *circle {
 	for _, i := range top {
 		if b.isEveryone(i) {
 			c.broad, c.holds = append(c.broad, i), map[string]answer{}
-		}
-	}
-	for _, i := range top {
-		if i >= 0 && b.contains(c, i) != yes {
+		} else if i >= 0 { // also what those hold: a group can have members of another domain
 			others = append(others, i)
 		}
 	}
@@ -738,32 +750,56 @@ func (b *builder) both(c *circle, others []int32) (sure, maybe []int32) {
 	return sure, maybe
 }
 
-// covers tells whether a principal is in the circle, or a group whose members all are.
+// covers tells whether a principal is in the circle, or a group whose members all are. Nobody
+// is known to be in a group without members, or in groups that have only each other, such as
+// the two nodes that name leaves for one group: every group in it has to lead into the circle.
 func (b *builder) covers(c *circle, i int32) bool {
-	members := func(i int32) []relation {
-		if int(i)+1 >= len(b.members) {
-			return nil
-		}
-		return b.rels[b.members[i]:b.members[i+1]]
-	}
-	// Nobody is known to be in a group without members, or with only its own other node: see name.
-	alone := func(i int32) bool {
-		r := role(b.nodes[i].ID)
-		other := func(m relation) bool { return r == "" || role(b.nodes[m.from].ID) != r }
-		return !slices.ContainsFunc(members(i), func(m relation) bool { return other(m) || slices.ContainsFunc(members(m.from), other) })
-	}
-	if in := b.contains(c, i) == yes; in || alone(i) {
+	if in := b.contains(c, i) == yes; in || len(b.membersOf(i)) == 0 {
 		return in
 	}
-	all := true
+	open, empty := map[int32]bool{}, false // open: groups that are not known to lead there
 	b.walkMembers([]int32{i}, func(i int32) bool {
-		if !all || b.contains(c, i) == yes {
+		if empty || b.contains(c, i) == yes {
 			return false
 		}
-		all = !alone(i)
-		return all
+		open[i], empty = true, len(b.membersOf(i)) == 0
+		return !empty
 	})
-	return all
+	if empty {
+		return false
+	}
+	var next []int32
+	within := map[int32][]int32{} // the open groups that an open group is in
+	for group := range open {
+		leads := false
+		for _, m := range b.membersOf(group) {
+			if open[m.from] {
+				within[m.from] = append(within[m.from], group)
+			} else {
+				leads = true
+			}
+		}
+		if leads {
+			next = append(next, group)
+		}
+	}
+	for len(next) > 0 {
+		group := next[len(next)-1]
+		next = next[:len(next)-1]
+		if open[group] {
+			delete(open, group)
+			next = append(next, within[group]...)
+		}
+	}
+	return len(open) == 0
+}
+
+// membersOf gives the memberships in a group. A group that was made later has none.
+func (b *builder) membersOf(i int32) []relation {
+	if int(i)+1 >= len(b.members) {
+		return nil
+	}
+	return b.rels[b.members[i]:b.members[i+1]]
 }
 
 // walkMembers visits principals and, where visit says so, their members, each one once.
@@ -783,10 +819,10 @@ func (b *builder) walkMembers(top []int32, visit func(i int32) bool) {
 			continue
 		}
 		seen[i/64] |= 1 << (i % 64)
-		if !visit(i) || int(i)+1 >= len(b.members) { // a group that was made later has no members
+		if !visit(i) {
 			continue
 		}
-		members := b.rels[b.members[i]:b.members[i+1]]
+		members := b.membersOf(i)
 		if !b.spend(1 + len(members)) {
 			return
 		}

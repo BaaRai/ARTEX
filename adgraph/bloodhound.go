@@ -247,7 +247,10 @@ func (b *bloodhound) record(raw json.RawMessage) {
 	case KindRootCA, KindAIACA:
 		o.list(listThumbprints, p.text("certthumbprint"))
 	case KindNTAuth:
-		o.list(listThumbprints, p.texts("certthumbprints")...)
+		// With only a part of them, a CA would look as if it is not trusted.
+		if prints, whole := p.list("certthumbprints"); whole && len(prints) <= maxList {
+			o.list(listThumbprints, prints...)
+		}
 	case KindPolicy:
 		o.list(listPolicies, cmp.Or(p.text("certtemplateoid"), p.text("oid")))
 		// A policy without a link has a reference without an identifier.
@@ -276,23 +279,27 @@ func bhTrue(o *Object, p props, key string, f Flag) {
 func bhIsList(raw json.RawMessage) bool { return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) }
 
 // each hands out the objects of a list one by one, so that a long list needs no more memory
-// than the export itself. It ends early with the context; data reports that.
-func (b *bloodhound) each(list json.RawMessage, use func(props)) {
+// than the export itself. It ends early with the context; data reports that. It gives false
+// when it left an entry out: such a list does not show that something is missing.
+func (b *bloodhound) each(list json.RawMessage, use func(props)) (whole bool) {
 	dec := json.NewDecoder(bytes.NewReader(list))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
-		return
+		return true
 	}
+	whole = true
 	for dec.More() && b.ctx.Err() == nil {
 		var raw json.RawMessage
 		if dec.Decode(&raw) != nil {
-			return
+			return false
 		}
 		if item := readProps(raw); item != nil {
 			use(item)
 		} else {
 			b.c.leave(leftBadID)
+			whole = false
 		}
 	}
+	return whole
 }
 
 // named gives the ID of an object that a record refers to. The type in the reference counts
@@ -310,8 +317,14 @@ func (b *bloodhound) ref(p props, domain string) string {
 	return b.named(objectID(p.text("ObjectIdentifier"), domain), bhRefKinds[strings.ToLower(p.text("ObjectType"))])
 }
 
-func (b *bloodhound) refs(list json.RawMessage, domain string, use func(id string)) {
-	b.each(list, func(p props) { use(b.ref(p, domain)) })
+func (b *bloodhound) refs(list json.RawMessage, domain string, use func(id string)) (whole bool) {
+	whole = true
+	each := b.each(list, func(p props) {
+		id := b.ref(p, domain)
+		whole = whole && id != ""
+		use(id)
+	})
+	return whole && each
 }
 
 // bhCollected gives the result of a remote query. It is empty when the query failed.
@@ -324,12 +337,14 @@ func bhCollected(raw json.RawMessage) props {
 }
 
 // rights reads permission entries; take says which ones count, and as what. An entry for OWNER
-// RIGHTS limits the owner to what it grants, so the owner holds just that.
-func (b *bloodhound) rights(o *Object, list json.RawMessage, take func(Rel) (Rel, bool)) {
-	owner := ""
+// RIGHTS limits the owner to what it grants, so the owner holds just that. It gives false when it
+// is not known who all of the holders are.
+func (b *bloodhound) rights(o *Object, list json.RawMessage, take func(Rel) (Rel, bool)) (whole bool) {
+	owner, named := "", true
 	var granted [relCount]bool // to OWNER RIGHTS
-	b.each(list, func(ace props) {
+	each := b.each(list, func(ace props) {
 		principal := objectID(ace.text("PrincipalSID"), o.Domain)
+		named = named && principal != ""
 		inherited := ace.truth("IsInherited") == yes
 		right, ok := relByName(ace.text("RightName"))
 		if role(principal) == sidOwnerRights || ace.truth("IsPermissionForOwnerRightsSid") == yes {
@@ -367,6 +382,7 @@ func (b *bloodhound) rights(o *Object, list json.RawMessage, take func(Rel) (Rel
 			b.c.relate(owner, right, o.ID)
 		}
 	}
+	return each && named
 }
 
 // place reads where an object is and which policies are linked to it. Old collectors name
@@ -535,10 +551,11 @@ func (b *bloodhound) desktopLogon(rights json.RawMessage) bool {
 		if right.text("Privilege") != "SeRemoteInteractiveLogonRight" || right.truth("Collected") != yes {
 			return
 		}
-		possible = false
-		b.each(right["Results"], func(holder props) {
+		possible = !bhIsList(right["Results"])
+		whole := b.each(right["Results"], func(holder props) {
 			possible = possible || bhRID(holder.text("ObjectIdentifier")) != "544"
 		})
+		possible = possible || !whole
 	})
 	return possible
 }
@@ -559,10 +576,12 @@ func (b *bloodhound) domain(o *Object, rec, p props) {
 	if v, ok := p.number("pwdproperties"); ok {
 		o.flag(FlagReversiblePasswords, v&0x10 != 0) // DOMAIN_PASSWORD_STORE_CLEARTEXT
 	}
-	if string(bytes.Join(bytes.Fields(rec["Trusts"]), nil)) == "[]" {
+	if p.truth("collected") != no && string(bytes.Join(bytes.Fields(rec["Trusts"]), nil)) == "[]" {
 		b.alone = append(b.alone, o)
 	}
-	b.each(rec["Trusts"], func(trust props) { b.trust(o, trust) })
+	if !b.each(rec["Trusts"], func(trust props) { b.trust(o, trust) }) {
+		o.trustsKnown(false)
+	}
 }
 
 // trust reads a trust as o sees it. The numbers are those of old collectors; newer ones
@@ -578,7 +597,7 @@ func (b *bloodhound) trust(o *Object, trust props) {
 	if t := b.c.object(other, KindUnknown); t.Name == "" {
 		t.Name, t.Domain = name, name
 	}
-	attributes, _ := trust.number("TrustAttributes")
+	attributes, shown := trust.number("TrustAttributes")
 	oneOf := func(key string, values ...string) bool {
 		return slices.Contains(values, strings.ToLower(trust.text(key)))
 	}
@@ -594,7 +613,7 @@ func (b *bloodhound) trust(o *Object, trust props) {
 		b.c.relate(o.ID, rel, other)
 	}
 	// 0x10 is selective authentication, which the trusting domain decides for itself.
-	known := name != "" && (trusted || trusting || oneOf("TrustDirection", "disabled", "0"))
+	known := name != "" && (shown || !trust.has("TrustAttributes")) && (trusted || trusting || oneOf("TrustDirection", "disabled", "0"))
 	o.trustsKnown(known && !(trusting && attributes&0x10 != 0))
 	if trusting && attributes&0x10 == 0 {
 		b.c.relate(other, rel, o.ID)
@@ -619,15 +638,15 @@ func bhTemplate(o *Object, p props) {
 	p.setFlag(o, "authenticationenabled", FlagLogonEKU)
 	o.answer(FlagSubjectUPN, anyOf(p.truth("subjectaltrequireupn"), p.truth("subjectaltrequirespn")))
 	o.answer(FlagSubjectDNS, anyOf(p.truth("subjectaltrequiredns"), p.truth("subjectaltrequiredomaindns")))
-	if usages := p.texts("effectiveekus"); usages != nil { // an empty list allows every usage
-		every := len(usages) == 0 || slices.Contains(usages, bhAnyPurpose)
-		o.flag(FlagAnyPurpose, every)
-		o.flag(FlagAgentEKU, slices.Contains(usages, bhEnrollmentAgent))
-		o.flag(FlagSchannelEKU, every || slices.Contains(usages, bhClientAuth))
+	if usages, whole := p.list("effectiveekus"); usages != nil { // an empty list allows every usage
+		every := len(usages) == 0 && whole || slices.Contains(usages, bhAnyPurpose)
+		o.answer(FlagAnyPurpose, found(every, whole))
+		o.answer(FlagAgentEKU, found(slices.Contains(usages, bhEnrollmentAgent), whole))
+		o.answer(FlagSchannelEKU, found(every || slices.Contains(usages, bhClientAuth), whole))
 	}
 	p.setFlag(o, "schannelauthenticationenabled", FlagSchannelEKU) // files before 2024-09 do not have it
-	if needed := p.texts("applicationpolicies"); needed != nil {
-		o.flag(FlagAgentSignature, slices.Contains(needed, bhEnrollmentAgent))
+	if needed, whole := p.list("applicationpolicies"); needed != nil {
+		o.answer(FlagAgentSignature, found(slices.Contains(needed, bhEnrollmentAgent), whole))
 	}
 	p.setNumber(o, "schemaversion", numSchema)
 	p.setNumber(o, "authorizedsignatures", numSignatures)
@@ -640,51 +659,59 @@ var bhCARights = map[Rel]Rel{
 	RelEnroll: RelDirectoryEnroll, RelManageCA: RelDirectoryManageCA, RelManageCertificates: RelDirectoryManageCertificates,
 }
 
-// authority reads a CA. It reports whether the CA itself was asked for its permissions:
-// then those in the directory do not say who may enroll or manage.
+// authority reads a CA. It reports whether the CA itself gave all of its permissions: then
+// those in the directory do not say who may enroll or manage.
 func (b *bloodhound) authority(o *Object, rec, p props) bool {
 	bhSet(&o.Host, upper(p.text("dnshostname"), maxName))
 	o.list(listThumbprints, p.text("certthumbprint"))
-	o.list(listChain, p.texts("certchain")...)
+	chain, whole := p.list("certchain")
+	if !whole { // what is left can end with another CA than the root
+		chain = chain[:min(1, len(chain))]
+	}
+	o.list(listChain, chain...)
 	if host := rec.text("HostingComputer"); host != "" {
 		b.c.relate(b.named(sidID(host, o.Domain), KindComputer), RelHostsCA, o.ID)
 	}
-	if bhIsList(rec["EnabledCertTemplates"]) {
-		o.flag(FlagMoreTemplates, false)
-	}
-	b.refs(rec["EnabledCertTemplates"], o.Domain, func(id string) {
+	whole = b.refs(rec["EnabledCertTemplates"], o.Domain, func(id string) {
 		if id != "" {
 			b.c.object(id, KindUnknown).flag(FlagEnabledTemplate, true)
 		}
 		b.c.relate(o.ID, RelPublishes, id)
 	})
+	// The collector writes down the names for which it found no object. A complete export knows better.
+	whole = whole && !p.filled("unresolvedpublishedtemplates")
+	if bhIsList(rec["EnabledCertTemplates"]) && (whole || o.is(FlagMoreTemplates) == unknown) {
+		o.flag(FlagMoreTemplates, !whole)
+	}
 	b.webEnrollment(o, rec["HttpEnrollmentEndpoints"])
 
 	registry := readProps(rec["CARegistryData"])
 	bhCollected(registry["IsUserSpecifiesSanEnabled"]).setFlag(o, "Value", FlagRequesterSAN)
 	bhCollected(registry["RPCEncryptionEnforced"]).setFlag(o, "Value", FlagRPCEncryption)
-	if disabled := bhCollected(registry["DisabledExtensions"]).texts("Data"); disabled != nil {
-		o.flag(FlagNoSIDExtensionCA, slices.Contains(disabled, bhSIDExtension))
+	if disabled, whole := bhCollected(registry["DisabledExtensions"]).list("Data"); disabled != nil {
+		o.answer(FlagNoSIDExtensionCA, found(slices.Contains(disabled, bhSIDExtension), whole))
 	}
 	if agents := bhCollected(registry["EnrollmentAgentRestrictions"])["Restrictions"]; bhIsList(agents) {
 		limited := false
-		b.each(agents, func(props) { limited = true })
-		o.flag(FlagAgentRestrictions, limited)
+		whole := b.each(agents, func(props) { limited = true })
+		o.flag(FlagAgentRestrictions, limited || !whole)
 	}
 	security := bhCollected(registry["CASecurity"])["Data"]
 	if !bhIsList(security) {
 		return false
 	}
-	o.flag(FlagPermissionsKnown, true)
-	b.rights(o, security, func(right Rel) (Rel, bool) { return right, bhCARights[right] != 0 })
-	return true
+	whole = b.rights(o, security, func(right Rel) (Rel, bool) { return right, bhCARights[right] != 0 })
+	if whole || o.is(FlagPermissionsKnown) == unknown {
+		o.flag(FlagPermissionsKnown, whole)
+	}
+	return whole
 }
 
 // webEnrollment sums up all addresses of a CA. One that could not be asked leaves the
 // answer open, unless another one gives it.
 func (b *bloodhound) webEnrollment(o *Object, endpoints json.RawMessage) {
 	var plain, unbound []answer
-	b.each(endpoints, func(endpoint props) {
+	whole := b.each(endpoints, func(endpoint props) {
 		var result props
 		if endpoint.truth("Collected") != no {
 			result = readProps(endpoint["Result"])
@@ -692,6 +719,9 @@ func (b *bloodhound) webEnrollment(o *Object, endpoints json.RawMessage) {
 		plain = append(plain, result.truth("ADCSWebEnrollmentHTTP"))
 		unbound = append(unbound, all(result.truth("ADCSWebEnrollmentHTTPS"), -result.truth("ADCSWebEnrollmentEPA")))
 	})
+	if !whole {
+		plain, unbound = append(plain, unknown), append(unbound, unknown)
+	}
 	if len(plain) > 0 {
 		o.answer(FlagWebHTTP, anyOf(plain...))
 		o.answer(FlagWebHTTPSUnbound, anyOf(unbound...))

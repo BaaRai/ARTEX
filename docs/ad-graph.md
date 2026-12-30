@@ -134,8 +134,9 @@ differs, or the name of a host, is not recognized: save the account as
   groups have by design. It counts every reading, also of the same file again.
 - `cut` appears when a limit was reached. Then ways can be missing.
 
-A result has at most 24,000 bytes. When `result_shortened` is set, lists are
-shorter and the totals still count everything; ask `ad_attack_paths` for the rest.
+A result has at most 24,000 bytes. When `result_shortened` is set, lists or
+the text of an error are shorter and the totals still count everything; ask
+`ad_attack_paths` for the rest.
 
 ## Queries of `ad_attack_paths`
 
@@ -240,9 +241,10 @@ newest summary has no lead.
   one.
 - Sessions, local groups and user rights of hosts are there only if they were
   collected, and the account that collected sees only what it may read.
-- SMB and LDAP signing of a host is known only from a scan or from BloodHound. An
-  unknown setting is never shown as a weak one: `not_assessed` says for how many
-  computers it is unknown.
+- SMB signing of a host, and LDAP signing and channel binding of a domain controller,
+  are known only from a scan or from BloodHound. An unknown setting is never shown as
+  a weak one: `not_assessed` says for how many computers and domain controllers it is
+  unknown.
 - Policies that are linked to a site, and security and WMI filters, are not
   evaluated. A disabled policy counts, because who may edit it can turn it on.
 - An SID in the history of an account is a conditional way over a trust between two

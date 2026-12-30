@@ -34,7 +34,7 @@ type certipy struct {
 	records map[string][]json.RawMessage
 	size    int64
 	domain  string
-	some    bool              // the option -vulnerable left out the other templates
+	some    bool              // templates are missing, by the option -vulnerable or because they could not be read
 	only    string            // the name of the CA, when the file has one
 	local   map[string]string // the roles of built-in groups by their name in the language of the directory
 	weighed int               // objects at the last look at the limit for names
@@ -52,6 +52,7 @@ func (p *certipy) section(j *jsonReader, key string) error {
 		}
 		if len(raw) > certipyRecord {
 			p.src.Skipped++
+			p.some = p.some || key == certipyTemplates
 			return nil
 		}
 		// Real exports have a few MiB at most.
@@ -61,6 +62,7 @@ func (p *certipy) section(j *jsonReader, key string) error {
 		p.records[key] = append(p.records[key], raw)
 		return nil
 	})
+	p.some = p.some || err != nil && key == certipyTemplates
 	return err
 }
 
@@ -79,7 +81,7 @@ func (p *certipy) entries(section string) iter.Seq[props] {
 }
 
 func (p *certipy) finish() error {
-	p.domain, p.some, p.local = p.findDomain(), p.filtered(), p.language()
+	p.domain, p.some, p.local = p.findDomain(), p.some || p.filtered(), p.language()
 	if cas := p.records[certipyCAs]; len(cas) == 1 {
 		p.only = readProps(cas[0]).text("CA Name")
 	}
@@ -130,15 +132,17 @@ func (p *certipy) weigh() error {
 	return p.c.weigh(p.c.lim.TextBytes)
 }
 
-// filtered tells whether every template has a finding. The file does not say that the others were
-// left out, and without them it looks as if the CAs published nothing else.
+// filtered tells whether every template has a finding, or one cannot be read. The file does not say
+// that the others were left out, and without them it looks as if the CAs published nothing else.
 func (p *certipy) filtered() bool {
+	all := true
 	for r := range p.entries(certipyTemplates) {
-		if !r.has("[!] Vulnerabilities") {
-			return false
+		if upper(r.text("Template Name"), maxName) == "" {
+			return true
 		}
+		all = all && r.has("[!] Vulnerabilities")
 	}
-	return true
+	return all
 }
 
 // findDomain gives one domain for the whole file, because CAs, templates and policies all lie
@@ -263,9 +267,9 @@ func (p *certipy) authority(r props) string {
 
 	// An empty list is not written. It is empty only when the policy module could be read.
 	policy := r.text("Active Policy")
-	disabled, known := certipyList(r, "Disabled Extensions", policy != "" && policy != certipyUnknown)
+	disabled, whole, known := certipyList(r, "Disabled Extensions", policy != "" && policy != certipyUnknown)
 	if known && !containsFold(disabled, certipyUnknown) {
-		o.flag(FlagNoSIDExtensionCA, containsFold(disabled, bhSIDExtension))
+		o.answer(FlagNoSIDExtensionCA, found(containsFold(disabled, bhSIDExtension), whole))
 	}
 	// Without this key they may be missing, not readable, or the version is older.
 	if readProps(r["Enrollment Agent Restrictions"]) != nil {
@@ -273,8 +277,16 @@ func (p *certipy) authority(r props) string {
 	}
 	// Permissions without access rights: only administrators had some, and they were hidden.
 	if perms := readProps(r["Permissions"]); perms != nil {
-		if raw, there := perms["Access Rights"]; !there || readProps(raw) != nil {
-			o.flag(FlagPermissionsKnown, true)
+		raw, there := perms["Access Rights"]
+		rights, whole := readProps(raw), true
+		for key := range rights {
+			if certipyRights[certipyCAs][key] == RelEnroll {
+				_, all := rights.list(key)
+				whole = whole && all
+			}
+		}
+		if (!there || rights != nil) && (whole || o.is(FlagPermissionsKnown) == unknown) {
+			o.flag(FlagPermissionsKnown, whole)
 		}
 	}
 
@@ -308,15 +320,15 @@ func certipyState(o *Object, f Flag, r props, key, on, off string) {
 	}
 }
 
-// certipyList gives a list, and whether the export says what is in it. Empty lists are not
-// written; absent tells whether the missing key means one here.
-func certipyList(r props, key string, absent bool) (values []string, known bool) {
+// certipyList gives a list, whether that is all of it, and whether the export says what is in it.
+// Empty lists are not written; absent tells whether the missing key means one here.
+func certipyList(r props, key string, absent bool) (values []string, whole, known bool) {
 	raw, there := r[key]
 	if !there {
-		return nil, absent
+		return nil, true, absent
 	}
-	values = r.texts(key)
-	return values, len(values) > 0 || string(raw) == "[]"
+	values, whole = r.list(key)
+	return values, whole, len(values) > 0 || string(raw) == "[]"
 }
 
 func (p *certipy) template(r props, oids map[string]string) string {
@@ -335,33 +347,32 @@ func (p *certipy) template(r props, oids map[string]string) string {
 	r.setNumber(o, "Authorized Signatures Required", numSignatures)
 
 	// "Enrollment Agent" is also true for any purpose, so the usages themselves decide.
-	if ekus, known := certipyList(r, "Extended Key Usage", r.truth("Any Purpose") == yes); known {
-		o.flag(FlagAgentEKU, certipyAgent(ekus))
-		o.flag(FlagSchannelEKU, len(ekus) == 0 ||
+	if ekus, whole, known := certipyList(r, "Extended Key Usage", r.truth("Any Purpose") == yes); known {
+		o.answer(FlagAgentEKU, found(certipyAgent(ekus), whole))
+		o.answer(FlagSchannelEKU, found(len(ekus) == 0 ||
 			containsFold(ekus, "Client Authentication") || containsFold(ekus, bhClientAuth) ||
-			containsFold(ekus, "Any Purpose") || containsFold(ekus, bhAnyPurpose))
+			containsFold(ekus, "Any Purpose") || containsFold(ekus, bhAnyPurpose), whole))
 	}
 	// Version 5 leaves out flags with the value 0 and policies that are not there. Version 4
 	// writes None for the first and never tells about the second.
 	v5 := r.has(certipySchema)
-	if flags, known := certipyList(r, "Enrollment Flag", v5); known {
-		o.flag(FlagNoSIDExtension, certipyBit(flags, 0x80000, "NoSecurityExtension"))
+	if flags, whole, known := certipyList(r, "Enrollment Flag", v5); known {
+		o.answer(FlagNoSIDExtension, found(certipyBit(flags, 0x80000, "NoSecurityExtension"), whole))
 	}
-	if flags, known := certipyList(r, "Certificate Name Flag", v5); known {
-		o.flag(FlagSubjectUPN, certipyBit(flags, 0x2000000, "SubjectAltRequireUpn") || certipyBit(flags, 0x800000, "SubjectAltRequireSpn"))
-		o.flag(FlagSubjectDNS, certipyBit(flags, 0x8000000, "SubjectAltRequireDns") || certipyBit(flags, 0x400000, "SubjectAltRequireDomainDns"))
+	if flags, whole, known := certipyList(r, "Certificate Name Flag", v5); known {
+		o.answer(FlagSubjectUPN, found(certipyBit(flags, 0x2000000, "SubjectAltRequireUpn") || certipyBit(flags, 0x800000, "SubjectAltRequireSpn"), whole))
+		o.answer(FlagSubjectDNS, found(certipyBit(flags, 0x8000000, "SubjectAltRequireDns") || certipyBit(flags, 0x400000, "SubjectAltRequireDomainDns"), whole))
 	}
-	if policies, known := certipyList(r, "RA Application Policies", v5); known {
-		o.flag(FlagAgentSignature, certipyAgent(certipySigners(policies)))
+	if policies, whole, known := certipyList(r, "RA Application Policies", v5); known {
+		o.answer(FlagAgentSignature, found(certipyAgent(certipySigners(policies)), whole))
 	}
 
-	policies, _ := certipyList(r, "Issuance Policies", false)
+	policies := r.texts("Issuance Policies")
 	certipyKeep(o, listPolicies, policies)
 	if len(policies) == 1 {
 		oids[name] = upper(policies[0], maxName)
 	}
-	groups, _ := certipyList(r, "Linked Groups", false)
-	certipyKeep(o, listLinkedGroups, groups)
+	certipyKeep(o, listLinkedGroups, r.texts("Linked Groups"))
 
 	cas := r.texts(certipyCAs)
 	if !r.has(certipyCAs) && r.truth("Enabled") == yes { // version 4.0.0 does not say by which CA

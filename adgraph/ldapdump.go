@@ -18,13 +18,14 @@ import (
 // ldapDump reads the JSON files of ldapdomaindump: a list of directory entries, each with a
 // dn and its attributes. With --grouped-json the list has groups of such entries.
 type ldapDump struct {
-	c   *Collector
-	j   *jsonReader
-	src *Source
+	c      *Collector
+	j      *jsonReader
+	src    *Source
+	trusts map[*Object]bool // domains with a trust that leaves nothing open
 }
 
 func (c *Collector) readLDAPDump(j *jsonReader, src *Source) error {
-	d := &ldapDump{c: c, j: j, src: src}
+	d := &ldapDump{c: c, j: j, src: src, trusts: map[*Object]bool{}}
 	empty := true
 	if _, err := j.array(func() error {
 		empty = false
@@ -37,6 +38,12 @@ func (c *Collector) readLDAPDump(j *jsonReader, src *Source) error {
 	}
 	if src.Format == "" {
 		return unknownFormat
+	}
+	if err := j.end(); err != nil {
+		return err
+	}
+	for o := range d.trusts { // a file that ends early can have had more, and an entry that was left out can be one
+		o.trustsKnown(src.Skipped == 0)
 	}
 	return nil
 }
@@ -459,7 +466,11 @@ func (e *ldapEntry) trust() bool {
 	if attributes&trustForest != 0 {
 		rel = RelForestTrust
 	}
-	dumped.trustsKnown(name != "" && shown && !(direction&trustOutbound != 0 && attributes&trustSelective != 0))
+	if name != "" && shown && known && !(direction&trustOutbound != 0 && attributes&trustSelective != 0) {
+		e.trusts[dumped] = true
+	} else {
+		dumped.trustsKnown(false)
+	}
 	if direction&trustInbound != 0 {
 		e.c.relate(here, rel, partner)
 	}

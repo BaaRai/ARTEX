@@ -351,6 +351,7 @@ func TestPKIEnrollmentRights(t *testing.T) {
 
 // Enrollment needs a right at the template and one at the CA, which can come from two groups.
 func TestPKIPairs(t *testing.T) {
+	const pkiForeign = "S-1-5-21-7-8-9-1101"
 	const through = " > CORP.EXAMPLE | SOUND | CORP-CA"
 	member := func(l *pkiLab, from, to string) { l.relate(from, RelMember, to) }
 	for _, c := range []struct {
@@ -376,6 +377,10 @@ func TestPKIPairs(t *testing.T) {
 		{"everybody at both, and a group", []string{pkiAuth}, []string{pkiAuth, pkiStaff}, nil, []string{"AUTHENTICATED USERS"}},
 		{"everybody at the template, and a member of the group", []string{pkiAuth, pkiAlice}, []string{pkiStaff}, func(l *pkiLab) { member(l, pkiAlice, pkiStaff) }, []string{"STAFF"}},
 		{"everybody at the template, and in the group at the CA", []string{pkiAuth}, []string{pkiStaff}, func(l *pkiLab) { member(l, pkiAuth, pkiStaff) }, []string{"STAFF"}},
+		{"everybody at the CA, and a group with a member of a domain whose trust is not known", []string{pkiForeign}, []string{pkiAuth, pkiStaff}, func(l *pkiLab) {
+			l.named(pkiForeign, KindUser, "XENIA@OTHER.EXAMPLE")
+			member(l, pkiForeign, pkiStaff)
+		}, []string{"XENIA"}},
 		{"nested", []string{pkiStaff}, []string{pkiOther}, func(l *pkiLab) {
 			l.named(pkiCorp+"-1303", KindGroup, "INNER@CORP.EXAMPLE")
 			member(l, pkiCorp+"-1303", pkiStaff)
@@ -1272,6 +1277,23 @@ func TestPKIAgentsWithoutASecondTemplate(t *testing.T) {
 			l.account(pkiCorp+"-1104", KindUser, "CAROL")
 			member(l, pkiCorp+"-1104", pkiStaff)
 		}, []string{"ALICE" + agent + "SECOND"}, []string{"STAFF"}},
+		// Two groups that have only each other show nobody who is in them.
+		{"groups in a circle", []string{pkiStaff}, []string{pkiAlice}, func(l *pkiLab) {
+			member(l, pkiOther, pkiStaff)
+			member(l, pkiStaff, pkiOther)
+		}, nil, []string{"STAFF"}},
+		{"groups in a circle, and a member that has one", []string{pkiStaff}, []string{pkiAlice}, func(l *pkiLab) {
+			member(l, pkiOther, pkiStaff)
+			member(l, pkiStaff, pkiOther)
+			member(l, pkiAlice, pkiOther)
+		}, []string{"ALICE" + agent + "SECOND"}, nil},
+		{"a circle in a group with a member that has one", []string{pkiThird}, []string{pkiAlice}, func(l *pkiLab) {
+			l.named(pkiThird, KindGroup, "OUTER@CORP.EXAMPLE")
+			member(l, pkiAlice, pkiThird)
+			member(l, pkiStaff, pkiThird)
+			member(l, pkiOther, pkiStaff)
+			member(l, pkiStaff, pkiOther)
+		}, []string{"ALICE" + agent + "SECOND"}, []string{"OUTER"}},
 		{"all users and all computers for everybody", []string{pkiAuth}, []string{pkiUsers, pkiCorp + "-515"}, nil,
 			[]string{"DOMAIN USERS" + agent + "SECOND", "DOMAIN COMPUTERS" + agent + "SECOND"}, nil},
 		{"everybody has one", []string{pkiStaff, pkiOther}, []string{pkiAuth}, nil, []string{"STAFF" + agent + "SECOND", "OTHER" + agent + "SECOND"}, nil},
@@ -1539,6 +1561,46 @@ func TestPKIWorkWithManyAgents(t *testing.T) {
 	b.pki()
 	if used := l.lim.Work - b.work; used > 30*agents {
 		t.Errorf("%d steps", used)
+	}
+}
+
+// watched notes the most steps between two looks at the context.
+type watched struct {
+	context.Context
+	b          *builder
+	last, most int
+}
+
+func (w *watched) Err() error {
+	w.most = max(w.most, w.last-w.b.work)
+	w.last = w.b.work
+	return nil
+}
+
+// Many groups, each one in the next, are looked at one by one, and the caller can give up between
+// two of them.
+func TestPKIAgentsEndWithTheirContext(t *testing.T) {
+	l := newPKILab()
+	l.t.flag(FlagAgentEKU, true)
+	l.ca.flag(FlagMoreTemplates, true)
+	l.secondTemplate()
+	l.drop(RelEnroll, pkiSecond)
+	l.relate(pkiAlice, RelEnroll, pkiSecond)
+	const groups = 300
+	last := pkiAlice
+	for i := range groups {
+		id := fmt.Sprintf("%s-%d", pkiCorp, 10_000+i)
+		l.named(id, KindGroup, fmt.Sprintf("GROUP%d@CORP.EXAMPLE", i))
+		l.relate(last, RelMember, id)
+		l.relate(id, RelEnroll, pkiSound)
+		last = id
+	}
+	b := l.builder(context.Background())
+	w := &watched{Context: b.ctx, b: b, last: b.work}
+	b.ctx = w
+	b.pki()
+	if used := l.lim.Work - b.work; used < groups*groups/2 || w.most > 10*groups {
+		t.Errorf("%d steps, %d of them without a look at the context", used, w.most)
 	}
 }
 

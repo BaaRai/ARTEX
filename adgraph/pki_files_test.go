@@ -1,6 +1,7 @@
 package adgraph
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -682,6 +683,149 @@ func TestPKIAgentsInAGroupOfTwoNames(t *testing.T) {
 		got := slices.Sorted(maps.Keys(pkiEdges(t, collect(t, files...), EdgeESC3)))
 		if slices.Sort(tt.want); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// The template for the logon of others can be the one that is missing: the file ends early, or a
+// limit was reached.
+func TestPKIAgentsInAPartOfAnExport(t *testing.T) {
+	f := newCertipyFile()
+	agentFile(f, nil, f.templates[0])
+	whole := f.text()
+	cut := strings.LastIndex(whole, `}}`)
+	for _, tt := range []struct {
+		name, text, full string
+		want             bool
+	}{
+		{"all of it", whole, "", false},
+		{"it ends early", whole[:cut], "", true},
+		{"objects are missing", whole, fullObjects, true},
+		{"relations are missing", whole, fullRelations, true},
+		{"edges are missing", whole, fullEdges, false},
+	} {
+		c := NewCollector(Limits{})
+		if _, err := certipyRead(c, tt.text); (err != nil) != (tt.text != whole) {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if tt.full != "" {
+			c.full[tt.full] = true
+		}
+		edges := pkiEdges(t, c, EdgeESC3)
+		if open, ok := edges[fileESC]; ok != tt.want || ok && open&OpenTemplate == 0 || len(edges) > 1 {
+			t.Errorf("%s: %v", tt.name, edges)
+		}
+	}
+}
+
+// A CA of which one export has a part of the templates and of the permissions, and another one all.
+func TestPKIPartOfAnAuthority(t *testing.T) {
+	part := bloodhoundFile(`{"type":"enterprisecas","version":6}`, `{"ObjectIdentifier":"`+bhGUID+`","Properties":{"name":"CORP-CA@CORP.EXAMPLE","domain":"CORP.EXAMPLE"},
+		"EnabledCertTemplates":[7],"CARegistryData":{"CASecurity":{"Collected":true,"Data":[7]}}}`)
+	for _, files := range [][]string{{"a", part, "b", newCertipyFile().text()}, {"b", newCertipyFile().text(), "a", part}} {
+		b := collect(t, files...).link()
+		if ca := b.nodes[b.index[bhGUID]]; ca.is(FlagMoreTemplates) != no || ca.is(FlagPermissionsKnown) != yes {
+			t.Errorf("%s first: %v and %v", files[0], ca.is(FlagMoreTemplates), ca.is(FlagPermissionsKnown))
+		}
+	}
+}
+
+// A file that ends early, or has a record that cannot be read, does not show every root CA, every
+// CA between or every DC. What is not among those that were read can be one of the others.
+func TestPKIPartsOfFiles(t *testing.T) {
+	authority := func(id, print string) string {
+		return `{"ObjectIdentifier":"` + id + `","Properties":{"name":"R@CORP.EXAMPLE","domain":"CORP.EXAMPLE","certthumbprint":"` + print + `"}}`
+	}
+	dc := func(rid, binding, mapping string) string {
+		return `{"ObjectIdentifier":"` + pkiCorp + rid + `","IsDC":true,"Properties":{"name":"X` + rid[1:] + `.CORP.EXAMPLE","domain":"CORP.EXAMPLE","enabled":true},
+			"DCRegistryData":{"CertificateMappingMethods":{"Collected":true,"Value":` + mapping + `},"StrongCertificateBindingEnforcement":{"Collected":true,"Value":` + binding + `}}}`
+	}
+	const edge, ends = "DOMAIN USERS > CORP.EXAMPLE | SOUND | CORP-CA", "END"
+	never := Open(1 << 31) // no edge
+	for _, tt := range []struct {
+		typ, name string
+		records   []string
+		full      string
+		kind      EdgeKind
+		want      Open
+	}{
+		{"rootcas", "the root is there", []string{authority(bhGUID, "EE01"), authority(bhOther, "BB01")}, "", EdgeESC1, 0},
+		{"rootcas", "another root", []string{authority(bhGUID, "EE01")}, "", EdgeESC1, never},
+		{"rootcas", "the end is missing", []string{authority(bhGUID, "EE01"), ends}, "", EdgeESC1, OpenCATrust},
+		{"rootcas", "one cannot be read", []string{authority(bhGUID, "EE01"), "7"}, "", EdgeESC1, OpenCATrust},
+		{"rootcas", "one has no thumbprint", []string{authority(bhGUID, "EE01"), authority(bhOther, "")}, "", EdgeESC1, OpenCATrust},
+		{"rootcas", "objects are missing", []string{authority(bhGUID, "EE01")}, fullObjects, EdgeESC1, OpenCATrust},
+		{"rootcas", "edges are missing", []string{authority(bhGUID, "EE01")}, fullEdges, EdgeESC1, never},
+		{"aiacas", "it is no CA between", []string{authority(bhGUID, "EE01")}, "", EdgeESC1, never},
+		{"aiacas", "the end of those between is missing", []string{authority(bhGUID, "EE01"), ends}, "", EdgeESC1, OpenCATrust},
+		{"computers", "every DC is strict", []string{dc("-1501", "2", "24")}, "", EdgeESC6, never},
+		{"computers", "a DC that is not", []string{dc("-1501", "2", "24"), dc("-1502", "1", "24")}, "", EdgeESC6, OpenBinding | OpenCAUpdate},
+		{"computers", "the end of the computers is missing", []string{dc("-1501", "2", "24"), ends}, "", EdgeESC6, OpenBinding | OpenCAUpdate},
+		{"computers", "a computer cannot be read", []string{"7", dc("-1501", "2", "24")}, "", EdgeESC6, OpenBinding | OpenCAUpdate},
+		{"computers", "a DC maps by the UPN, and the end is missing", []string{dc("-1501", "2", "28"), ends}, "", EdgeESC10, 0},
+		{"computers", "maybe a DC maps by the UPN", []string{dc("-1501", "2", "24"), ends}, "", EdgeESC10, OpenMapping},
+		{"computers", "no DC maps by the UPN", []string{dc("-1501", "2", "24")}, "", EdgeESC10, never},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newPKILab()
+			want := edge
+			switch tt.typ {
+			case "rootcas":
+				l.object(pkiRoot, KindRootCA).Lists[listThumbprints] = []string{"DD01"}
+			case "aiacas":
+				l.ca.Lists[listChain] = []string{"AA01", "DD01"}
+			case "computers":
+				l.dc.flag(FlagDC, false)
+			}
+			switch tt.kind {
+			case EdgeESC1:
+				l.t.flag(FlagSuppliesSubject, true)
+			case EdgeESC6:
+				l.ca.flag(FlagRequesterSAN, true)
+			case EdgeESC10:
+				l.relate(pkiStaff, RelGenericWrite, pkiBob)
+				want = "STAFF > CORP.EXAMPLE | SOUND | BOB"
+			}
+			if tt.full != "" {
+				l.full[tt.full] = true
+			}
+			text := bloodhoundFile(`{"type":"`+tt.typ+`","version":6}`, tt.records...)
+			text, _, cut := strings.Cut(text, ends)
+			if _, err := l.Read(context.Background(), "a", strings.NewReader(text)); (err != nil) != cut {
+				t.Fatal(err)
+			}
+			got := pkiEdges(t, l.Collector, tt.kind)
+			if open, ok := got[want]; ok != (tt.want != never) || ok && open != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// An export that shows only some of those who may enroll at the CA says nothing against the others.
+func TestPKIPartOfTheEnrollers(t *testing.T) {
+	const users, staff, bob = "DOMAIN USERS > CORP.EXAMPLE | SOUND | CORP-CA", "STAFF > CORP.EXAMPLE | SOUND | CORP-CA", "BOB > CORP.EXAMPLE | SOUND | CORP-CA"
+	enroll := `{"PrincipalSID":"` + pkiStaff + `","RightName":"Enroll"}`
+	for data, want := range map[string][2]map[string]Open{
+		`[` + enroll + `]`:   {{staff: 0}, {}},
+		`[` + enroll + `,7]`: {{staff: 0, users: OpenCASettings}, {bob: OpenCASettings}},
+		`[7]`:                {{staff: OpenCASettings, users: OpenCASettings}, {bob: OpenCASettings}},
+		`[]`:                 {{}, {}},
+	} {
+		l := newPKILab()
+		l.t.flag(FlagSuppliesSubject, true)
+		l.relate(pkiStaff, RelEnroll, pkiSound)
+		l.relate(pkiBob, RelWriteDacl, pkiSound)
+		l.drop(RelEnroll, pkiCA)
+		forget(l.ca, FlagPermissionsKnown)
+		text := bloodhoundFile(`{"type":"enterprisecas","version":6}`, `{"ObjectIdentifier":"`+pkiCA+`","Properties":{"name":"CORP-CA@CORP.EXAMPLE","domain":"CORP.EXAMPLE"},"CARegistryData":{"CASecurity":{"Collected":true,"Data":`+data+`}}}`)
+		if _, err := l.Read(context.Background(), "ca", strings.NewReader(text)); err != nil {
+			t.Fatal(err)
+		}
+		for i, kind := range []EdgeKind{EdgeESC1, EdgeESC4} {
+			if got := pkiEdges(t, l.Collector, kind); !maps.Equal(got, want[i]) {
+				t.Errorf("%s, %s: got %v, want %v", data, kind, got, want[i])
+			}
 		}
 	}
 }

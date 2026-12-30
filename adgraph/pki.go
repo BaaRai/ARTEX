@@ -28,8 +28,7 @@ type authority struct {
 	node    int32
 	domain  int32 // where its certificates are good for a logon
 	forest  string
-	who     []int32 // who may enroll at the CA
-	shown   bool    // and whether an export shows that
+	who     []int32 // who may enroll at the CA, as far as an export shows it
 	trusted terms   // domain controllers take its certificates for a logon
 	enroll  terms   // and who may enroll gets one without an approval of the CA
 }
@@ -48,6 +47,7 @@ type certificates struct {
 	stores    bool // some export has an NTAuth store
 	logon     map[string]map[string]bool
 	roots     map[string]map[string]bool
+	someRoots bool                       // and there can be more
 	between   map[string]map[string]bool // CAs between a root and an enterprise CA
 	computers map[string][]int32         // the groups Domain Computers
 	binding   map[string]answer          // a DC may accept certificates that are not bound to a SID; never a yes
@@ -112,16 +112,15 @@ func (b *builder) pki() {
 			last, enrollers, changes = r.to, b.holders(r.to, templateEnrollment...), p.changes(r.to)
 		}
 		for _, change := range changes {
-			needs := ca.enroll
-			needs.open |= change.open
-			sure, maybe := p.enrollers(ca, change.who)
-			p.grant(sure, ca.domain, EdgeESC4, needs, r.to, ca.node)
-			needs.open |= OpenTrust
-			p.grant(maybe, ca.domain, EdgeESC4, needs, r.to, ca.node)
+			for _, c := range p.enrollers(ca, change.who) {
+				needs := ca.enroll
+				needs.open |= change.open | c.open
+				p.grant(c.who, ca.domain, EdgeESC4, needs, r.to, ca.node)
+			}
 		}
-		sure, maybe := p.enrollers(ca, enrollers)
-		p.offer(ca, r.to, sure, 0)
-		p.offer(ca, r.to, maybe, OpenTrust)
+		for _, c := range p.enrollers(ca, enrollers) {
+			p.offer(ca, r.to, c.who, c.open)
+		}
 	}
 	p.onBehalf()
 	// The last ones: they can be so many that the limit of edges leaves no room for others.
@@ -181,6 +180,7 @@ func (b *builder) certificates() *certificates {
 			p.stores = true
 			thumbprints(p.logon, o)
 		case o.Kind == KindRootCA:
+			p.someRoots = p.someRoots || len(o.Lists[listThumbprints]) == 0
 			thumbprints(p.roots, o)
 		case o.Kind == KindAIACA:
 			thumbprints(p.between, o)
@@ -204,8 +204,20 @@ func (b *builder) certificates() *certificates {
 			controller(domain, unknown, unknown)
 		}
 	}
+	if b.lacks("computers") { // it can be a DC
+		for forest := range p.binding {
+			p.binding[forest], p.mapping[forest] = anyOf(p.binding[forest], unknown), anyOf(p.mapping[forest], unknown)
+		}
+	}
+	p.someRoots = p.someRoots || b.lacks("rootcas") || b.lacks("aiacas")
 	p.renamers = b.renamers()
 	return p
+}
+
+// lacks tells whether an object of a type of BloodHound file can be missing: a file ended early or
+// has a record that could not be read, or there were too many objects.
+func (b *builder) lacks(typ string) bool {
+	return b.full[fullObjects] || slices.ContainsFunc(b.sources, func(s Source) bool { return s.Kind == typ && (s.Partial || s.Skipped > 0) })
 }
 
 // setting tells whether a number that is not negative fits. A registry value that is absent
@@ -309,12 +321,8 @@ func (p *certificates) authority(i int32, templates []relation) *authority {
 	}
 	ca.domain, ca.forest = p.domain(domain), p.forest(domain)
 	ca.trusted = terms{}.with(p.inStore(ca), OpenCATrust).with(p.chained(ca), OpenCATrust).with(p.hosted(i), 0)
-	issuing := ca.trusted.with(ca.issues(), 0)
-	ca.enroll = issuing
+	ca.enroll = ca.trusted.with(ca.issues(), 0)
 	ca.who = p.holders(i, RelEnroll)
-	if ca.shown = len(ca.who) > 0 || ca.has(FlagPermissionsKnown); !ca.shown {
-		ca.enroll.open |= OpenCASettings
-	}
 
 	for _, c := range p.writers(i) {
 		p.grant(c.who, i, EdgeESC5, terms{open: c.open})
@@ -324,12 +332,12 @@ func (p *certificates) authority(i int32, templates []relation) *authority {
 	p.grant([]int32{i}, ca.domain, EdgeGoldenCert, ca.trusted)
 	// Who may enroll is not looked at: the logon can be that of a domain controller, and the
 	// rights of tier zero are not kept.
-	relayed := issuing.with(usable, OpenTemplate)
+	relayed := ca.enroll.with(usable, OpenTemplate)
 	p.grant([]int32{p.network()}, ca.domain, EdgeESC8, relayed.with(anyOf(ca.is(FlagWebHTTP), ca.is(FlagWebHTTPSUnbound)), OpenCASettings), i)
 	p.grant([]int32{p.network()}, ca.domain, EdgeESC11, relayed.with(-ca.is(FlagRPCEncryption), OpenCASettings), i)
 
 	// Nor here: it is the other account that has to be allowed to enroll.
-	other := issuing.with(second, OpenTemplate)
+	other := ca.enroll.with(second, OpenTemplate)
 	other.open |= ca.agentLimits()
 	if best, ok := p.second[ca.forest]; !other.failed && (!ok || EdgeESC2.cost(other.open) < EdgeESC2.cost(best.open)) {
 		p.second[ca.forest] = other
@@ -367,7 +375,7 @@ func (p *certificates) inStore(ca *authority) answer {
 }
 
 // chained tells whether the CA leads to a root CA of the forest. A chain that stops before
-// its root says nothing.
+// its root says nothing, and neither does one that ends with a root that can be missing here.
 func (p *certificates) chained(ca *authority) answer {
 	chain, roots := ca.Lists[listChain], p.roots[ca.forest]
 	if len(chain) == 0 || len(roots) == 0 {
@@ -377,7 +385,7 @@ func (p *certificates) chained(ca *authority) answer {
 	switch {
 	case roots[end]:
 		return yes
-	case len(chain) == 1 || p.between[ca.forest][end]:
+	case len(chain) == 1 || p.between[ca.forest][end] || p.someRoots:
 		return unknown
 	}
 	return no
@@ -434,12 +442,15 @@ func (p *certificates) pairs(left, right []change) []change {
 	return slices.DeleteFunc(out, func(c change) bool { return len(c.who) == 0 })
 }
 
-// enrollers gives who of these may also enroll at the CA: see common.
-func (p *certificates) enrollers(ca *authority, who []int32) (sure, maybe []int32) {
-	if !ca.shown {
-		return who, nil
+// enrollers gives who of these may also enroll at the CA: see common. When no export shows all who
+// may, each of them can be one more.
+func (p *certificates) enrollers(ca *authority, who []int32) []change {
+	sure, maybe := p.common(ca.who, who)
+	out := []change{{sure, 0}, {maybe, OpenTrust}}
+	if ca.is(FlagPermissionsKnown) == no || len(ca.who) == 0 && !ca.has(FlagPermissionsKnown) {
+		out = append(out, change{who, OpenCASettings})
 	}
-	return p.common(ca.who, who)
+	return out
 }
 
 // changes gives who can turn a template into one for the logon as any account.
@@ -725,7 +736,7 @@ func (p *certificates) onBehalf() {
 		}
 		if hidden {
 			c := p.circleOf(served)
-			rest := slices.DeleteFunc(slices.Clone(a.who), func(i int32) bool { return p.covers(c, i) })
+			rest := slices.DeleteFunc(slices.Clone(a.who), func(i int32) bool { return p.halted() || p.covers(c, i) })
 			p.grant(rest, a.ca.domain, EdgeESC3, terms{open: a.needs.open | OpenTemplate | a.ca.agentLimits()}, a.template, a.ca.node)
 		}
 	}

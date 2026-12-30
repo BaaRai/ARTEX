@@ -307,29 +307,38 @@ func (p props) number(key string) (int, bool) {
 // texts gives the strings of a list, the first maxTexts of its values, or one string as a
 // list. It is nil when the export does not have the field.
 func (p props) texts(key string) []string {
+	out, _ := p.list(key)
+	return out
+}
+
+// list is texts, and tells whether these are all values: none was left out because there are too
+// many, or because it is no text.
+func (p props) list(key string) (out []string, whole bool) {
 	raw := bytes.TrimSpace(p[key])
 	if len(raw) == 0 {
-		return nil
+		return nil, false
 	}
 	if raw[0] != '[' {
 		if s := p.text(key); s != "" {
-			return []string{s}
+			return []string{s}, true
 		}
-		return nil
+		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	_, _ = dec.Token()
-	out := []string{}
+	out, whole = []string{}, true
 	for n := 0; n < maxTexts && dec.More(); n++ {
 		var v json.RawMessage
 		if dec.Decode(&v) != nil {
-			return nil
+			return nil, false
 		}
 		if s := (props{"": v}).text(""); s != "" {
 			out = append(out, s)
+		} else if v[0] != '"' {
+			whole = false
 		}
 	}
-	return out
+	return out, whole && !dec.More()
 }
 
 // has tells whether the export has the field, also when it is empty.
