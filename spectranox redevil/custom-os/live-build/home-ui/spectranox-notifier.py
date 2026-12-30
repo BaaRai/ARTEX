@@ -37,6 +37,8 @@ import time
 
 CONTROL_VAR = os.environ.get("SPECTRANOX_CONTROL_VAR") or "/var/lib/spectranox"
 STATE_PATH = os.path.join(CONTROL_VAR, "control", "state.json")
+LOCAL_NOTICES_PATH = os.environ.get("SPECTRANOX_LOCAL_NOTICES") or "/run/spectranox/local-notices.json"
+USER_NOTICES_NAME = "spectranox-user-notices.json"
 SHOWN_NAME = "spectranox-notifier-shown.json"
 SHOWN_LIMIT = 500                 # ids kept in the shown store (oldest dropped first)
 STATE_MAX_BYTES = 8 * 1024 * 1024
@@ -291,6 +293,34 @@ def state_stamp(path=None):
         return (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         return None
+
+
+def local_notice_paths():
+    """Runtime notice files written by local memory governance (system + session)."""
+    return (LOCAL_NOTICES_PATH, os.path.join(runtime_dir(), USER_NOTICES_NAME))
+
+
+def local_notices_stamp():
+    return tuple(state_stamp(p) for p in local_notice_paths())
+
+
+def merge_local_notices(state):
+    """Return state merged with any valid local runtime notices (never mutates caller dict)."""
+    base = state if isinstance(state, dict) else {}
+    extra = []
+    for p in local_notice_paths():
+        data = read_state(p)
+        items = data.get("notices") if isinstance(data, dict) else None
+        if isinstance(items, list):
+            for n in items:
+                if isinstance(n, dict) and isinstance(n.get("id"), str) and n["id"].strip():
+                    extra.append(n)
+    if not extra:
+        return base
+    merged = dict(base)
+    existing = list(base.get("notices")) if isinstance(base.get("notices"), list) else []
+    merged["notices"] = existing + extra
+    return merged
 
 
 def read_dnd():
@@ -653,6 +683,7 @@ class Notifier:
         self.current = None
         self.timer = None
         self.stamp = None
+        self.local_stamp = None
         self.monitor = None
         self.shown = [] if demo else load_shown()
         self.demo_windows = []
@@ -760,11 +791,14 @@ class Notifier:
     def check(self, force=False):
         try:
             stamp = state_stamp()
-            if not force and stamp == self.stamp:
+            lstamp = local_notices_stamp()
+            if not force and stamp == self.stamp and lstamp == self.local_stamp:
                 return False
             self.stamp = stamp
-            state = read_state()
-            self.check_banner(state)
+            self.local_stamp = lstamp
+            raw_state = read_state()
+            self.check_banner(raw_state)
+            state = merge_local_notices(raw_state)
             self.withdraw(state)
             known = set(self.shown) | {t["id"] for t in self.queue}
             if self.current is not None:

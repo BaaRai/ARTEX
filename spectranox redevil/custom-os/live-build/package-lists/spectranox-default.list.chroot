@@ -13,6 +13,7 @@ cryptsetup-initramfs
 kali-linux-default
 systemd-zram-generator
 earlyoom
+systemd-oomd
 pulseaudio-utils
 # The screen-recording button in the top bar records the whole screen with ffmpeg
 # (x11grab). Named here so the recorder is always present on the image.

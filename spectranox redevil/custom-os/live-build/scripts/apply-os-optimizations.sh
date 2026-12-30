@@ -56,18 +56,364 @@ EOF
 echo "  [OK] Configured /etc/systemd/zram-generator.conf (zstd zram up to 100% RAM / 8 GB)"
 
 # -----------------------------------------------------------------------------
-# 2. Proactive OOM Freeze Shield (earlyoom) — protects desktop, shell, hypervisor agents & IPC
+# 2. Proactive OOM Freeze Shield (earlyoom + systemd-oomd + heavy-tool slice)
+#    Protects desktop, shell, hypervisor agents & IPC; emits plain-language toast
 # -----------------------------------------------------------------------------
-mkdir -p "${ROOT}/etc/default"
+mkdir -p "${ROOT}/etc/default" "${ROOT}/usr/local/libexec" "${ROOT}/usr/local/bin" \
+         "${ROOT}/etc/systemd/oomd.conf.d" "${ROOT}/etc/systemd/system" "${ROOT}/etc/systemd/user" \
+         "${ROOT}/etc/systemd/system/multi-user.target.wants" "${ROOT}/etc/systemd/system/lightdm.service.d"
+
+cat > "${ROOT}/usr/local/libexec/spectranox-oom-notice" <<'EOF'
+#!/usr/bin/env python3
+"""Emit a plain-language memory notice for spectranox-notifier (details stay root-only)."""
+import json
+import os
+import sys
+import time
+
+NOTICE_TITLE = "Closed a program to save memory"
+NOTICE_BODY = (
+    "This computer ran low on memory, so a memory-heavy program was closed "
+    "to keep your desktop running smoothly."
+)
+
+
+def _target_path():
+    override = os.environ.get("SPECTRANOX_LOCAL_NOTICES")
+    if override:
+        return override
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return "/run/spectranox/local-notices.json"
+    rdir = os.environ.get("XDG_RUNTIME_DIR") or ("/tmp/spectranox-notifier-%d" % os.getuid())
+    try:
+        os.makedirs(rdir, mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    return os.path.join(rdir, "spectranox-user-notices.json")
+
+
+def _log_root_detail(detail):
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    try:
+        fd = os.open("/var/log/spectranox-oom.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), detail[:400]))
+    except OSError:
+        pass
+
+
+def main():
+    detail_parts = []
+    for k in ("EARLYOOM_NAME", "EARLYOOM_PID", "EARLYOOM_UID"):
+        v = os.environ.get(k)
+        if v:
+            detail_parts.append("%s=%s" % (k, v))
+    if len(sys.argv) > 1:
+        detail_parts.append(" ".join(sys.argv[1:]))
+    if detail_parts:
+        _log_root_detail(" ".join(detail_parts))
+
+    now = time.time()
+    # Deduplicate across system & session notice files within a 5-second window
+    for check_p in ("/run/spectranox/local-notices.json", _target_path()):
+        try:
+            with open(check_p, "r", encoding="utf-8") as fh:
+                prev = json.load(fh)
+            last_ts = float(prev.get("last_ts") or 0.0)
+            if now - last_ts < 5.0:
+                return 0
+        except Exception:
+            pass
+
+    path = _target_path()
+    parent = os.path.dirname(path)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError:
+        return 0
+
+    existing = []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict) and isinstance(data.get("notices"), list):
+            existing = [n for n in data["notices"] if isinstance(n, dict)][-19:]
+    except Exception:
+        existing = []
+
+    nid = "local-oom-%d" % int(now * 1000)
+    existing.append({
+        "id": nid,
+        "title": NOTICE_TITLE,
+        "body": NOTICE_BODY,
+        "severity": "warning",
+        "popup": True,
+        "read": False,
+    })
+    doc = {"last_ts": now, "notices": existing}
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    mode = 0o644 if (hasattr(os, "geteuid") and os.geteuid() == 0) else 0o600
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+EOF
+chmod 0755 "${ROOT}/usr/local/libexec/spectranox-oom-notice"
+
+cat > "${ROOT}/usr/local/libexec/spectranox-oom-watch" <<'EOF'
+#!/bin/sh
+# Event-driven OOM watcher: forwards kernel, cgroup, and systemd-oomd kills to
+# spectranox-oom-notice so the desktop shows a plain-language toast (0% idle CPU).
+command -v journalctl >/dev/null 2>&1 || exit 0
+journalctl -f -n 0 2>/dev/null | while IFS= read -r line; do
+  case "$line" in
+    *"Out of memory: Killed process"*|*"Memory cgroup out of memory: Killed process"*|*"earlyoom"*"sending SIGTERM to process"*|*"earlyoom"*"sending SIGKILL to process"*|*"systemd-oomd"*"Killed "*|*"killed by the OOM killer"*|*"Failed with result 'oom-kill'"*|*"Killed process "*" ("*)
+      /usr/local/libexec/spectranox-oom-notice "$line" >/dev/null 2>&1 || true
+      ;;
+  esac
+done
+EOF
+chmod 0755 "${ROOT}/usr/local/libexec/spectranox-oom-watch"
+
+cat > "${ROOT}/etc/systemd/system/spectranox-oom-watch.service" <<'EOF'
+[Unit]
+Description=Spectranox plain-language low-memory notice watcher
+After=systemd-journald.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/spectranox-oom-watch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sf /etc/systemd/system/spectranox-oom-watch.service \
+  "${ROOT}/etc/systemd/system/multi-user.target.wants/spectranox-oom-watch.service"
+
 cat > "${ROOT}/etc/default/earlyoom" <<'EOF'
 # Spectranox OS earlyoom: gracefully prevents total desktop/X11 freeze under extreme memory pressure
-EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid '(^|/)(systemd|init|Xorg|xfwm4|xfce4-session|xfce4-panel|xfdesktop|xfsettingsd|spectranox-shel|spectranox-cont|spectranox-guar|spectranox-noti|lightdm|dbus-daemon|dbus-broker|NetworkManager|polkitd|pipewire|wireplumber|VBoxClient|VBoxService|vmtoolsd|qemu-ga|spice-vdagent|hv_kvp_daemon|hv_vss_daemon|sshd)$' --prefer '(^|/)(firefox-esr|chromium|Web Content|Isolated Web Co|codium|zed|logseq|ollama|java|ghidra|burpsuite|zaproxy)$'"
+EARLYOOM_ARGS="-r 3600 -m 5 -s 10 -N /usr/local/libexec/spectranox-oom-notice --avoid '(^|/)(systemd|init|Xorg|xfwm4|xfce4-session|xfce4-panel|xfdesktop|xfsettingsd|spectranox-shel|spectranox-cont|spectranox-guar|spectranox-noti|lightdm|dbus-daemon|dbus-broker|NetworkManager|polkitd|pipewire|wireplumber|VBoxClient|VBoxService|vmtoolsd|qemu-ga|spice-vdagent|hv_kvp_daemon|hv_vss_daemon|sshd)$' --prefer '(^|/)(firefox-esr|chromium|Web Content|Isolated Web Co|codium|zed|logseq|ollama|java|ghidra|burpsuite|zaproxy|ruby|msfconsole)$'"
 EOF
 if [[ -f "${ROOT}/usr/lib/systemd/system/earlyoom.service" ]]; then
-  mkdir -p "${ROOT}/etc/systemd/system/multi-user.target.wants"
   ln -sf /usr/lib/systemd/system/earlyoom.service "${ROOT}/etc/systemd/system/multi-user.target.wants/earlyoom.service"
-  echo "  [OK] Configured & enabled earlyoom anti-freeze daemon (protects dbus-broker & pipewire too)"
+  echo "  [OK] Configured & enabled earlyoom anti-freeze daemon (with plain-language -N notice hook)"
 fi
+
+# Configure systemd-oomd alongside earlyoom + memory-capped spectranox-heavy.slice
+cat > "${ROOT}/etc/systemd/oomd.conf.d/99-spectranox.conf" <<'EOF'
+[OOM]
+SwapUsedLimit=90%
+DefaultMemoryPressureLimit=75%
+DefaultMemoryPressureDurationSec=15s
+EOF
+
+cat > "${ROOT}/etc/systemd/system/lightdm.service.d/30-spectranox-oom-protect.conf" <<'EOF'
+[Service]
+ManagedOOMPreference=avoid
+OOMScoreAdjust=-500
+EOF
+
+for slice_dir in "${ROOT}/etc/systemd/system" "${ROOT}/etc/systemd/user"; do
+  cat > "${slice_dir}/spectranox-heavy.slice" <<'EOF'
+[Unit]
+Description=Spectranox Memory-Governed Heavy Security Tools Slice
+Before=slices.target
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=70%
+MemoryMax=82%
+ManagedOOMSwap=kill
+ManagedOOMMemoryPressure=kill
+ManagedOOMMemoryPressureLimit=70%
+EOF
+done
+
+if [[ -f "${ROOT}/usr/lib/systemd/system/systemd-oomd.service" ]]; then
+  run_in_root 'systemctl enable systemd-oomd.service >/dev/null 2>&1 || true'
+  echo "  [OK] Configured & enabled systemd-oomd + spectranox-heavy.slice cgroup governance"
+fi
+
+# Memory-governed wrapper & low-RAM GUI warning for heavy tools (Ghidra, Burp, ZAP, Metasploit)
+cat > "${ROOT}/usr/local/libexec/spectranox-heavy-tool" <<'EOF'
+#!/usr/bin/env python3
+"""Launch heavy security tools inside spectranox-heavy.slice, with a plain low-RAM prompt on tier low."""
+import os
+import shutil
+import subprocess
+import sys
+
+HEAVY_TOOLS = {
+    "ghidra": ("/usr/bin/ghidra", "Ghidra", 2.0, True),
+    "burpsuite": ("/usr/bin/burpsuite", "Burp Suite", 2.0, True),
+    "zaproxy": ("/usr/bin/zaproxy", "OWASP ZAP", 1.8, True),
+    "msfconsole": ("/usr/bin/msfconsole", "Metasploit", 1.2, False),
+}
+INFO_FLAGS = {"-h", "--help", "-v", "-V", "--version", "-version"}
+
+
+def _read_ram_and_tier():
+    mem_path = os.environ.get("SPECTRANOX_MEMINFO") or "/proc/meminfo"
+    prof_path = os.environ.get("SPECTRANOX_HW_PROFILE") or "/run/spectranox/hw-profile.env"
+    thresh_path = os.environ.get("SPECTRANOX_THRESHOLDS_FILE") or "/etc/spectranox/hw-thresholds.env"
+    ram_mb = 0
+    try:
+        with open(mem_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    ram_mb = int(line.split()[1]) // 1024
+                    break
+    except Exception:
+        pass
+    tier = ""
+    try:
+        with open(prof_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("SPECTRANOX_HW_TIER="):
+                    tier = line.split("=", 1)[1].strip()
+                    break
+    except Exception:
+        pass
+    if not tier:
+        low_max = 0
+        try:
+            with open(thresh_path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("SPECTRANOX_LOW_RAM_MAX_MB="):
+                        low_max = int(line.split("=", 1)[1].strip())
+                        break
+        except Exception:
+            pass
+        tier = "low" if (low_max > 0 and 0 < ram_mb <= low_max) else "standard"
+    return ram_mb, tier
+
+
+def _confirm_low_ram(label, need_gb, have_gb):
+    ans = (os.environ.get("SPECTRANOX_HEAVY_CONFIRM") or "").strip().lower()
+    if ans in ("yes", "1", "true"):
+        return True
+    if ans in ("no", "0", "false"):
+        return False
+    msg = "%s needs ~%.1f GB, you have %.1f GB \u2014 run anyway?" % (label, need_gb, have_gb)
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        if Gtk.init_check()[0]:
+            dlg = Gtk.MessageDialog(
+                transient_for=None,
+                flags=0,
+                message_type=Gtk.MessageType.WARNING,
+                buttons=Gtk.ButtonsType.NONE,
+                text="%s needs more memory than is free on this computer" % label,
+            )
+            dlg.set_title("%s \u2014 low memory" % label)
+            dlg.format_secondary_text(msg)
+            dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dlg.add_button("Run anyway", Gtk.ResponseType.OK)
+            dlg.set_default_response(Gtk.ResponseType.OK)
+            resp = dlg.run()
+            dlg.destroy()
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            return resp == Gtk.ResponseType.OK
+    except Exception:
+        pass
+    return True
+
+
+def _set_oom_score():
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="utf-8") as fh:
+            fh.write("500\n")
+    except Exception:
+        pass
+
+
+def main():
+    prog = os.path.basename(sys.argv[0])
+    args = list(sys.argv[1:])
+    if prog == "spectranox-heavy-tool" and args:
+        prog = args.pop(0)
+    spec = HEAVY_TOOLS.get(prog)
+    real_bin = os.environ.get("SPECTRANOX_HEAVY_REAL_BIN") or (spec[0] if spec else ("/usr/bin/" + prog))
+    if not os.path.exists(real_bin):
+        print("%s is not installed on this computer." % prog, file=sys.stderr)
+        return 127
+
+    if any(a in INFO_FLAGS for a in args):
+        return subprocess.call([real_bin] + args)
+
+    if spec:
+        _path, label, need_gb, is_gui = spec
+        ram_mb, tier = _read_ram_and_tier()
+        have_gb = max(0.1, ram_mb / 1024.0) if ram_mb > 0 else 0.0
+        has_disp = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        if tier == "low" and is_gui and has_disp and have_gb > 0 and have_gb < need_gb + 0.5:
+            if not _confirm_low_ram(label, need_gb, have_gb):
+                return 0
+
+    cmd = [real_bin] + args
+    env = dict(os.environ)
+    if hasattr(os, "getuid"):
+        rt_dir = "/run/user/%d" % os.getuid()
+        if not env.get("XDG_RUNTIME_DIR") and os.path.isdir(rt_dir):
+            env["XDG_RUNTIME_DIR"] = rt_dir
+        if not env.get("DBUS_SESSION_BUS_ADDRESS") and os.path.exists(rt_dir + "/bus"):
+            env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s/bus" % rt_dir
+    use_systemd_run = (
+        env.get("SPECTRANOX_HEAVY_NO_SLICE") != "1"
+        and shutil.which("systemd-run") is not None
+        and os.path.isdir("/run/systemd/system")
+    )
+    rc = None
+    if use_systemd_run:
+        scope_cmd = [
+            "systemd-run", "--user", "--scope", "--quiet",
+            "--slice=spectranox-heavy.slice",
+            "-p", "MemoryAccounting=yes",
+            "-p", "MemoryHigh=70%",
+            "-p", "MemoryMax=82%",
+            "-p", "ManagedOOMMemoryPressure=kill",
+            "--",
+        ] + cmd
+        probe = subprocess.run(["systemctl", "--user", "is-system-running"],
+                               env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=2)
+        if probe.returncode in (0, 1):
+            rc = subprocess.call(scope_cmd, env=env,
+                                 preexec_fn=_set_oom_score if hasattr(os, "fork") else None)
+    if rc is None:
+        rc = subprocess.call(cmd, env=env,
+                             preexec_fn=_set_oom_score if hasattr(os, "fork") else None)
+
+    if rc in (-9, -15, 137, 143) and os.path.isfile("/usr/local/libexec/spectranox-oom-notice"):
+        subprocess.call(["/usr/local/libexec/spectranox-oom-notice", "heavy-slice-kill"], env=env)
+    return rc if rc >= 0 else 128 + abs(rc)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+EOF
+chmod 0755 "${ROOT}/usr/local/libexec/spectranox-heavy-tool"
+for htool in ghidra burpsuite zaproxy msfconsole; do
+  ln -sf /usr/local/libexec/spectranox-heavy-tool "${ROOT}/usr/local/bin/${htool}"
+done
+echo "  [OK] Installed spectranox-heavy-tool cgroup/low-RAM wrapper for ghidra, burpsuite, zaproxy, msfconsole"
 
 # -----------------------------------------------------------------------------
 # 3. Kernel Memory, Scheduler, Watchdog, Inotify & TCP BBR Tuning

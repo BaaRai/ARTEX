@@ -35,6 +35,7 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         (self.root / "etc/initramfs-tools/conf.d").mkdir(parents=True)
         (self.root / "usr/lib/systemd/system").mkdir(parents=True)
         (self.root / "usr/lib/systemd/system/earlyoom.service").write_text("[Unit]\n", encoding="utf-8")
+        (self.root / "usr/lib/systemd/system/systemd-oomd.service").write_text("[Unit]\n", encoding="utf-8")
         (self.root / "usr/lib/systemd/system/irqbalance.service").write_text("[Unit]\n", encoding="utf-8")
         (self.root / "usr/lib/systemd/system/virtualbox-guest-utils.service").write_text("[Unit]\n", encoding="utf-8")
         (self.root / "usr/lib/systemd/system/networking.service").write_text("[Unit]\n", encoding="utf-8")
@@ -208,8 +209,72 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
 
         earlyoom = (self.root / "etc/default/earlyoom").read_text(encoding="utf-8")
         self.assertIn('EARLYOOM_ARGS="-r 3600 -m 5 -s 10 ', earlyoom)
+        self.assertIn("-N /usr/local/libexec/spectranox-oom-notice", earlyoom)
         for protected in ("spectranox-shel", "NetworkManager", "vmtoolsd", "qemu-ga", "hv_kvp_daemon"):
             self.assertIn(protected, earlyoom)
+
+        oomd = (self.root / "etc/systemd/oomd.conf.d/99-spectranox.conf").read_text(encoding="utf-8")
+        self.assertIn("DefaultMemoryPressureLimit=75%", oomd)
+        hslice = (self.root / "etc/systemd/user/spectranox-heavy.slice").read_text(encoding="utf-8")
+        self.assertIn("MemoryHigh=70%", hslice)
+        self.assertIn("MemoryMax=82%", hslice)
+        self.assertIn("ManagedOOMMemoryPressure=kill", hslice)
+        for htool in ("ghidra", "burpsuite", "zaproxy", "msfconsole"):
+            self.assertTrue((self.root / f"usr/local/bin/{htool}").is_symlink())
+
+    def test_oom_notice_and_heavy_tool_low_ram_governance(self):
+        notice_bin = self.root / "usr/local/libexec/spectranox-oom-notice"
+        heavy_bin = self.root / "usr/local/libexec/spectranox-heavy-tool"
+        self.assertTrue(notice_bin.is_file())
+        self.assertTrue(heavy_bin.is_file())
+
+        # 1. Plain-language OOM notice emission + 5-second deduplication + zero internals
+        nfile = self.tmp / "local-notices.json"
+        env = dict(os.environ, SPECTRANOX_LOCAL_NOTICES=nfile.as_posix(),
+                   EARLYOOM_NAME="python3", EARLYOOM_PID="9999")
+        r1 = subprocess.run([sys.executable, notice_bin.as_posix()], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        import json as _json
+        data = _json.loads(nfile.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["notices"]), 1)
+        n0 = data["notices"][0]
+        self.assertNotIn("9999", n0["body"])
+        self.assertNotIn("/", n0["body"])
+        self.assertEqual(n0["severity"], "warning")
+        # Immediate second call deduplicates within 5s
+        subprocess.run([sys.executable, notice_bin.as_posix()], env=env, check=True, timeout=10)
+        self.assertEqual(len(_json.loads(nfile.read_text(encoding="utf-8"))["notices"]), 1)
+
+        # 2. Heavy tool low-RAM cancel vs confirm + --version fast pass-through
+        fake_tool = self.tmp / "fake-ghidra"
+        fake_tool.write_text("#!/bin/sh\necho RAN:$*\n", encoding="utf-8")
+        fake_tool.chmod(0o755)
+        mem = self.tmp / "mem2g"
+        mem.write_text("MemTotal:       2048000 kB\n", encoding="utf-8")
+        prof = self.tmp / "prof-low"
+        prof.write_text("SPECTRANOX_HW_TIER=low\n", encoding="utf-8")
+        henv = dict(
+            os.environ,
+            DISPLAY=":0",
+            SPECTRANOX_MEMINFO=mem.as_posix(),
+            SPECTRANOX_HW_PROFILE=prof.as_posix(),
+            SPECTRANOX_HEAVY_REAL_BIN=fake_tool.as_posix(),
+            SPECTRANOX_HEAVY_NO_SLICE="1",
+            SPECTRANOX_HEAVY_CONFIRM="no",
+        )
+        # Declined on low-RAM GUI prompt -> exits 0 without running binary
+        r_no = subprocess.run([sys.executable, heavy_bin.as_posix(), "ghidra"], env=henv, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r_no.returncode, 0)
+        self.assertEqual(r_no.stdout.strip(), "")
+        # --version bypasses prompt even when confirm=no
+        r_ver = subprocess.run([sys.executable, heavy_bin.as_posix(), "ghidra", "--version"], env=henv, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r_ver.returncode, 0)
+        self.assertIn("RAN:--version", r_ver.stdout)
+        # Confirmed -> launches binary
+        henv["SPECTRANOX_HEAVY_CONFIRM"] = "yes"
+        r_yes = subprocess.run([sys.executable, heavy_bin.as_posix(), "ghidra"], env=henv, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r_yes.returncode, 0)
+        self.assertIn("RAN:", r_yes.stdout)
 
         chrom = (self.root / "etc/chromium.d/99-spectranox-compat").read_text(encoding="utf-8")
         self.assertIn("/run/spectranox/software-display", chrom)
