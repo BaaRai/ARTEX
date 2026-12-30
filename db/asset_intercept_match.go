@@ -125,8 +125,12 @@ func ValidBlockDomain(s string) (string, error) {
 // StoredBlockDomain is ValidInterceptDomain for the domain of a block rule that is
 // already stored, maybe from before the names were checked. It takes every single label:
 // the target gate and the egress policy both enforce one, and enforcing it only denies more.
+// A hexadecimal number is refused as a decimal one is: the gate reads it as an IP address.
 func StoredBlockDomain(s string) (string, error) {
-	return validInterceptDomain(s, func(string) bool { return true })
+	return validInterceptDomain(s, func(label string) bool {
+		digits, hex := strings.CutPrefix(label, "0x")
+		return !hex || strings.Trim(digits, "0123456789abcdef") != ""
+	})
 }
 
 func validInterceptDomain(s string, singleLabel func(string) bool) (string, error) {

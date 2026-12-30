@@ -143,6 +143,7 @@ func TestBlockRuleWriteAndReadAgree(t *testing.T) {
 		{"exact_domain", "a..test"}, {"exact_domain", "local host"}, {"exact_domain", "a=b.example.com"},
 		{"domain_suffix", "*."}, {"domain_suffix", "a*.example.com"}, {"domain_suffix", "example.com:443"},
 		{"fuzzy_domain", "*.example.com"}, {"fuzzy_domain", "example.com/a"},
+		{"exact_domain", "0xC0000201"}, {"domain_suffix", "*.0xc0000201"}, {"exact_domain", "3221225985"},
 		{"cidr", "192.0.2.0/33"}, {"exact_ip", "not-an-ip"}, {"nokind", "example.com"},
 	} {
 		if validateAssetInterceptRuleReq(&assetInterceptRuleReq{Kind: r.kind, Pattern: r.pattern}) == nil {
