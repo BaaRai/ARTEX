@@ -5,6 +5,7 @@ No network and no real scanner is touched; `which`, the runner and the evidence 
 are all supplied by the test.
 """
 import json
+from pathlib import Path
 
 import pytest
 
@@ -414,6 +415,34 @@ def test_build_profile_includes_new_categories_and_patch():
     assert profile["all_categories_have_evidence"]
     md = ws.render_profile_md(profile)
     assert "Contact OSINT" in md and "Patch for the missing safety headers" in md
+
+
+def test_mirror_site_missing_and_present(tmp_path):
+    rec = _Recorder()
+    # No tool installed.
+    out = ws.mirror_site("https://example.com", workdir=str(tmp_path / "m1"),
+                         record_evidence=rec, which=lambda n: None)
+    assert not out["ok"] and "wget" in out["reason"]
+
+    # wget present: the runner writes a file into the work dir to stand in for the copy.
+    def fake_runner(argv, *, timeout, cwd):
+        Path(cwd, "index.html").write_text("<html></html>", encoding="utf-8")
+        return {"ok": True, "returncode": 0, "stdout": "", "elapsed": 0.1}
+
+    out2 = ws.mirror_site("https://example.com", workdir=str(tmp_path / "m2"),
+                          record_evidence=rec, which=lambda n: f"/usr/bin/{n}", runner=fake_runner)
+    assert out2["ok"] and out2["files"] >= 1 and out2["evidence_id"]
+
+
+def test_autoload_default_fingerprint_db(tmp_path):
+    base = ws.fingerprint_db_size()
+    p = tmp_path / "technologies.json"
+    p.write_text(json.dumps({"technologies": {"ZedCMS": {"cats": [1], "html": ["zedcms-tag"]}}}), encoding="utf-8")
+    res = ws.autoload_default_fingerprint_db([str(tmp_path / "missing.json"), str(p)])
+    assert res["loaded"] == 1 and res["path"].endswith("technologies.json")
+    assert ws.fingerprint_db_size() == base + 1
+    assert ws.autoload_default_fingerprint_db(["/nope/none.json"])["loaded"] == 0  # none found -> 0
+    ws._EXTRA_SIGNATURES = []  # restore
 
 
 def test_render_report_md_smoke():

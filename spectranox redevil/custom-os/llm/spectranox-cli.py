@@ -12605,6 +12605,10 @@ def _webscan_ai_tool(tool_args: dict[str, Any]) -> tuple[str, str]:
                               f"webscan-{host}-{time.strftime('%Y%m%d-%H%M%S')}",
                               title=f"Web weakness scan: {host}")
         rec = case.record_evidence
+        try:
+            ws.autoload_default_fingerprint_db()
+        except Exception:
+            pass
         reply = ws.fetch_reply(url)
         reply = reply if reply.get("ok") else None
         profile = ws.build_site_profile(host, record_evidence=rec, reply=reply,
@@ -12673,6 +12677,13 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
             log_ok("WEBSCAN", f"Added {added} more technology signatures from the database you gave.")
         except Exception:
             log_warn("WEBSCAN", "The technology database could not be read; the built-in set is used.")
+    else:
+        try:
+            auto = ws.autoload_default_fingerprint_db()
+            if auto.get("loaded"):
+                log_ok("WEBSCAN", f"Loaded {auto['loaded']} technology signatures from the system database.")
+        except Exception:
+            pass
 
     case_id = f"webscan-{host}-{time.strftime('%Y%m%d-%H%M%S')}"
     try:
@@ -12795,6 +12806,19 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
         except OSError:
             log_warn("WEBSCAN", "That report path could not be written.")
 
+    mirror = None
+    if getattr(args, "ws_mirror", False):
+        log_stage(7, 7, "Web copy (site mirror)")
+        try:
+            mirror = ws.mirror_site(url, workdir=str(case.case_dir / "mirror"),
+                                    record_evidence=rec, logger=logger)
+        except Exception:
+            mirror = {"ok": False, "reason": "the copy could not be made"}
+        if mirror.get("ok"):
+            log_ok("WEBSCAN", f"Copied {mirror['files']} file(s) with {mirror['tool']} into the evidence case.")
+        else:
+            log_warn("WEBSCAN", mirror.get("reason", "the site copy was skipped."))
+
     verify = case.verify_chain()
     summ = report.get("summary", {})
     by = summ.get("by_severity", {})
@@ -12884,6 +12908,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                       help="Skip the slower port and subdomain discovery")
     p_ws.add_argument("--report", dest="ws_report", default=None,
                       help="Also write the plain-words report (Markdown) to this file")
+    p_ws.add_argument("--mirror", dest="ws_mirror", action="store_true",
+                      help="Also make an offline copy (mirror) of the site with wget/httrack, saved as evidence")
 
     p_apps = sub.add_parser("apps", help="List installed OS & security applications")
     _add_common_flags(p_apps, is_sub=True)

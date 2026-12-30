@@ -1585,6 +1585,68 @@ MIRROR_SPEC: dict[str, Any] = {
 }
 
 
+def mirror_site(
+    url: str,
+    *,
+    workdir: str | Path,
+    record_evidence: Callable[..., dict[str, Any]],
+    which: Callable[[str], str | None] = shutil.which,
+    runner: Callable[..., dict[str, Any]] | None = None,
+    logger: Callable[[str, str], None] | None = None,
+    timeout: float = 300.0,
+) -> dict[str, Any]:
+    """Make an offline copy (mirror) of a site with wget or httrack when one is installed, and
+    save the copied folder as a piece of evidence. A missing tool is reported, not faked."""
+    runner = runner or _default_runner
+    log = logger or (lambda cat, msg: None)
+    binname = ""
+    path = None
+    for b in MIRROR_SPEC["bins"]:
+        path = which(b)
+        if path:
+            binname = b
+            break
+    if not path:
+        log("COPY", "No web-copy tool is installed (wget or httrack); the copy was skipped.")
+        return {"ok": False, "reason": "no web-copy tool installed (wget or httrack)", "evidence_id": ""}
+    wd = Path(workdir)
+    wd.mkdir(parents=True, exist_ok=True)
+    if binname == "httrack":
+        argv = [path, url, "-O", str(wd), "-q", "-%v0", "-c4", "--timeout=20"]
+    else:
+        argv = _argv_wget_mirror(path, url, "", str(wd))
+    log("COPY", f"Copying {url} with {binname}...")
+    result = runner(argv, timeout=timeout, cwd=str(wd))
+    files = sorted(str(p.relative_to(wd)) for p in wd.rglob("*") if p.is_file())
+    ev = record_evidence("web_copy", url, {
+        "tool": binname, "command": argv, "dir": str(wd),
+        "file_count": len(files), "files": files[:500],
+        "timed_out": result.get("timed_out", False),
+    }, summary=f"Web copy of {url} ({len(files)} files)")
+    return {"ok": True, "tool": binname, "files": len(files), "dir": str(wd),
+            "evidence_id": ev.get("evidence_id", "")}
+
+
+def autoload_default_fingerprint_db(search_paths: Sequence[str] | None = None) -> dict[str, Any]:
+    """Load a bundled Wappalyzer-style technologies.json if one is on disk, so the OS ships with
+    wide technology coverage without the caller naming a path. Returns what was loaded, if any."""
+    paths = list(search_paths) if search_paths is not None else [
+        "/usr/local/lib/spectranox/technologies.json",
+        "/usr/share/spectranox/fingerprints/technologies.json",
+        "/var/lib/spectranox/fingerprints/technologies.json",
+        str(Path(__file__).resolve().parent / "technologies.json"),
+    ]
+    for p in paths:
+        try:
+            if Path(p).is_file():
+                n = load_fingerprint_db(p)
+                if n:
+                    return {"loaded": n, "path": str(p), "engine_total": fingerprint_db_size()}
+        except OSError:
+            continue
+    return {"loaded": 0, "path": "", "engine_total": fingerprint_db_size()}
+
+
 # ---------------------------------------------------------------------------
 # A light reply fetch, for the command layer (kept injectable for tests)
 # ---------------------------------------------------------------------------
