@@ -695,6 +695,14 @@ def test_profile_exposed_files():
     assert "Top risks" in md and "exposed_files" in md
 
 
+def test_guess_os():
+    assert ws.guess_os({"Server": "Apache/2.4.29 (Ubuntu)"})["distro"] == "Ubuntu"
+    assert ws.guess_os({"Server": "Microsoft-IIS/10.0"})["os_family"] == "Windows"
+    w = ws.guess_os({}, [{"port": 3389, "service": "ms-wbt-server"}])
+    assert w["os_family"] == "Windows"
+    assert ws.guess_os({"Server": "nginx"})["os_family"] == "unknown"
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(

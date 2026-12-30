@@ -1342,6 +1342,38 @@ def analyze_cors_and_clickjacking(headers: dict[str, str] | None, target: str = 
     return out
 
 
+_OS_HINTS = [
+    (r"\bubuntu\b", "Linux", "Ubuntu"), (r"\bdebian\b", "Linux", "Debian"),
+    (r"\bcentos\b", "Linux", "CentOS"), (r"red ?hat|rhel", "Linux", "Red Hat"),
+    (r"\bfedora\b", "Linux", "Fedora"), (r"\bamazon linux\b", "Linux", "Amazon Linux"),
+    (r"\balpine\b", "Linux", "Alpine"), (r"\bsuse\b", "Linux", "SUSE"),
+    (r"win(?:32|64|dows)|microsoft-iis|microsoft-httpapi", "Windows", "Windows"),
+    (r"\bfreebsd\b", "Unix", "FreeBSD"), (r"\bopenbsd\b", "Unix", "OpenBSD"),
+    (r"\bdarwin\b|mac ?os", "macOS", "macOS"), (r"\bunix\b", "Unix", ""),
+]
+
+
+def guess_os(headers: dict[str, str] | None, open_ports: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Make a careful guess at the server OS from the banners and open ports it already shows.
+    This is passive (no OS probe); it says 'unknown' rather than guess when nothing points clearly."""
+    blob = " ".join(f"{k}: {v}" for k, v in (headers or {}).items()).lower()
+    for p in (open_ports or []):
+        blob += " " + " ".join(str(p.get(k, "")) for k in ("service", "product", "version", "extrainfo")).lower()
+    signals: list[str] = []
+    family, distro = "", ""
+    for pat, fam, dist in _OS_HINTS:
+        if re.search(pat, blob):
+            family = family or fam
+            distro = distro or dist
+            signals.append(f"banner matches '{pat}'")
+    services = {str(p.get("service", "")).lower() for p in (open_ports or [])}
+    ports = {p.get("port") for p in (open_ports or [])}
+    if not family and ({3389, 445, 135} & ports or {"ms-wbt-server", "microsoft-ds", "msrpc"} & services):
+        family, signals = "Windows", signals + ["Windows-only ports open (RDP/SMB/RPC)"]
+    return {"os_family": family or "unknown", "distro": distro,
+            "signals": signals[:5], "confidence": "firm" if len(signals) >= 2 else "tentative" if signals else "none"}
+
+
 def analyze_csp(csp: str, target: str = "") -> list[dict[str, Any]]:
     """Read a Content-Security-Policy for the settings that weaken it. Only runs when a CSP is
     present (a missing CSP is reported as a missing header elsewhere)."""
@@ -1544,8 +1576,9 @@ def build_site_profile(
         ver = " ".join(str(p.get(k, "")) for k in ("product", "version", "extrainfo") if p.get(k)).strip()
         if p.get("service") or ver:
             sw["services"].append({"port": p.get("port"), "service": p.get("service", ""), "version": ver})
-    if sw["web_server"] or sw["powered_by"] or sw["services"]:
-        _save("software_versions", sw, f"Server and service versions for {target}")
+    sw["os_guess"] = guess_os((reply or {}).get("headers") if reply else None, open_ports)
+    if sw["web_server"] or sw["powered_by"] or sw["services"] or sw["os_guess"]["os_family"] != "unknown":
+        _save("software_versions", sw, f"Server/service versions and OS guess for {target}")
     if osint:
         _save("osint", osint, f"Public-source OSINT for {target}")
     if well_known:
@@ -1645,7 +1678,9 @@ def render_profile_md(profile: dict[str, Any]) -> str:
         elif name == "legal_entity":
             summ = f"{data.get('legal_name', '') or '-'}" + (f", CIN {data['cin']}" if data.get("cin") else "")
         elif name == "software_versions":
-            summ = f"server {data.get('web_server', '') or '-'}, {len(data.get('services', []))} services"
+            osg = data.get("os_guess", {})
+            os_txt = f", OS {osg.get('distro') or osg.get('os_family')}" if osg.get("os_family", "unknown") != "unknown" else ""
+            summ = f"server {data.get('web_server', '') or '-'}, {len(data.get('services', []))} services{os_txt}"
         elif name == "india_legal_ids":
             summ = f"{len(data.get('gstins', []))} GSTIN, {len(data.get('pans', []))} PAN, {len(data.get('cins', []))} CIN"
         elif name == "exposed_files":
