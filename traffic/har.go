@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -237,9 +238,11 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 		}
 	}
 
+	ordinals, err := t.harOrdinals(doc.Log.Entries)
+	if err != nil {
+		return HARImportResult{}, err
+	}
 	var totalBytes int64
-	positions := map[int64]int64{} // entries so far in each second
-	offsets := harStartOffsets(doc.Log.Entries)
 	for i, entry := range doc.Log.Entries {
 		parsed, err := parseHAREntry(entry)
 		if err != nil {
@@ -256,8 +259,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 			break
 		}
 
-		positions[parsed.ts]++
-		parsed.ordinal = harOrdinal(entry.ArtexOrdinal, parsed, offsets[i], positions[parsed.ts])
+		parsed.ordinal = ordinals[parsed.id]
 		inserted, err := t.insertHARExchange(parsed)
 		if err != nil {
 			res.Failed++
@@ -448,19 +450,185 @@ func harExchangeID(ts int64, method, rawURL string, status int, reqBody, respBod
 	return "har-" + hex.EncodeToString(h.Sum(nil))
 }
 
-// harOrdinal keeps the ordinal of an ARTEX export. Any other entry gets one from
-// its start time (see harStartOffsets) or, as many tools write whole seconds only,
-// from its place among the entries of that second. Nothing else goes in, so
-// importing the file again after a purge puts each exchange back where it was.
-func harOrdinal(stored any, ex parsedHARExchange, offset, position int64) int64 {
-	text, _ := stored.(string)
-	if v, err := strconv.ParseInt(text, 10, 64); err == nil && storedOrdinal(v) {
-		return v
+// harOrdinals returns the ordinals of the exchanges in a HAR file by id. An ARTEX
+// export brings them along. Any other entry gets one from its start time (see
+// harStartOffsets) or, as many tools write whole seconds only, from its place among
+// the exchanges of that second. That depends on the file alone, so importing it
+// again after a purge puts each exchange back where it was. Only next to rows from
+// before the upgrade is that not enough, see returnToLegacyPlaces.
+//
+// ImportHAR parses the entries once more. That takes little time, and it avoids
+// keeping all decoded bodies in memory.
+func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, error) {
+	ordinals := map[string]int64{}
+	positions := map[int64]int64{}  // exchanges so far in each second
+	seconds := map[int64][]string{} // ids of the exchanges without an ordinal in the file
+	offsets := harStartOffsets(entries)
+	for i, entry := range entries {
+		ex, err := parseHAREntry(entry)
+		if err != nil || ordinals[ex.id] > 0 {
+			continue // not stored: invalid, or the same exchange again
+		}
+		positions[ex.ts]++
+		text, _ := entry.ArtexOrdinal.(string)
+		if v, err := strconv.ParseInt(text, 10, 64); err == nil && storedOrdinal(v) {
+			ordinals[ex.id] = v
+			continue
+		}
+		seconds[ex.ts] = append(seconds[ex.ts], ex.id)
+		ordinals[ex.id] = legacyOrdinal(ex.id, ex.ts, positions[ex.ts])
+		if offsets[i] > 0 {
+			ordinals[ex.id] = ordinalAt(ex.ts, offsets[i])
+		}
 	}
-	if offset > 0 {
-		return ordinalAt(ex.ts, offset)
+	return ordinals, t.returnToLegacyPlaces(seconds, ordinals)
+}
+
+// returnToLegacyPlaces changes ordinals in the seconds where the index has rows of
+// the same file from before the upgrade. An older build did not store the fraction
+// of a start, so these rows are in the order of the index. The exchanges that are
+// missing go back to them in the order of the file: right behind the rows before
+// or, at the beginning, in front of the first one. Rows that are not in this file,
+// such as those left out of a filtered copy, do not count. The rows keep their
+// ordinals, as archives and exports may already carry them.
+func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, ordinals map[string]int64) error {
+	raw, err := json.Marshal(slices.Collect(maps.Keys(ordinals)))
+	if err != nil {
+		return err
 	}
-	return legacyOrdinal(ex.id, ex.ts, position)
+	rows, err := t.db.Query(`SELECT id,ordinal FROM exchanges WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
+	if err != nil {
+		return fmt.Errorf("reading index: %w", err)
+	}
+	defer rows.Close()
+	stored := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var ordinal int64
+		if err := rows.Scan(&id, &ordinal); err != nil {
+			return fmt.Errorf("reading index: %w", err)
+		}
+		stored[id] = ordinal
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading index: %w", err)
+	}
+
+	for ts, ids := range seconds {
+		start, end := ordinalAt(ts, legacyOrdinalStart), ordinalAt(ts, legacyOrdinalSlot)
+		first, legacy := end, false
+		var old []string // rows from before the upgrade, or put back next to them
+		for _, id := range ids {
+			v := stored[id]
+			imported := v > start && v < end
+			if imported {
+				first = min(first, v)
+				old = append(old, id)
+			}
+			// Entries with nearly the same start can move by a few nanoseconds from
+			// one file to another, see harStartOffsets.
+			moved := max(v-ordinals[id], ordinals[id]-v) > DefaultHARMaxImportEntries
+			if moved && (imported || v > 0 && v == recordedOrdinal(id, ts)) {
+				legacy = true
+			}
+		}
+		if !legacy {
+			continue
+		}
+		inOrder := longestRising(old, stored)
+
+		// The imported rows of all files in this second.
+		var list string
+		if err := t.db.QueryRow(`SELECT json_group_array(ordinal ORDER BY ordinal) FROM exchanges WHERE ts=? AND ordinal>? AND ordinal<?`,
+			ts, start, end).Scan(&list); err != nil {
+			return fmt.Errorf("reading index: %w", err)
+		}
+		var used []int64
+		if err := json.Unmarshal([]byte(list), &used); err != nil {
+			return fmt.Errorf("reading index: %w", err)
+		}
+		used = slices.Concat([]int64{start}, used, []int64{end})
+
+		i, _ := slices.BinarySearch(used, first)
+		last := used[i-1] // the ordinal of the row before
+		var missing []string
+		putBack := func() {
+			if last < end { // later on their start time decides
+				i, _ := slices.BinarySearch(used, last+1)
+				room, parts := used[i]-last, int64(len(missing)+1)
+				step := int64(legacyOrdinalStep)
+				if step*parts > room {
+					step = max(room/(16*parts), 1) // later imports need room too
+				}
+				for n, id := range missing {
+					ordinals[id] = min(last+step*int64(n+1), used[i]-1)
+				}
+			}
+			missing = nil
+		}
+		// Rows can be in another order than the file, for example after a purge and an
+		// import with the older build. An exchange goes behind all rows that come before
+		// it in the file, if that is in front of all others. Or else inOrder decides.
+		lowestAfter := make([]int64, len(ids)+1)
+		lowestAfter[len(ids)] = math.MaxInt64
+		for i := len(ids) - 1; i >= 0; i-- {
+			lowestAfter[i] = lowestAfter[i+1]
+			if v := stored[ids[i]]; v > start && recordedOrdinal(ids[i], ts) == 0 {
+				lowestAfter[i] = min(lowestAfter[i], v)
+			}
+		}
+		var highestBefore int64
+		for i, id := range ids {
+			if v := recordedOrdinal(id, ts); v > 0 {
+				ordinals[id] = v
+				continue
+			}
+			v := stored[id]
+			if v == 0 {
+				if highestBefore > last && highestBefore < lowestAfter[i] {
+					putBack()
+					last = highestBefore
+				}
+				missing = append(missing, id)
+				continue
+			}
+			ordinals[id] = v // also if a purge removes the row before the insert
+			highestBefore = max(highestBefore, v)
+			if len(inOrder) > 0 && id == inOrder[0] {
+				inOrder = inOrder[1:]
+			} else if len(inOrder) > 0 || v < end {
+				continue
+			}
+			putBack()
+			last = v
+		}
+		putBack()
+	}
+	return nil
+}
+
+// longestRising returns the largest part of ids whose ordinals rise, the first one
+// if there are several.
+func longestRising(ids []string, ordinals map[string]int64) []string {
+	values := make([]int64, len(ids))
+	length, next := make([]int, len(ids)), make([]int, len(ids)) // of the part that begins here
+	first := 0
+	for i := len(ids) - 1; i >= 0; i-- {
+		values[i], length[i], next[i] = ordinals[ids[i]], 1, len(ids)
+		for j := i + 1; j < len(ids); j++ {
+			if values[j] > values[i] && length[j] >= length[i] {
+				length[i], next[i] = length[j]+1, j
+			}
+		}
+		if length[i] >= length[first] {
+			first = i
+		}
+	}
+	var part []string
+	for i := first; i < len(ids); i = next[i] {
+		part = append(part, ids[i])
+	}
+	return part
 }
 
 // harStartOffsets returns the nanoseconds into its second for each entry whose

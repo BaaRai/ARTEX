@@ -26,6 +26,11 @@ const (
 	// Legacy exchanges use the first two slots of their second: imported ones by
 	// position, then recorded ones by the counter in their id.
 	legacyOrdinalSlot = 1_000_000
+	// In the database the positions begin here, behind the ones of a later import, so
+	// it stays visible which rows were there before the upgrade. The step leaves room
+	// for the entries of a HAR file between two of them, see returnToLegacyPlaces.
+	legacyOrdinalStart = 10_000
+	legacyOrdinalStep  = DefaultHARMaxImportEntries
 )
 
 // nextOrdinal returns the ordinal of an exchange recorded at now.
@@ -51,25 +56,37 @@ func ordinalAt(ts, offset int64) int64 {
 // nothing about the order, there position decides, the place (from 1) among the
 // exchanges of that second in the database or in the file.
 func legacyOrdinal(id string, ts, position int64) int64 {
-	if sec, counter, ok := strings.Cut(id, "-"); ok && isDigits(sec) && isDigits(counter) {
-		n, _ := strconv.ParseInt(counter, 10, 64) // the largest int64 when out of range
-		return ordinalAt(ts, legacyOrdinalSlot+min(n, legacyOrdinalSlot-1))
+	if v := recordedOrdinal(id, ts); v > 0 {
+		return v
 	}
 	return ordinalAt(ts, min(position, legacyOrdinalSlot-1))
 }
 
+// recordedOrdinal is legacyOrdinal for a recorded id, and 0 for any other id.
+func recordedOrdinal(id string, ts int64) int64 {
+	sec, counter, ok := strings.Cut(id, "-")
+	if !ok || !isDigits(sec) || !isDigits(counter) {
+		return 0
+	}
+	n, _ := strconv.ParseInt(counter, 10, 64) // the largest int64 when out of range
+	return ordinalAt(ts, legacyOrdinalSlot+min(n, legacyOrdinalSlot-1))
+}
+
 // backfillOrdinals is legacyOrdinal in SQL for the rows without an ordinal. The
 // position is the order of these rows in the database, and it continues behind the
-// positions that are already used in that second.
+// positions that are already used in that second. See legacyOrdinalStart for the
+// distances, which are smaller where a second has too many rows.
 var backfillOrdinals = fmt.Sprintf(`UPDATE exchanges SET ordinal=start+
   CASE WHEN id GLOB '[0-9]*-[0-9]*' AND replace(id,'-','') NOT GLOB '*[^0-9]*' AND instr(substr(id,instr(id,'-')+1),'-')=0
-  THEN %[1]d+min(CAST(substr(id,instr(id,'-')+1) AS INTEGER),%[2]d) ELSE min(used+position,%[2]d) END
+  THEN %[1]d+min(CAST(substr(id,instr(id,'-')+1) AS INTEGER),%[2]d)
+  ELSE min(used+position*max(min((%[2]d-used)/(total+1),%[6]d),1),%[2]d) END
 FROM (
-  SELECT row, start, sum(ordinal=0) OVER (PARTITION BY ts ORDER BY row) AS position,
-    max(CASE WHEN ordinal>start AND ordinal<start+%[1]d THEN ordinal-start ELSE 0 END) OVER (PARTITION BY ts) AS used
+  SELECT row, start, sum(ordinal=0) OVER (PARTITION BY ts ORDER BY row) AS position, sum(ordinal=0) OVER (PARTITION BY ts) AS total,
+    max(CASE WHEN ordinal>start AND ordinal<start+%[1]d THEN ordinal-start ELSE %[5]d END) OVER (PARTITION BY ts) AS used
   FROM (SELECT rowid AS row, ts, ordinal, min(max(COALESCE(ts,0),0),%[3]d)*%[4]d AS start FROM exchanges
     WHERE ts IS NULL OR ts IN (SELECT ts FROM exchanges WHERE ordinal=0)))
-WHERE exchanges.rowid=row AND exchanges.ordinal=0`, legacyOrdinalSlot, legacyOrdinalSlot-1, int64(maxOrdinalTS), ordinalSecond)
+WHERE exchanges.rowid=row AND exchanges.ordinal=0`, legacyOrdinalSlot, legacyOrdinalSlot-1, int64(maxOrdinalTS), ordinalSecond,
+	legacyOrdinalStart, legacyOrdinalStep)
 
 func isDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
