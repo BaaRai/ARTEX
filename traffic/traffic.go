@@ -422,6 +422,57 @@ type Traffic struct {
 	hints *hintTracker
 	// leads keeps the parsed exchanges that the planner reads (observer_state.go).
 	leads *leadStore
+	// sessions holds RAM-only live browser session jars (session_vault.go).
+	// Never persisted to SQLite, PostgreSQL, archives, or HAR exports.
+	sessionsOnce sync.Once
+	sessions     *SessionVault
+}
+
+// Sessions returns the RAM-only browser session vault for this Traffic store.
+func (t *Traffic) Sessions() *SessionVault {
+	if t == nil {
+		return nil
+	}
+	t.sessionsOnce.Do(func() {
+		if t.sessions == nil {
+			t.sessions = NewSessionVault()
+		}
+	})
+	return t.sessions
+}
+
+// SessionCredentialsForURL resolves live browser session credentials for label
+// and rawURL from RAM.
+func (t *Traffic) SessionCredentialsForURL(label, rawURL string) ([]HARHeader, error) {
+	if t == nil {
+		return nil, ErrSessionNotFound
+	}
+	return t.Sessions().CredentialsForURL(label, rawURL)
+}
+
+// SessionSummaries returns metadata summaries of all live browser sessions.
+func (t *Traffic) SessionSummaries() []SessionSummary {
+	if t == nil {
+		return []SessionSummary{}
+	}
+	return t.Sessions().List()
+}
+
+// RedactSessionHead scrubs credential headers and remembered session secrets
+// from a raw HTTP request or response head.
+func (t *Traffic) RedactSessionHead(raw []byte) []byte {
+	if t == nil {
+		return append([]byte(nil), raw...)
+	}
+	return t.Sessions().RedactHead(raw)
+}
+
+// RedactSessionBytes scrubs remembered session secrets from raw bytes.
+func (t *Traffic) RedactSessionBytes(raw []byte) []byte {
+	if t == nil {
+		return append([]byte(nil), raw...)
+	}
+	return t.Sessions().RedactBytes(raw)
 }
 
 // SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
@@ -493,6 +544,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
 	t.hints = newHintTracker()
 	t.leads = newLeadStore(t)
+	t.sessions = NewSessionVault()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -1754,6 +1806,8 @@ func validHostTreeName(name string) bool {
 	return trimmed != "" && filepath.IsLocal(name) && filepath.Base(name) == name && !storeDir(trimmed)
 }
 
+var errBlobMissing = errors.New("does not exist")
+
 var blobHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // blobPath locates a stored blob. Current writes use one bucket level; blobs
@@ -1770,11 +1824,15 @@ func (t *Traffic) blobPath(hash string) (string, error) {
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin"),
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash[2:4], hash+".bin"),
 	} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		st, err := os.Stat(p)
+		if err == nil && !st.IsDir() {
 			return p, nil
 		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("blob %s: %w", hash, err)
+		}
 	}
-	return "", fmt.Errorf("blob %s does not exist", hash)
+	return "", fmt.Errorf("blob %s %w", hash, errBlobMissing)
 }
 
 // Blob opens a spilled body for streaming; the caller must close the file.
@@ -3666,7 +3724,7 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(scope), t.surfaceTool(scope), t.objectFlowTool(scope), t.blindDiffTool(scope), t.aiSurfaceTool(scope), t.signalsTool(scope)}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(scope), t.surfaceTool(scope), t.objectFlowTool(scope), t.blindDiffTool(scope), t.aiSurfaceTool(scope), t.signalsTool(scope), t.stateTwinTool(scope)}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

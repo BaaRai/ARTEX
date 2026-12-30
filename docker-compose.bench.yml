@@ -1,5 +1,9 @@
 # ARTEX Tencent TSec Benchmark evaluation image — one-command local build + run.
 # Independent of the production docker-compose.yml (multi-service: artex+postgres).
+# NOTE: Dockerfile.bench and bench/ (including bench/.env.example) are
+# git-ignored local files (.gitignore: /bench/, /Dockerfile.bench) and are
+# NOT in this repository, so a fresh clone cannot run the commands below
+# until the operator supplies those files locally.
 # Usage:
 #   cp bench/.env.example bench/.env   # fill in LLM_API_KEY / BENCHMARK_TOKEN etc.
 #   docker compose -f docker-compose.bench.yml up --build      # build and run in the foreground (watch logs)
