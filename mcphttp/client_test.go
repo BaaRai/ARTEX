@@ -611,7 +611,7 @@ func TestWrappedMCPToolSanitizesUntrustedOutputAndErrors(t *testing.T) {
 }
 
 func TestWrappedMCPToolPreservesNumericArguments(t *testing.T) {
-	var received []json.RawMessage
+	var receivedParams []json.RawMessage
 	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
@@ -636,14 +636,7 @@ func TestWrappedMCPToolPreservesNumericArguments(t *testing.T) {
 		case "tools/list":
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"lookup","description":"lookup by id","inputSchema":{"type":"object"}}]}}`, req.ID)
 		case "tools/call":
-			var params struct {
-				Name      string          `json:"name"`
-				Arguments json.RawMessage `json:"arguments"`
-			}
-			if err := json.Unmarshal(req.Params, &params); err != nil {
-				t.Errorf("unmarshal tools/call params: %v", err)
-			}
-			received = append(received, params.Arguments)
+			receivedParams = append(receivedParams, req.Params)
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"ok"}]}}`, req.ID)
 		default:
 			http.NotFound(w, r)
@@ -663,35 +656,39 @@ func TestWrappedMCPToolPreservesNumericArguments(t *testing.T) {
 	}
 	tool := tools[0]
 
-	in := json.RawMessage(`{"id":9007199254740993,"snowflake":1234567890123456789,"huge":100000000000000000000000,"nested":[{"n":9007199254740993}]}`)
-	if _, err := tool.Call(ctx, in, nil); err != nil {
-		t.Fatalf("tool.Call valid numeric input: %v", err)
+	const wantArgs = `{"z":1,"id":9007199254740993,"snowflake":1234567890123456789,"huge":100000000000000000000000,"nested":[{"n":9007199254740993}]}`
+	if res, err := tool.Call(ctx, json.RawMessage(wantArgs), nil); err != nil || res.IsError {
+		t.Fatalf("tool.Call valid numeric input: res=%+v err=%v", res, err)
 	}
-	if _, err := tool.Call(ctx, json.RawMessage(`{"id":1} trailing`), nil); err != nil {
-		t.Fatalf("tool.Call trailing garbage: %v", err)
+	if res, err := tool.Call(ctx, json.RawMessage(`{"id":1} trailing`), nil); err != nil || !res.IsError {
+		t.Fatalf("tool.Call trailing garbage: want IsError=true, got res=%+v err=%v", res, err)
 	}
-	if _, err := tool.Call(ctx, nil, nil); err != nil {
-		t.Fatalf("tool.Call nil input: %v", err)
+	if res, err := tool.Call(ctx, nil, nil); err != nil || res.IsError {
+		t.Fatalf("tool.Call nil input: res=%+v err=%v", res, err)
+	}
+	if res, err := tool.Call(ctx, json.RawMessage("null"), nil); err != nil || res.IsError {
+		t.Fatalf("tool.Call null input: res=%+v err=%v", res, err)
 	}
 
-	if len(received) != 3 {
-		t.Fatalf("received %d tools/call requests, want 3", len(received))
+	if len(receivedParams) != 3 {
+		t.Fatalf("received %d tools/call requests, want 3 (malformed call must not hit server)", len(receivedParams))
 	}
-	got := string(received[0])
-	for _, want := range []string{
-		`"id":9007199254740993`,
-		`"snowflake":1234567890123456789`,
-		`"huge":100000000000000000000000`,
-		`"n":9007199254740993`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("forwarded arguments %s missing exact number %s", got, want)
+	var first struct {
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(receivedParams[0], &first); err != nil {
+		t.Fatalf("unmarshal first params: %v", err)
+	}
+	if string(first.Arguments) != wantArgs {
+		t.Fatalf("forwarded arguments =\n got: %s\nwant: %s", first.Arguments, wantArgs)
+	}
+	for i, raw := range receivedParams[1:] {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("unmarshal params[%d]: %v", i+1, err)
 		}
-	}
-	if string(received[1]) != "null" {
-		t.Fatalf("trailing garbage arguments = %s, want null", received[1])
-	}
-	if string(received[2]) != "null" {
-		t.Fatalf("nil arguments = %s, want null", received[2])
+		if _, hasArgs := fields["arguments"]; hasArgs {
+			t.Fatalf("params[%d] unexpectedly included arguments: %s", i+1, raw)
+		}
 	}
 }

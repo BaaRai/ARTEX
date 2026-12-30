@@ -503,13 +503,14 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			return permission.AskUser("call MCP tool " + full + "?")
 		},
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-			var args any
-			if json.Valid(in) {
-				dec := json.NewDecoder(bytes.NewReader(in))
-				dec.UseNumber()
-				_ = dec.Decode(&args)
+			params := map[string]any{"name": rt.Name}
+			if trimmed := bytes.TrimSpace(in); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				if !json.Valid(trimmed) {
+					return actool.Errorf(actool.Capture(tc, "Error: invalid MCP tool arguments JSON")), nil
+				}
+				params["arguments"] = json.RawMessage(trimmed)
 			}
-			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
+			raw, err := c.call(ctx, "tools/call", params)
 			if err != nil {
 				return actool.Errorf(actool.Capture(tc, "Error: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
