@@ -490,7 +490,7 @@ bawaan image yang digunakan.
 #### Stack Compose dari image siap pakai
 
 `docker-compose.ghcr.yml` menjalankan stack ARTEX + PostgreSQL yang sama dari image rilis, tanpa
-build dari checkout. Ia mem-pin `0.7.2` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
+build dari checkout. Ia mem-pin `0.7.3` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
 `.env.example` untuk instalasi awal:
 
 ```bash
@@ -519,8 +519,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` default-nya `0.7.2` di `docker-compose.ghcr.yml`; set ke tag yang sudah terbit
-(misalnya `ARTEX_IMAGE_TAG=0.7.2`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
+`ARTEX_IMAGE_TAG` default-nya `0.7.3` di `docker-compose.ghcr.yml`; set ke tag yang sudah terbit
+(misalnya `ARTEX_IMAGE_TAG=0.7.3`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
 Untuk skill kustom, salin ke direktori host dan tambahkan `- ./skills:/app/skills` ke volume
 `artex`, yang menimpa `/app/skills` bawaan.
 
