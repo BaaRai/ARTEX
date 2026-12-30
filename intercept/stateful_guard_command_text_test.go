@@ -219,7 +219,7 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "echo_urls_truncated_by_colon_stays_read", command: `echo https://target.lab.local/api > urls.txt; : > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "echo_urls_truncated_by_redirect_stays_read", command: `echo https://target.lab.local/api > urls.txt; > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "echo_urls_truncated_by_cat_stays_read", command: `echo https://target.lab.local/api > urls.txt; cat /dev/null > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
-		{name: "echo_urls_conditional_truncate_keeps_host", command: `echo https://target.lab.local/api > urls.txt; false && : > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "echo_urls_conditional_truncate_keeps_host", command: `echo https://target.lab.local/api > urls.txt; false && : > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "echo_urls_append_keeps_host", command: `echo https://target.lab.local/api > urls.txt; : >> urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
 		{name: "variable_config_file_curl_post", command: `CFG='url = "https://target.lab.local/api"'; echo "$CFG" > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
 		{name: "variable_config_file_unused_stays_read", command: `CFG='url = "https://target.lab.local/api"'; echo "$CFG" > req.cfg; cat req.cfg`, wantMut: false, wantHosts: noHosts},
@@ -346,7 +346,7 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "variable_config_conditional_appended_second_value_post", command: `CFG='url=https://first.lab.local/api'; false && echo "$CFG" > req.cfg; CFG='url=https://target.lab.local/api'; false && echo "$CFG" >> req.cfg; CFG=''; curl -X POST -K req.cfg`, wantMut: true, wantHosts: []string{"first.lab.local", "target.lab.local"}},
 		{name: "conditional_print_get_stays_excluded", command: `false && printf 'url=https://target.lab.local/api\n' > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "conditional_print_post_charges", command: `false && printf 'url=https://target.lab.local/api\n' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
-		{name: "conditional_print_keeps_certain_get", command: `echo https://target.lab.local/api > urls.txt; false && echo https://other.lab.local/api > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "conditional_print_keeps_certain_get", command: `echo https://target.lab.local/api > urls.txt; false && echo https://other.lab.local/api > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "conditional_stdin_copy_variable_get_stays_excluded", command: `URL=https://target.lab.local/api; false && cat <<< "$URL" > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "conditional_nested_stdin_copy_external_get_stays_excluded", command: `URL=https://target.lab.local/api; sh -c 'false && cat > urls.txt' <<< "$URL"; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "conditional_nested_stdin_copy_external_post_charges", command: `URL=https://target.lab.local/api; sh -c 'false && cat > req.cfg' <<< "$URL"; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
@@ -376,9 +376,28 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "find_exec_gdb_config_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; find . -exec gdb --args curl -X POST -K req.cfg \;`, wantMut: true, wantHosts: target},
 		{name: "parallel_gdb_config_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; parallel gdb --args curl -X POST -K req.cfg ::: x`, wantMut: true, wantHosts: target},
 		{name: "find_exec_make_config_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; find . -exec make --eval='x: ; curl -X POST -K req.cfg' x \;`, wantMut: true, wantHosts: target},
-		{name: "pipeline_prefix_assignment_print_cat_config_post", command: `CFG='url=https://target.lab.local/api' printf '%s' "$CFG" | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "pipeline_prefix_assignment_print_cat_config_post", command: `CFG='url=https://target.lab.local/api' printf '%s' "$CFG" | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: noHosts},
 		{name: "pipeline_print_variable_cat_config_post", command: `CFG='url=https://target.lab.local/api'; printf '%s' "$CFG" | cat > req.cfg; CFG=''; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
 		{name: "make_command_line_bang_shell_expansion_producer_post", command: `make 'X!=$(shell echo url=https://target.lab.local/api > req.cfg) curl -X POST -K req.cfg' all`, wantMut: true, wantHosts: target},
+		// Fifth review round: conditional replacement demotes prior
+		// contents, descriptor moves, tee literal dash and option
+		// validity, self-copy truncation, prefix assignments, copied
+		// pipeline consumption, and make recipe and escaped-dollar
+		// ordering.
+		{name: "conditional_append_keeps_certain_get", command: `echo https://target.lab.local/api > urls.txt; false && echo https://other.lab.local/api >> urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "conditional_replacement_post_charges_both", command: `echo 'url=https://first.lab.local/api' > req.cfg; false && echo 'url=https://target.lab.local/api' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: []string{"first.lab.local", "target.lab.local"}},
+		{name: "stdout_move_fd3_config_post", command: `echo 'url=https://target.lab.local/api' 3>req.cfg 1>&3-; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "tee_literal_dash_config_post", command: `printf 'url=https://target.lab.local/api\n' | tee -- - >/dev/null; curl -X POST -K ./-`, wantMut: true, wantHosts: target},
+		{name: "tee_literal_dash_get_stays_excluded", command: `printf 'https://target.lab.local/api\n' | tee - >/dev/null; wget -i ./-`, wantMut: false, wantHosts: noHosts},
+		{name: "tee_invalid_option_urls_get_stays_excluded", command: `printf 'https://target.lab.local/api\n' | tee --bogus > urls.txt; wget -i urls.txt; true`, wantMut: false, wantHosts: noHosts},
+		{name: "cat_self_truncate_urls_get_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt > urls.txt; wget -i urls.txt; true`, wantMut: false, wantHosts: noHosts},
+		{name: "cat_distinct_copy_urls_get", command: `echo https://target.lab.local/api > input.txt; cat input.txt > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "prefix_assignment_print_file_get_stays_excluded", command: `CFG=https://target.lab.local/api printf '%s' "$CFG" > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "cat_file_xargs_curl_post", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | xargs curl -X POST`, wantMut: true, wantHosts: target},
+		{name: "cat_file_nc_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; cat req.cfg | nc 127.0.0.1 8080`, wantMut: true, wantHosts: []string{"target.lab.local", "127.0.0.1"}},
+		{name: "make_eval_recipe_before_later_fragment_assignment_post", command: `make --eval='all: ; curl -X POST -K req.cfg' --eval='X!=echo url=https://target.lab.local/api > req.cfg' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_escaped_dollar_assignment_post", command: "make --eval='TEXT=$$(foo\nX!=curl -X POST https://target.lab.local/api\nall:;' all", wantMut: true, wantHosts: target},
+		{name: "make_eval_escaped_dollar_then_shell_post", command: `make --eval='TEXT=$$$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

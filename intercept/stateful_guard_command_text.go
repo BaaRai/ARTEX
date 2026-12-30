@@ -567,6 +567,12 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 			}
 		}
 	}
+	// Recipes run only after make has read every --eval fragment
+	// and command-line assignment, so they are collected here and
+	// queued after the argument loop: a recipe in an earlier
+	// fragment reading a file a later fragment's != assignment
+	// writes still charges that file's destination.
+	var deferredRecipes []string
 	addEval := func(fragment string) {
 		// A comment runs nothing: strip it before looking for
 		// $(shell ...) bodies, != assignments or recipes, so
@@ -578,9 +584,9 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 		// consumer in a later assignment, and the reverse
 		// order does not. Within one assignment, expansion
 		// of the name and value runs before a != value
-		// executes. Recipes run after the fragment is read,
-		// so they stay last, each preceded by the $(shell ...)
-		// expansion of its own text.
+		// executes. Recipes run after every fragment is
+		// read, so they are deferred, each preceded by the
+		// $(shell ...) expansion of its own text.
 		clean := stripMakeComments(fragment)
 		for _, chunk := range makeEvalChunks(clean) {
 			if strings.HasPrefix(chunk, "\t") {
@@ -608,10 +614,7 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 				payloads = append(payloads, value)
 			}
 		}
-		for _, recipe := range makeEvalRecipes(clean) {
-			addShellBodies(recipe + " ")
-			payloads = append(payloads, recipe)
-		}
+		deferredRecipes = append(deferredRecipes, makeEvalRecipes(clean)...)
 	}
 	endOpts := false
 	pendingOperand := false
@@ -706,6 +709,10 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 		default:
 			addAssignment(tok)
 		}
+	}
+	for _, recipe := range deferredRecipes {
+		addShellBodies(recipe + " ")
+		payloads = append(payloads, recipe)
 	}
 	return payloads, truncated, dir, dirUnknown
 }
@@ -859,6 +866,12 @@ func makeAssignmentEq(text string) int {
 	firstRefFree := -1
 	for i := 0; i < len(text); i++ {
 		switch {
+		case text[i] == '$' && i+1 < len(text) && text[i+1] == '$':
+			// An escaped $$ is a literal dollar, not a
+			// reference opener: $$( opens no reference,
+			// while $$$( still opens one at the third
+			// dollar.
+			i++
 		case text[i] == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{'):
 			refDepth++
 			i++
@@ -892,6 +905,8 @@ func makeNameValid(name string) bool {
 	refDepth := 0
 	for i := 0; i < len(name); i++ {
 		switch {
+		case name[i] == '$' && i+1 < len(name) && name[i+1] == '$':
+			i++
 		case name[i] == '$' && i+1 < len(name) && (name[i+1] == '(' || name[i+1] == '{'):
 			refDepth++
 			i++
@@ -956,6 +971,8 @@ func makeTargetColon(text string) int {
 	refDepth, plainDepth := 0, 0
 	for i := 0; i < len(text); i++ {
 		switch {
+		case text[i] == '$' && i+1 < len(text) && text[i+1] == '$':
+			i++
 		case text[i] == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{'):
 			refDepth++
 			i++
@@ -1023,6 +1040,12 @@ func makeEvalChunks(fragment string) []string {
 		cur.WriteString(line)
 		for i := 0; i < len(line); i++ {
 			switch {
+			case line[i] == '$' && i+1 < len(line) && line[i+1] == '$':
+				// An escaped $$ opens no reference, so
+				// the line does not continue into the
+				// next assignment; $$$( still opens
+				// one at the third dollar.
+				i++
 			case line[i] == '$' && i+1 < len(line) &&
 				(line[i+1] == '(' || line[i+1] == '{'):
 				depth++

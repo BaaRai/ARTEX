@@ -408,9 +408,9 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 		// only possible contents: a mutating consumer still
 		// charges it, and a read-only consumer does not credit
 		// a host the skipped print never sent a request to.
-		// Contents already recorded as certain stay certain;
-		// only this write's inputs demote, external
-		// dependencies included.
+		// External dependencies demote with the rest of this
+		// write's inputs. Earlier contents demote below when
+		// this write would replace rather than append.
 		possibleHosts = append(possibleHosts, hosts...)
 		hosts = nil
 		possibleVars = append(possibleVars, vars...)
@@ -421,7 +421,12 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	seq := s.nextSeq()
 	if uncertain {
-		if !appendOnly && !conditional {
+		if !appendOnly {
+			// A truncating write through an uncertain path
+			// may replace any matching file, whether or not
+			// the write itself is conditional, so earlier
+			// contents demote to possible. An append removes
+			// nothing and keeps them certain.
 			s.markPossibleMatching(key, unresolved, true)
 		}
 		ukey := printedUncertainPrefix + key
@@ -435,6 +440,15 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 	}
 	switch {
 	case appendOnly || conditional:
+		if conditional && !appendOnly {
+			// A conditional replacement may or may not run:
+			// when it runs it replaces the earlier contents,
+			// and when it does not the new contents never
+			// land, so both are only possible. A conditional
+			// append removes nothing, so earlier contents
+			// stay certain there.
+			s.markPossibleMatching(key, unresolved, uncertain)
+		}
 		rec := mergePrintedRecord(s.files[key], hosts, possibleHosts, vars, possibleVars,
 			externalVars, possibleExternalVars, seq)
 		rec.seq = seq
@@ -451,8 +465,11 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 // invalidate drops a record a truncating write outside a print
 // command replaced with contents the guard cannot read: : > urls.txt
 // leaves the file empty, so its earlier destination is no longer
-// evidence. A conditional truncation may not run, so it keeps the
-// earlier contents. A truncation through an unresolved name may miss
+// evidence. A conditional truncation may not run, so the earlier
+// contents demote to possible instead of staying certain: a
+// read-only consumer must not credit a host the file may no longer
+// name, while a mutating consumer still charges it. A truncation
+// through an unresolved name may miss
 // the recorded file, and one through a path a symlink could redirect
 // may truncate a file in another directory, so both retain the
 // earlier contents as possible contents instead of deleting them. A
@@ -461,10 +478,11 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 // for that exact consumer while still counting for a consumer in
 // another directory the uncertain write may have landed in.
 func (s *printedFileState) invalidate(name string, conditional bool) {
+	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	if conditional {
+		s.markPossibleMatching(key, unresolved, uncertain)
 		return
 	}
-	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	if unresolved || uncertain {
 		s.markPossibleMatching(key, unresolved, uncertain)
 		return
@@ -623,6 +641,15 @@ func statementStdout(stmt *syntax.Stmt) (dest stdoutDest, truncated []string) {
 				// has no destination for is inherited
 				// and unreadable.
 				dests[fd] = dests[target]
+			case len(target) > 1 && target[len(target)-1] == '-' &&
+				isAllDigits(target[:len(target)-1]):
+				// 1>&3- moves descriptor 3 onto
+				// descriptor 1 and closes descriptor 3,
+				// so a later duplication from 3 reads a
+				// closed descriptor, not the file.
+				src := target[:len(target)-1]
+				dests[fd] = dests[src]
+				delete(dests, src)
 			case redir.N == nil:
 				// >&file sends both descriptors to
 				// the file, like &>file.
@@ -632,8 +659,28 @@ func statementStdout(stmt *syntax.Stmt) (dest stdoutDest, truncated []string) {
 			default:
 				dests[fd] = stdoutDest{}
 			}
+		case syntax.DplIn:
+			// 0<&3 copies descriptor 3 onto descriptor 0
+			// and 0<&3- moves it, closing descriptor 3. The
+			// destination is tracked so a later 1>&0 still
+			// resolves, except descriptor 1 itself, which an
+			// input redirect replaces with a read side.
+			target, ok := redirectFileName(redir)
+			switch {
+			case fd == "1" || !ok || target == "-":
+				dests[fd] = stdoutDest{}
+			case isAllDigits(target):
+				dests[fd] = dests[target]
+			case len(target) > 1 && target[len(target)-1] == '-' &&
+				isAllDigits(target[:len(target)-1]):
+				src := target[:len(target)-1]
+				dests[fd] = dests[src]
+				delete(dests, src)
+			default:
+				dests[fd] = stdoutDest{}
+			}
 		case syntax.RdrIn, syntax.RdrInOut, syntax.Hdoc,
-			syntax.DashHdoc, syntax.WordHdoc, syntax.DplIn:
+			syntax.DashHdoc, syntax.WordHdoc:
 			// An input redirect of descriptor 1 replaces
 			// stdout with a read side.
 			if fd == "1" {
@@ -644,27 +691,39 @@ func statementStdout(stmt *syntax.Stmt) (dest stdoutDest, truncated []string) {
 	return dests["1"], truncated
 }
 
-// teeOperands returns the files a tee invocation writes its stdin to
-// and whether it appends. Options are consumed in tee's own grammar;
-// an option tee does not have makes it exit before opening any file,
-// so no operands are reported then. A lone - operand is stdout.
-func teeOperands(rest []callWord) (files []string, appendMode bool) {
+// teeOperands returns the files a tee invocation writes its stdin to,
+// whether it appends, and whether the invocation is one tee accepts.
+// Options are consumed in tee's own grammar, unambiguous long-option
+// abbreviations included; an option tee does not have makes it exit
+// before opening any file or copying stdin to stdout, so ok is false
+// then and neither operands nor stdout carry the stdin contents. A
+// lone - operand is retained: GNU tee writes a literal file named -
+// in the working directory, while BusyBox and older GNU tee treat it
+// as stdout, so the caller records its contents as possible, not
+// certain.
+func teeOperands(rest []callWord) (files []string, appendMode, ok bool) {
 	endOpts := false
 	for _, w := range rest {
 		tok := commandWordText(w)
 		switch {
 		case endOpts:
-			if tok != "-" && tok != "" {
+			if tok != "" {
 				files = append(files, tok)
 			}
 		case tok == "--":
 			endOpts = true
-		case tok == "--append":
-			appendMode = true
-		case tok == "--ignore-interrupts" || tok == "--output-error" ||
-			strings.HasPrefix(tok, "--output-error="):
 		case strings.HasPrefix(tok, "--"):
-			return nil, false
+			name, _, hasEq := strings.Cut(tok[2:], "=")
+			switch {
+			case name != "" && strings.HasPrefix("append", name) && !hasEq:
+				appendMode = true
+			case name != "" && strings.HasPrefix("ignore-interrupts", name) && !hasEq:
+			case name != "" && strings.HasPrefix("output-error", name):
+			default:
+				// --help and --version exit without
+				// copying, like an unknown option.
+				return nil, false, false
+			}
 		case len(tok) > 1 && tok[0] == '-':
 			for j := 1; j < len(tok); j++ {
 				switch tok[j] {
@@ -672,14 +731,14 @@ func teeOperands(rest []callWord) (files []string, appendMode bool) {
 					appendMode = true
 				case 'i', 'p':
 				default:
-					return nil, false
+					return nil, false, false
 				}
 			}
-		case tok != "-" && tok != "":
+		case tok != "":
 			files = append(files, tok)
 		}
 	}
-	return files, appendMode
+	return files, appendMode, true
 }
 
 // catOperands returns the files a cat invocation reads, with "-" for

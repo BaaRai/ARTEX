@@ -4427,6 +4427,14 @@ func extractMakeShellExprs(s string, maxExprs, maxBytes int) (out []string, trun
 			if i+1 >= len(s) {
 				continue
 			}
+			if s[i+1] == '$' {
+				// An escaped $$ is a literal dollar:
+				// $$(shell ...) runs nothing, while
+				// $$$(shell ...) still opens a
+				// reference at the third dollar.
+				i++
+				continue
+			}
 			switch s[i+1] {
 			case '(':
 				if isShellOpener(s[i+2:]) {

@@ -5331,8 +5331,10 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 	// copyContents is what a cat or tee statement writes to its
 	// stdout and its output files: tee copies its stdin, cat copies
 	// the files it names (its stdin for a - operand, and when it
-	// names no file). ok is false for a cat option it does not
-	// have, which makes it exit without copying anything.
+	// names no file). ok is false for a cat or tee option it does
+	// not have, which makes it exit without copying anything, so a
+	// rejected tee invocation supplies no certain contents to a
+	// later read through its stdout or its operands.
 	copyContents := func(stmt *syntax.Stmt, prog string, rest []callWord) (contents pipeContents, ok bool) {
 		stdinHosts, stdinPossibleHosts, stdinVars, stdinPossibleVars,
 			stdinExternalVars, stdinPossibleExternalVars := stmtStdin(stmt)
@@ -5342,6 +5344,9 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 			externalVars: stdinExternalVars, possibleExternalVars: stdinPossibleExternalVars,
 		}
 		if prog == "tee" {
+			if _, _, valid := teeOperands(rest); !valid {
+				return pipeContents{}, false
+			}
 			return stdin, true
 		}
 		operands, ok := catOperands(rest)
@@ -5385,23 +5390,43 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 	// first, so cat <input 3>req.cfg 1>&3 records req.cfg, and a
 	// truncating redirect descriptor 1 no longer points at still
 	// emptied its file. A statement that may not run leaves its
-	// writes as possible contents and its truncations unapplied.
+	// writes as possible contents and demotes what its truncations
+	// may have replaced. Truncations apply before copied contents
+	// are resolved: the shell opens output redirects, and tee
+	// opens its operands, before the command reads, so
+	// cat urls.txt > urls.txt copies an empty file and records no
+	// stale host, while a copy between distinct files is preserved.
 	applyRedirectWrites := func(stmt *syntax.Stmt, prog string, rest []callWord) {
 		prog = strings.ToLower(wrapperProgramBase(prog))
+		dest, truncated := statementStdout(stmt)
+		conditional := stmtMayNotRun(stmt)
+		for _, name := range truncated {
+			printedFiles.invalidate(name, conditional)
+		}
+		var teeFiles []string
+		var teeAppend bool
+		if prog == "tee" {
+			var valid bool
+			teeFiles, teeAppend, valid = teeOperands(rest)
+			if valid && !teeAppend {
+				for _, name := range teeFiles {
+					if name == "-" {
+						// A literal - file may or
+						// may not be truncated,
+						// per teeOperands.
+						printedFiles.invalidate(name, true)
+					} else if !slices.Contains(truncated, name) {
+						printedFiles.invalidate(name, conditional)
+					}
+				}
+			}
+		}
 		copies := prog == "cat" || prog == "tee"
 		var contents pipeContents
 		if copies {
 			var ok bool
 			contents, ok = copyContents(stmt, prog, rest)
 			copies = ok
-		}
-		dest, truncated := statementStdout(stmt)
-		conditional := stmtMayNotRun(stmt)
-		for _, name := range truncated {
-			if copies && name == dest.file {
-				continue
-			}
-			printedFiles.invalidate(name, conditional)
 		}
 		if copies && dest.file != "" {
 			if contentsEmpty(contents) {
@@ -5416,21 +5441,37 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 			}
 		}
 		if prog == "tee" && copies {
-			operands, appendMode := teeOperands(rest)
-			for _, name := range operands {
+			for _, name := range teeFiles {
 				if name == dest.file {
 					continue
 				}
 				if contentsEmpty(contents) {
-					if !appendMode {
+					if !teeAppend && name != "-" {
 						printedFiles.invalidate(name, conditional)
 					}
+					continue
+				}
+				if name == "-" {
+					// GNU tee writes the literal -
+					// file; BusyBox and older GNU tee
+					// write stdout instead, so the
+					// copied contents are only
+					// possible in that file. A
+					// truncating write also leaves
+					// the prior contents possible,
+					// which the conditional write
+					// path records.
+					printedFiles.write(name, nil,
+						append(append([]string(nil), contents.possibleHosts...), contents.hosts...),
+						nil, append(append([]string(nil), contents.possibleVars...), contents.vars...),
+						nil, append(append([]printedVarUse(nil), contents.possibleExternalVars...), contents.externalVars...),
+						teeAppend, conditional || !teeAppend)
 					continue
 				}
 				printedFiles.write(name, contents.hosts, contents.possibleHosts,
 					contents.vars, contents.possibleVars,
 					contents.externalVars, contents.possibleExternalVars,
-					appendMode && !slices.Contains(truncated, name), conditional)
+					teeAppend && !slices.Contains(truncated, name), conditional)
 			}
 		}
 	}
@@ -5988,41 +6029,25 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 					conditional)
 			}
 			if dest.pipe {
-				// A prefix or wrapper assignment supplied
-				// to the print itself is captured here, as
-				// augmentPrintedFiles captures it for a
-				// file write: the next stage's record
-				// cannot resolve a value that only this
-				// statement held.
-				pipeHosts := append([]string(nil), fileHosts...)
-				pipeVars := printVars
-				captureSupplied := func(name, text string, refs []string) {
-					if !slices.Contains(pipeVars, name) {
-						return
-					}
-					extractHostsFromText(text, func(h string) {
-						pipeHosts = appendUniqueStrings(pipeHosts, h)
-					})
-					pipeVars = slices.DeleteFunc(slices.Clone(pipeVars),
-						func(v string) bool { return v == name })
-					pipeVars = append(pipeVars, refs...)
-				}
-				for _, a := range call.Assigns {
-					if a.Name != nil {
-						captureSupplied(a.Name.Value, renderAssignSegment(a),
-							collectParamRefs(assignValueWords(a)...))
-					}
-				}
-				for _, w := range wrappers {
-					if w.AssignLike {
-						if m := shellAssignNameRe.FindStringSubmatch(w.Value); m != nil {
-							captureSupplied(m[1], w.Value, envParamRefs(w))
-						}
-					}
-				}
-				recordPipeStdout(stmt, pipeContents{hosts: pipeHosts, vars: pipeVars})
+				// Print arguments expand against the
+				// shell state before this statement: a
+				// prefix or wrapper assignment supplied
+				// to the print itself (CFG=url printf
+				// '%s' "$CFG") is not in effect for that
+				// expansion, so it must not supply the
+				// printed value. A preceding standalone
+				// assignment still resolves through the
+				// variable dependency recorded here.
+				recordPipeStdout(stmt, pipeContents{
+					hosts: append([]string(nil), fileHosts...),
+					vars:  printVars,
+				})
 			}
-			augmentPrintedFiles(call, wrappers)
+			// The same expansion order applies to a file
+			// write: capture printed variables against the
+			// preceding shell state only, not against this
+			// statement's prefix or wrapper assignments.
+			augmentPrintedFiles(nil, nil)
 			if printedFeedsHTTP[stmt] {
 				addSegment(shallow, "")
 				addUses(refs, false, -1)
@@ -6065,6 +6090,44 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 			// consumer here is what the caller is waiting to
 			// hear about.
 			consumeCtx.stdinConsumed = ctx.stdinConsumed
+		}
+		if pipeFed[stmt] && stageConsumesPrinted(stmt) {
+			if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin {
+				// A downstream stage that consumes its
+				// stdin as request arguments or request
+				// text (xargs curl, a raw transport, an
+				// HTTP client) charges the copied
+				// contents the upstream stage recorded,
+				// not only the contents an input option
+				// names: cat urls.txt | xargs curl -X
+				// POST and cat req.cfg | nc host port
+				// name their destination only in the
+				// copied file. Possible contents count
+				// only when the consumer mutates. A raw
+				// transport sends whatever request text
+				// reaches it, so copied contents make
+				// it a possible mutation of the host
+				// they name.
+				consumerMutating := secondaryMutating ||
+					commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget)
+				if rawHTTPTransportProgs[strings.ToLower(wrapperProgramBase(prog))] &&
+					(len(stdinHosts) > 0 || len(stdinPossibleHosts) > 0 ||
+						len(stdinVars) > 0 || len(stdinPossibleVars) > 0 ||
+						len(stdinExternalVars) > 0 || len(stdinPossibleExternalVars) > 0) {
+					consumerMutating = true
+				}
+				if consumerMutating {
+					mutating = true
+				}
+				extraHosts = append(extraHosts, stdinHosts...)
+				addUses(stdinVars, false, -1)
+				addExternalUses(stdinExternalVars)
+				if consumerMutating {
+					extraHosts = append(extraHosts, stdinPossibleHosts...)
+					addUses(stdinPossibleVars, false, -1)
+					addExternalUses(stdinPossibleExternalVars)
+				}
+			}
 		}
 		// A cd the guard can read moves where later relative
 		// names resolve; a cd it cannot, or one that may not
