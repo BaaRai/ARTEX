@@ -214,8 +214,11 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 		}
 	}
 	guidance := ""
+	if has["report_finding"] || has["update_finding_report"] {
+		guidance += findingSeverityGateGuidance
+	}
 	if has["report_finding"] || has["add_task_hint"] || has["add_hint"] {
-		guidance = "\n\n**Traffic evidence handoff (optional)**: automatic binding is done by default by the report agent after the vulnerability is stored and before the report is written. Reporters should keep verification commands, key output, known real traffic IDs and their purpose in evidence, with the intent_id in the task, so the report agent can trace them; no extra packet capture is needed for binding. When Auto / Planner reports on someone's behalf, do not drop the executor's existing references. add_hint / add_task_hint can hand off via traffic_refs; explicit immediate binding via report_finding's traffic_refs / evidence_hint_id is still supported. For TCP or no-capture cases, register normally — do not guess IDs, and do not re-probe just to capture packets."
+		guidance += "\n\n**Traffic evidence handoff (optional)**: automatic binding is done by default by the report agent after the vulnerability is stored and before the report is written. Reporters should keep verification commands, key output, known real traffic IDs and their purpose in evidence, with the intent_id in the task, so the report agent can trace them; no extra packet capture is needed for binding. When Auto / Planner reports on someone's behalf, do not drop the executor's existing references. add_hint / add_task_hint can hand off via traffic_refs; explicit immediate binding via report_finding's traffic_refs / evidence_hint_id is still supported. For TCP or no-capture cases, register normally — do not guess IDs, and do not re-probe just to capture packets."
 		if has["add_task_hint"] && !has["add_hint"] {
 			guidance += "\nWhen a platform conversation has no task context, do not call report_finding directly; hand off via add_task_hint to the existing corresponding task, let the task agent register it, and verify the result with list_task_findings."
 		}
@@ -285,6 +288,12 @@ func (t *ToolSet) findingRefsFromHint(hintID int64, explicit []db.TrafficRef) ([
 	}
 	return db.NormalizeTrafficRefs(append(append([]db.TrafficRef{}, explicit...), payload.Refs...))
 }
+
+// findingSeverityGateGuidance is the severity doctrine injected for every
+// agent that can report or write up findings. The code gate in
+// report_finding / update_finding_report enforces it; this text stops agents
+// wasting turns declaring severities the evidence cannot carry.
+const findingSeverityGateGuidance = "\n\n**Severity gate (mandatory, server-enforced)**: a 200 OK is NOT a vulnerability. Before reporting, READ the response body and classify it: real data / JSON API data / command output vs SPA shell vs login page vs soft-404/403 error page served with 200 vs catch-all shell (same body for every path) vs redirect. Always run BOTH baselines: a random nonexistent path on the same host, and the same request without auth / without the bypass header. If either baseline returns the same body, there is no bypass and no exposure — do not report it as one. Declare response_classification, proof_type, proof_quote (verbatim from the body, present in evidence) and baseline_difference on report_finding. Severity law: critical/high ONLY with concrete proof in the response — actual PII/confidential data (name, DOB, father name, mobile, account data), proven auth bypass (authenticated data/action without credentials), RCE with output, or SQLi data extraction. A public admin login page is exposure, medium at most; bypass proof is what makes it high/critical. SPA shell, soft error, catch-all, redirect = low at most. Missing headers/CSP/HSTS/version disclosure = low at most. The server auto-downgrades unsupported high/critical to medium (shell/login caps lower) and downgrades again at report time if POE>=3 verbatim-quote verification fails. Declaring critical does not make it critical; proof does."
 
 // findingVerificationGuidance tells the report writer how to declare proof
 // (S1). The server downgrades any finding whose declaration does not hold up,

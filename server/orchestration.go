@@ -1056,6 +1056,17 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
+			// Severity gate: high/critical survives only with verified proof
+			// (POE>=3 + verbatim quotes from bound traffic). An unverified
+			// high/critical claim — the SPA-shell-200 pattern — is recorded
+			// at medium until real proof lands; the reporter/verifier route
+			// is what raises it again, never the declaring worker alone.
+			gateNote := ""
+			if status != db.VerificationVerified && (finding.Severity == "high" || finding.Severity == "critical") {
+				if _, err := s.m.pg.SetFindingSeverity(findingID, "medium"); err == nil {
+					gateNote = fmt.Sprintf("severity gate: %s downgraded to medium — not verified (%s); high/critical requires POE>=3 with verbatim evidence quotes from bound proof traffic", finding.Severity, note)
+				}
+			}
 			s.steerPocRepair(ctx, finding, status, note)
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
@@ -1064,6 +1075,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
+			}
+			if gateNote != "" {
+				msg += "\n" + gateNote
 			}
 			return actool.Text(msg), nil
 		})
