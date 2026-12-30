@@ -291,8 +291,9 @@ func TestRenderEgressDenialsReferenceHostUnresolvedAndCap(t *testing.T) {
 }
 
 type referenceDialStub struct {
-	reqs []sandbox.EgressDialRequest
-	h    sandbox.HealthResponse
+	reqs      []sandbox.EgressDialRequest
+	h         sandbox.HealthResponse
+	ensureErr error
 }
 
 func (r *referenceDialStub) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
@@ -301,6 +302,9 @@ func (r *referenceDialStub) Exec(context.Context, string, sandbox.ExecRequest) (
 func (r *referenceDialStub) CancelExec(context.Context, string, string) error { return nil }
 func (r *referenceDialStub) EnsureEgressDial(_ context.Context, _ string, req sandbox.EgressDialRequest) (sandbox.EgressDialResponse, error) {
 	r.reqs = append(r.reqs, req)
+	if r.ensureErr != nil {
+		return sandbox.EgressDialResponse{}, r.ensureErr
+	}
 	return sandbox.EgressDialResponse{Addr: "127.0.0.1:3130", Token: strings.Repeat("a", 32)}, nil
 }
 func (r *referenceDialStub) Health(context.Context) (sandbox.HealthResponse, error) {
@@ -329,6 +333,57 @@ func TestResolveEgressDialCarriesReferenceHostsOnlyWhenEnabled(t *testing.T) {
 	}
 	if egressDialPolicyFingerprint(runner.reqs[0]) == egressDialPolicyFingerprint(runner.reqs[1]) {
 		t.Fatal("reference_hosts did not change the egress dial policy fingerprint")
+	}
+}
+
+func TestTargetOnlyDialIgnoresReferenceHostsRefreshFailure(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	runner := &referenceDialStub{ensureErr: errors.New("dial reached EnsureEgressDial")}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+
+	refErr := errors.New("settings unreadable")
+	info := SandboxRunInfo{
+		TaskID:         "target-dial",
+		ScopeDomains:   []string{"target.example"},
+		ReferenceHosts: []string{"github.com"},
+		RefreshScope: func(context.Context) ([]string, []string, error) {
+			return []string{"target.example"}, nil, nil
+		},
+		RefreshReferenceHosts: func(context.Context) ([]string, error) { return nil, refErr },
+	}
+	ctx := WithSandboxRunInfo(t.Context(), info)
+	if !SandboxTargetEgressPolicy(ctx).AllowsDomain("target.example") {
+		t.Fatal("target-only policy disabled by reference_hosts refresh failure")
+	}
+
+	// Target-only dial (no reference marker) must refresh scope without the
+	// reference_hosts refresh and reach EnsureEgressDial with the base scope.
+	_, err := SandboxTaskDialPinned(ctx, "target_fingerprint", "tcp", "target.example:443", "")
+	if err == nil {
+		t.Fatal("expected the stub EnsureEgressDial error")
+	}
+	if strings.Contains(err.Error(), "NETWORK_POLICY_UNAVAILABLE") {
+		t.Fatalf("target-only dial failed on reference_hosts refresh: %v", err)
+	}
+	if len(runner.reqs) != 1 {
+		t.Fatalf("EnsureEgressDial calls = %d, want 1", len(runner.reqs))
+	}
+	if len(runner.reqs[0].ReferenceHosts) != 0 {
+		t.Fatalf("target-only dial sent reference hosts: %v", runner.reqs[0].ReferenceHosts)
+	}
+
+	// Reference-enabled policy fails closed, and a reference-enabled dial fails
+	// before EnsureEgressDial because the reference scan/refresh fails closed.
+	if SandboxEgressPolicy(ctx).AllowsDomain("target.example") {
+		t.Fatal("reference-enabled policy allowed a host after reference_hosts refresh failure")
+	}
+	_, err = SandboxTaskDialPinned(withReferenceHostsDial(ctx), "WebFetch", "tcp", "github.com:443", "")
+	if err == nil || !strings.Contains(err.Error(), "NETWORK_POLICY_UNAVAILABLE") {
+		t.Fatalf("reference-enabled dial error = %v, want NETWORK_POLICY_UNAVAILABLE", err)
+	}
+	if len(runner.reqs) != 1 {
+		t.Fatalf("reference-enabled dial reached EnsureEgressDial despite refresh failure (calls=%d)", len(runner.reqs))
 	}
 }
 

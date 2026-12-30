@@ -442,7 +442,7 @@ func SandboxTaskDialPinned(ctx context.Context, toolName, network, addr, pinnedI
 	if !ex.hasEgressDialRunner() {
 		return nil, fmt.Errorf("%w: sandbox egress dial is not active", sandbox.ErrRunnerUnavailable)
 	}
-	info, err := CurrentSandboxRunInfo(ctx)
+	info, err := currentSandboxRunInfo(ctx, referenceHostsDialEnabled(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("sandbox %s blocked: %w", toolName, err)
 	}
