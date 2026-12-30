@@ -1062,8 +1062,16 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 // quotes removed, because the shell removes them before HTTPie sees the
 // item: count:"$VALUE" is count:$VALUE and can still expand to the raw
 // JSON body item count:=3, while Authorization:"Bearer $TOKEN" keeps
-// its fixed header prefix.
+// its fixed header prefix. An unquoted expansion word-splits, so
+// Authorization:Bearer$TOKEN with a space in the token adds a
+// further item the header prefix does not fix, and that item can be
+// a body field: no prefix exempts a splitting word. A quoted
+// expansion stays one word behind its prefix, and a glob match
+// keeps the prefix too, so both stay exempt.
 func httpieExpandedItemClearlyNonBody(item callWord) bool {
+	if item.splits || (item.word != nil && syntaxWordSplits(item.word.Parts)) {
+		return false
+	}
 	if item.braceTruncated {
 		// The remainder of a truncated brace expansion may
 		// hold a body item; no prefix fixes its kind.
@@ -3537,7 +3545,7 @@ func renderReadingText(prog string, rest []callWord) string {
 	parts := make([]string, 0, len(rest)+1)
 	parts = append(parts, shellQuoteReadingWord(prog))
 	for _, w := range rest {
-		parts = append(parts, renderReadingWord(w))
+		parts = append(parts, renderReadingWord(w, httpieClientProgs[strings.ToLower(wrapperProgramBase(prog))]))
 	}
 	return strings.Join(parts, " ")
 }
@@ -3552,14 +3560,21 @@ func renderReadingText(prog string, rest []callWord) string {
 // expansion in the same word. The placeholder carries the unknown
 // remainder without spelling the original expansion back into a
 // command line the classifier reparses, and it keeps the word one
-// argument, so a flag inside a value stays a value.
-func renderReadingWord(w callWord) string {
+// argument, so a flag inside a value stays a value. The exception is
+// an HTTPie word whose unquoted expansion word-splits: its
+// placeholder stays unquoted, so the reparsed child keeps the split
+// and the fixed query or header prefix does not exempt the extra
+// items the split can add.
+func renderReadingWord(w callWord, httpie bool) string {
 	if w.Literal && !w.expands && !w.envExpands {
 		return shellQuoteReadingWord(w.Value)
 	}
 	v := w.Value
 	if !w.Literal {
 		v = wordPrefix(w)
+	}
+	if httpie && (w.splits || (w.word != nil && syntaxWordSplits(w.word.Parts))) {
+		return shellQuoteReadingWord(v) + `$__opaque`
 	}
 	return shellQuoteReadingWord(v) + `"$__opaque"`
 }

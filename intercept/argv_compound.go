@@ -41,6 +41,7 @@ type callWord struct {
 	bounded     bool // the word boundary is already known, as env -S split it, so it is no raw fragment
 	rendered    bool // the word is a whitespace fragment of rendered text, quotes still on
 	expands     bool // a decoded rendered word holds a live expansion, not quoted text
+	splits      bool // an unquoted parameter, command or arithmetic expansion word-splits into extra argv words
 	// braceTruncated marks the synthetic word that stands for the
 	// remainder of a brace expansion past the per-word bound: those
 	// words exist in the argv but were not enumerated, so a check
@@ -358,6 +359,7 @@ func braceExpandedWords(w *syntax.Word) (words []callWord, ok, truncated bool) {
 			Literal:    true,
 			AssignLike: hasAssignPrefix(value),
 			expands:    syntaxWordExpands(ew.Parts, true),
+			splits:     syntaxWordSplits(ew.Parts),
 		})
 	}
 	if len(out) == 0 {
@@ -404,6 +406,29 @@ func syntaxWordExpands(parts []syntax.WordPart, atStart bool) bool {
 			}
 		default:
 			return true
+		}
+	}
+	return false
+}
+
+// syntaxWordSplits reports whether the parts of one word hold an
+// unquoted parameter, command or arithmetic expansion. The shell
+// word-splits such an expansion, so one written word can reach the
+// program as several argv words and only the first keeps any fixed
+// prefix the written word carries. A quoted expansion stays one
+// word, and a glob or tilde match keeps the written prefix, so
+// neither splits in this sense.
+func syntaxWordSplits(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ArithmExp:
+			return true
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordSplits(elem.Parts) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -854,7 +879,7 @@ func callWordOf(w *syntax.Word) callWord {
 		assignLike = true
 	}
 	if wordHasBraceExp(w) {
-		return callWord{Literal: false, AssignLike: assignLike}
+		return callWord{Literal: false, AssignLike: assignLike, splits: syntaxWordSplits(w.Parts)}
 	}
 
 	var sb strings.Builder
@@ -893,7 +918,7 @@ func callWordOf(w *syntax.Word) callWord {
 		}
 	}
 	if !literal {
-		return callWord{Literal: false, AssignLike: assignLike}
+		return callWord{Literal: false, AssignLike: assignLike, splits: syntaxWordSplits(w.Parts)}
 	}
 	val := sb.String()
 	if !assignLike && hasAssignPrefix(val) {

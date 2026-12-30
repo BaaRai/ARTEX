@@ -139,7 +139,7 @@ func execWrapperHTTPAction(cmd string, budget *runnerExpansionBudget) (hosts []s
 		// quoted value spread over several fragments included,
 		// so the wrapper program is the one classified.
 		for len(words) > 0 {
-			decoded, _, _, next := shellWordAt(words, 0)
+			decoded, _, _, _, next := shellWordAt(words, 0)
 			if !hasAssignPrefix(decoded) || next >= len(words) {
 				break
 			}
@@ -250,7 +250,7 @@ func decodeRenderedWords(words []callWord) []callWord {
 			i++
 			continue
 		}
-		text, expands, brace, next := shellWordAt(words, i)
+		text, expands, brace, splits, next := shellWordAt(words, i)
 		if brace {
 			// A brace group is several argv words, not one:
 			// {-d,x=1} reaches the program as -d and x=1, so
@@ -274,7 +274,7 @@ func decodeRenderedWords(words []callWord) []callWord {
 				continue
 			}
 		}
-		decoded = append(decoded, callWord{Value: text, Literal: true, AssignLike: hasAssignPrefix(text), expands: expands})
+		decoded = append(decoded, callWord{Value: text, Literal: true, AssignLike: hasAssignPrefix(text), expands: expands, splits: splits})
 		i = next
 	}
 	return decoded
@@ -350,10 +350,41 @@ func expandedWordExpands(s string) bool {
 		if s[i] != '$' {
 			continue
 		}
-		c := s[i+1]
-		if c == '_' || c == '{' || c == '(' ||
-			(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') || strings.IndexByte("@*#?-$!", c) >= 0 {
+		if shellExpansionStart(s[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellExpansionStart reports whether c can follow a $ that opens a
+// parameter, command or arithmetic expansion, rather than a literal
+// dollar or the $'...' and $"..." quoting forms.
+func shellExpansionStart(c byte) bool {
+	return c == '_' || c == '{' || c == '(' ||
+		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') || strings.IndexByte("@*#?-$!", c) >= 0
+}
+
+// expandedWordSplits reports whether decoded word text, read as a
+// shell word again, holds an unquoted parameter, command or
+// arithmetic expansion the shell word-splits. Quoted spellings stay
+// one word and a glob match keeps its prefix, so neither splits.
+func expandedWordSplits(s string) bool {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && quote != '\'':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote == 0 && c == '$' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '"'):
+			quote = s[i+1]
+			i++
+		case quote == 0 && (c == '`' || (c == '$' && i+1 < len(s) && shellExpansionStart(s[i+1]))):
 			return true
 		}
 	}
@@ -540,6 +571,7 @@ func parallelSecondExpansionWords(words []callWord) []callWord {
 			continue
 		}
 		w.expands = w.expands || expandedWordExpands(w.Value)
+		w.splits = w.splits || expandedWordSplits(w.Value)
 		out = append(out, w)
 	}
 	return out
@@ -568,7 +600,7 @@ func parallelWords(rest []callWord) []parallelWord {
 			i++
 			continue
 		}
-		text, expands, _, next := shellWordAt(rest, i)
+		text, expands, _, _, next := shellWordAt(rest, i)
 		words = append(words, parallelWord{text: text, expands: expands, start: i})
 		i = next
 	}
@@ -584,7 +616,8 @@ func parallelWords(rest []callWord) []parallelWord {
 
 // shellWordAt returns the shell word that starts at words[i], without its quotes
 // and escapes, whether it holds an expansion, whether a brace group
-// in it expands, and the index after it.
+// in it expands, whether an unquoted expansion in it word-splits,
+// and the index after it.
 // An unquoted glob, tilde or brace group is an expansion the same way
 // a parameter or command substitution is, as the parsed path reads
 // it, so a decoded word keeps that state for the checks that render
@@ -595,7 +628,7 @@ func parallelWords(rest []callWord) []parallelWord {
 // separator state on a stack.
 // wrapperWords splits on every space, so a quoted or escaped space spreads one
 // shell word over several of its words.
-func shellWordAt(words []callWord, i int) (word string, expands, brace bool, next int) {
+func shellWordAt(words []callWord, i int) (word string, expands, brace, splits bool, next int) {
 	var sb strings.Builder
 	var quote byte
 	ansi := false         // inside $'…', where a backslash escapes
@@ -639,6 +672,10 @@ func shellWordAt(words []callWord, i int) (word string, expands, brace bool, nex
 				if (c == '$' || c == '`') && quote != '\'' {
 					expands = true
 				}
+				if quote == 0 && (c == '`' ||
+					(c == '$' && k+1 < len(v) && shellExpansionStart(v[k+1]))) {
+					splits = true
+				}
 				if quote == 0 {
 					switch c {
 					case '*', '?', '[', ']', '~':
@@ -667,7 +704,7 @@ func shellWordAt(words []callWord, i int) (word string, expands, brace bool, nex
 			}
 		}
 		if quote == 0 && !escaped {
-			return sb.String(), expands || brace, brace, i + 1
+			return sb.String(), expands || brace, brace, splits, i + 1
 		}
 		if escaped && quote != 0 {
 			sb.WriteByte('\\')
@@ -676,7 +713,7 @@ func shellWordAt(words []callWord, i int) (word string, expands, brace bool, nex
 			sb.WriteByte(' ')
 		}
 	}
-	return sb.String(), expands || brace, brace, i
+	return sb.String(), expands || brace, brace, splits, i
 }
 
 // ansiCEscape decodes the $'…' escape in s, which starts after the backslash,
@@ -1049,7 +1086,7 @@ func firstWordRunsHTTP(text string) bool {
 	decoded := ""
 	for i := 0; i < len(fields); {
 		var next int
-		decoded, _, _, next = shellWordAt(fields, i)
+		decoded, _, _, _, next = shellWordAt(fields, i)
 		if !hasAssignPrefix(decoded) || next >= len(fields) {
 			break
 		}
@@ -1103,7 +1140,7 @@ func decodedShellWordText(payload string) (string, bool) {
 	if len(fields) == 0 {
 		return "", false
 	}
-	decoded, _, _, next := shellWordAt(fields, 0)
+	decoded, _, _, _, next := shellWordAt(fields, 0)
 	raw := make([]string, 0, next)
 	for _, f := range fields[:next] {
 		raw = append(raw, f.Value)

@@ -196,7 +196,20 @@ func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 		{"loader truncated brace program", `{/lib64/ld-linux-x86-64.so.2,` + strings.Repeat("--inhibit-cache,", 14) + `--argv0,x,/usr/bin/curl} -d a=1 https://api.example.test/x`, true},
 		{"curl brace product past bound", `curl {-s,-v}{a,b,c,d,e,f,g,h,i} https://api.example.test/x`, true},
 		{"httpie glob query item in brace group", `http https://api.example.test/x {q==*,x==1}`, false},
-		{"httpie expanded header item in brace group", `http https://api.example.test/x {Authorization:Bearer$TOKEN,q==1}`, false},
+		{"httpie glob header item in brace group", `http https://api.example.test/x {Authorization:Bearer*,q==1}`, false},
+		// An unquoted expansion word-splits, so the words after
+		// the first carry no fixed prefix: a token value with a
+		// space in it can add a body item and infer a POST. A
+		// quoted expansion stays one word behind its prefix.
+		{"httpie expanded header item in brace group", `http https://api.example.test/x {Authorization:Bearer$TOKEN,q==1}`, true},
+		{"httpie quoted expanded header item in brace group", `http https://api.example.test/x {Authorization:Bearer"$TOKEN",q==1}`, false},
+		{"httpie command substitution header item in brace group", "http https://api.example.test/x {Authorization:Bearer$(cat),q==1}", true},
+		{"httpie arithmetic query item in brace group", `http https://api.example.test/x {q==$((1+1)),x==1}`, true},
+		{"find child httpie expanded header item in brace group", `find . -exec http https://api.example.test/x {Authorization:Bearer$TOKEN,q==1} \;`, true},
+		{"parallel child httpie expanded header item in brace group", `parallel http https://api.example.test/x '{Authorization:Bearer$TOKEN,q==1}' ::: a`, true},
+		{"parallel child httpie quoted header item", `parallel http https://api.example.test/x 'Authorization:"Bearer $TOKEN"' ::: a`, false},
+		{"sudo httpie expanded header item", `sudo http https://api.example.test/x Authorization:Bearer$TOKEN`, true},
+		{"sudo httpie quoted header item", `sudo http https://api.example.test/x Authorization:"Bearer $TOKEN"`, false},
 		{"httpie raw built by brace group", `http {--raw,q==1} https://api.example.test/x`, true},
 		{"parallel truncated options", `parallel {-k,` + s16 + `-s} curl -s https://api.example.test/x ::: a`, true},
 		{"find truncated predicate area", `find . {-name,` + strings.Repeat("x,", 16) + `y} -exec curl -s https://api.example.test/x \;`, true},
