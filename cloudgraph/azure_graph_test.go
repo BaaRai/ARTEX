@@ -836,9 +836,16 @@ func TestAzureDeniedChangeOfOwnRole(t *testing.T) {
 	lock := func(scope string, except ...string) azureDeny {
 		return azureDeny{Scope: scope, Principals: []string{azureEveryone}, Except: except, Blocks: []azureBlock{{Actions: []string{"*"}}}}
 	}
+	only := func(scope, who string) azureDeny {
+		d := lock(scope)
+		d.Principals = []string{who}
+		return d
+	}
 	reads, roles := lock(azApp), lock(azApp)
 	reads.Blocks = []azureBlock{{Actions: []string{"*/read"}}}
 	roles.Blocks = []azureBlock{{Actions: []string{"microsoft.authorization/*"}}}
+	defines := lock(azGroup, "lead")
+	defines.Blocks = []azureBlock{{Actions: []string{"microsoft.authorization/roledefinitions/*"}}}
 	both := []string{azApp, azIDs}
 	for _, tt := range []struct {
 		name       string
@@ -846,22 +853,29 @@ func TestAzureDeniedChangeOfOwnRole(t *testing.T) {
 		scopes     []string
 		denies     []azureDeny
 		devs, lead string // a group and a member of it
+		ana        string // and another one
 	}{
-		{"none", azSub, both, nil, azStatic, ""},
-		{"on the scope", azSub, []string{azApp}, []azureDeny{lock(azApp)}, "", ""},
-		{"on one of two scopes", azSub, both, []azureDeny{lock(azIDs)}, "", ""},
-		{"on a scope that the role has not", azSub, []string{azApp}, []azureDeny{lock(azIDs)}, azStatic, ""},
-		{"of something else", azSub, []string{azApp}, []azureDeny{reads}, azStatic, ""},
-		{"on a management group", azSub, both, []azureDeny{lock(azGroup)}, azConditional, ""},
-		{"between the right and the scope", azGroup, []string{azApp}, []azureDeny{lock(azSub)}, "", ""},
-		{"for all but one", azSub, []string{azApp}, []azureDeny{lock(azApp, "lead")}, "", azStatic},
-		{"for all but one, above both scopes", azSub, both, []azureDeny{lock(azSub, "lead")}, "", azStatic},
-		{"for all but one, and on the other scope for all", azSub, both, []azureDeny{lock(azApp, "lead"), lock(azIDs)}, "", azConditional},
-		{"where the role is held", azSub, []string{azSub}, []azureDeny{lock(azApp)}, "", ""},
-		{"where the role is held, for all but one", azSub, []string{azSub}, []azureDeny{lock(azApp, "lead")}, "", azStatic},
-		{"where the role is held, and above for the one", azSub, []string{azSub}, []azureDeny{lock(azApp, "lead"), lock(azSub, "ana")}, "", ""},
-		{"of something else where the role is held", azSub, []string{azSub}, []azureDeny{reads}, azStatic, ""},
-		{"of roles only where the role is held", azSub, []string{azSub}, []azureDeny{roles}, azConditional, ""},
+		{"none", azSub, both, nil, azStatic, "", ""},
+		{"on the scope", azSub, []string{azApp}, []azureDeny{lock(azApp)}, "", "", ""},
+		{"on one of two scopes", azSub, both, []azureDeny{lock(azIDs)}, "", "", ""},
+		{"on a scope that the role has not", azSub, []string{azApp}, []azureDeny{lock(azIDs)}, azStatic, "", ""},
+		{"of something else", azSub, []string{azApp}, []azureDeny{reads}, azStatic, "", ""},
+		{"on a management group", azSub, both, []azureDeny{lock(azGroup)}, azConditional, "", ""},
+		{"between the right and the scope", azGroup, []string{azApp}, []azureDeny{lock(azSub)}, "", "", ""},
+		{"for all but one", azSub, []string{azApp}, []azureDeny{lock(azApp, "lead")}, "", azStatic, ""},
+		{"for all but one, above both scopes", azSub, both, []azureDeny{lock(azSub, "lead")}, "", azStatic, ""},
+		{"for all but one, and on the other scope for all", azSub, both, []azureDeny{lock(azApp, "lead"), lock(azIDs)}, "", "", ""},
+		{"for two, and on the other scope for one of them", azSub, both, []azureDeny{lock(azApp, "lead", "ana"), only(azIDs, "lead")}, "", "", azStatic},
+		{"for two, and maybe for one of them", azSub, both, []azureDeny{lock(azApp, "lead", "ana"), only(azGroup, "lead")}, "", azConditional, azStatic},
+		{"on a management group, for all but one", azSub, both, []azureDeny{lock(azGroup, "lead")}, azConditional, azStatic, ""},
+		{"of definitions only, on a management group, for all but one", azSub, both, []azureDeny{defines}, azConditional, azStatic, ""},
+		{"maybe for all but one, who is denied it on the other scope", azSub, both, []azureDeny{lock(azGroup, "lead"), only(azIDs, "lead")}, azConditional, "", ""},
+		{"for two, and where the role is held maybe for one of them", azSub, []string{azSub}, []azureDeny{lock(azSub, "lead", "ana"), only(azGroup, "lead")}, "", azConditional, azStatic},
+		{"where the role is held", azSub, []string{azSub}, []azureDeny{lock(azApp)}, "", "", ""},
+		{"where the role is held, for all but one", azSub, []string{azSub}, []azureDeny{lock(azApp, "lead")}, "", azStatic, ""},
+		{"where the role is held, and above for the one", azSub, []string{azSub}, []azureDeny{lock(azApp, "lead"), lock(azSub, "ana")}, "", "", ""},
+		{"of something else where the role is held", azSub, []string{azSub}, []azureDeny{reads}, azStatic, "", ""},
+		{"of roles only where the role is held", azSub, []string{azSub}, []azureDeny{roles}, azConditional, "", ""},
 	} {
 		a := azureNew().role(writer, azureBlock{Actions: []string{azureDefine.need[0][0]}}).group("devs", "ana", "lead")
 		a.put(kindAzureRole, own, azureRole{Custom: true, Blocks: []azureBlock{{Actions: []string{"*/read"}}}, Scopes: tt.scopes})
@@ -870,7 +884,7 @@ func TestAzureDeniedChangeOfOwnRole(t *testing.T) {
 			a.deny(d)
 		}
 		g := graphOf(t, a.Collector)
-		for who, want := range map[string]string{"devs": tt.devs, "lead": tt.lead, "ana": ""} {
+		for who, want := range map[string]string{"devs": tt.devs, "lead": tt.lead, "ana": tt.ana} {
 			if got := related(g, azS(who), azureDefine.kind.name, azureControlID(azApp)); got != want {
 				t.Errorf("%s: %s: got %q, want %q", tt.name, who, got, want)
 			}
@@ -878,6 +892,69 @@ func TestAzureDeniedChangeOfOwnRole(t *testing.T) {
 		if by := blockedBy(g, azS("devs"), azureDefine.kind.name, azureControlID(azApp)); (by != "") != (tt.devs == "") {
 			t.Errorf("%s: blocked by %q", tt.name, by)
 		}
+	}
+}
+
+// A member that a deny leaves out has its own surest way, also when that is another one than the
+// one of the group.
+func TestAzureOtherWayOfMember(t *testing.T) {
+	run, write, all := azureWays[azureVM][0].kind.name, azureWays[azureVM][1].kind.name, azAll(azureVM, "", azSub)
+	lock := func(scope, action string, except ...string) azureDeny {
+		return azureDeny{Scope: scope, Principals: []string{azureEveryone}, Except: except, Blocks: []azureBlock{{Actions: []string{action}}}}
+	}
+	for _, tt := range []struct {
+		name        string
+		denies      []azureDeny
+		team, teamW string // the first way and the second one
+		lead, leadW string
+	}{
+		{"all but one member", []azureDeny{lock(azSub, "*", "lead")}, "", "", azStatic, ""},
+		{"the first way for all, the rest but for one", []azureDeny{lock(azSub, azRun), lock(azSub, "*", "lead")}, "", "", "", azStatic},
+		{"the first way maybe, the second but for one", []azureDeny{lock(azGroup, azRun), lock(azSub, "*/write", "lead")}, azConditional, "", "", azStatic},
+		{"maybe all but one member", []azureDeny{lock(azGroup, "*", "lead")}, azConditional, "", azStatic, ""},
+		{"all", []azureDeny{lock(azSub, "*")}, "", "", "", ""},
+	} {
+		a := azureNew().group("team", "lead", "ana").grant("team", azMachines, azSub).grant("web1", azReader, azSub).runs(azWeb, azureRunner{Principal: "web1"})
+		for _, d := range tt.denies {
+			a.deny(d)
+		}
+		t.Run(tt.name, func(t *testing.T) {
+			azureCheck(t, graphOf(t, a.Collector), azureWant{azS("team"), run, all, tt.team}, azureWant{azS("team"), write, all, tt.teamW}, azureWant{azS("lead"), run, all, tt.lead}, azureWant{azS("lead"), write, all, tt.leadW},
+				azureWant{azS("ana"), run, all, ""}, azureWant{azS("ana"), write, all, ""})
+		})
+	}
+}
+
+// Whether somebody can also create a resource is asked for each one who can attach the identity.
+func TestAzureAttachIdentityAsMember(t *testing.T) {
+	name, to := azureAssignName+" + write on a resource", azAll(azureIdentity, "", azIDs)
+	const condition = "@Resource[x] StringEquals 'y'"
+	lock := func(scope, action string, except ...string) azureDeny {
+		return azureDeny{Scope: scope, Principals: []string{azureEveryone}, Except: except, Blocks: []azureBlock{{Actions: []string{action}}}}
+	}
+	for _, tt := range []struct {
+		name       string
+		change     func(a *azureTest)
+		team, lead string
+	}{
+		{"the member creates", func(a *azureTest) { a.grant("lead", azMachines, azApp) }, "", azStatic},
+		{"the member creates, the group maybe", func(a *azureTest) { a.grant("lead", azMachines, azApp).grant("team", azMachines, azApp, condition) }, azConditional, azStatic},
+		{"the group creates", func(a *azureTest) { a.grant("lead", azMachines, azApp).grant("team", azMachines, azApp) }, azStatic, ""},
+		{"creating is denied but to the member", func(a *azureTest) { a.grant("team", azMachines, azApp).deny(lock(azApp, "*/write", "lead")) }, "", azStatic},
+		{"creating may be denied but to the member", func(a *azureTest) {
+			a.grant("team", azMachines, azApp).deny(lock(azGroup, "microsoft.compute/*", "lead"))
+		}, azConditional, azStatic},
+		{"creating is denied", func(a *azureTest) { a.grant("team", azMachines, azApp).deny(lock(azApp, "*/write")) }, "", ""},
+		{"attaching is denied but to the member, the group creates maybe", func(a *azureTest) {
+			a.grant("lead", azMachines, azApp).grant("team", azMachines, azApp, condition).deny(lock(azIDs, "*", "lead"))
+		}, "", azStatic},
+	} {
+		a := azureNew().group("team", "lead", "ana").grant("team", azOperator, azIDs)
+		a.identity("deployer", "deployer")
+		tt.change(a)
+		t.Run(tt.name, func(t *testing.T) {
+			azureCheck(t, graphOf(t, a.Collector), azureWant{azS("team"), name, to, tt.team}, azureWant{azS("lead"), name, to, tt.lead}, azureWant{azS("ana"), name, to, ""})
+		})
 	}
 }
 

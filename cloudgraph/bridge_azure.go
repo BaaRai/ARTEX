@@ -73,6 +73,32 @@ type aks struct {
 	because int32
 	usual   []nodeUse // of a node that the Azure exports do not have
 	locked  []string  // namespaces with a deny assignment of their own
+	first   map[aksAsked]string
+}
+
+type aksAsked struct {
+	who string
+	way *azureWay
+}
+
+// lockedFor gives the first namespace where a deny assignment of its own may take a right from
+// somebody, or nothing. Many groups with one member ask for the same.
+func (x *aks) lockedFor(who string, way *azureWay) string {
+	key := aksAsked{who, way}
+	out, ok := x.first[key]
+	if ok || !x.spend(1) {
+		return out
+	}
+	for _, one := range x.locked {
+		if slices.ContainsFunc(x.v.bans[x.id+"/namespaces/"+one], func(d *azureBan) bool {
+			return x.spend(1) && x.v.forbids(d, way) != no && x.v.banned(d, who) != no
+		}) {
+			out = one
+			break
+		}
+	}
+	x.first[key] = out
+	return out
 }
 
 // bridgeAKS links the control of the cluster, its nodes, its pods and its users. Without
@@ -83,7 +109,7 @@ func (b *builder) bridgeAKS(k *kube, id string, because int32) {
 	if t == nil || k == nil {
 		return
 	}
-	x := &aks{builder: b, v: b.azureView, k: k, id: id, cluster: t.cluster, because: because}
+	x := &aks{builder: b, v: b.azureView, k: k, id: id, cluster: t.cluster, because: because, first: map[aksAsked]string{}}
 	b.edge(t.node, k.admin, &aksControl, false, because)
 	b.edge(k.admin, t.node, &aksControl, false, because)
 	k.reachMetadata(x.machines())
@@ -275,25 +301,25 @@ func (x *aks) right(h *azureHeld, scope, space string, below int32) {
 		if whole == yes || a != no && whole >= a {
 			continue
 		}
-		but := int32(0)
-		if space == "" {
-			whom := []string{h.Principal}
-			if a == no { // who is left out of that deny has the right
-				whom = slices.DeleteFunc(x.v.spared(h.Principal, scope), func(who string) bool {
-					ban, _ := x.v.denied(who, right.way, scope, true)
-					return ban == yes
-				})
+		but := func(who string) int32 { // each one that a deny leaves out is asked for itself
+			if space == "" {
+				if one := x.lockedFor(who, right.way); one != "" {
+					return x.open("the namespace is none of those where a deny assignment takes this right away, such as " + one)
+				}
 			}
-			for _, one := range x.locked {
-				if slices.ContainsFunc(x.v.bans[scope+"/namespaces/"+one], func(d *azureBan) bool {
-					return x.spend(1) && x.v.forbids(d, right.way) != no && slices.ContainsFunc(whom, func(who string) bool { return x.v.banned(d, who) != no })
-				}) {
-					a, but = min(a, unknown), x.open("the namespace is none of those where a deny assignment takes this right away, such as "+one)
-					break
+			return 0
+		}
+		to := x.k.class(right.to, space)
+		if a != no && but(h.Principal) != 0 {
+			a = unknown
+			// Who has the right in every namespace is left out in the first one too.
+			for _, who := range x.v.spared(h.Principal, scope+"/namespaces/"+x.lockedFor(h.Principal, right.way)) {
+				if but(who) == 0 {
+					x.v.share(h, who, right.way, scope, true, to, but, below, x.because)
 				}
 			}
 		}
-		x.v.give(h, h.Principal, right.way, scope, space == "", x.k.class(right.to, space), below, but, x.because)
+		x.v.share(h, h.Principal, right.way, scope, space == "", to, but, below, x.because)
 		if right.to == kubeControl {
 			whole = max(whole, a)
 		}

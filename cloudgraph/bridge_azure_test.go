@@ -295,6 +295,7 @@ func TestAKSRightsOfOneAssignment(t *testing.T) {
 		whole                  bool      // reaches the administrator of the cluster
 		want                   [4]string // control, new pods, pods, Secrets
 		lead                   [4]string // the same of a member of the group
+		ana                    [4]string // and of another one
 	}{
 		{name: "everything", scope: aksTestID, actions: some(all), whole: true},
 		{name: "the whole cluster is denied", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{}, all)}, want: [4]string{"", "", s, ""}},
@@ -317,6 +318,10 @@ func TestAKSRightsOfOneAssignment(t *testing.T) {
 		{name: "roles are denied in one namespace", scope: aksTestID, actions: some(bind...), denies: []azureDeny{deny(azureDeny{Scope: space}, bind...)}, want: [4]string{c, s, s, s}},
 		{name: "a member is left out, but not in one namespace", scope: aksTestID, actions: []string{exec, get}, denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, "*"), deny(azureDeny{Scope: space}, exec)}, lead: [4]string{"", "", c, s}},
 		{name: "a member is left out, and one namespace is denied to another one", scope: aksTestID, actions: []string{exec}, denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, exec), deny(azureDeny{Except: []string{"ana"}}, get), deny(azureDeny{Scope: space, Principals: []string{"ana"}}, exec)}, lead: [4]string{"", "", s, ""}},
+		{name: "two members are left out, and one namespace is denied to one of them", scope: aksTestID, actions: []string{exec, get}, denies: []azureDeny{deny(azureDeny{Except: []string{"lead", "ana"}}, "*"), deny(azureDeny{Scope: space, Principals: []string{"lead"}}, exec)}, lead: [4]string{"", "", c, s}, ana: [4]string{"", "", s, s}},
+		{name: "one namespace is denied but to a member", scope: aksTestID, actions: []string{exec, get}, denies: []azureDeny{deny(azureDeny{Scope: space, Except: []string{"lead"}}, exec)}, want: [4]string{"", "", c, s}, lead: [4]string{"", "", s, ""}},
+		{name: "one namespace is denied but to a member, and another one to all", scope: aksTestID, actions: []string{exec}, denies: []azureDeny{deny(azureDeny{Scope: space, Except: []string{"lead"}}, exec), deny(azureDeny{Scope: aksTestID + "/namespaces/ops"}, exec)}, want: [4]string{"", "", c, ""}},
+		{name: "one may be denied but to a member", scope: aksTestID, actions: []string{exec, get}, denies: []azureDeny{deny(azureDeny{Scope: azGroup, Except: []string{"lead"}}, exec)}, want: [4]string{"", "", c, s}, lead: [4]string{"", "", s, ""}},
 		{name: "roles are denied but to a member, and the rest may be denied", scope: aksTestID, actions: append(bind, exec), denies: []azureDeny{deny(azureDeny{Except: []string{"lead"}}, bind...), deny(azureDeny{Scope: space}, bind...), deny(azureDeny{Scope: azGroup}, exec)}, want: [4]string{"", "", c, ""}, lead: [4]string{c, "", "", ""}},
 		{name: "it may be denied, and one namespace is", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{Scope: azGroup}, all), deny(azureDeny{Scope: space}, exec)}, whole: true, want: [4]string{"", "", c, ""}},
 		{name: "the whole cluster may be denied, and a member is left out of the rest", scope: aksTestID, actions: []string{all, exec}, denies: []azureDeny{deny(azureDeny{Scope: azGroup}, all), deny(azureDeny{Except: []string{"lead"}}, exec)}, whole: true, lead: [4]string{"", "", s, ""}},
@@ -328,6 +333,7 @@ func TestAKSRightsOfOneAssignment(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			a := aksNew(t, func(c *azureCluster) { c.AzureRBAC = true })
 			a.kubeAt.put(kindKubeSpace, kubeSpace{}, "web")
+			a.kubeAt.put(kindKubeSpace, kubeSpace{}, "ops")
 			a.group("team", "lead", "ana")
 			a.role("custom", azureBlock{DataActions: tt.actions})
 			a.azureTest.grant("team", "custom", tt.scope, tt.condition)
@@ -340,7 +346,7 @@ func TestAKSRightsOfOneAssignment(t *testing.T) {
 			}
 			for i, right := range aksRights {
 				to := kubeClassID(right.to, in)
-				checkBridge(t, g, bridgeWant{azS("team"), right.way.kind.name, to, tt.want[i]}, bridgeWant{azS("lead"), right.way.kind.name, to, tt.lead[i]}, bridgeWant{azS("ana"), right.way.kind.name, to, ""})
+				checkBridge(t, g, bridgeWant{azS("team"), right.way.kind.name, to, tt.want[i]}, bridgeWant{azS("lead"), right.way.kind.name, to, tt.lead[i]}, bridgeWant{azS("ana"), right.way.kind.name, to, tt.ana[i]})
 			}
 			if got := reaches(g, azS("ana"), kubeAdminOf); got != tt.whole {
 				t.Errorf("reaches the administrator: %t", got)

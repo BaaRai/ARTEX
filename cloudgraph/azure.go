@@ -858,10 +858,18 @@ func (v *azureView) assignments(held []*azureHeld) {
 		}
 		for _, w := range azureMakers {
 			a, _ := v.allows(h, w)
-			if a > v.makers[h.Principal].answer {
-				ban, _ := v.denied(h.Principal, w, h.Scope, true)
-				if a = min(a, ban.not()); a > v.makers[h.Principal].answer {
-					v.makers[h.Principal] = azureMaker{a, v.addGround(ground{w.kind.name + " through the " + h.text, a == unknown})}
+			makes := func(who string) (ban answer) {
+				if a > v.makers[who].answer {
+					ban, _ = v.denied(who, w, h.Scope, true)
+					if a := min(a, ban.not()); a > v.makers[who].answer {
+						v.makers[who] = azureMaker{a, v.addGround(ground{w.kind.name + " through the " + h.text, a == unknown})}
+					}
+				}
+				return ban
+			}
+			if makes(h.Principal) != no { // a member can be left out
+				for _, one := range v.spared(h.Principal, h.Scope) {
+					makes(one)
 				}
 			}
 		}
@@ -1021,26 +1029,31 @@ func (v *azureView) take(h *azureHeld, ways []*azureWay, scope string, below boo
 	if !v.spend(len(ways)) {
 		return
 	}
-	var pick *azureWay
-	sure := no
-	var others []*azureWay
+	var plain, others []*azureWay
 	for _, w := range ways {
-		a, _ := v.allows(h, w)
-		if a == no {
+		if a, _ := v.allows(h, w); a == no {
 			continue
 		}
 		if w.set != "" || w.assign {
 			others = append(others, w)
-			continue
-		}
-		ban, _ := v.denied(h.Principal, w, scope, below)
-		if a = min(a, ban.not()); pick == nil || a > sure {
-			pick, sure = w, a
-		}
-		if sure == yes {
-			break
+		} else {
+			plain = append(plain, w)
 		}
 	}
+	surest := func(who string) (pick *azureWay, sure answer) {
+		for _, w := range plain {
+			a, _ := v.allows(h, w)
+			ban, _ := v.denied(who, w, scope, below)
+			if a = min(a, ban.not()); pick == nil || a > sure {
+				pick, sure = w, a
+			}
+			if sure == yes {
+				break
+			}
+		}
+		return pick, sure
+	}
+	pick, sure := surest(h.Principal)
 	if pick != nil {
 		n, _ := to(pick)
 		v.give(h, h.Principal, pick, scope, below, n, more)
@@ -1048,13 +1061,24 @@ func (v *azureView) take(h *azureHeld, ways []*azureWay, scope string, below boo
 	if sure == yes {
 		return
 	}
+	if pick != nil && len(v.bans) > 0 { // a deny can leave a member another way than the others
+		for _, who := range v.spared(h.Principal, scope) {
+			if !v.spend(len(ways)) {
+				return
+			}
+			if one, a := surest(who); a > sure {
+				n, _ := to(one)
+				v.give(h, who, one, scope, below, n, more)
+			}
+		}
+	}
 	for _, w := range others {
 		n, fit := to(w)
 		switch {
 		case fit == no:
 		case w.assign:
 			for _, who := range v.partners(h.Principal) {
-				v.give(h, who, w, scope, below, n, v.maker(who).ground, more)
+				v.share(h, who, w, scope, below, n, func(who string) int32 { return v.maker(who).ground }, more)
 			}
 		default:
 			v.give(h, h.Principal, w, scope, below, n, v.unsure(fit, w.unsure), more)
@@ -1065,26 +1089,35 @@ func (v *azureView) take(h *azureHeld, ways []*azureWay, scope string, below boo
 // give adds the edge of one assignment and one way, or says what takes it away. It answers
 // for the principal; members that a deny assignment leaves out get an edge of their own.
 func (v *azureView) give(h *azureHeld, who string, w *azureWay, scope string, below bool, to int32, more ...int32) answer {
+	return v.share(h, who, w, scope, below, to, func(string) int32 { return 0 }, more...)
+}
+
+// share is give with a ground that is not the same for everybody who gets an edge.
+func (v *azureView) share(h *azureHeld, who string, w *azureWay, scope string, below bool, to int32, own func(who string) int32, more ...int32) answer {
 	const cost = 128 // for the texts and the nodes
 	a, open := v.allows(h, w)
 	if a == no || to < 0 || !v.spend(cost) {
 		return no
 	}
 	add := func(who string, by int32) {
-		v.edge(v.principal(who), to, &w.kind, false, append([]int32{v.ground(h.text), open, by}, more...)...)
+		v.edge(v.principal(who), to, &w.kind, false, append([]int32{v.ground(h.text), open, by, own(who)}, more...)...)
 	}
 	ban, by := v.denied(who, w, scope, below)
-	if ban != yes {
+	if ban == no {
 		add(who, by)
-		return min(a, ban.not())
+		return a
 	}
-	v.taken(who, w, to, by)
+	if ban == yes {
+		v.taken(who, w, to, by)
+	} else {
+		add(who, by)
+	}
 	for _, one := range v.spared(who, scope) {
-		if ban, by := v.denied(one, w, scope, below); ban != yes {
+		if rest, by := v.denied(one, w, scope, below); rest < ban {
 			add(one, by)
 		}
 	}
-	return no
+	return min(a, ban.not())
 }
 
 // taken says once that a deny assignment takes a way away.
@@ -1126,18 +1159,20 @@ func (v *azureView) maker(who string) azureMaker {
 	return out
 }
 
-// partners gives who has a right and can create resources as well: the principal, or else
-// the members of the group that can.
+// partners gives who has a right and can create resources as well: the principal, and the
+// members of the group that can more surely.
 func (v *azureView) partners(who string) []string {
 	if out, ok := v.both[who]; ok {
 		return out
 	}
 	var out []string
-	if v.maker(who).answer != no {
+	sure := v.maker(who).answer
+	if sure != no {
 		out = append(out, who)
-	} else {
+	}
+	if sure != yes {
 		for _, member := range v.members(who) {
-			if v.maker(member).answer != no {
+			if v.maker(member).answer > sure {
 				out = append(out, member)
 			}
 		}
@@ -1299,25 +1334,45 @@ func (v *azureView) definitions(held []*azureHeld) {
 			if len(pick.use) == 0 {
 				continue
 			}
-			whom, to := []string{who}, v.control(h.Scope)
-			if left(who, h) == no { // a member can be left out there
-				_, by := v.denied(who, azureEverything, h.Scope, true)
-				v.taken(who, azureDefine, to, by)
-				whom = v.spared(who, h.Scope)
-			}
+			to := v.control(h.Scope)
 			for _, writer := range pick.use {
 				if !v.spend(1) {
 					return
 				}
 				var open int32
-				if reach(writer) == unknown {
+				can, when := v.allows(writer, azureDefine)
+				if can = min(can, reach(writer)); reach(writer) == unknown {
 					open = v.open("Check whether the right covers every scope where the custom role can be assigned.")
 				}
-				for _, one := range whom {
-					if rest := left(one, h); rest != no {
-						limit := v.unsure(rest, "Check what the condition of the assignment and the deny assignments on its scope leave of a role that allows everything.")
-						v.give(writer, one, azureDefine, cmp.Or(pick.at, writer.Scope), true, to, v.ground(h.text), open, pick.more, limit)
+				// add asks for one principal by itself. A member gets an edge only when it is surer than
+				// what the group has.
+				add := func(one, at string, more int32, group answer) (sure answer, by int32) {
+					const cost = 128 // for the texts and the nodes
+					ban, by := v.denied(one, azureDefine, cmp.Or(at, writer.Scope), true)
+					rest := left(one, h)
+					if rest == no {
+						_, by = v.denied(one, azureEverything, h.Scope, true)
 					}
+					if sure = min(can, rest, ban.not()); sure > group && v.spend(cost) {
+						limit := v.unsure(rest, "Check what the condition of the assignment and the deny assignments on its scope leave of a role that allows everything.")
+						v.edge(v.principal(one), to, &azureDefine.kind, false, v.ground(writer.text), when, by, v.ground(h.text), open, more, limit)
+					}
+					return sure, by
+				}
+				sure, by := add(who, pick.at, pick.more, no)
+				if sure == yes {
+					continue
+				}
+				if sure == no {
+					const cost = 512 // for the texts and the lists of members
+					if !v.spend(cost) {
+						return
+					}
+					v.taken(who, azureDefine, to, by)
+				}
+				for _, one := range slices.Concat(v.spared(who, cmp.Or(pick.at, writer.Scope)), v.spared(who, h.Scope)) {
+					_, at, more := locked(one, h.role)
+					add(one, at, more, sure)
 				}
 			}
 		}
