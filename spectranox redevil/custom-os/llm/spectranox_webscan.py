@@ -1442,6 +1442,10 @@ def build_site_profile(
                                     summary=f"{len(secret_hits)} possible exposed secret(s) on {target}")
             for f in secret_hits:
                 sec_findings.append(attach_evidence(f, sv_ev.get("evidence_id", "")))
+        india = extract_indian_legal(body_text)
+        if india["found"]:
+            _save("india_legal_ids", india,
+                  f"Indian legal ids on {target}: {len(india['gstins'])} GSTIN, {len(india['cins'])} CIN")
 
     network_data = network or (parse_rdap_ip(ip_rdap) if ip_rdap else None)
     legal_data = parse_legal_entity(legal) if legal else None
@@ -1463,7 +1467,9 @@ def build_site_profile(
 
     if subdomains:
         subs = list(subdomains)
-        _save("subdomains", {"count": len(subs), "items": subs}, f"{len(subs)} subdomains for {target}")
+        subs_ev = _save("subdomains", {"count": len(subs), "items": subs}, f"{len(subs)} subdomains for {target}")
+        for f in detect_subdomain_takeover([s for s in subs if isinstance(s, dict)], target):
+            sec_findings.append(attach_evidence(f, subs_ev))
     if open_ports is not None:
         ports = list(open_ports)
         _save("open_services", {"count": len(ports), "items": ports},
@@ -1536,6 +1542,8 @@ def render_profile_md(profile: dict[str, Any]) -> str:
             summ = f"{data.get('legal_name', '') or '-'}" + (f", CIN {data['cin']}" if data.get("cin") else "")
         elif name == "software_versions":
             summ = f"server {data.get('web_server', '') or '-'}, {len(data.get('services', []))} services"
+        elif name == "india_legal_ids":
+            summ = f"{len(data.get('gstins', []))} GSTIN, {len(data.get('pans', []))} PAN, {len(data.get('cins', []))} CIN"
         else:
             summ = "saved"
         lines.append(f"| {name} | {node.get('evidence_id', '')} | {summ} |")
@@ -1549,6 +1557,17 @@ def render_profile_md(profile: dict[str, Any]) -> str:
             lines.append(f"- **CIN:** {legal['cin']}")
             lines.append(f"- **GST:** {legal.get('gst_lookup')}")
         lines.append(f"- **LEI:** {legal.get('lei') or '-'}  •  **Jurisdiction:** {legal.get('jurisdiction') or '-'}")
+        lines.append("")
+    india = cats.get("india_legal_ids", {}).get("data")
+    if india:
+        lines.append("## Indian legal identifiers (printed on the site)")
+        for g in india.get("gstins", []):
+            lines.append(f"- **GSTIN:** {g['gstin']} ({g['state']}) — checksum "
+                         f"{'valid' if g['checksum_valid'] else 'INVALID'}; PAN {g['pan']}")
+        for c in india.get("cins", []):
+            lines.append(f"- **CIN:** {c}")
+        for p in india.get("pans", []):
+            lines.append(f"- **PAN:** {p}")
         lines.append("")
     contacts = cats.get("contacts", {}).get("data")
     if contacts:
@@ -1833,6 +1852,99 @@ def parse_legal_entity(gleif_record: Any) -> dict[str, Any]:
                              "https://services.gst.gov.in/services/searchtp")
         out["mca_lookup"] = ("https://www.mca.gov.in/mcafoportal/"
                              "viewCompanyMasterData.do (search by CIN)")
+    return out
+
+
+_GST_STATE_CODES = {
+    "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
+    "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh",
+    "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur",
+    "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal",
+    "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
+    "25": "Daman & Diu", "26": "Dadra & Nagar Haveli", "27": "Maharashtra", "28": "Andhra Pradesh (old)",
+    "29": "Karnataka", "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu",
+    "34": "Puducherry", "35": "Andaman & Nicobar", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh",
+}
+_GST_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b")
+_PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
+_CIN_RE = re.compile(r"\b[LUu][0-9]{5}[A-Za-z]{2}[0-9]{4}[A-Za-z]{3}[0-9]{6}\b")
+
+
+def validate_gstin(gstin: str) -> bool:
+    """Check a GSTIN's built-in checksum (the official base-36 algorithm), so a real id is told
+    apart from a lookalike string."""
+    g = (gstin or "").strip().upper()
+    if len(g) != 15 or any(c not in _GST_CHARSET for c in g):
+        return False
+    total = 0
+    for i, ch in enumerate(g[:14]):
+        factor = 1 if i % 2 == 0 else 2
+        prod = _GST_CHARSET.index(ch) * factor
+        total += prod // 36 + prod % 36
+    check = _GST_CHARSET[(36 - (total % 36)) % 36]
+    return check == g[14]
+
+
+def extract_indian_legal(body: str) -> dict[str, Any]:
+    """Pull the Indian legal identifiers a site prints (GSTIN, PAN, CIN), with the GSTIN checksum
+    verified and its state named. Many Indian company sites show these in the footer or legal page."""
+    text = body or ""
+    gstins = []
+    pan_in_gstin: set[str] = set()
+    for g in sorted(set(_GSTIN_RE.findall(text))):
+        pan = g[2:12]
+        pan_in_gstin.add(pan)
+        gstins.append({"gstin": g, "pan": pan, "state_code": g[:2],
+                       "state": _GST_STATE_CODES.get(g[:2], "unknown"),
+                       "checksum_valid": validate_gstin(g)})
+    pans = sorted(set(_PAN_RE.findall(text)) - pan_in_gstin)
+    cins = sorted({c.upper() for c in _CIN_RE.findall(text)})
+    return {"gstins": gstins, "pans": pans, "cins": cins,
+            "found": bool(gstins or pans or cins)}
+
+
+# host-suffix -> (service, body signature that means the name is unclaimed / takeable)
+_TAKEOVER_FINGERPRINTS: list[tuple[str, str, str]] = [
+    ("github.io", "GitHub Pages", r"there isn't a github pages site here"),
+    ("herokudns.com", "Heroku", r"no such app"),
+    ("herokuapp.com", "Heroku", r"no such app"),
+    ("s3.amazonaws.com", "AWS S3", r"nosuchbucket|the specified bucket does not exist"),
+    ("cloudfront.net", "AWS CloudFront", r"error.*the request could not be satisfied|bad request"),
+    ("myshopify.com", "Shopify", r"sorry, this shop is currently unavailable"),
+    ("fastly.net", "Fastly", r"fastly error: unknown domain"),
+    ("pantheonsite.io", "Pantheon", r"the gods are wise|404 error unknown site"),
+    ("wpengine.com", "WP Engine", r"no site is configured at this address"),
+    ("zendesk.com", "Zendesk", r"help center closed|this help center no longer exists"),
+    ("tumblr.com", "Tumblr", r"there's nothing here|whatever you were looking for doesn't currently exist"),
+    ("surge.sh", "Surge", r"project not found"),
+    ("bitbucket.io", "Bitbucket", r"repository not found"),
+]
+
+
+def detect_subdomain_takeover(records: Sequence[dict[str, Any]], target: str = "") -> list[dict[str, Any]]:
+    """Given subdomain rows carrying a CNAME and the page body they return, flag a subdomain that
+    points at an unclaimed third-party service (a takeover risk). A row without CNAME+body is skipped."""
+    out: list[dict[str, Any]] = []
+    for r in records or []:
+        if not isinstance(r, dict):
+            continue
+        host = str(r.get("host") or r.get("name") or "")
+        cname = str(r.get("cname") or "").lower()
+        body = str(r.get("body") or "").lower()
+        if not cname or not body:
+            continue
+        for suffix, service, sig in _TAKEOVER_FINGERPRINTS:
+            if suffix in cname and re.search(sig, body):
+                out.append(new_finding(
+                    title=f"Possible subdomain takeover: {host} -> {service}", severity="high",
+                    tool="takeover", target=host or target, owasp="A05", cwe="CWE-404",
+                    description=f"{host} points (CNAME) at {service} but that service reports the name is unclaimed, "
+                                "so an attacker could register it and serve content from your subdomain.",
+                    observed=f"CNAME {cname}; service page says it is unclaimed",
+                    remediation=f"Remove the dangling DNS record for {host}, or re-claim the name at {service}.",
+                ))
+                break
     return out
 
 

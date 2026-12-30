@@ -528,6 +528,34 @@ def test_analyze_cors_and_clickjacking():
     assert clean == []
 
 
+def test_validate_and_extract_gstin():
+    base = "27AAPFU0939F1Z"  # state 27, PAN AAPFU0939F, entity 1, Z
+    valid_char = next(c for c in ws._GST_CHARSET if ws.validate_gstin(base + c))
+    gstin = base + valid_char
+    assert ws.validate_gstin(gstin)
+    assert not ws.validate_gstin(base + ("A" if valid_char != "A" else "B"))
+    body = f"<footer>GSTIN: {gstin} | CIN: U72900KA2015PTC012345 | PAN: ABCDE1234F</footer>"
+    out = ws.extract_indian_legal(body)
+    assert out["found"]
+    assert out["gstins"][0]["gstin"] == gstin and out["gstins"][0]["checksum_valid"]
+    assert out["gstins"][0]["state"] == "Maharashtra" and out["gstins"][0]["pan"] == "AAPFU0939F"
+    assert "U72900KA2015PTC012345" in out["cins"]
+    assert "ABCDE1234F" in out["pans"]
+
+
+def test_extract_indian_legal_clean():
+    assert ws.extract_indian_legal("<html>nothing here</html>")["found"] is False
+
+
+def test_detect_subdomain_takeover():
+    rows = [{"host": "blog.example.com", "cname": "example.github.io",
+             "body": "There isn't a GitHub Pages site here."},
+            {"host": "ok.example.com", "cname": "example.com", "body": "<html>fine</html>"}]
+    f = ws.detect_subdomain_takeover(rows, "example.com")
+    assert len(f) == 1 and "GitHub Pages" in f[0]["title"] and f[0]["severity"] == "high"
+    assert ws.detect_subdomain_takeover([{"host": "x", "name": "x"}]) == []  # no cname/body
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(
