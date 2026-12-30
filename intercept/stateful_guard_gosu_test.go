@@ -44,6 +44,7 @@ func TestClassifyHTTPActionGosuSuExecDaemontools(t *testing.T) {
 		{"gosu user named like a client", `gosu curl echo -X POST https://api.example.test/x`, false},
 		{"gosu help runs no command", `gosu --help curl -X POST https://api.example.test/x`, false},
 		{"gosu version runs no command", `gosu --version curl -X POST https://api.example.test/x`, false},
+		{"gosu short version runs no command", `gosu -v www-data curl -X POST https://api.example.test/x`, false},
 		{"gosu mentioned as text", `echo 'gosu www-data curl -X POST https://api.example.test/x'`, false},
 		{"su-exec read-only command", `su-exec www-data curl https://api.example.test/x`, false},
 		{"su-exec printed payload", `su-exec www-data echo curl -X POST https://api.example.test/x`, false},
@@ -51,6 +52,11 @@ func TestClassifyHTTPActionGosuSuExecDaemontools(t *testing.T) {
 		{"envuidgid printed payload", `envuidgid www-data echo curl -X POST https://api.example.test/x`, false},
 		{"envdir printed payload", `envdir ./env echo curl -X POST https://api.example.test/x`, false},
 		{"envdir directory named like a client", `envdir curl echo -X POST https://api.example.test/x`, false},
+		{"envdir dashdash directory printed payload", `envdir -- echo curl -X POST https://api.example.test/x`, false},
+		{"envdir dash directory printed payload", `envdir -x echo curl -X POST https://api.example.test/x`, false},
+		{"envdir help directory printed payload", `envdir --help echo curl -X POST https://api.example.test/x`, false},
+		{"envdir dashdash directory post", `envdir -- curl -X POST https://api.example.test/x`, true},
+		{"envdir bare dash directory post", `envdir - curl -X POST https://api.example.test/x`, true},
 		{"softlimit read-only command", `softlimit -m 1048576 curl https://api.example.test/x`, false},
 		{"softlimit printed payload", `softlimit -m 1048576 echo curl -X POST https://api.example.test/x`, false},
 		{"softlimit limit value named like a client", `softlimit -m curl echo -X POST https://api.example.test/x`, false},
@@ -70,6 +76,26 @@ func TestClassifyHTTPActionGosuSuExecDaemontools(t *testing.T) {
 			}
 			if tc.want && !slices.Contains(hosts, "api.example.test") {
 				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
+			}
+		})
+	}
+	// The same unwrapping feeds argv deny rules: a gosu version
+	// invocation and an envdir directory named -- run no curl, so
+	// neither matches a curl deny rule, while envdir with that
+	// directory and curl as its command still does.
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"gosu short version deny", `gosu -v www-data curl -X POST https://api.example.test/x`, false},
+		{"envdir dashdash directory deny", `envdir -- echo curl -X POST https://api.example.test/x`, false},
+		{"envdir dashdash directory curl deny", `envdir -- curl -X POST https://api.example.test/x`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, matched := matchSingleArgvRule("deny", `["curl"]`, "Bash", bashInput(tc.command))
+			if matched != tc.want {
+				t.Fatalf("curl deny matched = %v, want %v for %q", matched, tc.want, tc.command)
 			}
 		})
 	}

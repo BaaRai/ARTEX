@@ -2357,6 +2357,7 @@ type wrapperSpec struct {
 	stopLong     map[string]bool // --flag indicating a non-executing mode (skip unwrapping)
 	allowBareMin bool            // treat bare "-" as a no-arg option
 	allowNumFlag bool            // treat -<digits> as a no-arg option (nice -10)
+	noOptions    bool            // takes no options: the first argument is positional, even dash-led
 	skipAssigns  bool            // skip NAME=VALUE tokens after options (env, sudo)
 	posBeforeCmd int             // required positional arguments before the wrapped command
 }
@@ -2742,10 +2743,10 @@ var wrapperSpecs = map[string]wrapperSpec{
 	// gosu and su-exec drop to the user (and group) named by their
 	// user-spec positional and exec the command after it. Neither
 	// takes options of its own; gosu answers a leading -h or --help
-	// (and --version, handled with the long stop flags) by printing
-	// usage and running nothing.
+	// by printing usage, and -v or --version by printing its
+	// version, running nothing either way.
 	"gosu": {
-		stopShort:    "h?",
+		stopShort:    "h?v",
 		posBeforeCmd: 1, // user-spec
 	},
 	"su-exec": {
@@ -2764,6 +2765,11 @@ var wrapperSpecs = map[string]wrapperSpec{
 		posBeforeCmd: 1, // account
 	},
 	"envdir": {
+		// envdir takes its directory from its first argument
+		// and parses no options, so a directory named -- or
+		// -x is still the directory and the next word is the
+		// command.
+		noOptions:    true,
 		posBeforeCmd: 1, // directory
 	},
 	"softlimit": {
@@ -2813,6 +2819,16 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	spec, ok := wrapperSpecs[prog]
 	if !ok {
 		return nil, false
+	}
+	if spec.noOptions {
+		// The wrapper parses no options, so its positional
+		// arguments come first however they are spelled: a
+		// leading -- is the positional itself, not an option
+		// terminator, and a dash-led word is not an option.
+		if len(args) <= spec.posBeforeCmd {
+			return nil, false
+		}
+		return [][]callWord{args[spec.posBeforeCmd:]}, false
 	}
 	seenIdx := map[int]bool{}
 	// A walk is identified by its start position and, for screen, the
