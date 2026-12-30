@@ -16,7 +16,7 @@ func TestPlannerRecordFactWithoutIntentUsesTaskToolResult(t *testing.T) {
 	store := guardTaskStore(t)
 	root := addGuardNode(t, store, db.KindFact, map[string]any{"summary": "task root"}, "confirmed")
 	step, err := store.AppendActivity(db.Activity{
-		NodeID: &root, Worker: "planner", Kind: "tool_result", Tool: "Read", Detail: "Hello ARTEX",
+		NodeID: &root, Worker: "planner", Kind: "tool_result", Tool: "Read", Detail: "Hello ARTEX from uploads/test.txt",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func TestPlannerRecordFactWithoutIntentUsesTaskToolResult(t *testing.T) {
 
 	planner := NewToolSet(store, "planner")
 	planner.SetOwnerNode(root) // the task root, not an intent
-	input := `{"summary":"read the uploaded file","detail":"read uploads/test.txt with the Read tool","evidence":"Hello ARTEX","source":"tool_output","confidence":"observed"}`
+	input := `{"summary":"read the uploaded file","detail":"read uploads/test.txt with the Read tool","evidence":"Hello ARTEX from uploads/test.txt","source":"tool_output","confidence":"observed"}`
 	result := callGuardTool(t, planner.recordFact(), input)
 	if result.IsError {
 		t.Fatalf("record_fact: %s", result.Flatten())
