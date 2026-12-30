@@ -263,7 +263,7 @@ func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs
 			existing++
 			continue
 		}
-		if _, err := t.recordOneFact(f, t.ownerNode); err != nil {
+		if _, _, err := t.recordOneFact(f, t.ownerNode); err != nil {
 			if len(errs) < scanNotableMax {
 				errs = append(errs, err.Error())
 			}

@@ -159,7 +159,7 @@ func (t *ToolSet) runIngestBbot(ctx context.Context, in json.RawMessage, tc *act
 	facts := 0
 	errs := map[string]string{}
 	for i, ev := range res.Intel {
-		if _, err := t.recordOneFact(bbotIntelFact(ev), t.ownerNode); err != nil {
+		if _, _, err := t.recordOneFact(bbotIntelFact(ev), t.ownerNode); err != nil {
 			errs[strconv.Itoa(i)] = err.Error()
 			continue
 		}

@@ -140,14 +140,14 @@ func TestProjectInvariantWiring(t *testing.T) {
 	t.Parallel()
 	m, s := memoryStore(t)
 	tsx := NewToolSet(s, "worker-1")
-	if _, err := tsx.recordOneFact(factItem{Summary: "x", ProjectInvariant: "rule"}, 0); err == nil || len(m.nodes) != 0 {
+	if _, _, err := tsx.recordOneFact(factItem{Summary: "x", ProjectInvariant: "rule"}, 0); err == nil || len(m.nodes) != 0 {
 		t.Fatalf("an unknown kind was stored: %v, %d facts", err, len(m.nodes))
 	}
-	if _, err := tsx.recordOneFact(factItem{Summary: "the export of https://" + pathHost + " answers 200"}, 0); err != nil {
+	if _, _, err := tsx.recordOneFact(factItem{Summary: "the export of https://" + pathHost + " answers 200"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	const rule = "every order route of https://" + pathHost + " checks the owner"
-	id, err := tsx.recordOneFact(factItem{Summary: rule, ProjectInvariant: "shared_defense"}, 0)
+	id, _, err := tsx.recordOneFact(factItem{Summary: rule, ProjectInvariant: "shared_defense"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

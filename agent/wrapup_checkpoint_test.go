@@ -249,7 +249,7 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 func TestRecordFactCheckpointRedactsSecrets(t *testing.T) {
 	store := guardTaskStore(t)
 	tools := NewToolSet(store, "worker")
-	id, err := tools.recordOneFact(factItem{
+	id, _, err := tools.recordOneFact(factItem{
 		Summary:    "build interrupted by the budget",
 		Outcome:    "incomplete",
 		Checkpoint: checkpointSecretFixture,

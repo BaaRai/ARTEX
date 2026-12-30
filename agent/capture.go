@@ -58,6 +58,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	ctx, cancelPoll := context.WithCancelCause(ctx)
 	defer cancelPoll(nil)
 	pollDet := newPollLoopDetector()
+	repeatDet := newRepeatLoopDetector()
 	// The failure-loop guard is worker-only (WithFailLoopGuard): the engine
 	// settles a worker's ErrFailLoopDetected into an operator handoff and
 	// emits the result activity, but the other runs sharing this capture path
@@ -145,6 +146,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
+			repeatDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
@@ -196,6 +198,10 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			if pollDet.onToolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError) {
 				cancelPoll(ErrPollLoopDetected)
 				return finalText, reason, ErrPollLoopDetected
+			}
+			if rerr := repeatDet.onToolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); rerr != nil {
+				cancelPoll(rerr)
+				return finalText, reason, rerr
 			}
 			if ferr := failDet.onToolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); ferr != nil {
 				cancelPoll(ferr)

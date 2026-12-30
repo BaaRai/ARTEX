@@ -482,12 +482,12 @@ func TestAskOperatorActivityTag(t *testing.T) {
 }
 
 // The tool description must tell agents what to do on environmental blocks:
-// hand the operator one copy-pastable command instead of retrying or hunting
-// for bypasses. Pattern adapted from bug-bounty-hunting-prompts (MIT).
+// never offload a command/credential request to the operator; such
+// ask_operator requests are rejected.
 func TestAskOperatorEnvHandoffGuidance(t *testing.T) {
 	t.Parallel()
 	desc := (&Server{}).toolAskOperator().Description()
-	for _, marker := range []string{"copy-pastable", "do not retry or work around"} {
+	for _, marker := range []string{"Never ask the operator to run terminal/curl/pip commands", "such requests are rejected"} {
 		if !strings.Contains(desc, marker) {
 			t.Errorf("ask_operator description missing env-handoff marker %q", marker)
 		}

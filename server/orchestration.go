@@ -1125,6 +1125,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
+	s.unbindAskOperatorNonWorker()    // planner/mainagent/goals/auto cannot run ask_operator (worker-intent only)
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
 	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
@@ -1290,6 +1291,24 @@ func (s *Server) unbindGoalMetDefault() {
 	if err := s.m.pg.RemoveAgentFromTool("planner", "goal_met"); err != nil {
 		log.Printf("[tools] failed to unbind goal_met from planner: %v", err)
 		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// unbindAskOperatorNonWorker removes ask_operator from non-executor agents ONCE.
+// The tool can only run inside a worker intent, but expanded bindings had given it
+// to planner/mainagent/goals/auto, inviting guaranteed-error retries instead of
+// spawning a worker intent. Executor/specialist bindings are untouched.
+func (s *Server) unbindAskOperatorNonWorker() {
+	const flag = "ask_operator_unbind_nonworker_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, agentKey := range []string{"planner", "mainagent", "goals", "auto"} {
+		if err := s.m.pg.RemoveAgentFromTool(agentKey, "ask_operator"); err != nil {
+			log.Printf("[tools] failed to unbind ask_operator from %s: %v", agentKey, err)
+			return
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

@@ -518,7 +518,7 @@ func (t *ToolSet) writeExpToolRaw(name, desc string, schema map[string]any, run 
 func (t *ToolSet) needExploration(name string, run func(context.Context, json.RawMessage) (actool.Result, error)) func(context.Context, json.RawMessage) (actool.Result, error) {
 	return func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		if t.ts == nil {
-			return actool.Errorf(name + " requires a task context (exploration graph): the current agent is not running inside a task, so the task's exploration graph is unavailable and this tool cannot be used. Use it inside a task, or switch to a cross-task read tool that takes a task_id (get_task_node_detail / list_task_findings / get_task_graph etc.)."), nil
+			return actool.Errorf(name + " requires a task context (exploration graph): the current agent is not running inside a task, so the task's exploration graph is unavailable and this tool cannot be used. Use it inside a task, or switch to a cross-task read tool that takes a task_id (get_task_node_detail / list_task_findings / get_task_graph etc.). Do NOT retry this call with the same or reworded input: it will fail identically every time in this role. Continue with the tools available to your role, record your result, and finish the intent; planning/dispatch is the planner's job."), nil
 		}
 		return run(ctx, in)
 	}
@@ -2927,6 +2927,9 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 	return t.writeExpTool("goal_met", "[End the entire task immediately] - succeeds only when the task has no open goal nodes (a task with no formal goal nodes, or after every goal is already marked met). If any goal is still open, this tool refuses and keeps the task open: prove each open goal with prove_goal(goal_id, evidence_id, reason), which completes the task automatically once the last goal is met. Do not call goal_met just to end a planning round when waiting on workers or dispatching 0 intents.",
 		obj(map[string]any{"reason": str("grounds for completion (must be evidence that the goals are truly met, not a round-ending reason like 'no new directions this round')")}, "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if t.GoalMet {
+				return actool.Errorf("goal_met already acknowledged in this round; the task is completing. Do NOT call goal_met again: end your turn now with a short summary."), nil
+			}
 			var a struct{ Reason string }
 			_ = json.Unmarshal(in, &a)
 			// goal_met ends the task only when no goal node is open (#124, F5). A task
@@ -2959,7 +2962,7 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 			}
 			t.GoalMet = true
 			t.Reason = a.Reason
-			return actool.Text("acknowledged: goal marked met"), nil
+			return actool.Text("acknowledged: goal marked met; task completing now. End your turn; do not call goal_met or any other tool again."), nil
 		})
 }
 
@@ -3540,22 +3543,22 @@ func normalizeFactSource(s string) (string, error) {
 // recordOneFact writes one fact node and links it to the intent (intent->yields->fact).
 // defaultIntent is the default intent for batch mode (used when this item gives no
 // intent_id).
-func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
-	id, _, err := t.recordOneFactWithAudit(it, defaultIntent)
-	return id, err
+func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, bool, error) {
+	id, deduped, _, err := t.recordOneFactWithAudit(it, defaultIntent)
+	return id, deduped, err
 }
 
-func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int64, factNegationAudit, error) {
+func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int64, bool, factNegationAudit, error) {
 	if strings.TrimSpace(it.Summary) == "" {
-		return 0, factNegationAudit{}, fmt.Errorf("summary must not be empty: every fact, including each batch item, requires its own one-sentence summary")
+		return 0, false, factNegationAudit{}, fmt.Errorf("summary must not be empty: every fact, including each batch item, requires its own one-sentence summary")
 	}
 	source, err := normalizeFactSource(it.Source)
 	if err != nil {
-		return 0, factNegationAudit{}, err
+		return 0, false, factNegationAudit{}, err
 	}
 	anchors, err := it.factAssetAnchors()
 	if err != nil {
-		return 0, factNegationAudit{}, err
+		return 0, false, factNegationAudit{}, err
 	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
@@ -3564,7 +3567,7 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if intent > 0 {
 		node, err := t.ts.GetNode(intent)
 		if err != nil || node == nil || node.Kind != db.KindIntent {
-			return 0, factNegationAudit{}, fmt.Errorf("intent_id must be an intent of this task (related-task intents are read-only)")
+			return 0, false, factNegationAudit{}, fmt.Errorf("intent_id must be an intent of this task (related-task intents are read-only)")
 		}
 	}
 	// Tie the claim to recorded work before storing it (#124 row 1). A fact the
@@ -3621,20 +3624,20 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
 	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
-		return 0, factNegationAudit{}, fmt.Errorf("invalid fact outcome")
+		return 0, false, factNegationAudit{}, fmt.Errorf("invalid fact outcome")
 	}
 	scope, err := normalizeFactObservationScope(it.ObservationScope)
 	if err != nil {
-		return 0, factNegationAudit{}, err
+		return 0, false, factNegationAudit{}, err
 	}
 	if err := checkProjectInvariant(it.ProjectInvariant); err != nil {
-		return 0, factNegationAudit{}, err
+		return 0, false, factNegationAudit{}, err
 	}
 	if it.ProjectInvariant != "" {
 		payload["subtype"], payload["invariant_kind"] = db.FactSubtypeProjectInvariant, it.ProjectInvariant
 	}
 	if err := checkFunctionalGadget(it.FunctionalGadget, it.ProjectInvariant); err != nil {
-		return 0, factNegationAudit{}, err
+		return 0, false, factNegationAudit{}, err
 	}
 	if it.FunctionalGadget != "" {
 		payload["subtype"], payload["gadget_kind"] = db.FactSubtypeFunctionalGadget, it.FunctionalGadget
@@ -3685,23 +3688,31 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	// a fact is its OWN node kind (distinct from a vuln finding). Write the
 	// intent->yields edge in the same transaction so the fact cannot be observed
 	// without its lineage (and Dreamer cannot mistake it for independent input).
-	var id int64
+	var links []db.NodeLink
 	if intent > 0 {
-		id, err = t.ts.AddNodeWithLinks(db.KindFact, payload, 5, "confirmed", t.worker, anchors, db.NodeLink{From: intent, Rel: db.RelYields})
-	} else {
-		id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+		links = []db.NodeLink{{From: intent, Rel: db.RelYields}}
 	}
+	id, deduped, err := t.ts.AddFactNodeDeduped(payload, 5, "confirmed", t.worker, anchors, links...)
 	if err != nil {
-		return 0, factNegationAudit{}, err
+		return 0, false, factNegationAudit{}, err
 	}
-	t.countWrite(&t.writes.Facts)
-	return id, negAudit, nil
+	if !deduped {
+		t.countWrite(&t.writes.Facts)
+	}
+	return id, deduped, negAudit, nil
 }
 
-func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, scopeWarnings []string, maxOpenCells int) (actool.Result, error) {
+func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, scopeWarnings []string, maxOpenCells int, already []int) (actool.Result, error) {
 	if !batch { // single: keep the original return
 		if e, bad := errs["0"]; bad {
 			return actool.Errorf(e), nil
+		}
+		if len(already) > 0 {
+			msg := fmt.Sprintf("fact already recorded: %d (identical fact exists in this task; duplicate not inserted — do not record it again, move on or conclude)", ids[0])
+			if len(scopeWarnings) > 0 {
+				msg += "\nscope_audit_warning: " + scopeWarnings[0]
+			}
+			return actool.Text(msg), nil
 		}
 		if len(scopeWarnings) > 0 {
 			warnOut := map[string]any{
@@ -3717,6 +3728,10 @@ func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, sco
 		return actool.Text(fmt.Sprintf("fact recorded: %d", ids[0])), nil
 	}
 	out := map[string]any{"ids": ids}
+	if len(already) > 0 {
+		out["already_recorded"] = already
+		out["note"] = "Indices in already_recorded are identical to a fact already in this task; duplicates were not inserted. Do not record them again — move on or conclude."
+	}
 	if len(scopeWarnings) > 0 {
 		out["scope_audit_warning"] = strings.Join(scopeWarnings, " | ")
 		if maxOpenCells > 0 {
@@ -3780,6 +3795,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			}
 
 			ids := make([]int64, len(items))
+			var already []int
 			errs := map[string]string{}
 			var scopeWarnings []string
 			maxOpenCells := 0
@@ -3792,12 +3808,15 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 						continue
 					}
 				}
-				id, negAudit, err := t.recordOneFactWithAudit(it, defaultIntent)
+				id, deduped, negAudit, err := t.recordOneFactWithAudit(it, defaultIntent)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
 				ids[i] = id
+				if deduped {
+					already = append(already, i)
+				}
 				intent := pid(it.IntentID)
 				if intent <= 0 {
 					intent = defaultIntent
@@ -3811,7 +3830,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 				}
 			}
 
-			res, err := formatRecordFactResult(batch, ids, errs, scopeWarnings, maxOpenCells)
+			res, err := formatRecordFactResult(batch, ids, errs, scopeWarnings, maxOpenCells, already)
 			if err == nil && len(granted) > 0 {
 				raw, _ := json.Marshal(granted)
 				isError := res.IsError

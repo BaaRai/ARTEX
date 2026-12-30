@@ -399,7 +399,7 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
-- Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
+- Never ask the operator to run terminal/curl/pip commands, paste output/headers, provide API keys/passwords, or approve egress: keys are preconfigured and scope approval is the operator UI flow. Record the environmental block as a fact, use fallback tools, and continue or conclude. ask_operator is only for captcha/OTP/2FA or a genuine authorization/decision question; never batch.`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.

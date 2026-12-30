@@ -323,7 +323,7 @@ func TestFactNegationAuditMetadataFrontierAndCompactFactNoDB(t *testing.T) {
 	}
 
 	// Verify record_fact batch response includes scope_audit_warning and stays non-error.
-	res, err := formatRecordFactResult(true, []int64{99}, nil, []string{audit.Warning}, audit.OpenCellsForClass)
+	res, err := formatRecordFactResult(true, []int64{99}, nil, []string{audit.Warning}, audit.OpenCellsForClass, nil)
 	if err != nil || res.IsError {
 		t.Fatalf("formatRecordFactResult batch failed: err=%v isErr=%v out=%s", err, res.IsError, res.Flatten())
 	}
@@ -353,11 +353,11 @@ func TestFactNegationAuditMetadataFrontierAndCompactFactNoDB(t *testing.T) {
 	if _, hasScope := cleanPayload["negation_scope"]; hasScope {
 		t.Fatalf("clean payload unexpectedly gained negation_scope: %+v", cleanPayload)
 	}
-	cleanRes, err := formatRecordFactResult(true, []int64{100}, nil, nil, 0)
+	cleanRes, err := formatRecordFactResult(true, []int64{100}, nil, nil, 0, nil)
 	if err != nil || cleanRes.IsError || strings.Contains(cleanRes.Flatten(), "scope_audit_warning") {
 		t.Fatalf("clean batch response unexpected: err=%v isErr=%v out=%s", err, cleanRes.IsError, cleanRes.Flatten())
 	}
-	cleanSingle, err := formatRecordFactResult(false, []int64{100}, nil, nil, 0)
+	cleanSingle, err := formatRecordFactResult(false, []int64{100}, nil, nil, 0, nil)
 	if err != nil || cleanSingle.IsError || cleanSingle.Flatten() != "fact recorded: 100" {
 		t.Fatalf("clean single response changed: %q", cleanSingle.Flatten())
 	}
