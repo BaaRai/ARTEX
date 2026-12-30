@@ -4867,6 +4867,902 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // variables, for a caller whose assignment feeds a nested sh -c or
 // eval payload.
 
+// stdinConsumptionDepth bounds how deeply shell payloads and converted
+// command texts nest while deciding whether a consumer actually reads
+// its stdin. Past the bound consumption is not established, so copied
+// contents are not charged as a read baseline.
+const stdinConsumptionDepth = 8
+
+// statementConsumesStdin reports whether a statement actually reads
+// its stdin as request arguments or request text: an xargs or
+// parallel child that sends a request with the lines it is fed, a raw
+// transport, an HTTP client option that reads stdin, or a shell or
+// interpreter that reads its script, or code that reads stdin, from
+// there. A shell running a payload that ignores stdin (sh -c 'true',
+// sh -c 'cat'), an interpreter running inline code that never touches
+// stdin (python3 -c 'pass'), and a client whose destination is in its
+// own arguments (curl https://other) do not consume it, so copied
+// contents fed to them credit no baseline. Non-request invocations
+// (an offline HTTPie preview, a sqlmap direct database connection, an
+// adb deeplink) never consume it as a request either.
+func statementConsumesStdin(stmt *syntax.Stmt) bool {
+	consumes := false
+	syntax.Walk(stmt, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		readings, _ := unwrapReadings(words)
+		for _, r := range readings {
+			if readingConsumesStdin(r, 0) {
+				consumes = true
+			}
+		}
+		return !consumes
+	})
+	return consumes
+}
+
+// statementReplacesStdin reports whether a statement's own redirects
+// replace descriptor 0, so pipeline contents fed to it are not what
+// it reads. Duplicating descriptor 0 onto itself, or reading
+// /dev/stdin, keeps the pipe in place.
+func statementReplacesStdin(stmt *syntax.Stmt) bool {
+	if stmt == nil {
+		return false
+	}
+	for _, redir := range stmt.Redirs {
+		fd := ""
+		if redir.N != nil {
+			fd = redir.N.Value
+		}
+		switch redir.Op {
+		case syntax.RdrIn, syntax.RdrInOut, syntax.Hdoc,
+			syntax.DashHdoc, syntax.WordHdoc, syntax.DplIn:
+			if fd != "" && fd != "0" {
+				continue
+			}
+			if name, ok := redirectFileName(redir); ok &&
+				(name == "0" || name == "/dev/stdin" ||
+					name == "/proc/self/fd/0" || name == "/dev/fd/0") {
+				continue
+			}
+			return true
+		case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.DplOut:
+			if fd == "0" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// shellTextConsumesStdin reports whether shell command text reads the
+// stdin it inherits as request arguments or request text. Only a
+// statement whose stdin is still the inherited one counts: a later
+// pipeline stage reads the upstream stage's output, and a statement
+// with its own stdin redirect reads that instead. A cat copy feeding
+// a later stage is charged where the copy is recorded, not here.
+func shellTextConsumesStdin(text string, depth int) bool {
+	if depth > stdinConsumptionDepth || strings.TrimSpace(text) == "" {
+		return false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil {
+		return false
+	}
+	// Flatten each maximal pipeline once to mark the stages a pipe
+	// feeds, as classifyShellCommandCtx does.
+	pipeFed := map[*syntax.Stmt]bool{}
+	seenPipe := map[*syntax.BinaryCmd]bool{}
+	var pipelineStages func(stmt *syntax.Stmt, stages *[]*syntax.Stmt)
+	pipelineStages = func(stmt *syntax.Stmt, stages *[]*syntax.Stmt) {
+		if bin, ok := stmt.Cmd.(*syntax.BinaryCmd); ok &&
+			(bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll) {
+			seenPipe[bin] = true
+			pipelineStages(bin.X, stages)
+			pipelineStages(bin.Y, stages)
+			return
+		}
+		*stages = append(*stages, stmt)
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		bin, ok := n.(*syntax.BinaryCmd)
+		if !ok || (bin.Op != syntax.Pipe && bin.Op != syntax.PipeAll) || seenPipe[bin] {
+			return true
+		}
+		var stages []*syntax.Stmt
+		pipelineStages(&syntax.Stmt{Cmd: bin}, &stages)
+		for _, stage := range stages[1:] {
+			pipeFed[stage] = true
+		}
+		return true
+	})
+	// A statement inside a pipe-fed stage, or inside a statement that
+	// replaced its stdin, reads that stdin and not the inherited one.
+	type span struct{ lo, hi int }
+	var excluded []span
+	var stmts []*syntax.Stmt
+	syntax.Walk(f, func(n syntax.Node) bool {
+		stmt, ok := n.(*syntax.Stmt)
+		if !ok {
+			return true
+		}
+		stmts = append(stmts, stmt)
+		if pipeFed[stmt] || statementReplacesStdin(stmt) {
+			excluded = append(excluded,
+				span{int(stmt.Pos().Offset()), int(stmt.End().Offset())})
+		}
+		return true
+	})
+	for _, stmt := range stmts {
+		lo, hi := int(stmt.Pos().Offset()), int(stmt.End().Offset())
+		inside := false
+		for _, ex := range excluded {
+			if lo >= ex.lo && hi <= ex.hi {
+				inside = true
+				break
+			}
+		}
+		if inside {
+			continue
+		}
+		call, ok := stmt.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			continue
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		readings, _ := unwrapReadings(words)
+		for _, r := range readings {
+			if readingConsumesStdin(r, depth) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// nonRequestReading reports whether a reading sends no HTTP request
+// even though its program can: an offline HTTPie preview, a sqlmap
+// direct database connection, or an adb invocation that is not a
+// shell command. Its stdin lines credit no baseline.
+func nonRequestReading(r wrappedCommand) bool {
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	switch {
+	case httpieClientProgs[prog]:
+		mut, localOnly := httpieArgsMutating(prog, r.rest)
+		return localOnly && !mut
+	case prog == "sqlmap" || prog == "sqlmap.py":
+		return sqlmapDirectMode(r.rest)
+	case prog == "adb":
+		isShell, _ := adbShellRemoteWords(r.rest)
+		return !isShell
+	}
+	return false
+}
+
+// xargsWrapperState reads the wrappers unwrapReadings stripped for
+// an xargs invocation: whether xargs fed the child, whether it read
+// its input lines from a file instead of stdin, and whether it exits
+// on --help or --version before running the child at all.
+func xargsWrapperState(wrappers []callWord) (present, argFile, exits bool) {
+	for i, w := range wrappers {
+		if !w.Literal || w.AssignLike ||
+			strings.ToLower(wrapperProgramBase(w.Value)) != "xargs" {
+			continue
+		}
+		present = true
+		for _, opt := range wrappers[i+1:] {
+			if !opt.Literal {
+				continue
+			}
+			tok := opt.Value
+			switch {
+			case tok == "--help" || tok == "--version":
+				exits = true
+			case tok == "-a" || tok == "--arg-file" ||
+				strings.HasPrefix(tok, "--arg-file=") ||
+				(len(tok) > 2 && tok[0] == '-' && tok[1] != '-' &&
+					strings.ContainsRune(tok[1:], 'a')):
+				argFile = true
+			}
+		}
+	}
+	return present, argFile, exits
+}
+
+// codeReadsStdin reports whether inline interpreter code references
+// its stdin, or starts a child process that inherits it.
+func codeReadsStdin(code string) bool {
+	code = strings.ToLower(code)
+	for _, marker := range []string{
+		"stdin", "input(", "raw_input(", "readline", "readlines",
+		"gets", "io.read", "$input", "console.in", "subprocess",
+		"os.system", "popen", "system(", "exec(", "spawn",
+		"child_process",
+	} {
+		if strings.Contains(code, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// codeReadsArgv reports whether inline interpreter code references
+// the arguments an xargs or parallel parent appends to it.
+func codeReadsArgv(code string) bool {
+	code = strings.ToLower(code)
+	return strings.Contains(code, "argv") ||
+		strings.Contains(code, "$args") ||
+		strings.Contains(code, "deno.args")
+}
+
+// shellPayloadReadsPositional reports whether a shell payload reads
+// the positional arguments an xargs or parallel parent supplies.
+func shellPayloadReadsPositional(payload string) bool {
+	for _, marker := range []string{
+		"$@", "$*", "${@", "${*",
+		"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9",
+		"${1", "${2", "${3", "${4", "${5", "${6", "${7", "${8", "${9",
+	} {
+		if strings.Contains(payload, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellInvocation is how one shell invocation gets its commands: a
+// -c payload, a script read from stdin (no operand, -s, or a -
+// operand), a script file operand, or an invocation that exits on an
+// option it does not accept before running anything. Interactive
+// shells also read commands from stdin after any payload or script.
+type shellInvocation struct {
+	payload     string
+	hasPayload  bool
+	stdinScript bool
+	scriptFile  bool
+	interactive bool
+	exits       bool
+}
+
+func parseShellInvocation(prog string, rest []callWord) shellInvocation {
+	var inv shellInvocation
+	if payload, _, ok := extractShellDashCParts(prog, rest); ok {
+		inv.payload, inv.hasPayload = payload, true
+		// An interactive flag alongside -c still reads stdin
+		// commands after the payload.
+		for _, w := range rest {
+			if w.Literal && len(w.Value) > 1 && w.Value[0] == '-' &&
+				w.Value[1] != '-' && strings.ContainsRune(w.Value[1:], 'i') {
+				inv.interactive = true
+			}
+		}
+		return inv
+	}
+	hasS := false
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if !w.Literal {
+			// An operand or option only known when the
+			// command runs establishes no consumption.
+			inv.exits = true
+			return inv
+		}
+		tok := w.Value
+		switch {
+		case tok == "--":
+			if i+1 < len(rest) {
+				inv.stdinScript = hasS ||
+					(rest[i+1].Literal && rest[i+1].Value == "-")
+				inv.scriptFile = !inv.stdinScript
+			} else {
+				inv.stdinScript = true
+			}
+			return inv
+		case tok == "-":
+			inv.stdinScript = true
+			return inv
+		case hasS:
+			// sh -s name args reads its script from stdin;
+			// the operands are positional arguments.
+			inv.stdinScript = true
+			return inv
+		case !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "+"):
+			inv.scriptFile = true
+			return inv
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasEq := strings.Cut(tok[2:], "=")
+			switch {
+			case name == "help" || name == "version":
+				inv.exits = true
+				return inv
+			case shellLongArg[name]:
+				if !hasEq {
+					i++
+				}
+			case shellLongNoArg[name]:
+				if name == "interactive" {
+					inv.interactive = true
+				}
+			default:
+				inv.exits = true
+				return inv
+			}
+		default:
+			sign, flags := tok[0], tok[1:]
+			for j := 0; j < len(flags); j++ {
+				ch := flags[j]
+				switch {
+				case ch == 'c' && sign == '-':
+					// A -c whose payload is not a
+					// literal establishes no
+					// consumption.
+					inv.exits = true
+					return inv
+				case ch == 's' && sign == '-':
+					hasS = true
+				case ch == 'i' && sign == '-':
+					inv.interactive = true
+				case ch == 'o' || ch == 'O':
+					if j+1 == len(flags) {
+						i++
+					}
+					j = len(flags)
+				case strings.IndexByte(shellShortNoArg, ch) >= 0:
+				default:
+					inv.exits = true
+					return inv
+				}
+			}
+		}
+	}
+	inv.stdinScript = true
+	return inv
+}
+
+// interpreterInvocation is how one script interpreter invocation
+// gets its code, in the same terms as shellInvocation. Loop modes
+// (perl -n, ruby -p, php -R) run their code over stdin lines, and
+// interactive modes read commands from stdin after any code.
+type interpreterInvocation struct {
+	code        string
+	hasCode     bool
+	stdinScript bool
+	scriptFile  bool
+	loopStdin   bool
+	interactive bool
+	exits       bool
+}
+
+func parseInterpreterInvocation(prog string, rest []callWord) interpreterInvocation {
+	var inv interpreterInvocation
+	toks := make([]string, len(rest))
+	for i, w := range rest {
+		if !w.Literal {
+			inv.exits = true
+			return inv
+		}
+		toks[i] = w.Value
+	}
+	switch prog {
+	case "go":
+		// go run file.go receives arguments; no go form reads
+		// its program from stdin.
+		if len(toks) > 1 && toks[0] == "run" {
+			inv.scriptFile = true
+		} else {
+			inv.exits = true
+		}
+		return inv
+	case "deno":
+		if len(toks) == 0 || toks[0] == "repl" {
+			inv.stdinScript = true
+			return inv
+		}
+		switch toks[0] {
+		case "eval":
+			if len(toks) > 1 {
+				inv.code, inv.hasCode = toks[1], true
+			} else {
+				inv.exits = true
+			}
+		case "run":
+			for _, tok := range toks[1:] {
+				if tok == "-" {
+					inv.stdinScript = true
+					return inv
+				}
+				if !strings.HasPrefix(tok, "-") {
+					inv.scriptFile = true
+					return inv
+				}
+			}
+			inv.exits = true
+		default:
+			inv.exits = true
+		}
+		return inv
+	case "pwsh", "powershell":
+		for i := 0; i < len(toks); i++ {
+			tok, lower := toks[i], strings.ToLower(toks[i])
+			switch {
+			case lower == "-command" || lower == "-c":
+				if i+1 < len(toks) {
+					inv.code, inv.hasCode = toks[i+1], true
+				} else {
+					inv.exits = true
+				}
+				return inv
+			case lower == "-file" || lower == "-f":
+				inv.scriptFile = true
+				return inv
+			case lower == "-encodedcommand" || lower == "-e" ||
+				lower == "-ec" || lower == "-help" || lower == "-h" ||
+				lower == "--help" || lower == "-version":
+				inv.exits = true
+				return inv
+			case lower == "-noexit":
+				inv.interactive = true
+			case lower == "-nologo" || lower == "-noprofile" ||
+				lower == "-noninteractive" || lower == "-mta" ||
+				lower == "-sta":
+			case lower == "-executionpolicy" || lower == "-windowstyle" ||
+				lower == "-workingdirectory" || lower == "-inputformat" ||
+				lower == "-outputformat" || lower == "-configurationname":
+				i++
+			case tok == "-":
+				inv.stdinScript = true
+				return inv
+			case strings.HasPrefix(tok, "-"):
+				inv.exits = true
+				return inv
+			default:
+				inv.scriptFile = true
+				return inv
+			}
+		}
+		inv.stdinScript = true
+		return inv
+	}
+	// python, node, perl, ruby, php and bun share one scan with
+	// per-program code, loop, check and value option letters.
+	var codeChars, loopChars, valueChars, noArgChars string
+	switch {
+	case strings.HasPrefix(prog, "python"):
+		codeChars, valueChars, noArgChars = "c", "WX", "bBEdhiIOqsuvV"
+	case prog == "node" || prog == "nodejs":
+		codeChars, valueChars, noArgChars = "ep", "r", "hiv"
+	case prog == "bun":
+		codeChars, noArgChars = "e", "hv"
+	case strings.HasPrefix(prog, "perl"):
+		codeChars, loopChars, valueChars, noArgChars = "eE", "np", "FIMm", "adhlstuvwWUx"
+	case strings.HasPrefix(prog, "ruby"):
+		codeChars, loopChars, valueChars, noArgChars = "e", "np", "IrKEFC", "adhlsvWwUy"
+	case strings.HasPrefix(prog, "php"):
+		codeChars, valueChars, noArgChars = "r", "cdz", "aehimnqsvw"
+	}
+	helpVersion := false
+	for i := 0; i < len(toks); i++ {
+		tok := toks[i]
+		switch {
+		case tok == "--":
+			if i+1 < len(toks) {
+				inv.stdinScript = toks[i+1] == "-"
+				inv.scriptFile = !inv.stdinScript
+			} else {
+				inv.stdinScript = prog != "bun"
+				inv.exits = prog == "bun"
+			}
+			return inv
+		case tok == "-":
+			inv.stdinScript = true
+			return inv
+		case prog == "bun" && tok == "run" && i == 0:
+			// bun run - reads its program from stdin; bun
+			// run file receives arguments.
+			for _, next := range toks[1:] {
+				if next == "-" {
+					inv.stdinScript = true
+					return inv
+				}
+				if !strings.HasPrefix(next, "-") {
+					inv.scriptFile = true
+					return inv
+				}
+			}
+			inv.exits = true
+			return inv
+		case !strings.HasPrefix(tok, "-"):
+			inv.scriptFile = true
+			return inv
+		case strings.HasPrefix(tok, "--"):
+			name, val, hasEq := strings.Cut(tok[2:], "=")
+			switch name {
+			case "help", "version":
+				inv.exits = true
+				return inv
+			case "eval", "print":
+				if hasEq {
+					inv.code, inv.hasCode = val, true
+				} else if i+1 < len(toks) {
+					i++
+					inv.code, inv.hasCode = toks[i], true
+				} else {
+					inv.exits = true
+				}
+				return inv
+			case "check":
+				inv.exits = true
+				return inv
+			case "interactive":
+				inv.interactive = true
+			case "require", "import", "loader", "experimental-loader",
+				"input-type", "conditions", "title":
+				if !hasEq {
+					i++
+				}
+			default:
+				if !hasEq || (prog != "node" && prog != "nodejs" && prog != "bun") {
+					inv.exits = true
+					return inv
+				}
+			}
+		default:
+			flags := tok[1:]
+			for j := 0; j < len(flags); j++ {
+				ch := flags[j]
+				switch {
+				case strings.IndexByte(codeChars, ch) >= 0:
+					if j+1 < len(flags) {
+						inv.code = flags[j+1:]
+					} else if i+1 < len(toks) {
+						i++
+						inv.code = toks[i]
+					} else {
+						inv.exits = true
+						return inv
+					}
+					inv.hasCode = true
+					return inv
+				case strings.IndexByte(loopChars, ch) >= 0:
+					inv.loopStdin = true
+				case prog == "php" && (ch == 'R' || ch == 'F'):
+					// php -R and -F run their code
+					// over each stdin line.
+					inv.loopStdin = true
+					inv.hasCode = true
+					return inv
+				case strings.IndexByte(valueChars, ch) >= 0:
+					if j+1 == len(flags) {
+						i++
+					}
+					j = len(flags)
+				case ch == 'm' && strings.HasPrefix(prog, "python"):
+					// A module receives arguments; it
+					// does not read its code from
+					// stdin.
+					inv.scriptFile = true
+					return inv
+				case ch == 'c' && (strings.HasPrefix(prog, "perl") ||
+					strings.HasPrefix(prog, "ruby") ||
+					prog == "node" || prog == "nodejs"):
+					// A syntax check executes nothing.
+					inv.exits = true
+					return inv
+				case ch == 'f' && strings.HasPrefix(prog, "php"):
+					inv.scriptFile = true
+					return inv
+				case ch == 'i' && (strings.HasPrefix(prog, "python") ||
+					prog == "node" || prog == "nodejs"):
+					inv.interactive = true
+				case ch == 'a' && strings.HasPrefix(prog, "php"):
+					inv.interactive = true
+				case strings.IndexByte(noArgChars, ch) >= 0:
+					if ch == 'h' || ch == 'V' || ch == 'v' {
+						helpVersion = true
+					}
+				default:
+					inv.exits = true
+					return inv
+				}
+			}
+		}
+	}
+	if helpVersion || prog == "bun" {
+		// A bare --help or --version form, and bun with no
+		// program, exit without reading stdin.
+		inv.exits = true
+		return inv
+	}
+	inv.stdinScript = true
+	return inv
+}
+
+// rawTransportConsumesStdin reports whether a raw transport sends
+// its stdin over the connection. A scan or help form sends nothing,
+// socat sends stdin only when an address names it, and openssl only
+// in its s_client form.
+func rawTransportConsumesStdin(prog string, rest []callWord) bool {
+	switch prog {
+	case "socat":
+		for _, w := range rest {
+			tok := commandWordText(w)
+			if tok == "-" || strings.HasPrefix(strings.ToUpper(tok), "STDIN") ||
+				strings.HasPrefix(strings.ToUpper(tok), "STDIO") {
+				return true
+			}
+		}
+		return false
+	case "openssl":
+		for _, w := range rest {
+			tok := commandWordText(w)
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			return tok == "s_client"
+		}
+		return false
+	default:
+		for _, w := range rest {
+			if !w.Literal {
+				continue
+			}
+			tok := w.Value
+			if tok == "--" || !strings.HasPrefix(tok, "-") || tok == "-" {
+				break
+			}
+			if tok == "--help" || tok == "--version" {
+				return false
+			}
+			if !strings.HasPrefix(tok, "--") &&
+				(strings.ContainsRune(tok[1:], 'z') ||
+					strings.ContainsRune(tok[1:], 'h')) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// argumentReadingConsumes reports whether input lines an xargs or
+// parallel parent appends as arguments reach a request. The child's
+// own stdin is /dev/null under both parents, so a payload or code
+// form counts only when it reads its positional arguments or argv,
+// while a script file operand receives the lines as its arguments.
+func argumentReadingConsumes(r wrappedCommand, depth int) bool {
+	if depth > stdinConsumptionDepth || nonRequestReading(r) {
+		return false
+	}
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	if r.commandText {
+		return r.text != "" && shellPayloadReadsPositional(r.text)
+	}
+	switch {
+	case httpClientProgs[prog]:
+		return true
+	case rawHTTPTransportProgs[prog]:
+		return prog != "openssl" || rawTransportConsumesStdin(prog, r.rest)
+	case isShellWrapper(prog):
+		inv := parseShellInvocation(prog, r.rest)
+		if inv.exits {
+			return false
+		}
+		if inv.hasPayload {
+			return shellPayloadReadsPositional(inv.payload)
+		}
+		return inv.scriptFile
+	case isScriptInterpreter(prog):
+		inv := parseInterpreterInvocation(prog, r.rest)
+		if inv.exits {
+			return false
+		}
+		if inv.hasCode {
+			return codeReadsArgv(inv.code)
+		}
+		return inv.scriptFile
+	case prog == "adb":
+		isShell, remote := adbShellRemoteWords(r.rest)
+		if !isShell {
+			return false
+		}
+		if len(remote) == 0 {
+			return true
+		}
+		readings, _ := unwrapReadings(remote)
+		for _, child := range readings {
+			if argumentReadingConsumes(child, depth+1) {
+				return true
+			}
+		}
+		return false
+	case prog == "find":
+		for _, child := range findExecChildren(r.rest) {
+			readings, _ := unwrapReadings(child)
+			for _, childReading := range readings {
+				childProg := strings.ToLower(wrapperProgramBase(childReading.prog))
+				if httpClientProgs[childProg] ||
+					rawHTTPTransportProgs[childProg] ||
+					isShellWrapper(childProg) ||
+					isScriptInterpreter(childProg) {
+					return true
+				}
+			}
+		}
+		return false
+	case prog == "su" || prog == "runuser" || prog == "script":
+		for i, w := range r.rest {
+			if w.Literal && (w.Value == "-c" || w.Value == "--command") &&
+				i+1 < len(r.rest) && r.rest[i+1].Literal {
+				return shellPayloadReadsPositional(r.rest[i+1].Value)
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// parallelReadingConsumes reports whether GNU parallel reads its
+// stdin: input lines become arguments to its child, or commands of
+// their own when it has no child, unless an input source (:::, ::::,
+// or an arg file) supplies them instead. In --pipe mode the child
+// reads stdin blocks directly.
+func parallelReadingConsumes(rest []callWord, depth int) bool {
+	inputSource, pipeMode := false, false
+	for _, w := range rest {
+		tok := commandWordText(w)
+		switch {
+		case tok == ":::" || tok == "::::" || tok == "-a" ||
+			tok == "--arg-file" || strings.HasPrefix(tok, "--arg-file="):
+			inputSource = true
+		case tok == "--pipe" || tok == "--pipepart":
+			pipeMode = true
+		}
+	}
+	if inputSource && !pipeMode {
+		return false
+	}
+	children := parallelChildren(rest)
+	if len(children) == 0 {
+		return !inputSource || pipeMode
+	}
+	for _, child := range children {
+		readings, _ := unwrapReadings(child)
+		for _, childReading := range readings {
+			if pipeMode {
+				if readingConsumesStdin(childReading, depth+1) {
+					return true
+				}
+			} else if argumentReadingConsumes(childReading, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readingConsumesStdin reports whether one unwrapped reading
+// actually reads its stdin as request arguments or request text.
+func readingConsumesStdin(r wrappedCommand, depth int) bool {
+	if depth > stdinConsumptionDepth || nonRequestReading(r) {
+		return false
+	}
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	if r.commandText {
+		// A converted ssh, gdb or make command reads the
+		// stdin its invocation carries only where the
+		// command text itself consumes it. An invocation
+		// with no explicit command names no consumer.
+		return r.text != "" && shellTextConsumesStdin(r.text, depth+1)
+	}
+	if present, argFile, exits := xargsWrapperState(r.wrappers); present {
+		if exits {
+			return false
+		}
+		if !argFile && argumentReadingConsumes(r, depth) {
+			return true
+		}
+		// With an arg file the lines come from the file; the
+		// child may still read stdin itself below.
+	}
+	switch {
+	case httpClientProgs[prog]:
+		if _, stdin := consumedRequestInputs(prog, r.rest); stdin {
+			return true
+		}
+		if prog == "hurl" {
+			for _, w := range r.rest {
+				if commandWordText(w) == "-" {
+					return true
+				}
+			}
+		}
+		return false
+	case rawHTTPTransportProgs[prog]:
+		return rawTransportConsumesStdin(prog, r.rest)
+	case isShellWrapper(prog):
+		inv := parseShellInvocation(prog, r.rest)
+		if inv.exits {
+			return false
+		}
+		if inv.hasPayload {
+			return inv.interactive ||
+				shellTextConsumesStdin(inv.payload, depth+1)
+		}
+		return inv.stdinScript || inv.interactive
+	case isScriptInterpreter(prog):
+		inv := parseInterpreterInvocation(prog, r.rest)
+		if inv.exits {
+			return false
+		}
+		if inv.loopStdin || inv.interactive {
+			return true
+		}
+		if inv.hasCode {
+			return codeReadsStdin(inv.code)
+		}
+		return inv.stdinScript
+	case prog == "eval":
+		payload, ok := extractEvalPayload(prog, r.rest)
+		return ok && shellTextConsumesStdin(payload, depth+1)
+	case prog == "adb":
+		isShell, remote := adbShellRemoteWords(r.rest)
+		if !isShell {
+			return false
+		}
+		if len(remote) == 0 {
+			return true
+		}
+		return shellTextConsumesStdin(joinRemoteWords(remote), depth+1)
+	case prog == "find":
+		for _, child := range findExecChildren(r.rest) {
+			readings, _ := unwrapReadings(child)
+			for _, childReading := range readings {
+				if readingConsumesStdin(childReading, depth+1) {
+					return true
+				}
+			}
+		}
+		return false
+	case prog == "parallel":
+		return parallelReadingConsumes(r.rest, depth)
+	case prog == "source" || prog == ".":
+		if len(r.rest) == 0 {
+			return false
+		}
+		switch commandWordText(r.rest[0]) {
+		case "/dev/stdin", "/proc/self/fd/0", "/dev/fd/0":
+			return true
+		}
+		return false
+	case prog == "su" || prog == "runuser" || prog == "script":
+		for i, w := range r.rest {
+			if !w.Literal {
+				continue
+			}
+			if w.Value == "-c" || w.Value == "--command" {
+				return i+1 < len(r.rest) && r.rest[i+1].Literal &&
+					shellTextConsumesStdin(r.rest[i+1].Value, depth+1)
+			}
+			if val, ok := strings.CutPrefix(w.Value, "--command="); ok {
+				return shellTextConsumesStdin(val, depth+1)
+			}
+		}
+		// Otherwise the runner starts a shell on stdin.
+		return true
+	}
+	return false
+}
+
 func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
 	hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars, _, _ =
 		classifyShellCommandCtx(cmd, depth, shellClassifyContext{
@@ -4968,37 +5864,17 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 	// later pipeline stage sends as a request: echo URL | xargs curl
 	// -X POST and printf 'url=%s\n' URL | curl -X POST -K - name the
 	// mutated host only in the printed text. Standalone printed text,
-	// and printed text piped to a non-HTTP consumer, names no host.
+	// and printed text piped to a stage that never reads its stdin
+	// as a request (sh -c 'true', python3 -c 'pass', a client whose
+	// destination is in its own arguments), names no host.
 	printedFeedsHTTP := map[*syntax.Stmt]bool{}
 	consumesCache := map[*syntax.Stmt]bool{}
 	stageConsumesPrinted := func(stmt *syntax.Stmt) bool {
 		if cached, ok := consumesCache[stmt]; ok {
 			return cached
 		}
-
-		consumes := false
-		syntax.Walk(stmt, func(n syntax.Node) bool {
-			call, ok := n.(*syntax.CallExpr)
-			if !ok || len(call.Args) == 0 {
-				return true
-			}
-			words := make([]callWord, len(call.Args))
-			for i, a := range call.Args {
-				words[i] = callWordOf(a)
-				words[i].word = a
-			}
-			readings, _ := unwrapReadings(words)
-			for _, r := range readings {
-				prog := strings.ToLower(wrapperProgramBase(r.prog))
-				if httpClientProgs[prog] || isScriptInterpreter(prog) ||
-					isShellWrapper(prog) || prog == "adb" ||
-					rawHTTPTransportProgs[prog] ||
-					(r.commandText && r.text != "") {
-					consumes = true
-				}
-			}
-			return true
-		})
+		consumes := !statementReplacesStdin(stmt) &&
+			statementConsumesStdin(stmt)
 		consumesCache[stmt] = consumes
 		return consumes
 	}
@@ -6091,42 +6967,47 @@ func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (h
 			// hear about.
 			consumeCtx.stdinConsumed = ctx.stdinConsumed
 		}
-		if pipeFed[stmt] && stageConsumesPrinted(stmt) {
-			if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin {
-				// A downstream stage that consumes its
-				// stdin as request arguments or request
-				// text (xargs curl, a raw transport, an
-				// HTTP client) charges the copied
-				// contents the upstream stage recorded,
-				// not only the contents an input option
-				// names: cat urls.txt | xargs curl -X
-				// POST and cat req.cfg | nc host port
-				// name their destination only in the
-				// copied file. Possible contents count
-				// only when the consumer mutates. A raw
-				// transport sends whatever request text
-				// reaches it, so copied contents make
-				// it a possible mutation of the host
-				// they name.
-				consumerMutating := secondaryMutating ||
-					commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget)
-				if rawHTTPTransportProgs[strings.ToLower(wrapperProgramBase(prog))] &&
-					(len(stdinHosts) > 0 || len(stdinPossibleHosts) > 0 ||
-						len(stdinVars) > 0 || len(stdinPossibleVars) > 0 ||
-						len(stdinExternalVars) > 0 || len(stdinPossibleExternalVars) > 0) {
-					consumerMutating = true
-				}
-				if consumerMutating {
-					mutating = true
-				}
-				extraHosts = append(extraHosts, stdinHosts...)
-				addUses(stdinVars, false, -1)
-				addExternalUses(stdinExternalVars)
-				if consumerMutating {
-					extraHosts = append(extraHosts, stdinPossibleHosts...)
-					addUses(stdinPossibleVars, false, -1)
-					addExternalUses(stdinPossibleExternalVars)
-				}
+		if statementConsumesStdin(stmt) {
+			// A statement that actually consumes its stdin
+			// as request arguments or request text (xargs
+			// curl, a raw transport, an HTTP client stdin
+			// option, a shell or interpreter reading its
+			// script from stdin) charges the contents that
+			// stdin carries, whether a pipeline stage copied
+			// them there, a redirect named the printed file,
+			// or this command inherited them: cat urls.txt |
+			// xargs curl -X POST, xargs curl < urls.txt and
+			// cat req.cfg | nc host port name their
+			// destination only in those contents. A consumer
+			// that never reads stdin (sh -c 'true' fed a
+			// copied file, python3 -c 'pass', a client whose
+			// destination is in its own arguments) charges
+			// nothing, so it credits no baseline. Possible
+			// contents count only when the consumer mutates.
+			// A raw transport sends whatever request text
+			// reaches it, so copied contents make it a
+			// possible mutation of the host they name.
+			consumerMutating := secondaryMutating ||
+				commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget)
+			if rawHTTPTransportProgs[strings.ToLower(wrapperProgramBase(prog))] &&
+				(len(stdinHosts) > 0 || len(stdinPossibleHosts) > 0 ||
+					len(stdinVars) > 0 || len(stdinPossibleVars) > 0 ||
+					len(stdinExternalVars) > 0 || len(stdinPossibleExternalVars) > 0) {
+				consumerMutating = true
+			}
+			if consumerMutating {
+				mutating = true
+			}
+			extraHosts = append(extraHosts, stdinHosts...)
+			addUses(stdinVars, false, -1)
+			addExternalUses(stdinExternalVars)
+			if consumerMutating {
+				extraHosts = append(extraHosts, stdinPossibleHosts...)
+				addUses(stdinPossibleVars, false, -1)
+				addExternalUses(stdinPossibleExternalVars)
+			}
+			if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin && !pipeFed[stmt] && ctx.stdinConsumed != nil {
+				*ctx.stdinConsumed = true
 			}
 		}
 		// A cd the guard can read moves where later relative

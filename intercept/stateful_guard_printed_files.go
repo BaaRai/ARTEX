@@ -663,11 +663,11 @@ func statementStdout(stmt *syntax.Stmt) (dest stdoutDest, truncated []string) {
 			// 0<&3 copies descriptor 3 onto descriptor 0
 			// and 0<&3- moves it, closing descriptor 3. The
 			// destination is tracked so a later 1>&0 still
-			// resolves, except descriptor 1 itself, which an
-			// input redirect replaces with a read side.
+			// resolves through the copy, and 1<&3 likewise
+			// copies wherever descriptor 3 points now.
 			target, ok := redirectFileName(redir)
 			switch {
-			case fd == "1" || !ok || target == "-":
+			case !ok || target == "-":
 				dests[fd] = stdoutDest{}
 			case isAllDigits(target):
 				dests[fd] = dests[target]
@@ -679,13 +679,31 @@ func statementStdout(stmt *syntax.Stmt) (dest stdoutDest, truncated []string) {
 			default:
 				dests[fd] = stdoutDest{}
 			}
-		case syntax.RdrIn, syntax.RdrInOut, syntax.Hdoc,
-			syntax.DashHdoc, syntax.WordHdoc:
-			// An input redirect of descriptor 1 replaces
-			// stdout with a read side.
-			if fd == "1" {
-				dests["1"] = stdoutDest{}
+		case syntax.RdrInOut:
+			// <> reopens the descriptor read-write on the
+			// named file without truncating it, replacing
+			// wherever it pointed before: in echo text
+			// 3>urls.txt 3<>other.txt 0<&3 1>&0 the print
+			// lands in other.txt, and urls.txt stays the
+			// empty file its truncation left. The write
+			// overwrites from the start and leaves any
+			// longer earlier contents in place past it, so
+			// it merges like an append instead of replacing
+			// the record.
+			if name, ok := redirectFileName(redir); ok {
+				dests[fd] = stdoutDest{file: name, append: true}
+			} else {
+				dests[fd] = stdoutDest{}
 			}
+		case syntax.RdrIn, syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+			// An input redirect reopens the descriptor on a
+			// read side, replacing wherever it pointed
+			// before, so a later duplication copies that
+			// read side and not the stale destination: in
+			// echo text 3>urls.txt 3<other.txt 0<&3 1>&0
+			// the print goes to a read-only descriptor and
+			// urls.txt stays empty.
+			dests[fd] = stdoutDest{}
 		}
 	}
 	return dests["1"], truncated
@@ -713,12 +731,21 @@ func teeOperands(rest []callWord) (files []string, appendMode, ok bool) {
 		case tok == "--":
 			endOpts = true
 		case strings.HasPrefix(tok, "--"):
-			name, _, hasEq := strings.Cut(tok[2:], "=")
+			name, mode, hasEq := strings.Cut(tok[2:], "=")
 			switch {
 			case name != "" && strings.HasPrefix("append", name) && !hasEq:
 				appendMode = true
 			case name != "" && strings.HasPrefix("ignore-interrupts", name) && !hasEq:
 			case name != "" && strings.HasPrefix("output-error", name):
+				// GNU tee rejects a MODE it does not
+				// accept before opening any output
+				// file, so an invalid value is an
+				// invocation tee does not accept. A
+				// bare --output-error takes no value
+				// and stays valid.
+				if hasEq && !validTeeOutputErrorMode(mode) {
+					return nil, false, false
+				}
 			default:
 				// --help and --version exit without
 				// copying, like an unknown option.
@@ -739,6 +766,27 @@ func teeOperands(rest []callWord) (files []string, appendMode, ok bool) {
 		}
 	}
 	return files, appendMode, true
+}
+
+// validTeeOutputErrorMode reports whether mode is one of GNU tee's
+// --output-error MODE names, exactly or as an unambiguous prefix.
+// GNU tee resolves prefixes such as exit-n, so an exact-name check
+// would reject a valid invocation, while an empty value and the
+// ambiguous prefixes w and e match no single name and are rejected.
+func validTeeOutputErrorMode(mode string) bool {
+	if mode == "" {
+		return false
+	}
+	matches := 0
+	for _, name := range []string{"warn", "warn-nopipe", "exit", "exit-nopipe"} {
+		if name == mode {
+			return true
+		}
+		if strings.HasPrefix(name, mode) {
+			matches++
+		}
+	}
+	return matches == 1
 }
 
 // catOperands returns the files a cat invocation reads, with "-" for
