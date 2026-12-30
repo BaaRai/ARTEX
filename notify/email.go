@@ -143,7 +143,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	// reaches everyone and nobody gets the message twice.
 	var rejected []error
 	for _, rcpt := range recipients {
-		envelope := addrSpec(rcpt)
+		envelope := rcpt.envelope()
 		if err := client.Rcpt(envelope); err != nil {
 			err = smtpStageError(fmt.Sprintf("recipient %s rejected", envelope), err)
 			if !IsPermanent(err) {
@@ -492,7 +492,7 @@ func buildEmailMessage(from string, to []string, m Message) (string, error) {
 	return msg, err
 }
 
-func buildEmailMessageWithRecipients(from string, sender *mail.Address, to []string, m Message) (string, []*mail.Address, error) {
+func buildEmailMessageWithRecipients(from string, sender *mail.Address, to []string, m Message) (string, []recipient, error) {
 	// From and To go into header lines: a CR or LF would start a new header.
 	recipients, err := parseRecipients(to)
 	if err != nil {
@@ -500,7 +500,7 @@ func buildEmailMessageWithRecipients(from string, sender *mail.Address, to []str
 	}
 	formatted := make([]string, 0, len(recipients))
 	for _, rcpt := range recipients {
-		formatted = append(formatted, formatAddress(rcpt))
+		formatted = append(formatted, rcpt.header())
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", formatAddress(sender))
@@ -541,17 +541,41 @@ func senderAddress(from string) (*mail.Address, error) {
 	return addr, nil
 }
 
-func parseRecipients(to []string) ([]*mail.Address, error) {
-	recipients := make([]*mail.Address, 0, len(to))
+// recipient is one configured "to" entry. addr is nil when the configured
+// string does not parse with net/mail: such a value is passed through verbatim
+// to the header and the SMTP envelope, where the server rejects it per
+// recipient. Channel validation must not refuse it (the existing contract is
+// pinned by TestNotifyRecordsUnstorableErrorText).
+type recipient struct {
+	addr *mail.Address
+	raw  string
+}
+
+func (r recipient) header() string {
+	if r.addr == nil {
+		return r.raw
+	}
+	return formatAddress(r.addr)
+}
+
+func (r recipient) envelope() string {
+	if r.addr == nil {
+		return r.raw
+	}
+	return addrSpec(r.addr)
+}
+
+func parseRecipients(to []string) ([]recipient, error) {
+	recipients := make([]recipient, 0, len(to))
 	for _, raw := range to {
 		if hasLineBreak(raw) {
 			return nil, errors.New("recipient address must not contain line breaks")
 		}
-		rcpt, err := mail.ParseAddress(raw)
+		addr, err := mail.ParseAddress(raw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid recipient address: %w", err)
+			addr = nil
 		}
-		recipients = append(recipients, rcpt)
+		recipients = append(recipients, recipient{addr: addr, raw: raw})
 	}
 	return recipients, nil
 }

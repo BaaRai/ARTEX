@@ -965,9 +965,11 @@ func TestEmailEncodesNonASCIIDisplayNames(t *testing.T) {
 	}
 }
 
-// TestEmailValidateRejectsBadRecipient verifies recipients are parsed at
-// validation time, while line breaks remain refused.
-func TestEmailValidateRejectsBadRecipient(t *testing.T) {
+// TestEmailValidateKeepsUnparseableRecipient verifies recipients are not
+// refused at validation time: a string net/mail cannot parse is passed through
+// to the SMTP server, which rejects it per recipient, while line breaks remain
+// refused (header injection guard).
+func TestEmailValidateKeepsUnparseableRecipient(t *testing.T) {
 	cfg := func(rcpt string) map[string]any {
 		return map[string]any{
 			"host": "smtp.example.com",
@@ -976,10 +978,8 @@ func TestEmailValidateRejectsBadRecipient(t *testing.T) {
 			"to":   []any{rcpt},
 		}
 	}
-	if err := (emailChannel{}).Validate(cfg("not an address")); err == nil {
-		t.Fatal("unparseable recipient must be rejected")
-	} else if !strings.Contains(err.Error(), "invalid recipient address") {
-		t.Errorf("error should explain the recipient is invalid: %v", err)
+	if err := (emailChannel{}).Validate(cfg("not an address")); err != nil {
+		t.Fatalf("an unparseable recipient must stay accepted at validation: %v", err)
 	}
 	if err := (emailChannel{}).Validate(cfg("ops@example.com\r\nBcc: x@example.com")); err == nil {
 		t.Fatal("recipient with a line break must be rejected")
@@ -989,9 +989,16 @@ func TestEmailValidateRejectsBadRecipient(t *testing.T) {
 	if err := (emailChannel{}).Validate(cfg("运维 <ops@example.com>")); err != nil {
 		t.Errorf("recipient with a display name should be accepted: %v", err)
 	}
-	// Send parses the recipients once while building the message, before dialing.
-	if _, err := (emailChannel{}).Send(context.Background(), cfg("not an address"), singleMsg()); err == nil || !IsPermanent(err) {
-		t.Errorf("Send should reject an unparseable recipient permanently: %v", err)
+	// An unparseable recipient reaches the SMTP envelope verbatim while the
+	// other recipients still get the mail.
+	f := newFakeSMTP(t)
+	if _, err := (emailChannel{}).Send(context.Background(), emailCfg(t, f, map[string]any{"to": []any{"not an address", "ops@example.com"}}), singleMsg()); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	for _, want := range []string{"RCPT TO:<not an address>", "RCPT TO:<ops@example.com>"} {
+		if !f.sawCommand(want) {
+			t.Errorf("SMTP session missing %q, actual commands: %v", want, f.commands)
+		}
 	}
 }
 
