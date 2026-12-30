@@ -22,6 +22,8 @@ import (
 )
 
 // Container names in the task pods of the Kubernetes backend.
+var errKubeTokenEmpty = errors.New("kubernetes service account token is empty")
+
 const (
 	kubeWorkerName = "worker"
 	kubeProxyName  = "egress-proxy"
@@ -78,9 +80,21 @@ func newKubeClient(apiServer, tokenPath, caPath, namespace string, allowPlainHTT
 func (c *kubeClient) token() (string, error) {
 	raw, err := os.ReadFile(c.tokenPath)
 	if err != nil {
-		return "", fmt.Errorf("%w: read service account token: %v", ErrDockerUnavailable, err)
+		return "", fmt.Errorf(
+			"%w: read service account token: %v",
+			ErrDockerUnavailable,
+			err,
+		)
 	}
-	return strings.TrimSpace(string(raw)), nil
+
+	token := strings.TrimSpace(string(raw))
+
+	if token == "" {
+		log.Printf("[runner] kubernetes service account token is empty")
+		return "", fmt.Errorf("%w: %w", ErrDockerUnavailable, errKubeTokenEmpty)
+	}
+
+	return token, nil
 }
 
 // kubeAPIError carries the HTTP status and the metav1.Status reason of a failed
