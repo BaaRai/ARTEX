@@ -148,6 +148,7 @@ type inProcessPanelDialBackend struct {
 	auditPath    string
 	targetAddr   string
 	proxyResolve func(context.Context, string) ([]netip.Addr, error)
+	tunnelsPath  string
 
 	mu            sync.Mutex
 	failNext      error
@@ -236,6 +237,7 @@ func (b *inProcessPanelDialBackend) EnsureEgressDial(_ context.Context, taskID s
 	}
 	proxy := &inProcessPanelProxy{logger: logger}
 	pol.Resolver = b.proxyResolve
+	pol.TunnelsPath = b.tunnelsPath
 	pol.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		b.mu.Lock()
 		b.dialedTargets = append(b.dialedTargets, addr)
@@ -667,6 +669,87 @@ func TestPanelEgressDialReconcilesScopeDenyRotatesTokenAndDefersProxyDNS(t *test
 	wfDeniedIn, _ := json.Marshal(map[string]any{"url": fmt.Sprintf("http://%s:%d/ping", targetHost, targetPort)})
 	if res, err := wf.Call(ctx, wfDeniedIn, &actool.ToolContext{}); err == nil && !res.IsError {
 		t.Fatalf("WebFetch succeeded after deny rule added: %s", res.Flatten())
+	}
+}
+
+// The tools of the panel reach an address behind a tunnel as the worker does. A listener
+// that is gone is no failure of the target, which can pause the task.
+func TestPanelToolsUseTheTunnelsOfTheTask(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "BEHIND-THE-TUNNEL")
+	}))
+	defer srv.Close()
+	unused, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unused.Close()
+	dir := t.TempDir()
+	backend := &inProcessPanelDialBackend{t: t, auditPath: filepath.Join(dir, "egress.jsonl"), targetAddr: unused.Addr().String(), tunnelsPath: filepath.Join(dir, sandbox.TunnelsFile)}
+	defer backend.Close()
+	const runnerTok = "test-runner-token-tunnel"
+	rs, err := sandbox.NewRunnerServer(runnerTok, "test", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerSrv := httptest.NewServer(rs.Handler())
+	defer runnerSrv.Close()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: sandbox.NewClient(runnerSrv.URL, runnerTok)})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	rec := &fakeTransportRecorder{}
+	// The name resolves in the egress proxy only.
+	ctx := sandbox.WithResolver(t.Context(), func(context.Context, string) ([]netip.Addr, error) { return nil, errors.New("nxdomain") })
+	backend.proxyResolve = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.20.0.5")}, nil
+	}
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: "7", ScopeDomains: []string{"files.corp.example"}, ScopeCIDRs: []string{"10.20.0.0/16:80"}})
+	ctx = WithWireRecorder(WithRunInfo(ctx, RunInfo{TaskID: 7}), rec)
+	ts := NewToolSet(nil, "worker")
+	call := func(tool actool.CoreTool, in string) string {
+		res, err := tool.Call(ctx, json.RawMessage(in), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Flatten()
+	}
+	raw := func() string { return call(ts.rawHTTPTool(), `{"method":"GET","url":"http://10.20.0.5/a"}`) }
+	name := func() string { return call(ts.rawHTTPTool(), `{"method":"GET","url":"http://files.corp.example/a"}`) }
+	race := func() string {
+		return call(ts.raceHTTPTool(), `{"requests":[{"method":"GET","url":"http://10.20.0.5/b"},{"method":"GET","url":"http://10.20.0.5/c"}]}`)
+	}
+	forwardTo := func(port int) {
+		// A plain port that leads to the target: here it is the one of the target itself.
+		list := fmt.Sprintf(`{"worker":"127.0.0.1","tunnels":[{"type":"forward","port":%d,"to":"10.20.0.5:80"}]}`, port)
+		if err := os.WriteFile(backend.tunnelsPath, []byte(list), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	forwardTo(srv.Listener.Addr().(*net.TCPAddr).Port)
+	for _, out := range []string{raw(), name()} {
+		if !strings.Contains(out, "BEHIND-THE-TUNNEL") {
+			t.Errorf("RawHTTP: %s", out)
+		}
+	}
+	if out := race(); strings.Count(out, `"status":200,"exchange_id"`) != 2 {
+		t.Errorf("RaceHTTP: %s", out)
+	}
+	forwardTo(unused.Addr().(*net.TCPAddr).Port)
+	for tool, out := range map[string]string{"RawHTTP": raw(), "RawHTTP by name": name(), "RaceHTTP": race()} {
+		if !strings.Contains(out, "task tunnel: the forward on port") {
+			t.Errorf("%s without a listener: %s", tool, out)
+		}
+	}
+	if len(rec.transport) != 0 {
+		t.Errorf("a missing listener counts as a failure of the target: %v", rec.transport)
+	}
+	// Without the tunnel the same address does not answer, and that counts.
+	if err := os.Remove(backend.tunnelsPath); err != nil {
+		t.Fatal(err)
+	}
+	if raw(); len(rec.transport) != 1 {
+		t.Errorf("failures of the target %v, want one", rec.transport)
 	}
 }
 

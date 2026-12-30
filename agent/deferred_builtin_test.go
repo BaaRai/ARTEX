@@ -192,6 +192,9 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 	if !strings.Contains(defOn.BuiltinNote, "GraphQL/JWT-OIDC") {
 		t.Errorf("deferredBuiltinNote = %q, want mention of GraphQL/JWT-OIDC verifiers", defOn.BuiltinNote)
 	}
+	if !strings.Contains(defOn.BuiltinNote, "an export of a directory, a cloud or a cluster") {
+		t.Errorf("deferredBuiltinNote = %q, want mention of the exports", defOn.BuiltinNote)
+	}
 
 	// An operator custom tool with a built-in verifier's exact name must NEVER be
 	// moved into the deferred list by ARTEX_DEFERRED_BUILTIN_TOOLS.

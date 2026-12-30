@@ -808,60 +808,31 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	return cfg, true
 }
 
-// prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
-func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, error) {
-	// cfg.Provider() already returns one of the three valid format strings
-	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
-	format := cfg.Provider()
-	var id int64
-	// This legacy endpoint's request body carries no failover/streaming/output-cap params, so the values already stored in the DB are passed back untouched —
-	// otherwise every save would silently reset the profile's priority, pool_exclude, streaming and output caps
-	// (max_tokens / max_tokens_field) to zero values.
-	var priority int
-	var poolExclude bool
-	streaming := true // legacy DBs / new saves default to streaming
-	var maxTokens int
-	var maxTokensField string
-	var extraBody string
-	var sessionHeaderKey string
-	var userAgent string
-	var affinityOptions llmpolicy.Options
-	var retry db.RetryOverride
-	clearCustomHeaders := format != "bedrock-gateway"
-	profs, err := s.m.pg.ListProfiles()
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range profs {
-		if p.Name == "default" {
-			// A header saved for one gateway must not follow the legacy
-			// endpoint's default profile to another destination or egress
-			// proxy.
-			if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
-				clearCustomHeaders = true
-			} else {
-				extraBody = p.ExtraBody
-			}
-			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
-			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
-			sessionHeaderKey = p.SessionHeaderKey
-			userAgent = p.UserAgent
-			affinityOptions = p.Options
-			retry = p.Retry
-			break
-		}
-	}
-	if cfg.MaxTokensField != "" {
-		maxTokensField = cfg.MaxTokensField
-	}
-	return &db.LLMProfile{
-		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
+// prepareLegacyLLMProfile preserves settings the legacy form cannot express.
+// Leave omitted secrets blank so SaveProfile keeps only the current row's
+// credentials, even when another save has rotated them during validation.
+func prepareLegacyLLMProfile(cfg agent.Config, stored *db.LLMProfile, sameRoute bool) *db.LLMProfile {
+	p := &db.LLMProfile{
+		Name: "default", Format: cfg.Provider(), Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
 		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
-		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, KeepRequestTimeout: true, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
-		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
-	}, nil
+		Streaming: true, KeepRequestTimeout: true, RequireKeyOnRouteChange: true, MaxTokensField: cfg.MaxTokensField,
+		CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: cfg.Format != agent.FormatBedrockGateway || !sameRoute,
+	}
+	if stored != nil {
+		p.ID, p.Priority, p.PoolExclude, p.Streaming = stored.ID, stored.Priority, stored.PoolExclude, stored.Streaming
+		p.MaxTokens = stored.MaxTokens
+		if p.MaxTokensField == "" {
+			p.MaxTokensField = stored.MaxTokensField
+		}
+		p.SessionHeaderKey, p.UserAgent, p.Options, p.Retry = stored.SessionHeaderKey, stored.UserAgent, stored.Options, stored.Retry
+		if sameRoute {
+			// SQL compares the stored URL exactly. Preserve its spelling when
+			// ConfigFrom normalizes equivalent endpoints (e.g. Ollama's /v1).
+			p.BaseURL, p.ExtraBody = stored.BaseURL, stored.ExtraBody
+		}
+	}
+	return p
 }
 
 func (s *Server) currentLLMConfig() (agent.Config, bool) {
@@ -2106,7 +2077,7 @@ func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// setLLM configures the LLM at runtime. A blank api_key keeps the existing key.
+// setLLM configures the LLM at runtime. A blank api_key keeps the existing key on its saved route.
 func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider        string  `json:"provider"`
@@ -2142,18 +2113,41 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.ContextWindowK = k
 	}
-	// A rotated token at the same gateway still uses that gateway's saved
-	// headers. Neither secret follows a changed endpoint or egress proxy.
-	s.cfgMu.Lock()
-	if sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, s.llmCfg.Provider(), s.llmCfg.BaseURL, s.llmCfg.Proxy) {
-		if cfg.APIKey == "" && cfg.NeedsAPIKey() {
-			cfg.APIKey = s.llmCfg.APIKey
-		}
-		if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
-			cfg.CustomHeaders = s.llmCfg.CustomHeaders
+	// This endpoint always edits the profile named "default", which can
+	// differ from the active provider. Check the submitted key before any
+	// fallback, including for formats where a key is optional.
+	stored, err := s.m.pg.ProfileByName("default")
+	if err != nil {
+		writeErr(w, 500, "load provider settings failed: "+err.Error())
+		return
+	}
+	sameRoute := stored != nil && sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	if stored != nil && !sameRoute && stored.APIKey != "" && cfg.APIKey == "" {
+		writeErr(w, 400, db.ErrLLMProfileRouteKeyRequired.Error())
+		return
+	}
+	if stored == nil {
+		// First save can still import the current configuration on its own route.
+		current, _ := s.currentLLMConfig()
+		if sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, current.Provider(), current.BaseURL, current.Proxy) {
+			if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+				cfg.APIKey = current.APIKey
+			}
+			if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
+				cfg.CustomHeaders = current.CustomHeaders
+			}
 		}
 	}
-	s.cfgMu.Unlock()
+	profile := prepareLegacyLLMProfile(cfg, stored, sameRoute)
+	if sameRoute {
+		// Validate with the saved credentials without passing them back as replacements.
+		if cfg.APIKey == "" {
+			cfg.APIKey = strings.TrimSpace(stored.APIKey)
+		}
+		if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
+			cfg.CustomHeaders = stored.CustomHeaders
+		}
+	}
 	// Keyless formats (Ollama) need no key; the others keep/require one.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		writeErr(w, 400, "api_key required")
@@ -2166,17 +2160,16 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// Validate the settings that will actually be saved, including affinity
 	// overrides that this legacy request cannot express.
-	profile, err := s.prepareLegacyLLMProfile(cfg)
-	if err != nil {
-		writeErr(w, 500, "load provider settings failed: "+err.Error())
-		return
-	}
 	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
 	if _, err := cfg.NewProvider(); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
 	id, err := s.m.pg.SaveProfile(profile)
+	if errors.Is(err, db.ErrLLMProfileRouteKeyRequired) {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if err == nil {
 		err = s.m.pg.SetActiveProfile(id)
 	}
@@ -2502,6 +2495,27 @@ type taskCredentialReq struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Note     string `json:"note"`
+
+	// Optional: password holds another kind of secret (db.TaskSecretKinds).
+	SecretKind string `json:"secret_kind,omitempty"`
+	SPN        string `json:"spn,omitempty"`
+	ExpiresAt  string `json:"expires_at,omitempty"` // RFC 3339
+}
+
+func (c taskCredentialReq) input() (db.TaskCredentialInput, error) {
+	in := db.TaskCredentialInput{
+		Domain: c.Domain, Username: c.Username, Password: c.Password,
+		Source: "user", Note: c.Note,
+		SecretKind: c.SecretKind, SPN: c.SPN,
+	}
+	if end := strings.TrimSpace(c.ExpiresAt); end != "" {
+		at, err := time.Parse(time.RFC3339, end)
+		if err != nil { // without the text: a secret may stand in its place
+			return in, errors.New("expires_at must be RFC 3339, e.g. 2026-12-29T18:00:00Z")
+		}
+		in.ExpiresAt = &at
+	}
+	return in, nil
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -2586,10 +2600,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
 	for _, c := range req.Credentials {
-		credentials = append(credentials, db.TaskCredentialInput{
-			Domain: c.Domain, Username: c.Username, Password: c.Password,
-			Source: "user", Note: c.Note,
-		})
+		in, err := c.input()
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		credentials = append(credentials, in)
 	}
 	ctx := r.Context()
 	if len(credentials) > 0 && len(req.CompanyIDs) > 0 {
@@ -2636,7 +2652,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskSecretInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}

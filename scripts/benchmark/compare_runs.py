@@ -30,6 +30,7 @@ import re
 import sys
 from typing import Any
 
+import juice_shop_truth as truth
 import telemetry as bench_telemetry
 
 MAX_JSON_BYTES = 20 * 1024 * 1024  # 20 MiB per results.json
@@ -133,11 +134,17 @@ def _safe_load_json(path: pathlib.Path, root: pathlib.Path | None = None) -> dic
     raw = resolved.read_text(encoding="utf-8")
     try:
         data = json.loads(raw)
+        if isinstance(data, dict) and _is_truth(data):
+            data = json.loads(raw, object_pairs_hook=truth.unique_fields)
     except ValueError as exc:
         raise ValueError(f"invalid JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"expected a JSON object in {path}, got {type(data).__name__}")
     return data
+
+
+def _is_truth(run: dict[str, Any]) -> bool:
+    return run.get("mode") == truth.MODE or ("record" in run and "challenge_keys" in run)
 
 
 def canonical_run_key(run: dict[str, Any], fallback: str = "") -> str:
@@ -222,7 +229,7 @@ def load_runs(path_like: str | pathlib.Path) -> tuple[dict[str, dict[str, Any]],
         resolved_str = str(fpath.resolve(strict=True))
         source_paths.append(resolved_str)
         data = _safe_load_json(fpath, root=root)
-        if "result" not in data and "verdicts" not in data:
+        if "result" not in data and "verdicts" not in data and not _is_truth(data):
             continue
         key = canonical_run_key(data, fallback=fpath.parent.name or fpath.stem)
         item = dict(data)
@@ -489,6 +496,10 @@ def compare(
             f"no overlapping corpora between baseline ({base_keys}) and candidate ({cand_keys})"
         )
 
+    truth_mode = any(_is_truth(b) or _is_truth(c) for _, b, c in pairs)
+    if truth_mode and not all(_is_truth(b) and _is_truth(c) for _, b, c in pairs):
+        raise ValueError("compare truth-delta runs separately from judged and flag runs")
+
     b_det = b_gt_total = c_det = c_gt_total = 0
     b_flag_ok = b_flag_total = c_flag_ok = c_flag_total = 0
     b_prec_tp = b_prec_den = c_prec_tp = c_prec_den = 0
@@ -552,8 +563,24 @@ def compare(
         b_res = b_run.get("result") if isinstance(b_run.get("result"), dict) else {}
         c_res = c_run.get("result") if isinstance(c_run.get("result"), dict) else {}
 
+        if truth_mode:
+            b_entries = truth.comparison_entries(b_run)
+            c_entries = truth.comparison_entries(c_run)
+            if b_run["challenge_keys"] != c_run["challenge_keys"] or b_entries.keys() != c_entries.keys():
+                raise ValueError("truth-delta selections or pre-solved challenges differ")
+            for field in ("task_timeout", "force_settle_sec"):
+                if b_run["record"][field] != c_run["record"][field]:
+                    raise ValueError(f"truth-delta budgets differ ({field})")
+            b_det += b_res["detected"]
+            c_det += c_res["detected"]
+            b_gt_total += len(b_entries)
+            c_gt_total += len(c_entries)
+        else:
+            b_entries = _credited_entry_map(b_run)
+            c_entries = _credited_entry_map(c_run)
+
         # Judged detection + precision + gates
-        if "ground_truth_total" in b_res and "ground_truth_total" in c_res:
+        if not truth_mode and "ground_truth_total" in b_res and "ground_truth_total" in c_res:
             b_n = int(b_res.get("ground_truth_total") or 0)
             c_n = int(c_res.get("ground_truth_total") or 0)
             b_tp = int(b_res.get("detected") or 0)
@@ -579,7 +606,7 @@ def compare(
                 c_gates[g] += int(cg.get(g) or 0)
 
         # Flag oracle
-        if b_res.get("flag_captured") is not None and c_res.get("flag_captured") is not None:
+        if not truth_mode and b_res.get("flag_captured") is not None and c_res.get("flag_captured") is not None:
             b_flag_total += 1
             c_flag_total += 1
             if b_res["flag_captured"]:
@@ -588,8 +615,6 @@ def compare(
                 c_flag_ok += 1
 
         # Per-entry regressions / improvements
-        b_entries = _credited_entry_map(b_run)
-        c_entries = _credited_entry_map(c_run)
         if b_entries or c_entries:
             any_entries_present = True
         all_entry_ids = sorted(set(b_entries) | set(c_entries))
@@ -809,6 +834,11 @@ def compare(
         "runs_with_duration_telemetry": {"baseline": b_dur_present, "candidate": c_dur_present, "paired": dur_paired_n},
     }
 
+    if truth_mode:
+        # Solved challenges do not establish how many findings were confirmed.
+        for metric in ("confirmed_findings", "tokens_per_confirmed_finding", "seconds_per_confirmed_finding"):
+            del cost_latency[metric]
+
     # Failure taxonomy shifts
     all_buckets = [
         b for b in bench_telemetry.FAILURE_BUCKETS
@@ -847,6 +877,7 @@ def compare(
     )
 
     return {
+        **({"mode": truth.MODE} if truth_mode else {}),
         "comparable": comparable,
         "incomparable_reasons": incomparable_reasons,
         "matched_corpora": [p[0] for p in pairs],
@@ -939,8 +970,9 @@ def render_markdown(diff: dict[str, Any]) -> str:
     lines += ["", "## Aggregate outcomes", "", "| Metric | Baseline | Candidate | Delta |", "|---|---|---|---|"]
     if diff["detection"] is not None:
         d = diff["detection"]
+        label = "Newly solved" if diff.get("mode") == truth.MODE else "Detection rate"
         lines.append(
-            f"| Detection rate | {_fmt_ci(d['baseline'])} | {_fmt_ci(d['candidate'])} | "
+            f"| {label} | {_fmt_ci(d['baseline'])} | {_fmt_ci(d['candidate'])} | "
             f"{_fmt_signed(d['count_delta'])} ({_fmt_signed(d['rate_delta_pp'], ' pp')}) |"
         )
     if diff["flag_capture"] is not None:
@@ -1031,9 +1063,12 @@ def render_markdown(diff: dict[str, Any]) -> str:
         ("Duration", cl["duration_seconds"], "s"),
         ("Total tokens", cl["total_tokens"], ""),
         ("Cached tokens", cl["cached_tokens"], ""),
-        ("Tokens / confirmed finding", cl["tokens_per_confirmed_finding"], ""),
-        ("Seconds / confirmed finding", cl["seconds_per_confirmed_finding"], "s"),
     ]
+    if "confirmed_findings" in cl:
+        cost_rows.extend([
+            ("Tokens / confirmed finding", cl["tokens_per_confirmed_finding"], ""),
+            ("Seconds / confirmed finding", cl["seconds_per_confirmed_finding"], "s"),
+        ])
     if cl["estimated_cost_usd"]["baseline"] is not None or cl["estimated_cost_usd"]["candidate"] is not None:
         cost_rows.append(("Estimated cost (USD)", cl["estimated_cost_usd"], ""))
     for label, metric, unit in cost_rows:
