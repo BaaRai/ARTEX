@@ -601,8 +601,17 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			capsCancel()
 			if capErr != nil {
 				log.Printf("[conv %d] retest source caps: %v", c.ID, capErr)
-				if ferr := s.m.pg.FailPendingRetestForConversation(c.ID, "cannot read the retest's source caps; please start it again"); ferr != nil {
+				const capsFailReason = "This retest could not run because its source task could not be read. Please start a new retest."
+				if ferr := s.m.pg.FailPendingRetestForConversation(c.ID, capsFailReason); ferr != nil {
 					log.Printf("[conv %d] seal retest: %v", c.ID, ferr)
+				}
+				// FailPendingRetestForConversation only seals a pending or running
+				// retest. A follow-up turn on an already-finished retest must still tell
+				// the user why it will not re-run, so add an error activity in every
+				// case, the way an agent error does below. Plain reason, no internals.
+				if _, aerr := s.m.pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+					Summary: "(" + capsFailReason + ")", Detail: capsFailReason}); aerr != nil {
+					log.Printf("[conv %d] append caps error activity: %v", c.ID, aerr)
 				}
 				return
 			}

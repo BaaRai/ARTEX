@@ -436,3 +436,60 @@ func TestCheckedSandboxRunInfoCancelledGivesErrorNoGrants(t *testing.T) {
 		t.Fatalf("cancelled checked read set caps: rate=%+v mut=%+v", cinfo.RateCap, cinfo.MutationCap)
 	}
 }
+
+// TestRetestFollowupTurnDeletedSourceAddsErrorActivity covers the gap the bot
+// flagged: FailPendingRetestForConversation only seals a pending or running
+// retest, so a follow-up turn on an already-finished retest whose source task
+// was deleted must still surface a plain reason to the conversation (an error
+// activity), not just a log line.
+func TestRetestFollowupTurnDeletedSourceAddsErrorActivity(t *testing.T) {
+	g := newGateServer(t)
+	rate := &ratecap.RateCap{RunRPS: 9, RunBurst: 18, MaxWait: time.Second}
+	task := g.newTask(t, db.TaskCreateOptions{RateCap: rate})
+	tid, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatalf("task id: %v", err)
+	}
+	fid, err := g.m.pg.AddFinding(tid, 0, "retest-cap", "test vulnerability", "high", "summary", "evidence", "worker", nil)
+	if err != nil {
+		t.Fatalf("AddFinding: %v", err)
+	}
+	retest, conv, _, err := g.m.pg.CreateFindingRetest(context.Background(), fid, "cap retest")
+	if err != nil || retest == nil || conv == nil {
+		t.Fatalf("CreateFindingRetest: retest=%v conv=%v err=%v", retest, conv, err)
+	}
+	// Finish the retest, so FailPendingRetestForConversation is a no-op and only
+	// the error activity can carry the reason on the follow-up turn.
+	if _, err := g.m.pg.Exec(`UPDATE finding_retests SET status='completed', finished_at=now() WHERE id=$1`, retest.ID); err != nil {
+		t.Fatalf("finish retest: %v", err)
+	}
+	// Delete the source task: the caps read then fails with errRetestSourceTaskGone.
+	if err := g.m.pg.DeleteTask(tid); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	g.s.runConversationTurn(ctx, cancel, conv, "explain the result", g.s.convBusyKey(conv.ID))
+
+	items, _, err := g.m.pg.ConvActivityList(conv.ID, 0, 100)
+	if err != nil {
+		t.Fatalf("ConvActivityList: %v", err)
+	}
+	gotErr := false
+	for _, it := range items {
+		if it.IsError {
+			gotErr = true
+		}
+	}
+	if !gotErr {
+		t.Fatalf("follow-up turn on a finished retest with a deleted source added no error activity (%d activities)", len(items))
+	}
+	// The finished retest is not re-sealed by the no-op FailPending.
+	r2, err := g.m.pg.FindingRetestForConversation(context.Background(), conv.ID)
+	if err != nil || r2 == nil {
+		t.Fatalf("reload retest: %v", err)
+	}
+	if r2.Status != "completed" {
+		t.Fatalf("finished retest status changed to %q", r2.Status)
+	}
+}
