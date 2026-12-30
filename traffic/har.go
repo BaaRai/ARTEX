@@ -539,10 +539,13 @@ func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordin
 	for ts, ids := range seconds {
 		start, end := ordinalAt(ts, legacyOrdinalStart), ordinalAt(ts, legacyOrdinalSlot)
 		for _, id := range ids {
-			// A row from after the upgrade can start in front of the older ones. If there is
-			// room in front of it too, the second begins there. A position has none.
+			// A row from after the upgrade can be in front of the older ones, because it
+			// starts there or went back there. Then the search begins at the first ordinal
+			// of the second. Without the mark, an ordinal up to the number of entries does
+			// not count, as it can be a position. A file can also bring a mark with an
+			// ordinal of another second, which does not count either.
 			begin, v := ordinalAt(ts, 0), stored[id]
-			if v > begin+int64(len(ids)) && v <= start && recordedOrdinal(id, ts) == 0 {
+			if (backfilled[id] || v > begin+int64(len(ids))) && v >= begin && v <= start && recordedOrdinal(id, ts) == 0 {
 				start = begin
 			}
 		}

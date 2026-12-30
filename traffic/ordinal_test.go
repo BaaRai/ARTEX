@@ -619,6 +619,14 @@ func TestLegacyPlacesNextToUnmarkedOrdinals(t *testing.T) {
 			map[int]string{-1: "13999/1", 1: "14000/1"}, "11999/1 14000/1 13999/1"},
 		"in the index, by position": {[]string{"0", "0", "0", "0"},
 			map[int]string{1: "1/0", 3: "16000/1"}, "12000/1 1/0 14000/1 16000/1"},
+		"marks at the beginning of the second, in the file": {[]string{"0", "0", "0/3/1"},
+			map[int]string{0: "1/1"}, "1/1 2/1 3/1"},
+		"marks at the beginning of the second, in the index": {[]string{"0", "0", "0", "0"},
+			map[int]string{0: "1/1", 2: "3/1"}, "1/1 2/1 3/1 2003/1"},
+		"a mark on the first ordinal of the second": {[]string{"0", "0", "0"},
+			map[int]string{0: "0/1", 2: "2/0"}, "0/1 1/1 2/0"},
+		"a mark with an ordinal of another second": {[]string{"0/-5/1", "0", "0", "0"},
+			map[int]string{1: "1/0", 3: "16000/1"}, "-5/1 1/0 12000/1 16000/1"},
 		"a recorded one is no older import": {[]string{"0", "0", "recorded"},
 			map[int]string{1: "2/0", 2: "1000007/1"}, "1/0 2/0 1000007/1"},
 		"behind an older row out of order": {[]string{"1", "2", "3", "4", "5"},
@@ -970,6 +978,34 @@ func TestLegacyPlacesOfGrowingFile(t *testing.T) {
 	if got := urlsByTime(t, tr, "asc"); !slices.Equal(got, append(want, "https://other.example/")) {
 		t.Errorf("wrong order: %v", got)
 	}
+}
+
+// A file that grows at the front fills the room in front of the older row. The entries
+// that are added last get ordinals as low as positions in a file. Only the mark tells
+// them apart.
+func TestLegacyPlacesAtTheBeginningOfTheSecond(t *testing.T) {
+	tr, _ := openTraffic(t)
+	all := HAR{Log: &HARLog{Version: HARVersion}}
+	var want []string
+	for i := range 23 {
+		host := "left.example"
+		if i == 1 || i > 3 { // the ones that are left have the ordinals 1, 7 and 15
+			host = "purged.example"
+		}
+		want = append(want, fmt.Sprintf("https://%s/%d", host, i))
+		all.Log.Entries = append(all.Log.Entries, foreignEntry("2026-01-02T03:04:05Z", want[i]))
+	}
+	for i := range want {
+		part := HAR{Log: &HARLog{Version: HARVersion, Entries: all.Log.Entries[len(want)-1-i:]}}
+		importHAR(t, tr, part, 1)
+		if i == 0 {
+			upgrade(t, tr)
+		}
+	}
+	checkOrder(t, tr, "imported", want)
+	purgeHost(t, tr, "purged.example")
+	importHAR(t, tr, all, len(want)-3)
+	checkOrder(t, tr, "imported again", want)
 }
 
 // An edited or merged file can have entries with an ordinal and entries without one.
