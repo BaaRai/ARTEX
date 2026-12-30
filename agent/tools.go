@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"sync"
 	"time"
 	"unicode"
@@ -2472,9 +2473,52 @@ func containsPrivateIntentWorkspace(summary string) bool {
 // parent_ids empty for a top-level brand-new direction; it falls back to the origin
 // fact. This enforces at the creation path that "every intent links to a fact node and
 // is finding-driven rather than planned out of thin air".
+const defaultMaxIntentSummaryRunes = 1200
+
+// validateIntentSummary enforces the concise summary cap and refuses explicit
+// references to tools that are removed when asset coverage is disabled.
+func validateIntentSummary(summary string, coverageEnabled bool) error {
+	trimmed := strings.TrimSpace(summary)
+	if trimmed == "" {
+		return fmt.Errorf("summary must not be empty")
+	}
+	if n := utf8.RuneCountInString(trimmed); n > defaultMaxIntentSummaryRunes {
+		return fmt.Errorf("intent summary is too long (%d chars, max %d); condense it to one concise direction sentence or split it into separate intents", n, defaultMaxIntentSummaryRunes)
+	}
+	if !coverageEnabled {
+		for tool := range coverageOnlyTools {
+			if containsStandaloneIdent(trimmed, tool) {
+				return fmt.Errorf("intent summary references %s, which is disabled for this task (coverage is off); rewrite the direction without that tool", tool)
+			}
+		}
+	}
+	return nil
+}
+
+func containsStandaloneIdent(s, ident string) bool {
+	isIdent := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	for start := 0; start < len(s); {
+		idx := strings.Index(s[start:], ident)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(ident)
+		leftOK := pos == 0 || !isIdent(s[pos-1])
+		rightOK := end == len(s) || !isIdent(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
-	if strings.TrimSpace(it.Summary) == "" {
-		return 0, fmt.Errorf("summary must not be empty")
+	if err := validateIntentSummary(it.Summary, !t.coverageDisabled); err != nil {
+		return 0, err
 	}
 	if containsPrivateIntentWorkspace(it.Summary) {
 		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use /workspace/main/uploads/<file> for uploaded task files, ../shared/<file> for shared task files, or remove the private path from the worker instructions")
