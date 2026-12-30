@@ -418,11 +418,11 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "cat_file_pipe_nested_shell_true_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | sh -c "sh -c 'true'"`, wantMut: false, wantHosts: noHosts},
 		{name: "cat_file_pipe_shell_xargs_curl_get", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | sh -c 'xargs curl -s'`, wantMut: false, wantHosts: target},
 		{name: "cat_file_pipe_shell_xargs_curl_post", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | sh -c 'xargs curl -X POST'`, wantMut: true, wantHosts: target},
-		{name: "cat_file_pipe_shell_stdin_script_get", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | sh`, wantMut: false, wantHosts: target},
+		{name: "cat_file_pipe_shell_stdin_script_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | sh`, wantMut: false, wantHosts: noHosts},
 		{name: "cat_file_pipe_shell_script_file_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | sh script.sh`, wantMut: false, wantHosts: noHosts},
 		{name: "cat_file_pipe_python_dash_c_pass_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | python3 -c 'pass'`, wantMut: false, wantHosts: noHosts},
-		{name: "cat_file_pipe_python_dash_stdin_script_get", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | python3 -`, wantMut: false, wantHosts: target},
-		{name: "cat_file_pipe_python_no_args_stdin_script_get", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | python3`, wantMut: false, wantHosts: target},
+		{name: "cat_file_pipe_python_dash_stdin_script_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | python3 -`, wantMut: false, wantHosts: noHosts},
+		{name: "cat_file_pipe_python_no_args_stdin_script_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | python3`, wantMut: false, wantHosts: noHosts},
 		{name: "cat_file_pipe_python_dash_c_stdin_read_get", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.stdin.read().strip())'`, wantMut: false, wantHosts: target},
 		{name: "cat_file_pipe_python_script_file_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | python3 script.py`, wantMut: false, wantHosts: noHosts},
 		{name: "cat_file_pipe_xargs_echo_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | xargs echo`, wantMut: false, wantHosts: noHosts},
@@ -442,6 +442,43 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "cat_file_pipe_xargs_shell_true_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | xargs sh -c 'true' sh`, wantMut: false, wantHosts: noHosts},
 		{name: "cat_file_pipe_xargs_python_argv_get", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | xargs python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.argv[1])'`, wantMut: false, wantHosts: target},
 		{name: "cat_file_pipe_xargs_python_pass_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | xargs python3 -c 'pass'`, wantMut: false, wantHosts: noHosts},
+		// Seventh review round: script source and stdin reads
+		// without a request credit no baseline, descriptor
+		// restoration, xargs option arity and replacement,
+		// descriptor-zero interpreter reads, trailing expanding
+		// arguments, xargs into converted command text, stdin
+		// device paths as request inputs, and shell stdin data
+		// flow into a request.
+		{name: "echo_bare_url_pipe_shell_stays_excluded", command: `echo https://target.lab.local/api | sh`, wantMut: false, wantHosts: noHosts},
+		{name: "printf_print_only_python_stays_excluded", command: `printf 'print("https://target.lab.local/api")\n' | python3`, wantMut: false, wantHosts: noHosts},
+		{name: "printf_curl_post_pipe_shell_post", command: `printf 'curl -X POST https://target.lab.local/api\n' | sh`, wantMut: true, wantHosts: target},
+		{name: "printf_curl_get_pipe_shell_get", command: `printf 'curl -s https://target.lab.local/api\n' | sh`, wantMut: false, wantHosts: target},
+		{name: "comment_script_redirect_shell_stays_excluded", command: `echo '# https://target.lab.local/api' > script; sh < script`, wantMut: false, wantHosts: noHosts},
+		{name: "python_dash_c_print_stdin_stays_excluded", command: `echo https://target.lab.local/api | python3 -c 'import sys; print(sys.stdin.read())'`, wantMut: false, wantHosts: noHosts},
+		{name: "xargs_curl_fd3_stdin_restored_post", command: `echo https://target.lab.local/api | xargs curl -X POST 3<&0 </dev/null <&3`, wantMut: true, wantHosts: target},
+		{name: "xargs_curl_stdin_replaced_stays_excluded", command: `echo https://target.lab.local/api | xargs curl -X POST https://other.lab.local/api </dev/null; true`, wantMut: true, wantHosts: []string{"other.lab.local"}},
+		{name: "xargs_dash_I_arg_replacement_post", command: `echo https://target.lab.local/api | xargs -Iarg curl -X POST arg`, wantMut: true, wantHosts: target},
+		{name: "python_open_fd0_urlopen_post", command: `echo https://target.lab.local/api | python3 -c 'import urllib.request; urllib.request.urlopen(urllib.request.Request(open(0).read().strip(), data=b"x"))'`, wantMut: true, wantHosts: target},
+		{name: "python_dash_c_stdin_trailing_expanding_arg_post", command: `echo https://target.lab.local/api | python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.stdin.read().strip(), data=b"x")' "$HOME"`, wantMut: true, wantHosts: target},
+		{name: "xargs_replace_into_shell_payload_post", command: `echo https://target.lab.local/api | xargs -I{} sh -c 'curl -X POST {}'`, wantMut: true, wantHosts: target},
+		{name: "xargs_replace_into_shell_echo_stays_excluded", command: `echo https://target.lab.local/api | xargs -I{} sh -c 'echo {}'`, wantMut: false, wantHosts: noHosts},
+		{name: "xargs_replace_into_python_code_post", command: `echo https://target.lab.local/api | xargs -I{} python3 -c 'import urllib.request; urllib.request.urlopen("{}", data=b"x")'`, wantMut: true, wantHosts: target},
+		{name: "xargs_ssh_curl_post", command: `echo https://target.lab.local/api | xargs ssh jump curl -X POST`, wantMut: true, wantHosts: target},
+		{name: "xargs_ssh_curl_get", command: `echo https://target.lab.local/api | xargs ssh jump curl -s`, wantMut: false, wantHosts: target},
+		{name: "xargs_ssh_true_stays_excluded", command: `echo https://target.lab.local/api | xargs ssh jump true`, wantMut: false, wantHosts: noHosts},
+		{name: "xargs_gdb_curl_post", command: `echo https://target.lab.local/api | xargs gdb --args curl -X POST`, wantMut: true, wantHosts: target},
+		{name: "curl_config_dev_stdin_post", command: `echo 'url=https://target.lab.local/api' | curl -X POST -K /dev/stdin`, wantMut: true, wantHosts: target},
+		{name: "curl_config_dev_fd0_post", command: `echo 'url=https://target.lab.local/api' | curl -X POST -K /dev/fd/0`, wantMut: true, wantHosts: target},
+		{name: "curl_config_proc_self_fd0_post", command: `echo 'url=https://target.lab.local/api' | curl -X POST -K /proc/self/fd/0`, wantMut: true, wantHosts: target},
+		{name: "shell_read_var_curl_post", command: `echo https://target.lab.local/api | sh -c 'read u; curl -X POST "$u"'`, wantMut: true, wantHosts: target},
+		{name: "shell_read_var_echo_stays_excluded", command: `echo https://target.lab.local/api | sh -c 'read u; echo "$u"'`, wantMut: false, wantHosts: noHosts},
+		{name: "curl_command_subst_cat_post", command: `echo https://target.lab.local/api | curl -X POST "$(cat)"`, wantMut: true, wantHosts: target},
+		{name: "shell_while_read_curl_post", command: `echo https://target.lab.local/api | sh -c 'while read u; do curl -X POST "$u"; done'`, wantMut: true, wantHosts: target},
+		{name: "while_read_curl_post", command: `echo https://target.lab.local/api | while read u; do curl -X POST "$u"; done`, wantMut: true, wantHosts: target},
+		{name: "cat_file_while_read_curl_post", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | while read u; do curl -X POST "$u"; done`, wantMut: true, wantHosts: target},
+		{name: "cat_file_brace_xargs_curl_post", command: `echo https://target.lab.local/api > urls.txt; cat urls.txt | { xargs curl -X POST; }`, wantMut: true, wantHosts: target},
+		{name: "curl_script_file_redirect_shell_post", command: `echo 'curl -X POST https://target.lab.local/api' > script; sh < script`, wantMut: true, wantHosts: target},
+		{name: "cat_curl_script_pipe_shell_post", command: `echo 'curl -X POST https://target.lab.local/api' > script; cat script | sh`, wantMut: true, wantHosts: target},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

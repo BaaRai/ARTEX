@@ -33,6 +33,13 @@ import (
 type printedFileRecord struct {
 	hosts         []string
 	possibleHosts []string
+	// text is the printed contents themselves, when the guard
+	// can read them, so a shell or interpreter later running the
+	// file as script source is judged by the request the script
+	// makes, not by every host its text names. possibleText is
+	// the same for contents a write may not have landed.
+	text         string
+	possibleText string
 	// vars and possibleVars map a variable the print read to the
 	// write that added it, so the caller can capture the producing
 	// assignment's hosts once, at the write, and not resolve the
@@ -129,6 +136,8 @@ type shellClassifyContext struct {
 	files                     *printedFileState
 	stdinHosts                []string
 	stdinPossibleHosts        []string
+	stdinText                 string
+	stdinPossibleText         string
 	stdinVars                 []string
 	stdinPossibleVars         []string
 	stdinExternalVars         []printedVarUse
@@ -308,6 +317,13 @@ func markPossibleRecord(rec printedFileRecord) printedFileRecord {
 	rec.possibleHosts = appendUniqueStrings(
 		append([]string(nil), rec.possibleHosts...), rec.hosts...)
 	rec.hosts = nil
+	if rec.text != "" {
+		if rec.possibleText != "" {
+			rec.possibleText += "\n"
+		}
+		rec.possibleText += rec.text
+		rec.text = ""
+	}
 	if len(rec.possibleVars) > 0 {
 		copied := make(map[string]printedVarRef, len(rec.possibleVars))
 		for v, ref := range rec.possibleVars {
@@ -341,9 +357,21 @@ func appendUniqueStrings(dst []string, src ...string) []string {
 	return dst
 }
 
-func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, seq int) printedFileRecord {
+func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, seq int, text, possibleText string) printedFileRecord {
 	old.hosts = appendUniqueStrings(old.hosts, hosts...)
 	old.possibleHosts = appendUniqueStrings(old.possibleHosts, possibleHosts...)
+	if text != "" {
+		if old.text != "" {
+			old.text += "\n"
+		}
+		old.text += text
+	}
+	if possibleText != "" {
+		if old.possibleText != "" {
+			old.possibleText += "\n"
+		}
+		old.possibleText += possibleText
+	}
 	if len(vars) > 0 && old.vars == nil {
 		old.vars = map[string]printedVarRef{}
 	}
@@ -402,7 +430,7 @@ func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possi
 // Only a guaranteed truncating write through an equivalent path
 // replaces the exact record and supersedes earlier alias and
 // uncertain records for that exact consumer.
-func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, appendOnly, conditional bool) {
+func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, appendOnly, conditional bool, text, possibleText string) {
 	if conditional {
 		// The write may not run, so what it would print is
 		// only possible contents: a mutating consumer still
@@ -417,6 +445,13 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 		vars = nil
 		possibleExternalVars = append(possibleExternalVars, externalVars...)
 		externalVars = nil
+		if text != "" {
+			if possibleText != "" {
+				possibleText += "\n"
+			}
+			possibleText += text
+			text = ""
+		}
 	}
 	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	seq := s.nextSeq()
@@ -430,9 +465,16 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 			s.markPossibleMatching(key, unresolved, true)
 		}
 		ukey := printedUncertainPrefix + key
+		uncertainText := possibleText
+		if text != "" {
+			if uncertainText != "" {
+				uncertainText += "\n"
+			}
+			uncertainText += text
+		}
 		rec := mergePrintedRecord(s.files[ukey], nil,
 			append(possibleHosts, hosts...), nil, append(possibleVars, vars...),
-			nil, append(possibleExternalVars, externalVars...), seq)
+			nil, append(possibleExternalVars, externalVars...), seq, "", uncertainText)
 		rec.seq = seq
 		rec.uncertain = true
 		s.files[ukey] = rec
@@ -450,12 +492,12 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 			s.markPossibleMatching(key, unresolved, uncertain)
 		}
 		rec := mergePrintedRecord(s.files[key], hosts, possibleHosts, vars, possibleVars,
-			externalVars, possibleExternalVars, seq)
+			externalVars, possibleExternalVars, seq, text, possibleText)
 		rec.seq = seq
 		s.files[key] = rec
 	default:
 		rec := mergePrintedRecord(printedFileRecord{}, hosts, possibleHosts, vars, possibleVars,
-			externalVars, possibleExternalVars, seq)
+			externalVars, possibleExternalVars, seq, text, possibleText)
 		rec.seq = seq
 		rec.truncSeq = seq
 		s.files[key] = rec
@@ -549,10 +591,22 @@ type stdoutDest struct {
 // a stdin source carries them: certain and possible hosts, variables
 // this shell may still supply, and external variable dependencies
 // captured at an earlier write.
-func (s *printedFileState) lookupContents(name string) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse) {
+func (s *printedFileState) lookupContents(name string) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, text, possibleText string) {
 	for _, rec := range s.lookup(name) {
 		hosts = append(hosts, rec.hosts...)
 		possibleHosts = append(possibleHosts, rec.possibleHosts...)
+		if rec.text != "" {
+			if text != "" {
+				text += "\n"
+			}
+			text += rec.text
+		}
+		if rec.possibleText != "" {
+			if possibleText != "" {
+				possibleText += "\n"
+			}
+			possibleText += rec.possibleText
+		}
 		for v, ref := range rec.vars {
 			if ref.parentDepth >= 0 {
 				externalVars = append(externalVars,
@@ -570,7 +624,7 @@ func (s *printedFileState) lookupContents(name string) (hosts, possibleHosts, va
 			}
 		}
 	}
-	return hosts, possibleHosts, vars, possibleVars, externalVars, possibleExternalVars
+	return hosts, possibleHosts, vars, possibleVars, externalVars, possibleExternalVars, text, possibleText
 }
 
 // statementStdout resolves descriptor 1 through a statement's output
@@ -832,15 +886,28 @@ func catOperands(rest []callWord) (files []string, ok bool) {
 // descriptor 0 was redirected at all, so a caller can fall back to
 // inherited stdin only when it was not.
 func (s *printedFileState) stdinSource(stmt *syntax.Stmt) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, present bool) {
+	hosts, possibleHosts, vars, possibleVars, externalVars, possibleExternalVars, _, _, present =
+		s.stdinSourceFull(stmt)
+	return hosts, possibleHosts, vars, possibleVars, externalVars, possibleExternalVars, present
+}
+
+func (s *printedFileState) stdinSourceFull(stmt *syntax.Stmt) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, text, possibleText string, present bool) {
 	if stmt == nil {
-		return nil, nil, nil, nil, nil, nil, false
+		return nil, nil, nil, nil, nil, nil, "", "", false
 	}
 	type fdSource struct {
 		hosts, possibleHosts, vars, possibleVars []string
 		externalVars, possibleExternalVars       []printedVarUse
+		text, possibleText                       string
 		present                                  bool
+		// inherited marks a descriptor still pointing at the
+		// stdin the statement inherited, through copies and
+		// moves: 3<&0 </dev/null <&3 leaves descriptor 0 on
+		// the pipe, so the caller falls back to the pipeline
+		// or inherited contents instead of the replacement.
+		inherited bool
 	}
-	sources := map[string]fdSource{}
+	sources := map[string]fdSource{"0": {inherited: true}}
 	fdOf := func(redir *syntax.Redirect, def string) string {
 		if redir.N != nil && redir.N.Value != "" {
 			return redir.N.Value
@@ -853,25 +920,46 @@ func (s *printedFileState) stdinSource(stmt *syntax.Stmt) (hosts, possibleHosts,
 			if redir.Hdoc == nil {
 				continue
 			}
-			src := fdSource{vars: collectParamRefs(redir.Hdoc), present: true}
-			extractHostsFromText(renderWordShallow(redir.Hdoc), func(h string) { src.hosts = append(src.hosts, h) })
+			src := fdSource{vars: collectParamRefs(redir.Hdoc), present: true,
+				text: renderWordShallow(redir.Hdoc)}
+			extractHostsFromText(src.text, func(h string) { src.hosts = append(src.hosts, h) })
 			sources[fdOf(redir, "0")] = src
 		case syntax.WordHdoc:
 			if redir.Word == nil {
 				continue
 			}
-			src := fdSource{vars: collectParamRefs(redir.Word), present: true}
-			extractHostsFromText(renderWordShallow(redir.Word), func(h string) { src.hosts = append(src.hosts, h) })
+			src := fdSource{vars: collectParamRefs(redir.Word), present: true,
+				text: renderWordShallow(redir.Word)}
+			extractHostsFromText(src.text, func(h string) { src.hosts = append(src.hosts, h) })
 			sources[fdOf(redir, "0")] = src
 		case syntax.RdrIn, syntax.RdrInOut:
 			name, ok := redirectFileName(redir)
 			if !ok {
 				continue
 			}
+			if isStdinAlias(name) {
+				// Opening a stdin device path
+				// duplicates whatever descriptor 0
+				// points at when the redirect runs.
+				sources[fdOf(redir, "0")] = sources["0"]
+				continue
+			}
 			src := fdSource{present: true}
 			for _, rec := range s.lookup(name) {
 				src.hosts = append(src.hosts, rec.hosts...)
 				src.possibleHosts = append(src.possibleHosts, rec.possibleHosts...)
+				if rec.text != "" {
+					if src.text != "" {
+						src.text += "\n"
+					}
+					src.text += rec.text
+				}
+				if rec.possibleText != "" {
+					if src.possibleText != "" {
+						src.possibleText += "\n"
+					}
+					src.possibleText += rec.possibleText
+				}
 				for v, ref := range rec.vars {
 					if ref.parentDepth >= 0 {
 						src.externalVars = append(src.externalVars,
@@ -890,33 +978,60 @@ func (s *printedFileState) stdinSource(stmt *syntax.Stmt) (hosts, possibleHosts,
 				}
 			}
 			sources[fdOf(redir, "0")] = src
-		case syntax.DplIn:
+		case syntax.DplIn, syntax.DplOut:
 			// <&3 duplicates descriptor 3 onto the target
-			// descriptor (stdin by default); <&- closes it.
-			// A target the guard has no source for is an
-			// inherited descriptor whose contents it cannot
-			// read, so stdin is present but names no host.
+			// descriptor (stdin by default), <&3- moves it,
+			// and <&- closes it. A target the guard has no
+			// source for is an inherited descriptor whose
+			// contents it cannot read, so stdin is present
+			// but names no host. Duplication travels in
+			// both directions, so 3>&0 saves the pipe on
+			// descriptor 3 the same way 3<&0 does.
+			def := "0"
+			if redir.Op == syntax.DplOut {
+				def = "1"
+				if redir.N == nil {
+					sources["1"] = fdSource{present: true}
+					sources["2"] = fdSource{present: true}
+					continue
+				}
+			}
 			target, ok := redirectFileName(redir)
 			if !ok {
 				continue
 			}
 			src := fdSource{present: true}
-			if dup, ok := sources[target]; ok {
-				src = dup
-				src.present = true
+			switch {
+			case isAllDigits(target):
+				if dup, ok := sources[target]; ok {
+					src = dup
+				}
+			case len(target) > 1 && target[len(target)-1] == '-' &&
+				isAllDigits(target[:len(target)-1]):
+				moved := target[:len(target)-1]
+				if dup, ok := sources[moved]; ok {
+					src = dup
+				}
+				sources[moved] = fdSource{present: true}
 			}
-			sources[fdOf(redir, "0")] = src
-		case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.DplOut:
-			// An output redirect of descriptor 0 (0>file,
-			// 0>&1) replaces stdin with a write side.
-			if fdOf(redir, "1") == "0" {
-				sources["0"] = fdSource{present: true}
-			}
+			sources[fdOf(redir, def)] = src
+		case syntax.RdrOut, syntax.AppOut, syntax.ClbOut:
+			// An output redirect replaces its descriptor
+			// with a write side, descriptor 0 included
+			// (0>file), and a later duplication copies
+			// that write side, not the stale source.
+			sources[fdOf(redir, "1")] = fdSource{present: true}
+		case syntax.RdrAll, syntax.AppAll:
+			sources["1"] = fdSource{present: true}
+			sources["2"] = fdSource{present: true}
 		}
 	}
 	src := sources["0"]
+	if src.inherited {
+		return nil, nil, nil, nil, nil, nil, "", "", false
+	}
 	return src.hosts, src.possibleHosts, src.vars, src.possibleVars,
-		src.externalVars, src.possibleExternalVars, src.present
+		src.externalVars, src.possibleExternalVars, src.text, src.possibleText, src.present
 }
 
 // outputFileNames returns the files an HTTP invocation writes its
@@ -1110,7 +1225,10 @@ func consumedRequestInputs(prog string, rest []callWord) (files []string, stdin 
 		toks = append(toks, text)
 	}
 	addFile := func(v string) {
-		if v == "-" {
+		if v == "-" || isStdinAlias(v) {
+			// A stdin device path opens descriptor 0
+			// itself, so curl -K /dev/stdin reads the
+			// pipeline contents, not a named file.
 			stdin = true
 			return
 		}
