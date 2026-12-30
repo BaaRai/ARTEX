@@ -108,8 +108,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid rate cap: %v", err)
 	}
+	var runLimiter *ratecap.RunLimiter
 	if !rateCap.Off() {
-		proxy.Rate = ratecap.NewRunLimiter(rateCap, nil)
+		runLimiter = ratecap.NewRunLimiter(rateCap, nil)
+		proxy.Rate = runLimiter
 	}
 
 	// Enforced per-run mutation cap: a pause for loops of state-changing requests.
@@ -170,6 +172,15 @@ func main() {
 		if err != nil {
 			log.Fatalf("[egress-proxy] %v", err)
 		}
+		// Panel-dial is a third egress leg: raw CONNECT tunnels for the agent's
+		// wire tools. It shares the front proxy's rate limiter, so its opens draw
+		// from the SAME per-run connection and request budget rather than a second
+		// independent one (which would reproduce the two-leg gap on a third leg).
+		// Under a mutation cap its raw tunnels are scan-only: a raw tunnel shows no
+		// request verb, so the dial answers a scan but no client payload reaches
+		// the target, the same shape SOCKS5 takes under a mutation cap.
+		panelProxy.Rate = runLimiter
+		panelProxy.Mutation = proxy.Mutation
 		panelAddr := fmt.Sprintf(":%d", panelDialPort)
 		go func() {
 			if err := panelProxy.ListenAndServe(ctx, panelAddr, ""); err != nil {

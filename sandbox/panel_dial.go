@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/ratecap"
 )
 
 // Panel-dial client errors.
@@ -192,6 +194,29 @@ func (p *EgressProxy) handlePanelDial(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
 	}
+	// The run's rate cap gates opening a panel-dial tunnel, before any dial and
+	// before a tunnel slot is taken. With a connection bucket, opening takes a
+	// connection token so a scan that opens many tunnels is paced by the
+	// connection rate; otherwise it takes a request token. The limiter is shared
+	// with the front proxy, so the two legs draw one budget. A refused token
+	// closes without dialing.
+	if p.Rate.HasConnRate() && !p.FromRecorder {
+		if _, err := p.Rate.ConnAcquire(r.Context()); err != nil {
+			if errors.Is(err, ratecap.ErrRateLimited) {
+				pol.logDecision(host, port, addr.String(), proto, EgressDecisionRateLimited, 0)
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "panel dial connection rate cap exceeded", http.StatusTooManyRequests)
+			}
+			return
+		}
+	} else if _, err := p.rateAcquire(r.Context(), host, addr); err != nil {
+		if errors.Is(err, ratecap.ErrRateLimited) {
+			pol.logDecision(host, port, addr.String(), proto, EgressDecisionRateLimited, 0)
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "panel dial rate cap exceeded", http.StatusTooManyRequests)
+		}
+		return
+	}
 	release, ok := p.tunnels.Acquire(p.maxTunnels)
 	if !ok {
 		pol.logDecision(host, port, addr.String(), proto, EgressDecisionBusy, 0)
@@ -228,8 +253,38 @@ func (p *EgressProxy) handlePanelDial(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-	n := p.relay(clientConn, buf, up)
-	pol.logDecision(host, port, addr.String(), proto, "allow", n)
+	switch {
+	case p.Mutation != nil && !p.FromRecorder:
+		// A run with a mutation cap keeps a raw tunnel open for the connection
+		// only. The CONNECT above answered the dial (a scan reads the tunnel as
+		// established); a raw tunnel shows no request verb, so close the upstream
+		// now and let no client byte reach the target. A no-payload probe works;
+		// a wire tool that sends a request is cut off and the target sees nothing.
+		up.Close()
+		n := p.socks5ScanOnly(clientConn, buf)
+		decision := "allow_scan_only"
+		if n > 0 {
+			decision = "deny_mutation_payload"
+		}
+		pol.logDecision(host, port, addr.String(), proto, decision, n)
+	case p.Rate.HasConnRate() && !p.FromRecorder:
+		// Opened on a connection token; the first client byte takes a request
+		// token (run and host) before it is relayed, and the server speaks to the
+		// client at once. A connection that sends nothing spends only the
+		// connection token.
+		n, denied := p.socks5ConnGatedRelay(r.Context(), clientConn, buf, up, host)
+		decision := "allow"
+		switch {
+		case denied:
+			decision = EgressDecisionRateLimited
+		case n == 0:
+			decision = "allow_conn_only"
+		}
+		pol.logDecision(host, port, addr.String(), proto, decision, n)
+	default:
+		n := p.relay(clientConn, buf, up)
+		pol.logDecision(host, port, addr.String(), proto, "allow", n)
+	}
 }
 
 // DialPanelProxy opens an authenticated raw-TCP CONNECT tunnel to targetAddr
