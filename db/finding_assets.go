@@ -116,6 +116,11 @@ func (a *assetRow) hostPort() (string, int) {
 	return hostPortOf(&n)
 }
 
+func (a *assetRow) servicePort() int {
+	n := a.coverageNode()
+	return servicePort(&n)
+}
+
 const findingAssetSelectCols = `a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
@@ -378,14 +383,14 @@ func missingParents(byID map[int64]*assetRow) missingHosts {
 	for _, a := range byID {
 		switch a.kind {
 		case "service", "endpoint":
-			host, port := a.hostPort()
+			host, _ := a.hostPort()
 			// An endpoint first looks for the service on its own host and port.
 			// Another service of the host being loaded is not enough, unless the
 			// port is unknown. All services of the host are fetched (see ownPortOnly);
 			// one that gets no endpoint ends up with Total=0 and is filtered out at
 			// the end, so it never pollutes the tree.
 			service := host
-			if port > 0 {
+			if port := a.servicePort(); port > 0 {
 				service += "|" + strconv.Itoa(port)
 			}
 			if a.kind == "endpoint" && host != "" && !haveService[service] {
@@ -596,7 +601,8 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 				ipByAddr[a.ip], ipByAddr[host], rootByDomain[a.rootDomain], rootByDomain[host])
 		case "endpoint":
 			host, port := a.hostPort()
-			parent = firstOf(svcByHostPort[host+"|"+strconv.Itoa(port)], svcByHost[host],
+			parent = firstOf(svcByHostPort[host+"|"+strconv.Itoa(port)],
+				svcByHostPort[host+"|"+strconv.Itoa(a.servicePort())], svcByHost[host],
 				subByDomain[host], subByDomain[a.domain], ipByAddr[host], ipByAddr[a.ip],
 				rootByDomain[a.rootDomain], rootByDomain[host])
 		}

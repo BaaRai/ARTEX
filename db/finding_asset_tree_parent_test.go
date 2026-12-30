@@ -1,7 +1,9 @@
 package db
 
 import (
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -132,7 +134,7 @@ func TestFindingAssetTreeKeepsLoadedServiceAsFallback(t *testing.T) {
 		})
 	}
 	loaded, own, highest := service(443), service(8443), service(9443)
-	socket := endpoint("wss://"+host+"/socket", nil) // the port stays unknown
+	socket := endpoint("tcp://"+host+"/socket", nil) // the port stays unknown
 	plain := endpoint("http://"+host+"/plain", 80)   // no service on this port
 	login := endpoint("https://"+host+":8443/login", 8443)
 
@@ -182,7 +184,7 @@ func TestFindingAssetTreeFetchedServiceWithoutPort(t *testing.T) {
 	}
 	loaded := seed("service", "https://"+host, 443)
 	unknown := seed("service", "tcp://"+host, nil)
-	socket := seed("endpoint", "wss://"+host+"/socket", nil)
+	socket := seed("endpoint", "tcp://"+host+"/socket", nil)
 	login := seed("endpoint", "https://"+host+":8443/login", 8443) // its port has no service
 	for _, id := range []int64{loaded, socket, login} {
 		if _, err := d.AddFinding(task.ID, 0, "Info", "finding "+strconv.FormatInt(id, 10), "low", "s", "e", "w", []int64{id}); err != nil {
@@ -223,7 +225,7 @@ func TestFindingAssetTreeFetchedServiceKeepsLoadedOneOnSamePort(t *testing.T) {
 			t.Cleanup(func() { cleanupTreeFixtures(d, task.ID, root) })
 
 			seed := func(kind, url string, port int) int64 {
-				cols := map[string]any{"domain": host, "root_domain": root, "url": url, "port": port}
+				cols := map[string]any{"domain": host, "root_domain": root, "url": url, "port": nullableInt(port)}
 				if kind == "service" {
 					cols["service_type"] = "http"
 				} else {
@@ -237,6 +239,7 @@ func TestFindingAssetTreeFetchedServiceKeepsLoadedOneOnSamePort(t *testing.T) {
 			}
 			admin := seed("service", "https://"+host+":8443", 8443)
 			page := seed("endpoint", "https://"+host+"/page", 443)
+			socket := seed("endpoint", "wss://"+host+"/socket", 0) // stored without a port
 			login := seed("endpoint", "https://"+host+":8443/login", 8443)
 
 			check := func(step string, parents map[int64]int64) {
@@ -262,9 +265,10 @@ func TestFindingAssetTreeFetchedServiceKeepsLoadedOneOnSamePort(t *testing.T) {
 			}
 			find(services["https"])
 			find(page)
-			check("findings on port 443", map[int64]int64{page: services["https"]})
+			find(socket)
+			check("findings on port 443", map[int64]int64{page: services["https"], socket: services["https"]})
 			find(login)
-			check("after a finding on port 8443", map[int64]int64{page: services["https"], login: admin})
+			check("after a finding on port 8443", map[int64]int64{page: services["https"], socket: services["https"], login: admin})
 		})
 	}
 }
@@ -330,6 +334,111 @@ func TestServiceWithoutStoredPortUsesPortOfURL(t *testing.T) {
 		}
 		if got := inGraph[assetKey(endpoint)]; got != assetKey(service) {
 			t.Errorf("coverage graph: parent of %s = %q, want %s", assetKey(endpoint), got, assetKey(service))
+		}
+	}
+}
+
+// A ws or wss endpoint without a port belongs to port 80 or 443. The tree starts
+// from the assets with a finding and the coverage graph has all of them, but both
+// must give it the same parent, also after a finding on another service of the host.
+func TestWebSocketEndpointWithoutPort(t *testing.T) {
+	const root = "websocket.example"
+	const host = "api.websocket.example"
+	for _, tc := range []struct {
+		name, endpoint string // H stands for the host
+		parent, other  string // services, the parent has the lower ID and can be the only one
+	}{
+		{"wss", "wss://H/live", "https://H", "https://H:8443"},
+		{"ws", "ws://H/live", "http://H", "https://H:8443"},
+		{"wss service on another port", "wss://H/live", "https://H", "wss://H:9000"},
+		{"wss service without a port", "wss://H/live", "wss://H", "https://H"},
+		{"https endpoint", "https://H/page", "https://H", "wss://H"},
+		{"no service on that port", "wss://H/live", "https://H:8443", ""},
+	} {
+		for _, parentFirst := range []bool{true, false} {
+			if tc.parent == "wss://H" && !parentFirst {
+				// The views differ here: once another service of the host has a finding,
+				// the tree does not use a fetched service without a port, see
+				// TestFindingAssetTreeFetchedServiceWithoutPort.
+				continue
+			}
+			t.Run(tc.name+"/finding on parent first="+strconv.FormatBool(parentFirst), func(t *testing.T) {
+				d := openTargetDB(t)
+				task := targetTask(t, d, TaskCreateOptions{})
+				t.Cleanup(func() { cleanupTreeFixtures(d, task.ID, root) })
+				if _, err := d.Exec(`INSERT INTO task_scope(task_id,kind,domain,source) VALUES ($1,'subdomain',$2,'manual')`, task.ID, host); err != nil {
+					t.Fatal(err)
+				}
+				service := func(url string) int64 {
+					id, err := d.Assets().UpsertHTTPService(UpsertHTTPServiceReq{URL: strings.Replace(url, "H", host, 1)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return id
+				}
+				services := []int64{service(tc.parent)}
+				if tc.other != "" {
+					services = append(services, service(tc.other))
+				}
+				endpoint, err := d.Assets().UpsertEndpoint(UpsertEndpointReq{URL: strings.Replace(tc.endpoint, "H", host, 1), Method: "GET"})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				graph, err := d.Assets().BuildCoverageGraph(task.ID, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inGraph := ""
+				for _, e := range graph.Edges {
+					if e.Src == assetKey(endpoint) {
+						inGraph = e.Dst
+					}
+				}
+				parent := services[0]
+				if inGraph != assetKey(parent) {
+					t.Errorf("coverage graph: parent = %q, want %s", inGraph, assetKey(parent))
+				}
+
+				if !parentFirst {
+					slices.Reverse(services)
+				}
+				for _, id := range append([]int64{endpoint}, services...) {
+					if _, err := d.AddFinding(task.ID, 0, "Info", "finding "+strconv.FormatInt(id, 10), "low", "s", "e", "w", []int64{id}); err != nil {
+						t.Fatal(err)
+					}
+					tree, err := d.BuildFindingAssetTree(FindingFilter{TaskID: strconv.FormatInt(task.ID, 10)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := nodeByKey(tree, assetKey(endpoint)).Parent; got != assetKey(parent) {
+						t.Errorf("tree after a finding on %s: parent = %q, want %s", assetKey(id), got, assetKey(parent))
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestServicePort(t *testing.T) {
+	for _, tc := range []struct {
+		url    string
+		stored int
+		want   int
+	}{
+		{"ws://a.example/x", 0, 80},
+		{"wss://a.example/x", 0, 443},
+		{"WSS://a.example/x", 0, 443},
+		{"wss://[2001:db8::1]/x", 0, 443},
+		{"wss://user:p%zz@a.example/x", 0, 443}, // only normalizeURL can read it
+		{"wss://a.example:9000/x", 0, 9000},
+		{"wss://a.example/x", 9000, 9000}, // a stored port wins
+		{"https://a.example/x", 0, 443},
+		{"tcp://a.example/x", 0, 0},
+		{"", 0, 0},
+	} {
+		if got := servicePort(&CoverageGraphNode{URL: tc.url, Port: tc.stored}); got != tc.want {
+			t.Errorf("servicePort(%q, stored %d) = %d, want %d", tc.url, tc.stored, got, tc.want)
 		}
 	}
 }
