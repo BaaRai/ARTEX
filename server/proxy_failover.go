@@ -225,20 +225,17 @@ func (s *Server) checkPoolEntry(ctx context.Context, e db.ProxyPoolEntry) (db.Pr
 		// The governor returned before calling the probe: a shared slot was
 		// unavailable or the pace host failed. That is not the entry's verdict, so
 		// it is reported as "not checked" and never stored as a failed check.
-		if checkCtx.Err() != nil {
-			// The check deadline or the server context ended: same reasoning, and
-			// storing it would overwrite a previous health result and its exit IP
-			// during shutdown.
-			return e, false, false
-		}
 		return e, false, false
 	}
 	var egressIP *string
 	if res.EgressIP != "" {
 		egressIP = &res.EgressIP
 	}
-	// A probe cancelled by the server context says nothing about the entry either.
-	if checkCtx.Err() != nil {
+	// Only the parent context says "this result means nothing". checkCtx also
+	// expires when the probe itself runs out of time, and a proxy that stalls
+	// until then is exactly the failure the check exists to catch: discarding it
+	// would keep an unresponsive entry active while a healthy one waits.
+	if ctx.Err() != nil {
 		return e, false, false
 	}
 	stored, err := s.m.pg.RecordProxyPoolCheck(e.ID, e.Address, e.UpdatedAt, res.OK, egressIP)

@@ -746,14 +746,25 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	n := len(b.tasks)
 	b.mu.Unlock()
 	var kept error
+	removalFailed := false
 	for _, id := range proxies {
 		if err := b.removeContainer(ctx, id); err != nil {
 			log.Printf("[runner] recover: %v", err)
+			removalFailed = true
 			// Started without the setting, it would keep connecting directly.
 			if b.egressUpstream() != "" {
 				kept = errors.Join(kept, err)
 			}
 		}
+	}
+	if removalFailed {
+		// A proxy left running still carries the route it was built with. Record
+		// the cleanup as pending so restoring the startup value retries the
+		// removal instead of short-circuiting to "already applied", which would
+		// leave the old route in place while the panel reports success.
+		b.mu.Lock()
+		b.egressRemovalPending = true
+		b.mu.Unlock()
 	}
 	// A failed delete can leave just the network. Keep its immutable ID so
 	// cleanup cannot remove a network that later takes the same name.
@@ -1103,6 +1114,9 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 		// replacement it would remove belongs to the newer upstream. Checked
 		// before and after the wait, since the wait can outlast the update.
 		if b.obsoleteSweep(gen) {
+			// Superseded is not success: whatever this sweep did not clean is
+			// still pending, and the newer generation's flag stays as it is.
+			kept = errors.Join(kept, errEgressRemovalPending)
 			break
 		}
 		// Waiting for setup observes the caller's deadline: task setup can hold
@@ -1114,6 +1128,7 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 		}
 		if b.obsoleteSweep(gen) {
 			tc.cleanupMu.Unlock()
+			kept = errors.Join(kept, errEgressRemovalPending)
 			break
 		}
 		// Keep a proxy only when its upstream is known and already matches.
