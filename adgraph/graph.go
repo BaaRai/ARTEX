@@ -39,8 +39,12 @@ type builder struct {
 	domains map[string]int32 // by DNS name
 	roles   map[string]int32 // by role and DNS name of the domain
 	forests map[string]string
-	rels    []relation // by rel, to, from
-	members []int32    // the members of node i are rels[members[i]:members[i+1]]
+	lets    map[[2]string]bool // accounts of the first domain into the second one
+	letsAll map[[2]string]bool // likewise for two forests
+	showsIn map[string]bool    // forests of which the exports show every domain whose accounts they let in
+	showsTo map[string]bool    // and every domain that lets theirs in
+	rels    []relation         // by rel, to, from
+	members []int32            // the members of node i are rels[members[i]:members[i+1]]
 	edges   []edge
 	full    map[string]bool
 	work    int
@@ -84,7 +88,8 @@ func (b *builder) sort() {
 // object, or two, stays a node of its own.
 func (c *Collector) link() *builder {
 	refs := c.references()
-	b := &builder{lim: c.lim, index: map[string]int32{}, domains: map[string]int32{}, roles: map[string]int32{}, forests: map[string]string{}}
+	b := &builder{lim: c.lim, index: map[string]int32{}, domains: map[string]int32{}, roles: map[string]int32{}, forests: map[string]string{},
+		lets: map[[2]string]bool{}, letsAll: map[[2]string]bool{}}
 	place := make([]int32, len(c.objects))
 	for i, o := range c.objects {
 		if refs.meant(o.ID) < 0 {
@@ -106,10 +111,14 @@ func (c *Collector) link() *builder {
 		}
 	}
 	for _, r := range c.rels {
-		// One export has the permissions of a CA from the directory only, and another one from the
-		// CA itself, which decides.
-		if o := c.objects[r.to]; o.Kind == KindCA && bhCARight(r.rel) && !o.has(FlagPermissionsKnown) && b.nodes[place[r.to]].has(FlagPermissionsKnown) {
-			continue
+		// The object of a CA in the directory has entries too. The CA itself decides, in whichever
+		// export it was asked, and also when it gives nobody a right.
+		switch r.rel {
+		case RelDirectoryEnroll, RelDirectoryManageCA, RelDirectoryManageCertificates:
+			if b.nodes[place[r.to]].has(FlagPermissionsKnown) {
+				continue
+			}
+			r.rel = map[Rel]Rel{RelDirectoryEnroll: RelEnroll, RelDirectoryManageCA: RelManageCA, RelDirectoryManageCertificates: RelManageCertificates}[r.rel]
 		}
 		if r.from, r.to = place[r.from], place[r.to]; r.from != r.to {
 			b.rels = append(b.rels, r)
@@ -135,16 +144,11 @@ func (c *Collector) references() references {
 			m[ref] = i
 		}
 	}
-	for i, o := range c.objects {
-		if isReference(o.ID) {
-			continue
-		}
-		i := int32(i)
+	names := func(o *Object, i int32) {
 		name := o.Name
 		if at := strings.LastIndexByte(name, '@'); at >= 0 { // the name itself can have one too
 			name = name[:at]
 		}
-		claim(refs.exact, dnID(o.DN), i)
 		switch o.Kind {
 		case KindTemplate:
 			claim(refs.exact, namedID(byTemplate, o.Domain, name), i)
@@ -157,18 +161,63 @@ func (c *Collector) references() references {
 				claim(refs.exact, namedID(byPolicy, o.Domain, oid), i)
 			}
 		case KindUser, KindGroup, KindComputer:
-			claim(refs.exact, namedID(byName, o.Domain, commonName(o.DN)), i)
-			claim(refs.exact, namedID(byName, o.Domain, roleNames[role(o.ID)]), i) // in English, whatever this directory calls it
-			claim(refs.accounts, namedID(byName, o.Domain, o.Account), i)
+			call := func(m map[string]int32, name string) {
+				if id := namedID(byName, o.Domain, name); role(id) == "" || !isReference(o.ID) { // what has only the name of a built-in group is not one
+					claim(m, id, i)
+				}
+			}
+			call(refs.exact, commonName(o.DN))
+			call(refs.exact, roleNames[role(o.ID)]) // in English, whatever this directory calls it
+			call(refs.accounts, o.Account)
 			if o.Kind == KindComputer { // certipy leaves the last character out
 				name = strings.TrimSuffix(o.Account, "$")
 			}
-			claim(refs.accounts, namedID(byName, o.Domain, name), i)
+			call(refs.accounts, name)
 			claim(refs.exact, hostID(o.Host, ""), i)
 			for _, address := range o.Lists[listAddresses] {
 				claim(refs.exact, hostID(address, ""), i)
 			}
 		}
+	}
+	for i, o := range c.objects {
+		if !isReference(o.ID) {
+			claim(refs.exact, dnID(o.DN), int32(i))
+			names(o, int32(i))
+		}
+	}
+	// An object that has no SID in its own export is called by the same names. When another
+	// export has it with the SID, or it is a built-in group that has a node by its name, it is that.
+	var unnumbered []int32
+	accounts := map[string]int{}
+	for i, o := range c.objects {
+		if strings.HasPrefix(o.ID, byDN) && o.DN != "" && refs.meant(o.ID) < 0 { // others are only referred to
+			unnumbered = append(unnumbered, int32(i))
+			accounts[accountID(o.Domain+`\`+o.Account, "")]++
+		}
+	}
+	same := make([]int32, len(unnumbered))
+	for n, i := range unnumbered {
+		o := c.objects[i]
+		same[n] = i
+		id := accountID(o.Domain+`\`+o.Account, "")
+		if o.Account == "" || accounts[id] > 1 {
+			continue
+		}
+		if at, ok := refs.accounts[id]; ok && at >= 0 && strings.EqualFold(cmp.Or(c.objects[at].Account, o.Account), o.Account) && c.objects[at].Kind == o.Kind {
+			same[n] = at
+		} else if r := role(id); len(r) == 3 || strings.HasPrefix(r, "S-1-5-32-") {
+			if at := refs.meant(id); at >= 0 {
+				same[n] = at
+			} else if at, ok := c.index[id]; ok {
+				same[n] = at
+			}
+		}
+	}
+	for n, i := range unnumbered {
+		if same[n] != i {
+			claim(refs.exact, c.objects[i].ID, same[n])
+		}
+		names(c.objects[i], same[n])
 	}
 	for i, o := range c.objects { // one report has the name and the address of a host, another one only the address
 		name, ok := strings.CutPrefix(o.ID, byHost)
@@ -427,10 +476,26 @@ func (b *builder) implicitMembers() {
 	}
 	for _, r := range b.rels {
 		if from, to := b.nodes[r.from].Domain, b.nodes[r.to].Domain; r.rel == RelSameForest && from != "" && to != "" {
-			b.forests[b.forest(from)] = b.forest(to)
+			// The root stands for all, not the domain of the last file. It has the shortest name as a rule.
+			x, y := b.forest(from), b.forest(to)
+			if cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y)) < 0 {
+				x, y = y, x
+			}
+			b.forests[x] = y
 		}
 	}
 	b.logons(accounts, slices.Sorted(maps.Keys(domains)), member)
+	shown := map[string]bool{} // forests where the exports show the trusts of every domain
+	for domain, i := range b.domains {
+		all, seen := shown[b.forest(domain)]
+		shown[b.forest(domain)] = b.nodes[i].has(FlagTrustsKnown) && (all || !seen)
+	}
+	b.showsIn, b.showsTo = maps.Clone(shown), maps.Clone(shown)
+	for pair := range b.letsAll { // a forest that is not shown can have more domains than those that are known
+		from, to := pair[0], pair[1]
+		b.showsIn[to] = b.showsIn[to] && shown[from]
+		b.showsTo[from] = b.showsTo[from] && shown[to]
+	}
 }
 
 // logons adds who can log on outside of their domain: accounts in every domain of their
@@ -465,7 +530,9 @@ func (b *builder) logons(accounts []int32, domains []string, member func(from, t
 			continue
 		}
 		who, where := "OF "+from, b.special(sidAuthenticatedUsers, to)
+		b.lets[[2]string{from, to}] = true
 		if r.rel == RelForestTrust {
+			b.letsAll[[2]string{b.forest(from), b.forest(to)}] = true
 			who = of(from)
 			if all, ok := made[admitted(to)]; ok {
 				where = all
@@ -544,23 +611,43 @@ func (b *builder) holders(to int32, rights ...Rel) []int32 {
 	return slices.Compact(out)
 }
 
-// circle is a set of principals with everyone who is a member of one of them.
-type circle struct {
-	top []int32
-	all bool // holds Everyone or Authenticated Users, so every account
-	has []uint64
+// letsIn tells whether accounts of one domain can be in Everyone and Authenticated Users of
+// another one.
+func (b *builder) letsIn(from, to string) answer {
+	x, y := b.forest(from), b.forest(to)
+	switch {
+	case x == y || b.lets[[2]string{from, to}] || b.letsAll[[2]string{x, y}]:
+		return yes
+	case from != "" && to != "" && (b.showsTo[x] || b.showsIn[y]):
+		return no
+	}
+	return unknown
 }
 
-// contains is false for a node that was made after the circle.
-func (c *circle) contains(i int32) bool {
-	return c.all || int(i/64) < len(c.has) && c.has[i/64]&(1<<(i%64)) != 0
+// circle is a set of principals with everyone who is a member of one of them.
+type circle struct {
+	top   []int32
+	broad []int32           // of these: Everyone and Authenticated Users, whose members are not walked
+	holds map[string]answer // whether one of them has the accounts of a domain
+	has   []uint64          // members of the others
 }
 
 func (b *builder) circle(top []int32) *circle {
-	c := &circle{top: top, all: b.isEveryone(top)}
-	if !c.all {
+	c := &circle{top: top}
+	var others []int32
+	for _, i := range top {
+		if b.isEveryone(i) {
+			c.broad, c.holds = append(c.broad, i), map[string]answer{}
+		}
+	}
+	for _, i := range top {
+		if i >= 0 && b.contains(c, i) != yes {
+			others = append(others, i)
+		}
+	}
+	if len(others) > 0 {
 		c.has = make([]uint64, len(b.nodes)/64+1)
-		b.walkMembers(top, func(i int32) bool {
+		b.walkMembers(others, func(i int32) bool {
 			c.has[i/64] |= 1 << (i % 64)
 			return true
 		})
@@ -568,34 +655,115 @@ func (b *builder) circle(top []int32) *circle {
 	return c
 }
 
-func (b *builder) isEveryone(top []int32) bool {
-	return slices.ContainsFunc(top, func(i int32) bool {
-		if i < 0 { // a group that special did not find
-			return false
+// contains is no for a node that was made after the circle, unless it has everybody.
+func (b *builder) contains(c *circle, i int32) answer {
+	if i < 0 {
+		return no
+	}
+	if int(i/64) < len(c.has) && c.has[i/64]&(1<<(i%64)) != 0 {
+		return yes
+	}
+	if len(c.broad) == 0 {
+		return no
+	}
+	domain := b.nodes[i].Domain
+	in, ok := c.holds[domain]
+	if !ok {
+		in = no
+		for _, group := range c.broad {
+			in = anyOf(in, b.letsIn(domain, b.nodes[group].Domain))
 		}
-		r := role(b.nodes[i].ID)
-		return r == sidEveryone || r == sidAuthenticatedUsers
-	})
+		c.holds[domain] = in
+	}
+	return in
 }
 
-// both gives who is in the circle and also among others or a member of one of them. When a
-// whole group is, its members are not given.
-func (b *builder) both(c *circle, others []int32) []int32 {
-	if c.all {
-		return others
+func (b *builder) isEveryone(i int32) bool {
+	if i < 0 { // a group that special did not find
+		return false
 	}
-	if b.isEveryone(others) {
-		return c.top
+	r := role(b.nodes[i].ID)
+	return r == sidEveryone || r == sidAuthenticatedUsers
+}
+
+// both gives who is in the circle and also among others or a member of one of them, and who
+// is when one domain trusts another one, which no export shows. When a whole group is, its
+// members are not given.
+func (b *builder) both(c *circle, others []int32) (sure, maybe []int32) {
+	// A group that holds everybody is not walked: whether the others are in it is looked at instead.
+	among := &circle{}
+	for _, i := range others {
+		if b.isEveryone(i) {
+			among.broad, among.holds = append(among.broad, i), map[string]answer{}
+		}
 	}
-	var out []int32
-	b.walkMembers(others, func(i int32) bool {
-		if c.contains(i) {
-			out = append(out, i)
+	within := func(c *circle, list []int32) bool {
+		return !slices.ContainsFunc(list, func(i int32) bool { return b.contains(c, i) != yes })
+	}
+	if len(among.broad) > 0 && len(c.broad) == 0 && within(among, c.top) {
+		return c.top, nil
+	}
+	given := map[string]bool{} // the forests whose accounts the others have with one group
+	for _, i := range among.broad {
+		if b.contains(c, i) == yes {
+			given[b.forest(b.nodes[i].Domain)] = true
+		}
+	}
+	top := slices.DeleteFunc(slices.Clone(c.top), func(i int32) bool { return i < 0 || given[b.forest(b.nodes[i].Domain)] })
+	if (len(among.broad) == 0 || len(top) == 0) && within(c, others) { // as a rule: nothing has to be walked
+		return others, nil
+	}
+	find := func(in answer) []int32 {
+		var out []int32
+		visit := func(within *circle) func(i int32) bool {
+			return func(i int32) bool {
+				is := b.contains(within, i)
+				if is == in {
+					out = append(out, i)
+				}
+				return is < in && !slices.Contains(c.broad, i) && !slices.Contains(among.broad, i)
+			}
+		}
+		b.walkMembers(others, visit(c))
+		if len(among.broad) > 0 {
+			b.walkMembers(top, visit(among))
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	sure = find(yes)
+	if len(c.broad)+len(among.broad) > 0 {
+		maybe = find(unknown)
+	}
+	return sure, maybe
+}
+
+// covers tells whether a principal is in the circle, or a group whose members all are.
+func (b *builder) covers(c *circle, i int32) bool {
+	members := func(i int32) []relation {
+		if int(i)+1 >= len(b.members) {
+			return nil
+		}
+		return b.rels[b.members[i]:b.members[i+1]]
+	}
+	// Nobody is known to be in a group without members, or with only its own other node: see name.
+	alone := func(i int32) bool {
+		r := role(b.nodes[i].ID)
+		other := func(m relation) bool { return r == "" || role(b.nodes[m.from].ID) != r }
+		return !slices.ContainsFunc(members(i), func(m relation) bool { return other(m) || slices.ContainsFunc(members(m.from), other) })
+	}
+	if in := b.contains(c, i) == yes; in || alone(i) {
+		return in
+	}
+	all := true
+	b.walkMembers([]int32{i}, func(i int32) bool {
+		if !all || b.contains(c, i) == yes {
 			return false
 		}
-		return true
+		all = !alone(i)
+		return all
 	})
-	return out
+	return all
 }
 
 // walkMembers visits principals and, where visit says so, their members, each one once.

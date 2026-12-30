@@ -1238,14 +1238,19 @@ func TestCircles(t *testing.T) {
 	b.sort()
 	team, alice, bob := b.index[graphTeam], b.index[graphAlice], b.index[graphBob]
 	some := b.circle([]int32{team, -1}) // -1 is a group that no export has
-	if !some.contains(alice) || some.contains(bob) || b.circle([]int32{-1}).all {
+	if b.contains(some, alice) != yes || b.contains(some, bob) != no || len(b.circle([]int32{-1}).broad) != 0 {
 		t.Error("the circle is wrong")
 	}
 	for range 100 {
 		b.node(Object{ID: fmt.Sprint("SCOPE:", len(b.nodes))})
 	}
-	if last := int32(len(b.nodes) - 1); some.contains(last) || len(b.both(some, []int32{last, alice})) != 1 {
+	last := int32(len(b.nodes) - 1)
+	if sure, maybe := b.both(some, []int32{last, alice}); b.contains(some, last) != no || len(sure) != 1 || len(maybe) != 0 {
 		t.Error("a node that was made later is in the circle")
+	}
+	everybody := b.special(sidAuthenticatedUsers, b.nodes[team].Domain)
+	if sure, maybe := b.both(some, []int32{everybody}); !slices.Equal(sure, []int32{team}) || len(maybe) != 0 {
+		t.Errorf("with everybody: %v and %v", sure, maybe)
 	}
 }
 
@@ -1448,6 +1453,43 @@ func BenchmarkGraph(b *testing.B) {
 	for b.Loop() {
 		if _, err := c.Graph(context.Background()); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// One right for everybody, and the other one for a group of a domain that is maybe not trusted.
+func TestReplicationForAnotherDomain(t *testing.T) {
+	const foreign = graphOther + "-1200"
+	for _, c := range []struct {
+		name string
+		rel  Rel
+		in   answer
+	}{{"not known", 0, unknown}, {"trusted", RelTrust, yes}, {"no trust", 0, no}} {
+		for _, rights := range [][2]Rel{{RelGetChanges, RelGetChangesAll}, {RelGetChangesAll, RelGetChanges}} {
+			col := graphBase()
+			graphPut(col, graphPC, KindComputer, FlagLAPS)
+			for id, kind := range map[string]Kind{graphOther: KindDomain, foreign: KindGroup} {
+				o := col.object(id, kind)
+				o.Name, o.Domain = "OTHER.EXAMPLE", "OTHER.EXAMPLE"
+			}
+			col.relate(graphAuth, rights[0], graphDomain)
+			col.relate(foreign, rights[1], graphDomain)
+			col.relate(graphAuth, RelGetChangesInFilteredSet, graphDomain)
+			if c.rel != 0 {
+				col.relate(graphOther, c.rel, graphDomain)
+			}
+			if c.in == no {
+				col.object(graphDomain, KindDomain).flag(FlagTrustsKnown, true)
+			}
+			g := graphOf(t, col)
+			open, ok := graphEdge(g, foreign, EdgeDCSync, graphDomain)
+			if ok != (c.in != no) || ok && open != map[answer]Open{yes: 0, unknown: OpenTrust}[c.in] {
+				t.Errorf("%s: DCSync %v, %q", c.name, ok, open.Texts())
+			}
+			open, ok = graphEdge(g, foreign, EdgeSyncLAPSPassword, graphPC)
+			if rights[1] == RelGetChanges && (ok != (c.in != no) || ok && open != map[answer]Open{yes: 0, unknown: OpenTrust}[c.in]) {
+				t.Errorf("%s: SyncLAPSPassword %v, %q", c.name, ok, open.Texts())
+			}
 		}
 	}
 }

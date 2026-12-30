@@ -349,7 +349,7 @@ func (p *certipy) template(r props, oids map[string]string) string {
 	}
 	if flags, known := certipyList(r, "Certificate Name Flag", v5); known {
 		o.flag(FlagSubjectUPN, certipyBit(flags, 0x2000000, "SubjectAltRequireUpn") || certipyBit(flags, 0x800000, "SubjectAltRequireSpn"))
-		o.flag(FlagSubjectDNS, certipyBit(flags, 0x8000000, "SubjectAltRequireDns"))
+		o.flag(FlagSubjectDNS, certipyBit(flags, 0x8000000, "SubjectAltRequireDns") || certipyBit(flags, 0x400000, "SubjectAltRequireDomainDns"))
 	}
 	if policies, known := certipyList(r, "RA Application Policies", v5); known {
 		o.flag(FlagAgentSignature, certipyAgent(certipySigners(policies)))

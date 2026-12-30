@@ -65,7 +65,7 @@ var flagNames = []string{
 	"approval", "supplies_subject", "no_sid_extension", "logon_eku", "schannel_eku", "agent_eku", "any_purpose", "agent_signature",
 	"subject_upn", "subject_dns", "published",
 	"requester_san", "issues", "rpc_encryption", "no_sid_extension_ca", "web_http", "web_https_unbound", "agent_restrictions", "permissions_known",
-	"owner_rights_control", "no_ntlm", "more_templates",
+	"owner_rights_control", "no_ntlm", "more_templates", "trusts_known",
 }
 
 // Node shows one object with its edges; direction is in, out, or empty for both. No category

@@ -430,7 +430,7 @@ func TestLDAPDumpBinary(t *testing.T) {
 	c = collect(t, "a.json", ldapUser(`"msDS-AllowedToActOnBehalfOfOtherIdentity":[`+ldapValue(ldapDescriptor(ldapACE{0, admins}))+`]`))
 	ldapWant(t, c, ldapAdmins, RelAllowedToAct, ldapSID+"-1500")
 
-	good := ldapDescriptor(ldapACE{0, one}, ldapACE{5, two}, ldapACE{0, admins}, ldapACE{1, admins})
+	good := ldapDescriptor(ldapACE{0, one}, ldapACE{5, two}, ldapACE{1, admins}, ldapACE{0, admins})
 	change := func(at int, value byte) []byte {
 		b := slices.Clone(good)
 		b[at] = value
@@ -459,7 +459,7 @@ func TestLDAPDumpBinary(t *testing.T) {
 		"SID too long":          {tooLong, nil},
 	} {
 		good := name == "allow minus deny" || name == "deny comes first" || name == "no entry"
-		if got, ok := allowedSIDs(tc.descriptor); !slices.Equal(got, tc.want) || ok != good {
+		if got, ok := allowedSIDs(tc.descriptor, dsControlAccess); !slices.Equal(got, tc.want) || ok != good {
 			t.Errorf("%s: %q and %v, want %q and %v", name, got, ok, tc.want, good)
 		}
 		c := collect(t, "a.json", ldapUser(`"msDS-AllowedToActOnBehalfOfOtherIdentity":[`+ldapValue(tc.descriptor)+`]`))
@@ -471,7 +471,7 @@ func TestLDAPDumpBinary(t *testing.T) {
 		t.Errorf("no descriptor is left out: %v", c.left)
 	}
 	for cut := range good {
-		if got, ok := allowedSIDs(good[:cut]); ok || len(got) != 0 {
+		if got, ok := allowedSIDs(good[:cut], dsControlAccess); ok || len(got) != 0 {
 			t.Errorf("cut at %d: %q", cut, got)
 		}
 		_ = sidOfBytes(good[cut:])
@@ -830,4 +830,100 @@ func FuzzLDAPDump(f *testing.F) {
 		}
 		checkKept(t, c)
 	})
+}
+
+// An entry gives only the rights in its mask. Delegation takes a control access right, and the
+// password of a managed account the right to read a property.
+func TestLDAPDumpRightsOfAnEntry(t *testing.T) {
+	const delegation, password = `"msDS-AllowedToActOnBehalfOfOtherIdentity":[`, `"msDS-GroupMSAMembership":[`
+	const full, control, read, permissions = 0xf01ff, 0x100, 0x10, 0x20000
+	one, two := ldapSID+"-1801", ldapSID+"-1802"
+	for _, tt := range []struct {
+		name          string
+		entries       []ldapACE
+		masks         []uint32
+		acts, reading []string // who may act for others, and who may read the password
+	}{
+		{"full control", []ldapACE{{0, one}}, []uint32{full}, []string{one}, []string{one}},
+		{"full control as a generic right", []ldapACE{{0, one}}, []uint32{0x10000000}, []string{one}, []string{one}},
+		{"reading as a generic right", []ldapACE{{0, one}}, []uint32{0x80000000}, nil, []string{one}},
+		{"the control access right alone", []ldapACE{{0, one}}, []uint32{control}, []string{one}, nil},
+		{"reading of a property alone", []ldapACE{{0, one}}, []uint32{read}, nil, []string{one}},
+		{"reading of the permissions", []ldapACE{{0, one}}, []uint32{permissions}, nil, nil},
+		{"every other right", []ldapACE{{0, one}}, []uint32{full &^ (control | read)}, nil, nil},
+		{"nothing", []ldapACE{{0, one}}, []uint32{0}, nil, nil},
+		{"the right in the second entry", []ldapACE{{0, one}, {0, one}}, []uint32{permissions, control | read}, []string{one}, []string{one}},
+		{"all denied", []ldapACE{{1, one}, {0, one}, {0, two}}, []uint32{full, full, full}, []string{two}, []string{two}},
+		{"denied behind it, where nobody looks any more", []ldapACE{{0, one}, {1, one}}, []uint32{full, full}, []string{one}, []string{one}},
+		{"one of the two denied before the rest", []ldapACE{{0, one}, {1, one}, {0, one}}, []uint32{control, full, full}, []string{one}, nil},
+		{"everybody denied", []ldapACE{{0, one}, {1, "S-1-1-0"}, {0, two}}, []uint32{full, full, full}, []string{one}, []string{one}},
+		{"every account denied", []ldapACE{{1, "S-1-5-11"}, {0, two}}, []uint32{control, full}, nil, []string{two}},
+		{"another right denied", []ldapACE{{1, one}, {0, one}}, []uint32{permissions, full}, []string{one}, []string{one}},
+		{"one of the two denied", []ldapACE{{1, one}, {0, one}}, []uint32{control, full}, nil, []string{one}},
+		{"nothing denied", []ldapACE{{1, one}, {0, one}}, []uint32{0, full}, []string{one}, []string{one}},
+		{"denied as a generic right", []ldapACE{{1, one}, {0, one}}, []uint32{0x10000000, full}, nil, nil},
+	} {
+		descriptor := ldapDescriptor(tt.entries...)
+		at := 28 // behind the header of the list
+		for _, mask := range tt.masks {
+			binary.LittleEndian.PutUint32(descriptor[at+4:], mask)
+			at += int(binary.LittleEndian.Uint16(descriptor[at+2:]))
+		}
+		c := collect(t, "a.json", ldapEntryJSON("msDS-GroupManagedServiceAccount", `"objectSid":["`+ldapSID+`-1500"],`+
+			delegation+ldapValue(descriptor)+`],`+password+ldapValue(descriptor)+`]`))
+		for rel, want := range map[Rel][]string{RelAllowedToAct: tt.acts, RelReadGMSAPassword: tt.reading} {
+			var got []string
+			for _, r := range c.rels {
+				if r.rel == rel {
+					got = append(got, c.objects[r.from].ID)
+				}
+			}
+			if !slices.Equal(slices.Compact(got), want) {
+				t.Errorf("%s: %q have %s, want %q", tt.name, got, rel, want)
+			}
+		}
+		if len(c.left) != 0 {
+			t.Errorf("%s: left out %v", tt.name, c.left)
+		}
+	}
+}
+
+// An entry that is only for the objects below does not count for the object itself.
+func TestLDAPDumpEntriesForChildren(t *testing.T) {
+	one := ldapSID + "-1801"
+	for _, tt := range []struct {
+		flags [2]byte // of a deny and an allow entry
+		want  []string
+	}{
+		{[2]byte{0, 0}, nil},
+		{[2]byte{0x0b, 0}, []string{one}},
+		{[2]byte{0x0b, 0x0b}, nil},
+		{[2]byte{0x03, 0}, nil}, // for both
+		{[2]byte{0x0b, 0x13}, []string{one}},
+	} {
+		b := ldapDescriptor(ldapACE{1, one}, ldapACE{0, one})
+		b[28+1] = tt.flags[0]
+		b[28+int(b[28+2])+1] = tt.flags[1]
+		if got, ok := allowedSIDs(b, dsControlAccess); !ok || !slices.Equal(got, tt.want) {
+			t.Errorf("%x: %q and %v, want %q", tt.flags, got, ok, tt.want)
+		}
+	}
+}
+
+func TestLDAPDumpTrustsThatAreKnown(t *testing.T) {
+	trust := func(name, direction, attributes string) string {
+		return strings.Trim(ldapEntryJSON("trustedDomain", `"trustPartner":["`+name+`"],"trustDirection":[`+direction+`],"trustAttributes":[`+attributes+`]`), "[]")
+	}
+	nameless := strings.Replace(trust("", "2", "0"), `"trustPartner":[""],`, "", 1)
+	onlySID := strings.Replace(nameless, `"trustDirection"`, `"securityIdentifier":["S-1-5-21-4-5-6"],"trustDirection"`, 1)
+	external, selective, inbound := trust("a.example", "2", "0"), trust("b.example", "2", "24"), trust("c.example", "1", "24")
+	for text, want := range map[string]answer{
+		external: yes, inbound: yes, selective: no, external + "," + selective: no, selective + "," + external: no,
+		external + "," + nameless: no, nameless + "," + external: no, onlySID: no,
+	} {
+		c := collect(t, "a.json", "["+text+"]")
+		if got := find(t, c, "DOMAIN:CORP.EXAMPLE").is(FlagTrustsKnown); got != want {
+			t.Errorf("%s: %v, want %v", text, got, want)
+		}
+	}
 }

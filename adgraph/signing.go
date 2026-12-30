@@ -282,7 +282,11 @@ var (
 func (c *Collector) readNetExec(br *bufio.Reader, src *Source) error {
 	var columns []string
 	first := true
-	err := readLines(br, func(line string) error {
+	err := readLines(br, func(line string, whole bool) error {
+		if !whole {
+			src.Skipped++
+			return nil
+		}
 		if first {
 			first = false
 			header := csvFields(strings.ToLower(line))
@@ -401,8 +405,10 @@ func csvFields(line string) []string {
 // passwords look like the name of a host, so nothing is kept of a file that has another line.
 func (c *Collector) readUnsignedList(br *bufio.Reader, src *Source) error {
 	var hosts []string
-	err := readLines(br, func(line string) error {
+	err := readLines(br, func(line string, whole bool) error {
 		switch {
+		case !whole:
+			return inputError("a line of it is too long for a host name")
 		case line == "":
 		case hostAddress(line) == "" && !isHostName(line):
 			return inputError("a line of it is neither a host name nor an address")
@@ -426,14 +432,15 @@ func (c *Collector) readUnsignedList(br *bufio.Reader, src *Source) error {
 	return nil
 }
 
-// readLines hands out each line without the blanks around it. A line that does not fit into
-// the buffer of br is dropped and handed out as an empty one.
-func readLines(br *bufio.Reader, each func(line string) error) error {
+// readLines hands out each line without the blanks around it. Of a line that does not fit into
+// the buffer of br it says only that there is one.
+func readLines(br *bufio.Reader, each func(line string, whole bool) error) error {
 	for {
 		raw, err := br.ReadSlice('\n')
 		if err == io.EOF && len(raw) == 0 {
 			return nil
 		}
+		whole := err != bufio.ErrBufferFull
 		for err == bufio.ErrBufferFull {
 			_, err = br.ReadSlice('\n')
 			raw = nil
@@ -441,7 +448,7 @@ func readLines(br *bufio.Reader, each func(line string) error) error {
 		if err != nil && err != io.EOF {
 			return err
 		}
-		if err := each(string(bytes.TrimSpace(raw))); err != nil {
+		if err := each(string(bytes.TrimSpace(raw)), whole); err != nil {
 			return err
 		}
 	}

@@ -512,3 +512,27 @@ func FuzzSigning(f *testing.F) {
 		}
 	})
 }
+
+// A line that is too long is one that could not be read, and not an empty one.
+func TestSigningLinesThatAreTooLong(t *testing.T) {
+	long := "user:" + strings.Repeat("Not-A-Real-1 ", 7000)
+	for _, text := range []string{"10.0.0.21\n" + long + "\n", "10.0.0.21\n" + long, long + "\n10.0.0.21\n", "10.0.0.21\n" + long + "\n10.0.0.22\n", "10.0.0.21\n" + strings.Repeat(" ", 70<<10) + "\n"} {
+		c, src, err := signingUnsigned(t, text)
+		if err == nil || strings.Contains(err.Error(), "Not-A-Real") || src.Format != "" || src.Records != 0 || len(c.objects) != 0 {
+			t.Errorf("%.30q: %d objects, source %+v, error %v", text, len(c.objects), src, err)
+		}
+	}
+	short := "10.0.0.21\n" + strings.Repeat(" ", 60<<10) + "\n10.0.0.22\n" // still a line, and an empty one
+	if c, src, err := signingUnsigned(t, short); err != nil || len(c.objects) != 2 || src.Records != 2 {
+		t.Errorf("%d objects, source %+v, error %v", len(c.objects), src, err)
+	}
+
+	// What NetExec writes has other lines that are not read, and the result counts them.
+	const host = "SMB 10.0.0.21 445 H [*] Windows (name:FILES01) (domain:corp.example) (signing:False)\n"
+	for _, text := range []string{host + long + "\n", long + "\n" + host, signingSMBRows + long + "\n"} {
+		c := collect(t, "scan", text)
+		if src := c.Sources[0]; src.Skipped+c.left[leftUnrelated] != 1 {
+			t.Errorf("%.30q: source %+v, left %v", text, src, c.left)
+		}
+	}
+}

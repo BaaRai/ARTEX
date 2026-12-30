@@ -243,6 +243,12 @@ func TestCertipyTemplateSettings(t *testing.T) {
 		{`"Certificate Name Flag":[2147483648]`, FlagSubjectUPN, no},
 		{`"Certificate Name Flag":["SubjectAltRequireDns"]`, FlagSubjectDNS, yes},
 		{`"Certificate Name Flag":[134217728]`, FlagSubjectDNS, yes},
+		{`"Certificate Name Flag":["SubjectAltRequireDomainDns"]`, FlagSubjectDNS, yes},
+		{`"Certificate Name Flag":[4194304]`, FlagSubjectDNS, yes},
+		{`"Certificate Name Flag":[4194304]`, FlagSubjectUPN, no},
+		// The directory has the values of these for a user too, or a user gets another one.
+		{`"Certificate Name Flag":["SubjectAltRequireDirectoryGuid","SubjectAltRequireEmail","SubjectRequireDnsAsCn","SubjectRequireEmail"]`, FlagSubjectDNS, no},
+		{`"Certificate Name Flag":[16777216,67108864,268435456,536870912]`, FlagSubjectDNS, no},
 		{v5, FlagSubjectDNS, no},
 		{`"Enabled":true`, FlagSubjectDNS, unknown},
 		// What a signer needs: a list, or one string in newer templates.

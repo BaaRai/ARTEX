@@ -50,7 +50,7 @@ func TestOpenPoints(t *testing.T) {
 			t.Errorf("the open point %d gives %q", i, got)
 		}
 	}
-	if OpenForeignSID != 1<<(openCount-1) {
+	if OpenTrust != 1<<(openCount-1) {
 		t.Error("the last open point has no text, or there is a text too many")
 	}
 	if got := (OpenPassword | OpenInheritance).Texts(); len(got) != 2 || got[0] != openTexts[0] {
@@ -155,7 +155,7 @@ func TestNamesOfRelationsAndKinds(t *testing.T) {
 		}
 		seen[name] = true
 		got, ok := relByName(strings.ToLower(name))
-		if want := r.right() && r != RelWriteUnclear; ok != want || ok && got != r {
+		if want := r.right() && (r < RelWriteUnclear || r > RelDirectoryManageCertificates); ok != want || ok && got != r {
 			t.Errorf("%s is read as %v, %v", name, got, ok)
 		}
 	}

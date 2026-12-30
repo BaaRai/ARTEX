@@ -17,6 +17,7 @@ type entry = map[string]any
 const (
 	fileUPN   = 0x2000000
 	fileDNS   = 0x8000000
+	fileZone  = 0x400000
 	fileOther = "1.3.6.1.4.1.311.21.8.77"
 )
 
@@ -160,6 +161,7 @@ func TestPKIFromCertipy(t *testing.T) {
 				vulnerableOnly(f)
 			}, OpenAgentLimits | OpenTemplate, []string{fileESC}},
 			{"DNS name", func(_ *certipyFile, _, t entry) { set(t, "Certificate Name Flag", []int{fileDNS}) }, 0, nil},
+			{"DNS name of the domain", func(_ *certipyFile, _, t entry) { set(t, "Certificate Name Flag", []int{fileZone}) }, 0, nil},
 			{"DNS name, group of another kind", func(_ *certipyFile, _, t entry) {
 				set(t, "Certificate Name Flag", []int{fileDNS})
 				enrollIn(t, `CORP.EXAMPLE\Web Servers`)
@@ -448,6 +450,260 @@ func TestPKIFromBloodhound(t *testing.T) {
 		}
 		if got := pkiEdges(t, collect(t, exports...), tt.kind); !maps.Equal(got, want) {
 			t.Errorf("%s: got %v, want %v", tt.name, got, want)
+		}
+	}
+}
+
+// The entries of a CA in the directory say nothing about who manages it once the CA itself was
+// asked, also when it answers that nobody does. The two can be in two records of one object.
+func TestPKIPermissionsOfTheAuthority(t *testing.T) {
+	record := func(fields string) string {
+		return `{"ObjectIdentifier":"` + bhGUID + `","Properties":{"name":"CORP-CA@CORP.EXAMPLE","domain":"CORP.EXAMPLE"},` + fields + `}`
+	}
+	entries := func(rid string, rights ...string) string {
+		var list []string
+		for _, right := range rights {
+			list = append(list, `{"PrincipalSID":"`+bhSID+rid+`","PrincipalType":"Group","RightName":"`+right+`","IsInherited":false}`)
+		}
+		return `[` + strings.Join(list, ",") + `]`
+	}
+	security := func(data string) string {
+		return `"Aces":[],"CARegistryData":{"CASecurity":{"Collected":true,"Data":` + data + `}}`
+	}
+	groups := bloodhoundFile(`{"type":"groups","version":6}`, `{"ObjectIdentifier":"`+bhSID+`-1201","Properties":{"name":"HELPDESK@CORP.EXAMPLE","domain":"CORP.EXAMPLE"}}`,
+		`{"ObjectIdentifier":"`+bhSID+`-1202","Properties":{"name":"PKI TEAM@CORP.EXAMPLE","domain":"CORP.EXAMPLE"}}`)
+	const meta = `{"type":"enterprisecas","version":6}`
+	directory := `"Aces":` + entries("-1201", "ManageCA", "ManageCertificates", "Enroll")
+	owner := `"Aces":[{"PrincipalSID":"S-1-3-4","RightName":"ManageCA"},` + strings.TrimPrefix(entries("-1201", "Owns"), "[")
+	for _, tt := range []struct {
+		name         string
+		first, other string
+		manage, who  []string // has ESC7, and may enroll
+	}{
+		{"nobody at the CA", directory, security(`[]`), nil, nil},
+		{"another group at the CA", directory, security(entries("-1202", "ManageCA", "Enroll")), []string{"PKI TEAM"}, []string{"PKI TEAM"}},
+		{"both at the CA", directory, security(entries("-1201", "ManageCA")), []string{"HELPDESK"}, nil},
+		{"the owner of the object", owner, security(`[]`), nil, nil},
+		{"the CA was not asked", directory, `"Aces":[]`, []string{"HELPDESK"}, []string{"HELPDESK"}},
+		{"the owner, and the CA was not asked", owner, `"Aces":[]`, []string{"HELPDESK"}, nil},
+	} {
+		x, y := record(tt.first), record(tt.other)
+		for order, files := range map[string][]string{
+			"directory first":         {"g", groups, "a", bloodhoundFile(meta, x), "b", bloodhoundFile(meta, y)},
+			"CA first":                {"b", bloodhoundFile(meta, y), "a", bloodhoundFile(meta, x), "g", groups},
+			"directory first, a file": {"g", groups, "a", bloodhoundFile(meta, x, y)},
+			"CA first, a file":        {"a", bloodhoundFile(meta, y, x), "g", groups},
+		} {
+			g := graphOf(t, collect(t, files...))
+			var manage, who []string
+			for _, e := range g.edges {
+				if e.kind == EdgeESC7 {
+					manage = append(manage, strings.TrimSuffix(g.nodes[e.from].Name, "@CORP.EXAMPLE"))
+				}
+			}
+			b := collect(t, files...).link()
+			b.sort()
+			for _, i := range b.holders(b.index[bhGUID], RelEnroll) {
+				who = append(who, strings.TrimSuffix(b.nodes[i].Name, "@CORP.EXAMPLE"))
+			}
+			if !slices.Equal(manage, tt.manage) || !slices.Equal(who, tt.who) {
+				t.Errorf("%s, %s: %q manage the CA and %q enroll, want %q and %q", tt.name, order, manage, who, tt.manage, tt.who)
+			}
+		}
+	}
+}
+
+// ldapdomaindump does not always have the SID of an object. Certipy names a principal, so the
+// two have to meet by name.
+func TestPKIPrincipalsWithoutSID(t *testing.T) {
+	object := func(class, dn, attributes string) string {
+		return `{"attributes":{"objectClass":["top","` + class + `"],` + attributes + `},"dn":"` + dn + `"}`
+	}
+	const groups = "OU=Groups,DC=corp,DC=example"
+	member := `"member":["CN=Alice,CN=Users,DC=corp,DC=example"]`
+	alice := object("user", "CN=Alice,CN=Users,DC=corp,DC=example", `"objectSid":["`+bhSID+`-1101"],"sAMAccountName":["alice"]`)
+	bySID := func(rid, name, more string) []string {
+		return []string{"b", bloodhoundFile(`{"type":"groups","version":6}`, `{"ObjectIdentifier":"`+bhSID+rid+`","Properties":{"name":"`+name+`@CORP.EXAMPLE","domain":"CORP.EXAMPLE"`+more+`}}`)}
+	}
+	for _, tt := range []struct {
+		name  string
+		who   string // as certipy names it
+		ldap  []string
+		other []string
+		nodes []string // with the name of the group
+		meets bool     // Alice gets what the group may
+	}{
+		{"the common name", `Helpdesk`, []string{object("group", "CN=Helpdesk,"+groups, member)}, nil, []string{"DN:CN=HELPDESK,OU=GROUPS,DC=CORP,DC=EXAMPLE"}, true},
+		{"the logon name", `helpdesk`, []string{object("group", "CN=First Line,"+groups, member+`,"sAMAccountName":["Helpdesk"]`)}, nil,
+			[]string{"DN:CN=FIRST LINE,OU=GROUPS,DC=CORP,DC=EXAMPLE"}, true},
+		{"two with the common name", `Helpdesk`, []string{object("group", "CN=Helpdesk,"+groups, member), object("group", "CN=Helpdesk,OU=Old,DC=corp,DC=example", member)}, nil,
+			[]string{"DN:CN=HELPDESK,OU=GROUPS,DC=CORP,DC=EXAMPLE", "DN:CN=HELPDESK,OU=OLD,DC=CORP,DC=EXAMPLE", `NAME:CORP.EXAMPLE\HELPDESK`}, false},
+		{"another export has the SID and the DN", `Helpdesk`, []string{object("group", "CN=Helpdesk,"+groups, member)},
+			bySID("-1201", "HELPDESK", `,"samaccountname":"Helpdesk","distinguishedname":"CN=HELPDESK,OU=GROUPS,DC=CORP,DC=EXAMPLE"`), []string{bhSID + "-1201"}, true},
+		{"another export has the SID and the logon name", `Helpdesk`, []string{object("group", "CN=Helpdesk,"+groups, member+`,"sAMAccountName":["Helpdesk"]`)},
+			bySID("-1201", "HELPDESK", `,"samaccountname":"Helpdesk"`), []string{bhSID + "-1201"}, true},
+		{"two with the logon name that another export has with the SID", `Helpdesk`,
+			[]string{object("group", "CN=Helpdesk,"+groups, member+`,"sAMAccountName":["Helpdesk"]`), object("group", "CN=Helpdesk,OU=Old,DC=corp,DC=example", member+`,"sAMAccountName":["Helpdesk"]`)},
+			bySID("-1201", "HELPDESK", `,"samaccountname":"Helpdesk"`),
+			[]string{"DN:CN=HELPDESK,OU=GROUPS,DC=CORP,DC=EXAMPLE", "DN:CN=HELPDESK,OU=OLD,DC=CORP,DC=EXAMPLE", `NAME:CORP.EXAMPLE\HELPDESK`, bhSID + "-1201"}, false},
+		{"another export has an object that is only shown with the logon name", `Helpdesk`, []string{object("group", "CN=First Line,"+groups, member+`,"sAMAccountName":["Helpdesk"]`)},
+			bySID("-1201", "HELPDESK", `,"samaccountname":"hd-new"`),
+			[]string{"DN:CN=FIRST LINE,OU=GROUPS,DC=CORP,DC=EXAMPLE", `NAME:CORP.EXAMPLE\HELPDESK`, bhSID + "-1201"}, false},
+		{"a user of another export has the logon name", `Helpdesk`, []string{object("group", "CN=First Line,"+groups, member+`,"sAMAccountName":["Helpdesk"]`)},
+			[]string{"b", bloodhoundFile(`{"type":"users","version":6}`, `{"ObjectIdentifier":"`+bhSID+`-1201","Properties":{"name":"HELPDESK@CORP.EXAMPLE","domain":"CORP.EXAMPLE"}}`)},
+			[]string{"DN:CN=FIRST LINE,OU=GROUPS,DC=CORP,DC=EXAMPLE", `NAME:CORP.EXAMPLE\HELPDESK`, bhSID + "-1201"}, false},
+		{"another export has an object with the common name and another logon name", `Helpdesk`,
+			[]string{object("group", "CN=Helpdesk,"+groups, member+`,"sAMAccountName":["hd-old"]`)}, bySID("-1201", "HELPDESK", `,"samaccountname":"Helpdesk","distinguishedname":"CN=HELPDESK,OU=NEW,DC=CORP,DC=EXAMPLE"`),
+			[]string{"DN:CN=HELPDESK,OU=GROUPS,DC=CORP,DC=EXAMPLE", `NAME:CORP.EXAMPLE\HELPDESK`, bhSID + "-1201"}, false},
+	} {
+		f := newCertipyFile()
+		set(f.templates[0], "Enrollee Supplies Subject", true)
+		enrollIn(f.templates[0], `CORP.EXAMPLE\`+tt.who)
+		ldap := "[" + strings.Join(append(tt.ldap, alice), ",") + "]"
+		for order, files := range map[string][]string{
+			"certipy first": slices.Concat([]string{"c", f.text(), "l", ldap}, tt.other),
+			"certipy last":  slices.Concat(tt.other, []string{"l", ldap, "c", f.text()}),
+		} {
+			g := graphOf(t, collect(t, files...))
+			var nodes []string
+			meets := false
+			for i, o := range g.nodes {
+				if name := strings.TrimSuffix(o.Name, "@CORP.EXAMPLE"); name != "HELPDESK" && name != "HD-OLD" {
+					continue
+				}
+				nodes = append(nodes, o.ID)
+				for _, e := range g.edges[g.out[i]:g.out[i+1]] {
+					meets = meets || e.kind == EdgeESC1 && graphReaches(g, bhSID+"-1101", o.ID)
+				}
+			}
+			slices.Sort(nodes)
+			if !slices.Equal(nodes, tt.nodes) || meets != tt.meets {
+				t.Errorf("%s, %s: nodes %q, together %v", tt.name, order, nodes, meets)
+			}
+		}
+	}
+
+	// A built-in group is known by its name. What it is must not get lost.
+	users := "[" + object("group", "CN=Domain Users,CN=Users,DC=corp,DC=example", member+`,"sAMAccountName":["Domain Users"]`) + "," +
+		object("group", "CN=Users,CN=Builtin,DC=corp,DC=example", member+`,"sAMAccountName":["Users"]`) + "," +
+		object("group", "CN=Everyone,"+groups, member+`,"sAMAccountName":["Everyone"]`) + "," + alice + "]"
+	f := newCertipyFile()
+	rightsOfCA(f.cas[0])["2"] = []string{`CORP.EXAMPLE\Everyone`, `CORP.EXAMPLE\Users`}
+	for _, files := range [][]string{{"c", f.text(), "l", users}, {"l", users, "c", f.text()}} {
+		g := graphOf(t, collect(t, files...))
+		if !graphReaches(g, bhSID+"-1101", `NAME:CORP.EXAMPLE\DOMAIN USERS`) || !graphReaches(g, `NAME:CORP.EXAMPLE\DOMAIN USERS`, "CORP.EXAMPLE-S-1-5-11") {
+			t.Error("the member of Domain Users is not one of the group that has its name")
+		}
+		if _, ok := g.index["DN:CN=DOMAIN USERS,CN=USERS,DC=CORP,DC=EXAMPLE"]; ok {
+			t.Error("Domain Users are there twice")
+		}
+		if _, ok := g.index["DN:CN=USERS,CN=BUILTIN,DC=CORP,DC=EXAMPLE"]; ok {
+			t.Error("Users are there twice")
+		}
+		if _, ok := g.index["DN:CN=EVERYONE,OU=GROUPS,DC=CORP,DC=EXAMPLE"]; !ok || graphReaches(g, "DN:CN=EVERYONE,OU=GROUPS,DC=CORP,DC=EXAMPLE", "CORP.EXAMPLE-S-1-1-0") {
+			t.Error("a group that somebody named Everyone is taken for the real one")
+		}
+	}
+
+	// Another export has the group with its SID, by the name that it has in another language.
+	german := bloodhoundFile(`{"type":"groups","version":6}`, `{"ObjectIdentifier":"`+bhSID+`-513","Properties":{"name":"DOM\u00c4NEN-BENUTZER@CORP.EXAMPLE","domain":"CORP.EXAMPLE"}}`)
+	for _, files := range [][]string{{"g", german, "l", users}, {"l", users, "g", german}} {
+		if g := graphOf(t, collect(t, files...)); !graphReaches(g, bhSID+"-1101", bhSID+"-513") {
+			t.Error("the member of Domain Users is not one of the group that has its SID")
+		}
+	}
+
+	// A computer without a SID, and a scan of the host.
+	computer := "[" + object("computer", "CN=FILES01,OU=Hosts,DC=corp,DC=example", `"sAMAccountName":["FILES01$"],"dNSHostName":["files01.corp.example"],"IPv4":["10.0.0.21"]`) + "]"
+	for _, scan := range []string{signingTestLine, "10.0.0.21\n", "files01.corp.example\n"} {
+		for _, first := range []bool{true, false} {
+			c := NewCollector(Limits{})
+			read := func(ldap bool) {
+				var err error
+				if ldap {
+					_, err = c.Read(t.Context(), "l", strings.NewReader(computer))
+				} else if scan == signingTestLine {
+					_, err = c.Read(t.Context(), "s", strings.NewReader(scan))
+				} else {
+					_, err = c.ReadUnsigned(t.Context(), "s", strings.NewReader(scan))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			read(first)
+			read(!first)
+			g := graphOf(t, c)
+			hosts := 0
+			for _, o := range g.nodes {
+				if o.Kind == KindComputer {
+					hosts++
+				}
+			}
+			if i, ok := g.index["DN:CN=FILES01,OU=HOSTS,DC=CORP,DC=EXAMPLE"]; !ok || hosts != 1 || g.nodes[i].is(FlagSMBSigning) != no {
+				t.Errorf("%.30q, the directory first %v: %d hosts", scan, first, hosts)
+			}
+		}
+	}
+}
+
+const signingTestLine = "SMB 10.0.0.21 445 FILES01 [*] Windows (name:FILES01) (domain:corp.example) (signing:False)\n"
+
+// A group that one export has by its name and another one by its SID is two nodes that are
+// members of each other. That does not show who is in the group.
+func TestPKIAgentsInAGroupOfTwoNames(t *testing.T) {
+	const edge, users, computers = " > CORP.EXAMPLE | WEB | ", `CORP.EXAMPLE\Domain Users`, `CORP.EXAMPLE\Domain Computers`
+	domain := bloodhoundFile(`{"type":"domains","version":6}`, `{"ObjectIdentifier":"`+pkiCorp+`","Properties":{"name":"CORP.EXAMPLE","domain":"CORP.EXAMPLE"},
+		"Aces":[{"PrincipalSID":"`+pkiUsers+`","PrincipalType":"Group","RightName":"GetChanges","IsInherited":false}]}`)
+	alice := bloodhoundFile(`{"type":"users","version":6}`, `{"ObjectIdentifier":"`+pkiAlice+`","PrimaryGroupSID":"`+pkiUsers+`",
+		"Properties":{"name":"ALICE@CORP.EXAMPLE","domain":"CORP.EXAMPLE","samaccountname":"alice"}}`)
+	for _, tt := range []struct {
+		name   string
+		agents string
+		second string // may enroll in a template for the logon of others
+		files  []string
+		want   []string
+	}{
+		{"no second template", users, "", []string{domain}, []string{"DOMAIN USERS" + edge + "CORP-CA"}},
+		{"one for others", `CORP.EXAMPLE\Authenticated Users`, computers, []string{domain}, []string{"DOMAIN COMPUTERS" + edge + "USER", "AUTHENTICATED USERS" + edge + "CORP-CA"}},
+		{"one for the only user", users, `CORP.EXAMPLE\alice`, []string{domain, alice}, []string{"ALICE" + edge + "USER"}},
+	} {
+		f := newCertipyFile()
+		agentFile(f, nil, f.templates[0])
+		enrollIn(f.templates[0], tt.agents)
+		if tt.second != "" {
+			enrollIn(withUser(f), tt.second)
+		}
+		vulnerableOnly(f)
+		files := []string{"certipy", f.text()}
+		for _, file := range tt.files {
+			files = append(files, "bloodhound", file)
+		}
+		got := slices.Sorted(maps.Keys(pkiEdges(t, collect(t, files...), EdgeESC3)))
+		if slices.Sort(tt.want); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// Which domain stands for the computers of a forest is not a matter of the order of the files.
+func TestPKIComputersOfAForest(t *testing.T) {
+	domain := func(sid, name, other, otherName string) string {
+		return bloodhoundFile(`{"type":"domains","version":6}`, fmt.Sprintf(`{"ObjectIdentifier":%q,"Properties":{"name":%q,"domain":%q},"Trusts":[
+			{"TargetDomainSid":%q,"TargetDomainName":%q,"TrustDirection":"Bidirectional","TrustType":"ParentChild","TrustAttributes":32}]}`, sid, name, name, other, otherName))
+	}
+	f := newCertipyFile()
+	agentFile(f, nil, f.templates[0])
+	set(f.templates[0], "Certificate Name Flag", []string{"SubjectAltRequireDns"})
+	enrollIn(f.templates[0], `CORP.EXAMPLE\Authenticated Users`)
+	enrollIn(withUser(f), `CORP.EXAMPLE\Authenticated Users`)
+	for _, name := range []string{"CHILD.CORP.EXAMPLE", "WEST.EXAMPLE"} { // the second one is a tree of its own
+		corp, other := domain(pkiCorp, "CORP.EXAMPLE", pkiChild, name), domain(pkiChild, name, pkiCorp, "CORP.EXAMPLE")
+		for _, files := range [][]string{{"corp", corp, "other", other}, {"other", other, "corp", corp}} {
+			g := graphOf(t, collect(t, append(files, "certipy", f.text())...))
+			if open, ok := graphEdge(g, `NAME:CORP.EXAMPLE\DOMAIN COMPUTERS`, EdgeESC3, pkiCorp); !ok || open&OpenTrust != 0 {
+				t.Errorf("%s, %s first: the computers of CORP have %v and %v", name, files[0], open, ok)
+			}
 		}
 	}
 }

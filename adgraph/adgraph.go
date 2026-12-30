@@ -139,6 +139,7 @@ const (
 	FlagOwnerRightsControl // the entry for OWNER RIGHTS gives the owner control of the object
 	FlagNoNTLM             // the host refuses NTLM
 	FlagMoreTemplates      // the CA can publish templates that the export leaves out
+	FlagTrustsKnown        // the export shows whose accounts can log on in the domain; off when it leaves something open
 
 	flagEnd
 )
@@ -247,6 +248,11 @@ func (o *Object) answer(f Flag, v answer) {
 	}
 }
 
+// trustsKnown notes a trust of a domain, and whether the export shows whom it lets log on.
+func (o *Object) trustsKnown(shown bool) {
+	o.flag(FlagTrustsKnown, shown && o.is(FlagTrustsKnown) != no)
+}
+
 func (o *Object) number(key string, value int) {
 	if o.Numbers == nil {
 		o.Numbers = map[string]int{}
@@ -312,6 +318,11 @@ const (
 	RelWritePKINameFlag
 	RelWritePKIEnrollmentFlag
 	RelWriteUnclear // certipy 5 cannot tell a write right on the template from a harmless entry
+	// Enroll, ManageCA and ManageCertificates, but from the object of a CA in the directory.
+	// They count while no export has the permissions of the CA itself: see link.
+	RelDirectoryEnroll
+	RelDirectoryManageCA
+	RelDirectoryManageCertificates
 	RelManageCA
 	RelManageCertificates
 	// Settings.
@@ -343,7 +354,8 @@ var relNames = [relCount]string{
 	"ForceChangePassword", "AddMember", "AddSelf", "WriteSPN", "AddKeyCredentialLink", "AddAllowedToAct",
 	"WriteAccountRestrictions", "ReadLAPSPassword", "ReadGMSAPassword", "GetChanges", "GetChangesAll",
 	"GetChangesInFilteredSet", "WriteGPLink", "WriteAltSecurityIdentities", "WritePublicInformation", "Enroll",
-	"WritePKINameFlag", "WritePKIEnrollmentFlag", "WriteUnclear", "ManageCA", "ManageCertificates",
+	"WritePKINameFlag", "WritePKIEnrollmentFlag", "WriteUnclear",
+	"DirectoryEnroll", "DirectoryManageCA", "DirectoryManageCertificates", "ManageCA", "ManageCertificates",
 	"AllowedToDelegate", "AllowedToAct", "SIDHistory", "ServiceAccount", "LocalAdmin", "RemoteDesktop", "DCOM",
 	"PSRemote", "Session", "Contains", "Linked", "LinkedEnforced", "Publishes", "HostsCA", "GroupLink", "Trust",
 	"ForestTrust", "SameForest", "UnfilteredSIDs", "ForwardTickets",
@@ -357,7 +369,7 @@ func (r Rel) right() bool { return r >= RelGenericAll && r <= RelManageCertifica
 // relByName gives the right of a permission entry, as the collectors name it.
 func relByName(name string) (Rel, bool) {
 	for r := RelGenericAll; r <= RelManageCertificates; r++ {
-		if r != RelWriteUnclear && strings.EqualFold(relNames[r], name) {
+		if !(r >= RelWriteUnclear && r <= RelDirectoryManageCertificates) && strings.EqualFold(relNames[r], name) {
 			return r, true
 		}
 	}

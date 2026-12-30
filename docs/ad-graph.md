@@ -20,7 +20,8 @@ controller nor to anything else, and they collect nothing themselves.
 - `content` is the text of one small export (up to 1 MiB) instead of a file.
 - `unsigned_hosts` is a file with hosts that do not require SMB signing, one on
   each line. Such a list does not say what it is, so it has its own field. When a
-  line is no host, such as a user name with a password, nothing of the file is kept.
+  line is no host, such as a user name with a password, or too long for one, nothing of
+  the file is kept.
 - `target_host` is a host in the declared scope that the coverage cells are for,
   such as the address of a domain controller. It is checked before a file is
   opened, and one outside of the scope is refused.
@@ -203,6 +204,9 @@ Some kinds are always conditional, because no export shows what else they need:
 ESC10 covers the mapping of client certificates over TLS. ESC9, ESC10 and ESC16
 also need a right to change another account, which only BloodHound exports.
 
+Who may enroll at an authority and who manages it is what the authority itself says.
+Its object in the directory counts only while no export has that.
+
 ## How ways are ranked
 
 Each edge has a weight, and the lightest ways come first. A direct permission is
@@ -241,6 +245,13 @@ newest summary has no lead.
 - An SID in the history of an account is a conditional way over a trust between two
   forests, also over one that is known to filter SIDs. Over one that is known not to
   filter them it is a complete way. With a RID below 1000 it is no way over either.
+- `Everyone` and `Authenticated Users` hold the accounts of their own forest and of
+  the domains that it trusts. When the exports do not show whether there is such a
+  trust, what needs one is conditional; when they list the trusts and it is not among
+  them, there is no way. A domain that can belong to a trusted forest, because the
+  exports do not show the domains of that forest, stays conditional too.
+- An object without a SID is matched with those of other exports by its name. When two
+  have the same name, neither is taken for the other.
 - certipy names groups without their SID. The built-in groups are recognized in
   English, and in German, French or Spanish when the file has both Domain Admins and
   Enterprise Admins in that language. In other languages read a BloodHound export or

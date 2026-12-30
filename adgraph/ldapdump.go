@@ -326,17 +326,27 @@ func (e *ldapEntry) account(kind Kind) *Object {
 	for v := range e.values("msds-allowedtodelegateto") {
 		e.c.relate(e.id, RelAllowedToDelegate, hostID(hostOfSPN(textOfValue(v)), e.domain))
 	}
-	e.allowed("msds-allowedtoactonbehalfofotheridentity", RelAllowedToAct)
+	e.allowed("msds-allowedtoactonbehalfofotheridentity", dsControlAccess, RelAllowedToAct)
 	return o
 }
 
-// allowed relates everyone whom the security descriptor in an attribute allows something.
-func (e *ldapEntry) allowed(attribute string, rel Rel) {
+// Rights in the mask of an entry. A generic one stands for several others.
+const (
+	dsReadProperty  = 0x10  // a domain controller asks for it before it gives the password of a managed account
+	dsControlAccess = 0x100 // and for this one before an account may act for users
+	genericAll      = 0x10000000
+	genericRead     = 0x80000000
+)
+
+const onlyInherited = 0x8 // in the flags of an entry: it is for the objects below, not for this one
+
+// allowed relates everyone whom the security descriptor in an attribute allows this right.
+func (e *ldapEntry) allowed(attribute string, right uint32, rel Rel) {
 	value := e.first(attribute)
 	if value == nil {
 		return
 	}
-	sids, ok := allowedSIDs(bytesOfValue(value))
+	sids, ok := allowedSIDs(bytesOfValue(value), right)
 	if !ok {
 		e.c.leave(leftDescriptor)
 	}
@@ -363,7 +373,7 @@ func (e *ldapEntry) managedAccount() bool {
 	}
 	e.setBits(o, "useraccountcontrol", uacUser)
 	o.flag(FlagManagedPassword, true)
-	e.allowed("msds-groupmsamembership", RelReadGMSAPassword)
+	e.allowed("msds-groupmsamembership", dsReadProperty, RelReadGMSAPassword)
 	return true
 }
 
@@ -430,20 +440,26 @@ const (
 func (e *ldapEntry) trust() bool {
 	name := domainName(cmp.Or(e.text("trustpartner"), e.text("name")))
 	here, partner := domainID(e.domain), cmp.Or(sidID(e.sid("securityidentifier"), ""), domainID(name))
-	if here == "" || partner == "" {
+	if here == "" {
+		return false
+	}
+	dumped := e.c.object(here, KindDomain)
+	if partner == "" {
+		dumped.trustsKnown(false)
 		return false
 	}
 	o := e.c.object(partner, KindDomain)
 	o.Domain = cmp.Or(name, o.Domain)
 	o.Name = o.Domain
 
-	direction, _ := e.number("trustdirection")
+	direction, shown := e.number("trustdirection")
 	attributes, known := e.number("trustattributes")
 	kind, _ := e.number("trusttype")
 	rel := RelTrust
 	if attributes&trustForest != 0 {
 		rel = RelForestTrust
 	}
+	dumped.trustsKnown(name != "" && shown && !(direction&trustOutbound != 0 && attributes&trustSelective != 0))
 	if direction&trustInbound != 0 {
 		e.c.relate(here, rel, partner)
 	}
@@ -525,10 +541,10 @@ func sidOfBytes(b []byte) string {
 	return sid
 }
 
-// allowedSIDs gives everyone with an allow entry and no deny entry in the DACL of a
-// self-relative security descriptor. It reports false when the descriptor is damaged or has no
-// DACL, because then it cannot be judged.
-func allowedSIDs(b []byte) (allowed []string, ok bool) {
+// allowedSIDs gives everyone with an entry that allows the right, and none before it that denies
+// it, in the DACL of a self-relative security descriptor: the first entry decides. It reports
+// false when the descriptor is damaged or has no DACL, because then it cannot be judged.
+func allowedSIDs(b []byte, right uint32) (allowed []string, ok bool) {
 	if len(b) < 20 || b[0] != 1 {
 		return nil, false
 	}
@@ -540,6 +556,10 @@ func allowedSIDs(b []byte) (allowed []string, ok bool) {
 	size, count := int(binary.LittleEndian.Uint16(acl[2:])), int(binary.LittleEndian.Uint16(acl[4:]))
 	if size < 8 || size > len(acl) {
 		return nil, false
+	}
+	right |= genericAll
+	if right&dsReadProperty != 0 {
+		right |= genericRead
 	}
 	rest := acl[8:size]
 	denied := map[string]bool{}
@@ -556,11 +576,15 @@ func allowedSIDs(b []byte) (allowed []string, ok bool) {
 			if sid == "" {
 				return nil, false
 			}
-			if denied[sid] = denied[sid] || kind == 1; kind == 0 {
+			covers := binary.LittleEndian.Uint32(rest[4:])&right != 0 && rest[1]&onlyInherited == 0
+			switch {
+			case covers && kind == 1:
+				denied[sid] = true
+			case covers && !denied[sid] && !denied[sidEveryone] && !denied[sidAuthenticatedUsers]:
 				allowed = append(allowed, sid)
 			}
 		}
 		rest = rest[length:]
 	}
-	return slices.DeleteFunc(allowed, func(sid string) bool { return denied[sid] }), true
+	return allowed, true
 }

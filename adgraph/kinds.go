@@ -69,7 +69,8 @@ const (
 	OpenMachine
 	OpenKeyTrust
 	OpenForeignSID
-	openCount = 24
+	OpenTrust
+	openCount = 25
 )
 
 var openTexts = [openCount]string{
@@ -97,6 +98,7 @@ var openTexts = [openCount]string{
 	"only accounts with a DNS name can enroll in the template, and the export does not show whether the principal is a computer or has computers as members",
 	"it needs a domain controller of version 2016 or later that has a certificate, and the export does not show that",
 	"between forests the SIDs of built-in groups such as Domain Admins are filtered, so it needs another account or group that controls this domain",
+	"it needs accounts of one domain to be let in by another one, and the export does not show whether that domain trusts theirs",
 }
 
 // Texts gives one sentence for each open point.

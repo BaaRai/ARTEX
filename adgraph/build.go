@@ -135,16 +135,22 @@ func (b *builder) replication() {
 			continue
 		}
 		some := b.circle(changes)
-		for _, p := range b.both(some, b.holders(i, RelGetChangesAll)) {
-			b.add(p, i, EdgeDCSync, 0)
+		sure, maybe := b.both(some, b.holders(i, RelGetChangesAll))
+		for _, c := range []change{{sure, 0}, {maybe, OpenTrust}} {
+			for _, p := range c.who {
+				b.add(p, i, EdgeDCSync, c.open)
+			}
 		}
 		hosts := managed[o.Domain]
-		for _, p := range b.both(some, b.holders(i, RelGetChangesInFilteredSet)) {
-			if !b.spend(len(hosts)) || b.full[fullEdges] {
-				break
-			}
-			for _, host := range hosts {
-				b.add(p, host, EdgeSyncLAPSPassword, 0)
+		sure, maybe = b.both(some, b.holders(i, RelGetChangesInFilteredSet))
+		for _, c := range []change{{sure, 0}, {maybe, OpenTrust}} {
+			for _, p := range c.who {
+				if !b.spend(len(hosts)) || b.full[fullEdges] {
+					break
+				}
+				for _, host := range hosts {
+					b.add(p, host, EdgeSyncLAPSPassword, c.open)
+				}
 			}
 		}
 	}

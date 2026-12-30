@@ -19,9 +19,12 @@ type bloodhound struct {
 	typ   string // meta.type, when it is one that is known
 	old   bool   // version 3 or older
 	pairs int    // that settings of policies gave so far
+	// What the collector looked for, as bits. Not every collector says it.
+	methods int
 
 	later     []json.RawMessage // records without a type, until meta names it
 	laterSize int64
+	alone     []*Object // domains with an empty list of trusts
 }
 
 // bhKinds are the types of files that are read.
@@ -56,6 +59,8 @@ const (
 	bhSIDExtension    = "1.3.6.1.4.1.311.25.2"
 )
 
+const bhMethodTrusts = 0x20 // in meta.methods
+
 func (b *bloodhound) meta(j *jsonReader) error {
 	raw, err := j.record()
 	if err != nil {
@@ -67,6 +72,7 @@ func (b *bloodhound) meta(j *jsonReader) error {
 		b.typ, b.src.Kind = typ, typ
 	}
 	version, _ := meta.number("version")
+	b.methods, _ = meta.number("methods")
 	b.old = version > 0 && version < 4
 	if b.typ == "" || b.refused() != nil {
 		return nil
@@ -102,6 +108,11 @@ func (b *bloodhound) finish() error {
 	}
 	if b.src.Kind == "" {
 		return inputError("it looks like a BloodHound file, but neither its type nor any of its records is known")
+	}
+	if b.methods&bhMethodTrusts != 0 { // otherwise the list is empty also when there are some
+		for _, o := range b.alone {
+			o.trustsKnown(true)
+		}
 	}
 	return nil
 }
@@ -207,7 +218,7 @@ func (b *bloodhound) record(raw json.RawMessage) {
 	p.setFlag(o, "doesanyacegrantownerrights", FlagOwnerRights)
 	p.setFlag(o, "doesanyinheritedacegrantownerrights", FlagOwnerRightsInherited)
 
-	keep := func(Rel) bool { return true }
+	take := func(right Rel) (Rel, bool) { return right, true }
 	switch kind {
 	case KindUser:
 		b.account(o, rec, p)
@@ -228,8 +239,10 @@ func (b *bloodhound) record(raw json.RawMessage) {
 	case KindTemplate:
 		bhTemplate(o, p)
 	case KindCA:
-		if b.authority(o, rec, p) {
-			keep = func(right Rel) bool { return !bhCARight(right) }
+		asked := b.authority(o, rec, p)
+		take = func(right Rel) (Rel, bool) {
+			entry := bhCARights[right]
+			return cmp.Or(entry, right), entry == 0 || !asked
 		}
 	case KindRootCA, KindAIACA:
 		o.list(listThumbprints, p.text("certthumbprint"))
@@ -243,7 +256,7 @@ func (b *bloodhound) record(raw json.RawMessage) {
 		}
 	}
 	b.place(o, rec)
-	b.rights(o, rec["Aces"], keep)
+	b.rights(o, rec["Aces"], take)
 }
 
 func bhSet(field *string, value string) {
@@ -310,9 +323,9 @@ func bhCollected(raw json.RawMessage) props {
 	return p
 }
 
-// rights reads permission entries and takes those that keep wants. An entry for OWNER RIGHTS
-// limits the owner to what it grants, so the owner holds just that.
-func (b *bloodhound) rights(o *Object, list json.RawMessage, keep func(Rel) bool) {
+// rights reads permission entries; take says which ones count, and as what. An entry for OWNER
+// RIGHTS limits the owner to what it grants, so the owner holds just that.
+func (b *bloodhound) rights(o *Object, list json.RawMessage, take func(Rel) (Rel, bool)) {
 	owner := ""
 	var granted [relCount]bool // to OWNER RIGHTS
 	b.each(list, func(ace props) {
@@ -320,7 +333,7 @@ func (b *bloodhound) rights(o *Object, list json.RawMessage, keep func(Rel) bool
 		inherited := ace.truth("IsInherited") == yes
 		right, ok := relByName(ace.text("RightName"))
 		if role(principal) == sidOwnerRights || ace.truth("IsPermissionForOwnerRightsSid") == yes {
-			if keep(RelOwns) {
+			if _, owned := take(RelOwns); owned {
 				inherited = inherited || ace.truth("IsInheritedPermissionForOwnerRightsSid") == yes
 				o.flag(FlagOwnerRights, true)
 				o.flag(FlagOwnerRightsInherited, inherited || o.has(FlagOwnerRightsInherited))
@@ -341,7 +354,7 @@ func (b *bloodhound) rights(o *Object, list json.RawMessage, keep func(Rel) bool
 			b.c.leave(leftTierZero)
 			return
 		}
-		if keep(right) {
+		if right, ok := take(right); ok {
 			b.named(principal, bhRefKinds[strings.ToLower(ace.text("PrincipalType"))])
 			b.c.relate(principal, right, o.ID)
 			if right == RelOwns {
@@ -350,8 +363,8 @@ func (b *bloodhound) rights(o *Object, list json.RawMessage, keep func(Rel) bool
 		}
 	})
 	for right, ok := range granted {
-		if ok && owner != "" {
-			b.c.relate(owner, Rel(right), o.ID)
+		if right, taken := take(Rel(right)); ok && taken && owner != "" {
+			b.c.relate(owner, right, o.ID)
 		}
 	}
 }
@@ -546,6 +559,9 @@ func (b *bloodhound) domain(o *Object, rec, p props) {
 	if v, ok := p.number("pwdproperties"); ok {
 		o.flag(FlagReversiblePasswords, v&0x10 != 0) // DOMAIN_PASSWORD_STORE_CLEARTEXT
 	}
+	if string(bytes.Join(bytes.Fields(rec["Trusts"]), nil)) == "[]" {
+		b.alone = append(b.alone, o)
+	}
 	b.each(rec["Trusts"], func(trust props) { b.trust(o, trust) })
 }
 
@@ -555,6 +571,7 @@ func (b *bloodhound) trust(o *Object, trust props) {
 	name := domainName(trust.text("TargetDomainName"))
 	other := b.named(cmp.Or(sidID(trust.text("TargetDomainSid"), ""), domainID(name)), KindDomain)
 	if other == "" {
+		o.trustsKnown(false)
 		b.c.leave(leftBadID)
 		return
 	}
@@ -577,6 +594,8 @@ func (b *bloodhound) trust(o *Object, trust props) {
 		b.c.relate(o.ID, rel, other)
 	}
 	// 0x10 is selective authentication, which the trusting domain decides for itself.
+	known := name != "" && (trusted || trusting || oneOf("TrustDirection", "disabled", "0"))
+	o.trustsKnown(known && !(trusting && attributes&0x10 != 0))
 	if trusting && attributes&0x10 == 0 {
 		b.c.relate(other, rel, o.ID)
 	}
@@ -615,8 +634,10 @@ func bhTemplate(o *Object, p props) {
 	o.list(listPolicies, p.texts("certificatepolicy")...)
 }
 
-func bhCARight(right Rel) bool {
-	return right == RelEnroll || right == RelManageCA || right == RelManageCertificates
+// bhCARights are the rights that a CA decides on itself, and what the same entry of its object
+// in the directory counts as.
+var bhCARights = map[Rel]Rel{
+	RelEnroll: RelDirectoryEnroll, RelManageCA: RelDirectoryManageCA, RelManageCertificates: RelDirectoryManageCertificates,
 }
 
 // authority reads a CA. It reports whether the CA itself was asked for its permissions:
@@ -655,7 +676,7 @@ func (b *bloodhound) authority(o *Object, rec, p props) bool {
 		return false
 	}
 	o.flag(FlagPermissionsKnown, true)
-	b.rights(o, security, bhCARight)
+	b.rights(o, security, func(right Rel) (Rel, bool) { return right, bhCARights[right] != 0 })
 	return true
 }
 

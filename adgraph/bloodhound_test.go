@@ -925,3 +925,41 @@ func FuzzBloodhound(f *testing.F) {
 		}
 	})
 }
+
+// An empty list of trusts can also mean that the collector did not look for them.
+func TestBloodhoundTrustsThatAreKnown(t *testing.T) {
+	const external = `{"TargetDomainSid":"S-1-5-21-4000-5000-6000","TargetDomainName":"other.example","TrustDirection":"Inbound","TrustType":"External"}`
+	const selective = `{"TargetDomainSid":"S-1-5-21-4000-5000-6001","TargetDomainName":"some.example","TrustDirection":"Outbound","TrustType":"Forest","TrustAttributes":24}`
+	domain := func(methods, trusts string) string {
+		return `{"meta":{"type":"domains","version":6,"methods":` + methods + `},"data":[{"ObjectIdentifier":"` + bhSID + `","Properties":{"name":"CORP.EXAMPLE"},"Trusts":` + trusts + `}]}`
+	}
+	for _, files := range [][]string{{`[]`, `[` + selective + `]`}, {`[` + selective + `]`, `[]`}} {
+		if got := find(t, collect(t, "a", domain(`32`, files[0]), "b", domain(`32`, files[1])), bhSID).is(FlagTrustsKnown); got != no {
+			t.Errorf("%.60q: %v, want no", files, got)
+		}
+	}
+	for _, tt := range []struct {
+		methods, trusts string
+		want            answer
+	}{
+		{`0`, `[` + external + `]`, yes},
+		{`0`, `[]`, unknown},
+		{`null`, `[]`, unknown},
+		{`64`, `[]`, unknown},
+		{`96`, `[]`, yes},
+		{`64`, `[` + external + `]`, yes},
+		{`96`, `null`, unknown},
+		{`32`, `[7]`, unknown},
+		{`32`, `[{"TargetDomainSid":"S-1-5-21-4000-5000-6000","TrustDirection":"Outbound","TrustType":"External"}]`, no}, // whose accounts?
+		{`32`, `[` + external + `,` + selective + `]`, no},
+		{`32`, `[` + selective + `,` + external + `]`, no},
+	} {
+		meta := `"meta":{"type":"domains","version":6,"methods":` + tt.methods + `}`
+		data := `"data":[{"ObjectIdentifier":"` + bhSID + `","Properties":{"name":"CORP.EXAMPLE"},"Trusts":` + tt.trusts + `}]`
+		for _, text := range []string{`{` + meta + `,` + data + `}`, `{` + data + `,` + meta + `}`} {
+			if got := find(t, collect(t, "domains", text), bhSID).is(FlagTrustsKnown); got != tt.want {
+				t.Errorf("%.60s: %v, want %v", text, got, tt.want)
+			}
+		}
+	}
+}

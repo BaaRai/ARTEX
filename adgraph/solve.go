@@ -632,6 +632,12 @@ func (g *Graph) Account(name string) (id, label string, ok bool) {
 	return g.nodes[i].ID, g.nodes[i].label(), true
 }
 
+// Disabled tells whether the exports show the account with this ID as disabled.
+func (g *Graph) Disabled(id string) bool {
+	i, err := g.Find(id)
+	return err == nil && !g.nodes[i].usable()
+}
+
 // named tells whether this is a full name of o.
 func (o *Object) named(name string) bool {
 	if strings.EqualFold(name, o.Name) || strings.EqualFold(name, o.DN) || o.Kind != KindCA && strings.EqualFold(name, o.Host) {

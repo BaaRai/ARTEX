@@ -373,6 +373,9 @@ func TestPKIPairs(t *testing.T) {
 		{"everybody at the CA", []string{pkiStaff}, []string{pkiAuth}, nil, []string{"STAFF"}},
 		{"everybody at the template", []string{pkiAuth}, []string{pkiStaff}, nil, []string{"STAFF"}},
 		{"everybody at both", []string{pkiAuth}, []string{pkiAuth}, nil, []string{"AUTHENTICATED USERS"}},
+		{"everybody at both, and a group", []string{pkiAuth}, []string{pkiAuth, pkiStaff}, nil, []string{"AUTHENTICATED USERS"}},
+		{"everybody at the template, and a member of the group", []string{pkiAuth, pkiAlice}, []string{pkiStaff}, func(l *pkiLab) { member(l, pkiAlice, pkiStaff) }, []string{"STAFF"}},
+		{"everybody at the template, and in the group at the CA", []string{pkiAuth}, []string{pkiStaff}, func(l *pkiLab) { member(l, pkiAuth, pkiStaff) }, []string{"STAFF"}},
 		{"nested", []string{pkiStaff}, []string{pkiOther}, func(l *pkiLab) {
 			l.named(pkiCorp+"-1303", KindGroup, "INNER@CORP.EXAMPLE")
 			member(l, pkiCorp+"-1303", pkiStaff)
@@ -864,6 +867,15 @@ func TestPKIRenamedOnce(t *testing.T) {
 	forget(l.t, FlagSubjectUPN)
 	l.t.flag(FlagSubjectDNS, true)
 	l.expect(t, EdgeESC10, 0, "STAFF > CORP.EXAMPLE | SOUND | PKI01")
+	// The exports that name the accounts come in any order.
+	slices.Reverse(l.objects)
+	for i := range l.rels {
+		l.rels[i].from, l.rels[i].to = int32(len(l.objects)-1)-l.rels[i].from, int32(len(l.objects)-1)-l.rels[i].to
+	}
+	l.expect(t, EdgeESC10, 0, "STAFF > CORP.EXAMPLE | SOUND | PKI01")
+	l.t.flag(FlagSubjectUPN, true)
+	l.t.flag(FlagSubjectDNS, false)
+	l.expect(t, EdgeESC10, 0, "STAFF > CORP.EXAMPLE | SOUND | ALICE")
 }
 
 func TestPKIESC13(t *testing.T) {
@@ -1212,4 +1224,368 @@ func BenchmarkPKI(b *testing.B) {
 	}
 	b.ReportMetric(float64(len(base.edges)), "edges")
 	b.ReportMetric(float64(l.lim.Work-base.work), "steps")
+}
+
+// The export can leave out templates. Then the second one that an agent needs can be among them,
+// for everyone whom no template of the export serves.
+func TestPKIAgentsWithoutASecondTemplate(t *testing.T) {
+	const agent, inner = " > CORP.EXAMPLE | SOUND | ", pkiCorp + "-1303"
+	const hidden = agent + "CORP-CA"
+	member := func(l *pkiLab, from, to string) { l.relate(from, RelMember, to) }
+	third := func(l *pkiLab) { l.template(pkiThird, "THIRD").number(numSchema, 1) }
+	for _, c := range []struct {
+		name   string
+		agents []string
+		second []string
+		change func(l *pkiLab)
+		sure   []string
+		hidden []string
+	}{
+		{"no second template", []string{pkiStaff, pkiOther}, nil, nil, nil, []string{"STAFF", "OTHER"}},
+		{"one of two", []string{pkiStaff, pkiOther}, []string{pkiStaff}, nil, []string{"STAFF" + agent + "SECOND"}, []string{"OTHER"}},
+		{"both", []string{pkiStaff, pkiOther}, []string{pkiStaff, pkiOther}, nil, []string{"STAFF" + agent + "SECOND", "OTHER" + agent + "SECOND"}, nil},
+		{"both, with two templates", []string{pkiStaff, pkiOther}, []string{pkiStaff}, func(l *pkiLab) {
+			third(l)
+			l.drop(RelEnroll, pkiThird)
+			l.relate(pkiOther, RelEnroll, pkiThird)
+		}, []string{"STAFF" + agent + "SECOND", "OTHER" + agent + "THIRD"}, nil},
+		{"a member of a group that has one", []string{pkiAlice, pkiBob}, []string{pkiStaff}, func(l *pkiLab) {
+			l.named(inner, KindGroup, "INNER@CORP.EXAMPLE")
+			member(l, inner, pkiStaff)
+			member(l, pkiAlice, inner)
+		}, []string{"ALICE" + agent + "SECOND"}, []string{"BOB"}},
+		{"a member of an agent group that has one too", []string{pkiStaff, pkiAlice}, []string{pkiStaff}, func(l *pkiLab) { member(l, pkiAlice, pkiStaff) },
+			[]string{"STAFF" + agent + "SECOND"}, nil},
+		{"only one member of the group", []string{pkiStaff}, []string{pkiAlice}, func(l *pkiLab) {
+			member(l, pkiAlice, pkiStaff)
+			member(l, pkiBob, pkiStaff)
+		}, []string{"ALICE" + agent + "SECOND"}, []string{"STAFF"}},
+		{"every member of the group", []string{pkiStaff}, []string{pkiAlice, inner}, func(l *pkiLab) {
+			l.named(inner, KindGroup, "INNER@CORP.EXAMPLE")
+			member(l, inner, pkiStaff)
+			member(l, pkiAlice, pkiStaff)
+		}, []string{"ALICE" + agent + "SECOND", "INNER" + agent + "SECOND"}, nil},
+		{"every member of a group in the group", []string{pkiStaff}, []string{pkiAlice}, func(l *pkiLab) {
+			l.named(inner, KindGroup, "INNER@CORP.EXAMPLE")
+			member(l, inner, pkiStaff)
+			member(l, pkiAlice, inner)
+			l.account(pkiCorp+"-1104", KindUser, "CAROL")
+			member(l, pkiCorp+"-1104", pkiStaff)
+		}, []string{"ALICE" + agent + "SECOND"}, []string{"STAFF"}},
+		{"all users and all computers for everybody", []string{pkiAuth}, []string{pkiUsers, pkiCorp + "-515"}, nil,
+			[]string{"DOMAIN USERS" + agent + "SECOND", "DOMAIN COMPUTERS" + agent + "SECOND"}, nil},
+		{"everybody has one", []string{pkiStaff, pkiOther}, []string{pkiAuth}, nil, []string{"STAFF" + agent + "SECOND", "OTHER" + agent + "SECOND"}, nil},
+		{"the export has all", []string{pkiStaff, pkiOther}, []string{pkiStaff}, func(l *pkiLab) { l.ca.flag(FlagMoreTemplates, false) }, []string{"STAFF" + agent + "SECOND"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newPKILab()
+			l.t.flag(FlagAgentEKU, true)
+			l.t.flag(FlagLogonEKU, false)
+			l.ca.flag(FlagMoreTemplates, true)
+			l.drop(RelEnroll, pkiSound)
+			for _, id := range c.agents {
+				l.relate(id, RelEnroll, pkiSound)
+			}
+			if c.second != nil {
+				l.secondTemplate()
+				l.drop(RelEnroll, pkiSecond)
+				for _, id := range c.second {
+					l.relate(id, RelEnroll, pkiSecond)
+				}
+			}
+			if c.change != nil {
+				c.change(l)
+			}
+			want := map[string]Open{}
+			for _, edge := range c.sure {
+				want[edge] = 0
+			}
+			for _, name := range c.hidden {
+				want[name+hidden] = OpenTemplate
+			}
+			if got := pkiEdges(t, l.Collector, EdgeESC3); !maps.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Everyone and Authenticated Users of a domain hold the accounts of that domain, of its forest
+// and of the domains that it trusts, and no others.
+func TestPKIAccountsOfAnotherDomain(t *testing.T) {
+	const other, third = "S-1-5-21-7-8-9", "S-1-5-21-7-8-10"
+	const foreign, foreignAuth, foreignPCs = other + "-1301", "OTHER.EXAMPLE-" + sidAuthenticatedUsers, other + "-515"
+	const through = " > CORP.EXAMPLE | SOUND | CORP-CA"
+	knows := func(ids ...string) func(l *pkiLab) {
+		return func(l *pkiLab) {
+			for _, id := range ids {
+				l.object(id, KindDomain).flag(FlagTrustsKnown, true)
+			}
+		}
+	}
+	trust := func(from string, rel Rel, to string) func(l *pkiLab) {
+		return func(l *pkiLab) { l.relate(from, rel, to) }
+	}
+	for _, c := range []struct {
+		name   string
+		change []func(l *pkiLab)
+		there  answer // the accounts of OTHER are in Authenticated Users of CORP
+		back   answer // and the other way
+	}{
+		{"nothing known", nil, unknown, unknown},
+		{"CORP trusts OTHER", []func(l *pkiLab){trust(other, RelTrust, pkiCorp)}, yes, unknown},
+		{"CORP trusts OTHER, and that is all", []func(l *pkiLab){trust(other, RelTrust, pkiCorp), knows(pkiCorp)}, yes, no},
+		{"OTHER trusts CORP, and that is all", []func(l *pkiLab){trust(pkiCorp, RelTrust, other), knows(pkiCorp)}, no, yes},
+		{"the same, as OTHER sees it", []func(l *pkiLab){trust(pkiCorp, RelTrust, other), knows(other)}, no, yes},
+		{"both trust", []func(l *pkiLab){trust(pkiCorp, RelTrust, other), trust(other, RelTrust, pkiCorp), knows(pkiCorp)}, yes, yes},
+		{"no trust", []func(l *pkiLab){knows(pkiCorp)}, no, no},
+		{"a trust with a third domain", []func(l *pkiLab){trust(third, RelTrust, pkiCorp), knows(pkiCorp)}, no, no},
+		{"one forest", []func(l *pkiLab){trust(pkiCorp, RelSameForest, other)}, yes, yes},
+		{"one forest over a third domain", []func(l *pkiLab){trust(pkiCorp, RelSameForest, third), trust(third, RelSameForest, other), knows(pkiCorp, third, other)}, yes, yes},
+		{"a trust of the forests", []func(l *pkiLab){trust(third, RelSameForest, other), trust(third, RelForestTrust, pkiCorp), knows(pkiCorp)}, yes, no},
+		{"a trust of the forests, and OTHER can be in the other one", []func(l *pkiLab){trust(third, RelForestTrust, pkiCorp), knows(pkiCorp)}, unknown, no},
+		{"the same the other way", []func(l *pkiLab){trust(pkiCorp, RelForestTrust, third), knows(pkiCorp)}, no, unknown},
+		{"the same, and OTHER is known to be alone", []func(l *pkiLab){trust(third, RelForestTrust, pkiCorp), knows(pkiCorp, other)}, no, no},
+		{"a trust of the forests, and the other one is known", []func(l *pkiLab){trust(third, RelForestTrust, pkiCorp), knows(pkiCorp, third)}, no, no},
+		{"a trust with one domain of the forest", []func(l *pkiLab){trust(third, RelSameForest, other), trust(third, RelTrust, pkiCorp), knows(pkiCorp)}, no, no},
+		{"another domain of the forest can have the trust", []func(l *pkiLab){trust(pkiCorp, RelSameForest, third), knows(pkiCorp)}, unknown, unknown},
+		{"every domain of the forest is known", []func(l *pkiLab){trust(pkiCorp, RelSameForest, third), knows(pkiCorp, third)}, no, no},
+		{"a trust that is limited to some hosts", []func(l *pkiLab){func(l *pkiLab) { l.object(pkiCorp, KindDomain).flag(FlagTrustsKnown, false) }}, unknown, unknown},
+	} {
+		for _, group := range []string{sidEveryone, sidAuthenticatedUsers} {
+			lab := func(template, ca string) *pkiLab {
+				l := newPKILab()
+				l.named(other, KindDomain, "OTHER.EXAMPLE")
+				l.named(third, KindDomain, "THIRD.EXAMPLE")
+				l.named(foreign, KindGroup, "FOREIGN@OTHER.EXAMPLE")
+				l.named(foreignPCs, KindGroup, "FOREIGN COMPUTERS@OTHER.EXAMPLE")
+				l.drop(RelEnroll, pkiSound)
+				l.drop(RelEnroll, pkiCA)
+				l.relate(template, RelEnroll, pkiSound)
+				l.relate(ca, RelEnroll, pkiCA)
+				l.t.flag(FlagSuppliesSubject, true)
+				for _, change := range c.change {
+					change(l)
+				}
+				return l
+			}
+			corp := "CORP.EXAMPLE-" + group
+			check := func(what string, l *pkiLab, kind EdgeKind, edge string, in answer) {
+				t.Helper()
+				want := map[string]Open{}
+				switch in {
+				case yes:
+					want[edge] = 0
+				case unknown:
+					want[edge] = OpenTrust
+				}
+				if got := pkiEdges(t, l.Collector, kind); !maps.Equal(got, want) {
+					t.Errorf("%s, %s, %s: got %v, want %v", c.name, group, what, got, want)
+				}
+			}
+			check("at the CA", lab(foreign, corp), EdgeESC1, "FOREIGN"+through, c.there)
+			check("at the template", lab(corp, foreign), EdgeESC1, "FOREIGN"+through, c.there)
+
+			// A member that the domain does hold stays, whatever becomes of the group.
+			l := lab(foreign, corp)
+			l.relate(pkiAlice, RelMember, foreign)
+			l.named(other+"-1102", KindUser, "JOHN@OTHER.EXAMPLE")
+			l.relate(other+"-1102", RelMember, foreign)
+			want := map[string]Open{"ALICE" + through: 0}
+			switch c.there {
+			case yes:
+				want = map[string]Open{"FOREIGN" + through: 0}
+			case unknown:
+				want["FOREIGN"+through] = OpenTrust
+			}
+			if got := pkiEdges(t, l.Collector, EdgeESC1); !maps.Equal(got, want) {
+				t.Errorf("%s, %s, with a member: got %v, want %v", c.name, group, got, want)
+			}
+
+			// Only accounts with a DNS name: the computers of the domain that the group is of.
+			l = lab(foreignAuth, corp)
+			l.t.flag(FlagSuppliesSubject, false)
+			l.t.flag(FlagSubjectDNS, true)
+			l.t.list(listPolicies, pkiOID)
+			l.named(pkiPolicy, KindPolicy, "POLICY@CORP.EXAMPLE").list(listPolicies, pkiOID)
+			l.relate(pkiPolicy, RelGroupLink, pkiOther)
+			got := pkiEdges(t, l.Collector, EdgeESC13)
+			open, ok := got["FOREIGN COMPUTERS > OTHER | SOUND | CORP-CA"]
+			if ok != (c.there != no) || ok && (open == 0) != (c.there == yes) {
+				t.Errorf("%s, %s, computers: got %v", c.name, group, got)
+			}
+			open, ok = got["DOMAIN COMPUTERS > OTHER | SOUND | CORP-CA"]
+			if ok != (c.back != no) || ok && (open == 0) != (c.back == yes) {
+				t.Errorf("%s, %s, own computers: got %v", c.name, group, got)
+			}
+
+			// Who may change the names of an account that can enroll.
+			l = lab(corp, corp)
+			l.t.flag(FlagSuppliesSubject, false)
+			l.t.flag(FlagNoSIDExtension, true)
+			l.dc.number(numBinding, 1)
+			jane := l.named(other+"-1101", KindUser, "JANE@OTHER.EXAMPLE")
+			jane.flag(FlagEnabled, true)
+			l.relate(pkiStaff, RelGenericWrite, jane.ID)
+			check("another account", l, EdgeESC9, "STAFF > CORP.EXAMPLE | SOUND | JANE", c.there)
+		}
+	}
+}
+
+// Of two accounts that a principal may change, the one that the group holds for certain counts.
+func TestPKIRenamedAccountOfAnotherDomain(t *testing.T) {
+	for _, rid := range []string{"-1001", "-9999"} { // before and behind Bob
+		l := newPKILab()
+		l.drop(RelEnroll, pkiSound)
+		l.relate(pkiAuth, RelEnroll, pkiSound)
+		l.t.flag(FlagNoSIDExtension, true)
+		l.dc.number(numBinding, 1)
+		jane := l.named("S-1-5-21-7-8-9"+rid, KindUser, "JANE@OTHER.EXAMPLE")
+		l.relate(pkiStaff, RelGenericWrite, jane.ID)
+		l.relate(pkiStaff, RelGenericWrite, pkiBob)
+		l.expect(t, EdgeESC9, 0, "STAFF > CORP.EXAMPLE | SOUND | BOB")
+	}
+}
+
+// Rights on the template that count only together, with a group that holds everybody.
+func TestPKIRightsOfAnotherDomain(t *testing.T) {
+	const foreign = "S-1-5-21-7-8-9-1301"
+	const edge = "FOREIGN > CORP.EXAMPLE | SOUND | CORP-CA"
+	for _, c := range []struct {
+		name   string
+		rights map[string][]Rel
+	}{
+		{"permissions", map[string][]Rel{foreign: {RelWriteDacl}}},
+		{"attributes", map[string][]Rel{foreign: {RelGenericWrite}, pkiAuth: {RelEnroll}}},
+		{"names", map[string][]Rel{foreign: {RelWritePKINameFlag}, pkiAuth: {RelEnroll}}},
+		{"names and approval", map[string][]Rel{foreign: {RelWritePKINameFlag, RelEnroll}, pkiAuth: {RelWritePKIEnrollmentFlag}}},
+	} {
+		for _, known := range []bool{false, true} {
+			l := newPKILab()
+			l.t.flag(FlagApproval, c.name == "names and approval")
+			l.drop(RelEnroll, pkiCA)
+			l.relate(pkiAuth, RelEnroll, pkiCA)
+			if c.name != "permissions" {
+				l.relate(foreign, RelEnroll, pkiCA)
+			}
+			l.drop(RelEnroll, pkiSound)
+			l.named(foreign, KindGroup, "FOREIGN@OTHER.EXAMPLE")
+			for id, rights := range c.rights {
+				for _, right := range rights {
+					l.relate(id, right, pkiSound)
+				}
+			}
+			l.object(pkiCorp, KindDomain).flag(FlagTrustsKnown, known)
+			if known {
+				l.expect(t, EdgeESC4, 0)
+			} else {
+				l.expect(t, EdgeESC4, OpenTrust, edge)
+			}
+		}
+	}
+}
+
+// Of two CAs that say the same, only one can have templates that the export leaves out.
+func TestPKIAgentsOfTwoAuthorities(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		l := newPKILab()
+		l.t.flag(FlagAgentEKU, true)
+		l.t.flag(FlagLogonEKU, false)
+		l.ca.flag(FlagMoreTemplates, first)
+		second := l.secondCA()
+		second.flag(FlagMoreTemplates, !first)
+		l.relate(second.ID, RelPublishes, pkiSound)
+		name := map[bool]string{true: "CORP-CA", false: "CORP-CA2"}[first]
+		l.expect(t, EdgeESC3, OpenTemplate, "DOMAIN USERS > CORP.EXAMPLE | SOUND | "+name)
+	}
+}
+
+// Where everybody may enroll at the CA, the members of the groups at the templates are not walked.
+func TestPKIWorkWithEverybodyAtTheAuthority(t *testing.T) {
+	l := newPKILab()
+	for i := range 20_000 {
+		l.account(fmt.Sprintf("%s-%d", pkiCorp, 10_000+i), KindUser, fmt.Sprintf("USER%d", i))
+	}
+	const templates = 300
+	for i := range templates { // each with another list
+		id := fmt.Sprintf("33333333-0000-4000-8000-%012d", i)
+		l.template(id, fmt.Sprintf("TEMPLATE%d", i))
+		l.relate(fmt.Sprintf("%s-%d", pkiCorp, 10_000+i), RelEnroll, id)
+	}
+	b := l.builder(context.Background())
+	b.pki()
+	if used := l.lim.Work - b.work; used > 100*templates {
+		t.Errorf("%d steps", used)
+	}
+}
+
+// Many single agents are looked at without a walk for each.
+func TestPKIWorkWithManyAgents(t *testing.T) {
+	l := newPKILab()
+	l.t.flag(FlagAgentEKU, true)
+	l.ca.flag(FlagMoreTemplates, true)
+	l.secondTemplate()
+	l.drop(RelEnroll, pkiSecond)
+	l.relate(pkiStaff, RelEnroll, pkiSecond)
+	l.drop(RelEnroll, pkiSound)
+	const agents = 10_000
+	for i := range agents {
+		id := fmt.Sprintf("%s-%d", pkiCorp, 10_000+i)
+		l.account(id, KindUser, fmt.Sprintf("USER%d", i))
+		l.relate(id, RelEnroll, pkiSound)
+	}
+	l.relate(pkiCorp+"-10000", RelMember, pkiStaff)
+	b := l.builder(context.Background())
+	b.pki()
+	if used := l.lim.Work - b.work; used > 30*agents {
+		t.Errorf("%d steps", used)
+	}
+}
+
+// A template that serves the agents only if there is a trust does not rule out another one that
+// the export leaves out.
+func TestPKIAgentsOfAnotherDomain(t *testing.T) {
+	const foreign = "S-1-5-21-7-8-9-1301"
+	l := newPKILab()
+	l.secondTemplate()
+	l.t.flag(FlagAgentEKU, true)
+	l.t.flag(FlagLogonEKU, false)
+	l.ca.flag(FlagMoreTemplates, true)
+	l.named(foreign, KindGroup, "FOREIGN@OTHER.EXAMPLE")
+	l.relate(foreign, RelEnroll, pkiCA)
+	l.drop(RelEnroll, pkiSound)
+	l.relate(foreign, RelEnroll, pkiSound)
+	l.drop(RelEnroll, pkiSecond)
+	l.relate(pkiAuth, RelEnroll, pkiSecond)
+	want := map[string]Open{"FOREIGN > CORP.EXAMPLE | SOUND | SECOND": OpenTrust, "FOREIGN > CORP.EXAMPLE | SOUND | CORP-CA": OpenTemplate}
+	if got := pkiEdges(t, l.Collector, EdgeESC3); !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// Two groups that hold everybody are one enroller, also those of two domains of a forest.
+func TestPKIEverybodyAtBoth(t *testing.T) {
+	for _, id := range []string{"CORP.EXAMPLE-" + sidEveryone, pkiAuth, "CHILD.CORP.EXAMPLE-" + sidEveryone} {
+		l := newPKILab()
+		l.named(pkiChild, KindDomain, "CHILD.CORP.EXAMPLE")
+		l.relate(pkiCorp, RelSameForest, pkiChild)
+		l.t.flag(FlagSuppliesSubject, true)
+		l.drop(RelEnroll, pkiSound)
+		l.relate(pkiAuth, RelEnroll, pkiSound)
+		l.drop(RelEnroll, pkiCA)
+		l.relate(id, RelEnroll, pkiCA)
+		l.expect(t, EdgeESC1, 0, "AUTHENTICATED USERS > CORP.EXAMPLE | SOUND | CORP-CA")
+	}
+
+	// Those of two forests are not, so a group that is named next to one of them stays.
+	l := newPKILab()
+	l.named("S-1-5-21-7-8-9", KindDomain, "OTHER.EXAMPLE")
+	l.object(pkiCorp, KindDomain).flag(FlagTrustsKnown, true)
+	l.t.flag(FlagSuppliesSubject, true)
+	l.drop(RelEnroll, pkiSound)
+	l.relate(pkiAuth, RelEnroll, pkiSound)
+	l.drop(RelEnroll, pkiCA)
+	l.relate("OTHER.EXAMPLE-"+sidAuthenticatedUsers, RelEnroll, pkiCA)
+	l.relate(pkiStaff, RelEnroll, pkiCA)
+	l.expect(t, EdgeESC1, 0, "STAFF > CORP.EXAMPLE | SOUND | CORP-CA")
 }

@@ -68,7 +68,7 @@ type certificates struct {
 	renames []offer            // with the names of the account in the certificate
 }
 
-type common struct{ top, others, both []int32 }
+type common struct{ top, others, sure, maybe []int32 }
 
 // renamer may change the names of an account.
 type renamer struct {
@@ -114,9 +114,14 @@ func (b *builder) pki() {
 		for _, change := range changes {
 			needs := ca.enroll
 			needs.open |= change.open
-			p.grant(p.enrollers(ca, change.who), ca.domain, EdgeESC4, needs, r.to, ca.node)
+			sure, maybe := p.enrollers(ca, change.who)
+			p.grant(sure, ca.domain, EdgeESC4, needs, r.to, ca.node)
+			needs.open |= OpenTrust
+			p.grant(maybe, ca.domain, EdgeESC4, needs, r.to, ca.node)
 		}
-		p.offer(ca, r.to, p.enrollers(ca, enrollers))
+		sure, maybe := p.enrollers(ca, enrollers)
+		p.offer(ca, r.to, sure, 0)
+		p.offer(ca, r.to, maybe, OpenTrust)
 	}
 	p.onBehalf()
 	// The last ones: they can be so many that the limit of edges leaves no room for others.
@@ -235,7 +240,8 @@ func (b *builder) renamers() [][]renamer {
 		}
 	}
 	slices.SortFunc(list, func(x, y renamer) int {
-		return cmp.Or(cmp.Compare(x.from, y.from), cmp.Compare(x.to, y.to), compareBools(x.public, y.public), cmp.Compare(x.open, y.open))
+		// The first account that fits is named, so their order must not come from the order of the files.
+		return cmp.Or(cmp.Compare(x.from, y.from), cmp.Compare(b.nodes[x.to].ID, b.nodes[y.to].ID), compareBools(x.public, y.public), cmp.Compare(x.open, y.open))
 	})
 	var out [][]renamer
 	start := 0
@@ -399,27 +405,39 @@ func (p *certificates) circleOf(top []int32) *circle {
 	return c
 }
 
-// common gives who is in both lists, as a member too.
-func (p *certificates) common(top, others []int32) []int32 {
+// common gives who is in both lists, as a member too, and who is if one domain trusts another.
+func (p *certificates) common(top, others []int32) (sure, maybe []int32) {
 	if len(top) == 0 || len(others) == 0 || !p.spend(len(top)+len(others)) {
-		return nil
+		return nil, nil
 	}
 	for _, c := range p.commons {
 		if slices.Equal(c.top, top) && slices.Equal(c.others, others) {
-			return c.both
+			return c.sure, c.maybe
 		}
 	}
-	both := p.both(p.circleOf(top), others)
+	sure, maybe = p.both(p.circleOf(top), others)
 	if len(p.commons) < maxResults {
-		p.commons = append(p.commons, common{top, others, both})
+		p.commons = append(p.commons, common{top, others, sure, maybe})
 	}
-	return both
+	return sure, maybe
 }
 
-// enrollers gives who of these may also enroll at the CA.
-func (p *certificates) enrollers(ca *authority, who []int32) []int32 {
+// pairs gives who is in one list of each side.
+func (p *certificates) pairs(left, right []change) []change {
+	var out []change
+	for _, x := range left {
+		for _, y := range right {
+			sure, maybe := p.common(x.who, y.who)
+			out = append(out, change{sure, x.open | y.open}, change{maybe, x.open | y.open | OpenTrust})
+		}
+	}
+	return slices.DeleteFunc(out, func(c change) bool { return len(c.who) == 0 })
+}
+
+// enrollers gives who of these may also enroll at the CA: see common.
+func (p *certificates) enrollers(ca *authority, who []int32) (sure, maybe []int32) {
 	if !ca.shown {
-		return who
+		return who, nil
 	}
 	return p.common(ca.who, who)
 }
@@ -427,40 +445,41 @@ func (p *certificates) enrollers(ca *authority, who []int32) []int32 {
 // changes gives who can turn a template into one for the logon as any account.
 func (p *certificates) changes(i int32) []change {
 	out := append(p.owners(i), change{p.holders(i, RelWriteUnclear), OpenTemplate})
-	attributes, names, approvals := p.holders(i, RelGenericWrite), p.holders(i, RelWritePKINameFlag), p.holders(i, RelWritePKIEnrollmentFlag)
-	if len(attributes)+len(names)+len(approvals) == 0 {
-		return out
-	}
 	// Who writes only attributes also has to be allowed to enroll, maybe through another group.
 	enrollers := p.holders(i, templateEnrollment...)
-	out = append(out, change{p.common(enrollers, attributes), 0})
-	names, approvals = p.common(enrollers, names), p.common(enrollers, approvals)
+	enroll := func(right Rel) []change { return p.pairs([]change{{enrollers, 0}}, []change{{p.holders(i, right), 0}}) }
+	out = append(out, enroll(RelGenericWrite)...)
+	names, approvals := enroll(RelWritePKINameFlag), enroll(RelWritePKIEnrollmentFlag)
+	if len(names)+len(approvals) == 0 {
+		return out
+	}
 	t := p.nodes[i]
 	needs := terms{}.with(all(t.unsigned(), t.is(FlagLogonEKU)), OpenTemplate)
 	for _, way := range []struct {
-		who []int32
+		who []change
 		terms
 	}{
 		{names, needs.with(-t.is(FlagApproval), OpenTemplate)},
 		{approvals, needs.with(t.is(FlagSuppliesSubject), OpenTemplate)},
+		{p.pairs(names, approvals), needs},
 	} {
-		if !way.failed {
-			out = append(out, change{way.who, way.open})
+		for _, c := range way.who {
+			if !way.failed {
+				out = append(out, change{c.who, c.open | way.open})
+			}
 		}
-	}
-	if !needs.failed {
-		out = append(out, change{p.common(names, approvals), needs.open})
 	}
 	return out
 }
 
-// offer adds the edges of who may enroll in a template.
-func (p *certificates) offer(ca *authority, template int32, who []int32) {
+// offer adds the edges of who may enroll in a template, which leaves this point open.
+func (p *certificates) offer(ca *authority, template int32, who []int32, open Open) {
 	if len(who) == 0 {
 		return
 	}
 	t := p.nodes[template]
 	o := offer{ca, template, who, ca.enroll}
+	o.needs.open |= open
 	supplies := t.is(FlagSuppliesSubject)
 	target := o // for requests on behalf of others: it needs no DNS name of who requests
 	target.needs = o.needs.with(all(t.is(FlagLogonEKU), -t.is(FlagApproval)), OpenTemplate).
@@ -531,15 +550,15 @@ func (p *certificates) uses(o offer) {
 }
 
 // another adds an offer for the rules that do not name the CA. The offers of a template
-// follow each other, and those of most CAs say the same.
+// follow each other, at most two for each CA, and those of most CAs say the same.
 func another(list []offer, o offer) []offer {
 	if o.needs.failed {
 		return list
 	}
-	if len(list) > 0 {
-		last := list[len(list)-1]
+	for _, last := range list[max(0, len(list)-2):] {
 		if last.template == o.template && last.needs == o.needs && last.ca.domain == o.ca.domain &&
-			last.ca.is(FlagNoSIDExtensionCA) == o.ca.is(FlagNoSIDExtensionCA) && slices.Equal(last.who, o.who) {
+			last.ca.is(FlagNoSIDExtensionCA) == o.ca.is(FlagNoSIDExtensionCA) && last.ca.has(FlagMoreTemplates) == o.ca.has(FlagMoreTemplates) &&
+			slices.Equal(last.who, o.who) {
 			return list
 		}
 	}
@@ -555,8 +574,12 @@ func (p *certificates) machines(who []int32, forest string) []int32 {
 		switch r := role(o.ID); {
 		case o.Kind == KindComputer, o.has(FlagManagedPassword), r == ridDomainComputers, r == ridDomainControllers, r == ridReadOnlyDCs:
 			out = append(out, i)
-		case r == sidEveryone, r == sidAuthenticatedUsers:
-			out = append(out, p.allComputers(forest)...)
+		case p.isEveryone(i):
+			if from := cmp.Or(p.forest(o.Domain), forest); from == forest || p.letsAll[[2]string{from, forest}] {
+				out = append(out, p.allComputers(from)...)
+			} else if i := p.special(ridDomainComputers, o.Domain); i >= 0 { // not those of its whole forest
+				out = append(out, i)
+			}
 		default:
 			return true
 		}
@@ -656,8 +679,14 @@ func (p *certificates) renamed(o offer) {
 			if p.nodes[r.to].Kind == KindComputer && !r.public {
 				fits = anyOf(upn, dns)
 			}
-			if (fits > best || fits == best && fits != no && r.open < account.open) && enrollers.contains(r.to) {
-				best, account = fits, r
+			if fits > best || fits == best && fits != no && r.open < account.open {
+				in := p.contains(enrollers, r.to)
+				if in == unknown {
+					r.open |= OpenTrust
+				}
+				if in != no && (fits > best || r.open < account.open) {
+					best, account = fits, r
+				}
 			}
 			if best == yes && account.open == 0 || n == len(accounts)-1 {
 				p.spend(n + 1)
@@ -680,16 +709,24 @@ func (p *certificates) renamed(o offer) {
 func (p *certificates) onBehalf() {
 	for _, a := range p.agents {
 		hidden := a.ca.has(FlagMoreTemplates) // the second one can be among those that the export leaves out
+		var served []int32
 		for _, target := range p.targets[a.ca.forest] {
 			if p.halted() || !p.spend(1) {
 				return
 			}
-			who := p.common(a.who, target.who)
-			hidden = hidden && len(who) == 0
-			p.grant(who, target.ca.domain, EdgeESC3, terms{open: a.needs.open | target.needs.open}, a.template, target.template)
+			who, maybe := p.common(a.who, target.who)
+			needs := terms{open: a.needs.open | target.needs.open}
+			p.grant(who, target.ca.domain, EdgeESC3, needs, a.template, target.template)
+			needs.open |= OpenTrust
+			p.grant(maybe, target.ca.domain, EdgeESC3, needs, a.template, target.template)
+			if hidden && target.needs.open&OpenTrust == 0 { // else maybe none of them is served
+				served = append(served, who...)
+			}
 		}
 		if hidden {
-			p.grant(a.who, a.ca.domain, EdgeESC3, terms{open: a.needs.open | OpenTemplate | a.ca.agentLimits()}, a.template, a.ca.node)
+			c := p.circleOf(served)
+			rest := slices.DeleteFunc(slices.Clone(a.who), func(i int32) bool { return p.covers(c, i) })
+			p.grant(rest, a.ca.domain, EdgeESC3, terms{open: a.needs.open | OpenTemplate | a.ca.agentLimits()}, a.template, a.ca.node)
 		}
 	}
 }
