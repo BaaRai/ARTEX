@@ -40,6 +40,29 @@ type TaskBrief struct {
 
 const taskBriefRecentCap = 5
 
+// briefLeaseStatus reads the guard's current host leases (empty when the
+// guard is off/unavailable). Split out so a cached brief can refresh this
+// live field instead of presenting a stale holder/heartbeat as current.
+func (t *ToolSet) briefLeaseStatus(ctx context.Context) []intercept.LeaseStatus {
+	sg := t.statefulGuard
+	if sg == nil {
+		sg = intercept.StatefulGuardFromContext(ctx)
+	}
+	taskIDStr := ""
+	if t.taskID > 0 {
+		taskIDStr = strconv.FormatInt(t.taskID, 10)
+	}
+	if actor, ok := intercept.StatefulActorFromContext(ctx); ok && actor.TaskID != "" {
+		taskIDStr = actor.TaskID
+	}
+	if intercept.StatefulGuardEnabled() && sg != nil && taskIDStr != "" {
+		if leases := sg.LeaseStatuses(taskIDStr, ""); leases != nil {
+			return leases
+		}
+	}
+	return []intercept.LeaseStatus{}
+}
+
 func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 	brief := TaskBrief{
 		ActiveGoals:           []map[string]any{},
@@ -54,20 +77,7 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 		ReconCovered:          t.reconCovered(ctx),
 	}
 
-	sg := t.statefulGuard
-	if sg == nil {
-		sg = intercept.StatefulGuardFromContext(ctx)
-	}
-	taskIDStr := ""
-	if t.taskID > 0 {
-		taskIDStr = strconv.FormatInt(t.taskID, 10)
-	}
-	if actor, ok := intercept.StatefulActorFromContext(ctx); ok && actor.TaskID != "" {
-		taskIDStr = actor.TaskID
-	}
-	if intercept.StatefulGuardEnabled() && sg != nil && taskIDStr != "" {
-		brief.LeaseStatus = sg.LeaseStatuses(taskIDStr, "")
-	}
+	brief.LeaseStatus = t.briefLeaseStatus(ctx)
 
 	if t.ts == nil {
 		return brief
@@ -241,7 +251,9 @@ func (t *ToolSet) taskBriefTool() actool.CoreTool {
 				if t.briefBurstN > taskBriefBurstMax {
 					return actool.Errorf("task_brief rate-limited: you already have the current brief (cached <15s). Do NOT call task_brief again this round; act on the brief you have (dispatch/steer/prove) or end your turn."), nil
 				}
-				return jsonResult(*t.briefCache)
+				cached := *t.briefCache
+				cached.LeaseStatus = t.briefLeaseStatus(ctx) // live field: never serve stale
+				return jsonResult(cached)
 			}
 			brief := t.taskBriefData(ctx)
 			t.briefCache = &brief

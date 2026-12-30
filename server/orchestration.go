@@ -1116,6 +1116,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedAutoGoalConstraintBindings()
 	s.seedPlannerDefaultBindings()
 	s.seedPlannerListAssetsBinding()
+	s.seedPlannerTaskBriefBinding()
 	s.seedCompanyScopeRebind()
 	s.seedWorkerReadToolsUnbind()  // list_facts/list_companies/list_worker_traces unbound from worker's defaults (one-time)
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
@@ -1589,6 +1590,33 @@ func (s *Server) seedPlannerListAssetsBinding() {
 	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"list_assets"}); err != nil {
 		log.Printf("[planner] list_assets default binding failed: %v", err)
 		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedPlannerTaskBriefBinding adds "planner" to task_brief's binding ONCE
+// (guarded by a settings flag): the tool was seeded worker-only, and SeedTool
+// is first-insert-only, so existing DBs would drop the new planner instance in
+// ToolResolve. Also refreshes the stored description (rate-limit note).
+// AddAgentToToolBinding/RefreshToolDefaults preserve the enabled flag.
+func (s *Server) seedPlannerTaskBriefBinding() {
+	const flag = "planner_task_brief_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"task_brief"}); err != nil {
+		log.Printf("[planner] task_brief default binding failed: %v", err)
+		return
+	}
+	for _, sd := range agent.BuiltinToolSeeds() {
+		if sd.Key != "task_brief" {
+			continue
+		}
+		schema, _ := json.Marshal(sd.Schema)
+		if err := s.m.pg.RefreshToolDefaults(sd.Key, sd.Desc, schema); err != nil {
+			log.Printf("[tools] refresh task_brief desc failed: %v", err)
+			return
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }
