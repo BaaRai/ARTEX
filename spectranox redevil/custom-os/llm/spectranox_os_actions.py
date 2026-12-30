@@ -2436,6 +2436,7 @@ def manage_os_packages(
     package: str = "",
     *,
     pack: str = "",
+    dry_run: bool = False,
     blocked_apps: list[str] | None = None,
     log_fn: Callable[[str, str], None] = _noop_log,
 ) -> dict[str, Any]:
@@ -2459,7 +2460,7 @@ def manage_os_packages(
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)  # type: ignore[union-attr]
                     log_fn("PKG", f"BlackArch pack: {act} {pkg}".strip())
-                    return mod.handle(act, pkg)
+                    return mod.handle(act, pkg, dry_run=dry_run)
                 except Exception as exc:
                     _detail("collection_failed", f"{cand} ({act} {pkg}): {_exc_text(exc)}")
                     return {"ok": False, "error": MSG_COLLECTION_FAILED}

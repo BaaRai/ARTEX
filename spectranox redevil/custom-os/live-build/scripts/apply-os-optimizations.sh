@@ -261,8 +261,11 @@ import sys
 HEAVY_TOOLS = {
     "ghidra": ("/usr/bin/ghidra", "Ghidra", 2.0, True),
     "burpsuite": ("/usr/bin/burpsuite", "Burp Suite", 2.0, True),
+    "burp": ("/usr/bin/burpsuite", "Burp Suite", 2.0, True),
     "zaproxy": ("/usr/bin/zaproxy", "OWASP ZAP", 1.8, True),
+    "zap": ("/usr/bin/zaproxy", "OWASP ZAP", 1.8, True),
     "msfconsole": ("/usr/bin/msfconsole", "Metasploit", 1.2, False),
+    "metasploit": ("/usr/bin/msfconsole", "Metasploit", 1.2, False),
 }
 INFO_FLAGS = {"-h", "--help", "-v", "-V", "--version", "-version"}
 
@@ -359,6 +362,14 @@ def main():
     if any(a in INFO_FLAGS for a in args):
         return subprocess.call([real_bin] + args)
 
+    # Ruby bootsnap in msfconsole scans "." recursively; if launched with cwd="/", switch to $HOME or /tmp
+    try:
+        if os.getcwd() == "/":
+            home = os.path.expanduser("~")
+            os.chdir(home if (home and home != "/" and os.path.isdir(home)) else "/tmp")
+    except Exception:
+        pass
+
     if spec:
         _path, label, need_gb, is_gui = spec
         ram_mb, tier = _read_ram_and_tier()
@@ -410,7 +421,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 EOF
 chmod 0755 "${ROOT}/usr/local/libexec/spectranox-heavy-tool"
-for htool in ghidra burpsuite zaproxy msfconsole; do
+for htool in ghidra burpsuite burp zaproxy zap msfconsole metasploit; do
   ln -sf /usr/local/libexec/spectranox-heavy-tool "${ROOT}/usr/local/bin/${htool}"
 done
 echo "  [OK] Installed spectranox-heavy-tool cgroup/low-RAM wrapper for ghidra, burpsuite, zaproxy, msfconsole"
@@ -668,6 +679,7 @@ DISABLE_UNITS=(
   sysstat-summary.timer
   lighttpd-maint.timer
   phpsessionclean.timer
+  ufw.service
 )
 
 disabled_cnt=0

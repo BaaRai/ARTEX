@@ -12700,6 +12700,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
     rsub.add_parser("off", help="Stop letting the website control this computer")
     rsub.add_parser("status", help="Is remote control on, and is this computer showing online?")
 
+    p_pack = sub.add_parser("pack", help="Search, inspect or install tools from the on-demand extra tool collection (~2,600 BlackArch tools)")
+    pksub = p_pack.add_subparsers(dest="pack_cmd", required=True)
+    pk_stats = pksub.add_parser("stats", help="Show counts of available on-demand tools")
+    pk_stats.add_argument("--json", dest="pack_json", action="store_true", help="Print JSON")
+    pk_search = pksub.add_parser("search", help="Search on-demand tools by name or keyword")
+    pk_search.add_argument("query", help="Word to search for")
+    pk_search.add_argument("--json", dest="pack_json", action="store_true", help="Print JSON")
+    pk_info = pksub.add_parser("info", help="Show details and install method for one tool")
+    pk_info.add_argument("tool", help="Tool name")
+    pk_info.add_argument("--json", dest="pack_json", action="store_true", help="Print JSON")
+    pk_inst = pksub.add_parser("install", help="Install one tool on demand")
+    pk_inst.add_argument("tool", help="Tool name")
+    pk_inst.add_argument("--dry-run", dest="pack_dry_run", action="store_true", help="Show install steps without changing the system")
+    pk_inst.add_argument("--yes", "-y", dest="auto_yes", action="store_true", help="Do not ask to confirm")
+    pk_inst.add_argument("--json", dest="pack_json", action="store_true", help="Print JSON")
+
     sub.add_parser("help", help="Show a plain list of everything Spectranox can do")
 
     return ap
@@ -12719,8 +12735,77 @@ TOOLS_OVERVIEW_LINES = [
     "Check for a newer version:   spectranox-update check   (it only checks; it never installs on its own)",
     "Open your settings (AI, licence, updates, notices):   spectranox-settings",
     "Open the conversation page:   spectranox-chat --open",
+    "Search ~2,600 extra on-demand tools:   spectranox pack search <word>   (or 'spectranox pack install <tool>')",
     "Just ask:   type any security or Linux question, or 'set wallpaper ...', 'install ...', and the AI picks the right tool.",
 ]
+
+
+def handle_pack_command(args: argparse.Namespace, gr: GuardrailEngine) -> int:
+    """`spectranox pack <stats|search|info|install>`: direct CLI access to the on-demand BlackArch pack."""
+    osa = get_os_actions()
+    if osa is None:
+        log_err("PACK", "The extra tool collection is not available on this computer.")
+        return 1
+    act = str(args.pack_cmd or "stats").strip().lower()
+    target = str(getattr(args, "query", None) or getattr(args, "tool", None) or "").strip()
+    dry_run = bool(getattr(args, "pack_dry_run", False))
+    as_json = bool(getattr(args, "pack_json", False))
+    if act == "install" and not dry_run:
+        ok, reason = gr.authorize_action(
+            "manage_packages",
+            {"action": "install", "package": target, "pack": "blackarch"},
+            initiator="user",
+            auto_yes=bool(getattr(args, "auto_yes", False)),
+        )
+        if not ok:
+            log_err("GUARDRAIL", reason)
+            return 1
+    apps_cfg = gr.policy.get("apps", {}) if isinstance(gr.policy, dict) else {}
+    res = osa.manage_os_packages(
+        action=act,
+        package=target,
+        pack="blackarch",
+        dry_run=dry_run,
+        blocked_apps=apps_cfg.get("blocked_apps") or [],
+        log_fn=(lambda *_a: None) if as_json else log_info,
+    )
+    if as_json:
+        print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
+        return 0 if res.get("ok") else 1
+    if not res.get("ok"):
+        log_err("PACK", str(res.get("error") or "That could not be done."))
+        return 1
+    if act == "stats":
+        cats = res.get("by_category") or {}
+        tot = res.get("total_blackarch_tools", res.get("total", 0))
+        inst = res.get("installable_on_debian", tot)
+        print(f"On-demand extra tool collection ({tot} cataloged tools, {inst} installable on Spectranox):")
+        for k, v in sorted(cats.items()):
+            print(f"  - {k}: {v}")
+        return 0
+    if act == "search":
+        matches = res.get("matches") or []
+        if not matches:
+            print(f"No extra tools matched '{target}'.")
+            return 0
+        for m in matches:
+            print(f"  {str(m.get('name') or ''):28} [{str(m.get('cat') or ''):18}] {str(m.get('method') or ''):12} {m.get('desc') or ''}")
+        return 0
+    if act == "info":
+        rec = res.get("info") or {}
+        print(f"Tool: {target}")
+        for field, label in (("cat", "Category"), ("method", "Install method"), ("pkg", "Package"), ("url", "Source"), ("desc", "Summary")):
+            if rec.get(field):
+                print(f"  {label}: {rec[field]}")
+        return 0
+    steps = res.get("steps") or []
+    if dry_run:
+        print(f"Dry run for '{target}' ({res.get('method') or 'pack'}):")
+        for s in steps:
+            print(f"  - {s}")
+        return 0
+    print(f"Installed '{target}' via {res.get('method') or 'pack'}.")
+    return 0
 
 
 def handle_help_overview() -> int:
@@ -12777,6 +12862,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "remote":
         return handle_remote_command(args)
+
+    if args.cmd == "pack":
+        return handle_pack_command(args, gr)
 
     if args.cmd == "help":
         return handle_help_overview()

@@ -555,6 +555,36 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
         self.assertIn("spectranox-light", iso_light)
         self.assertEqual(mod.with_light_entry("isolinux/live.cfg", iso_light), iso_light)
 
+    def test_on_demand_blackarch_pack_cli_and_os_actions(self):
+        import importlib.util
+        import json
+
+        spec = importlib.util.spec_from_file_location("sx_os_actions_pack", LLM_DIR / "spectranox_os_actions.py")
+        osa = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(osa)
+
+        st = osa.manage_os_packages("stats", pack="blackarch")
+        self.assertTrue(st.get("ok"), st)
+        self.assertGreater(int(st.get("total_blackarch_tools") or 0), 2500)
+
+        srch = osa.manage_os_packages("search", "nmap", pack="blackarch")
+        self.assertTrue(srch.get("ok"), srch)
+        self.assertGreater(len(srch.get("matches") or []), 0)
+        first_name = srch["matches"][0]["name"]
+
+        inf = osa.manage_os_packages("info", first_name, pack="blackarch")
+        self.assertTrue(inf.get("ok"), inf)
+        self.assertIn("method", inf.get("info") or {})
+
+        cli = subprocess.run(
+            [sys.executable, (LLM_DIR / "spectranox-cli.py").as_posix(), "pack", "stats", "--json"],
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        doc = json.loads(cli.stdout)
+        self.assertTrue(doc.get("ok"))
+        self.assertEqual(doc.get("total_blackarch_tools"), st.get("total_blackarch_tools"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
