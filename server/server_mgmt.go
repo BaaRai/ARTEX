@@ -2175,9 +2175,17 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Content string `json:"content"`
+		// Create asks for a new, empty file: an existing one is refused, not
+		// overwritten. Content is saved by a second request, so a failed write
+		// cannot leave a partial file that the next attempt trips over.
+		Create bool `json:"create"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if body.Create && body.Content != "" {
+		writeErr(w, 400, "create makes an empty file, save the content afterwards")
 		return
 	}
 	skillExists, cp, err := resolveSkillFile(s.skillDir, name, file)
@@ -2195,14 +2203,42 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
 	if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if err := os.WriteFile(cp.realPath, []byte(body.Content), 0o644); err != nil {
+	if body.Create {
+		err = createEmptyFile(cp.realPath, 0o644)
+	} else {
+		err = os.WriteFile(cp.realPath, []byte(body.Content), 0o644)
+	}
+	if body.Create && errors.Is(err, fs.ErrExist) {
+		writeErr(w, 409, "file already exists")
+		return
+	}
+	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// parentIsFileErr reports whether os.MkdirAll failed on a file in the path. It
+// returns ErrExist when another request creates that file at the same moment.
+func parentIsFileErr(err error) bool {
+	return isNotDirErr(err) || errors.Is(err, fs.ErrExist)
+}
+
+// createEmptyFile creates a file that must not exist yet.
+func createEmptyFile(path string, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
@@ -2237,6 +2273,10 @@ func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(cp.realPath, 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
