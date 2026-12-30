@@ -54,6 +54,7 @@ const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
+  "@/lib/finding-poc": transpile("../src/lib/finding-poc.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
@@ -252,6 +253,7 @@ const callers = {
   workspaceUpload: (b) => b.api.workspaceUpload("dir", []),
   workspaceDownload: (b) => b.api.workspaceDownload("a.txt"),
   exportFindings: (b) => b.api.exportFindings({ format: "csv", scope: "all" }),
+  downloadFindingPoC: (b) => b.api.downloadFindingPoC("1", "zip"),
   downloadFindingTrafficBody: (b) => b.api.downloadFindingTrafficBody("1", "2", "request"),
   trafficBlob: (b) => b.api.trafficBlob("abc"),
   trafficExportHAR: (b) => b.api.trafficExportHAR(),

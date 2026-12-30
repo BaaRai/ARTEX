@@ -1219,21 +1219,24 @@ func configPrefix(c string) (netip.Prefix, error) {
 	return p.Masked(), nil
 }
 
-// scopePrefixes parses scope CIDRs and IPs; ValidateExecRequest
-// (sandbox/validate.go) checks and canonicalizes entries.
+// scopePrefixes parses scope CIDRs and IPs (including optional :port suffixes);
+// ValidateExecRequest (sandbox/validate.go) checks and canonicalizes entries.
 // An IPv4-mapped prefix is read as the IPv4 range it maps, so the private-range
-// filter and the never-reachable excepts apply to it.
+// filter and the never-reachable excepts apply to it. Duplicate prefixes (for
+// example two ports on the same host) are deduplicated for NetworkPolicy blocks.
 func scopePrefixes(cidrs []string) []netip.Prefix {
 	var out []netip.Prefix
+	seen := make(map[netip.Prefix]struct{}, len(cidrs))
 	for _, c := range cidrs {
-		if p, err := netip.ParsePrefix(c); err == nil {
-			if p.Addr().Is4In6() && p.Bits() >= 96 {
-				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
-			}
-			out = append(out, p.Masked())
-		} else if a, err := netip.ParseAddr(c); err == nil {
-			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		p, _, _, err := parseScopeCIDREntry(c)
+		if err != nil {
+			continue
 		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
 	}
 	return out
 }

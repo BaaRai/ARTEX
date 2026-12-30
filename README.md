@@ -4,6 +4,8 @@
 
 # ARTEX
 
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+
 **Autonomous penetration testing that keeps its receipts.**
 
 

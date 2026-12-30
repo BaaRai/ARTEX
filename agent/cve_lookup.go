@@ -130,7 +130,18 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 				if policy == nil {
 					return nil, errors.New("sandbox cve_lookup blocked: missing task egress policy")
 				}
-				if _, err := policy.ResolveAndCheck(request.Context(), request.URL.Hostname()); err != nil {
+				reqPort := 80
+				if strings.EqualFold(request.URL.Scheme, "https") {
+					reqPort = 443
+				}
+				if ps := request.URL.Port(); ps != "" {
+					if p, perr := strconv.Atoi(ps); perr == nil && p > 0 && p <= 65535 {
+						reqPort = p
+					} else {
+						return nil, fmt.Errorf("sandbox cve_lookup blocked: invalid port %q", ps)
+					}
+				}
+				if _, err := policy.ResolveAndCheckPort(request.Context(), request.URL.Hostname(), reqPort); err != nil {
 					return nil, fmt.Errorf("sandbox cve_lookup blocked: %w", err)
 				}
 				return proxyFor(request)

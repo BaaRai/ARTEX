@@ -21,6 +21,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
 	"dnslog",
+	"oob_probe", "oob_check",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -63,6 +64,13 @@ var noTargetTools = strSet(
 	// recorded traffic
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals", "traffic_state_twin",
 )
+
+// IsNoTargetTool reports whether name is a built-in tool whose input never
+// names a network target (file, session, coordination, inspection, or platform
+// record tools).
+func IsNoTargetTool(name string) bool {
+	return noTargetTools[name]
+}
 
 // ExtractTargets returns the network targets a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.

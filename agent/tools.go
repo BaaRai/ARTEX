@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -2387,6 +2388,10 @@ func (t *ToolSet) validTaskAssetsHint() string {
 	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
 }
 
+// Match private workspace directory names in prose, including quoted paths.
+// A URL path or a longer filename such as /workspace/main.go is not the directory.
+var privateIntentWorkspace = regexp.MustCompile(`(^|[\s\x60'"([{=])/workspace/(main|i[0-9]+)(/|[.,:;!?]?($|[\s\x60'"\])}]))`)
+
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
 // Constraint: an intent may anchor only on confirmed knowledge — every parent_id must
 // be an existing fact/finding node (cannot attach to other intents/goals/hints). Leave
@@ -2396,6 +2401,9 @@ func (t *ToolSet) validTaskAssetsHint() string {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	if privateIntentWorkspace.MatchString(it.Summary) {
+		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use ../shared/<file> for shared task files or remove the private path from the worker instructions")
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {
