@@ -251,6 +251,56 @@ func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 		{"httpie quoted array length query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${#a[@]}",x==1}`, false},
 		{"parallel second expansion quoted scalar query item", `parallel http --ignore-stdin https://api.example.test/x '{q=="$QUERY",x==1}' ::: a`, false},
 		{"parallel second expansion quoted star query item", `parallel http --ignore-stdin https://api.example.test/x '{q=="$*",x==1}' ::: a`, false},
+		// A scalar replacement stays one word even when its
+		// pattern or replacement text holds $@: bash joins the
+		// positional parameters into the replacement text, and
+		// the result keeps the fixed query prefix. The same
+		// holds for the other operators whose word is a
+		// pattern, an assigned value or an error message, and
+		// for a multi-word expansion nested inside one of
+		// those words. Only a default or alternate word is
+		// returned as its own words, and an alternate word
+		// replaces a multi-word base instead of adding to it.
+		{"httpie quoted scalar replacement query item", `http --ignore-stdin https://api.example.test/x q=="${x/foo/$@}"`, false},
+		{"httpie quoted scalar replacement pattern query item", `http --ignore-stdin https://api.example.test/x q=="${x/$@/foo}"`, false},
+		{"httpie quoted scalar replacement query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${x/foo/$@}",x==1}`, false},
+		{"sudo httpie quoted scalar replacement query item", `sudo http --ignore-stdin https://api.example.test/x q=="${x/foo/$@}"`, false},
+		{"find child httpie quoted scalar replacement query item", `find . -exec http --ignore-stdin https://api.example.test/x q=="${x/foo/$@}" \;`, false},
+		{"parallel quoted httpie quoted scalar replacement query item", `parallel -q http --ignore-stdin https://api.example.test/x q=="${x/foo/$@}" ::: a`, false},
+		{"parallel second expansion quoted scalar replacement query item", `parallel http --ignore-stdin https://api.example.test/x 'q=="${x/foo/$@}"' ::: a`, false},
+		{"parallel second expansion quoted scalar replacement pattern query item", `parallel http --ignore-stdin https://api.example.test/x 'q=="${x/$@/foo}"' ::: a`, false},
+		{"httpie quoted nested default in replacement query item", `http --ignore-stdin https://api.example.test/x q=="${x/foo/${unset:-$@}}"`, false},
+		{"httpie quoted scalar replacement in default query item", `http --ignore-stdin https://api.example.test/x q=="${unset:-${x/foo/$@}}"`, false},
+		{"httpie quoted assign positional query item", `http --ignore-stdin https://api.example.test/x q=="${newvar:=$@}"`, false},
+		{"httpie quoted error positional query item", `http --ignore-stdin https://api.example.test/x q=="${x:?$@}"`, false},
+		{"httpie quoted prefix removal positional query item", `http --ignore-stdin https://api.example.test/x q=="${x#$@}"`, false},
+		{"httpie quoted suffix removal positional query item", `http --ignore-stdin https://api.example.test/x q=="${x%$@}"`, false},
+		{"httpie quoted default positional query item", `http --ignore-stdin https://api.example.test/x q=="${unset:-$@}"`, true},
+		{"httpie quoted alternate positional query item", `http --ignore-stdin https://api.example.test/x q=="${x:+$@}"`, true},
+		{"httpie quoted array alternate query item", `http --ignore-stdin https://api.example.test/x q=="${a[@]:+alt}"`, false},
+		{"httpie quoted array replacement query item", `http --ignore-stdin https://api.example.test/x q=="${a[@]/foo/bar}"`, true},
+		{"httpie quoted positional replacement query item", `http --ignore-stdin https://api.example.test/x q=="${@/foo/bar}"`, true},
+		// An unresolved indirect reference can name an array
+		// element list or the positional parameters
+		// (ref='a[@]' or ref='@'), so ${!ref} reaches the
+		// program as several words and only the first keeps
+		// the fixed query prefix. A length, the joined keys
+		// and the joined matching names stay one word.
+		{"httpie quoted indirect query item", `http --ignore-stdin https://api.example.test/x q=="${!ref}"`, true},
+		{"httpie quoted indirect query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${!ref}",x==1}`, true},
+		{"sudo httpie quoted indirect query item", `sudo http --ignore-stdin https://api.example.test/x q=="${!ref}"`, true},
+		{"find child httpie quoted indirect query item", `find . -exec http --ignore-stdin https://api.example.test/x q=="${!ref}" \;`, true},
+		{"parallel quoted httpie quoted indirect query item", `parallel -q http --ignore-stdin https://api.example.test/x q=="${!ref}" ::: a`, true},
+		{"parallel second expansion quoted indirect query item", `parallel http --ignore-stdin https://api.example.test/x 'q=="${!ref}"' ::: a`, true},
+		{"httpie quoted indirect default query item", `http --ignore-stdin https://api.example.test/x q=="${!ref:-fallback}"`, true},
+		{"httpie quoted indirect replacement query item", `http --ignore-stdin https://api.example.test/x q=="${!ref/foo/bar}"`, true},
+		{"httpie quoted indirect in default query item", `http --ignore-stdin https://api.example.test/x q=="${unset:-${!ref}}"`, true},
+		{"httpie quoted indirect alternate query item", `http --ignore-stdin https://api.example.test/x q=="${!ref:+alt}"`, false},
+		{"httpie quoted indirect length query item", `http --ignore-stdin https://api.example.test/x q=="${#ref}"`, false},
+		{"httpie quoted keys query item", `http --ignore-stdin https://api.example.test/x q=="${!a[@]}"`, true},
+		{"httpie quoted joined keys query item", `http --ignore-stdin https://api.example.test/x q=="${!a[*]}"`, false},
+		{"httpie quoted matching names query item", `http --ignore-stdin https://api.example.test/x q=="${!prefix@}"`, true},
+		{"httpie quoted joined matching names query item", `http --ignore-stdin https://api.example.test/x q=="${!prefix*}"`, false},
 		{"httpie raw built by brace group", `http {--raw,q==1} https://api.example.test/x`, true},
 		{"parallel truncated options", `parallel {-k,` + s16 + `-s} curl -s https://api.example.test/x ::: a`, true},
 		{"find truncated predicate area", `find . {-name,` + strings.Repeat("x,", 16) + `y} -exec curl -s https://api.example.test/x \;`, true},

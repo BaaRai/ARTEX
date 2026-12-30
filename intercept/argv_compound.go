@@ -482,22 +482,16 @@ func syntaxWordSplits(parts []syntax.WordPart) bool {
 
 // quotedPartsSplit reports whether the parts inside double quotes
 // hold a parameter expansion that expands to several words: $@,
-// ${a[@]}, the keys ${!a[@]} or the names ${!prefix@}, including
-// one nested in a default or replacement word. A scalar, $*,
-// ${a[*]}, one element and a length stay one word.
+// ${a[@]}, the keys ${!a[@]}, the names ${!prefix@} or an
+// unresolved indirect reference ${!ref}, which can name a[@] or
+// @. A scalar, $*, ${a[*]}, one element and a length stay one
+// word.
 func quotedPartsSplit(parts []syntax.WordPart) bool {
 	for _, part := range parts {
 		switch p := part.(type) {
 		case *syntax.ParamExp:
-			if paramExpMultiWord(p) {
+			if paramExpSplits(p) {
 				return true
-			}
-			for _, sub := range []*syntax.Word{
-				expansionWord(p.Exp), replaceWord(p.Repl, true), replaceWord(p.Repl, false),
-			} {
-				if sub != nil && quotedPartsSplit(sub.Parts) {
-					return true
-				}
 			}
 		case *syntax.DblQuoted:
 			if quotedPartsSplit(p.Parts) {
@@ -508,27 +502,19 @@ func quotedPartsSplit(parts []syntax.WordPart) bool {
 	return false
 }
 
-func expansionWord(exp *syntax.Expansion) *syntax.Word {
-	if exp == nil {
-		return nil
-	}
-	return exp.Word
-}
-
-func replaceWord(repl *syntax.Replace, orig bool) *syntax.Word {
-	if repl == nil {
-		return nil
-	}
-	if orig {
-		return repl.Orig
-	}
-	return repl.With
-}
-
-// paramExpMultiWord reports whether one parameter expansion, read
-// inside double quotes, expands to one word per positional
-// parameter, array element, key or matching name.
-func paramExpMultiWord(p *syntax.ParamExp) bool {
+// paramExpSplits reports whether one parameter expansion, read
+// inside double quotes, expands to several words. Only a default
+// or alternate word is returned as its own words, so only those
+// operators propagate a multi-word expansion nested in their
+// word: ${unset:-$@} and ${x:+$@} split, while a replacement
+// pattern or text (${x/$@/foo}, ${x/foo/$@}), an assigned value,
+// an error message and a removal pattern are joined into the
+// result and stay one word behind a scalar base. An alternate
+// word replaces the base value, so ${a[@]:+alt} is one word; a
+// default keeps whichever side it returns. Every other operator
+// (replacement, slice, case, transform, removal) applies per
+// element, so it splits exactly when the base does.
+func paramExpSplits(p *syntax.ParamExp) bool {
 	if p.Length || p.Width || p.IsSet {
 		return false
 	}
@@ -538,15 +524,38 @@ func paramExpMultiWord(p *syntax.ParamExp) bool {
 	if p.Names == syntax.NamesPrefix {
 		return false
 	}
+	base := paramExpBaseSplits(p)
+	if p.Exp == nil {
+		return base
+	}
+	switch p.Exp.Op {
+	case syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
+		return p.Exp.Word != nil && quotedPartsSplit(p.Exp.Word.Parts)
+	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull:
+		return base || (p.Exp.Word != nil && quotedPartsSplit(p.Exp.Word.Parts))
+	default:
+		return base
+	}
+}
+
+// paramExpBaseSplits reports whether the parameter an expansion
+// reads is itself several words: the positional parameters, every
+// array element or key, or an unresolved indirect reference,
+// which can name either of those. The joined forms ($*, ${a[*]},
+// ${!a[*]}), one element and a scalar stay one word.
+func paramExpBaseSplits(p *syntax.ParamExp) bool {
+	if p.Index != nil {
+		index, ok := p.Index.(*syntax.Word)
+		if !ok || len(index.Parts) != 1 {
+			return false
+		}
+		lit, ok := index.Parts[0].(*syntax.Lit)
+		return ok && lit.Value == "@"
+	}
 	if p.Param != nil && p.Param.Value == "@" {
 		return true
 	}
-	if index, ok := p.Index.(*syntax.Word); ok && len(index.Parts) == 1 {
-		if lit, ok := index.Parts[0].(*syntax.Lit); ok && lit.Value == "@" {
-			return true
-		}
-	}
-	return false
+	return p.Excl
 }
 
 // decodedCommandsFromAST renders the commands of f for deny/ask text rules and

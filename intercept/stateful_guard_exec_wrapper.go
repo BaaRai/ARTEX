@@ -366,15 +366,50 @@ func shellExpansionStart(c byte) bool {
 		(c >= '0' && c <= '9') || strings.IndexByte("@*#?-$!", c) >= 0
 }
 
+// renderedWordSplits parses rendered word text as the one shell
+// word it came from and reports whether an expansion in it
+// reaches the program as several words, with the same operator
+// reading as the parsed path: a quoted scalar replacement stays
+// one word, a default or alternate word propagates, and an
+// unresolved indirect reference can split. An assignment-shaped
+// word (q==...) is read by its value, since the word reached
+// the program as an argument, not an assignment. It reports
+// false when the text is not one plain word, and the caller
+// falls back to the text scan.
+func renderedWordSplits(text string) (bool, bool) {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil || len(f.Stmts) != 1 {
+		return false, false
+	}
+	stmt := f.Stmts[0]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || stmt.Background || stmt.Coprocess || len(stmt.Redirs) > 0 {
+		return false, false
+	}
+	if len(call.Args) == 1 && len(call.Assigns) == 0 {
+		return syntaxWordSplits(call.Args[0].Parts), true
+	}
+	if len(call.Args) == 0 && len(call.Assigns) == 1 && call.Assigns[0].Value != nil {
+		return syntaxWordSplits(call.Assigns[0].Value.Parts), true
+	}
+	return false, false
+}
+
 // expandedWordSplits reports whether decoded word text, read as a
 // shell word again, holds an expansion that reaches the program
 // as several words: an unquoted parameter, command or arithmetic
-// expansion the shell word-splits, or a quoted $@ or ${a[@]},
-// which expands to one word per positional parameter or array
-// element even inside double quotes. A quoted scalar and a
-// quoted $* stay one word and a glob match keeps its prefix, so
-// neither splits.
+// expansion the shell word-splits, or a quoted $@, ${a[@]} or
+// ${!ref}, which expands to one word per positional parameter
+// or array element even inside double quotes. A quoted scalar,
+// a quoted scalar replacement and a quoted $* stay one word and
+// a glob match keeps its prefix, so none of those splits.
 func expandedWordSplits(s string) bool {
+	if !strings.ContainsAny(s, "$`") {
+		return false
+	}
+	if splits, ok := renderedWordSplits(s); ok {
+		return splits
+	}
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -388,8 +423,20 @@ func expandedWordSplits(s string) bool {
 		case quote == 0 && c == '$' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '"'):
 			quote = s[i+1]
 			i++
-		case quote == '"' && c == '$' && quotedMultiExpansionAt(s[i:]):
-			return true
+		case quote == '"' && c == '$':
+			splits, consumed := quotedExpansionAt(s[i:])
+			if splits {
+				return true
+			}
+			if consumed > 0 {
+				i += consumed - 1
+			}
+		case quote == '"' && c == '`':
+			// A quoted command substitution is one word,
+			// whatever its own arguments expand to.
+			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+				i += end + 1
+			}
 		case quote == 0 && (c == '`' || (c == '$' && i+1 < len(s) && shellExpansionStart(s[i+1]))):
 			return true
 		}
@@ -398,23 +445,86 @@ func expandedWordSplits(s string) bool {
 }
 
 // quotedMultiExpansionAt reports whether the expansion starting
-// at s[0], a '$' inside double quotes, expands to several words:
-// $@, ${@...}, ${a[@]...}, the keys ${!a[@]} or the names
-// ${!prefix@}. A scalar, $*, ${a[*]}, one element and a length
-// (${#a[@]}) stay one word. A multi-word expansion nested in a
-// default or replacement word is found when the scan reaches it.
+// at s[0], a '$' inside double quotes, expands to several
+// words. It is the text-scan fallback for a rendered fragment
+// that does not parse as one word on its own.
 func quotedMultiExpansionAt(s string) bool {
+	splits, _ := quotedExpansionAt(s)
+	return splits
+}
+
+// quotedExpansionAt reports whether the expansion starting at
+// s[0], a '$' inside double quotes, expands to several words,
+// and how many bytes it takes when its end is in s: $@,
+// ${@...}, ${a[@]...}, the keys ${!a[@]}, the names
+// ${!prefix@} and an unresolved indirect reference ${!ref}
+// split; a scalar, $*, ${a[*]}, one element, a length
+// (${#a[@]}) and a command or arithmetic substitution stay one
+// word. Only a default or alternate word propagates a
+// multi-word expansion nested in it, so a scalar replacement
+// (${x/foo/$@}, ${x/$@/foo}) stays one word and its nested
+// expansions are consumed with it, not rescanned.
+func quotedExpansionAt(s string) (bool, int) {
 	if len(s) < 2 {
+		return false, 0
+	}
+	switch s[1] {
+	case '@':
+		return true, 2
+	case '(':
+		if end := matchingDelimiter(s, 1, '(', ')'); end >= 0 {
+			return false, end + 1
+		}
+		return false, 0
+	case '{':
+		if end := matchingDelimiter(s, 1, '{', '}'); end >= 0 {
+			return bracedExpansionSplits(s[2:end]), end + 1
+		}
+		// The closing brace is in a later fragment: read
+		// the header that is here and let the caller keep
+		// scanning, which fails closed on the rest.
+		return bracedExpansionSplits(s[2:]), 0
+	default:
+		return false, 2
+	}
+}
+
+// matchingDelimiter returns the index of the close delimiter
+// matching the open delimiter at s[start], or -1 when s holds
+// no match. Escaped delimiters and delimiters inside double
+// quotes do not count.
+func matchingDelimiter(s string, start int, open, close byte) int {
+	depth := 0
+	inDouble := false
+	for i := start; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\':
+			i++
+		case c == '"':
+			inDouble = !inDouble
+		case inDouble:
+		case c == open:
+			depth++
+		case c == close:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// bracedExpansionSplits reports whether the inside of a ${...}
+// expansion, read inside double quotes, expands to several
+// words, with the operator reading paramExpSplits applies to
+// the parsed form.
+func bracedExpansionSplits(content string) bool {
+	rest := content
+	if rest == "" {
 		return false
 	}
-	if s[1] == '@' {
-		return true
-	}
-	if s[1] != '{' {
-		return false
-	}
-	rest := s[2:]
-	if rest == "" || rest[0] == '#' {
+	if rest[0] == '#' && lengthExpansion(rest[1:]) {
 		// A length is one number, however many elements it counts.
 		return false
 	}
@@ -426,27 +536,97 @@ func quotedMultiExpansionAt(s string) bool {
 	if rest == "" {
 		return false
 	}
-	if rest[0] == '@' {
+	name := rest[:1]
+	rest = rest[1:]
+	if isNameStart(name[0]) || (name[0] >= '0' && name[0] <= '9') {
+		i := 0
+		for i < len(rest) && isNameChar(rest[i]) {
+			i++
+		}
+		name += rest[:i]
+		rest = rest[i:]
+	}
+	base := name == "@" || excl
+	if strings.HasPrefix(rest, "[") {
+		end := matchingDelimiter(rest, 0, '[', ']')
+		if end < 0 {
+			return false
+		}
+		base = rest[1:end] == "@"
+		rest = rest[end+1:]
+	} else if excl && (rest == "@" || rest == "*") {
+		// The matching names: ${!prefix@} splits, ${!prefix*} joins.
+		return rest == "@"
+	}
+	switch {
+	case rest == "":
+		return base
+	case strings.HasPrefix(rest, ":-"):
+		return base || quotedTextSplits(rest[2:])
+	case strings.HasPrefix(rest, ":+"):
+		return quotedTextSplits(rest[2:])
+	case rest[0] == '-':
+		return base || quotedTextSplits(rest[1:])
+	case rest[0] == '+':
+		return quotedTextSplits(rest[1:])
+	default:
+		// Replacement, slice, case, transform, removal,
+		// assignment and error words are joined into the
+		// result or never returned: the base decides.
+		return base
+	}
+}
+
+// lengthExpansion reports whether the text after ${# is a plain
+// length form: a name, @, * or one of those with an index, and
+// nothing after it.
+func lengthExpansion(rest string) bool {
+	if i := strings.IndexByte(rest, '['); i >= 0 {
+		if matchingDelimiter(rest, i, '[', ']') != len(rest)-1 {
+			return false
+		}
+		rest = rest[:i]
+	}
+	if rest == "" || rest == "@" || rest == "*" {
 		return true
 	}
-	if rest[0] == '*' {
-		return false
+	for i := 0; i < len(rest); i++ {
+		if !isNameChar(rest[i]) {
+			return false
+		}
 	}
-	i := 0
-	for i < len(rest) && (rest[i] == '_' ||
-		(rest[i] >= 'a' && rest[i] <= 'z') ||
-		(rest[i] >= 'A' && rest[i] <= 'Z') ||
-		(rest[i] >= '0' && rest[i] <= '9')) {
-		i++
-	}
-	if i == 0 {
-		return false
-	}
-	if excl && i+1 < len(rest) && rest[i] == '@' && rest[i+1] == '}' {
-		return true
-	}
-	if i+2 < len(rest) && rest[i] == '[' && rest[i+1] == '@' && rest[i+2] == ']' {
-		return true
+	return true
+}
+
+func isNameStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isNameChar(c byte) bool {
+	return isNameStart(c) || (c >= '0' && c <= '9')
+}
+
+// quotedTextSplits reports whether expansion text read inside
+// double quotes, such as a default or alternate word, holds an
+// expansion that expands to several words.
+func quotedTextSplits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '$':
+			splits, consumed := quotedExpansionAt(s[i:])
+			if splits {
+				return true
+			}
+			if consumed > 0 {
+				i += consumed - 1
+			}
+		case '`':
+			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+				i += end + 1
+			}
+		}
 	}
 	return false
 }
@@ -690,6 +870,7 @@ func parallelWords(rest []callWord) []parallelWord {
 // wrapperWords splits on every space, so a quoted or escaped space spreads one
 // shell word over several of its words.
 func shellWordAt(words []callWord, i int) (word string, expands, brace, splits bool, next int) {
+	start := i
 	var sb strings.Builder
 	var quote byte
 	ansi := false         // inside $'…', where a backslash escapes
@@ -768,7 +949,7 @@ func shellWordAt(words []callWord, i int) (word string, expands, brace, splits b
 			}
 		}
 		if quote == 0 && !escaped {
-			return sb.String(), expands || brace, brace, splits, i + 1
+			return finishShellWord(words, start, i+1, &sb, expands, brace, splits)
 		}
 		if escaped && quote != 0 {
 			sb.WriteByte('\\')
@@ -777,7 +958,37 @@ func shellWordAt(words []callWord, i int) (word string, expands, brace, splits b
 			sb.WriteByte(' ')
 		}
 	}
-	return sb.String(), expands || brace, brace, splits, i
+	return finishShellWord(words, start, i, &sb, expands, brace, splits)
+}
+
+// finishShellWord returns one shellWordAt result. The text scan
+// that regrouped the fragments reads expansions a byte at a
+// time, which cannot tell a quoted scalar replacement
+// (${x/foo/$@}, one word) from a quoted $@, so when the raw
+// fragments parse as the one word they came from, the parsed
+// reading decides whether it splits. The text scan stands for
+// a word that does not parse on its own.
+func finishShellWord(words []callWord, start, end int, sb *strings.Builder, expands, brace, splits bool) (string, bool, bool, bool, int) {
+	// Only a word holding an expansion can split, and only
+	// there can the parsed reading differ from the text scan:
+	// parsing every plain word would tax long wrapper chains.
+	raw := ""
+	for _, f := range words[start:end] {
+		if strings.ContainsAny(f.Value, "$`") {
+			parts := make([]string, 0, end-start)
+			for _, g := range words[start:end] {
+				parts = append(parts, g.Value)
+			}
+			raw = strings.Join(parts, " ")
+			break
+		}
+	}
+	if raw != "" {
+		if parsed, ok := renderedWordSplits(raw); ok {
+			splits = parsed
+		}
+	}
+	return sb.String(), expands || brace, brace, splits, end
 }
 
 // ansiCEscape decodes the $'…' escape in s, which starts after the backslash,
