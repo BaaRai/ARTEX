@@ -1258,6 +1258,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
+	s.handle(mux, "GET /api/me/sessions", perm.Authenticated, s.deviceSessions)
+	s.handle(mux, "DELETE /api/me/sessions/{ref}", perm.Authenticated, s.deviceSessions)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1643,9 +1645,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// no-embed build the webui handler just 404s (run `next dev` separately).
 	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Posture is a live security snapshot. Set no-store before auth so counts
-		// and 401/503 responses cannot be reused from a browser or proxy cache.
-		if r.URL.Path == "/api/target-gate/posture" {
+		// Set no-store before auth so live security data and 401/503 responses
+		// cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" || r.URL.Path == "/api/me/sessions" ||
+			strings.HasPrefix(r.URL.Path, "/api/me/sessions/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		securedAPI.ServeHTTP(w, r)
