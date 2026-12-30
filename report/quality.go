@@ -21,7 +21,7 @@ import (
 // The task report and the findings exports render it through the same helpers so
 // one finding never says two different things in two deliverables. Deliberate
 // design rule: an honest gap (unverified, zero bound traffic, unreported) is
-// printed, never silently dropped — a report that hides its own weakness is
+// printed, never silently dropped �?" a report that hides its own weakness is
 // worth less than one that states it.
 type Quality struct {
 	PoE                   int
@@ -31,6 +31,7 @@ type Quality struct {
 	Counterevidence       string
 	TrafficCount          int
 	RecordID              int64  // standalone findings-table id; 0 = no row
+	ParentFindingID       int64  // 0 = none
 	Report                string // reporter-written detailed report body (Markdown)
 	CVSSVector            string // canonical CVSS v3.1 base vector; "" = none
 	EvidenceVersion       int64  // version of the evidence bound to the row
@@ -80,6 +81,7 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		Counterevidence:       q.Counterevidence,
 		TrafficCount:          q.TrafficCount,
 		RecordID:              q.ID,
+		ParentFindingID:       q.ParentFindingID,
 		Report:                q.Report,
 		CVSSVector:            q.CVSSVector,
 		EvidenceVersion:       q.EvidenceVersion,
@@ -89,7 +91,7 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 
 // qualityFromDBFinding builds a Quality from a standalone findings row.
 func qualityFromDBFinding(f *db.DBFinding) Quality {
-	return Quality{
+	q := Quality{
 		PoE:                   f.PoELevel,
 		Verification:          f.VerificationStatus,
 		VerificationNote:      f.VerificationNote,
@@ -102,6 +104,10 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 		EvidenceVersion:       f.EvidenceVersion,
 		ReportEvidenceVersion: f.ReportEvidenceVersion,
 	}
+	if f.ParentFindingID != nil && *f.ParentFindingID > 0 {
+		q.ParentFindingID = *f.ParentFindingID
+	}
+	return q
 }
 
 // Keep the explanation alongside the verification result, ahead of any long
@@ -133,6 +139,9 @@ func qualityBullets(q Quality, showCount bool) string {
 	}
 	if q.RecordID > 0 {
 		fmt.Fprintf(&b, "- **Finding record**: #%d\n", q.RecordID)
+	}
+	if q.ParentFindingID > 0 {
+		fmt.Fprintf(&b, "- **Parent finding**: #%d\n", q.ParentFindingID)
 	}
 	fmt.Fprintf(&b, "- **Verification**: %s\n", verificationLabel(q.Verification))
 	fmt.Fprintf(&b, "- **PoE level**: %d\n", q.PoE)

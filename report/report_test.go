@@ -437,6 +437,20 @@ func TestFindingExportsRenderParentID(t *testing.T) {
 	}
 }
 
+func TestTaskReportRendersParentID(t *testing.T) {
+	md := Markdown(Input{
+		Title:       "t",
+		GeneratedAt: time.Unix(0, 0),
+		Findings:    []*db.Node{reportNode(8, "high", "Derived issue")},
+		Quality: map[int64]db.FindingQuality{
+			8: {FindingMeta: db.FindingMeta{ID: 75, Status: db.FindingConfirmed, ParentFindingID: 42}, VerificationStatus: db.VerificationVerified},
+		},
+	})
+	if !strings.Contains(md, "- **Parent finding**: #42") {
+		t.Fatalf("task report missing parent line:\n%s", md)
+	}
+}
+
 func TestFindingFilenameUnicodeAndIDSuffix(t *testing.T) {
 	// Vocalized Arabic should strip combining diacritics cleanly rather than inserting underscores.
 	arabic := FindingFilename(&db.DBFinding{
