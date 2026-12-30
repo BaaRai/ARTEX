@@ -103,17 +103,14 @@ func (r *Registry) coolFor(trips int) time.Duration {
 }
 
 // rateLimitTripThreshold returns the effective consecutive rate-limit failure
-// threshold. Callers hold r.mu. A negative softTrip policy disables rate-limit
-// tripping too; a positive override never lowers the threshold below
-// rateLimitTripAfter.
+// threshold. Callers hold r.mu. Zero uses the built-in rateLimitTripAfter
+// default; a negative override disables rate-limit tripping, and a positive
+// override is honored directly.
 func (r *Registry) rateLimitTripThreshold() int {
-	if r.softTrip < 0 {
-		return 0
+	if r.softTrip == 0 {
+		return rateLimitTripAfter
 	}
-	if r.softTrip > rateLimitTripAfter {
-		return r.softTrip
-	}
-	return rateLimitTripAfter
+	return max(r.softTrip, 0)
 }
 
 // coolForRateLimit is the cooling-off window for the trips-th rate-limit trip

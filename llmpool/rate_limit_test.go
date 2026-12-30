@@ -38,6 +38,7 @@ func TestRateLimitClassification(t *testing.T) {
 		{"in-stream concurrent requests", errors.New("provider: too many concurrent requests"), true, false},
 		{"503 concurrent requests", errors.New("gateway: status 503: too many concurrent requests"), true, false},
 		{"429 insufficient_quota is hard", errors.New(`openai: status 429: {"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`), false, true},
+		{"429 insufficient_quota with rate_limit_error type is hard", errors.New(`openai: status 429: {"error":{"code":"insufficient_quota","type":"rate_limit_error"}}`), false, true},
 		{"429 credit balance is hard", errors.New("openai: status 429: credit balance is too low"), false, true},
 		{"429 out of credit is hard", errors.New("openai: status 429: out of credit"), false, true},
 		{"402 payment required is hard", errors.New("openai: status 402: Payment Required"), false, true},
@@ -206,6 +207,26 @@ func TestRateLimitRetryAfterAndPolicyOverrides(t *testing.T) {
 		})
 	})
 
+	t.Run("SetPolicy positive threshold is honored for rate limits", func(t *testing.T) {
+		for _, threshold := range []int{4, 15} {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				reg := NewRegistry(nil, nil)
+				reg.SetPolicy(threshold, 0)
+				rlErr := errors.New("openai: status 429: Too many concurrent requests")
+				for i := 1; i < threshold; i++ {
+					if tripped, _ := reg.RecordCall(ctx, 1, false, false, rlErr); tripped {
+						t.Fatalf("threshold %d: tripped early on hit #%d", threshold, i)
+					}
+				}
+				if tripped, _ := reg.RecordCall(ctx, 1, false, false, rlErr); !tripped {
+					t.Fatalf("threshold %d: expected trip on hit #%d", threshold, threshold)
+				}
+				checkCooldown(t, reg, 15*time.Second)
+			})
+		}
+	})
+
 	t.Run("SetPolicy explicit cooldown overrides rate-limit ladder", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx := context.Background()
@@ -227,6 +248,7 @@ func TestHardFailuresAnd5xxKeepExistingThresholds(t *testing.T) {
 		errors.New("openai: status 402: Payment Required"),
 		errors.New("openai: status 401: invalid api key"),
 		errors.New(`openai: status 429: {"error":{"code":"insufficient_quota"}}`),
+		errors.New(`openai: status 429: {"error":{"code":"insufficient_quota","type":"rate_limit_error"}}`),
 		errors.New("openai: status 429: out of credit"),
 	} {
 		reg := NewRegistry(nil, nil)
