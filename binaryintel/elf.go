@@ -16,24 +16,26 @@ const maxNoteParts = 64 // note segments, and note sections, that are read
 
 // elfFacts is what the checks of an ELF image need beyond the common part.
 type elfFacts struct {
-	is         bool
-	typ        elf.Type
-	machine    elf.Machine
-	stackFlags elf.ProgFlag
-	hasStack   bool
-	relro      bool
-	headers    bool // the program headers were read
-	dynamic    bool // there is a dynamic table
-	loader     bool // it was read
-	symbols    bool // the dynamic symbols were read
-	runPaths   []string
-	unreadPath bool   // a part of the run path was not read
-	flags      uint64 // DF_*
-	flags1     uint64 // DF_1_*
-	textRel    bool
-	soname     bool
-	features   uint32 // of .note.gnu.property
-	strtab     region
+	is           bool
+	typ          elf.Type
+	machine      elf.Machine
+	stackFlags   elf.ProgFlag
+	hasStack     bool
+	relro        bool
+	headers      bool // the program headers were read
+	dynamic      bool // there is a dynamic table
+	loader       bool // it was read
+	symbols      bool // the dynamic symbols were read
+	runPaths     []string
+	unreadPath   bool   // a part of the run path was not read
+	flags        uint64 // DF_*
+	flags1       uint64 // DF_1_*
+	textRel      bool
+	soname       bool
+	features     uint32 // of .note.gnu.property
+	notesUnread  bool   // a note segment/section or property could not be read
+	strtab       region
+	strtabUnread bool
 }
 
 var elfArch = map[elf.Machine]string{
@@ -149,6 +151,9 @@ func (im *image) elfSegments(off, entsize, num uint64) (dynamic region, notes []
 		case elf.PT_NOTE:
 			if len(notes) < maxNoteParts {
 				notes = append(notes, g)
+			} else {
+				im.elf.notesUnread = true
+				im.a.warn("notes")
 			}
 		case elf.PT_GNU_STACK:
 			im.elf.hasStack, im.elf.stackFlags = true, flags
@@ -202,8 +207,13 @@ func (im *image) elfSections(off, entsize, num, names uint64) (notes []region) {
 			strs = im.at(g.off, g.size)
 		}
 		switch {
-		case typ == elf.SHT_NOTE && len(notes) < maxNoteParts:
-			notes = append(notes, g)
+		case typ == elf.SHT_NOTE:
+			if len(notes) < maxNoteParts {
+				notes = append(notes, g)
+			} else {
+				im.elf.notesUnread = true
+				im.a.warn("notes")
+			}
 		case typ == elf.SHT_SYMTAB && g.size > 0:
 			im.Symbols = Present
 		}
@@ -219,6 +229,10 @@ func (im *image) elfSections(off, entsize, num, names uint64) (notes []region) {
 		switch g := list[i]; g.name {
 		case ".strtab":
 			im.elf.strtab = g
+			if g.size > 0 && !im.holds(g.off, g.size) {
+				im.elf.strtabUnread = true
+				im.a.warn("symbol strings")
+			}
 		case ".comment":
 			for text := range bytes.SplitSeq(im.at(g.off, min(g.size, 64<<10)), []byte{0}) {
 				if len(text) > 0 && len(im.comments) < 32 {
@@ -246,18 +260,24 @@ func (im *image) elfDynamic(g region) {
 		off uint64
 	}
 	var refs []nameRef
+	sawNull := false
 	for ; uint64(len(table)) >= entry; table = table[entry:] {
 		tag, val := elf.DynTag(im.word(table)), im.word(table[entry/2:])
 		if im.Bits == 32 {
 			tag = elf.DynTag(int32(tag))
 		}
 		if tag == elf.DT_NULL {
+			sawNull = true
 			break
 		}
 		if tag == elf.DT_NEEDED || tag == elf.DT_RPATH || tag == elf.DT_RUNPATH {
 			refs = append(refs, nameRef{tag, val})
 		}
 		tags[tag] = val
+	}
+	truncated := !sawNull && g.size > maxHeaders*entry
+	if truncated {
+		im.a.warn("dynamic table")
 	}
 	im.elf.flags, im.elf.flags1 = tags[elf.DT_FLAGS], tags[elf.DT_FLAGS_1]
 	if _, ok := tags[elf.DT_BIND_NOW]; ok {
@@ -275,11 +295,17 @@ func (im *image) elfDynamic(g region) {
 		im.a.warn("dynamic strings")
 		return
 	}
-	im.elf.loader = true
+	im.elf.loader = !truncated
+	_, hasRunPath := tags[elf.DT_RUNPATH]
 	for _, ref := range refs {
-		if ref.tag == elf.DT_NEEDED {
+		switch ref.tag {
+		case elf.DT_NEEDED:
 			im.addLibrary(cstr(strs, ref.off))
-		} else {
+		case elf.DT_RPATH:
+			if !hasRunPath {
+				im.addRunPaths(strs, ref.off)
+			}
+		case elf.DT_RUNPATH:
 			im.addRunPaths(strs, ref.off)
 		}
 	}
@@ -418,14 +444,20 @@ func (im *image) elfSymbolCount(tags map[elf.DynTag]uint64) uint64 {
 	buckets, first, bloom := uint64(im.order.Uint32(h)), uint64(im.order.Uint32(h[4:])), uint64(im.order.Uint32(h[8:]))
 	off += 16 + bloom*uint64(im.Bits/8)
 	last := uint64(0)
-	im.records(off, buckets, 4, func(b []byte) { last = max(last, uint64(im.order.Uint32(b))) })
+	if first == 0 || !im.records(off, buckets, 4, func(b []byte) { last = max(last, uint64(im.order.Uint32(b))) }) {
+		return 0
+	}
 	if last < first {
 		return first // only imports
 	}
 	// The chain of the last bucket ends at an odd hash.
 	for off += buckets*4 + (last-first)*4; ; off += 4 {
 		b := im.at(off, 4)
-		if last++; b == nil || last > maxTable/elf.Sym32Size || im.order.Uint32(b)&1 != 0 {
+		if b == nil || last >= maxTable/elf.Sym32Size {
+			return 0
+		}
+		last++
+		if im.order.Uint32(b)&1 != 0 {
 			return last
 		}
 	}
@@ -433,7 +465,19 @@ func (im *image) elfSymbolCount(tags map[elf.DynTag]uint64) uint64 {
 
 // elfNotes reads one note segment or section.
 func (im *image) elfNotes(g region) {
+	if g.size == 0 {
+		return
+	}
 	b := im.at(g.off, min(g.size, 64<<10))
+	if b == nil {
+		im.elf.notesUnread = true
+		im.a.warn("notes")
+		return
+	}
+	if g.size > 64<<10 {
+		im.elf.notesUnread = true
+		im.a.warn("notes")
+	}
 	for len(b) >= 12 {
 		namesz, descsz, typ := uint64(im.order.Uint32(b)), uint64(im.order.Uint32(b[4:])), im.order.Uint32(b[8:])
 		// Names are padded to 4 bytes. So are descriptions, but for the
@@ -441,6 +485,8 @@ func (im *image) elfNotes(g region) {
 		descOff := 12 + (namesz+3)&^3
 		next := descOff + (descsz+3)&^3
 		if descOff+descsz > uint64(len(b)) {
+			im.elf.notesUnread = true
+			im.a.warn("notes")
 			return
 		}
 		owner, desc := cstr(b[12:12+namesz], 0), b[descOff:descOff+descsz]
@@ -464,11 +510,13 @@ func (im *image) elfProperties(b []byte) {
 	for len(b) >= 8 {
 		typ, size := im.order.Uint32(b), uint64(im.order.Uint32(b[4:]))
 		if size > uint64(len(b)-8) {
+			im.elf.notesUnread = true
+			im.a.warn("notes")
 			return
 		}
 		x86 := im.elf.machine == elf.EM_X86_64 || im.elf.machine == elf.EM_386
 		if size == 4 && (typ == x86Feature1 && x86 || typ == arm64Feature1 && im.elf.machine == elf.EM_AARCH64) {
-			im.elf.features = im.order.Uint32(b[8:])
+			im.elf.features |= im.order.Uint32(b[8:])
 		}
 		b = b[min(8+(size+align-1)&^(align-1), uint64(len(b))):]
 	}
@@ -556,10 +604,10 @@ func (im *image) elfChecks() {
 	switch {
 	case !im.elf.relro:
 		im.check("relro", Absent, "no GNU_RELRO segment")
-	case im.elf.dynamic && !im.elf.loader:
-		im.check("relro", Unknown, "GNU_RELRO; the dynamic table could not be read")
 	case now:
 		im.check("relro", Present, "full: GNU_RELRO and BIND_NOW")
+	case im.elf.dynamic && !im.elf.loader:
+		im.check("relro", Unknown, "GNU_RELRO; the dynamic table could not be read")
 	case !im.elf.dynamic:
 		im.check("relro", Partial, "GNU_RELRO; without a dynamic table immediate binding cannot be read")
 	default:
@@ -567,21 +615,27 @@ func (im *image) elfChecks() {
 	}
 
 	im.canaryCheck(func() bool {
-		return im.contains(im.elf.strtab, "\x00__stack_chk_fail\x00")
-	}, im.elf.dynamic && !im.elf.symbols)
+		for _, sym := range canaryNames {
+			if im.contains(im.elf.strtab, "\x00"+sym+"\x00") {
+				return true
+			}
+		}
+		return false
+	}, (im.elf.dynamic && !im.elf.symbols) || im.elf.strtabUnread)
 	im.fortifyCheck()
 	im.branchCheck()
 	if im.elf.dynamic && !im.elf.loader {
 		im.check("safe_run_path", Unknown, "the dynamic table could not be read")
-		im.check("no_text_relocations", Unknown, "the dynamic table could not be read")
-		return
+	} else {
+		im.runPathCheck()
 	}
-	im.runPathCheck()
 	switch {
 	case !im.elf.dynamic:
 		im.check("no_text_relocations", NotApplicable, "no dynamic table")
 	case im.elf.textRel:
 		im.check("no_text_relocations", Absent, "TEXTREL: the loader makes code writable while it relocates it")
+	case !im.elf.loader:
+		im.check("no_text_relocations", Unknown, "the dynamic table could not be read")
 	default:
 		im.check("no_text_relocations", Present, "no TEXTREL entry")
 	}
@@ -673,16 +727,22 @@ func (im *image) branchCheck() {
 		im.check("cet", NotApplicable, "no such property for this architecture")
 		return
 	}
-	switch im.elf.features & 3 {
-	case 3:
+	switch {
+	case im.elf.features&3 == 3:
 		im.check("cet", Present, first+" and "+second+" in the GNU property note")
-	case 1:
+	case im.elf.notesUnread:
+		im.check("cet", Unknown, "the GNU property notes could not be read")
+	case im.elf.features&3 == 1:
 		im.check("cet", Partial, first+" without "+second+" in the GNU property note")
-	case 2:
+	case im.elf.features&3 == 2:
 		im.check("cet", Partial, second+" without "+first+" in the GNU property note")
 	default:
 		im.check("cet", Absent, "neither "+first+" nor "+second+" in a GNU property note")
 	}
+}
+
+func isOriginPath(dir string) bool {
+	return dir == "$ORIGIN" || strings.HasPrefix(dir, "$ORIGIN/") || strings.HasPrefix(dir, "${ORIGIN}")
 }
 
 // runPathCheck reports the worst entry of the library search path.
@@ -691,7 +751,7 @@ func (im *image) runPathCheck() {
 	if im.elf.unreadPath {
 		state, detail = Unknown, "a part of the run path could not be read"
 	}
-	if len(im.elf.runPaths) == 1 && im.elf.runPaths[0] == "" {
+	if !im.elf.unreadPath && len(im.elf.runPaths) == 1 && im.elf.runPaths[0] == "" {
 		// An empty RPATH value: the loader ignores it.
 		im.check("safe_run_path", Present, "the run path is empty")
 		return
@@ -701,7 +761,7 @@ func (im *image) runPathCheck() {
 			dir = path.Clean(dir)
 		}
 		switch {
-		case dir == "" || !strings.HasPrefix(dir, "/") && !strings.HasPrefix(dir, "$ORIGIN") && !strings.HasPrefix(dir, "${ORIGIN}"):
+		case dir == "" || !strings.HasPrefix(dir, "/") && !isOriginPath(dir):
 			im.check("safe_run_path", Absent, "an empty or relative entry depends on the current folder")
 			return
 		case underAny(dir, "/tmp", "/var/tmp", "/dev/shm"):

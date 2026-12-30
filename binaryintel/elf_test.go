@@ -50,6 +50,8 @@ func TestELFHardening(t *testing.T) {
 		{"stack_canary", Unknown, "stripped", program(func(s *elfSpec) { s.symtab = nil })},
 		{"stack_canary", Unknown, "static", elfSpec{typ: elf.ET_EXEC, static: true, symtab: []string{"main"}}},
 		{"stack_canary", Present, "symbol table holds", program(func(s *elfSpec) { s.symtab = []string{"main", "__stack_chk_fail"} })},
+		{"stack_canary", Present, "symbol table holds", program(func(s *elfSpec) { s.symtab = []string{"main", "__stack_chk_fail_local"} })},
+		{"stack_canary", Present, "symbol table holds", program(func(s *elfSpec) { s.symtab = []string{"main", "__stack_chk_guard"} })},
 		{"stack_canary", Absent, "though the symbol table", program(func(s *elfSpec) { s.symtab = []string{"my__stack_chk_fail"} })},
 		{"stack_canary", Unknown, "brings it along", elfSpec{typ: elf.ET_EXEC, static: true, symtab: []string{"main", "__stack_chk_fail"}}},
 		{"stack_canary", Unknown, "static", elfSpec{typ: elf.ET_EXEC, static: true, symtab: []string{"my__stack_chk_fail"}}},
@@ -101,6 +103,10 @@ func TestELFHardening(t *testing.T) {
 		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN:/usr2/lib") })},
 		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("/usr/lib:") })},
 		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN:lib") })},
+		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("$ORIGINfoo") })},
+		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN_lib/x") })},
+		{"safe_run_path", Present, "only system folders", program(func(s *elfSpec) { s.rpath = ref("/tmp/legacy"); s.runpath = ref("/usr/lib") })},
+		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.rpath = ref("/tmp/legacy") })},
 		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.runpath = ref("/opt/x:/tmp/build") })},
 		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.runpath = ref("/usr/../var/tmp") })},
 
@@ -318,5 +324,197 @@ func TestELFDamagedHeaders(t *testing.T) {
 				t.Errorf("%s: %s is %s (%s)", c.name, name, got.State, got.Detail)
 			}
 		}
+	}
+}
+
+func TestELFFailClosedParsing(t *testing.T) {
+	le := binary.LittleEndian
+	findSection := func(b []byte, wantType elf.SectionType) (int, uint64, uint64) {
+		shoff := int(le.Uint64(b[40:]))
+		shentsize := int(le.Uint16(b[58:]))
+		shnum := int(le.Uint16(b[60:]))
+		for i := range shnum {
+			h := shoff + i*shentsize
+			if elf.SectionType(le.Uint32(b[h+4:])) == wantType {
+				return h, le.Uint64(b[h+24:]), le.Uint64(b[h+32:])
+			}
+		}
+		t.Fatalf("section type %v not found", wantType)
+		return 0, 0, 0
+	}
+	findSegment := func(b []byte, wantType elf.ProgType) int {
+		phoff := int(le.Uint64(b[32:]))
+		phentsize := int(le.Uint16(b[54:]))
+		phnum := int(le.Uint16(b[56:]))
+		for i := range phnum {
+			h := phoff + i*phentsize
+			if elf.ProgType(le.Uint32(b[h:])) == wantType {
+				return h
+			}
+		}
+		t.Fatalf("segment type %v not found", wantType)
+		return 0
+	}
+
+	// 1. DT_RUNPATH takes precedence over DT_RPATH per ld.so(8), so DT_RPATH must
+	// not appear in RunPaths when DT_RUNPATH is present.
+	s, im := read(t, elfSpec{interp: testInterp, rpath: ref("/tmp/ignored"), runpath: ref("/usr/lib")}.build())
+	noWarnings(t, s)
+	if !slices.Equal(im.RunPaths, []string{"/usr/lib"}) {
+		t.Errorf("rpath+runpath: got run paths %q, want [/usr/lib]", im.RunPaths)
+	}
+
+	// 2. GNU hash with unreadable bucket table must fail closed (not return first).
+	gnuBase := elfSpec{interp: testInterp, needed: []string{"libc.so.6"}, imports: []string{"printf"}, exports: []string{"f"}, gnuHash: true, symtab: []string{"main"}}.build()
+	_, hashOff, _ := findSection(gnuBase, elf.SHT_GNU_HASH)
+	bBadBuckets := slices.Clone(gnuBase)
+	le.PutUint32(bBadBuckets[hashOff:], 0x10000000) // bucket count past file end
+	s, im = read(t, bBadBuckets)
+	if !slices.Contains(s.Warnings, "could not read: dynamic symbols") {
+		t.Errorf("gnu hash bad buckets: warnings %q", s.Warnings)
+	}
+	for _, check := range []string{"stack_canary", "fortify"} {
+		if got := state(t, im, check); got.State != Unknown {
+			t.Errorf("gnu hash bad buckets: %s got %s (%s), want %s", check, got.State, got.Detail, Unknown)
+		}
+	}
+
+	// 3. GNU hash whose chain is truncated before the odd terminator must fail closed.
+	bCutChain := slices.Clone(gnuBase)
+	// Header: nbuckets(4), symoffset(4), bloom_size(4), bloom_shift(4), bloom[1](8), bucket[1](4), chain[0](4)
+	chainOff := hashOff + 16 + 8 + 4
+	le.PutUint32(bCutChain[chainOff:], 0x1000) // clear odd terminator bit
+	// Point PT_DYNAMIC's DT_GNU_HASH near EOF so chain walk hits EOF before odd bit.
+	// Simpler: move .gnu.hash header+bloom+bucket+even-chain to the very end of the file.
+	tail := uint64(len(bCutChain))
+	bCutChain = append(bCutChain, bCutChain[hashOff:chainOff+4]...)
+	// Update PT_LOAD p_filesz/p_memsz to cover tail and point DT_GNU_HASH at elfBase+tail.
+	loadH := findSegment(bCutChain, elf.PT_LOAD)
+	le.PutUint64(bCutChain[loadH+32:], uint64(len(bCutChain)))
+	le.PutUint64(bCutChain[loadH+40:], uint64(len(bCutChain)))
+	dynH := findSegment(bCutChain, elf.PT_DYNAMIC)
+	dynOff := le.Uint64(bCutChain[dynH+8:])
+	dynSz := le.Uint64(bCutChain[dynH+32:])
+	for p := dynOff; p+16 <= dynOff+dynSz; p += 16 {
+		if elf.DynTag(le.Uint64(bCutChain[p:])) == elf.DT_GNU_HASH {
+			le.PutUint64(bCutChain[p+8:], elfBase+tail)
+			break
+		}
+	}
+	s, im = read(t, bCutChain)
+	if !slices.Contains(s.Warnings, "could not read: dynamic symbols") {
+		t.Errorf("gnu hash truncated chain: warnings %q", s.Warnings)
+	}
+	for _, check := range []string{"stack_canary", "fortify"} {
+		if got := state(t, im, check); got.State != Unknown {
+			t.Errorf("gnu hash truncated chain: %s got %s (%s), want %s", check, got.State, got.Detail, Unknown)
+		}
+	}
+
+	// 4. Truncated PT_DYNAMIC (> maxHeaders entries without DT_NULL) must warn and fail closed
+	// even when DT_STRTAB/DT_STRSZ appear before the cap.
+	bWideDyn := elfSpec{interp: testInterp, needed: []string{"libc.so.6"}, relro: true, data: make([]byte, (maxHeaders+4)*16)}.build()
+	dynH2 := findSegment(bWideDyn, elf.PT_DYNAMIC)
+	origDynOff := le.Uint64(bWideDyn[dynH2+8:])
+	origDynSz := le.Uint64(bWideDyn[dynH2+32:])
+	var strtabVal, strszVal uint64
+	for p := origDynOff; p+16 <= origDynOff+origDynSz; p += 16 {
+		switch elf.DynTag(le.Uint64(bWideDyn[p:])) {
+		case elf.DT_STRTAB:
+			strtabVal = le.Uint64(bWideDyn[p+8:])
+		case elf.DT_STRSZ:
+			strszVal = le.Uint64(bWideDyn[p+8:])
+		}
+	}
+	var rodataOff uint64
+	shoff := int(le.Uint64(bWideDyn[40:]))
+	shentsize := int(le.Uint16(bWideDyn[58:]))
+	shnum := int(le.Uint16(bWideDyn[60:]))
+	for i := range shnum {
+		h := shoff + i*shentsize
+		if le.Uint64(bWideDyn[h+32:]) == uint64((maxHeaders+4)*16) {
+			rodataOff = le.Uint64(bWideDyn[h+24:])
+			break
+		}
+	}
+	le.PutUint64(bWideDyn[rodataOff:], uint64(elf.DT_STRTAB))
+	le.PutUint64(bWideDyn[rodataOff+8:], strtabVal)
+	le.PutUint64(bWideDyn[rodataOff+16:], uint64(elf.DT_STRSZ))
+	le.PutUint64(bWideDyn[rodataOff+24:], strszVal)
+	for i := 2; i < maxHeaders+2; i++ {
+		le.PutUint64(bWideDyn[rodataOff+uint64(i)*16:], uint64(elf.DT_DEBUG))
+		le.PutUint64(bWideDyn[rodataOff+uint64(i)*16+8:], 0)
+	}
+	// Hidden past the cap: DT_TEXTREL followed by DT_NULL.
+	le.PutUint64(bWideDyn[rodataOff+uint64(maxHeaders+2)*16:], uint64(elf.DT_TEXTREL))
+	le.PutUint64(bWideDyn[rodataOff+uint64(maxHeaders+3)*16:], uint64(elf.DT_NULL))
+	le.PutUint64(bWideDyn[dynH2+8:], rodataOff)
+	le.PutUint64(bWideDyn[dynH2+32:], uint64((maxHeaders+4)*16))
+	s, im = read(t, bWideDyn)
+	if !slices.Contains(s.Warnings, "could not read: dynamic table") {
+		t.Errorf("wide dynamic table: warnings %q", s.Warnings)
+	}
+	for _, check := range []string{"relro", "safe_run_path", "no_text_relocations"} {
+		if got := state(t, im, check); got.State != Unknown {
+			t.Errorf("wide dynamic table: %s got %s (%s), want %s", check, got.State, got.Detail, Unknown)
+		}
+	}
+
+	// 5. Unreadable / truncated GNU notes and properties must warn and report cet as Unknown.
+	noteBase := elfSpec{interp: testInterp, buildID: []byte{1, 2, 3, 4}}.build()
+	noteSeg := findSegment(noteBase, elf.PT_NOTE)
+	noteSec, _, _ := findSection(noteBase, elf.SHT_NOTE)
+	for name, mutate := range map[string]func([]byte){
+		"unreadable offset": func(b []byte) {
+			le.PutUint64(b[noteSeg+8:], 1<<40)
+			le.PutUint64(b[noteSec+24:], 1<<40)
+		},
+		"truncated desc": func(b []byte) {
+			off := le.Uint64(b[noteSeg+8:])
+			le.PutUint32(b[off+4:], 0x4000) // descsz larger than note size
+		},
+		"oversized note": func(b []byte) {
+			le.PutUint64(b[noteSeg+32:], (64<<10)+32)
+			le.PutUint64(b[noteSec+32:], (64<<10)+32)
+		},
+	} {
+		b := slices.Clone(noteBase)
+		if name == "oversized note" {
+			b = append(b, make([]byte, 64<<10)...)
+		}
+		mutate(b)
+		s, im = read(t, b)
+		if !slices.Contains(s.Warnings, "could not read: notes") {
+			t.Errorf("note %s: warnings %q", name, s.Warnings)
+		}
+		if got := state(t, im, "cet"); got.State != Unknown {
+			t.Errorf("note %s: cet got %s (%s), want %s", name, got.State, got.Detail, Unknown)
+		}
+	}
+	propBase := elfSpec{interp: testInterp, features: 4}.build() // non-IBT/SHSTK property
+	propSeg := findSegment(propBase, elf.PT_NOTE)
+	propOff := le.Uint64(propBase[propSeg+8:])
+	// Note header (12) + "GNU\0" (4) = desc at propOff+16; corrupt first property's datasz.
+	le.PutUint32(propBase[propOff+16+4:], 0x4000)
+	s, im = read(t, propBase)
+	if !slices.Contains(s.Warnings, "could not read: notes") {
+		t.Errorf("truncated gnu property: warnings %q", s.Warnings)
+	}
+	if got := state(t, im, "cet"); got.State != Unknown {
+		t.Errorf("truncated gnu property: cet got %s (%s), want %s", got.State, got.Detail, Unknown)
+	}
+
+	// 6. Unreadable .strtab must warn and report stack_canary as Unknown instead of Absent.
+	bBadStr := elfSpec{interp: testInterp, needed: []string{"libc.so.6"}, imports: []string{"puts"}, symtab: []string{"main"}}.build()
+	// Locate .strtab section header (the SHT_STRTAB right after SHT_SYMTAB).
+	symH, _, _ := findSection(bBadStr, elf.SHT_SYMTAB)
+	strH := symH + int(le.Uint16(bBadStr[58:]))
+	le.PutUint64(bBadStr[strH+24:], 1<<40) // .strtab sh_offset outside file
+	s, im = read(t, bBadStr)
+	if !slices.Contains(s.Warnings, "could not read: symbol strings") {
+		t.Errorf("bad strtab: warnings %q", s.Warnings)
+	}
+	if got := state(t, im, "stack_canary"); got.State != Unknown {
+		t.Errorf("bad strtab: stack_canary got %s (%s), want %s", got.State, got.Detail, Unknown)
 	}
 }
