@@ -504,8 +504,10 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 		},
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var args any
-			if len(in) > 0 {
-				_ = json.Unmarshal(in, &args)
+			if json.Valid(in) {
+				dec := json.NewDecoder(bytes.NewReader(in))
+				dec.UseNumber()
+				_ = dec.Decode(&args)
 			}
 			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
 			if err != nil {

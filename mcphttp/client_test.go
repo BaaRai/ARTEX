@@ -609,3 +609,89 @@ func TestWrappedMCPToolSanitizesUntrustedOutputAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestWrappedMCPToolPreservesNumericArguments(t *testing.T) {
+	var received []json.RawMessage
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req struct {
+			ID     int             `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":%q,"capabilities":{}}}`, req.ID, protocolVersion)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"lookup","description":"lookup by id","inputSchema":{"type":"object"}}]}}`, req.ID)
+		case "tools/call":
+			var params struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				t.Errorf("unmarshal tools/call params: %v", err)
+			}
+			received = append(received, params.Arguments)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"ok"}]}}`, req.ID)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx := context.Background()
+	c, err := New(ctx, "demo", srv.URL, nil, false, 0)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+
+	tools, err := c.Tools(ctx)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("Tools = %d, %v", len(tools), err)
+	}
+	tool := tools[0]
+
+	in := json.RawMessage(`{"id":9007199254740993,"snowflake":1234567890123456789,"huge":100000000000000000000000,"nested":[{"n":9007199254740993}]}`)
+	if _, err := tool.Call(ctx, in, nil); err != nil {
+		t.Fatalf("tool.Call valid numeric input: %v", err)
+	}
+	if _, err := tool.Call(ctx, json.RawMessage(`{"id":1} trailing`), nil); err != nil {
+		t.Fatalf("tool.Call trailing garbage: %v", err)
+	}
+	if _, err := tool.Call(ctx, nil, nil); err != nil {
+		t.Fatalf("tool.Call nil input: %v", err)
+	}
+
+	if len(received) != 3 {
+		t.Fatalf("received %d tools/call requests, want 3", len(received))
+	}
+	got := string(received[0])
+	for _, want := range []string{
+		`"id":9007199254740993`,
+		`"snowflake":1234567890123456789`,
+		`"huge":100000000000000000000000`,
+		`"n":9007199254740993`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("forwarded arguments %s missing exact number %s", got, want)
+		}
+	}
+	if string(received[1]) != "null" {
+		t.Fatalf("trailing garbage arguments = %s, want null", received[1])
+	}
+	if string(received[2]) != "null" {
+		t.Fatalf("nil arguments = %s, want null", received[2])
+	}
+}
