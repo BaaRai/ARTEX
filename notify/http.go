@@ -242,17 +242,9 @@ var notifyTransport = func() *http.Transport {
 // means handing the credentials to the redirect target. Same-host redirects
 // (such as adding a trailing slash) are still allowed.
 var httpClient = &http.Client{
-	Timeout:   15 * time.Second,
-	Transport: notifyTransport,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many redirects")
-		}
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-			return fmt.Errorf("refusing cross-host redirect (%s → %s)", via[0].URL.Host, req.URL.Host)
-		}
-		return nil
-	},
+	Timeout:       15 * time.Second,
+	Transport:     notifyTransport,
+	CheckRedirect: sameOriginRedirect,
 }
 
 // sameOriginClient is httpClient with a stricter redirect policy, for a channel
