@@ -276,7 +276,11 @@ func (p *EgressProxy) handlePanelDial(w http.ResponseWriter, r *http.Request) {
 		// token (run and host) before it is relayed, and the server speaks to the
 		// client at once. A connection that sends nothing spends only the
 		// connection token.
-		n, denied := p.socks5ConnGatedRelay(r.Context(), clientConn, buf, up, host)
+		// Key the payload's request token by the checked address, as the front
+		// CONNECT path does (rateAcquire keys on the pinned address), so one
+		// destination does not get a second per-host budget across the two legs.
+		// The connection-open token taken above stays separate.
+		n, denied := p.socks5ConnGatedRelay(r.Context(), clientConn, buf, up, addr.Unmap().String())
 		decision := "allow"
 		switch {
 		case denied:

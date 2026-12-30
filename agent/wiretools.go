@@ -489,6 +489,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 							return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, derr))
 						}
 						if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
+							errors.Is(derr, sandbox.ErrPanelDialRateLimited) ||
 							errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
 							errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
 							return nil, wire.WrapLocalError(derr)
@@ -528,6 +529,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 					return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, derr))
 				}
 				if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
+					errors.Is(derr, sandbox.ErrPanelDialRateLimited) ||
 					errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
 					errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
 					return nil, wire.WrapLocalError(derr)
