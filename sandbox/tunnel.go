@@ -165,7 +165,9 @@ func readTunnels(path string) (tunnelList, error) {
 // it. Any other request only updates the address of the worker, which changes when its
 // container is replaced or restarted. Without a workerID the list has no address.
 func (b *DockerBackend) syncTunnels(ctx context.Context, tc *taskContainers, workerID string, list *[]Tunnel) error {
-	tc.tunnelMu.Lock()
+	if err := lockUntil(ctx, &tc.tunnelMu); err != nil {
+		return err
+	}
 	defer tc.tunnelMu.Unlock()
 	dir := b.localAuditDir(tc.taskID)
 	path := filepath.Join(dir, TunnelsFile)

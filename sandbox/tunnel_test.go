@@ -1158,6 +1158,17 @@ func TestStopEndsTheQuestionForTheWorkerAddress(t *testing.T) {
 		"pause after the command":          {2, 1, (*DockerBackend).Kill},
 		"pause with commands in the queue": {1, 4, (*DockerBackend).Kill},
 		"delete":                           {2, 1, (*DockerBackend).Delete},
+		"cleanup of the idle worker": {2, 1, func(b *DockerBackend, ctx context.Context, id string) error {
+			return b.deleteTask(ctx, id, workerGeneration("docker", "worker-n1"))
+		}},
+		// The command is one of the worker before, and holds up the cleanup all the same.
+		"cleanup of the next worker": {2, 1, func(b *DockerBackend, ctx context.Context, id string) error {
+			next := workerGeneration("docker", "worker-n2")
+			b.mu.Lock()
+			b.tasks[id].workerID, b.tasks[id].generation = "worker-n2", next
+			b.mu.Unlock()
+			return b.deleteTask(ctx, id, next)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, _, path := newTunnelBackend(t)
@@ -1234,7 +1245,8 @@ func TestStopEndsALateWriteOfTheTunnelList(t *testing.T) {
 	tc.admitMu.RLock()
 	locked := make(chan struct{})
 	go func() {
-		tc.lockAdmission()
+		tc.endWrites("")
+		tc.lockAdmission("")
 		tc.admitMu.Unlock()
 		close(locked)
 	}()
@@ -1242,13 +1254,181 @@ func TestStopEndsALateWriteOfTheTunnelList(t *testing.T) {
 		tc.admitMu.RUnlock()
 		runtime.Gosched()
 	}
-	write, done := tc.untilStop(t.Context())
+	write, done := tc.untilStop(t.Context(), "worker")
 	if write.Err() == nil {
 		t.Error("the write goes on")
 	}
 	done()
 	tc.admitMu.RUnlock()
 	<-locked
+}
+
+// The cleanup of an idle worker can pass its first check just before another worker takes the place
+// of that one. It ends then with the second check, and nothing that the new worker does ends with it.
+func TestCleanupOfAnEarlierWorkerEndsNoWriteOfTheNext(t *testing.T) {
+	const first, earlier, next = "worker-first", "worker-earlier", "worker-next"
+	for name, tt := range map[string]struct {
+		generation string          // that the cleanup is for
+		during     map[string]bool // the workers with a write that begins meanwhile, and whether it ends
+	}{
+		"the earlier worker": {earlier, map[string]bool{earlier: true, next: false}},
+		"any worker":         {"", map[string]bool{earlier: true, next: true}},
+	} {
+		tc := &taskContainers{generation: earlier}
+		b := &DockerBackend{tasks: map[string]*taskContainers{"n1": tc}}
+		tc.admitMu.RLock() // as every write does
+		begin := func(generation string) context.Context {
+			write, done := tc.untilStop(t.Context(), generation)
+			t.Cleanup(done)
+			return write
+		}
+		before := []context.Context{begin(first), begin(earlier)}
+		tc.listMu.Lock() // the cleanup stops here, after its first check
+		ended := make(chan error, 1)
+		go func() { ended <- b.deleteTask(t.Context(), "n1", tt.generation) }()
+		held := 0
+		for until := time.Now().Add(5 * time.Second); held < 100 && time.Now().Before(until); runtime.Gosched() {
+			if held++; b.mu.TryLock() {
+				b.mu.Unlock()
+				held = 0
+			}
+		}
+		if held < 100 {
+			t.Errorf("%s: another worker can come between the check and the end of the writes", name)
+		}
+		tc.listMu.Unlock()
+		for tc.admitMu.TryRLock() { // until the cleanup waits
+			tc.admitMu.RUnlock()
+			runtime.Gosched()
+		}
+		b.mu.Lock()
+		tc.generation = next
+		if tt.generation == "" {
+			delete(b.tasks, "n1") // this one would go on and ask Docker
+		}
+		b.mu.Unlock()
+		for i, write := range before {
+			if write.Err() == nil {
+				t.Errorf("%s: write %d from before the cleanup goes on", name, i)
+			}
+		}
+		for generation, want := range tt.during {
+			if got := begin(generation).Err() != nil; got != want {
+				t.Errorf("%s: a write for %s during the cleanup has ended: %v, want %v", name, generation, got, want)
+			}
+		}
+		tc.admitMu.RUnlock()
+		if err := <-ended; !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if begin(earlier).Err() != nil {
+			t.Errorf("%s: a write after the cleanup has ended", name)
+		}
+	}
+}
+
+// A cleanup knows of a write before the check that its worker is the one of the task. When another
+// worker comes after the check, the cleanup of that one finds the write and ends it.
+func TestTunnelListWriteIsKnownBeforeTheWorkerIsChecked(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	b, _, _ := newTunnelBackend(t)
+	end := &atExecEnd{next: b.http.Transport}
+	b.http.Transport = end
+	locked := make(chan *taskContainers, 1)
+	hook := func() { // the check waits, as for the setup of another command
+		tc := b.tasks["n1"]
+		tc.cleanupMu.Lock()
+		locked <- tc
+	}
+	end.hook.Store(&hook)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := b.Exec(t.Context(), "n1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Tunnels: &[]Tunnel{socksTunnel(1080)}})
+		ended <- err
+	}()
+	tc := <-locked
+	known := func() bool {
+		tc.listMu.Lock()
+		defer tc.listMu.Unlock()
+		return len(tc.listWrites) == 1
+	}
+	for until := time.Now().Add(5 * time.Second); !known(); runtime.Gosched() {
+		if time.Now().After(until) {
+			t.Error("the write waits for the check and no cleanup knows of it")
+			break
+		}
+	}
+	tc.cleanupMu.Unlock()
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+}
+
+// The write of a command is one of the worker that the inventory names to the cleanup.
+func TestCommandEndsWithTheCleanupOfItsWorker(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	b, _, _ := newTunnelBackend(t)
+	b.http.Transport = &silentWorkerAddr{next: b.http.Transport, from: 1 << 30} // refuses an ended context
+	exec := func() error {
+		_, err := b.Exec(t.Context(), "n1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Tunnels: &[]Tunnel{socksTunnel(1080)}})
+		return err
+	}
+	if err := exec(); err != nil {
+		t.Fatal(err)
+	}
+	_, generations, _ := b.taskInventory()
+	for generation, want := range map[string]error{generations["n1"]: ErrNotFound, "earlier": nil} {
+		b.tasks["n1"].stops = map[string]int{generation: 1} // a cleanup that waits
+		if err := exec(); !errors.Is(err, want) {
+			t.Errorf("the cleanup of %q waits: %v, want %v", generation, err, want)
+		}
+	}
+}
+
+// A call that waits for the write of another one ends with its own context. An MCP call holds up the
+// setup of every command meanwhile.
+func TestCallsWaitForTheTunnelListWithTheirContext(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	b, _, _ := newTunnelBackend(t)
+	b.cfg.MCPProfiles = map[string]MCPProfile{"browser": {Image: "mcp:test", MemoryMiB: 256}}
+	exec := func(ctx context.Context) error {
+		_, err := b.Exec(ctx, "n1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Tunnels: &[]Tunnel{socksTunnel(1080)}})
+		return err
+	}
+	if err := exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	silent := &silentWorkerAddr{next: b.http.Transport, from: 1, asked: make(chan struct{}, 3)}
+	b.http.Transport = silent
+	first, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- exec(first) }()
+	<-silent.asked
+	for name, call := range map[string]func(context.Context) error{
+		"a command": exec,
+		"an MCP call": func(ctx context.Context) error {
+			_, err := b.MCP(ctx, "n1", MCPRequest{Server: "browser", Method: "list", TimeoutMS: 60000})
+			return err
+		},
+	} {
+		ctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer stop()
+		got := make(chan error, 1)
+		go func() { got <- call(ctx) }()
+		select {
+		case err := <-got:
+			if err == nil {
+				t.Errorf("%s succeeds without the address", name)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s waits on after the end of its context", name)
+		}
+	}
+	cancel()
+	if err := <-ended; !errors.Is(err, context.Canceled) {
+		t.Errorf("the first command: %v", err)
+	}
 }
 
 // The browser of an MCP session uses the same proxy. Its call can be the first one after
