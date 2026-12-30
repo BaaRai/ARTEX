@@ -47,11 +47,16 @@ func parseXMLDocument(data []byte) (*xmlNode, error) {
 	return parseBinaryXML(data)
 }
 
+func isUnqualifiedManifestAttr(name string) bool {
+	return name == "package" || name == "split"
+}
+
 func parsePlainXML(data []byte) (*xmlNode, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false
 	var root *xmlNode
 	var stack []*xmlNode
+	var foreignAndroidURI []bool // tracks whether an ancestor/current element bound any prefix to URI "android"
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -65,15 +70,37 @@ func parsePlainXML(data []byte) (*xmlNode, error) {
 			if len(stack) >= maxXMLDepth {
 				return nil, fmt.Errorf("xml: nesting depth exceeds %d", maxXMLDepth)
 			}
+			inForeignAndroidURI := len(foreignAndroidURI) > 0 && foreignAndroidURI[len(foreignAndroidURI)-1]
+			for _, a := range t.Attr {
+				if (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) && a.Value == "android" {
+					inForeignAndroidURI = true
+				}
+			}
+			foreignAndroidURI = append(foreignAndroidURI, inForeignAndroidURI)
 			n := &xmlNode{Tag: t.Name.Local, Attrs: map[string]string{}}
 			priorities := map[string]uint8{}
 			for _, a := range t.Attr {
 				if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
 					continue
 				}
+				if isUnqualifiedManifestAttr(a.Name.Local) {
+					if a.Name.Space != "" {
+						continue
+					}
+					if _, ok := priorities[a.Name.Local]; !ok {
+						n.Attrs[a.Name.Local] = a.Value
+						priorities[a.Name.Local] = 1
+					}
+					continue
+				}
 				var prio uint8
 				switch a.Name.Space {
-				case androidNamespaceURI, "android":
+				case androidNamespaceURI:
+					prio = 2
+				case "android":
+					if inForeignAndroidURI {
+						continue
+					}
 					prio = 2
 				case "":
 					prio = 1
@@ -95,6 +122,7 @@ func parsePlainXML(data []byte) (*xmlNode, error) {
 		case xml.EndElement:
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
+				foreignAndroidURI = foreignAndroidURI[:len(foreignAndroidURI)-1]
 			}
 		case xml.CharData:
 			if len(stack) > 0 {
@@ -322,34 +350,40 @@ func parseStartElement(chunk []byte, headerSize int, strs []string, resIDs []uin
 		}
 		p := int(p64)
 		nsIndex := binary.LittleEndian.Uint32(chunk[p : p+4])
-		var prio uint8
-		if nsIndex == 0xffffffff {
-			prio = 1
-		} else {
-			if uint64(nsIndex) >= uint64(len(strs)) {
-				continue
-			}
-			switch strs[nsIndex] {
-			case androidNamespaceURI:
-				prio = 2
-			case "":
-				prio = 1
-			default:
-				continue
-			}
-		}
 		nameIndex := binary.LittleEndian.Uint32(chunk[p+4 : p+8])
 		rawIndex := binary.LittleEndian.Uint32(chunk[p+8 : p+12])
 		dataType := chunk[p+15]
 		data := binary.LittleEndian.Uint32(chunk[p+16 : p+20])
-		// Android's PackageParser resolves framework attributes by resource ID,
-		// so check resID first to defeat obfuscated string-pool attribute names.
+
+		// Android's PackageParser matches framework attributes by resource ID
+		// regardless of namespace and ranks them above name-only fallbacks.
 		name := androidAttrName(resIDAt(resIDs, nameIndex))
-		if name == "" {
+		var prio uint8
+		if name != "" {
+			prio = 3
+		} else {
+			if nsIndex == 0xffffffff {
+				prio = 1
+			} else {
+				if uint64(nsIndex) >= uint64(len(strs)) {
+					continue
+				}
+				switch strs[nsIndex] {
+				case androidNamespaceURI:
+					prio = 2
+				case "":
+					prio = 1
+				default:
+					continue
+				}
+			}
 			name = stringAt(strs, nameIndex)
-		}
-		if name == "" {
-			continue
+			if name == "" {
+				continue
+			}
+			if isUnqualifiedManifestAttr(name) && prio != 1 {
+				continue
+			}
 		}
 		val := formatTypedValue(strs, rawIndex, dataType, data)
 		if prev, exists := priorities[name]; !exists || prio > prev {

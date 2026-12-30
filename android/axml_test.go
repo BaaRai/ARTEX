@@ -244,6 +244,7 @@ func TestAXMLForeignNamespaceCannotShadowOrSpoofAndroidAttrs(t *testing.T) {
 		attrs: []rawAXMLAttr{
 			{ns: toolsNS, name: "package", kind: axmlString, sval: "com.decoy.pkg"},
 			{name: "package", kind: axmlString, sval: "com.real.pkg"},
+			{ns: androidNS, name: "package", kind: axmlString, sval: "com.android.decoy"},
 		},
 		kids: []*rawAXMLElem{
 			{
@@ -270,8 +271,9 @@ func TestAXMLForeignNamespaceCannotShadowOrSpoofAndroidAttrs(t *testing.T) {
 	plainManifest := []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android"
 		xmlns:app="http://schemas.android.com/apk/res-auto"
 		xmlns:tools="http://schemas.android.com/tools"
-		tools:package="com.decoy.pkg" package="com.real.pkg">
-		<application app:debuggable="false" debuggable="false" android:debuggable="true" app:usesCleartextTraffic="true">
+		xmlns:f="android"
+		tools:package="com.decoy.pkg" package="com.real.pkg" android:package="com.android.decoy">
+		<application app:debuggable="false" f:debuggable="false" debuggable="false" android:debuggable="true" app:usesCleartextTraffic="true">
 			<activity android:name=".Main" tools:exported="false"/>
 		</application>
 	</manifest>`)
@@ -296,6 +298,44 @@ func TestAXMLForeignNamespaceCannotShadowOrSpoofAndroidAttrs(t *testing.T) {
 				t.Errorf("Components = %+v, want Exported == nil (spoofed by tools:exported)", s.Components)
 			}
 		})
+	}
+
+	// Declared foreign namespace URI "android" must not override unqualified attributes.
+	foreignAndroidURI := []byte(`<manifest package="com.real.pkg"><application xmlns:f="android" debuggable="true" f:debuggable="false"/></manifest>`)
+	s, err := ParseAPK(buildZip(t, map[string][]byte{"AndroidManifest.xml": foreignAndroidURI}))
+	if err != nil {
+		t.Fatalf("ParseAPK(foreignAndroidURI): %v", err)
+	}
+	if s.App.Debuggable == nil || !*s.App.Debuggable {
+		t.Errorf("foreign URI 'android' shadowed unqualified debuggable: got %v, want true", s.App.Debuggable)
+	}
+
+	// Framework resource ID matches regardless of namespace and outranks name-only
+	// fallbacks even when the fallback carries the Android namespace and a custom ID.
+	resIDPrecedence := buildRawAXML(&rawAXMLElem{
+		tag:   "manifest",
+		attrs: []rawAXMLAttr{{name: "package", kind: axmlString, sval: "com.resid.pkg"}},
+		kids: []*rawAXMLElem{
+			{
+				tag: "application",
+				attrs: []rawAXMLAttr{
+					{ns: "urn:foreign", name: "debuggable", resID: 0x0101000f, kind: axmlBool, ival: 1},
+					{ns: androidNS, name: "debuggable", resID: 0x7f010000, kind: axmlBool, ival: 0},
+					{name: "allowBackup", resID: 0x01010280, kind: axmlBool, ival: 1},
+					{ns: androidNS, name: "allowBackup", resID: 0x7f010001, kind: axmlBool, ival: 0},
+				},
+			},
+		},
+	})
+	s, err = ParseAPK(buildZip(t, map[string][]byte{"AndroidManifest.xml": resIDPrecedence}))
+	if err != nil {
+		t.Fatalf("ParseAPK(resIDPrecedence): %v", err)
+	}
+	if s.App.Debuggable == nil || !*s.App.Debuggable {
+		t.Errorf("framework resID with foreign NS: Debuggable=%v, want true", s.App.Debuggable)
+	}
+	if s.App.AllowBackup == nil || !*s.App.AllowBackup {
+		t.Errorf("framework resID vs custom-ID android NS: AllowBackup=%v, want true", s.App.AllowBackup)
 	}
 }
 
