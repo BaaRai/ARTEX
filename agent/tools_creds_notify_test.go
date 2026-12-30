@@ -67,9 +67,28 @@ func TestSaveTaskCredentialPreservesOperatorSourceForMainAgentOnly(t *testing.T)
 	if got.Source != "user" || got.Password != "rotated-by-mainagent" || got.Note != "operator note" {
 		t.Fatalf("mainagent update = %+v, want source=user password=rotated-by-mainagent note preserved", got)
 	}
-	// Worker update still writes source=agent (its password may be a guess).
-	got = call("work#1", "guess-by-worker")
-	if got.Source != "agent" {
-		t.Fatalf("worker update source = %q, want agent", got.Source)
+	// A worker save cannot overwrite the operator credential or demote its source.
+	worker := NewToolSet(store, "work#1")
+	worker.SetTaskID(taskID)
+	res, err := worker.saveTaskCredential().Call(t.Context(), json.RawMessage(`{"domain":"operator.example","username":"alice","password":"guess-by-worker"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("worker update succeeded, want protected credential refusal: %s", res.Flatten())
+	}
+	list, err := store.TaskCredentials(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = db.TaskCredential{}
+	for _, c := range list {
+		if c.Domain == "operator.example" && c.Username == "alice" {
+			got = c
+			break
+		}
+	}
+	if got.Source != "user" || got.Password != "rotated-by-mainagent" || got.Note != "operator note" {
+		t.Fatalf("worker changed operator credential = %+v", got)
 	}
 }

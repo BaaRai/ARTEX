@@ -123,10 +123,11 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
-	if in.Source == "agent" {
+	if in.Source == "agent" && !in.PreserveSource {
 		// An agent may fill an empty-password operator placeholder or update an
 		// agent-recorded account, but must never overwrite a populated
-		// operator-provided credential.
+		// operator-provided credential. Main-agent PreserveSource updates are
+		// explicit operator actions and use the source-preserving query above.
 		query = `
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
@@ -139,13 +140,13 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
 	}
 	args := []any{taskID, in.Domain, in.Username, pass, in.Source, in.Note, in.PreserveSource}
-	if in.Source == "agent" {
+	if in.Source == "agent" && !in.PreserveSource {
 		args = args[:6]
 	}
 	err = q.QueryRowContext(ctx, query, args...).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
-		if in.Source == "agent" && errors.Is(err, sql.ErrNoRows) {
+		if in.Source == "agent" && !in.PreserveSource && errors.Is(err, sql.ErrNoRows) {
 			return TaskCredential{}, ErrTaskCredentialProtected
 		}
 		return TaskCredential{}, err

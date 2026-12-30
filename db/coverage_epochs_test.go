@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -334,15 +335,15 @@ func TestMainAgentCredentialUpdateResetsCoverageEpochsPG(t *testing.T) {
 		t.Fatalf("new agent row reset epochs: %+v %v", r, err)
 	}
 
-	// A worker save takes over the operator row as agent and also leaves the
-	// epochs untouched.
+	// A worker save cannot overwrite the operator row and leaves the epochs,
+	// stored source, and main-agent password untouched.
 	f.addMethods("PATCH")
 	f.refresh()
 	workerRow, err := f.d.UpsertTaskCredential(f.task, TaskCredentialInput{
 		Domain: in.Domain, Username: in.Username, Password: "worker-guess", Source: "agent",
 	})
-	if err != nil || workerRow.Source != "agent" || workerRow.ID != alice.ID {
-		t.Fatalf("worker update = %+v %v", workerRow, err)
+	if !errors.Is(err, ErrTaskCredentialProtected) {
+		t.Fatalf("worker update = %+v err=%v, want ErrTaskCredentialProtected", workerRow, err)
 	}
 	f.refresh()
 	if r, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask); err != nil || r.LateOpenCount != 2 {
