@@ -1065,9 +1065,11 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 // its fixed header prefix. An unquoted expansion word-splits, so
 // Authorization:Bearer$TOKEN with a space in the token adds a
 // further item the header prefix does not fix, and that item can be
-// a body field: no prefix exempts a splitting word. A quoted
-// expansion stays one word behind its prefix, and a glob match
-// keeps the prefix too, so both stay exempt.
+// a body field: no prefix exempts a splitting word. A quoted $@
+// or ${a[@]} splits the same way, one word per positional
+// parameter or element. A quoted scalar expansion and a quoted $*
+// stay one word behind their prefix, and a glob match keeps the
+// prefix too, so both stay exempt.
 func httpieExpandedItemClearlyNonBody(item callWord) bool {
 	if item.splits || (item.word != nil && syntaxWordSplits(item.word.Parts)) {
 		return false
@@ -3121,10 +3123,18 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			// a truncated remainder stays marked in the rest.
 			// A first word built at run time ({$CMD,curl},
 			// {P*,curl}) keeps the unknown-program reading.
-			if expanded, ok, braceTruncated := braceExpandedWords(words[0].word); ok &&
-				len(expanded) > 0 && expanded[0].Value != "" && !expanded[0].expands {
-				words = slices.Concat(appendBraceWords(nil, expanded, braceTruncated), words[1:])
-				continue
+			// A group of implicit empty alternatives only
+			// ({,}) produces no word, so the next word is
+			// the program.
+			if expanded, ok, braceTruncated := braceExpandedWords(words[0].word); ok {
+				if len(expanded) == 0 {
+					words = slices.Concat(appendBraceWords(nil, expanded, braceTruncated), words[1:])
+					continue
+				}
+				if expanded[0].Value != "" && !expanded[0].expands {
+					words = slices.Concat(appendBraceWords(nil, expanded, braceTruncated), words[1:])
+					continue
+				}
 			}
 		}
 		if !words[0].Literal {
@@ -3561,8 +3571,9 @@ func renderReadingText(prog string, rest []callWord) string {
 // remainder without spelling the original expansion back into a
 // command line the classifier reparses, and it keeps the word one
 // argument, so a flag inside a value stays a value. The exception is
-// an HTTPie word whose unquoted expansion word-splits: its
-// placeholder stays unquoted, so the reparsed child keeps the split
+// an HTTPie word whose expansion reaches the program as several
+// words (unquoted, or a quoted $@ or ${a[@]}): its placeholder
+// stays unquoted, so the reparsed child keeps the split
 // and the fixed query or header prefix does not exempt the extra
 // items the split can add.
 func renderReadingWord(w callWord, httpie bool) string {

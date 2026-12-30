@@ -367,9 +367,13 @@ func shellExpansionStart(c byte) bool {
 }
 
 // expandedWordSplits reports whether decoded word text, read as a
-// shell word again, holds an unquoted parameter, command or
-// arithmetic expansion the shell word-splits. Quoted spellings stay
-// one word and a glob match keeps its prefix, so neither splits.
+// shell word again, holds an expansion that reaches the program
+// as several words: an unquoted parameter, command or arithmetic
+// expansion the shell word-splits, or a quoted $@ or ${a[@]},
+// which expands to one word per positional parameter or array
+// element even inside double quotes. A quoted scalar and a
+// quoted $* stay one word and a glob match keeps its prefix, so
+// neither splits.
 func expandedWordSplits(s string) bool {
 	var quote byte
 	for i := 0; i < len(s); i++ {
@@ -384,9 +388,65 @@ func expandedWordSplits(s string) bool {
 		case quote == 0 && c == '$' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '"'):
 			quote = s[i+1]
 			i++
+		case quote == '"' && c == '$' && quotedMultiExpansionAt(s[i:]):
+			return true
 		case quote == 0 && (c == '`' || (c == '$' && i+1 < len(s) && shellExpansionStart(s[i+1]))):
 			return true
 		}
+	}
+	return false
+}
+
+// quotedMultiExpansionAt reports whether the expansion starting
+// at s[0], a '$' inside double quotes, expands to several words:
+// $@, ${@...}, ${a[@]...}, the keys ${!a[@]} or the names
+// ${!prefix@}. A scalar, $*, ${a[*]}, one element and a length
+// (${#a[@]}) stay one word. A multi-word expansion nested in a
+// default or replacement word is found when the scan reaches it.
+func quotedMultiExpansionAt(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	if s[1] == '@' {
+		return true
+	}
+	if s[1] != '{' {
+		return false
+	}
+	rest := s[2:]
+	if rest == "" || rest[0] == '#' {
+		// A length is one number, however many elements it counts.
+		return false
+	}
+	excl := false
+	if rest[0] == '!' {
+		excl = true
+		rest = rest[1:]
+	}
+	if rest == "" {
+		return false
+	}
+	if rest[0] == '@' {
+		return true
+	}
+	if rest[0] == '*' {
+		return false
+	}
+	i := 0
+	for i < len(rest) && (rest[i] == '_' ||
+		(rest[i] >= 'a' && rest[i] <= 'z') ||
+		(rest[i] >= 'A' && rest[i] <= 'Z') ||
+		(rest[i] >= '0' && rest[i] <= '9')) {
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	if excl && i+1 < len(rest) && rest[i] == '@' && rest[i+1] == '}' {
+		return true
+	}
+	if i+2 < len(rest) && rest[i] == '[' && rest[i+1] == '@' && rest[i+2] == ']' {
+		return true
 	}
 	return false
 }
@@ -616,7 +676,8 @@ func parallelWords(rest []callWord) []parallelWord {
 
 // shellWordAt returns the shell word that starts at words[i], without its quotes
 // and escapes, whether it holds an expansion, whether a brace group
-// in it expands, whether an unquoted expansion in it word-splits,
+// in it expands, whether an expansion in it reaches the program as
+// several words (an unquoted expansion, or a quoted $@ or ${a[@]}),
 // and the index after it.
 // An unquoted glob, tilde or brace group is an expansion the same way
 // a parameter or command substitution is, as the parsed path reads
@@ -674,6 +735,9 @@ func shellWordAt(words []callWord, i int) (word string, expands, brace, splits b
 				}
 				if quote == 0 && (c == '`' ||
 					(c == '$' && k+1 < len(v) && shellExpansionStart(v[k+1]))) {
+					splits = true
+				}
+				if quote == '"' && c == '$' && quotedMultiExpansionAt(v[k:]) {
 					splits = true
 				}
 				if quote == 0 {

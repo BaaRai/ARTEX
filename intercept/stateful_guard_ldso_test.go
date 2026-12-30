@@ -210,6 +210,47 @@ func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
 		{"parallel child httpie quoted header item", `parallel http https://api.example.test/x 'Authorization:"Bearer $TOKEN"' ::: a`, false},
 		{"sudo httpie expanded header item", `sudo http https://api.example.test/x Authorization:Bearer$TOKEN`, true},
 		{"sudo httpie quoted header item", `sudo http https://api.example.test/x Authorization:"Bearer $TOKEN"`, false},
+		// An implicit empty brace alternative produces no word at
+		// all: curl -X {,POST} is curl -X POST, so the empty
+		// result must not consume the -X value slot. An explicitly
+		// quoted empty alternative stays a word and does consume
+		// it, leaving POST as an operand.
+		{"curl implicit empty brace method", `curl -X {,POST} https://api.example.test/x`, true},
+		{"sudo curl implicit empty brace method", `sudo curl -X {,POST} https://api.example.test/x`, true},
+		{"find child curl implicit empty brace method", `find . -exec curl -X {,POST} https://api.example.test/x \;`, true},
+		{"parallel curl implicit empty brace method", `parallel curl -X {,POST} https://api.example.test/x ::: a`, true},
+		{"parallel quoted curl implicit empty brace method", `parallel -q curl -X {,POST} https://api.example.test/x ::: a`, true},
+		{"curl many implicit empty brace alternatives", `curl -X {` + strings.Repeat(",", 20) + `POST} https://api.example.test/x`, true},
+		{"brace implicit empty program", `{,curl} -d a=1 https://api.example.test/x`, true},
+		{"vanishing brace word before program", `{,} curl -d a=1 https://api.example.test/x`, true},
+		{"vanishing brace word before read-only program", `{,} curl https://api.example.test/x`, false},
+		{"httpie implicit empty brace method", `http --ignore-stdin {,POST} https://api.example.test/x`, true},
+		{"curl quoted empty brace method value", `curl -X {"",POST} https://api.example.test/x`, false},
+		{"curl implicit empty brace get", `curl -X {,GET} https://api.example.test/x`, false},
+		{"curl implicit empty brace flag", `curl {,-s} https://api.example.test/x`, false},
+		// A quoted $@ or ${a[@]} still expands to several words,
+		// so only the first keeps the fixed query prefix and a
+		// later word can be a body item inferring a POST. A
+		// quoted scalar, $*, ${a[*]}, a single element and a
+		// length stay one word behind the prefix.
+		{"httpie quoted positional query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="$@",x==1}`, true},
+		{"httpie quoted array query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${a[@]}",x==1}`, true},
+		{"httpie quoted positional query item", `http --ignore-stdin https://api.example.test/x q=="$@"`, true},
+		{"httpie quoted array query item", `http --ignore-stdin https://api.example.test/x q=="${a[@]}"`, true},
+		{"httpie quoted positional header item", `http --ignore-stdin https://api.example.test/x Authorization:Bearer"$@"`, true},
+		{"sudo httpie quoted positional query item in brace group", `sudo http --ignore-stdin https://api.example.test/x {q=="$@",x==1}`, true},
+		{"find child httpie quoted positional query item in brace group", `find . -exec http --ignore-stdin https://api.example.test/x {q=="$@",x==1} \;`, true},
+		{"parallel httpie quoted positional query item in brace group", `parallel http --ignore-stdin https://api.example.test/x {q=="$@",x==1} ::: a`, true},
+		{"parallel quoted httpie quoted positional query item in brace group", `parallel -q http --ignore-stdin https://api.example.test/x {q=="$@",x==1} ::: a`, true},
+		{"parallel second expansion quoted positional query item", `parallel http --ignore-stdin https://api.example.test/x '{q=="$@",x==1}' ::: a`, true},
+		{"parallel second expansion quoted array query item", `parallel http --ignore-stdin https://api.example.test/x '{q=="${a[@]}",x==1}' ::: a`, true},
+		{"httpie quoted scalar query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="$QUERY",x==1}`, false},
+		{"httpie quoted star query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="$*",x==1}`, false},
+		{"httpie quoted array star query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${a[*]}",x==1}`, false},
+		{"httpie quoted array element query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${a[0]}",x==1}`, false},
+		{"httpie quoted array length query item in brace group", `http --ignore-stdin https://api.example.test/x {q=="${#a[@]}",x==1}`, false},
+		{"parallel second expansion quoted scalar query item", `parallel http --ignore-stdin https://api.example.test/x '{q=="$QUERY",x==1}' ::: a`, false},
+		{"parallel second expansion quoted star query item", `parallel http --ignore-stdin https://api.example.test/x '{q=="$*",x==1}' ::: a`, false},
 		{"httpie raw built by brace group", `http {--raw,q==1} https://api.example.test/x`, true},
 		{"parallel truncated options", `parallel {-k,` + s16 + `-s} curl -s https://api.example.test/x ::: a`, true},
 		{"find truncated predicate area", `find . {-name,` + strings.Repeat("x,", 16) + `y} -exec curl -s https://api.example.test/x \;`, true},
