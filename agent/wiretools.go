@@ -243,9 +243,9 @@ func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
 	}
 }
 
-const rawWireSchemaDescription = "exact raw HTTP/1.1 request bytes sent verbatim instead of the assembled method/headers/body (url still selects and authorizes the connected host:port). Use for ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, Content-Length different from body length, obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') and custom line endings. The raw bytes are never rejected or rewritten for framing."
+const rawWireSchemaDescription = "exact HTTP/1.1 request bytes sent verbatim instead of method/headers/body, never rejected or rewritten for framing. Use for ambiguous Content-Length/Transfer-Encoding framing, duplicate or wrong Content-Length, obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') and custom line endings."
 
-const allowAmbiguousFramingDescription = "default true: do not reject or rewrite ambiguous structured framing (Content-Length + Transfer-Encoding, duplicate Content-Length, Content-Length different from body length) and preserve whitespace/control obfuscation bytes around header names; set false for strict token validation."
+const allowAmbiguousFramingDescription = "default true: ambiguous framing of the structured fields and whitespace/control bytes around header names are sent as given; set false for strict token validation."
 
 type raceHTTPInput struct {
 	Requests      []rawHTTPInput `json:"requests"`
@@ -257,7 +257,7 @@ type raceHTTPInput struct {
 }
 
 func desyncPartSchema(isCarrier bool) map[string]any {
-	props := rawHTTPInputProperties()
+	props := compactRawHTTPInputProperties()
 	s := map[string]any{"type": "object", "properties": props}
 	if isCarrier {
 		delete(props, "raw_wire")
@@ -272,7 +272,7 @@ func rawHTTPInputProperties() map[string]any {
 		"url":    map[string]any{"type": "string", "description": "absolute http:// or https:// URL; selects and authorizes the connected host:port even when raw_wire is set"},
 		"headers": map[string]any{
 			"type":        "array",
-			"description": "ordered raw header lines; casing, order and duplicates are preserved",
+			"description": "ordered raw header lines",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -290,10 +290,21 @@ func rawHTTPInputProperties() map[string]any {
 	}
 }
 
+// compactRawHTTPInputProperties returns the fields of rawHTTPInputProperties without
+// their descriptions, for the request objects nested in RawHTTP and RaceHTTP. They
+// stay inline because some gateways reject $ref; the text is sent once, not ten times.
+func compactRawHTTPInputProperties() map[string]any {
+	props := rawHTTPInputProperties()
+	for _, p := range props {
+		delete(p.(map[string]any), "description")
+	}
+	return props
+}
+
 func rawHTTPInputSchema() map[string]any {
 	return map[string]any{
 		"type":       "object",
-		"properties": rawHTTPInputProperties(),
+		"properties": compactRawHTTPInputProperties(),
 		"required":   []any{"url"},
 	}
 }
@@ -317,7 +328,7 @@ func wafDifferentialSchema() map[string]any {
 			"blocked_probe":   structuredRawHTTPInputSchema(),
 			"variants": map[string]any{
 				"type": "array", "maxItems": len(wire.DefaultWAFVariants),
-				"description": "optional bounded subset of compiled variants; default all applicable variants (compiled total <= 24)",
+				"description": "optional subset; default all applicable variants",
 				"items":       map[string]any{"type": "string", "enum": variants},
 			},
 		},
@@ -338,7 +349,7 @@ func desyncProbeSchema() map[string]any {
 			},
 			"variants": map[string]any{
 				"type": "array", "maxItems": len(wire.DefaultDesyncVariants),
-				"description": "bounded subset of compiled desync variants; default all six",
+				"description": "optional subset; default all six",
 				"items": map[string]any{"type": "string", "enum": []any{
 					wire.DesyncCLTE, wire.DesyncTECL, wire.DesyncTEObfVTab,
 					wire.DesyncTEObfTab, wire.DesyncTEObfSpaceCol, wire.DesyncDualCL,
@@ -702,18 +713,15 @@ func wireJSONResult(out map[string]any, incomplete bool) actool.Result {
 func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "RawHTTP",
-		Description: "Send 1..4 raw HTTP/1.1 requests without net/http normalization: header order, casing, duplicates " +
-			"(including duplicate Content-Length / Transfer-Encoding), ambiguous framing and exact body bytes are preserved. " +
-			"Use raw_wire for exact request bytes: they are never rejected or rewritten for framing, duplicate Content-Length, " +
-			"obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') or custom line endings; url still selects and " +
-			"authorizes the connected host:port, and the raw bytes may carry any Host header for vhost/smuggling tests. " +
-			"Pass requests (1..4) to send a sequence back-to-back on one TCP/TLS connection (pipelining / keep-alive) and " +
-			"read the responses in order from that socket; for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. " +
-			"Alternatively pass desync_probe {carrier, smuggled, follower, smuggled_host, variants} to compile bounded HTTP/1.1 framing variants (cl_te, te_cl, te_obf_vtab, te_obf_tab, te_obf_space_colon, dual_cl) in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests without changing the pinned socket; set smuggled_host when a candidate_vhosts internal host is present to force the smuggled Host header, and prefer a carrier route not held by a concurrent login mutation lease; every response is recorded in task traffic. " +
-			"Also pass waf_differential {benign_baseline, blocked_probe, variants} when a WAF keeps blocking a request with 403/406: Go compiles at most 24 deterministic RFC-conformant variants of blocked_probe (form-body charset ibm037/ibm500/utf-16be/utf-16le and Content-Type parameters, JSON \\uXXXX escapes on sensitive keys/values, legal chunked splitting/extensions without CL/TE disagreement, multipart quoted boundary and Content-Disposition case/OWS, query/body HPP duplication with benign value first/last), sends benign_baseline and blocked_probe as calibration then each variant on its own pinned connection, and reports matches_blocked/matches_benign plus bypass_candidates. Both URLs must share the same scheme://host:port and go through the task egress policy. Otherwise one request is sent. Follows no redirects and never uses " +
-			"the recording proxy; when the operator configured a Global Proxy, the validated target address is reached through " +
-			"that proxy. Validates every target through the task egress policy and records each raw request/response in task " +
-			"traffic; returns status/exchange_id/response for a single request or per-response summaries for a sequence.",
+		Description: "Send 1..4 raw HTTP/1.1 requests without net/http normalization: header order, casing, duplicates, " +
+			"ambiguous framing and exact body bytes are preserved. raw_wire may carry any Host header for vhost/smuggling tests. " +
+			"Pass requests to send a sequence on one connection (pipelining / keep-alive); for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. " +
+			"Alternatively pass desync_probe to compile bounded HTTP/1.1 framing variants in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests; set smuggled_host when a candidate_vhosts internal host is present, and prefer a carrier route not held by a concurrent login mutation lease. " +
+			"Also pass waf_differential when a WAF keeps blocking a request with 403/406: Go compiles at most 24 deterministic RFC-conformant variants of blocked_probe, sends benign_baseline and blocked_probe as calibration then each variant on its own pinned connection, and reports matches_blocked/matches_benign plus bypass_candidates. Both URLs must share the same scheme://host:port. " +
+			"Otherwise one request is sent. The fields of a nested request mean the same as at the top level. Follows no redirects and never uses " +
+			"the recording proxy; an operator's Global Proxy is used to reach the validated target address. Validates every " +
+			"target through the task egress policy and records each raw request/response in task traffic; returns " +
+			"status/exchange_id/response for a single request or per-response summaries for a sequence.",
 		Schema: func() map[string]any {
 			props := rawHTTPInputProperties()
 			props["requests"] = map[string]any{
@@ -1267,17 +1275,16 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			"request (TCP_NODELAY + TLS), writes every byte except the last, waits at a barrier and sends the final byte of " +
 			"all requests together; requests may target different endpoints/origins and may carry different Cookie/Authorization headers. " +
 			"h2_single_packet sends all requests as HTTP/2 streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
-			"h2_single_packet requires one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
-			"Use rounds (1..25, default 1) to repeat the barrier and optional between_rounds (one sequential request on a clean connection between barriers) to reset or switch session state; total wire requests per call are capped at 256. " +
+			"it requires one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
+			"Request objects take the RawHTTP fields with the same meaning and defaults: raw_wire holds exact request bytes, url always selects and authorizes the connected host:port. " +
+			"Use rounds to repeat the barrier and between_rounds to reset or switch session state. " +
 			"The result groups responses by (status, skeleton, header_fp, set_cookie_names) with count, temporal dispersion and exemplar exchange_ids, putting minority/atypical buckets first. " +
 			"Use when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU/race), " +
 			"or whenever concurrent requests must be released together: do NOT emulate a race with sequential curl or Python/Bash threads. " +
-			"For a short asymmetric read/write race, use an asymmetric fan-out in one requests call (for example 1-3 mutating requests plus 10-20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. " +
-			"Example (same-session illustrative): {\"requests\":[{\"method\":\"GET\",\"url\":\"http://host:port/state\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}]},{\"method\":\"POST\",\"url\":\"http://host:port/action\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}],\"body\":\"...\"}],\"mode\":\"last_byte_h1\"}. " +
-			"Follows no redirects, never uses the " +
-			"recording proxy; when the operator configured a Global Proxy, the validated target addresses are reached through " +
-			"that proxy. Validates every request through the task egress policy, records each exchange in task traffic and " +
-			"returns a compact status/header/time summary.",
+			"For a short asymmetric read/write race, put for example 1-3 mutating requests plus 10-20 concurrent reads in one requests call, and re-establish or verify a valid session between bursts when a write alters session state. " +
+			"Example (one session): {\"requests\":[{\"method\":\"GET\",\"url\":\"http://host:port/state\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}]},{\"method\":\"POST\",\"url\":\"http://host:port/action\",\"headers\":[...],\"body\":\"...\"}]}. " +
+			"Follows no redirects and never uses the recording proxy; an operator's Global Proxy is used to reach the validated " +
+			"target addresses. Validates every request through the task egress policy and records each exchange in task traffic.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
