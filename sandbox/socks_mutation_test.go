@@ -3,7 +3,6 @@ package sandbox
 import (
 	"io"
 	"net"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,7 +153,7 @@ func TestSOCKS5MutationCapReadsOpenAndClosed(t *testing.T) {
 // that sends a request over SOCKS5 is cut off and the target sees none of it,
 // while the connect itself still answered the scan.
 func TestSOCKS5MutationCapDropsPayload(t *testing.T) {
-	var got int64
+	recv := make(chan struct{}, 1)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +169,10 @@ func TestSOCKS5MutationCapDropsPayload(t *testing.T) {
 				defer conn.Close()
 				b := make([]byte, 1)
 				if n, _ := conn.Read(b); n > 0 {
-					atomic.AddInt64(&got, 1)
+					select {
+					case recv <- struct{}{}:
+					default:
+					}
 				}
 			}()
 		}
@@ -186,12 +188,21 @@ func TestSOCKS5MutationCapDropsPayload(t *testing.T) {
 	if _, err := c.Write([]byte("POST /x HTTP/1.1\r\nHost: t\r\n\r\n")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	// The proxy closes the connection after the first client byte.
+	// The proxy must close the connection after the first client byte, not
+	// forward it. Require a real close (EOF or reset), not a read timeout: a
+	// timeout would also pass the old check while the payload sat forwarded.
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.ReadFull(c, make([]byte, 1)); err == nil {
 		t.Fatal("the proxy should close the connection after a payload attempt over SOCKS5")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatalf("client read timed out; the proxy should close the connection after a SOCKS5 payload, got %v", err)
 	}
-	if n := atomic.LoadInt64(&got); n != 0 {
+	// Confirm the target received nothing. If the proxy had forwarded the
+	// payload the target goroutine would signal within the window; a quiet
+	// window means the byte never left the proxy.
+	select {
+	case <-recv:
 		t.Fatal("the target received client payload over a mutation-capped SOCKS5 connection")
+	case <-time.After(time.Second):
 	}
 }

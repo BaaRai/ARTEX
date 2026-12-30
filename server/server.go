@@ -2654,6 +2654,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "mutation_cap is set but empty: every value is zero; omit it to leave the cap off")
 			return
 		}
+		// The mutation cap sees request verbs inside TLS only through the
+		// recording proxy, which runs only when traffic capture is on. Without
+		// capture an enabled cap would miss HTTPS and hold on plain HTTP alone.
+		// Refuse it rather than persist a task whose cap cannot hold.
+		if !s.m.TrafficEnabled() {
+			writeErr(w, http.StatusBadRequest, "mutation_cap needs traffic capture, which is off: enable capture, or omit the cap")
+			return
+		}
 	}
 	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
 	for _, c := range req.Credentials {

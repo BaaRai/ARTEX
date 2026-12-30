@@ -225,20 +225,26 @@ func (g *MutationGuard) pruneLocked(now time.Time) {
 				last = t
 			}
 		}
-		if live == 0 && !now.Before(st.pausedUntil) {
+		paused := now.Before(st.pausedUntil)
+		if live == 0 && !paused {
 			delete(g.keys, key)
 			freed = true
 			continue
 		}
-		seen := last
-		if st.pausedUntil.After(seen) {
-			seen = st.pausedUntil
+		// Only a non-paused endpoint may be force-dropped. Dropping one whose
+		// pause is still running would discard the pause: the next request
+		// rebuilds empty state and reaches the target, slipping the cap under
+		// map pressure. A paused endpoint is kept even past the bound.
+		if paused {
+			continue
 		}
-		if !have || seen.Before(lruSeen) {
-			lruKey, lruSeen, have = key, seen, true
+		if !have || last.Before(lruSeen) {
+			lruKey, lruSeen, have = key, last, true
 		}
 	}
 	if !freed && have {
 		delete(g.keys, lruKey)
 	}
+	// If every kept endpoint is actively paused, nothing is force-dropped and
+	// the map is left over its bound; paused entries expire and prune later.
 }
