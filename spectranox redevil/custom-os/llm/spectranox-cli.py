@@ -12914,6 +12914,17 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
     if profile.get("remediation_patch"):
         print(f"  Patch written      : remediation.conf ({profile['remediation_patch']['server_type']}, "
               f"{len(profile['remediation_patch'].get('headers_patched', []))} headers)")
+    top_risks = [g["title"] for g in profile.get("security_gaps", [])
+                 if g.get("severity") in ("critical", "high")][:5]
+    if top_risks:
+        print(f"  Top risks          : {'; '.join(top_risks)}")
+    exposed = profile.get("categories", {}).get("exposed_files", {}).get("data", {})
+    if exposed.get("count"):
+        print(f"  Exposed files      : {exposed['count']} (see the report)")
+    api_node = profile.get("categories", {}).get("api_surface", {}).get("data", {})
+    if api_node:
+        gql = " + GraphQL introspection ON" if api_node.get("graphql", {}).get("introspection_enabled") else ""
+        print(f"  API surface        : {api_node.get('openapi', {}).get('operation_count', 0)} operations{gql}")
     if report.get("tools_missing"):
         print(f"  Scanners missing   : {', '.join(t['tool'] for t in report['tools_missing'])} (install on the OS to use)")
     print(f"  Evidence ledger    : {case.manifest_path}")

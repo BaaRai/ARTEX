@@ -1648,10 +1648,24 @@ def render_profile_md(profile: dict[str, Any]) -> str:
             summ = f"server {data.get('web_server', '') or '-'}, {len(data.get('services', []))} services"
         elif name == "india_legal_ids":
             summ = f"{len(data.get('gstins', []))} GSTIN, {len(data.get('pans', []))} PAN, {len(data.get('cins', []))} CIN"
+        elif name == "exposed_files":
+            summ = f"{data.get('count', 0)} exposed sensitive file(s)"
+        elif name == "api_surface":
+            oa = data.get("openapi", {})
+            summ = (f"{oa.get('operation_count', 0)} API operations"
+                    + (", GraphQL introspection ON" if data.get("graphql", {}).get("introspection_enabled") else ""))
+        elif name == "site_metadata":
+            summ = "security.txt / robots / sitemap"
         else:
             summ = "saved"
         lines.append(f"| {name} | {node.get('evidence_id', '')} | {summ} |")
     lines.append("")
+    top = [g for g in profile.get("security_gaps", []) if g.get("severity") in ("critical", "high")]
+    if top:
+        lines.append("## Top risks (critical & high)")
+        for g in top[:15]:
+            lines.append(f"- **{g['severity'].upper()}** {g['title']} — evidence {g['evidence_id']}")
+        lines.append("")
     legal = cats.get("legal_entity", {}).get("data")
     if legal:
         lines.append("## Registered legal entity")

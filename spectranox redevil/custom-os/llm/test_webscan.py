@@ -691,6 +691,8 @@ def test_profile_exposed_files():
     assert "exposed_files" in profile["categories"]
     assert any(".git" in g["title"] for g in profile["security_gaps"])
     assert all(g["evidence_id"] for g in profile["security_gaps"])
+    md = ws.render_profile_md(profile)
+    assert "Top risks" in md and "exposed_files" in md
 
 
 def test_render_report_md_smoke():
