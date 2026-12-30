@@ -9,7 +9,9 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// deferredBuiltinEnv: "1"/"true"/"on"/"yes" enables; anything else (incl. unset) = off.
+// deferredBuiltinEnv: on by default for workers when unset/empty (unless
+// ARTEX_TOOL_RAG is explicitly enabled); "0"/"false"/"off"/"no" disables,
+// "1"/"true"/"on"/"yes" forces on even when ARTEX_TOOL_RAG is enabled.
 const deferredBuiltinEnv = "ARTEX_DEFERRED_BUILTIN_TOOLS"
 
 // Norma's own text beside the names tells the model to prefer its core tools.
@@ -25,9 +27,16 @@ func deferBuiltinTools(agentKey string, tools []actool.CoreTool, def *DeferredIn
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(deferredBuiltinEnv))) {
-	case "1", "true", "on", "yes":
-	default:
+	case "0", "false", "off", "no":
 		return false
+	case "1", "true", "on", "yes":
+		// Explicitly forced on even when ARTEX_TOOL_RAG is also enabled.
+	default:
+		// On by default, but yield when the operator explicitly enabled
+		// ARTEX_TOOL_RAG without forcing deferred built-in tools.
+		if toolRAGEnabled() {
+			return false
+		}
 	}
 	var names []string
 	for _, t := range tools {
