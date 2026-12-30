@@ -20,8 +20,10 @@ const (
 	resChunkCDATA       = 0x0104
 	resChunkResourceMap = 0x0180
 
-	axmlAttrStride = 20
-	maxXMLDepth    = 512
+	axmlAttrStride            = 20
+	maxXMLDepth               = 512
+	maxStringPoolDecodedBytes = 16 << 20
+	androidNamespaceURI       = "http://schemas.android.com/apk/res/android"
 )
 
 // xmlNode is the small element tree both the binary and the plain XML parsers
@@ -64,12 +66,23 @@ func parsePlainXML(data []byte) (*xmlNode, error) {
 				return nil, fmt.Errorf("xml: nesting depth exceeds %d", maxXMLDepth)
 			}
 			n := &xmlNode{Tag: t.Name.Local, Attrs: map[string]string{}}
+			priorities := map[string]uint8{}
 			for _, a := range t.Attr {
 				if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
 					continue
 				}
-				if _, ok := n.Attrs[a.Name.Local]; !ok {
+				var prio uint8
+				switch a.Name.Space {
+				case androidNamespaceURI, "android":
+					prio = 2
+				case "":
+					prio = 1
+				default:
+					continue
+				}
+				if prev, ok := priorities[a.Name.Local]; !ok || prio > prev {
 					n.Attrs[a.Name.Local] = a.Value
+					priorities[a.Name.Local] = prio
 				}
 			}
 			if root == nil {
@@ -101,12 +114,13 @@ func parseBinaryXML(data []byte) (*xmlNode, error) {
 	}
 	typ := binary.LittleEndian.Uint16(data[0:2])
 	headerSize := int(binary.LittleEndian.Uint16(data[2:4]))
-	total := int(binary.LittleEndian.Uint32(data[4:8]))
+	total64 := uint64(binary.LittleEndian.Uint32(data[4:8]))
 	if typ != resChunkXML || headerSize < 8 {
 		return nil, fmt.Errorf("axml: not an Android binary XML document")
 	}
-	if total < headerSize || total > len(data) {
-		total = len(data)
+	total := len(data)
+	if total64 >= uint64(headerSize) && total64 < uint64(len(data)) {
+		total = int(total64)
 	}
 	var strs []string
 	var resIDs []uint32
@@ -116,10 +130,11 @@ func parseBinaryXML(data []byte) (*xmlNode, error) {
 	for off+8 <= total {
 		ct := binary.LittleEndian.Uint16(data[off : off+2])
 		chs := int(binary.LittleEndian.Uint16(data[off+2 : off+4]))
-		csz := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
-		if csz < 8 || chs < 8 || chs > csz || off+csz > total {
+		csz64 := uint64(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+		if csz64 < 8 || chs < 8 || uint64(chs) > csz64 || uint64(off)+csz64 > uint64(total) {
 			return nil, fmt.Errorf("axml: malformed chunk at offset %d", off)
 		}
+		csz := int(csz64)
 		chunk := data[off : off+csz]
 		switch ct {
 		case resChunkStringPool:
@@ -182,21 +197,33 @@ func parseStringPool(chunk []byte) ([]string, error) {
 	if len(chunk) < 28 {
 		return nil, fmt.Errorf("axml: short string pool")
 	}
-	headerSize := int(binary.LittleEndian.Uint16(chunk[2:4]))
-	count := int(binary.LittleEndian.Uint32(chunk[8:12]))
+	headerSize := uint64(binary.LittleEndian.Uint16(chunk[2:4]))
+	count := uint64(binary.LittleEndian.Uint32(chunk[8:12]))
 	flags := binary.LittleEndian.Uint32(chunk[16:20])
-	stringsStart := int(binary.LittleEndian.Uint32(chunk[20:24]))
+	stringsStart := uint64(binary.LittleEndian.Uint32(chunk[20:24]))
 	utf8Mode := flags&0x100 != 0
-	if headerSize < 28 || count < 0 || headerSize+count*4 > len(chunk) || stringsStart < 0 || stringsStart > len(chunk) {
+	if headerSize < 28 || headerSize+count*4 > uint64(len(chunk)) || stringsStart > uint64(len(chunk)) {
 		return nil, fmt.Errorf("axml: invalid string pool")
 	}
-	out := make([]string, count)
-	for i := 0; i < count; i++ {
-		rel := int(binary.LittleEndian.Uint32(chunk[headerSize+i*4 : headerSize+i*4+4]))
-		p := stringsStart + rel
-		if p < 0 || p >= len(chunk) {
+	// Deduplicate aliased offsets and cap cumulative decoded string bytes so
+	// hostile string pools cannot amplify a small manifest into gigabytes.
+	maxDecoded := min(max(uint64(len(chunk))*4, 1<<20), maxStringPoolDecodedBytes)
+	var totalDecoded uint64
+	cached := make(map[int]string)
+	out := make([]string, int(count))
+	for i := uint64(0); i < count; i++ {
+		offPos := headerSize + i*4
+		rel := uint64(binary.LittleEndian.Uint32(chunk[offPos : offPos+4]))
+		p64 := stringsStart + rel
+		if p64 >= uint64(len(chunk)) {
 			continue
 		}
+		p := int(p64)
+		if s, ok := cached[p]; ok {
+			out[i] = s
+			continue
+		}
+		var s string
 		if utf8Mode {
 			_, n1 := readVarLen8(chunk[p:])
 			if p+n1 >= len(chunk) {
@@ -211,7 +238,10 @@ func parseStringPool(chunk []byte) ([]string, error) {
 			if end < start || end > len(chunk) {
 				end = len(chunk)
 			}
-			out[i] = string(chunk[start:end])
+			if totalDecoded+uint64(end-start) > maxDecoded {
+				return nil, fmt.Errorf("axml: string pool decoded size exceeds limit")
+			}
+			s = string(chunk[start:end])
 		} else {
 			units, n := readVarLen16(chunk[p:])
 			start := p + n
@@ -222,13 +252,22 @@ func parseStringPool(chunk []byte) ([]string, error) {
 			if units > maxUnits {
 				units = maxUnits
 			}
+			if totalDecoded+uint64(units) > maxDecoded {
+				return nil, fmt.Errorf("axml: string pool decoded size exceeds limit")
+			}
 			end := start + units*2
 			raw := make([]uint16, 0, units)
 			for j := start; j+1 < end; j += 2 {
 				raw = append(raw, binary.LittleEndian.Uint16(chunk[j:j+2]))
 			}
-			out[i] = string(utf16.Decode(raw))
+			s = string(utf16.Decode(raw))
 		}
+		totalDecoded += uint64(len(s))
+		if totalDecoded > maxDecoded {
+			return nil, fmt.Errorf("axml: string pool decoded size exceeds limit")
+		}
+		cached[p] = s
+		out[i] = s
 	}
 	return out, nil
 }
@@ -274,40 +313,62 @@ func parseStartElement(chunk []byte, headerSize int, strs []string, resIDs []uin
 		attrSize = axmlAttrStride
 	}
 	node := &xmlNode{Tag: stringAt(strs, nameIdx), Attrs: map[string]string{}}
-	base := headerSize + attrStart
+	priorities := map[string]uint8{}
+	base := uint64(headerSize) + uint64(attrStart)
 	for i := 0; i < attrCount; i++ {
-		p := base + i*attrSize
-		if p+axmlAttrStride > len(chunk) {
+		p64 := base + uint64(i)*uint64(attrSize)
+		if p64+axmlAttrStride > uint64(len(chunk)) {
 			break
+		}
+		p := int(p64)
+		nsIndex := binary.LittleEndian.Uint32(chunk[p : p+4])
+		var prio uint8
+		if nsIndex == 0xffffffff {
+			prio = 1
+		} else {
+			if uint64(nsIndex) >= uint64(len(strs)) {
+				continue
+			}
+			switch strs[nsIndex] {
+			case androidNamespaceURI:
+				prio = 2
+			case "":
+				prio = 1
+			default:
+				continue
+			}
 		}
 		nameIndex := binary.LittleEndian.Uint32(chunk[p+4 : p+8])
 		rawIndex := binary.LittleEndian.Uint32(chunk[p+8 : p+12])
 		dataType := chunk[p+15]
 		data := binary.LittleEndian.Uint32(chunk[p+16 : p+20])
-		name := stringAt(strs, nameIndex)
+		// Android's PackageParser resolves framework attributes by resource ID,
+		// so check resID first to defeat obfuscated string-pool attribute names.
+		name := androidAttrName(resIDAt(resIDs, nameIndex))
 		if name == "" {
-			name = androidAttrName(resIDAt(resIDs, nameIndex))
+			name = stringAt(strs, nameIndex)
 		}
 		if name == "" {
 			continue
 		}
 		val := formatTypedValue(strs, rawIndex, dataType, data)
-		if _, exists := node.Attrs[name]; !exists {
+		if prev, exists := priorities[name]; !exists || prio > prev {
 			node.Attrs[name] = val
+			priorities[name] = prio
 		}
 	}
 	return node, nil
 }
 
 func stringAt(strs []string, idx uint32) string {
-	if int(idx) < len(strs) && idx != 0xffffffff {
+	if idx != 0xffffffff && uint64(idx) < uint64(len(strs)) {
 		return strs[idx]
 	}
 	return ""
 }
 
 func resIDAt(resIDs []uint32, idx uint32) uint32 {
-	if int(idx) < len(resIDs) && idx != 0xffffffff {
+	if idx != 0xffffffff && uint64(idx) < uint64(len(resIDs)) {
 		return resIDs[idx]
 	}
 	return 0
@@ -425,6 +486,12 @@ func androidAttrName(resID uint32) string {
 		return "autoVerify"
 	case 0x01010527:
 		return "networkSecurityConfig"
+	case 0x0101055b:
+		return "isFeatureSplit"
+	case 0x01010591:
+		return "isSplitRequired"
+	case 0x0101063e:
+		return "dataExtractionRules"
 	}
 	return ""
 }
