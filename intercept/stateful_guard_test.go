@@ -2095,3 +2095,168 @@ func TestADBShellTrailingValueFlagsDoNotPanic(t *testing.T) {
 		}
 	}
 }
+
+// TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts verifies that hosts
+// appearing only inside curl/curlie/wget request bodies or request headers do
+// not trigger false pre-mutation baseline blocks or record bogus read-only
+// baselines, while real destination URLs, proxies, multi-URL targets, nested
+// command substitutions, method-override headers, and ExtractTargets scope
+// extraction remain intact.
+func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
+	t.Parallel()
+	classify := func(command string) ([]string, bool) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return ClassifyHTTPAction("Bash", input, "", "")
+	}
+
+	mutatingOnlyTarget := []string{
+		// Body payload URLs in simple commands, pipelines, attached/clustered
+		// short flags, long data flags, JSON, form, and wrapped curl.
+		`curl -s -X POST http://10.250.3.40/wifi_settings -d 'url=http://127.0.0.1:8001/'`,
+		`curl -s -X POST http://10.250.3.40/wifi_settings -d 'url=http://127.0.0.1:8001/' | head -c 500`,
+		`curl -sSd 'url=http://127.0.0.1:8001/' http://10.250.3.40/wifi_settings`,
+		`curl -sSdurl=http://127.0.0.1:8001/ http://10.250.3.40/wifi_settings`,
+		`curl -s --data-raw '{"callback":"http://169.254.169.254/latest/meta-data/"}' http://10.250.3.40/api`,
+		`curl -s --data-urlencode='next=http://127.0.0.1:8001/' http://10.250.3.40/api`,
+		`curl -s --json '{"url":"http://127.0.0.1:8001/"}' http://10.250.3.40/api`,
+		`curl -s -F 'target=http://127.0.0.1:8001/' http://10.250.3.40/upload`,
+		`curl -s --expand-data='url=http://127.0.0.1:8001/' http://10.250.3.40/api`,
+		`timeout 10 curl -s -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'`,
+		`curlie -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'`,
+		// Header/metadata hosts alongside POST or X-HTTP-Method-Override.
+		`curl -s -X POST http://10.250.3.40/reset -H 'Host: internal.router' -H 'Origin: http://127.0.0.1:8001' -e 'http://127.0.0.1/ref' -A 'Probe (+http://127.0.0.1/)' -b 'next=http://127.0.0.1/' -d 'a=1'`,
+		`curl -s http://10.250.3.40/api -H 'X-HTTP-Method-Override: POST' -H 'Host: internal.router'`,
+		`curl -s --header='Host: internal.router' -X POST http://10.250.3.40/api`,
+		// Variable holding only the payload body is dropped; destination URL variable is kept.
+		`BODY='url=http://127.0.0.1:8001/'; TARGET='http://10.250.3.40/wifi_settings'; curl -s -X POST "$TARGET" -d "$BODY"`,
+		`BODY='url=http://127.0.0.1:8001/'; curl -s -X POST http://10.250.3.40/wifi_settings -d"$BODY"`,
+		`bash -c 'curl -s -X POST http://10.250.3.40/api -d "$1"' sh 'url=http://127.0.0.1:8001/'`,
+		// Stdin heredoc body fed via --data-binary @-.
+		"curl -s -X POST http://10.250.3.40/api --data-binary @- <<'EOF'\n{\"url\":\"http://127.0.0.1:8001/\"}\nEOF",
+		// wget / wget2 body and header options.
+		`wget -q --post-data 'url=http://127.0.0.1:8001/' --header 'Host: internal.router' --referer 'http://127.0.0.1/' -U 'Bot (+http://127.0.0.1/)' http://10.250.3.40/api`,
+		`wget2 --body-data='url=http://127.0.0.1:8001/' --header='Origin: http://127.0.0.1/' http://10.250.3.40/api`,
+		// Inside adb shell.
+		`adb shell "curl -s -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'"`,
+	}
+	for _, cmd := range mutatingOnlyTarget {
+		hosts, mutating := classify(cmd)
+		if !mutating || len(hosts) != 1 || hosts[0] != "10.250.3.40" {
+			t.Errorf("%s: hosts=%v mutating=%v, want [10.250.3.40] mutating=true", cmd, hosts, mutating)
+		}
+		// With a baseline only on 10.250.3.40, the mutation must succeed (not
+		// falsely demand a baseline on 127.0.0.1 / internal.router).
+		g := NewStatefulTargetGuard()
+		g.RecordBaseline("task-1", "10.250.3.40")
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil {
+			t.Errorf("%s: unexpectedly blocked with target baseline present: %v", cmd, err)
+		}
+	}
+
+	// Read-only curl with hosts only in headers or --url-query must stay
+	// read-only and must not record a bogus baseline for the header/query host.
+	readOnlyOnlyTarget := []string{
+		`curl -s http://10.250.3.40/page -H 'Referer: http://127.0.0.1:8001/' -H 'Host: internal.router'`,
+		`curl -s --url-query 'next=http://127.0.0.1:8001/' http://10.250.3.40/search`,
+		`curl -s --no-location -H 'Origin: http://127.0.0.1:8001' http://10.250.3.40/page`,
+	}
+	for _, cmd := range readOnlyOnlyTarget {
+		hosts, mutating := classify(cmd)
+		if mutating || len(hosts) != 1 || hosts[0] != "10.250.3.40" {
+			t.Errorf("%s: hosts=%v mutating=%v, want [10.250.3.40] mutating=false", cmd, hosts, mutating)
+		}
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+		if !g.HasBaseline("task-1", "10.250.3.40") || g.HasBaseline("task-1", "127.0.0.1") || g.HasBaseline("task-1", "internal.router") {
+			t.Errorf("%s: unexpected baselines recorded", cmd)
+		}
+	}
+
+	// Real destination hosts, proxies, multi-URL targets, nested $(...) inside
+	// -d, arguments after --, and wget -d (debug flag, not data) must all be kept.
+	mustKeepBoth := []struct {
+		cmd      string
+		want     []string
+		mutating bool
+	}{
+		{
+			cmd:      `curl -s -X POST http://10.250.3.40/a --url http://10.250.3.41/b -d 'url=http://127.0.0.1:8001/'`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -s -X POST http://10.250.3.40/a -d "$(curl -s http://10.250.3.41/token)"`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -s -X POST -x http://10.250.3.41:8080 http://10.250.3.40/a -d 'url=http://127.0.0.1:8001/'`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -s -X POST -d 'url=http://127.0.0.1:8001/' -- http://10.250.3.40/a http://10.250.3.41/b`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `wget -d http://10.250.3.40/a --header 'Host: internal.router' http://10.250.3.41/b`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: false,
+		},
+		{
+			// Variable reused in both destination and payload must be kept.
+			cmd:      `U='http://10.250.3.40/api'; curl -s -X POST "$U" -d "ref=$U"`,
+			want:     []string{"10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Unknown option fails closed (keeps body host conservatively).
+			cmd:      `curl --definitely-unknown-flag -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'`,
+			want:     []string{"10.250.3.40", "127.0.0.1"},
+			mutating: true,
+		},
+		{
+			// Non-literal value option whose expansion may be empty fails closed.
+			cmd:      `curl -o"$OUT" -d 'http://127.0.0.1:8001/' http://10.250.3.40/api`,
+			want:     []string{"127.0.0.1", "10.250.3.40"},
+			mutating: true,
+		},
+	}
+	for _, tc := range mustKeepBoth {
+		hosts, mutating := classify(tc.cmd)
+		if mutating != tc.mutating {
+			t.Errorf("%s: mutating=%v, want %v", tc.cmd, mutating, tc.mutating)
+		}
+		if len(hosts) != len(tc.want) {
+			t.Errorf("%s: hosts=%v, want %v", tc.cmd, hosts, tc.want)
+			continue
+		}
+		gotSet := make(map[string]bool, len(hosts))
+		for _, h := range hosts {
+			gotSet[h] = true
+		}
+		for _, w := range tc.want {
+			if !gotSet[w] {
+				t.Errorf("%s: hosts=%v missing %q", tc.cmd, hosts, w)
+			}
+		}
+	}
+
+	// Verify ExtractTargets (target-gate scope enforcement) is NOT weakened for
+	// Host headers or piped commands.
+	raw, _ := json.Marshal(map[string]string{
+		"command": `curl -s -X POST http://10.250.3.40/api -H 'Host: internal.router' -d 'url=http://127.0.0.1:8001/' | head -c 500`,
+	})
+	tgHosts := map[string]bool{}
+	for _, tgt := range ExtractTargets("Bash", raw) {
+		tgHosts[tgt.Host] = true
+	}
+	if !tgHosts["10.250.3.40"] || !tgHosts["127.0.0.1"] {
+		t.Fatalf("ExtractTargets scope behavior changed unexpectedly: got %v", tgHosts)
+	}
+}

@@ -822,6 +822,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV9(); err != nil {
 		return fmt.Errorf("seed intercept rules v9: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV10(); err != nil {
+		return fmt.Errorf("seed intercept rules v10: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -1154,7 +1157,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Shutdown / reboot",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`,
+			pattern:  shutdownRebootPattern,
 			action:   "deny",
 			message:  "Executing shutdown or reboot commands is forbidden",
 			priority: 100,
@@ -1297,7 +1300,74 @@ ON CONFLICT DO NOTHING`,
 // other block devices (/dev/dm-0, /dev/md0, /dev/loop0, /dev/mapper,
 // /dev/disk/by-id), a JSON-escaped > (\u003e) or otherwise encoded text, and
 // non-shell interpreters.
-const destructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+// oldShutdownRebootPattern is the unanchored v1 regex that also matched URL
+// paths (/wifi_chipset/reboot), query parameters (action=reboot), JSON payload
+// values ({"action":"reboot"}), and loop word lists (for k in reboot reset).
+// seedDefaultInterceptRulesV10 rewrites rows that still carry it verbatim.
+const oldShutdownRebootPattern = `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`
+
+// shutdownRebootPattern matches shutdown, reboot, halt, poweroff, and init 0/6
+// only in shell command position (start of string, start of a JSON
+// command/text/paste field, after shell command separators, or after shell
+// control keywords), after optional environment assignments, common wrappers,
+// and an optional system binary directory. URL paths, query values, JSON
+// payload values, and ordinary arguments do not match.
+var shutdownRebootPattern = shutdownRebootCommandRegex(true)
+
+// shutdownRebootCommandRegex builds a command-position-anchored pattern for
+// host power-control commands. When includeHaltPoweroffInit is true it covers
+// shutdown, reboot, halt, poweroff, and init 0/6 (the dedicated rule); when
+// false it covers shutdown and reboot (for destructiveSystemCommandsPattern).
+func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
+	const (
+		ws     = `(?:\s|\\[nrt])`
+		sp     = ws + `+`
+		word   = `(?:[^\s"'\\;|&()<>` + "`" + `]|\\[^nrt])+`
+		dir    = `(?:/(?:usr/)?s?bin/)?`
+		dash   = `-` + word
+		assign = `[a-zA-Z_][a-zA-Z0-9_]*=` + word + `?`
+	)
+	opts := func(alts ...string) string {
+		return `(?:` + sp + `(?:` + strings.Join(alts, `|`) + `))*`
+	}
+	valued := func(flags string) string { return flags + sp + word }
+	// Shell command position: start of input, start of a JSON command/text/paste
+	// value, after a shell separator (;, &&, ||, |&, spaced | or &, line break,
+	// subshell/group opener, backtick), or after a shell control keyword.
+	// Single unspaced & and | are excluded so URL query strings (?a=1&reboot)
+	// and regex alternations (grep -E 'foo|reboot') do not trigger; in Bash,
+	// true&reboot and true|reboot still match via the decoded AST view where
+	// every simple command is separated by "; ".
+	cmdPos := `(?:^|(?i:"(?:command|text|paste)")\s*:\s*"|;|&&|\\u0026\\u0026|\|\||\|(?:&|\\u0026)|(?:[|&]|\\u0026)` + sp + `|\r?\n|\\[nr]|\$\(|\(|` + "`" + `|\{` + sp + `|\b(?:then|do|else|elif)` + sp + `)`
+	wrappers := []string{
+		assign + sp,
+		dir + `(?:sudo|doas)` + opts(valued(`-[a-zA-Z]*[ugCDhprtTUR]`), valued(`--(?:user|group|chdir|host|prompt|role|type|other-user|chroot|close-from)`), dash, assign) + sp,
+		dir + `env` + opts(valued(`-[a-zA-Z]*[uC]`), valued(`--(?:unset|chdir)`), dash, assign) + sp,
+		dir + `exec` + opts(valued(`-a`), dash) + sp,
+		`command` + opts(`-p`) + sp,
+		dir + `(?:setsid|nohup)` + opts(dash) + sp,
+		dir + `busybox` + sp,
+		dir + `stdbuf` + opts(valued(`-[ioe]`), dash) + sp,
+		dir + `nice` + opts(valued(`-n`), dash) + sp,
+		dir + `timeout` + opts(valued(`-[ks]`), dash) + sp + `\d[\d.]*[smhd]?` + sp,
+		dir + `systemctl` + opts(valued(`-H`), valued(`--host`), dash) + sp,
+		dir + `(?:sh|bash|dash|ash|zsh|ksh)` + opts(valued(`[-+][a-zA-Z]*[oO]`), dash) + sp + `-[a-zA-Z]*c(?:` + sp + `(?:\\?["'])?|(?:\\?["']))` + ws + `*`,
+	}
+	wrap := `(?:` + strings.Join(wrappers, `|`) + `)*`
+	cmds := `(?:shutdown|reboot)`
+	if includeHaltPoweroffInit {
+		cmds = `(?:shutdown|reboot|halt|poweroff|init` + sp + `[06])`
+	}
+	cmdEnd := `(?:$|[\s;"'|&<>)\x60}]|\\[nrt"']|\\u00(?:26|3[ce]))`
+	return cmdPos + ws + `*` + wrap + dir + cmds + cmdEnd
+}
+
+var destructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=)|` + shutdownRebootCommandRegex(false) + `|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+
+// v9DestructiveSystemCommandsPattern is the v9 text (with unanchored
+// shutdown|reboot) superseded by v10; seedDefaultInterceptRulesV10 rewrites
+// unmodified rows.
+const v9DestructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
 
 // v6DestructiveSystemCommandsPattern is the v6 text (requiring flags directly
 // after rm) superseded by v9; seedDefaultInterceptRulesV9 rewrites unmodified rows.
@@ -1616,4 +1686,30 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", equivName, err)
 	}
 	return d.SetSetting("intercept_default_rules_v9", "done")
+}
+
+// seedDefaultInterceptRulesV10 anchors the shutdown/reboot clauses of the
+// built-in "[built-in] Shutdown / reboot" and "[built-in] Destructive system
+// commands" rules to shell command position so HTTP target paths
+// (/wifi_chipset/reboot), query params (action=reboot), JSON payload fields
+// ({"action":"reboot"}), and loop word lists are no longer falsely blocked,
+// while real power-control invocations stay denied. Only unmodified rows from
+// earlier seed versions are updated so operator edits are preserved.
+func (d *DB) seedDefaultInterceptRulesV10() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v10"); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] Shutdown / reboot", oldShutdownRebootPattern, shutdownRebootPattern},
+		{"[built-in] Destructive system commands", v9DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", v6DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", v4DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", oldDestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v10", "done")
 }

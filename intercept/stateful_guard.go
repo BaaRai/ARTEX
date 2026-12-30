@@ -3904,7 +3904,30 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				}
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
-				extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
+				if keptWords, _, _, filtered := filterHTTPClientHostWords(prog, rest); filtered && len(readings) == 1 && !incomplete {
+					parts := make([]string, 0, len(call.Assigns)+len(r.wrappers)+len(keptWords)+1)
+					for _, a := range call.Assigns {
+						if s := renderAssignSegment(a); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					for _, w := range r.wrappers {
+						if s := renderCallWordHostText(w); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					if prog != "" {
+						parts = append(parts, prog)
+					}
+					for _, w := range keptWords {
+						if s := renderCallWordHostText(w); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					extractHostsFromText(strings.Join(parts, " "), func(h string) { outHosts = append(outHosts, h) })
+				} else {
+					extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
+				}
 				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth, budget) {
 					mutating = true
 				}
@@ -4599,6 +4622,61 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			addAssignmentSegments(call, words, stmt)
 		} else if execExcluded {
 			addUses(refs, true, -1)
+		} else if !secondaryMutating && !readingsIncomplete && len(readings) == 1 {
+			if keptWords, strippedWords, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered {
+				skippedNonHTTP = true
+				for _, a := range call.Assigns {
+					addSegment(renderAssignSegment(a), "")
+					addUses(collectParamRefs(assignValueWords(a)...), false, -1)
+				}
+				for _, w := range wrappers {
+					if text := renderCallWordHostText(w); text != "" {
+						addSegment(text, "")
+					}
+					addUses(envParamRefs(w), false, -1)
+					if w.word != nil {
+						addUses(collectParamRefs(w.word), false, -1)
+					}
+				}
+				keptParts := make([]string, 0, len(keptWords)+1)
+				if prog != "" {
+					keptParts = append(keptParts, prog)
+				}
+				for _, w := range keptWords {
+					if text := renderCallWordHostText(w); text != "" {
+						keptParts = append(keptParts, text)
+					}
+					addUses(envParamRefs(w), false, -1)
+					if w.word != nil {
+						addUses(collectParamRefs(w.word), false, -1)
+					}
+				}
+				if len(keptParts) > 0 {
+					addSegment(strings.Join(keptParts, " "), "")
+				}
+				for _, w := range strippedWords {
+					addUses(envParamRefs(w), true, -1)
+					if w.word != nil {
+						addUses(collectParamRefs(w.word), true, -1)
+					}
+				}
+				if stmt != nil {
+					for _, r := range stmt.Redirs {
+						if r.Hdoc == nil {
+							continue
+						}
+						if stdinDataOnly {
+							addUses(collectParamRefs(r.Hdoc), true, -1)
+						} else {
+							addSegment(renderWordShallow(r.Hdoc), "")
+							addUses(collectParamRefs(r.Hdoc), false, -1)
+						}
+					}
+				}
+			} else {
+				addSegment(shallow, "")
+				addUses(refs, false, -1)
+			}
 		} else {
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
@@ -4642,6 +4720,311 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		extractHostsFromText(seg.text, addHost)
 	}
 	return hosts, mutating, true, true, incomplete, skippedOnlyVars, otherUseVars
+}
+
+// curlExtraBoolLongFlags covers common no-argument curl long options not listed
+// in target_command.go's curlOptions.longFlags, so stateful-guard payload host
+// filtering does not fall back to raw scanning when they appear alongside -d/-H.
+var curlExtraBoolLongFlags = nameSet(
+	"next location-trusted post301 post302 post303 anyauth basic digest ntlm " +
+		"negotiate proxytunnel http0.9 ignore-content-length suppress-connect-headers " +
+		"disallow-username-in-url no-npn tcp-fastopen no-clobber",
+)
+
+func stripExpandPrefix(name string) string {
+	for {
+		next, ok := strings.CutPrefix(name, "expand-")
+		if !ok {
+			return name
+		}
+		name = next
+	}
+}
+
+func renderCallWordHostText(w callWord) string {
+	if !w.Literal && w.word != nil {
+		return renderWordShallow(w.word)
+	}
+	return w.Value
+}
+
+// filterHTTPClientHostWords splits the argument list of a curl, curlie, wget,
+// or wget2 invocation into kept destination/option words and stripped request
+// body/header value words for stateful-guard host extraction. Only options
+// whose values are sent inside the HTTP request payload or headers (never TCP
+// destinations) are stripped; URLs, proxies, resolve/connect-to overrides, and
+// config files are always kept. Any unknown option, ambiguous non-literal
+// option name, or missing required value fails closed and returns changed=false.
+//
+// This affects only StatefulTargetGuard baseline/lease host extraction;
+// ExtractTargets / target-gate scope enforcement is unchanged.
+func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []callWord, stdinDataOnly, changed bool) {
+	p := strings.ToLower(strings.TrimSpace(prog))
+	isCurl := false
+	switch p {
+	case "curl", "curl.exe", "curlie", "curlie.exe":
+		isCurl = true
+	case "wget", "wget.exe", "wget2", "wget2.exe":
+		isCurl = false
+	default:
+		return rest, nil, false, false
+	}
+
+	isStrippedDataLong := func(name string) bool {
+		if isCurl {
+			return curlOptions.longData[stripExpandPrefix(name)]
+		}
+		return wgetOptions.longData[name]
+	}
+	isStrippedLong := func(name string) bool {
+		if isStrippedDataLong(name) {
+			return true
+		}
+		base := name
+		if isCurl {
+			base = stripExpandPrefix(name)
+		}
+		switch base {
+		case "header", "referer", "user-agent":
+			return true
+		case "cookie":
+			return isCurl
+		}
+		return false
+	}
+	isNonStrippedValueLong := func(name string) bool {
+		if isStrippedLong(name) {
+			return false
+		}
+		if isCurl {
+			base := stripExpandPrefix(name)
+			return curlOptions.longArgs[base] || base == "variable" || base == "config"
+		}
+		return wgetOptions.longArgs[name] || name == "config"
+	}
+	isBoolLong := func(name string) bool {
+		if isCurl {
+			if curlOptions.longFlags[name] || curlExtraBoolLongFlags[name] {
+				return true
+			}
+			if base, ok := strings.CutPrefix(name, "no-"); ok {
+				return curlOptions.longFlags[base] || curlExtraBoolLongFlags[base]
+			}
+			return false
+		}
+		return wgetOptions.longFlags[name]
+	}
+	isStrippedDataShort := func(c byte) bool {
+		return isCurl && curlOptions.shortData[c]
+	}
+	isStrippedShort := func(c byte) bool {
+		if isCurl {
+			return curlOptions.shortData[c] || c == 'H' || c == 'e' || c == 'A' || c == 'b'
+		}
+		return c == 'U'
+	}
+	isNonStrippedValueShort := func(c byte) bool {
+		if isStrippedShort(c) {
+			return false
+		}
+		if isCurl {
+			return curlOptions.shortArgs[c]
+		}
+		return wgetOptions.shortArgs[c]
+	}
+	isBoolShort := func(c byte) bool {
+		if isCurl {
+			return curlOptions.shortFlags[c] || c == ':'
+		}
+		return wgetOptions.shortFlags[c]
+	}
+
+	kept = make([]callWord, 0, len(rest))
+	endOfOptions := false
+	sawStdinData := false
+	sawConfig := false
+
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if endOfOptions {
+			kept = append(kept, w)
+			continue
+		}
+		if !w.Literal {
+			tok := wordPrefix(w)
+			if w.envExpands {
+				tok, _, _ = strings.Cut(tok, "${")
+			}
+			if strings.HasPrefix(tok, "--") {
+				name, _, hasEq := strings.Cut(tok[2:], "=")
+				if !hasEq {
+					return rest, nil, false, false
+				}
+				if isStrippedLong(name) {
+					stripped = append(stripped, w)
+					changed = true
+					continue
+				}
+				if isNonStrippedValueLong(name) {
+					if stripExpandPrefix(name) == "config" {
+						sawConfig = true
+					}
+					kept = append(kept, w)
+					continue
+				}
+				return rest, nil, false, false
+			}
+			if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
+				handled := false
+				for j := 1; j < len(tok); j++ {
+					c := tok[j]
+					switch {
+					case isStrippedShort(c):
+						stripped = append(stripped, w)
+						changed = true
+						handled = true
+					case isNonStrippedValueShort(c):
+						if isCurl && c == 'K' {
+							sawConfig = true
+						}
+						// If an expansion immediately follows the option letter and
+						// can expand to empty, the client would consume the next
+						// word as its value; fail closed to avoid misreading flags.
+						if j == len(tok)-1 && attachedExpansionMayBeEmpty(w) {
+							return rest, nil, false, false
+						}
+						kept = append(kept, w)
+						handled = true
+					case isBoolShort(c):
+						if j == len(tok)-1 {
+							return rest, nil, false, false
+						}
+					default:
+						return rest, nil, false, false
+					}
+					if handled {
+						break
+					}
+				}
+				if !handled {
+					return rest, nil, false, false
+				}
+				continue
+			}
+			kept = append(kept, w)
+			continue
+		}
+
+		tok := w.Value
+		if tok == "--" {
+			kept = append(kept, w)
+			endOfOptions = true
+			continue
+		}
+		if tok == "-" || !strings.HasPrefix(tok, "-") {
+			kept = append(kept, w)
+			continue
+		}
+		if strings.HasPrefix(tok, "--") {
+			name, val, hasEq := strings.Cut(tok[2:], "=")
+			switch {
+			case isStrippedLong(name):
+				if hasEq {
+					if isCurl && isStrippedDataLong(name) && val == "@-" {
+						sawStdinData = true
+					}
+					stripped = append(stripped, w)
+					changed = true
+				} else {
+					if i+1 >= len(rest) {
+						return rest, nil, false, false
+					}
+					if isCurl && isStrippedDataLong(name) && rest[i+1].Literal && rest[i+1].Value == "@-" {
+						sawStdinData = true
+					}
+					kept = append(kept, w)
+					stripped = append(stripped, rest[i+1])
+					changed = true
+					i++
+				}
+			case isNonStrippedValueLong(name):
+				if (isCurl && stripExpandPrefix(name) == "config") || (!isCurl && name == "config") {
+					sawConfig = true
+				}
+				kept = append(kept, w)
+				if !hasEq {
+					if i+1 >= len(rest) {
+						return rest, nil, false, false
+					}
+					kept = append(kept, rest[i+1])
+					i++
+				}
+			case isBoolLong(name):
+				if hasEq {
+					return rest, nil, false, false
+				}
+				kept = append(kept, w)
+			default:
+				return rest, nil, false, false
+			}
+			continue
+		}
+
+		// Short option cluster.
+		clusterDone := false
+		for j := 1; j < len(tok); j++ {
+			c := tok[j]
+			switch {
+			case isStrippedShort(c):
+				if j < len(tok)-1 {
+					if isStrippedDataShort(c) && tok[j+1:] == "@-" {
+						sawStdinData = true
+					}
+					stripped = append(stripped, w)
+					changed = true
+				} else {
+					if i+1 >= len(rest) {
+						return rest, nil, false, false
+					}
+					if isStrippedDataShort(c) && rest[i+1].Literal && rest[i+1].Value == "@-" {
+						sawStdinData = true
+					}
+					kept = append(kept, w)
+					stripped = append(stripped, rest[i+1])
+					changed = true
+					i++
+				}
+				clusterDone = true
+			case isNonStrippedValueShort(c):
+				if isCurl && c == 'K' {
+					sawConfig = true
+				}
+				kept = append(kept, w)
+				if j == len(tok)-1 {
+					if i+1 >= len(rest) {
+						return rest, nil, false, false
+					}
+					kept = append(kept, rest[i+1])
+					i++
+				}
+				clusterDone = true
+			case isBoolShort(c):
+				// continue cluster
+			default:
+				return rest, nil, false, false
+			}
+			if clusterDone {
+				break
+			}
+		}
+		if !clusterDone {
+			kept = append(kept, w)
+		}
+	}
+	if !changed {
+		return rest, nil, false, false
+	}
+	return kept, stripped, sawStdinData && !sawConfig, true
 }
 
 // statefulAction is the host classification of one HTTP-ish tool call. A
