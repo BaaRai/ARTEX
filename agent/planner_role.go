@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -142,24 +143,32 @@ func traceReadKey(name string, input []byte) string {
 	if !ok || actool.ValidateInput(schema, params) != nil {
 		return ""
 	}
+	if tool == "search_all_worker_traces" {
+		var a struct {
+			Q             string   `json:"q"`
+			Limit         *float64 `json:"limit"`
+			IncludeDetail bool     `json:"include_detail"`
+		}
+		if json.Unmarshal(params, &a) != nil {
+			return ""
+		}
+		if strings.TrimSpace(a.Q) == "" {
+			return ""
+		}
+		limitKey := "default"
+		if a.Limit != nil {
+			limitKey = strconv.Itoa(clampToolLimit(int(*a.Limit), 100))
+		}
+		return fmt.Sprintf("search %q %s %t", a.Q, limitKey, a.IncludeDetail)
+	}
 	var a struct {
-		IntentID      json.RawMessage   `json:"intent_id"`
-		Q             string            `json:"q"`
-		StepIDs       []json.RawMessage `json:"step_ids"`
-		Limit         float64           `json:"limit"`
-		IncludeDetail bool              `json:"include_detail"`
+		IntentID json.RawMessage   `json:"intent_id"`
+		Q        string            `json:"q"`
+		StepIDs  []json.RawMessage `json:"step_ids"`
+		Limit    *float64          `json:"limit"`
 	}
 	if json.Unmarshal(params, &a) != nil {
 		return ""
-	}
-	if strings.TrimSpace(a.Q) == "" {
-		a.Q = ""
-	}
-	if tool == "search_all_worker_traces" {
-		if a.Q == "" {
-			return ""
-		}
-		return fmt.Sprintf("search %q %d %t", a.Q, clampToolLimit(int(a.Limit), 100), a.IncludeDetail)
 	}
 	intent := pid(a.IntentID)
 	if intent <= 0 {
@@ -171,7 +180,14 @@ func traceReadKey(name string, input []byte) string {
 		slices.Sort(steps)
 		return fmt.Sprintf("steps %d %v", intent, steps)
 	}
-	return fmt.Sprintf("trace %d %q %v", intent, a.Q, a.Limit)
+	if strings.TrimSpace(a.Q) == "" {
+		a.Q = ""
+	}
+	limitKey := "default"
+	if a.Limit != nil {
+		limitKey = strconv.Itoa(int(*a.Limit))
+	}
+	return fmt.Sprintf("trace %d %q %s", intent, a.Q, limitKey)
 }
 
 // refundTraceRead gives back a trace read that returned no result, so that it can be
