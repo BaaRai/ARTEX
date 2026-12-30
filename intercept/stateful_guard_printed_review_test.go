@@ -57,6 +57,10 @@ func TestClassifyHTTPActionPrintedFileReviewCases(t *testing.T) {
 		{name: "tail_separate_count_reads_stdin", command: `echo https://target.lab.local/api | curl -X POST "$(tail -n 1)"`, wantMut: true, wantHosts: target},
 		{name: "head_named_file_not_stdin", command: `echo https://target.lab.local/api | curl -X POST "$(head -n 1 urls.txt)"`, wantMut: true, wantHosts: noHosts},
 		{name: "head_dashdash_named_file", command: `echo https://target.lab.local/api | curl -X POST "$(head -- -n)"`, wantMut: true, wantHosts: noHosts},
+		// The obsolete +N count is tail only: for head it is a
+		// filename, so head +2 never reads the piped URL.
+		{name: "head_plus_count_named_file", command: `echo https://target.lab.local/api | curl "$(head +2)"; true`, wantMut: false, wantHosts: noHosts},
+		{name: "tail_plus_count_reads_stdin", command: `echo https://target.lab.local/api | curl -X POST "$(tail +2)"`, wantMut: true, wantHosts: target},
 
 		// A bound value must reach a request inside a nested payload.
 		{name: "nested_shell_print_only_no_credit", command: `echo https://target.lab.local/api | sh -c 'read u; sh -c '\''echo "$1"'\'' sh "$u"'`, wantMut: false, wantHosts: noHosts},
@@ -80,6 +84,13 @@ func TestClassifyHTTPActionPrintedFileReviewCases(t *testing.T) {
 		{name: "printf_print_only_pipe_shell", command: `printf '%s\n' 'echo https://target.lab.local/api' | sh`, wantMut: false, wantHosts: noHosts},
 		{name: "printf_script_file_get", command: "printf '%s\\n' 'curl -s https://target.lab.local/api' > script\nsh < script", wantMut: false, wantHosts: target},
 		{name: "echo_escapes_script_file_post", command: "echo -e 'curl -X POST https://target.lab.local/api\\n' > script\nsh < script", wantMut: true, wantHosts: target},
+		// A %b \c stops the whole printf invocation, not just
+		// its own argument, so the later %s never prints.
+		{name: "printf_b_terminates_invocation", command: `printf '%b%s' '\c' 'curl -s https://target.lab.local/api' | sh; true`, wantMut: false, wantHosts: noHosts},
+		{name: "printf_b_keeps_output_before_terminator", command: `printf '%b%s' 'curl -s https://target.lab.local/api\c' 'ignored' | sh; true`, wantMut: false, wantHosts: target},
+		// %q quotes its argument as one shell word, so the
+		// receiving shell runs no curl at all.
+		{name: "printf_q_quoting_pipe_shell", command: `printf '%q\n' 'curl -s https://target.lab.local/api' | sh; true`, wantMut: false, wantHosts: noHosts},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,13 +131,20 @@ func TestPrintedStdoutConstruction(t *testing.T) {
 		{prog: "printf", rest: []string{`%b`, `a\nb`}, want: "a\nb"},
 		{prog: "printf", rest: []string{"--", "-%s", "x"}, want: "-x"},
 		{prog: "printf", rest: []string{"%d", "not-a-number"}, want: "0"},
+		{prog: "printf", rest: []string{"%b%s", `\c`, "curl -s https://target.lab.local/api"}, want: ""},
+		{prog: "printf", rest: []string{"%b%s", `a\cb`, "ignored"}, want: "a"},
+		{prog: "printf", rest: []string{`%q\n`, "curl -s https://target.lab.local/api"}, want: "curl\\ -s\\ https://target.lab.local/api\n"},
+		{prog: "printf", rest: []string{"%q", ""}, want: "''"},
+		{prog: "printf", rest: []string{"%q", "a'b"}, want: `a\'b`},
+		{prog: "printf", rest: []string{"%q", "plain-1.txt"}, want: "plain-1.txt"},
+		{prog: "printf", rest: []string{"%5s", "x"}, want: "    x"},
 	}
 	for _, tc := range cases {
 		rest := make([]callWord, len(tc.rest))
 		for i, s := range tc.rest {
 			rest[i] = word(s)
 		}
-		if got := printedStdout(tc.prog, rest); got != tc.want {
+		if got := printedStdout(tc.prog, rest, nil); got != tc.want {
 			t.Errorf("printedStdout(%q, %q) = %q, want %q", tc.prog, tc.rest, got, tc.want)
 		}
 	}
@@ -168,5 +186,49 @@ func TestClassifyHTTPActionCatDoublingBounded(t *testing.T) {
 	hosts, mut = ClassifyHTTPAction("Bash", smallInput, small, "")
 	if mut || len(hosts) != 1 || hosts[0] != "target.lab.local" {
 		t.Fatalf("ClassifyHTTPAction(small copy): hosts=%v mutating=%v, want [target.lab.local] false", hosts, mut)
+	}
+}
+
+// TestClassifyHTTPActionStdinScriptOverflowEmptyText pins the
+// overflow fallback for a converted shell inferior: when the
+// retained-text budget is exhausted before the script is printed,
+// the script record keeps its hosts with empty text, and the
+// fallback must still charge those hosts as a possible mutation
+// instead of dropping them with the capped text.
+func TestClassifyHTTPActionStdinScriptOverflowEmptyText(t *testing.T) {
+	var b strings.Builder
+	padding := strings.Repeat("a", 64<<10)
+	for i := 0; i < 8; i++ {
+		b.WriteString("echo '" + padding + "' > padding\n")
+	}
+	b.WriteString("echo 'curl -X POST https://target.lab.local/api' > script\n")
+	b.WriteString("gdb -batch -ex run --args sh < script\n")
+	command := b.String()
+	input, _ := json.Marshal(map[string]string{"command": command})
+	hosts, mut := ClassifyHTTPAction("Bash", input, command, "")
+	if !mut {
+		t.Fatalf("ClassifyHTTPAction(overflow script): mutating = false, want fail-closed true (hosts=%v)", hosts)
+	}
+	if len(hosts) != 1 || hosts[0] != "target.lab.local" {
+		t.Fatalf("ClassifyHTTPAction(overflow script): hosts = %v, want [target.lab.local]", hosts)
+	}
+}
+
+// TestPrintedStdoutWidthBounded pins the printf width bound: a
+// huge field width must not allocate its full padding during
+// classification, the truncation records overflow on the budget,
+// and text after the padding still prints so its hosts are read.
+func TestPrintedStdoutWidthBounded(t *testing.T) {
+	word := func(s string) callWord { return callWord{Value: s, Literal: true} }
+	budget := newRetainedTextBudget()
+	out := printedStdout("printf", []callWord{word("%16777216s%s"), word("x"), word("curl -X POST https://target.lab.local/api")}, budget)
+	if len(out) > maxRetainedTextBytes+len("curl -X POST https://target.lab.local/api") {
+		t.Fatalf("printedStdout(huge width) constructed %d bytes, want bounded near %d", len(out), maxRetainedTextBytes)
+	}
+	if !budget.overflow {
+		t.Fatalf("printedStdout(huge width): budget overflow = false, want true")
+	}
+	if !strings.HasSuffix(out, "curl -X POST https://target.lab.local/api") {
+		t.Fatalf("printedStdout(huge width) = %q..., want the text after the padding preserved", out[:64])
 	}
 }
