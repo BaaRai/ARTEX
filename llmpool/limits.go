@@ -8,28 +8,44 @@ import (
 	"github.com/Autumn-27/norma/llm"
 )
 
-// ProfileLimits caps concurrent calls per saved profile. Keep one per server,
-// outside the provider cache, so replacing a client cannot double its allowance.
-// The zero value allows two calls per profile.
+// MaxProfileInFlight is the upper bound accepted for an opt-in per-profile
+// simultaneous call cap.
+const MaxProfileInFlight = 64
+
+// ProfileLimits optionally caps concurrent calls per profile within one server
+// process. Keep one per server, outside the provider cache, so replacing a
+// client cannot double its allowance. The zero value (max == 0) is unlimited.
 type ProfileLimits struct {
 	max   int
 	slots sync.Map // profile ID -> chan struct{}
 }
 
-// NewProfileLimits accepts a fixed ceiling of 1–64 calls per profile.
-// Out-of-range values use the same conservative default as the zero value.
+// NewProfileLimits configures an opt-in fixed ceiling of 1..MaxProfileInFlight
+// simultaneous calls per profile. Values <= 0 or > MaxProfileInFlight disable
+// the cap (unlimited).
 func NewProfileLimits(maxInFlight int) ProfileLimits {
+	if maxInFlight < 1 || maxInFlight > MaxProfileInFlight {
+		return ProfileLimits{}
+	}
 	return ProfileLimits{max: maxInFlight}
 }
 
-// Wrap shares a single allowance across streams and non-streaming calls, even
-// when different clients for the same profile are still in use.
-func (l *ProfileLimits) Wrap(id int64, inner llm.Provider) llm.Provider {
-	n := l.max
-	if n < 1 || n > 64 {
-		n = 2
+// Max returns the configured per-profile concurrency ceiling, or 0 when unlimited.
+func (l *ProfileLimits) Max() int {
+	if l == nil || l.max < 1 || l.max > MaxProfileInFlight {
+		return 0
 	}
-	slots, _ := l.slots.LoadOrStore(id, make(chan struct{}, n))
+	return l.max
+}
+
+// Wrap shares a single allowance across streams and non-streaming calls, even
+// when different clients for the same profile are still in use. When unlimited
+// (max == 0), Wrap returns inner unchanged.
+func (l *ProfileLimits) Wrap(id int64, inner llm.Provider) llm.Provider {
+	if l == nil || inner == nil || l.max < 1 || l.max > MaxProfileInFlight {
+		return inner
+	}
+	slots, _ := l.slots.LoadOrStore(id, make(chan struct{}, l.max))
 	return &limitedProvider{inner: inner, slots: slots.(chan struct{})}
 }
 

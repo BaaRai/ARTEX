@@ -501,6 +501,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			code = "model_unavailable"
 			return
 		}
+		provider = s.llmLimits.Wrap(profile.ID, provider)
 	}
 	if ctx.Err() != nil || !valid() {
 		return
@@ -519,6 +520,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		fallbackCfg.MaxTokens = cfg.MaxTokens
 		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
 		if buildErr == nil {
+			fallbackProvider = s.llmLimits.Wrap(profile.ID, fallbackProvider)
 			var retryUsed llm.Usage
 			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
 			result, retryUsed, err = (agent.Dreamer{

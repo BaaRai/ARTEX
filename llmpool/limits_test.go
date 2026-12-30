@@ -38,10 +38,56 @@ func (p *limitProbe) Stream(context.Context, llm.CompletionRequest) iter.Seq2[ll
 	}
 }
 
+func TestProfileLimitsUnlimitedByDefault(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func() ProfileLimits
+	}{
+		{"zero value", func() ProfileLimits { return ProfileLimits{} }},
+		{"explicit zero", func() ProfileLimits { return NewProfileLimits(0) }},
+		{"negative", func() ProfileLimits { return NewProfileLimits(-1) }},
+		{"above max", func() ProfileLimits { return NewProfileLimits(MaxProfileInFlight + 1) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				limits := tc.build()
+				if got := limits.Max(); got != 0 {
+					t.Fatalf("Max() = %d, want 0 (unlimited)", got)
+				}
+				hold := make(chan struct{})
+				probe := &limitProbe{hold: hold}
+				wrapped := limits.Wrap(1, probe)
+				if wrapped != probe {
+					t.Fatal("unlimited ProfileLimits.Wrap must return inner provider unchanged")
+				}
+				const concurrency = 8
+				for range concurrency {
+					go func() {
+						p := limits.Wrap(1, probe)
+						if _, _, _, err := p.Complete(t.Context(), llm.CompletionRequest{}); err != nil {
+							t.Error(err)
+						}
+					}()
+				}
+				synctest.Wait()
+				if got := int(probe.calls.Load()); got != concurrency {
+					t.Errorf("unlimited admitted %d concurrent calls, want %d", got, concurrency)
+				}
+				close(hold)
+				synctest.Wait()
+			})
+		})
+	}
+}
+
 func TestProfileLimitsCeiling(t *testing.T) {
-	for _, tc := range []struct{ limit, want int }{{0, 2}, {-1, 2}, {65, 2}, {1, 1}, {3, 3}, {64, 64}} {
+	for _, tc := range []struct{ limit, want int }{{1, 1}, {2, 2}, {3, 3}, {MaxProfileInFlight, MaxProfileInFlight}} {
 		synctest.Test(t, func(t *testing.T) {
 			limits := NewProfileLimits(tc.limit)
+			if got := limits.Max(); got != tc.want {
+				t.Fatalf("Max() = %d, want %d", got, tc.want)
+			}
 			hold := make(chan struct{})
 			probe := &limitProbe{hold: hold}
 			for range tc.want + 3 {
