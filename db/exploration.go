@@ -1735,11 +1735,7 @@ type queryRower interface {
 
 // AppendActivity records one worker step and returns its id.
 func (s *ExplorationStore) AppendActivity(a Activity) (int64, error) {
-	return s.appendActivity(s.db, a)
-}
-
-func (s *ExplorationStore) appendActivity(q queryRower, a Activity) (int64, error) {
-	return s.appendActivityCtx(context.Background(), q, a)
+	return s.appendActivityCtx(context.Background(), s.db, a)
 }
 
 func (s *ExplorationStore) appendActivityCtx(ctx context.Context, q queryRower, a Activity) (int64, error) {

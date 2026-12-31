@@ -837,7 +837,7 @@ func TestNotifyMetaAndSettingsRoundTrip(t *testing.T) {
 	t.Cleanup(func() {
 		f.pg.Exec(`DELETE FROM settings WHERE key IN ($1,$2)`, settingNotifyPublicBaseURL, settingNotifyDigestMinutes)
 	})
-	payload := f.s.settingsPayload()
+	payload := f.s.settingsPayloadContext(context.Background())
 	if payload["notify_public_base_url"] != "https://artex.example.com" {
 		t.Fatalf("back-link address was not normalized: %v", payload["notify_public_base_url"])
 	}
@@ -870,7 +870,7 @@ func TestNotifyLimitSettingsRoundTrip(t *testing.T) {
 	t.Cleanup(clear)
 	expect := func(step string, summary, assets int) {
 		t.Helper()
-		payload := f.s.settingsPayload()
+		payload := f.s.settingsPayloadContext(context.Background())
 		if payload["notify_summary_max_runes"] != summary || payload["notify_assets_max_shown"] != assets {
 			t.Fatalf("%s: settings payload should report %d / %d, got %v / %v", step, summary, assets,
 				payload["notify_summary_max_runes"], payload["notify_assets_max_shown"])

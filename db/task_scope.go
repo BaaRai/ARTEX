@@ -586,7 +586,7 @@ func (s *AssetStore) AddAutoScopeWithReason(taskID int64, assetType, domain, raw
 		ts.ApprovedByOperator = true
 		ts.Expanded = false
 		if ts.Kind == "ip" {
-			if promoted, err := promoteSingleHostIP(s.execer(), taskID, ts.Net, ts.Port, DecidedByTurbo); err != nil {
+			if promoted, err := promoteSingleHostIPContext(context.Background(), s.execer(), taskID, ts.Net, ts.Port, DecidedByTurbo); err != nil {
 				return err
 			} else if promoted {
 				return nil
@@ -841,7 +841,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 		// asking for the same host after every refresh (#1268). Drop a legacy
 		// cidr twin when an ip row already exists, and normalize the row that
 		// remains so later lookups see one approved single-host grant.
-		promoted, err := promoteSingleHostIP(s.execer(), taskID, ts.Net, ts.Port, ts.Source)
+		promoted, err := promoteSingleHostIPContext(context.Background(), s.execer(), taskID, ts.Net, ts.Port, ts.Source)
 		if err != nil {
 			return ts, err
 		}

@@ -5223,10 +5223,6 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
 }
 
-func (s *Server) settingsPayload() map[string]any {
-	return s.settingsPayloadContext(context.Background())
-}
-
 func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 	if ctx == nil {
 		ctx = context.Background()

@@ -1150,7 +1150,7 @@ func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
 	}
 
 	// With the grant gone, a fresh read no longer covers the subdomain.
-	grants, err := operatorScopeGrants(d, task.ID)
+	grants, err := operatorScopeGrantsContext(context.Background(), d, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1213,7 +1213,7 @@ func TestTurboGrantReadHoldsOffCompanyRuleReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	grants, err := operatorScopeGrants(tx, task.ID)
+	grants, err := operatorScopeGrantsContext(context.Background(), tx, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1241,7 +1241,7 @@ func TestTurboGrantReadHoldsOffCompanyRuleReplacement(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the company rule replacement did not proceed after Turbo committed")
 	}
-	grants, err = operatorScopeGrants(d, task.ID)
+	grants, err = operatorScopeGrantsContext(context.Background(), d, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

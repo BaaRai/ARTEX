@@ -782,7 +782,7 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 		if err != nil {
 			return nil, err
 		}
-		_, err = d.Exploration(task.ExplorationID).appendActivity(tx, Activity{
+		_, err = d.Exploration(task.ExplorationID).appendActivityCtx(context.Background(), tx, Activity{
 			Worker: "system", Kind: "target_gate_changed",
 			Summary:  fmt.Sprintf("Target gate changed from %t to %t", before, task.TargetGate),
 			Metadata: metadata,
@@ -817,7 +817,7 @@ func recordTurboChange(d *DB, tx queryRower, explorationID, taskID int64, before
 	if err != nil {
 		return err
 	}
-	_, err = d.Exploration(explorationID).appendActivity(tx, Activity{
+	_, err = d.Exploration(explorationID).appendActivityCtx(context.Background(), tx, Activity{
 		Worker: "system", Kind: "turbo_changed",
 		Summary:  fmt.Sprintf("Turbo mode changed from %t to %t", before, after),
 		Metadata: metadata,

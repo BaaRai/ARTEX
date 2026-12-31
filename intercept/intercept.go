@@ -1984,7 +1984,7 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 	if targetKey != "" {
 		var addrs *db.TargetAddresses
 		if allowed {
-			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+			if addrs, err = i.resolveApprovedNameContext(context.Background(), pendingID); err != nil {
 				// The name does not exist or resolves to a blocked address: the
 				// system closed the row as denied, and that is what the task hears.
 				if !turbo && errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {
@@ -2022,18 +2022,6 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		i.reportTargetDecision(pendingID, allowed)
 	}
 	return nil
-}
-
-// resolveApprovedName resolves the name of a target request the gate raised by
-// name only, now that a human approved it, and returns the addresses to pin.
-// It returns nil for any other request: those pin the addresses they display.
-// A name the resolver says does not exist has nothing to pin, so no approval
-// can ever complete it: the request is closed as denied by the system, with
-// the lookup error as the reason, instead of holding the waiting call (#1196).
-// Any other lookup failure, such as a timeout, is refused like a request
-// without addresses and the request stays open, so it can be approved again.
-func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
-	return i.resolveApprovedNameContext(context.Background(), pendingID)
 }
 
 // detailScope is the scope of a target request row.

@@ -142,14 +142,14 @@ func TestWorkerMemoryProfileHeavyLimitLabelAndConflict(t *testing.T) {
 	b, recorded := workerMemoryBackend(t, DockerConfig{WorkerMemoryMiB: 4096, WorkerHeavyMemoryMiB: 6144})
 	tc := &taskContainers{taskID: "t1"}
 	b.tasks["t1"] = tc
-	if _, err := b.ensureTaskStateCaptureProfile(context.Background(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileHeavy); err != nil {
+	if _, err := b.ensureTaskStateCaptureAdmitted(context.Background(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileHeavy, nil); err != nil {
 		t.Fatalf("create heavy worker: %v", err)
 	}
 	mem, profile := recorded()
 	if mem != 6144<<20 || profile != "heavy" {
 		t.Fatalf("heavy worker memory=%d profile=%q", mem, profile)
 	}
-	if _, err := b.ensureTaskStateCaptureProfile(context.Background(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileStandard); err == nil || !strings.Contains(err.Error(), "memory profile") {
+	if _, err := b.ensureTaskStateCaptureAdmitted(context.Background(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileStandard, nil); err == nil || !strings.Contains(err.Error(), "memory profile") {
 		t.Fatalf("profile conflict error = %v", err)
 	}
 	if standard, heavy := b.WorkerMemoryProfiles(); standard != 4096 || heavy != 6144 {
@@ -159,7 +159,7 @@ func TestWorkerMemoryProfileHeavyLimitLabelAndConflict(t *testing.T) {
 	bNoHeavy, _ := workerMemoryBackend(t, DockerConfig{WorkerMemoryMiB: 4096})
 	tc2 := &taskContainers{taskID: "t2"}
 	bNoHeavy.tasks["t2"] = tc2
-	if _, err := bNoHeavy.ensureTaskStateCaptureProfile(context.Background(), tc2, nil, nil, nil, nil, nil, WorkerMemoryProfileHeavy); err == nil || !strings.Contains(err.Error(), "not configured") {
+	if _, err := bNoHeavy.ensureTaskStateCaptureAdmitted(context.Background(), tc2, nil, nil, nil, nil, nil, WorkerMemoryProfileHeavy, nil); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("disabled heavy error = %v", err)
 	}
 }

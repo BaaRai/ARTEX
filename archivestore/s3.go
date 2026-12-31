@@ -274,10 +274,6 @@ const (
 	archiveReadAttempts  = 5
 )
 
-func (s *Store) readArchiveChunk(ctx context.Context, key, etag string, start, end, total int64) ([]byte, error) {
-	return s.readArchiveChunkVersion(ctx, key, nil, etag, start, end, total)
-}
-
 func (s *Store) readArchiveChunkVersion(ctx context.Context, key string, versionID *string, etag string, start, end, total int64) ([]byte, error) {
 	var lastErr error
 	for attempt := range archiveReadAttempts {

@@ -190,6 +190,8 @@ type scopeQuerierContext interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// loadTaskBlockRulesContext returns all enabled global asset_intercept_rules and
+// task-level block rules for taskID using q (either a transaction or *DB).
 func loadTaskBlockRulesContext(ctx context.Context, q scopeQuerierContext, taskID int64) ([]AssetInterceptRule, error) {
 	if q == nil {
 		return nil, errors.New("no database connection")
@@ -216,12 +218,6 @@ func loadTaskBlockRulesContext(ctx context.Context, q scopeQuerierContext, taskI
 		}
 	}
 	return out, nil
-}
-
-// loadTaskBlockRules returns all enabled global asset_intercept_rules and
-// task-level block rules for taskID using q (either a transaction or *DB).
-func loadTaskBlockRules(q scopeQuerier, taskID int64) ([]AssetInterceptRule, error) {
-	return loadTaskBlockRulesContext(context.Background(), q, taskID)
 }
 
 func appendBlockRules(out []AssetInterceptRule, rows *sql.Rows) ([]AssetInterceptRule, error) {
@@ -327,7 +323,7 @@ func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, net
 	}
 }
 
-// operatorScopeGrants returns the entries the operator approved for a task: its
+// operatorScopeGrantsContext returns the entries the operator approved for a task: its
 // approved 'manual' task_scope rows (domains and CIDRs as egress entries, a
 // company as kind "company" with the company id, icp/keyword/app as
 // themselves) and, under those company grants, the frozen task_scope_egress
@@ -398,10 +394,6 @@ FOR KEY SHARE OF cs`); err != nil {
 		return nil, err
 	}
 	return out, nil
-}
-
-func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
-	return operatorScopeGrantsContext(context.Background(), q, taskID)
 }
 
 func normalizeGrantDomain(d string) string {
@@ -524,7 +516,7 @@ func grantsCoverScopePort(grants []ScopeEgress, kind string, companyID int64, do
 // 'auto' keeps its provenance, 'manual' only when the operator had approved the
 // row already, anything else becomes 'turbo'. A 'manual' row the operator never
 // approved (restored from an archive older than approved_by_operator) becomes
-// 'turbo', so operatorScopeGrants never takes a Turbo approval for the
+// 'turbo', so operatorScopeGrantsContext never takes a Turbo approval for the
 // operator's.
 func turboPromotedSourceSQL(source, approved, expanded string) string {
 	return "CASE WHEN " + source + " = 'auto' OR (" + source + " = 'manual' AND " + approved +
@@ -537,7 +529,7 @@ func turboPromotedSourceSQL(source, approved, expanded string) string {
 // the operator decides on, because the agent reads attacker-controlled content
 // and must not be able to widen the engagement's scope on its own.
 func turboWithinOperatorScope(q scopeQuerier, taskID int64, ts TaskScope) bool {
-	grants, err := operatorScopeGrants(q, taskID)
+	grants, err := operatorScopeGrantsContext(context.Background(), q, taskID)
 	if err != nil {
 		return false
 	}
@@ -652,7 +644,7 @@ func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) (bool, error
 	if !taskTurboEnabled(q, taskID) {
 		return false, nil
 	}
-	blockRules, err := loadTaskBlockRules(q, taskID)
+	blockRules, err := loadTaskBlockRulesContext(context.Background(), q, taskID)
 	if err != nil {
 		return false, nil
 	}
@@ -710,10 +702,6 @@ func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID in
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
-}
-
-func promoteSingleHostIP(ex egressExecer, taskID int64, netStr string, port int, src string) (bool, error) {
-	return promoteSingleHostIPContext(context.Background(), ex, taskID, netStr, port, src)
 }
 
 func upsertTurboTaskScopeTx(ctx context.Context, tx *sql.Tx, ts TaskScope) error {
@@ -850,7 +838,7 @@ func promoteTaskScopeForTurboTx(tx scopeQuerier, taskID int64) error {
 	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, taskScopeTurboLockClass, taskID); err != nil {
 		return err
 	}
-	blockRules, err := loadTaskBlockRules(tx, taskID)
+	blockRules, err := loadTaskBlockRulesContext(context.Background(), tx, taskID)
 	if err != nil {
 		return err
 	}
@@ -887,7 +875,7 @@ ORDER BY id FOR UPDATE`, taskID)
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	grants, err := operatorScopeGrants(tx, taskID)
+	grants, err := operatorScopeGrantsContext(context.Background(), tx, taskID)
 	if err != nil {
 		return err
 	}
@@ -901,7 +889,7 @@ ORDER BY id FOR UPDATE`, taskID)
 			continue
 		}
 		if (r.kind == "ip" || r.kind == "cidr") && hostPrefixKind(r.kind, r.netStr) == "ip" {
-			if _, err := promoteSingleHostIP(tx, taskID, r.netStr, r.port, DecidedByTurbo); err != nil {
+			if _, err := promoteSingleHostIPContext(context.Background(), tx, taskID, r.netStr, r.port, DecidedByTurbo); err != nil {
 				return err
 			}
 			continue

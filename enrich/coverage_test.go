@@ -329,12 +329,12 @@ func TestProbeSiteEnqueues(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// doDNS: nil resolver (early return)
+// doDNSContext: nil resolver (early return)
 // ---------------------------------------------------------------------------
 
 func TestDoDNSNilResolver(t *testing.T) {
 	e := &Engine{resolv: nil}
-	e.doDNS("example.com") // must not panic
+	e.doDNSContext(context.Background(), "example.com") // must not panic
 }
 
 // ---------------------------------------------------------------------------
@@ -481,7 +481,7 @@ func TestDoHTTPDeadDB(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// doDNS: integration
+// doDNSContext: integration
 // ---------------------------------------------------------------------------
 
 func TestDoDNSIntegration(t *testing.T) {
@@ -496,7 +496,7 @@ func TestDoDNSIntegration(t *testing.T) {
 
 	// With nil resolver the method returns immediately; this confirms the path
 	// does not panic when the asset store is wired but the resolver is absent.
-	e.doDNS("example.com")
+	e.doDNSContext(context.Background(), "example.com")
 }
 
 func testResolver(t *testing.T) *Engine {
@@ -512,20 +512,20 @@ func testResolver(t *testing.T) *Engine {
 func TestDoDNSWithResolverDeadDB(t *testing.T) {
 	e := testResolver(t)
 	e.as = deadAssetStore(t)
-	e.doDNS("example.com")
+	e.doDNSContext(context.Background(), "example.com")
 }
 
 func TestDoDNSQueryError(t *testing.T) {
 	e := testResolver(t)
 	e.as = deadAssetStore(t)
-	e.doDNS("this-domain-does-not-exist-artex-test.example")
+	e.doDNSContext(context.Background(), "this-domain-does-not-exist-artex-test.example")
 }
 
 func TestDoDNSCNAME(t *testing.T) {
 	e := testResolver(t)
 	e.as = deadAssetStore(t)
 	// www.github.com typically returns a CNAME record.
-	e.doDNS("www.github.com")
+	e.doDNSContext(context.Background(), "www.github.com")
 }
 
 // ---------------------------------------------------------------------------

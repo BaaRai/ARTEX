@@ -481,10 +481,6 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 	return nil
 }
 
-func (e *Engine) doDNS(host string) {
-	e.doDNSContext(context.Background(), host)
-}
-
 func (e *Engine) doDNSContext(ctx context.Context, host string) {
 	if e.resolv == nil {
 		return

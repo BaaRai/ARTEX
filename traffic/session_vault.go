@@ -1602,7 +1602,7 @@ func redactURLWithRedactors(rawURL string, r vaultRedactors) string {
 	res := u.String()
 	if _, err := url.Parse(res); err != nil {
 		u.RawPath = ""
-		u.RawQuery = sanitizeURLQuery(u.RawQuery)
+		u.RawQuery = percentEncodeUnsafe(u.RawQuery, isSafeQueryChar)
 		u.RawFragment = ""
 		res = u.String()
 	}
@@ -1681,7 +1681,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 					if dec, err := url.PathUnescape(chunk); err == nil {
 						if r := redactPlainTextWith(dec, fullRepl); r != dec {
 							segChanged = true
-							return escapePathTokenPreservingPlaceholder(r)
+							return escapeTokenPreservingPlaceholder(r, url.PathEscape)
 						}
 					}
 					return chunk
@@ -1706,7 +1706,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 			p1 = restoreLeadingSlash(p1)
 			dec1 = restoreLeadingSlash(dec1)
 			u.Path = dec1
-			u.RawPath = sanitizeURLPath(p1)
+			u.RawPath = percentEncodeUnsafe(p1, isSafePathChar)
 			return
 		}
 		dec2 = restoreLeadingSlash(dec2)
@@ -1727,7 +1727,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 			}
 			if dec, err := url.PathUnescape(seg); err == nil {
 				if r := redactPlainTextWith(dec, fullRepl); r != dec {
-					segs[i] = escapePathTokenPreservingPlaceholder(r)
+					segs[i] = escapeTokenPreservingPlaceholder(r, url.PathEscape)
 					changed = true
 				}
 			}
@@ -1736,7 +1736,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 			joined := restoreLeadingSlash(strings.Join(segs, "/"))
 			if d, err := url.PathUnescape(joined); err == nil {
 				u.Path = d
-				u.RawPath = sanitizeURLPath(joined)
+				u.RawPath = percentEncodeUnsafe(joined, isSafePathChar)
 				return
 			}
 		}
@@ -1746,14 +1746,6 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 	}
 	u.Path = restoreLeadingSlash(dec2)
 	u.RawPath = ""
-}
-
-func escapePathTokenPreservingPlaceholder(s string) string {
-	return escapeTokenPreservingPlaceholder(s, url.PathEscape)
-}
-
-func escapeQueryTokenPreservingPlaceholder(s string) string {
-	return escapeTokenPreservingPlaceholder(s, url.QueryEscape)
 }
 
 func escapeTokenPreservingPlaceholder(s string, escape func(string) string) string {
@@ -1768,10 +1760,6 @@ func escapeTokenPreservingPlaceholder(s string, escape func(string) string) stri
 		}
 	}
 	return strings.Join(parts, encodedPlaceholder)
-}
-
-func sanitizeURLPath(raw string) string {
-	return percentEncodeUnsafe(raw, isSafePathChar)
 }
 
 func percentEncodeUnsafe(raw string, safe func(byte) bool) string {
@@ -1805,10 +1793,6 @@ func isSafePathChar(c byte) bool {
 		return true
 	}
 	return false
-}
-
-func sanitizeURLQuery(raw string) string {
-	return percentEncodeUnsafe(raw, isSafeQueryChar)
 }
 
 func isSafeQueryChar(c byte) bool {
@@ -1968,13 +1952,13 @@ func redactURLQueryPasses(cur string, queryRepl, fullRepl *strings.Replacer) (st
 			if dec, err := url.QueryUnescape(chunk); err == nil {
 				if red := redactPlainTextWith(dec, fullRepl); red != dec {
 					pairChanged = true
-					return escapeQueryTokenPreservingPlaceholder(red)
+					return escapeTokenPreservingPlaceholder(red, url.QueryEscape)
 				}
 				return chunk
 			}
 			if red := redactPlainTextWith(chunk, fullRepl); red != chunk {
 				pairChanged = true
-				return escapeQueryTokenPreservingPlaceholder(red)
+				return escapeTokenPreservingPlaceholder(red, url.QueryEscape)
 			}
 			return chunk
 		})
@@ -2062,7 +2046,7 @@ func redactURLQuery(rawQuery string, r vaultRedactors) string {
 	if !changed {
 		return rawQuery
 	}
-	return sanitizeURLQuery(cur)
+	return percentEncodeUnsafe(cur, isSafeQueryChar)
 }
 
 func redactURLFragment(u *url.URL, fullRepl *strings.Replacer) {

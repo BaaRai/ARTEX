@@ -312,7 +312,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(merged, TargetDenied, "the approval for this target was denied")
 		}
 		// A human decision that lands while the call is leaving still counts.
-		if status != "" && (i.settleMerged(merged.id, status, reason) || !i.targetAllowed(merged.id)) {
+		if status != "" && (i.settleMerged(merged.id, status, reason) || !i.targetAllowedContext(context.Background(), merged.id)) {
 			return blocked(merged, TargetDenied, reason)
 		}
 	}
@@ -556,8 +556,16 @@ func (i *Interceptor) turboAcceptContext(ctx context.Context, pendingID int64) e
 	return nil
 }
 
-// resolveApprovedNameContext is resolveApprovedName honoring ctx cancellation
-// and deadlines for DNS resolution and database operations.
+// resolveApprovedNameContext resolves the name of a target request the gate raised by
+// name only, now that a human approved it, and returns the addresses to pin.
+// It returns nil for any other request: those pin the addresses they display.
+// A name the resolver says does not exist has nothing to pin, so no approval
+// can ever complete it: the request is closed as denied by the system, with
+// the lookup error as the reason, instead of holding the waiting call (#1196).
+// Any other lookup failure, such as a timeout, is refused like a request
+// without addresses and the request stays open, so it can be approved again.
+// ctx cancellation and deadlines apply to DNS resolution and database
+// operations.
 func (i *Interceptor) resolveApprovedNameContext(ctx context.Context, pendingID int64) (*db.TargetAddresses, error) {
 	ctx = normalizeContext(ctx)
 	detail, err := i.db.GetInterceptDetailContext(ctx, pendingID)
@@ -661,10 +669,6 @@ func (i *Interceptor) CloseTargetRequestsContext(ctx context.Context, scope db.T
 		i.pending.resolve(id, false)
 	}
 	return nil
-}
-
-func (i *Interceptor) targetAllowed(id int64) bool {
-	return i.targetAllowedContext(context.Background(), id)
 }
 
 func (i *Interceptor) targetAllowedContext(ctx context.Context, id int64) bool {
