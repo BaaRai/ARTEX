@@ -1,0 +1,128 @@
+package traffic
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestRepeatableLogin(t *testing.T) {
+	t.Parallel()
+	form := []HARHeader{{Name: "Content-Type", Value: "application/x-www-form-urlencoded"}}
+	in := NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/account"}}, nil, true)
+	for _, tc := range []struct {
+		name, body string
+		headers    []HARHeader
+		answer     AccessAnswer
+		want       bool
+	}{
+		{"form", "username=alice&password=hunter22", form, in, true},
+		{"form with a page token", "username=alice&password=hunter22&csrf_token=0123456789abcdef", form, in, true},
+		{"no password", "username=alice", form, in, false},
+		{"two passwords", "username=alice&password=hunter22&new_password=hunter23", form, in, false},
+		{"payload", "username=alice'--+&password=hunter22", form, in, false},
+		{"one-time code", "username=alice&password=hunter22&otp=123456", form, in, false},
+		{"code", "username=alice&password=hunter22&code=123456", form, in, false},
+		{"captcha", "username=alice&password=hunter22&g-recaptcha-response=abc", form, in, false},
+		{"registration", "action=register&username=alice&password=hunter22", form, in, false},
+		{"other host", "username=alice&password=hunter22", append([]HARHeader{{Name: "Host", Value: "intranet.example"}}, form...), in, false},
+		{"back to the login page", "username=alice&password=hunter22", form, NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/login?failed"}}, nil, true), false},
+		{"error in the redirect", "username=alice&password=hunter22", form, NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/?error=1"}}, nil, true), false},
+		{"form again", "username=alice&password=hunter22", form, NewAccessAnswer(200, nil, []byte(`<form action="/login"><input type="password" name="password"></form>`), true), false},
+	} {
+		x := AccessExchange{Method: http.MethodPost, URL: "http://shop.test/login", Headers: tc.headers, Body: []byte(tc.body), Answer: tc.answer}
+		if got := repeatableLogin(x); got != tc.want {
+			t.Errorf("%s: repeatable = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The login goes out with the cookies and the token of the page just read, and without
+// the ended session.
+func TestSessionHistoryLoginRequest(t *testing.T) {
+	t.Parallel()
+	h := SessionHistory{
+		Session: SessionCredential{Cookie: "sid", Value: "old-session-0001"},
+		Login: &AccessExchange{Method: http.MethodPost, URL: "http://shop.test/login",
+			Headers: []HARHeader{{Name: "Host", Value: "shop.test"}, {Name: "Cookie", Value: "sid=old-session-0001; XSRF-TOKEN=old%3Dtoken; theme=dark"},
+				{Name: "X-XSRF-TOKEN", Value: "old=token"}, {Name: "Content-Type", Value: "application/x-www-form-urlencoded"}, {Name: "Content-Length", Value: "70"}},
+			Body: []byte("username=alice&password=hunter22&csrf_token=old-page-token-01")},
+	}
+	page, needed := h.LoginPage()
+	if !needed || page.Method != http.MethodGet || len(page.Body) != 0 || strings.Contains(fmt.Sprint(page.Headers), "old") {
+		t.Fatalf("login page = %+v, %v", page, needed)
+	}
+	x := h.LoginRequest(NewAccessAnswer(200, []HARHeader{{Name: "Set-Cookie", Value: "XSRF-TOKEN=new%3Dtoken; Path=/"}},
+		[]byte(`<input type="hidden" name="csrf_token" value="new-page-token-02">`), true))
+	if got := string(x.Body); got != "username=alice&password=hunter22&csrf_token=new-page-token-02" {
+		t.Errorf("body = %s", got)
+	}
+	if got := findHeaderValue(x.Headers, "Cookie"); got != "XSRF-TOKEN=new%3Dtoken; theme=dark" {
+		t.Errorf("cookie = %s", got)
+	}
+	if got := findHeaderValue(x.Headers, "X-XSRF-TOKEN"); got != "new=token" {
+		t.Errorf("anti-forgery header = %s", got)
+	}
+	if got := findHeaderValue(x.Headers, "Content-Length"); got != "" {
+		t.Errorf("old framing kept: %s", got)
+	}
+}
+
+func TestSessionSwapApply(t *testing.T) {
+	t.Parallel()
+	h := SessionHistory{Session: SessionCredential{Cookie: "sid", Value: "old-session-0001"}, issued: SentValue{In: ProbeInCookie, Name: "sid"},
+		Login: &AccessExchange{Answer: NewAccessAnswer(302, []HARHeader{{Name: "Set-Cookie", Value: "sid=old-session-0001"}, {Name: "Set-Cookie", Value: "role=user"},
+			{Name: "Set-Cookie", Value: "plan=basic"}, {Name: "Set-Cookie", Value: "XSRF-TOKEN=old%3Dtoken"}}, nil, true)}}
+	swap, ok := h.AfterLogin(AccessAnswer{}, NewAccessAnswer(302, []HARHeader{{Name: "Set-Cookie", Value: "sid=new-session-0002"}, {Name: "Set-Cookie", Value: "role=user"},
+		{Name: "Set-Cookie", Value: "plan=plus"}, {Name: "Set-Cookie", Value: "XSRF-TOKEN=new%3Dtoken"}, {Name: "Set-Cookie", Value: "extra=1"}}, nil, true))
+	if !ok {
+		t.Fatal("no session after the login")
+	}
+	// The worker changed the role: that is its test.
+	got := swap.Apply([]HARHeader{{Name: "accept", Value: "*/*"}, {Name: "cookie", Value: "role=admin; plan=basic; sid=old-session-0001;XSRF-TOKEN=old%3Dtoken"},
+		{Name: "X-Xsrf-Token", Value: "old=token"}, {Name: "Authorization", Value: "Bearer other-token-0001"}}, h.Session)
+	want := []HARHeader{{Name: "accept", Value: "*/*"}, {Name: "cookie", Value: "role=admin; plan=plus; sid=new-session-0002;XSRF-TOKEN=new%3Dtoken"},
+		{Name: "X-Xsrf-Token", Value: "new=token"}, {Name: "Authorization", Value: "Bearer other-token-0001"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got  %v\nwant %v", got, want)
+	}
+}
+
+// A browser session remembers what an update replaced, for its own sites only.
+func TestSessionVaultSuccessor(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	put := func(label, site, value string) {
+		t.Helper()
+		if _, err := v.Upsert(SessionUpsert{Label: label, Jar: "normal", Sites: []string{site},
+			Cookies: []SessionCookie{{Name: "sid", Value: value, Domain: site, Path: "/", HostOnly: true}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := SessionCredential{Cookie: "sid", Value: "old-session-0001"}
+	put("alice", "shop.test", old.Value)
+	if got := v.successor("shop.test", old); got != "" {
+		t.Fatalf("the current value has the successor %q", got)
+	}
+	put("alice", "shop.test", "new-session-0002")
+	for _, tc := range []struct {
+		host string
+		c    SessionCredential
+		want string
+	}{
+		{"shop.test", old, "alice"},
+		{"other.test", old, ""},
+		{"shop.test", SessionCredential{Cookie: "other", Value: old.Value}, ""},
+		{"shop.test", SessionCredential{Header: "authorization", Value: old.Value}, ""},
+		{"shop.test", SessionCredential{Cookie: "sid", Value: "new-session-0002"}, ""},
+	} {
+		if got := v.successor(tc.host, tc.c); got != tc.want {
+			t.Errorf("%s %+v: successor %q, want %q", tc.host, tc.c, got, tc.want)
+		}
+	}
+	put("alice", "shop.test", old.Value) // the target took the old value back
+	if got := v.successor("shop.test", old); got != "" {
+		t.Errorf("the value in use again has the successor %q", got)
+	}
+}
