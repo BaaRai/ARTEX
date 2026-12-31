@@ -292,9 +292,16 @@ func TestPlanningRetryBackoffThenNeedsAttention(t *testing.T) {
 // linked to the task do.
 func TestPlanningFingerprintPlannerWritesVersusNewInput(t *testing.T) {
 	d, s, taskID := planningFixture(t)
+	if err := d.Assets().AddAutoScope(taskID, "ip", "", "", "203.0.113.9"); err != nil {
+		t.Fatal(err)
+	}
 	tripBreaker(t, s)
 
-	// Planner writes: a fact, a hint, a scheduled intent, agent task scope.
+	// Planner writes: a fact, a hint, a scheduled intent, agent task scope, a
+	// request for a target discovery already recorded.
+	if _, err := d.Assets().AddAgentScope(taskID, "ip", "203.0.113.9", NetworkRequestReason+"probe", "agent"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.AddNode("fact", map[string]any{"summary": "planner note"}, 0, "confirmed", "planner", nil); err != nil {
 		t.Fatal(err)
 	}

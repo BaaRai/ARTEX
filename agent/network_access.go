@@ -183,7 +183,7 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if _, err := netip.ParseAddr(target.Host); err == nil {
 		kind = "ip"
 	}
-	ts, err := store.AddAgentScope(taskID, kind, target.Host, "Network access requested: "+args.Reason, "agent")
+	ts, err := store.AddAgentScope(taskID, kind, target.Host, db.NetworkRequestReason+args.Reason, "agent")
 	if err != nil {
 		return actool.Errorf(fmt.Sprintf("NETWORK_POLICY_UNAVAILABLE: cannot record request: %v; no access was granted", err)), nil
 	}

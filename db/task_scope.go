@@ -43,6 +43,14 @@ type TaskScope struct {
 	ApprovedRequest bool `json:"-"`
 }
 
+// NetworkRequestReason starts the reason of every row network_access asks for.
+// On an auto row it marks a target that discovery recorded before the request.
+const NetworkRequestReason = "Network access requested: "
+
+func (ts TaskScope) networkRequested() bool {
+	return strings.HasPrefix(ts.Reason, NetworkRequestReason)
+}
+
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
 // value, returning the bare host. Bare hosts, bare IPs (v4 or v6, whose colons make
 // them ambiguous), and anything not in host:port form are returned unchanged. Scope
@@ -501,15 +509,16 @@ DO UPDATE SET
 	expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 		}
-	} else if src == "agent" {
-		// An explicit request takes over the unapproved row discovery left for the
-		// same target. Otherwise the request and its reason would be lost, and
-		// approving it would not count as answering a request.
+	} else if src == "agent" && ts.networkRequested() {
+		// Record the request on the unapproved row discovery left for the same
+		// target, so that approving the row counts as answering it. The source
+		// stays auto: PlanningSnapshot hashes it, and the planner must not re-arm
+		// its own breaker by requesting a discovered target.
 		query = `
 INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, port, source, reason, expanded, approved_by_operator)
 VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,$8,NULLIF($9,''),$10,$11)
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), port)
-DO UPDATE SET source = 'agent', reason = COALESCE(EXCLUDED.reason, task_scope.reason), expanded = EXCLUDED.expanded
+DO UPDATE SET reason = EXCLUDED.reason
 WHERE task_scope.source = 'auto' AND NOT task_scope.approved_by_operator`
 	}
 	var (
@@ -848,7 +857,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 		}
 		var grants []TaskScope
 		for _, r := range rows {
-			if r.ApprovedByOperator {
+			if r.ApprovedByOperator && !r.Expanded { // an expanded row grants nothing
 				grants = append(grants, r)
 			}
 		}
@@ -856,7 +865,8 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 			// A covering grant leaves the request row itself unapproved, so a
 			// request an earlier grant already answered must not count again.
 			answered := func(g TaskScope) bool { return scopeRowCovers(g, r) }
-			if r.Source == "agent" && !r.ApprovedByOperator && scopeRowCovers(ts, r) && !slices.ContainsFunc(grants, answered) {
+			requested := r.Source == "agent" || (r.Source == "auto" && r.networkRequested())
+			if requested && !r.ApprovedByOperator && scopeRowCovers(ts, r) && !slices.ContainsFunc(grants, answered) {
 				ts.ApprovedRequest = true
 				break
 			}
@@ -927,8 +937,9 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 	// Read the row back after a Turbo write, and when the write changed nothing:
 	// a repeat of an entry that is already stored reports its stored state
 	// (for one Turbo approved earlier, source turbo and approved), not the
-	// pending state of the insert that conflicted.
-	if turboPromoted || !wrote {
+	// pending state of the insert that conflicted. A network request may have
+	// been recorded on an auto row.
+	if turboPromoted || !wrote || ts.networkRequested() {
 		if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
 			return ts, err
 		} else if found {

@@ -156,16 +156,16 @@ func TestConcurrentOperatorApprovalsAnswerRequestOnce(t *testing.T) {
 	}
 }
 
-// An agent request takes over the row discovery left for the same target. It
-// replaces the stored reason only when it brings its own.
-func TestAgentRequestTakesOverAutoRow(t *testing.T) {
+// A network_access request on a target discovery already recorded keeps the row
+// auto and stores the request's reason. Any other agent write leaves it alone.
+func TestNetworkRequestRecordedOnAutoRow(t *testing.T) {
 	t.Parallel()
-	d := openScratchMigratedDB(t, "agent_request_over_auto")
+	d := openScratchMigratedDB(t, "network_request_over_auto")
 	as := d.Assets()
 
 	for _, tc := range []struct{ name, reason, want string }{
-		{"own reason", "requested", "requested"},
-		{"no reason", "", "discovered"},
+		{"network request", NetworkRequestReason + "probe", NetworkRequestReason + "probe"},
+		{"scope addition", "widened", "discovered"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, err := d.CreateTaskWithOptions(tc.name, "goal", TaskCreateOptions{})
@@ -175,16 +175,45 @@ func TestAgentRequestTakesOverAutoRow(t *testing.T) {
 			if err := as.AddAutoScopeWithReason(task.ID, "ip", "", "", "203.0.113.9", "discovered"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := as.AddAgentScope(task.ID, "ip", "203.0.113.9", tc.reason, "agent"); err != nil {
+			ts, err := as.AddAgentScope(task.ID, "ip", "203.0.113.9", tc.reason, "agent")
+			if err != nil {
 				t.Fatal(err)
+			}
+			if ts.Source != "auto" || ts.ApprovedByOperator {
+				t.Fatalf("returned row = %+v, want the stored unapproved auto row", ts)
 			}
 			rows, err := as.ListTaskScope(task.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(rows) != 1 || rows[0].Source != "agent" || rows[0].Reason != tc.want || rows[0].ApprovedByOperator {
-				t.Fatalf("rows = %+v, want one unapproved agent row with reason %q", rows, tc.want)
+			if len(rows) != 1 || rows[0].Source != "auto" || rows[0].Reason != tc.want || rows[0].ApprovedByOperator {
+				t.Fatalf("rows = %+v, want one unapproved auto row with reason %q", rows, tc.want)
 			}
 		})
+	}
+}
+
+// An approved row still marked expanded, as an archive can restore it, grants
+// nothing, so it does not count as having answered a request it covers.
+func TestExpandedGrantDoesNotAnswerRequest(t *testing.T) {
+	t.Parallel()
+	d := openScratchMigratedDB(t, "expanded_grant_request")
+	as := d.Assets()
+	task, err := d.CreateTaskWithOptions("expanded grant", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, expanded, approved_by_operator) VALUES ($1, 'cidr', '203.0.113.0/24'::cidr, 'agent', TRUE, TRUE)`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddAgentScope(task.ID, "ip", "203.0.113.9", "requested", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := as.AddOperatorScope(task.ID, "ip", "203.0.113.9", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ts.ApprovedRequest {
+		t.Fatal("approving the request did not count as answering it")
 	}
 }
