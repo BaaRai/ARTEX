@@ -61,11 +61,7 @@ usr/bin/spectranox
 usr/bin/spectranox-ai
 usr/bin/spectranox-rag
 usr/bin/spectranox-studio
-usr/local/bin/crtsh
 usr/local/bin/deepseek-ctl
-usr/local/bin/dorks
-usr/local/bin/mobsf
-usr/local/bin/postman
 usr/local/bin/protocol
 usr/local/bin/spectranox
 usr/local/bin/spectranox-defense
@@ -73,7 +69,6 @@ usr/local/bin/spectranox-macro
 usr/local/bin/spectranox-rag
 usr/local/bin/spectranox-shell
 usr/local/bin/spectranox-studio
-usr/local/bin/wappalyzer
 usr/local/lib/spectranox/blackarch-pack.json
 usr/local/lib/spectranox/build-spectranox-model.py
 usr/local/lib/spectranox/spectranox_astrarex.py

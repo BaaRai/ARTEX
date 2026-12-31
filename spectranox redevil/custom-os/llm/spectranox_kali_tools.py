@@ -986,7 +986,7 @@ KALI_TOOL_CATALOG: dict[str, dict[str, Any]] = {
     },
     "gf": {
         "category": "web_security", "mode": "cli", "default_cmd": "gf",
-        "summary": "Filter a list of URLs for patterns worth testing (xss, sqli, ssrf, redirect, lfi ...)",
+        "summary": "Pick out the web addresses worth testing (cross-site scripting, SQL injection, open redirects, file access and more)",
         "keywords": ["gf", "grep patterns urls", "filter urls", "find likely bugs"],
     },
     "kiterunner": {
@@ -1008,7 +1008,7 @@ KALI_TOOL_CATALOG: dict[str, dict[str, Any]] = {
     "interactsh-client": {
         "category": "web_security", "mode": "cli", "default_cmd": "interactsh-client",
         "summary": "Catch callbacks for blind bugs (out-of-band testing), a free Collaborator stand-in",
-        "keywords": ["interactsh", "out of band", "blind ssrf callback", "oob testing", "collaborator"],
+        "keywords": ["interactsh", "out of band", "blind callback", "oob testing", "collaborator"],
     },
     # Finding specific bugs
     "dalfox": {
@@ -1028,8 +1028,8 @@ KALI_TOOL_CATALOG: dict[str, dict[str, Any]] = {
     },
     "ssrfmap": {
         "category": "web_security", "mode": "cli", "default_cmd": "ssrfmap -r",
-        "summary": "Test a request for server-side request forgery (SSRF)",
-        "keywords": ["ssrfmap", "ssrf", "server side request forgery"],
+        "summary": "Test a request for server-side request forgery",
+        "keywords": ["ssrfmap", "server side request forgery", "forged server request"],
     },
     "sstimap": {
         "category": "web_security", "mode": "cli", "default_cmd": "sstimap -u",
@@ -1058,7 +1058,7 @@ KALI_TOOL_CATALOG: dict[str, dict[str, Any]] = {
     },
     "gitleaks": {
         "category": "secret_scanning", "mode": "cli", "default_cmd": "gitleaks detect --source",
-        "summary": "Scan a code repository or folder for leaked keys and passwords",
+        "summary": "Scan a code repository or folder for leaked keys, tokens and secrets",
         "keywords": ["gitleaks", "leaked secrets", "secrets in git", "find api keys"],
     },
     "mobsf": {

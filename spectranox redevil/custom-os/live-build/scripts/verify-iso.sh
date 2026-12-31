@@ -183,6 +183,22 @@ for path in \
   usr/bin/mitmproxy \
   usr/bin/sslscan \
   usr/bin/theHarvester \
+  usr/local/bin/crtsh \
+  usr/local/bin/dorks \
+  usr/local/bin/wappalyzer \
+  usr/local/bin/postman \
+  usr/local/bin/mobsf \
+  usr/bin/subfinder \
+  usr/bin/katana \
+  usr/bin/dnsx \
+  usr/bin/naabu \
+  usr/bin/dalfox \
+  usr/bin/xsstrike \
+  usr/bin/gitleaks \
+  usr/local/bin/waybackurls \
+  usr/local/bin/gf \
+  usr/local/bin/interactsh-client \
+  usr/local/bin/jwt_tool \
   usr/bin/startxfce4 \
   usr/sbin/lightdm
 do
