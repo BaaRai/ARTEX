@@ -1,4 +1,4 @@
-# Morning round, 31 December 2026 (05:40 to about 09:15)
+# Morning round, 31 December 2026 (05:40 to about 09:40)
 
 Follows [OVERNIGHT-ROUND.md](OVERNIGHT-ROUND.md). The result is **run 41**: run 40 plus four
 changes, baked, verified, signed and checked on real starts, with its own machine image.
@@ -20,7 +20,7 @@ The bake's own check found 0 faults. Both files are signed with the vendor key.
    owned by the system. A timer renews the copy after an update.
    - 1 GB machine, live: `spectranox --help` 0.73 s (ordinary way 1.50 s); `ai status` 1.1 s
      (2.9 s); with `sudo` 0.74 s.
-   - Machine image, 2 GB: 0.42 s (ordinary way 1.02 s).
+   - Machine image, 2 GB: 0.4 to 0.7 s (ordinary way 1.0 to 1.5 s), nine readings.
    - Five commands gave exactly the same output both ways.
 2. **Opening the AI chat page a second time no longer fails.** It shows the page that is
    already running and says so.
@@ -43,6 +43,7 @@ Also: the README now has a plain table of what a computer needs (1 GB, no graphi
 | System files check | "original and unchanged" |
 | Installation, BIOS, 1 GB memory, 50 GB disk, network card present | no network or boot-loader questions; "Installation complete"; installed system starts to the license screen |
 | Installation, UEFI, 2 GB (for the machine image) | complete |
+| Old graphics setting, 8 MB video memory, 1920x1080 window, 1 GB, BIOS and UEFI (the blank-screen case) | display was off, switched on by itself at 1280x800 with the notice; start 22 to 24 s; no failed service |
 | Machine image imported with its own settings | VMSVGA, 128 MB video memory, 1 processor, 2 GB, UEFI |
 | Machine image first start | first-start screen at 1920x1080 |
 | Machine image login at a 1920x1080 window | desktop shown, display on, no failed service, start 19.3 s |
@@ -50,7 +51,7 @@ Also: the README now has a plain table of what a computer needs (1 GB, no graphi
 
 Pictures looked at: `pictures/run41-bios-install-complete.png`,
 `run41-bios-installed-first-start.png`, `run41-ova-first-start.png`,
-`run41-ova-desktop-after-login.png`.
+`run41-ova-desktop-after-login.png`, `run41-old-graphics-8mb-uefi-1gb.png`.
 
 **Not repeated on run 41** (checked on run 40, and the parts are unchanged): the "disk is too
 small" message on a 25 GB disk (on run 41 I only confirmed its answer is in the installer's
@@ -73,12 +74,14 @@ Every test file run on its own: **4,631 passed, 16 failed, 21 skipped, in 110 fi
 
 ## Found and not fixed
 
-- **The clock does not show local time.** The live session shows UTC; the machine image
-  shows US Eastern time (the installer's default, which my scripted installation accepted).
-  The OS has no place in Settings to pick a time zone; a user has to type a command.
-  Every earlier image has the same gap. Fixing it properly means a time-zone choice in
-  Settings or on the first-start screen, a new image and a new machine image. Needs the
-  owner's choice of where it goes and which zone the machine image starts with.
+- **The clock of the live session shows UTC, not local time,** and the OS has no place in
+  Settings to pick a time zone; a user has to type a command. Every earlier image has the
+  same gap. Fixing it means a time-zone choice in Settings or on the first-start screen and
+  a new image. Needs the owner's choice of where it goes.
+  The **machine image is corrected**: it showed US Eastern time (the installer's default);
+  I exported it again from a clean, never-started copy with India time. Checked after
+  import: clock 09:22 IST when the PC showed 09:22, zone Asia/Kolkata, and all the checks in
+  the table above passed again on this file (the picture is of this one).
 - **Drive F: is gone from Windows.** Only the one disk with C: and D: is detected. I did not
   write to F: this session. The run 30 files that were kept there cannot be reached until
   the drive is back.
@@ -95,6 +98,6 @@ Every test file run on its own: **4,631 passed, 16 failed, 21 skipped, in 110 fi
 
 ## Disk
 
-D: went from 88 GB free to 62 GB free (run 41 image and machine image, 28 GB). The bake's
+D: went from 88 GB free to 62 GB free (run 41 image and machine image, 28 GB). At one point during the exports it was down to 3 GB free for about a minute. The bake's
 work disk, the install disks and my test machines are deleted. Run 37, run 39 and run 40
 image files are still there (39 GB together); deleting them needs the owner's yes.
