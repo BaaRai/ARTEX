@@ -26,6 +26,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The bot talks to GitHub through GH_TOKEN in the step env and only
+          # reads the tree (git ls-files); it never pushes. Do not leave the
+          # write-scoped token in .git/config for the script that processes
+          # untrusted issue/PR text to pick up.
+          persist-credentials: false
       - name: triage or reply
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
