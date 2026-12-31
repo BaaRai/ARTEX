@@ -2927,11 +2927,11 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 	return t.writeExpTool("goal_met", "[End the entire task immediately] - succeeds only when the task has no open goal nodes (a task with no formal goal nodes, or after every goal is already marked met). If any goal is still open, this tool refuses and keeps the task open: prove each open goal with prove_goal(goal_id, evidence_id, reason), which completes the task automatically once the last goal is met. Do not call goal_met just to end a planning round when waiting on workers or dispatching 0 intents.",
 		obj(map[string]any{"reason": str("grounds for completion (must be evidence that the goals are truly met, not a round-ending reason like 'no new directions this round')")}, "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			if t.GoalMet {
-				return actool.Errorf("goal_met already acknowledged in this round; the task is completing. Do NOT call goal_met again: end your turn now with a short summary."), nil
-			}
 			var a struct{ Reason string }
 			_ = json.Unmarshal(in, &a)
+			if t.GoalMet && a.Reason == t.Reason {
+				return actool.Errorf("goal_met already acknowledged in this round; the task is completing. Do NOT call goal_met again: end your turn now with a short summary."), nil
+			}
 			// goal_met ends the task only when no goal node is open (#124, F5). A task
 			// without goal nodes keeps the old behavior.
 			if isRouteExhaustionClaim(a.Reason) {
@@ -3688,20 +3688,22 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	// a fact is its OWN node kind (distinct from a vuln finding). Write the
 	// intent->yields edge in the same transaction so the fact cannot be observed
 	// without its lineage (and Dreamer cannot mistake it for independent input).
-	var links []db.NodeLink
+	// Every record_fact call writes its own fact node: the same summary
+	// recorded by a different intent/run (or with different provenance)
+	// is a distinct observation with its own lineage, so DB-level dedup
+	// must not merge them. Identical repeats within one run are stopped
+	// by the repeat-loop detector in capture.go instead.
+	var id int64
 	if intent > 0 {
-		links = []db.NodeLink{{From: intent, Rel: db.RelYields}}
+		id, err = t.ts.AddNodeWithLinks(db.KindFact, payload, 5, "confirmed", t.worker, anchors, db.NodeLink{From: intent, Rel: db.RelYields})
+	} else {
+		id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
 	}
-	id, deduped, err := t.ts.AddFactNodeDeduped(payload, 5, "confirmed", t.worker, anchors, links...)
 	if err != nil {
 		return 0, false, factNegationAudit{}, err
 	}
-	// A deduped fact still counts as this run's persisted output: the
-	// intent->yields edge to the existing fact was written above, so the
-	// intent completed with a recorded result (not exhausted). The
-	// repeat-loop detector, not the write count, stops fact loops.
 	t.countWrite(&t.writes.Facts)
-	return id, deduped, negAudit, nil
+	return id, false, negAudit, nil
 }
 
 func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, scopeWarnings []string, maxOpenCells int, already []int) (actool.Result, error) {

@@ -93,7 +93,7 @@ func (d *repeatLoopDetector) onToolResult(toolUseID, output string, isError bool
 	norm := strings.TrimSpace(untrustedFenceRe.ReplaceAllString(output, ""))
 	h := sha256.Sum256([]byte(norm))
 	hash := hex.EncodeToString(h[:])
-	if !isError && repeatLoopProgressTool(tool) &&
+	if !isError && tool != "record_fact" && repeatLoopProgressTool(tool) &&
 		!strings.Contains(norm, "already_recorded") && !strings.Contains(norm, "fact already recorded") {
 		// First sighting of this progress result: the run moved, so earlier
 		// repeats no longer count toward a loop. A duplicate record_fact
@@ -104,11 +104,15 @@ func (d *repeatLoopDetector) onToolResult(toolUseID, output string, isError bool
 		}
 	}
 	if tool == "traffic_search" || tool == "record_fact" {
-		// Identical input returning identical output 3x with no progress in
-		// between is a loop (observed: hundreds of identical calls within an
-		// hour). Changed output (new traffic, a newly inserted fact id) or
-		// intervening progress passes.
+		// Identical input 3x with no progress in between is a loop
+		// (observed: hundreds of identical calls within an hour).
+		// traffic_search also keys on output (changed output = new
+		// traffic, passes); record_fact keys on input alone because
+		// each insert returns a fresh fact id, so output always differs.
 		key := sig + "\x00" + hash
+		if tool == "record_fact" {
+			key = sig
+		}
 		d.counts[key]++
 		if d.counts[key] >= repeatLoopThreshold {
 			return &RepeatLoopError{Tool: tool, Count: d.counts[key]}
