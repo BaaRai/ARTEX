@@ -32,6 +32,7 @@ func TestScoutIntent(t *testing.T) {
 		"Enumerate routes on https://graphql.example/",
 		"Enumerate routes on https://mcp.example/",
 		"Perform initial reconnaissance of graphql.example: headers and robots.txt",
+		"Enumerate routes on `https://admin.example`",
 	} {
 		if !ScoutIntent(node("planner", map[string]any{"summary": summary, "asset_ids": []int{4}})) {
 			t.Errorf("not taken as reconnaissance: %q", summary)
@@ -76,6 +77,7 @@ func TestScoutIntent(t *testing.T) {
 		"Crawl http://user:secretpass@shop.example/",
 		"Enumerate routes on https://alice@shop.example/",
 		"Enumerate routes on https://shop.example/graphql",
+		"Enumerate routes on https://shop.example\u2014exploit",
 	} {
 		if ScoutIntent(node("planner", map[string]any{"summary": summary})) {
 			t.Errorf("taken as reconnaissance: %q", summary)

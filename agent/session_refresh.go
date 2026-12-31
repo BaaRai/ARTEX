@@ -477,7 +477,11 @@ func sendRawHTTP(ctx context.Context, sent sessionSend) (out map[string]any, res
 		shown.Truncated = true
 		res.Truncated = true
 		if strings.TrimSpace(shown.Error) == "" && err == nil {
-			shown.Error = "encoded response body omitted: could not be decoded for redaction"
+			if string(shown.ResponseBody) == blindOmittedTruncatedBodyMarker {
+				shown.Error = "truncated response body omitted: could not be fully checked for redaction"
+			} else {
+				shown.Error = "encoded response body omitted: could not be decoded for redaction"
+			}
 		}
 		if strings.TrimSpace(res.Error) == "" {
 			res.Error = shown.Error

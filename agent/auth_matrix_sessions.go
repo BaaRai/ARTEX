@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	browserSessionsToolName       = "browser_sessions"
-	blindDecodeBodyLimit          = 1 << 20 // 1 MiB, matching traffic.identityBodyLimit
-	blindOmittedEncodedBodyMarker = "[hidden: encoded response body omitted because it could not be decoded for redaction]"
+	browserSessionsToolName         = "browser_sessions"
+	blindDecodeBodyLimit            = 1 << 20 // 1 MiB, matching traffic.identityBodyLimit
+	blindOmittedEncodedBodyMarker   = "[hidden: encoded response body omitted because it could not be decoded for redaction]"
+	blindOmittedTruncatedBodyMarker = "[hidden: truncated response body omitted because it could not be fully checked for redaction]"
 )
 
 // sessionVaultReader is the RAM-only browser session vault surface exposed by
@@ -171,7 +172,11 @@ func recordBlindWireExchange(ctx context.Context, req wire.RawHTTPRequest, res w
 	if bodyOmitted {
 		redactedRes.Truncated = true
 		if strings.TrimSpace(redactedRes.Error) == "" && strings.TrimSpace(redactedFailure) == "" {
-			redactedFailure = "encoded response body omitted: could not be decoded for redaction"
+			if string(redactedResp.ResponseBody) == blindOmittedTruncatedBodyMarker {
+				redactedFailure = "truncated response body omitted: could not be fully checked for redaction"
+			} else {
+				redactedFailure = "encoded response body omitted: could not be decoded for redaction"
+			}
 		}
 	}
 
@@ -198,10 +203,12 @@ func redactBlindResponse(vault sessionVaultReader, res wire.RawHTTPResult, extra
 	needsDecode, hasChunked, unsupportedTE := responseEncodingState(hdrs)
 
 	var decodedBody []byte
+	var omittedMarker string
 	if len(res.ResponseBody) > 0 {
 		if needsDecode {
 			if res.Truncated || unsupportedTE {
 				bodyOmitted = true
+				omittedMarker = blindOmittedEncodedBodyMarker
 			} else {
 				bodyForDecode := res.ResponseBody
 				if hasChunked {
@@ -209,6 +216,7 @@ func redactBlindResponse(vault sessionVaultReader, res wire.RawHTTPResult, extra
 						bodyForDecode = dechunked
 					} else {
 						bodyOmitted = true
+						omittedMarker = blindOmittedEncodedBodyMarker
 					}
 				}
 				if !bodyOmitted {
@@ -224,11 +232,17 @@ func redactBlindResponse(vault sessionVaultReader, res wire.RawHTTPResult, extra
 					ans := traffic.NewAccessAnswer(res.StatusCode, decodeHdrs, bodyForDecode, true)
 					if !ans.Whole {
 						bodyOmitted = true
+						omittedMarker = blindOmittedEncodedBodyMarker
 					} else {
 						decodedBody = ans.Body
 					}
 				}
 			}
+		} else if res.Truncated {
+			// A truncated plain body (for example early EOF before Content-Length or wire
+			// capture truncation) cannot be parsed reliably for fresh JSON/HTML credentials.
+			bodyOmitted = true
+			omittedMarker = blindOmittedTruncatedBodyMarker
 		} else {
 			decodedBody = res.ResponseBody
 		}
@@ -242,7 +256,7 @@ func redactBlindResponse(vault sessionVaultReader, res wire.RawHTTPResult, extra
 
 	var body []byte
 	if bodyOmitted {
-		body = []byte(blindOmittedEncodedBodyMarker)
+		body = []byte(omittedMarker)
 		head = rewriteHeadHeaders(head, true, len(body))
 	} else if len(res.ResponseBody) > 0 {
 		scrubbed := traffic.RedactBlindAdaptedBytes(decodedBody, allExtra)

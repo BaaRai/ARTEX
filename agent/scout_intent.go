@@ -26,8 +26,8 @@ var (
 		`upload|overwrit|writ(?:e|ing)\b|creat|delet|registr|register|submit|extract|dump|leak|exfil|steal|sensitive|disclos|decrypt|decompil|revers|binar|then use|use it|use them)`)
 
 	// scoutURLAuthorityRe matches the scheme and full authority (including optional
-	// userinfo@) of an explicit HTTP(S) URL.
-	scoutURLAuthorityRe = regexp.MustCompile(`https?://[^\s/?#"'<>(),;]+`)
+	// userinfo@) of an explicit HTTP(S) URL, stopping before prose and Markdown delimiters.
+	scoutURLAuthorityRe = regexp.MustCompile(`https?://[^\s/?#"'<>(),;\x60\x{2013}\x{2014}]+`)
 
 	// scoutHostRe matches a bare dotted hostname (optionally with port).
 	scoutHostRe = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)+(?::\d+)?`)

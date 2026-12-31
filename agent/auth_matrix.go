@@ -695,7 +695,11 @@ func recordBlindAuthMatrixExchange(ctx context.Context, req wire.RawHTTPRequest,
 	if bodyOmitted {
 		redactedRes.Truncated = true
 		if strings.TrimSpace(redactedRes.Error) == "" && strings.TrimSpace(redactedFailure) == "" {
-			redactedFailure = "encoded response body omitted: could not be decoded for redaction"
+			if string(redactedResp.ResponseBody) == blindOmittedTruncatedBodyMarker {
+				redactedFailure = "truncated response body omitted: could not be fully checked for redaction"
+			} else {
+				redactedFailure = "encoded response body omitted: could not be decoded for redaction"
+			}
 		}
 	}
 

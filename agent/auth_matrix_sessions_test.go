@@ -1473,3 +1473,55 @@ func TestRecordBlindWireExchangeRedactsFreshResponseCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactBlindResponseOmitsTruncatedPlainBody(t *testing.T) {
+	t.Parallel()
+	m := newMatrixRun(t)
+	const freshTok = "fresh-trunc-tok-7777"
+	truncBody := []byte(`{"access_token":"` + freshTok + `","padding":"unfinished`)
+	hdrs := []wire.Header{
+		{Name: "Content-Type", Value: "application/json"},
+		{Name: "Content-Length", Value: "4096"},
+	}
+	res := wire.RawHTTPResult{
+		StatusCode:   200,
+		Headers:      hdrs,
+		RequestHead:  []byte("GET /token HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+		ResponseHead: []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n"),
+		ResponseBody: truncBody,
+		Body:         truncBody,
+		Truncated:    true,
+	}
+
+	shown, bodyOmitted := blindResult(m.ctx, res)
+	if !bodyOmitted || !shown.Truncated {
+		t.Fatalf("blindResult bodyOmitted=%v truncated=%v, want true/true", bodyOmitted, shown.Truncated)
+	}
+	if string(shown.ResponseBody) != blindOmittedTruncatedBodyMarker || string(shown.Body) != blindOmittedTruncatedBodyMarker {
+		t.Fatalf("blindResult body = %q / %q, want %q", shown.ResponseBody, shown.Body, blindOmittedTruncatedBodyMarker)
+	}
+	if strings.Contains(string(shown.ResponseBody)+string(shown.ResponseHead), freshTok) {
+		t.Fatalf("blindResult leaked fresh token from truncated plain JSON")
+	}
+
+	id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+		Method: "GET",
+		URL:    "http://127.0.0.1/token",
+	}, res, "")
+	if err != nil || id == "" {
+		t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+	}
+	var storedIncomplete int
+	var storedBody []byte
+	if err := m.tr.DB().QueryRow(
+		`SELECT e.incomplete, b.resp_body FROM exchanges e JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ?`, id,
+	).Scan(&storedIncomplete, &storedBody); err != nil {
+		t.Fatal(err)
+	}
+	if storedIncomplete != 1 || string(storedBody) != blindOmittedTruncatedBodyMarker {
+		t.Fatalf("SQLite row incomplete=%d body=%q", storedIncomplete, storedBody)
+	}
+	if bytes.Contains(storedBody, []byte(freshTok)) {
+		t.Fatalf("SQLite stored truncated plain JSON secret: %q", storedBody)
+	}
+}

@@ -2070,10 +2070,6 @@ func BlindResponseSecrets(status int, headers []HARHeader, decodedBody []byte) [
 			if !sv.Secret {
 				continue
 			}
-			// Avoid redacting short status/error codes (e.g. {"code":"NOT_FOUND"}) as secrets.
-			if strings.EqualFold(sv.Name, "code") && len(accessJWTs(sv.Value)) == 0 && (len(sv.Value) < sessionValueAny || !isMixedAlnum(sv.Value)) {
-				continue
-			}
 			add(sv.Value)
 		}
 		for _, tok := range accessDecodedJWTs(string(decodedBody)) {
