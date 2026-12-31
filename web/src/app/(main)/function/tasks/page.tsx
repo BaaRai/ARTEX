@@ -367,6 +367,9 @@ export default function TasksPage() {
   const tasksFailed = tasksQuery.isError && !tasksQuery.data;
   const tasksSeen = useReadState(queryKeys.tasks(companyId), { silent: true }).seen;
   const readTasks = tasksSeen ? tasks : NO_TASKS;
+  const tasksError = tasksQuery.isError && (
+    <ReadErrorNotice error={tasksQuery.error} onRetry={() => void tasksQuery.refetch()} />
+  );
   const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
   const categories = categoriesQuery.data ?? NO_CATEGORIES;
   const categoriesError = categoriesQuery.isError && (
@@ -827,7 +830,7 @@ export default function TasksPage() {
 
   const moveSelectedTasksCategory = async (categoryID?: number) => {
     const ids = selectedTasks.map((task) => task.id);
-    if (ids.length === 0 || movingCategory) return;
+    if (ids.length === 0 || movingCategory || selectionLocked || !categoriesFresh) return;
     if (ids.length > 100) {
       toast.error(t("You can change the category of at most 100 tasks at once"));
       return;
@@ -946,6 +949,7 @@ export default function TasksPage() {
                   {archivableTaskIDs.length > 0 && (
                     <ArchiveConfirmDialog
                       count={archivableTaskIDs.length}
+                      disabled={selectionLocked}
                       onConfirm={archiveSelectedTasks}
                       trigger={
                         <Button size="sm" variant="outline" disabled={selectionLocked}>
@@ -976,11 +980,15 @@ export default function TasksPage() {
                 ready={categoriesFresh}
                 readError={categoriesError}
                 tasks={readTasks}
+                tasksUnread={!tasksSeen}
+                tasksError={tasksError}
                 onChanged={refreshCategoriesAndTasks}
                 onTaskMoved={applyTaskCategoryMove}
               />
               <CreateTaskSheet
                 tasks={readTasks}
+                tasksUnread={!tasksSeen}
+                tasksError={tasksError}
                 categories={categories}
                 categoriesError={categoriesError}
                 onCreated={refreshCategoriesAndTasks}
@@ -988,11 +996,7 @@ export default function TasksPage() {
               />
             </div>
 
-            {tasksQuery.isError && (
-              <div className="mx-4 rounded-lg border border-dashed p-6 lg:mx-6">
-                <ReadErrorNotice error={tasksQuery.error} onRetry={() => void tasksQuery.refetch()} />
-              </div>
-            )}
+            {tasksError && <div className="mx-4 rounded-lg border border-dashed p-6 lg:mx-6">{tasksError}</div>}
             {!tasksFailed &&
               (tasksQuery.isPending ? (
                 <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
@@ -1646,10 +1650,12 @@ function archiveBlockReason(task: Task): string {
 function ArchiveConfirmDialog({
   count,
   trigger,
+  disabled,
   onConfirm,
 }: {
   count: number;
   trigger: React.ReactNode;
+  disabled: boolean;
   onConfirm: () => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -1669,7 +1675,7 @@ function ArchiveConfirmDialog({
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
-            disabled={pending}
+            disabled={pending || disabled}
             onClick={async (event) => {
               event.preventDefault();
               setPending(true);
@@ -1720,7 +1726,7 @@ function TaskArchiveAction({
       </Tooltip>
     );
   }
-  return <ArchiveConfirmDialog count={1} trigger={trigger} onConfirm={() => onArchive(task)} />;
+  return <ArchiveConfirmDialog count={1} trigger={trigger} disabled={disabled} onConfirm={() => onArchive(task)} />;
 }
 
 const NO_ARCHIVES: TaskArchive[] = [];
@@ -2606,7 +2612,7 @@ function DeleteTaskDialog({
           <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || disabled}
             onClick={(event) => {
               event.preventDefault();
               void handleDelete();
@@ -2696,7 +2702,7 @@ function MoveTasksCategoryDialog({
             </Button>
           </DialogClose>
           <Button
-            disabled={moving}
+            disabled={moving || disabled}
             onClick={() => {
               void onMove(target === UNCATEGORIZED_VALUE ? undefined : Number(target)).then(() => setOpen(false));
             }}
@@ -2773,7 +2779,7 @@ function BulkDeleteTasksDialog({
           <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || disabled}
             onClick={(event) => {
               event.preventDefault();
               void handleDelete();
@@ -2796,11 +2802,13 @@ function BulkDeleteTasksDialog({
 // input lag. Now typing only re-renders the drawer.
 function SourceTaskPicker({
   tasks,
+  tasksUnread,
   value,
   onValueChange,
   portalContainer,
 }: {
   tasks: Task[];
+  tasksUnread: boolean;
   value: string[];
   onValueChange: (value: string[]) => void;
   portalContainer?: React.RefObject<HTMLElement | null>;
@@ -2841,7 +2849,7 @@ function SourceTaskPicker({
         />
       </ComboboxChips>
       <ComboboxContent portalContainer={portalContainer}>
-        <ComboboxEmpty>{t("No matching tasks")}</ComboboxEmpty>
+        <ComboboxEmpty>{tasksUnread ? t("Loading…") : t("No matching tasks")}</ComboboxEmpty>
         <ComboboxList>
           {(taskID) => {
             const task = tasksByID.get(taskID);
@@ -3181,6 +3189,8 @@ function CategoryManagementSheet({
   ready,
   readError,
   tasks,
+  tasksUnread,
+  tasksError,
   onChanged,
   onTaskMoved,
 }: {
@@ -3188,6 +3198,8 @@ function CategoryManagementSheet({
   ready: boolean;
   readError: React.ReactNode;
   tasks: Task[];
+  tasksUnread: boolean;
+  tasksError: React.ReactNode;
   onChanged: () => void;
   onTaskMoved: (taskID: string, category: TaskCategory | null) => void;
 }) {
@@ -3244,6 +3256,10 @@ function CategoryManagementSheet({
     if (typeof selectedView === "number") return tasks.filter((task) => task.category_id === selectedView);
     return [];
   }, [selectedView, tasks]);
+  let taskCountNote = selectedCategory
+    ? t("This category contains {count} tasks.", { count: visibleTasks.length })
+    : t("{count} tasks are not yet categorized.", { count: visibleTasks.length });
+  if (tasksUnread) taskCountNote = tasksError ? "" : t("Loading…");
 
   const activeTask = React.useMemo(() => tasks.find((task) => task.id === activeTaskID) ?? null, [activeTaskID, tasks]);
 
@@ -3439,14 +3455,11 @@ function CategoryManagementSheet({
                       <div className="flex flex-wrap items-end justify-between gap-2">
                         <div className="flex min-w-0 flex-col gap-1">
                           <FieldLabel>{selectedCategory ? t("Category tasks") : t("Uncategorized tasks")}</FieldLabel>
-                          <FieldDescription>
-                            {selectedCategory
-                              ? t("This category contains {count} tasks.", { count: visibleTasks.length })
-                              : t("{count} tasks are not yet categorized.", { count: visibleTasks.length })}
-                          </FieldDescription>
+                          <FieldDescription>{taskCountNote}</FieldDescription>
                         </div>
                       </div>
-                      {visibleTasks.length === 0 ? (
+                      {tasksError}
+                      {!tasksUnread && visibleTasks.length === 0 ? (
                         <Empty className="min-h-36 border">
                           <EmptyHeader>
                             <EmptyTitle>
@@ -3519,7 +3532,7 @@ function CategoryManagementSheet({
             <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={deleting}
+              disabled={deleting || !ready}
               onClick={(event) => {
                 event.preventDefault();
                 deleteCategory();
@@ -3537,12 +3550,16 @@ function CategoryManagementSheet({
 
 function CreateTaskSheet({
   tasks,
+  tasksUnread,
+  tasksError,
   categories,
   categoriesError,
   onCreated,
   onCategoriesChanged,
 }: {
   tasks: Task[];
+  tasksUnread: boolean;
+  tasksError: React.ReactNode;
   categories: TaskCategory[];
   categoriesError: React.ReactNode;
   onCreated: () => void;
@@ -3850,10 +3867,12 @@ function CreateTaskSheet({
               <FieldLabel htmlFor="source-tasks">{t("Linked tasks")}</FieldLabel>
               <SourceTaskPicker
                 tasks={tasks}
+                tasksUnread={tasksUnread}
                 value={sourceTaskIDs}
                 onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { sourceTaskIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
+              {tasksError}
               <FieldDescription>
                 {t(
                   "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",

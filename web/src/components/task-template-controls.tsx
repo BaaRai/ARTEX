@@ -94,12 +94,12 @@ function TaskTemplateManager({
   const { deleteOpen } = state;
   const wasOpen = React.useRef(false);
 
-  const categories =
-    useQuery({
-      queryKey: queryKeys.taskCategories(),
-      queryFn: api.taskCategories,
-      enabled: open,
-    }).data ?? [];
+  const categoriesQuery = useQuery({
+    queryKey: queryKeys.taskCategories(),
+    queryFn: api.taskCategories,
+    enabled: open,
+  });
+  const categories = categoriesQuery.data ?? [];
 
   React.useEffect(() => {
     if (open && !wasOpen.current) {
@@ -318,6 +318,9 @@ function TaskTemplateManager({
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
+                  {categoriesQuery.isError && (
+                    <ReadErrorNotice error={categoriesQuery.error} onRetry={() => void categoriesQuery.refetch()} />
+                  )}
                   <FieldDescription>
                     {t("This category is prefilled when the template is applied (still editable).")}
                   </FieldDescription>
