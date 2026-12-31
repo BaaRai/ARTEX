@@ -211,6 +211,9 @@ type ToolSet struct {
 	// intent id (engine callback, wired by the planner): the worker injects it before
 	// its next tool call and re-plans, without being killed. nil = tool unavailable.
 	steerWork func(intentID int64, msg string) error
+	// emptyFacts, if set, is told of each list_facts call that found nothing and returns
+	// what the model reads in its place (plannerRoleHooks.emptyFacts). "" = the empty page.
+	emptyFacts func() string
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
@@ -219,9 +222,10 @@ type ToolSet struct {
 	// stored and read on the next round triggered by other events). debounced.
 	notify func()
 	// notifyFinding, if set, wakes the task's planner when this run reports a finding,
-	// carrying (intentID, summary) so the round can spell out which intent found what.
-	// Wired for workers; nil elsewhere → falls back to notify (bare wake).
-	notifyFinding func(intentID int64, summary string)
+	// carrying (intentID, summary, duplicate) so the round can spell out which intent
+	// found what and distinguish newly created findings from duplicate reports.
+	// Wired for workers; nil elsewhere -> falls back to notify (bare wake).
+	notifyFinding func(intentID int64, summary string, duplicate bool)
 	// resumeTask, if set, revives the task after a graph change that should make a
 	// stopped task run again (currently: set_goals adds a goal). It flips a terminal/
 	// paused task back to running and (re)starts the engine loops — a plain notify()
@@ -263,7 +267,7 @@ func (t *ToolSet) SetResumeTask(fn func()) { t.resumeTask = fn }
 func (t *ToolSet) SetNotify(fn func()) { t.notify = fn }
 
 // SetNotifyFinding wires the finding-wake callback (see ToolSet.notifyFinding).
-func (t *ToolSet) SetNotifyFinding(fn func(int64, string)) { t.notifyFinding = fn }
+func (t *ToolSet) SetNotifyFinding(fn func(int64, string, bool)) { t.notifyFinding = fn }
 
 // EnrichTrigger is the enrichment engine seen from the tool layer (see package
 // enrich). Kept as an interface here to avoid coupling agent → enrich.
@@ -1961,6 +1965,11 @@ func (t *ToolSet) listFacts() actool.CoreTool {
 			if err != nil {
 				return actool.Result{}, err
 			}
+			if total == 0 && t.emptyFacts != nil {
+				if refusal := t.emptyFacts(); refusal != "" {
+					return actool.Errorf(refusal), nil
+				}
+			}
 			out := make([]map[string]any, 0, len(f))
 			for _, n := range f {
 				out = append(out, compactFact(n))
@@ -2538,7 +2547,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if _, err := parseIntentHypothesisID(it.HypothesisID); err != nil {
 		return 0, err
 	}
-	reopenHypothesis, err := t.checkClosedHypothesis(it)
+	reopenedHypothesisID, reopenHypothesis, err := t.checkClosedHypothesis(it)
 	if err != nil {
 		return 0, err
 	}
@@ -2598,6 +2607,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
+	}
+	if id := pid(it.HypothesisID); id > 0 {
+		payload["hypothesis_id"] = id
+	} else if reopenedHypothesisID > 0 {
+		payload["hypothesis_id"] = reopenedHypothesisID
 	}
 	if len(it.Gains) > 0 {
 		payload["gains"] = it.Gains
@@ -3326,7 +3340,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if iid <= 0 {
 				iid = t.ownerNode
 			}
-			t.notifyFinding(iid, a.Summary)
+			t.notifyFinding(iid, a.Summary, false)
 		}
 		if t.notify != nil {
 			t.notify()
@@ -3489,7 +3503,7 @@ func (t *ToolSet) bindDuplicateTrafficForFinding(ctx context.Context, res map[st
 				t.countWrite(&t.writes.Findings)
 			}
 		}
-		t.notifyFinding(intentID, in.Summary)
+		t.notifyFinding(intentID, in.Summary, true)
 	}
 	if t.notify != nil {
 		t.notify()
