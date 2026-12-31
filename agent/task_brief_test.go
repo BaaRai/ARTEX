@@ -314,6 +314,9 @@ func TestIntentLooksMutating(t *testing.T) {
 		{"GET /docs (no POST/PUT/DELETE methods)", false},
 		{"Read-only GETs, no PUT/POST/DELETE or PATCH", false},
 		{"Without touching POST/PUT/DELETE", false},
+		{"avoid PUT/POST/DELETE methods on https://edge.lab.local/docs", false},
+		{"without PUT/POST/DELETE writes to /x", false},
+		{"read-only GET, skip PUT/POST/DELETE endpoints", false},
 
 		{"Test POST/PUT/DELETE on /api/s3", true},
 		{"Read-only where possible; test POST /cart", true},
@@ -372,6 +375,9 @@ func TestIntentLooksMutating(t *testing.T) {
 		{"GET only (no PUT/POST/DELETE) until baseline is ready", true},
 		{"Found no POST/PUT/DELETE requests; test /import", true},
 		{"Never touched POST route /api/import", true},
+		{"No POST attempts so far on https://edge.lab.local/import; test it", true},
+		{"Until baseline is ready, no POST/PUT/DELETE requests to https://edge.lab.local/api", true},
+		{"Until baseline is ready, do not touch write methods on https://edge.lab.local/api", true},
 	} {
 		if got := intentLooksMutating(c.summary); got != c.want {
 			t.Errorf("intentLooksMutating(%q) = %v, want %v", c.summary, got, c.want)
