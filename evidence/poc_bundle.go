@@ -1740,15 +1740,21 @@ func RenderReproShell(b *PoCBundle) string {
 		targetExpr := `"$STEP_ORIGIN"` + shellQuotePathWithPlaceholders(stepPath, knownParams)
 
 		var curlArgs strings.Builder
-		curlArgs.WriteString("curl -sS -i --path-as-is --globoff --max-time \"$TIMEOUT\" -X ")
-		curlArgs.WriteString(shellSingleQuote(method))
+		hasBody := step.BodyBase64 != "" || step.BodyText != ""
+		curlArgs.WriteString("curl -sS -i --path-as-is --globoff --max-time \"$TIMEOUT\" ")
+		if method == "HEAD" && !hasBody {
+			// With -X HEAD curl waits for the body that Content-Length announces.
+			curlArgs.WriteString("--head")
+		} else {
+			curlArgs.WriteString("-X ")
+			curlArgs.WriteString(shellSingleQuote(method))
+		}
 		for _, h := range step.Headers {
 			headerLine := h.Name + ": " + h.Value
 			curlArgs.WriteString(" \\\n  -H ")
 			curlArgs.WriteString(shellQuoteWithPlaceholders(headerLine, knownParams))
 		}
 
-		hasBody := step.BodyBase64 != "" || step.BodyText != ""
 		if hasBody {
 			curlArgs.WriteString(" \\\n  --data-binary @-")
 		}
