@@ -1386,7 +1386,7 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 		dir + `stdbuf` + opts(valued(`-[ioe]`), dash) + sp,
 		dir + `nice` + opts(valued(`-n`), dash) + sp,
 		dir + `timeout` + opts(valued(`-[ks]`), valued(`--(?:signal|kill-after)`), dash) + sp + `\d[\d.]*[smhd]?` + sp,
-		dir + `systemctl` + opts(valued(`-H`), valued(`--host`), dash) + sp,
+		dir + `systemctl` + opts(valued(`-[HM]`), valued(`--(?:host|machine|job-mode|signal|kill-who)`), dash) + sp + `(?:(?:start|isolate)` + opts(valued(`--job-mode`), dash, `[a-zA-Z0-9_@:-]+\.(?:service|target|socket|timer|mount|scope|slice)`) + sp + `)?`,
 		dir + `chroot` + opts(valued(`--(?:userspec|groups)`), dash) + sp + argWord + sp,
 		dir + `nsenter` + opts(valued(`-[a-zA-Z]*[tmuinUpCrwWSG]`), valued(`--(?:target|mount|uts|ipc|net|pid|cgroup|user|root|wd|setuid|setgid)`), dash) + sp,
 		dir + `unshare` + opts(valued(`-[a-zA-Z]*[SR]`), valued(`--(?:setgroups|root|wd|map-user|map-group)`), dash) + sp,
@@ -1398,9 +1398,9 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 		dir + `(?:sh|bash|dash|ash|zsh|ksh)` + opts(valued(`[-+][a-zA-Z]*[oO]`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
 	}
 	wrap := `(?:` + strings.Join(wrappers, `|`) + `)*`
-	cmds := `(?:shutdown|reboot)`
+	cmds := `(?:shutdown|reboot)(?:\.target)?`
 	if includeHaltPoweroffInit {
-		cmds = `(?:shutdown|reboot|halt|poweroff|init` + sp + `[06])`
+		cmds = `(?:(?:shutdown|reboot|halt|poweroff)(?:\.target)?|init` + sp + `[06])`
 	}
 	cmdEnd := `(?:$|[\s;"'|&<>)\x60}]|\\[nrt"']|\\u00(?:26|3[ce]))`
 	return cmdPos + ws + `*` + wrap + dir + cmds + cmdEnd

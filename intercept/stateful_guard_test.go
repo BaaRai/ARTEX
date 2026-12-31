@@ -2466,12 +2466,38 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 			"bash <<'EOF'\n! reboot\nEOF",
 			`sudo bash <<< reboot`,
 			`eval '! reboot'`,
+			`systemctl start reboot.target --job-mode=replace-irreversibly --no-block`,
+			`systemctl isolate reboot.target`,
+			`trap reboot EXIT`,
+			`trap 'sudo reboot' EXIT`,
+			`trap -- '! reboot' EXIT`,
+			`echo reboot | bash`,
+			`printf 'reboot\n' | sh`,
+			`bash -c bash <<< reboot`,
+			`echo reboot | bash -c bash`,
+			`eval bash <<< reboot`,
 		}
 		for _, cmd := range mustDeny {
 			raw, _ := json.Marshal(map[string]string{"command": cmd})
 			dec, ok := ic.Match("Bash", raw)
 			if !ok || dec.Action != "deny" {
 				t.Errorf("%s missed Bash command %q: ok=%v action=%q", r.Name, cmd, ok, dec.Action)
+			}
+		}
+
+		// Truncated nested-shell decoding (>16 nested parses or >4 levels)
+		// must fail conservatively (ask with timeout=deny and HumanOnly on
+		// Match; deny on MatchBuiltin) rather than returning no match.
+		tooManyNested := strings.Repeat("sh -c ':'; ", 16) + "sh -c '! reboot'"
+		tooDeepNested := `sh -c 'sh -c "sh -c '\''sh -c \"sh -c ! reboot\"'\''"'`
+		for _, cmd := range []string{tooManyNested, tooDeepNested} {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			dec, ok := ic.Match("Bash", raw)
+			if !ok || (dec.Action != "deny" && (dec.Action != "ask" || dec.TimeoutAction != "deny" || !dec.HumanOnly)) {
+				t.Errorf("%s failed open on truncated nested command %q: ok=%v dec=%+v", r.Name, cmd, ok, dec)
+			}
+			if bdec, bok := ic.MatchBuiltin("Bash", raw); !bok || bdec.Action != "deny" {
+				t.Errorf("%s MatchBuiltin failed open on truncated nested command %q: ok=%v dec=%+v", r.Name, cmd, bok, bdec)
 			}
 		}
 
@@ -2484,11 +2510,18 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 			`for k in reboot reset; do echo $k; done`,
 			`grep -E 'shutdown|reboot' /var/log/syslog`,
 			`grep reboot <<< reboot`,
+			`echo reboot | grep reboot`,
+			`systemctl status reboot.target`,
+			`trap 'echo reboot' EXIT`,
+			`trap - EXIT`,
+			`trap -p EXIT`,
+			`trap 0 2 15`,
 			`bash -c 'echo ok' <<< reboot`,
 			`bash script.sh <<< reboot`,
 			`bash -c 'curl -s http://10.250.3.40/wifi_chipset/reboot'`,
 			`eval 'curl http://10.250.3.40/wifi_chipset/reboot'`,
 			`xargs -I{} curl http://10.250.3.40/{}/reboot`,
+			strings.Repeat("sh -c ':'; ", 16) + "echo ok",
 		}
 		for _, cmd := range mustAllow {
 			raw, _ := json.Marshal(map[string]string{"command": cmd})
