@@ -233,19 +233,24 @@ func (t *ToolSet) taskBriefTool() actool.CoreTool {
 
 const mutatingVerb = `\b(?:post|put|patch|delete|mutate|upload|deploy|create|update|modify|submit|register|renew|retire|rotate|revoke|write|overwrite|tamper|exploit|trigger)\b`
 
-const mutationFillers = `(?:(?:an?|any|the|further|more|other|another|new|to|try|attempt|send|sending|issue|issuing|make|making|run|running|use|using|repeat|repeating|perform|performing)\s+)*`
+const mutationFillers = `(?:(?:an?|any|the|further|more|other|another|new|to|try|attempt|send|sending|issue|issuing|make|making|run|running|use|using|repeat|repeating|perform|performing|touch|touching)\s+)*`
 
 var (
 	mutatingIntentSummaryRe = regexp.MustCompile(`(?i)` + mutatingVerb)
+	// Slash-separated HTTP method lists like "PUT/POST/DELETE" are one object.
+	mutatingMethodSlashListRe = regexp.MustCompile(`(?i)\b(?:post|put|patch|delete)(?:\s*/\s*(?:post|put|patch|delete))+\b`)
 	// "POST, PUT or DELETE" is one object: its commas end no clause.
 	mutatingVerbListRe = regexp.MustCompile(`(?i)` + mutatingVerb + `(?:\s*,\s*` + mutatingVerb + `)*\s*,?\s+(?:or|nor)\s+` + mutatingVerb +
 		`|\b(?-i:POST|PUT|PATCH|DELETE)(?:\s*,\s*(?-i:POST|PUT|PATCH|DELETE))*\s*,?\s+and\s+(?-i:POST|PUT|PATCH|DELETE)\b`)
 	intentClauseEndRe = regexp.MustCompile(`(?i)[;!?\n()]|[.,:](?:\s|$)|\s[-\x{2013}\x{2014}]+\s|\b(?:and|but|then|however|also|so|please)\b`)
-	// A prohibition is a negated verb, or an HTTP method that a clause goes
-	// without, with nothing but filler words in between. Any other negation can
-	// describe the target or how to mutate it ("without a token POST /cart").
-	prohibitionRe = regexp.MustCompile(`(?i)\b(?:(?:do not|don['\x{2019}]?t|never)\s+` + mutationFillers + mutatingVerb + `(.*)` +
-		`|(?:without|no further|avoid|skip|instead of)\s+` + mutationFillers + `(?:post|put|patch|delete)((?:\s+(?:to|on|at|against|requests?|probes?|calls?|attempts?)\b|\s*/).*|\s*))$`)
+	// A prohibition is a negated verb, an HTTP method that a clause goes
+	// without, or a clause-leading "no <HTTP method>" phrase with no trailing
+	// predicate (so declarative observations like "No POST requests to /import
+	// have been tried" stay mutating). Any other negation can describe the
+	// target or how to mutate it ("without a token POST /cart").
+	prohibitionRe = regexp.MustCompile(`(?i)(?:\b(?:(?:do not|don['\x{2019}]?t|never)\s+` + mutationFillers + mutatingVerb + `(.*)` +
+		`|(?:without|no further|avoid|skip|instead of)\s+` + mutationFillers + `(?:post|put|patch|delete)((?:\s+(?:to|on|at|against|requests?|probes?|calls?|attempts?)\b|\s*/).*|\s*))` +
+		`|^\s*no\s+` + mutationFillers + `(?:post|put|patch|delete)((?:\s+(?:requests?|probes?|calls?|attempts?|methods?))?(?:\s+(?:(?:to|on|at|against)\s+)?(?:/\S*|\S+://\S+))?\s*))$`)
 	// A negation before the prohibition turns it around ("don't skip POST /cart").
 	negationRe = regexp.MustCompile(`(?i)\b(?:not|no|never|cannot|impossible|incomplete|unable|don['\x{2019}]?t|\w+n['\x{2019}]t)\b`)
 	// These turn a prohibition into a condition.
@@ -263,21 +268,25 @@ var (
 // intentLooksMutating reports whether a clause of the summary asks for a
 // mutation. A clause that only forbids one does not.
 func intentLooksMutating(summary string) bool {
+	summary = mutatingMethodSlashListRe.ReplaceAllString(summary, "POST")
 	summary = mutatingVerbListRe.ReplaceAllString(summary, "POST")
 	clauses := intentClauseEndRe.Split(summary, -1)
 	for i, clause := range clauses {
-		if m := prohibitionRe.FindStringSubmatch(clause); m != nil && !conditionalRe.MatchString(m[1]+m[2]) {
-			attachedCond := false
-			for j := i + 1; j < len(clauses); j++ {
-				if strings.TrimSpace(clauses[j]) == "" {
-					continue
+		if m := prohibitionRe.FindStringSubmatch(clause); m != nil {
+			rest := m[1] + m[2] + m[3]
+			if !conditionalRe.MatchString(rest) {
+				attachedCond := false
+				for j := i + 1; j < len(clauses); j++ {
+					if strings.TrimSpace(clauses[j]) == "" {
+						continue
+					}
+					attachedCond = attachedConditionalRe.MatchString(clauses[j])
+					break
 				}
-				attachedCond = attachedConditionalRe.MatchString(clauses[j])
-				break
-			}
-			if !attachedCond {
-				if before := strings.TrimSuffix(clause, m[0]); !negationRe.MatchString(before) {
-					clause = before + prohibitedRestRe.ReplaceAllString(m[1]+m[2], " ")
+				if !attachedCond {
+					if before := strings.TrimSuffix(clause, m[0]); !negationRe.MatchString(before) {
+						clause = before + prohibitedRestRe.ReplaceAllString(rest, " ")
+					}
 				}
 			}
 		}
