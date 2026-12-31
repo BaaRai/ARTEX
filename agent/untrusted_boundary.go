@@ -2,7 +2,6 @@ package agent
 
 import (
 	"os"
-	"strings"
 )
 
 // UntrustedBoundaryEnabled reports whether the untrusted-output boundary is on.
@@ -16,9 +15,5 @@ func UntrustedBoundaryEnabled() bool { return untrustedBoundaryEnabled() }
 // value keeps it on; only ARTEX_UNTRUSTED_BOUNDARY set to "0", "false", "off"
 // or "no" (case- and space-insensitive) turns it off.
 func untrustedBoundaryEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_UNTRUSTED_BOUNDARY"))) {
-	case "0", "false", "off", "no":
-		return false
-	}
-	return true
+	return !isFalsy(os.Getenv("ARTEX_UNTRUSTED_BOUNDARY"))
 }

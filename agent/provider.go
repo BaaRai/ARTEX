@@ -394,6 +394,14 @@ func isFalsy(s string) bool {
 	return false
 }
 
+func isTruthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
 // Provider returns the short provider name
 // ("anthropic"/"openai"/"openai-responses"/"ollama").
 func (c Config) Provider() string {

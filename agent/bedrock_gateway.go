@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -672,7 +673,7 @@ func anthropicFromChatCompletion(raw []byte) ([]byte, bool) {
 
 func blocksFromMessage(m chatMessage) []anthBlock {
 	var blocks []anthBlock
-	if think := pickReasoningText(m.Reasoning, m.ReasoningContent, m.ReasoningText); think != "" {
+	if think := cmp.Or(m.Reasoning, m.ReasoningContent, m.ReasoningText); think != "" {
 		blocks = append(blocks, anthBlock{Type: "thinking", Thinking: think})
 	}
 	if text := jsonText(m.Content); text != "" {
@@ -693,15 +694,6 @@ func blocksFromMessage(m chatMessage) []anthBlock {
 		blocks = []anthBlock{}
 	}
 	return blocks
-}
-
-func pickReasoningText(fields ...string) string {
-	for _, f := range fields {
-		if f != "" {
-			return f
-		}
-	}
-	return ""
 }
 
 func jsonText(raw json.RawMessage) string {
@@ -848,7 +840,7 @@ func (c *chatChunkWriter) write(payload []byte) error {
 }
 
 func (c *chatChunkWriter) emitMessage(m chatMessage) error {
-	think := pickReasoningText(m.Reasoning, m.ReasoningContent, m.ReasoningText)
+	think := cmp.Or(m.Reasoning, m.ReasoningContent, m.ReasoningText)
 	text := jsonText(m.Content)
 	if think == "" && text == "" && len(m.ToolCalls) == 0 {
 		return nil

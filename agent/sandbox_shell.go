@@ -37,11 +37,7 @@ const SandboxInteractiveShellEnv = "ARTEX_SANDBOX_INTERACTIVE_SHELL"
 // SandboxInteractiveShellEnabled reports whether ARTEX_SANDBOX_INTERACTIVE_SHELL
 // is explicitly enabled (1/true/on/yes, case-insensitive).
 func SandboxInteractiveShellEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(SandboxInteractiveShellEnv))) {
-	case "1", "true", "on", "yes":
-		return true
-	}
-	return false
+	return isTruthy(os.Getenv(SandboxInteractiveShellEnv))
 }
 
 const (

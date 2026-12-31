@@ -267,16 +267,7 @@ func (t *ToolSet) adFiles(a adIngestInput, tc *actool.ToolContext) []adFile {
 	}
 	named := func(path string, unsigned bool) adFile {
 		return adFile{name: path, unsigned: unsigned, open: func() (io.ReadCloser, int64, error) {
-			dir, path := dir, path
-			call, _ := json.Marshal(map[string]string{"path": path})
-			if shared, moved, ok := sharedDirCall(t.workBase, dir, call); ok {
-				var in struct {
-					Path string `json:"path"`
-				}
-				_ = json.Unmarshal(moved, &in)
-				dir, path = shared, in.Path
-			}
-			f, err := openScanOutputInBase(t.workBase, dir, path)
+			f, err := t.openIngestPath(dir, path)
 			if err != nil {
 				return nil, 0, err
 			}

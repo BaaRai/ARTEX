@@ -253,16 +253,7 @@ func (t *ToolSet) cloudFiles(a cloudIngestInput, tc *actool.ToolContext) []cloud
 	for _, e := range a.Exports {
 		origin := cloudgraph.Origin{Name: e.Path, Subject: cmp.Or(strings.TrimSpace(e.Subject), strings.TrimSpace(a.Subject)), Cluster: cmp.Or(strings.TrimSpace(e.Cluster), strings.TrimSpace(a.Cluster))}
 		out = append(out, cloudFile{origin: origin, open: func() (io.ReadCloser, int64, error) {
-			dir, path := workDir, e.Path
-			call, _ := json.Marshal(map[string]string{"path": path})
-			if shared, moved, ok := sharedDirCall(t.workBase, dir, call); ok {
-				var in struct {
-					Path string `json:"path"`
-				}
-				_ = json.Unmarshal(moved, &in)
-				dir, path = shared, in.Path
-			}
-			f, err := openScanOutputInBase(t.workBase, dir, path)
+			f, err := t.openIngestPath(workDir, e.Path)
 			if err != nil {
 				return nil, 0, err
 			}

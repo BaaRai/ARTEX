@@ -135,6 +135,18 @@ func openScanOutputInBase(base, dir, path string) (f *os.File, err error) {
 	return f, err
 }
 
+func (t *ToolSet) openIngestPath(dir, path string) (*os.File, error) {
+	call, _ := json.Marshal(map[string]string{"path": path})
+	if shared, moved, ok := sharedDirCall(t.workBase, dir, call); ok {
+		var in struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(moved, &in)
+		dir, path = shared, in.Path
+	}
+	return openScanOutputInBase(t.workBase, dir, path)
+}
+
 // ingestScanOutput parses a scanner output file written by the agent's own
 // command and writes assets (through insert_assets) and tool_output facts
 // without the model reading the raw output. It needs the run's working

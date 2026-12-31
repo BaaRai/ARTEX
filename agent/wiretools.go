@@ -447,6 +447,29 @@ func reserveWireLogins(ctx context.Context, toolName string, times int, reqs ...
 	return release, nil
 }
 
+func beginStatefulWireSend(ctx context.Context, toolName string, input json.RawMessage, reqs ...wire.RawHTTPRequest) (check func() error, release func(), err error) {
+	releaseLogins, err := reserveWireLogins(ctx, toolName, 1, reqs...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if release == nil {
+			releaseLogins()
+		}
+	}()
+	check = func() error {
+		return intercept.CheckStatefulTool(ctx, toolName, input, "", "")
+	}
+	if err := check(); err != nil {
+		return nil, nil, err
+	}
+	stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
+	return check, func() {
+		defer releaseLogins()
+		stopHeartbeat()
+	}, nil
+}
+
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 	return wirePolicyDialFor(ctx, toolName, toolName)
 }
@@ -791,22 +814,14 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				if err := wire.ValidateRawSequence(reqs); err != nil {
 					return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 				}
-				releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, reqs...)
-				if err != nil {
-					return actool.Errorf(err.Error()), nil
-				}
-				defer releaseLogins()
 				// Lease acquisition happens only after input, shape, target,
 				// egress and wire-sequence validation, so a rejected sequence
 				// holds no lease.
-				if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
+				check, release, err := beginStatefulWireSend(ctx, "RawHTTP", input, reqs...)
+				if err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
-				defer stopHeartbeat()
-				check := func() error {
-					return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
-				}
+				defer release()
 				for i := range reqs {
 					reqs[i].SendCheck = check
 				}
@@ -886,21 +901,14 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := wire.ValidateRawSequence([]wire.RawHTTPRequest{req}); err != nil {
 				return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 			}
-			releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, req)
+			// Lease acquisition happens only after input, target and egress
+			// validation, so a rejected call never holds the host mutex lease.
+			check, release, err := beginStatefulWireSend(ctx, "RawHTTP", input, req)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			defer releaseLogins()
-			// Lease acquisition happens only after input, target and egress
-			// validation, so a rejected call never holds the host mutex lease.
-			if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
-			defer stopHeartbeat()
-			req.SendCheck = func() error {
-				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
-			}
+			defer release()
+			req.SendCheck = check
 			return runRawHTTPSingle(ctx, req), nil
 		},
 	})
@@ -967,19 +975,12 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	if len(probe.Variants) == 0 {
 		return actool.Errorf("RawHTTP waf_differential: every variant was refused: " + notSent[compiled[0].Variant]), nil
 	}
-	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
+	check, release, err := beginStatefulWireSend(ctx, "RawHTTP", input, planned...)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	defer releaseLogins()
-	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
-		return actool.Errorf(err.Error()), nil
-	}
-	stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
-	defer stopHeartbeat()
-	probe.SendCheck = func() error {
-		return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
-	}
+	defer release()
+	probe.SendCheck = check
 	policyStart := captureWirePolicyStart(ctx)
 	res, runErr := wire.WAFDifferential(ctx, probe, wirePolicyDialFor(ctx, "RawHTTP", "waf_differential"))
 
@@ -1145,17 +1146,11 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	for range len(compiled) {
 		planned = append(planned, carrierNorm, smuggledNorm, followerNorm)
 	}
-	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
+	check, release, err := beginStatefulWireSend(ctx, "RawHTTP", input, planned...)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	defer releaseLogins()
-	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
-		return actool.Errorf(err.Error()), nil
-	}
-	stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
-	defer stopHeartbeat()
-	check := func() error { return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "") }
+	defer release()
 	probe.SendCheck = check
 	policyStart := captureWirePolicyStart(ctx)
 	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDialFor(ctx, "RawHTTP", "desync_probe"))
@@ -1196,7 +1191,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		return id
 	}
 	baselineRaw := append(append([]byte(nil), res.Baseline.RequestHead...), res.Baseline.RequestBody...)
-	baselineID := recordRaw("baseline", baselineRaw, res.Baseline, errString(err))
+	baselineID := recordRaw("baseline", baselineRaw, res.Baseline, wireErrString(err))
 	baselineSummary := map[string]any{
 		"status": res.Baseline.StatusCode, "status_line": res.Baseline.StatusLine, "headers": res.Baseline.Headers,
 		"body": string(res.Baseline.Body), "duration_ms": res.Baseline.DurationMS, "truncated": res.Baseline.Truncated,
@@ -1269,13 +1264,6 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		incomplete = true
 	}
 	return wireJSONResult(out, incomplete), nil
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 func (t *ToolSet) raceHTTPTool() actool.CoreTool {
@@ -1410,21 +1398,14 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 					planned = append(planned, *betweenReq)
 				}
 			}
-			releaseLogins, err := reserveWireLogins(ctx, "RaceHTTP", 1, planned...)
+			// Lease acquisition happens only after batch-shape, target and
+			// egress validation, so a rejected batch never holds host leases.
+			check, release, err := beginStatefulWireSend(ctx, "RaceHTTP", input, planned...)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			defer releaseLogins()
-			// Lease acquisition happens only after batch-shape, target and
-			// egress validation, so a rejected batch never holds host leases.
-			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
-			defer stopHeartbeat()
-			rr.SendCheck = func() error {
-				return intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", "")
-			}
+			defer release()
+			rr.SendCheck = check
 			policyStart := captureWirePolicyStart(ctx)
 			res, err := wire.RaceHTTP(ctx, rr, wirePolicyDial(ctx, "RaceHTTP"))
 			if err != nil && len(res.Attempts) == 0 {
