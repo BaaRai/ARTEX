@@ -3979,7 +3979,7 @@ func buildAssertion(status int, ct string, respHeaders []rawHeader, respBody []b
 
 // reLocationUserInfo also finds user info where a browser reads it but url.Parse
 // does not: /\user:pass@host, https:/user:pass@host, https:user:pass@host.
-var reLocationUserInfo = regexp.MustCompile(`(?i)^(?:https?:[/\\]*|[/\\]{2,})[^/\\?#]*@`)
+var reLocationUserInfo = regexp.MustCompile(`(?i)^(?:(?:https?|wss?|ftp):[/\\]*|[/\\]{2,})[^/\\?#]*@`)
 
 func sanitizeLocationAssertion(loc string) string {
 	// Never emit raw secrets inside Location assertions.

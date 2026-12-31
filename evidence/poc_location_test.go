@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,7 @@ func TestPoCLocationWithTokenVerdict(t *testing.T) {
 		{`/\user:pw@evil.example/cb?token=4f9a1c`, ""},
 		{"https:/user:pw@evil.example/cb?token=4f9a1c", ""},
 		{`/\user:pw@evil.example/cb`, ""},
+		{"ftp:/user:pw@evil.example/cb?token=4f9a1c", ""},
 		{"/reset/%67hp_aaaaaaaaaaaaaaaaaaaa?token=4f9a1c", ""},
 		{"/alice@evil.example?token=4f9a1c", "/alice@evil.example"},
 		{"https://evil.example/@user?token=4f9a1c", "https://evil.example/@user"},
@@ -70,9 +72,9 @@ func TestReproPythonComparesLocationAsSent(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 is not installed")
 	}
-	var location string
+	var location atomic.Value
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", location)
+		w.Header().Set("Location", location.Load().(string))
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer ts.Close()
@@ -86,7 +88,7 @@ func TestReproPythonComparesLocationAsSent(t *testing.T) {
 			t.Fatal(err)
 		}
 		for loc, want := range map[string]int{tc.unchanged: 0, "/login": 1} {
-			location = loc
+			location.Store(loc)
 			cmd := exec.Command(python, script, "--base-url", ts.URL)
 			out, _ := cmd.CombinedOutput()
 			if got := cmd.ProcessState.ExitCode(); got != want {
