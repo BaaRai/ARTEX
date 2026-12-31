@@ -54,13 +54,8 @@ func (s *Server) assetInterceptCreateRule(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	var req assetInterceptRuleReq
@@ -81,13 +76,8 @@ func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) assetInterceptDeleteRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	if err := pg.DeleteAssetInterceptRule(id); err != nil {
@@ -98,13 +88,8 @@ func (s *Server) assetInterceptDeleteRule(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) assetInterceptToggleRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	var req struct {

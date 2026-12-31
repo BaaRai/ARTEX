@@ -176,13 +176,8 @@ func (s *Server) interceptCreateRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	var req interceptRuleReq
@@ -204,13 +199,8 @@ func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	if err := pg.DeleteInterceptRule(id); err != nil {
@@ -222,13 +212,8 @@ func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	var req struct {

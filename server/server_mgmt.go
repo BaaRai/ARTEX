@@ -89,6 +89,19 @@ func pathInt(r *http.Request, name string) (int64, bool) {
 	return n, err == nil
 }
 
+func (s *Server) pgRuleID(w http.ResponseWriter, r *http.Request) (*db.DB, int64, bool) {
+	pg := s.pg(w)
+	if pg == nil {
+		return nil, 0, false
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "bad rule id")
+		return nil, 0, false
+	}
+	return pg, id, true
+}
+
 // decodeMaxBytes is the default JSON body cap. Multipart uploads get the larger
 // maxMultipartBodyBytes here instead; the upload handlers set their own,
 // tighter limit. A smaller MaxBytesReader installed by a handler still wins,
