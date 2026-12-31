@@ -292,6 +292,8 @@ func TestMineSaysWhatDidNotFit(t *testing.T) {
 // Nothing is read. Everything that changes here changes by itself or for any name.
 func TestMineIgnoresWhatChangesByItself(t *testing.T) {
 	start := time.Now()
+	// The weekday of a page that passes midnight changes, which is more than a time.
+	morning := time.Date(2026, 1, 15, 6, 0, 0, 0, time.UTC)
 	for name, handler := range map[string]func(w http.ResponseWriter, r *http.Request, n int64){
 		"a clock that moves after the calibration": func(w http.ResponseWriter, r *http.Request, n int64) {
 			at := start.Add(time.Duration(max(3, n)) * 61 * time.Second).UTC()
@@ -300,7 +302,7 @@ func TestMineIgnoresWhatChangesByItself(t *testing.T) {
 		"times and nonces": func(w http.ResponseWriter, r *http.Request, n int64) {
 			w.Header().Set("Set-Cookie", "csrf="+mineWord())
 			w.Header().Set("X-Request-Id", mineWord())
-			fmt.Fprintf(w, "<p>%s</p><p>%d</p><input value=%q><script nonce=%q>t=%q</script><p>took 0.%06d s</p>", time.Now().Add(time.Duration(n)*time.Hour).Format(time.RFC1123),
+			fmt.Fprintf(w, "<p>%s</p><p>%d</p><input value=%q><script nonce=%q>t=%q</script><p>took 0.%06d s</p>", morning.Add(time.Duration(n)*time.Hour).Format(time.RFC1123),
 				time.Now().UnixNano(), fmt.Sprintf("%032x", n*7919), "N"+strings.ToUpper(mineWord()), time.Now().Add(time.Duration(n)*time.Second).Format(time.RFC3339Nano), n*7919%1000000)
 		},
 		"a counter": func(w http.ResponseWriter, r *http.Request, n int64) { fmt.Fprintf(w, "<p>%d visitors</p>", 40+n) },
