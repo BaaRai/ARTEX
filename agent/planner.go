@@ -276,6 +276,7 @@ type TriggerEvent struct {
 	IntentID         int64
 	ResultActivityID int64 // Kind=="done" only: exact result activity of this completion (0 = use latest)
 	Detail           string
+	Duplicate        bool     // Kind=="finding" only: report matched an existing finding rather than creating a new one
 	Summary          string   // Kind=="cancelled" only: the intent summary captured before deletion (after a real delete the node no longer exists and can't be looked up)
 	Goals            []string // Kind=="goal" only: the goal texts added by this set_goals call (one or more)
 	OldGoal          string   // Kind=="goal_edited" only: the goal text before the edit
@@ -855,6 +856,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
+	if role, ok := hooks.(*plannerRoleHooks); ok {
+		tsx.emptyFacts = role.emptyFacts
+	}
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
