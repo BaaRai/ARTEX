@@ -3132,6 +3132,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			Name: a.Name, Summary: a.Summary, VulnClass: a.VulnClass,
 		})
 		gateNote := ""
+		// Duplicate comparison must see the caller's evidence verbatim;
+		// the gate note appended below is for the recorded finding only.
+		originalEvidence := a.Evidence
 		if gate.Downgraded {
 			gateNote = fmt.Sprintf("severity gate: declared %s recorded as %s — %s", a.Severity, gate.Severity, gate.Reason)
 			a.Evidence = strings.TrimSpace(a.Evidence + "\n\n[" + gateNote + "]")
@@ -3180,7 +3183,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, dup.FindingID, originalEvidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
@@ -3213,7 +3216,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, originalEvidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
