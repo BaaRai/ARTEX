@@ -839,7 +839,7 @@ func stUnwrapResourceEnvelope(m map[string]any, vault *SessionVault) (map[string
 			}
 			mapCount++
 			norm := stNormalizeKey(k)
-			if stEnvelopeKeys[norm] && nextMap == nil {
+			if stEnvelopeKeys[norm] && (nextMap == nil || !stEnvelopeKeys[stNormalizeKey(nextKey)]) {
 				nextMap = child
 				nextKey = k
 			} else if nextMap == nil {
