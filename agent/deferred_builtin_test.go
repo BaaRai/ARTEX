@@ -175,8 +175,8 @@ func (stubDeferredWireRecorder) RedactSessionBytes(raw []byte) []byte           
 func (stubDeferredWireRecorder) RedactSessionURL(rawURL string) string            { return rawURL }
 
 // Target-bearing specialised verifiers (verify_graphql, verify_jwt_oidc,
-// AuthMatrix, verify_sqli, verify_timing, batch_probe, probe_body_contract) are
-// withheld when ARTEX_DEFERRED_BUILTIN_TOOLS=on, stay visible when off, and an
+// AuthMatrix, verify_sqli, verify_timing, batch_probe, probe_body_contract, param_mine)
+// are withheld when ARTEX_DEFERRED_BUILTIN_TOOLS=on, stay visible when off, and an
 // operator custom tool sharing a built-in name is never deferred by this flag.
 func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 	oldResolve, oldAugment := ToolResolve(), ToolAugment()
@@ -185,7 +185,7 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 	SetToolAugment(nil)
 
 	verifiers := []string{
-		"AuthMatrix", "batch_probe", "probe_body_contract",
+		"AuthMatrix", "batch_probe", "param_mine", "probe_body_contract",
 		"verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing",
 	}
 	base := []actool.CoreTool{
@@ -199,6 +199,7 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 		ragTool("verify_timing", "timing"),
 		ragTool("batch_probe", "batch"),
 		ragTool("probe_body_contract", "contract"),
+		ragTool("param_mine", "hidden parameters"),
 		OperatorTool(ragTool("verify_custom", "operator custom")),
 		OperatorTool(ragTool("ghidra_acme", "operator ghidra")),
 	}
@@ -227,6 +228,9 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 	}
 	if !strings.Contains(defOn.BuiltinNote, "GraphQL/JWT-OIDC") {
 		t.Errorf("deferredBuiltinNote = %q, want mention of GraphQL/JWT-OIDC verifiers", defOn.BuiltinNote)
+	}
+	if !strings.Contains(defOn.BuiltinNote, "hidden-parameter") {
+		t.Errorf("deferredBuiltinNote = %q, want mention of hidden parameters", defOn.BuiltinNote)
 	}
 	if !strings.Contains(defOn.BuiltinNote, "an export of a directory, a cloud or a cluster") {
 		t.Errorf("deferredBuiltinNote = %q, want mention of the exports", defOn.BuiltinNote)

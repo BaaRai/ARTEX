@@ -160,6 +160,7 @@ services:
       # default 2). See .env.example.
       ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
       ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
+      ARTEX_SCOUT_LLM_PROFILE: ${ARTEX_SCOUT_LLM_PROFILE:-}
       # Hypothesis tournament (empty = off; on, 2 or 3), LLM profile per branch, and comparisons
       # with a normal answer per claim whose proof fails (empty = 4, 0 = off). See .env.example.
       ARTEX_HYPOTHESIS_TOURNAMENT: ${ARTEX_HYPOTHESIS_TOURNAMENT:-}
