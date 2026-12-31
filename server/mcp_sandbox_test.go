@@ -247,3 +247,34 @@ func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
 		t.Fatalf("an MCP request was sent while the block rules could not be read: %+v", r.requests[sent:])
 	}
 }
+
+type fixedRoutes struct{ synced int }
+
+func (r *fixedRoutes) TaskRoute(context.Context) (*sandbox.EgressRoute, error) {
+	return &sandbox.EgressRoute{Mode: sandbox.RouteVPN, Instance: "one"}, nil
+}
+func (r *fixedRoutes) Resync(context.Context) error { r.synced++; return nil }
+
+func TestVPNTaskMCPCarriesTheRoute(t *testing.T) {
+	t.Parallel()
+	routes, r := &fixedRoutes{}, &testTaskMCPRunner{}
+	r.respond = func(context.Context) (sandbox.MCPResponse, error) {
+		if routes.synced == 0 {
+			return sandbox.MCPResponse{}, sandbox.ErrEgressRoute
+		}
+		return sandbox.MCPResponse{}, nil
+	}
+	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17"})
+	client := &taskMCPClient{runner: r, executor: &agent.SandboxExecutor{Routes: routes}, taskID: "17", name: "fixture", timeout: 1000}
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.requests) != 2 || routes.synced != 1 {
+		t.Fatalf("%d requests, %d syncs; want 2 and 1", len(r.requests), routes.synced)
+	}
+	for _, req := range r.requests {
+		if req.Route == nil || req.Route.Mode != sandbox.RouteVPN {
+			t.Errorf("route = %+v", req.Route)
+		}
+	}
+}

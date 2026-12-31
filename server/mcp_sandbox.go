@@ -141,7 +141,12 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	if c.executor != nil {
 		req.Capture = c.executor.CaptureState()
 	}
-	out, err := c.runner.MCP(ctx, c.taskID, req)
+	var out sandbox.MCPResponse
+	err := c.executor.WithRoute(ctx, func(route *sandbox.EgressRoute) (err error) {
+		req.Route = route
+		out, err = c.runner.MCP(ctx, c.taskID, req)
+		return err
+	})
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}

@@ -470,6 +470,8 @@ type Manager struct {
 	// write. saveSettings holds it for every settings save, for the same reason.
 	// Never held with mu by the caller: apply takes mu itself.
 	globalProxyMu sync.Mutex
+	// vpn owns the egress route (vpn.go).
+	vpn *vpnController
 
 	// onTerminal is notified after a task transitions into a terminal status
 	// (SetTaskStatus / won SetTaskStatusGuarded). Guarded by mu.
@@ -707,6 +709,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
 	}
+	// Before anything of the panel can connect.
+	m.vpn = newVPNController(pg)
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
 	if err := m.loadGlobalProxy(pg); err != nil {
@@ -939,6 +943,10 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 		on = false
 	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, KeenableKey: keenableKey, Proxy: proxy}
+	o.ProxyNow = func() string {
+		_, _, _, _, _, now := m.WebSearch()
+		return now
+	}
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel = m.deepSeekSearchCreds()
 	}
@@ -996,6 +1004,17 @@ type settingsUpdate struct {
 // overlapping saves (always nil in production).
 var settingsBeforeSaveLockHook func()
 
+// proxyStoredHook is an optional test hook invoked after a global proxy was stored:
+// its error stands for a COMMIT whose answer got lost (always nil in production).
+var proxyStoredHook func() error
+
+func proxyStored(err error) error {
+	if err == nil && proxyStoredHook != nil {
+		return proxyStoredHook()
+	}
+	return err
+}
+
 // saveSettings writes u in one transaction and applies it in memory only once
 // that is committed: a failed write changes neither. browserSync is the
 // browser MCP step of a capture or global proxy change, "" without one.
@@ -1040,13 +1059,25 @@ func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSy
 		}
 	}
 
+	if u.globalProxy == nil || *u.globalProxy == "" {
+		return m.storeSettings(ctx, values, u)
+	}
+	err = m.vpn.withProxy(ctx, func() (bool, error) { return *u.globalProxy != m.GlobalProxy(), nil }, func() (err error) {
+		browserSync, err = m.storeSettings(ctx, values, u)
+		return err
+	})
+	return browserSync, err
+}
+
+// storeSettings writes and applies the settings that saveSettings has prepared.
+func (m *Manager) storeSettings(ctx context.Context, values map[string]string, u settingsUpdate) (browserSync string, err error) {
 	if settingsBeforeSaveLockHook != nil {
 		settingsBeforeSaveLockHook()
 	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	// A client that goes away must not leave a committed write unapplied.
-	if err := m.pg.SaveSettings(context.WithoutCancel(ctx), values, u.globalProxy); err != nil {
+	if err := proxyStored(m.pg.SaveSettings(context.WithoutCancel(ctx), values, u.globalProxy)); err != nil {
 		return "", err
 	}
 	if u.noise != nil {
@@ -1402,8 +1433,16 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 // ActivateProxyPoolEntry makes a pool entry the global proxy: inside one
 // transaction the store validates the row it commits, marks it active and
 // saves its address as the global proxy; then it is applied. Callers rebuild
-// agents afterwards, as for SetGlobalProxy.
-func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+// agents afterwards, as for SetGlobalProxy. It ends a VPN, and Lockdown refuses it.
+func (m *Manager) ActivateProxyPoolEntry(id int64) (e pgdb.ProxyPoolEntry, applied globalProxyApply, err error) {
+	err = m.vpn.withProxy(context.Background(), func() (bool, error) { return true, nil }, func() (err error) {
+		e, applied, err = m.activateProxyPoolEntry(id)
+		return err
+	})
+	return e, applied, err
+}
+
+func (m *Manager) activateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.ActivateProxyPoolEntry(id, func(addr string) error {
@@ -1412,16 +1451,79 @@ func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalP
 		}
 		return nil
 	})
-	if err != nil {
+	if err = proxyStored(err); err != nil {
 		return e, globalProxyApply{}, err
 	}
 	return e, m.applyGlobalProxy(e.Address), nil
 }
 
+// dropGlobalProxy applies that the store has cleared the global proxy. It reports
+// whether there was one; callers rebuild agents then.
+func (m *Manager) dropGlobalProxy() bool {
+	if m.GlobalProxy() == "" {
+		return false // a new one needs the VPN controller, which is the caller
+	}
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
+	if m.GlobalProxy() == "" {
+		return false
+	}
+	m.applyGlobalProxy("")
+	return true
+}
+
+// syncGlobalProxy applies the stored global proxy, for when a write was unclear or
+// was not applied. It reports whether the one in memory was another; callers
+// rebuild agents then. After an error nothing may leave directly.
+func (m *Manager) syncGlobalProxy() (changed bool, err error) {
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
+	raw, _, err := m.pg.GetSetting(settingGlobalProxy)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", settingGlobalProxy, err)
+	}
+	raw = strings.TrimSpace(raw)
+	if raw != "" {
+		if _, err := traffic.ValidateProxyURL(raw); err != nil {
+			return false, errVPNProxy // err can quote it
+		}
+	}
+	if m.traffic != nil {
+		// Also when memory has it: the recorder can have refused it before.
+		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
+			return false, errVPNProxy
+		}
+	}
+	if raw == m.GlobalProxy() {
+		return false, nil
+	}
+	m.applyGlobalProxy(raw)
+	return true, nil
+}
+
 // UpdateProxyPoolEntry edits a pool entry. When the edit moves the active
 // entry to a new address, the store saved it as the global proxy too, and it
-// is applied here; apply is nil otherwise.
-func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.ProxyPoolEntry, *globalProxyApply, error) {
+// is applied here; apply is nil otherwise. Lockdown refuses such an edit.
+func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (e pgdb.ProxyPoolEntry, applied *globalProxyApply, err error) {
+	if edit.Address == nil {
+		return m.updateProxyPoolEntry(id, edit)
+	}
+	isNew := func() (bool, error) {
+		address, err := pgdb.NormalizeProxyAddress(*edit.Address)
+		if err != nil {
+			return false, err
+		}
+		stored, err := m.pg.GetProxyPoolEntry(id)
+		return stored.Active && stored.Address != address, err
+	}
+	err = m.vpn.withProxy(context.Background(), isNew, func() (err error) {
+		e, applied, err = m.updateProxyPoolEntry(id, edit)
+		return err
+	})
+	return e, applied, err
+}
+
+func (m *Manager) updateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.ProxyPoolEntry, *globalProxyApply, error) {
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.UpdateProxyPoolEntry(id, edit)
@@ -1433,6 +1535,9 @@ func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.
 }
 
 func (m *Manager) Close() error {
+	if m.vpn != nil {
+		m.vpn.stop()
+	}
 	// Before the lock: the last signals of the engine read the task list.
 	if m.jepa != nil {
 		m.jepa.close()

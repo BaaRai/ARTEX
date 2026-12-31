@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
@@ -537,6 +538,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 			return conn, nil
 		}
 
+		dctx = egressroute.WithRoute(dctx) // a proxy that is set now must not be missed
 		gateDial := intercept.PinnedDialer(toolName, scoped)
 		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
 			open, err := traffic.ProxyDialer(proxy)

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
@@ -666,6 +667,9 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	capt := llmrec.CaptureFrom(req.Context())
 	capt.SetRequest(requestBodySnapshot(req))
 
+	if egressroute.Enabled() {
+		req = req.WithContext(egressroute.WithRoute(req.Context()))
+	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp == nil {
 		return resp, err
@@ -730,9 +734,8 @@ func (c Config) quotaAwareHTTPClient(sessionHeaderKey string) (*http.Client, err
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	ApplyLLMTransportTimeouts(transport)
 	proxy := strings.TrimSpace(c.Proxy)
-	if proxy == "" {
-		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
-	} else {
+	var own func(*http.Request) (*url.URL, error) // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
+	if proxy != "" {
 		// Validation errors reach API responses and logs: never quote the
 		// proxy address, its scheme, or url.Parse's raw error (which quotes
 		// its input), since the URL may carry credentials.
@@ -750,8 +753,10 @@ func (c Config) quotaAwareHTTPClient(sessionHeaderKey string) (*http.Client, err
 		if proxyURL.Host == "" {
 			return nil, errors.New("llm: proxy address is missing a host")
 		}
-		transport.Proxy = http.ProxyURL(proxyURL)
+		own = http.ProxyURL(proxyURL)
 	}
+	transport.Proxy = egressroute.LLMProxy(own)
+	transport.DialContext = egressroute.TrackLLM(transport.DialContext)
 	header, idle := c.ResponseTimeouts()
 	base := c.HTTPTransport
 	if base == nil {

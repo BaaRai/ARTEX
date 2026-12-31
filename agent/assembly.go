@@ -136,5 +136,12 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 	if tc != nil && tc.ToolUseID != "" {
 		ctx = intercept.WithCoordinationCall(ctx, tc.ToolUseID)
 	}
+	if tc != nil {
+		if env := currentProxyEnv(tc.Env); env != nil {
+			now := *tc
+			now.Env = env
+			tc = &now
+		}
+	}
 	return g.CoreTool.Call(ctx, in, tc)
 }

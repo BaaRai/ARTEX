@@ -32,6 +32,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
@@ -323,6 +324,22 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	var routes agent.EgressRoutes
+	if m.vpn != nil {
+		m.vpn.attach(s.sandboxClient, s.sandboxMode, m.traffic.CloseUpstreams,
+			func() { agent.CurrentSandboxExecutor().ResetEgressDial() }, m.dropGlobalProxy,
+			m.syncGlobalProxy, func() error {
+				if s.rebuildAgentsForProxy() == applyFailed {
+					return errVPNAgents
+				}
+				return nil
+			})
+	}
+	agent.FollowGlobalProxy(nil)
+	if m.vpn != nil && m.vpn.token != "" {
+		routes = m.vpn
+		agent.FollowGlobalProxy(m.GlobalProxy)
+	}
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -330,6 +347,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			OnUnavailable: s.pauseTaskForSandboxFailure,
 			CaptureCACert: m.ProxyCACert,
 			CaptureToken:  m.ProxyCaptureToken,
+			Routes:        routes,
 		})
 	}
 	s.initSetupToken()
@@ -474,6 +492,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// stdio servers.
 	if s.scrubSecrets {
 		ScrubSecretEnv()
+	}
+	if m.vpn != nil {
+		// The panel is on its route since NewManager. This moves the runner and
+		// connects; commands that come first wait for the runner (TaskRoute).
+		m.vpn.start(ctx)
 	}
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
@@ -1610,6 +1633,15 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
 	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
 	s.handle(mux, "POST /api/proxy-pool/{id}/check", perm.Authenticated, s.proxyPoolCheck)
+	// Built-in VPN: stored profiles, one of which can be connected, and its status.
+	s.handle(mux, "GET /api/vpn/profiles", perm.Authenticated, s.vpnListProfiles)
+	s.handle(mux, "POST /api/vpn/profiles", perm.Authenticated, s.vpnCreateProfile)
+	s.handle(mux, "PATCH /api/vpn/profiles/{id}", perm.Authenticated, s.vpnUpdateProfile)
+	s.handle(mux, "DELETE /api/vpn/profiles/{id}", perm.Authenticated, s.vpnDeleteProfile)
+	s.handle(mux, "POST /api/vpn/profiles/{id}/connect", perm.Authenticated, s.vpnConnect)
+	s.handle(mux, "POST /api/vpn/disconnect", perm.Authenticated, s.vpnDisconnect)
+	s.handle(mux, "PUT /api/vpn/options", perm.Authenticated, s.vpnPutOptions)
+	s.handle(mux, "GET /api/vpn/status", perm.Authenticated, s.vpnStatus)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
 	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
@@ -5583,6 +5615,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	browserSync, err := s.m.saveSettings(r.Context(), update)
 	if err != nil {
+		var refusal vpnRefusal
+		if errors.As(err, &refusal) {
+			writeErr(w, 409, err.Error())
+			return
+		}
 		if req.ProxyCheckURL != nil || req.GlobalProxy != nil {
 			// The error is logged, not returned: it can be about a secret setting.
 			log.Printf("[settings] settings not saved or applied: %v", err)
@@ -5718,7 +5755,15 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
 	guard := newModelURLGuard(s)
-	if proxy != "" {
+	vpn, err := egressroute.TargetProxy(nil)
+	if err != nil {
+		fail("the VPN is not available")
+		return
+	}
+	if vpn != nil {
+		// As in agent runs, the VPN takes the place of the search proxy.
+		cfg.Proxy = vpn.String()
+	} else if proxy != "" {
 		u, err := guard.validateModelURL(ctx, proxy, "proxy", true)
 		if err != nil {
 			fail("search proxy is invalid or not allowed")
@@ -5765,6 +5810,15 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 // HTTPS GET whose plain-text body is the caller's (the proxy's egress) IP.
 var globalProxyTestURL = "https://api.ipify.org"
 
+// proxyTestTransport is the transport of one test of proxy.
+func proxyTestTransport(proxy *url.URL) *http.Transport {
+	tr := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
+	if egressroute.Enabled() { // a dialer turns the automatic HTTP/2 off
+		tr.DialContext = egressroute.DialTarget(&net.Dialer{})
+	}
+	return tr
+}
+
 // testGlobalProxy checks that a request through the global proxy works, without
 // saving anything. It uses the proxy from the form, or the saved one when the
 // form echoes the masked placeholder, and reports latency and the egress IP.
@@ -5791,7 +5845,7 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "invalid proxy address: use http://, https:// or socks5://host:port"})
 		return
 	}
-	tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
+	tr := proxyTestTransport(pu)
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
@@ -24,7 +25,15 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
 		return []netip.Addr{ip.Unmap().WithZone("")}, nil
 	}
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return egressroute.LookupNetIP(ctx, "ip", host)
+}
+
+// lookupGateway resolves the host of an LLM endpoint, on the route of the LLM.
+func lookupGateway(ctx context.Context, host string) ([]netip.Addr, error) {
+	if !egressroute.Current().VPN {
+		return browserLookupNetIP(ctx, host)
+	}
+	return egressroute.LookupLLM(ctx, "ip", host)
 }
 
 // browserTaskSandboxInfo loads a task's sandbox scope and deny rules. It is a
@@ -63,7 +72,9 @@ func browserResolveAllowedTarget(ctx context.Context, host string, gateways brow
 // policy-only (non-recording) BrowserProxy enforcing browserTaskPinDial so
 // Chromium cannot bypass connect-time egress checks. Outside required sandbox
 // mode with capture off, it returns nil so the browser keeps its normal proxy
-// configuration.
+// configuration. A process that can use the VPN always gets a proxy, for sessions
+// without a task too: a browser keeps the proxy it was started with, and only this
+// one follows a change of the egress route.
 func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, error) {
 	sandboxReq := agent.SandboxRequired()
 	if s == nil || s.m == nil {
@@ -73,14 +84,30 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 		return nil, nil
 	}
 	taskID = strings.TrimSpace(taskID)
+	captureOn := s.m.traffic != nil && s.m.TrafficEnabled()
 	if taskID == "" || taskID == "0" {
 		if sandboxReq {
 			return nil, fmt.Errorf("sandbox browser proxy requires a valid task id (got %q)", taskID)
 		}
-		return nil, nil
+		if !egressroute.Enabled() {
+			return nil, nil
+		}
+		cfg := traffic.BrowserProxyConfig{
+			NoTask: true,
+			// Without a task there is no policy to apply.
+			Dial: func(ctx context.Context, network, target string, open traffic.DialFunc) (net.Conn, error) {
+				return open(ctx, network, target)
+			},
+			AllowUnauthenticated: true,
+		}
+		if captureOn {
+			cfg.Traffic = s.m.traffic
+		} else {
+			cfg.UpstreamOpen = s.m.browserPolicyUpstreamOpen()
+		}
+		return traffic.StartBrowserProxy(cfg)
 	}
-	captureOn := s.m.traffic != nil && s.m.TrafficEnabled()
-	if !captureOn && !sandboxReq {
+	if !captureOn && !sandboxReq && !egressroute.Enabled() {
 		return nil, nil
 	}
 	cfg := traffic.BrowserProxyConfig{
@@ -115,10 +142,10 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 // only a validated pinned IP address.
 func (m *Manager) browserPolicyUpstreamOpen() traffic.DialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx = egressroute.WithRoute(ctx) // a proxy that is set now must not be missed
 		gp := strings.TrimSpace(m.GlobalProxy())
 		if gp == "" {
-			d := &net.Dialer{}
-			return d.DialContext(ctx, network, addr)
+			return egressroute.DialTarget(&net.Dialer{})(ctx, network, addr)
 		}
 		open, err := traffic.ProxyDialer(gp)
 		if err != nil {
@@ -482,7 +509,7 @@ func (m *Manager) browserGatewaySet(ctx context.Context) (browserGatewaySet, err
 			set.addAddr(ip)
 			continue
 		}
-		ips, err := browserLookupNetIP(ctx, h)
+		ips, err := lookupGateway(ctx, h)
 		if err != nil {
 			return set, fmt.Errorf("resolve LLM gateway %s: %w", h, err)
 		}

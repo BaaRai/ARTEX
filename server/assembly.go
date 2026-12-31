@@ -157,41 +157,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				if browserTaskID == "" && browserRunInfo.TaskID != 0 {
 					browserTaskID = strconv.FormatInt(browserRunInfo.TaskID, 10)
 				}
-				if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) &&
-					taskBrowserProxy != nil && browserTaskID != "" {
-					// The default private headless Playwright MCP gets a per-task
-					// loopback proxy: task-scoped HMAC credentials, policy dial and
-					// Chromium background filtering, with no unscoped capture route.
-					bp, perr := taskBrowserProxy(browserTaskID)
-					if perr != nil {
-						log.Printf("[browser] task-scoped browser proxy unavailable for task %s: %v", browserTaskID, perr)
+				if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) {
+					var cleanup []func()
+					dial, cleanup = preparePrivateBrowserMCP(m, browserTaskID, taskBrowserProxy)
+					browserRevokes = append(browserRevokes, cleanup...)
+					if dial == nil {
 						continue
-					}
-					if bp != nil {
-						dial = browserMCPRowWithProxy(m, bp.AuthURL())
-						if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
-							log.Printf("[browser] Playwright capture CA pin unavailable for task %s: %v", browserTaskID, caErr)
-						} else {
-							dial = withCA
-							if cleanupCA != nil {
-								browserRevokes = append(browserRevokes, cleanupCA)
-							}
-						}
-						browserRevokes = append(browserRevokes, func() { _ = bp.Close() })
-					}
-				} else if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) {
-					if proxy, _ := browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env)); proxy != "" {
-						if signed := agent.RecordingProxyPanelURLFor(proxy); signed != "" && signed != proxy {
-							dial = browserMCPRowWithProxy(m, signed)
-							if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
-								log.Printf("[browser] Playwright capture CA pin unavailable: %v", caErr)
-							} else {
-								dial = withCA
-								if cleanupCA != nil {
-									browserRevokes = append(browserRevokes, cleanupCA)
-								}
-							}
-						}
 					}
 				}
 				var cl mcpClient

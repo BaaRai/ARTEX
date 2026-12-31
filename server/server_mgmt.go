@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -2751,7 +2752,7 @@ const maxModelRedirects = 5
 // host:port entries (for example "127.0.0.1:11434,host.docker.internal:11434")
 // that POST /api/llm/models may contact on loopback or private addresses.
 // Unset or empty enforces the strict public-only policy.
-const LLMPrivateEndpointsEnv = "ARTEX_LLM_PRIVATE_ENDPOINTS"
+const LLMPrivateEndpointsEnv = egressroute.LLMPrivateEndpointsEnv
 
 type modelURLRefusalError struct {
 	msg string
@@ -2905,7 +2906,7 @@ func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr,
 	if s != nil && s.modelLookupIP != nil {
 		return s.modelLookupIP(ctx, host)
 	}
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return egressroute.LookupLLM(ctx, "ip", host)
 }
 
 type modelURLGuard struct {
@@ -2944,6 +2945,9 @@ func (g *modelURLGuard) isAllowedDialAddr(addr netip.Addr, port string) bool {
 }
 
 func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {
+	if egressroute.IsSocksAddr(address) {
+		return nil // validateURL has checked the addresses of the endpoint
+	}
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return &modelURLRefusalError{msg: "target address is not allowed"}
@@ -3067,7 +3071,8 @@ func (g *modelURLGuard) CheckRedirect(req *http.Request, via []*http.Request) er
 // modelTransport returns a transport that dials through the guard (every
 // connection, to the target or to the proxy, is checked on the address it
 // connects to), never reads the *_PROXY environment, and uses proxyURL when
-// non-nil. Shared by POST /api/llm/models and POST /api/llm/test.
+// non-nil. While LLM traffic goes through the VPN, that takes the place of
+// proxyURL (egressroute.LLMProxy). Shared by POST /api/llm/models and POST /api/llm/test.
 func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.Transport {
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -3075,10 +3080,11 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 	} else {
 		transport = &http.Transport{}
 	}
-	transport.Proxy = nil
+	var own func(*http.Request) (*url.URL, error)
 	if proxyURL != nil {
-		transport.Proxy = http.ProxyURL(proxyURL)
+		own = http.ProxyURL(proxyURL)
 	}
+	transport.Proxy = egressroute.LLMProxy(own)
 	if s.modelRootCAs != nil {
 		if transport.TLSClientConfig == nil {
 			transport.TLSClientConfig = &tls.Config{}
@@ -3091,7 +3097,7 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 	if s.modelDialContext != nil {
 		dialCtx = s.modelDialContext
 	}
-	transport.DialContext = dialCtx
+	transport.DialContext = egressroute.TrackLLM(dialCtx)
 	agent.ApplyLLMTransportTimeouts(transport)
 	return transport
 }
@@ -3162,7 +3168,7 @@ func (t *guardedModelTransport) RoundTrip(req *http.Request) (*http.Response, er
 		}
 		return nil, err
 	}
-	if t.proxy != "" {
+	if t.proxy != "" && !egressroute.LLMThroughVPN(req.URL.Hostname()) {
 		if _, err := t.guard.validateURL(req.Context(), t.proxy, "proxy"); err != nil {
 			return refuse(err)
 		}
@@ -3358,7 +3364,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	defer transport.CloseIdleConnections()
 
 	client := &http.Client{
-		Transport:     transport,
+		Transport:     egressroute.LLMTransport(transport),
 		Timeout:       30 * time.Second,
 		CheckRedirect: sameOriginModelRedirects{guard: guard}.CheckRedirect,
 	}

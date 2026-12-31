@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/internal/managementnet"
 	actool "github.com/Autumn-27/norma/tool"
 	"io"
@@ -181,7 +182,7 @@ func (s *dnslogService) request(ctx context.Context, cfg dnslogConfigValue, meth
 	}
 	transport := s.Transport
 	if transport == nil {
-		t := &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second, Control: dnslogDialControl}).DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second}
+		t := &http.Transport{DialContext: egressroute.DialTarget(&net.Dialer{Timeout: 10 * time.Second, Control: dnslogDialControl}), TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second}
 		defer t.CloseIdleConnections()
 		transport = t
 	}

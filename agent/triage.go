@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 // Triage through a decision model (the llama.cpp /v1/systemone contract).
@@ -134,8 +135,15 @@ func (c *SystemOneClient) http() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: TriageHTTPTimeout}
+	return triageDefaultClient
 }
+
+var triageDefaultClient = func() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = egressroute.LLMProxy(http.ProxyFromEnvironment)
+	tr.DialContext = egressroute.TrackLLM(tr.DialContext)
+	return &http.Client{Transport: egressroute.LLMTransport(tr), Timeout: TriageHTTPTimeout}
+}()
 
 // Duplicate asks which existing finding, if any, is the same defect as cand.
 func (c *SystemOneClient) Duplicate(ctx context.Context, cand TriageCandidate, existing []TriageCandidate) (DuplicateAnswer, error) {

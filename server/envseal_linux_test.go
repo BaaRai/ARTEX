@@ -67,6 +67,8 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"ARTEX_ARCHIVE_S3_SESSION_TOKEN":     "",
 		// The bearer token of the world model service.
 		"ARTEX_JEPA_TOKEN": "synthetic-world-model-token",
+		// The login of artex-vpn.
+		"ARTEX_VPN_TOKEN": "synthetic-vpn-token",
 		// The OTLP exporter's headers, which usually carry the collector's credential.
 		"OTEL_EXPORTER_OTLP_HEADERS":        "Authorization=Basic c3ludGhldGljOnRlc3Q=",
 		"OTEL_EXPORTER_OTLP_TRACES_HEADERS": "Authorization=Bearer synthetic-collector-token",

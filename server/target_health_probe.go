@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -127,15 +128,16 @@ func (s *Server) targetProbeDialPinned(ctx context.Context, ev traffic.TargetHea
 		return nil, "", false
 	}
 	var routeDial func(context.Context, string, string) (net.Conn, error)
-	if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
+	if egressroute.Enabled() {
+		routeDial = s.m.browserPolicyUpstreamOpen() // the proxy can change before the last connection
+	} else if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
 		open, err := traffic.ProxyDialer(proxyURLString(proxy))
 		if err != nil {
 			return nil, "", false
 		}
 		routeDial = open
 	} else {
-		d := &net.Dialer{Timeout: targetHealthProbeTimeout, KeepAlive: 30 * time.Second}
-		routeDial = d.DialContext
+		routeDial = egressroute.DialTarget(&net.Dialer{Timeout: targetHealthProbeTimeout, KeepAlive: 30 * time.Second})
 	}
 	// PinnedDialerVia applies the task's Target Gate (and block rules) to the
 	// dialed address and opens only addresses that decision compared. The

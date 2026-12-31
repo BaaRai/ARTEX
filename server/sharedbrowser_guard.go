@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"slices"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/egressroute"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
 )
@@ -68,7 +71,8 @@ func browserMCPRowWithProxy(m *db.MCPServer, proxyURL string) *db.MCPServer {
 }
 
 // browserMCPRowWithCaptureCAPin returns a per-run copy of the Playwright MCP
-// row that trusts the recording CA by its SPKI pin via PLAYWRIGHT_MCP_CONFIG.
+// row that trusts the recording CA by its SPKI pin via PLAYWRIGHT_MCP_CONFIG, and
+// has the flags of vpnBrowserArgs.
 // Chromium ignores Node's NODE_EXTRA_CA_CERTS; without the pin HTTPS navigation
 // fails when capture is on. An administrator-supplied config is left untouched.
 func browserMCPRowWithCaptureCAPin(m *db.MCPServer) (*db.MCPServer, func(), error) {
@@ -77,7 +81,8 @@ func browserMCPRowWithCaptureCAPin(m *db.MCPServer) (*db.MCPServer, func(), erro
 	}
 	env := decodeStrMap(m.Env)
 	caPath := strings.TrimSpace(env["NODE_EXTRA_CA_CERTS"])
-	if caPath == "" || strings.TrimSpace(env["PLAYWRIGHT_MCP_CONFIG"]) != "" {
+	launchArgs := vpnBrowserArgs()
+	if caPath == "" && len(launchArgs) == 0 || strings.TrimSpace(env["PLAYWRIGHT_MCP_CONFIG"]) != "" {
 		return m, nil, nil
 	}
 	for _, a := range jsonStrSlice(m.Args) {
@@ -85,14 +90,17 @@ func browserMCPRowWithCaptureCAPin(m *db.MCPServer) (*db.MCPServer, func(), erro
 			return m, nil, nil
 		}
 	}
-	spki, err := certSPKIHash(caPath)
-	if err != nil {
-		return nil, nil, err
+	if caPath != "" {
+		spki, err := certSPKIHash(caPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		launchArgs = append(launchArgs, "--ignore-certificate-errors-spki-list="+spki)
 	}
 	cfg, err := json.Marshal(map[string]any{
 		"browser": map[string]any{
 			"launchOptions": map[string]any{
-				"args": []string{"--ignore-certificate-errors-spki-list=" + spki},
+				"args": launchArgs,
 			},
 		},
 	})
@@ -120,6 +128,9 @@ func browserMCPRowWithCaptureCAPin(m *db.MCPServer) (*db.MCPServer, func(), erro
 		return nil, nil, err
 	}
 	cp := *m
+	if env == nil {
+		env = map[string]string{}
+	}
 	env["PLAYWRIGHT_MCP_CONFIG"] = name
 	cp.Env = encodeJSON(env)
 	return &cp, cleanup, nil
@@ -502,4 +513,62 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 // error, so a missing Chromium does not repeat on every agent run.
 func logSharedBrowserFallback(err error) {
 	logExecOnce("[browser] shared browser unavailable, agents fall back to a private headless browser: %v", err)
+}
+
+// preparePrivateBrowserMCP returns the per-run row of a private headless
+// Playwright MCP, nil when the browser must not start, and what the end of the run
+// has to clean up.
+func preparePrivateBrowserMCP(m *db.MCPServer, taskID string, taskBrowserProxy func(string) (*traffic.BrowserProxy, error)) (dial *db.MCPServer, cleanup []func()) {
+	dial = m
+	if taskBrowserProxy != nil && (taskID != "" || egressroute.Enabled()) {
+		// The default private headless Playwright MCP gets a per-task
+		// loopback proxy: task-scoped HMAC credentials, policy dial and
+		// Chromium background filtering, with no unscoped capture route.
+		bp, err := taskBrowserProxy(taskID)
+		if err != nil {
+			log.Printf("[browser] task-scoped browser proxy unavailable for task %s: %v", taskID, err)
+			return nil, nil
+		}
+		if bp != nil {
+			cleanup = append(cleanup, func() { _ = bp.Close() })
+			dial = browserMCPRowWithProxy(m, bp.AuthURL())
+			withCA, cleanupCA, err := browserMCPRowWithCaptureCAPin(dial)
+			if err != nil {
+				log.Printf("[browser] Playwright capture CA pin unavailable for task %s: %v", taskID, err)
+				if egressroute.Enabled() {
+					return nil, cleanup // it would start without vpnBrowserArgs
+				}
+				return dial, cleanup
+			}
+			if cleanupCA != nil {
+				cleanup = append(cleanup, cleanupCA)
+			}
+			return withCA, cleanup
+		}
+	}
+	if egressroute.Enabled() {
+		log.Printf("[browser] private browser skipped for task %q: %v", taskID, errBrowserNeedsVPNProxy)
+		return nil, nil
+	}
+	if taskBrowserProxy != nil && taskID != "" {
+		return dial, nil
+	}
+	proxy, _ := browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env))
+	if proxy == "" {
+		return dial, nil
+	}
+	signed := agent.RecordingProxyPanelURLFor(proxy)
+	if signed == "" || signed == proxy {
+		return dial, nil
+	}
+	dial = browserMCPRowWithProxy(m, signed)
+	withCA, cleanupCA, err := browserMCPRowWithCaptureCAPin(dial)
+	if err != nil {
+		log.Printf("[browser] Playwright capture CA pin unavailable: %v", err)
+		return dial, nil
+	}
+	if cleanupCA != nil {
+		cleanup = append(cleanup, cleanupCA)
+	}
+	return withCA, cleanup
 }

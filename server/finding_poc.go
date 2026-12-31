@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -673,15 +674,16 @@ func (s *Server) buildVerifyReplayTransport(
 	}
 
 	var routeDial func(context.Context, string, string) (net.Conn, error)
-	if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
+	if egressroute.Enabled() {
+		routeDial = s.m.browserPolicyUpstreamOpen() // the proxy can change before the last connection
+	} else if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
 		open, perr := traffic.ProxyDialer(proxyURLString(proxy))
 		if perr != nil {
 			return nil, nil, nil, perr
 		}
 		routeDial = open
 	} else {
-		d := &net.Dialer{Timeout: stepTimeout, KeepAlive: 30 * time.Second}
-		routeDial = d.DialContext
+		routeDial = egressroute.DialTarget(&net.Dialer{Timeout: stepTimeout, KeepAlive: 30 * time.Second})
 	}
 
 	checkPinnedBlock := func(bctx context.Context, origHost string, port int, scheme, targetURL, pinnedIP string) error {

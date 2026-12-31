@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -363,6 +364,7 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 			"--proxy-bypass-list=<-loopback>",
 		)
 	}
+	args = append(args, vpnBrowserArgs()...)
 	if caSPKI != "" {
 		// Pin only ARTEX's recording-proxy CA public key; never disable TLS verification globally.
 		args = append(args, "--ignore-certificate-errors-spki-list="+caSPKI)
@@ -370,9 +372,30 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 	return append(args, "about:blank")
 }
 
+// vpnBrowserArgs keep Chromium from sending anything around its proxy: WebRTC and
+// QUIC use UDP, and a page can ask for DNS lookups. They are added whenever this
+// process can use the VPN, because a running browser cannot take them later.
+func vpnBrowserArgs() []string {
+	if !egressroute.Enabled() {
+		return nil
+	}
+	return []string{
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--disable-quic",
+		"--dns-prefetch-disable",
+	}
+}
+
+// errBrowserNeedsVPNProxy is returned instead of starting a browser that could
+// leave around the VPN.
+var errBrowserNeedsVPNProxy = errors.New("the browser was not started: it has no proxy of the panel, which it needs while a VPN is configured")
+
 // Ensure starts the browser for the given isolated profile scope (task or
 // session), or restarts it when the scope, proxy, or capture CA pin changed.
 func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, holder string) error {
+	if proxy == "" && egressroute.Enabled() {
+		return errBrowserNeedsVPNProxy
+	}
 	scope = sanitizeProfileScope(scope)
 	if err := b.requireHeadedDisplay(); err != nil {
 		b.mu.Lock()
@@ -443,7 +466,10 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 			return errors.New("task browser proxy: ARTEX_SANDBOX=required requires a task proxy factory")
 		}
 	}
-	if taskID == "" || b.cfg.TaskProxy == nil {
+	if egressroute.Enabled() && b.cfg.TaskProxy == nil {
+		return errBrowserNeedsVPNProxy
+	}
+	if (taskID == "" && !egressroute.Enabled()) || b.cfg.TaskProxy == nil {
 		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
 	}
 	// Serialize proxy creation, browser launch and ownership commit with Stop so
@@ -458,6 +484,8 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 		ensureCA := caCertPath
 		if !existing.Recording() {
 			ensureCA = ""
+		} else if ensureCA == "" && egressroute.Enabled() {
+			ensureCA = existing.CACertPath() // there is no row that names it
 		}
 		return b.Ensure(ctx, scope, existing.URL(), ensureCA, holder)
 	}
@@ -468,6 +496,9 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 	if tp == nil {
 		if agent.SandboxRequired() {
 			return errors.New("task browser proxy: ARTEX_SANDBOX=required refuses to launch shared browser without a task policy proxy")
+		}
+		if egressroute.Enabled() {
+			return errBrowserNeedsVPNProxy // the proxy of the row may lead anywhere
 		}
 		if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
 			return err
@@ -484,6 +515,8 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 	ensureCA := caCertPath
 	if !tp.Recording() {
 		ensureCA = ""
+	} else if ensureCA == "" && egressroute.Enabled() {
+		ensureCA = tp.CACertPath() // there is no row that names it
 	}
 	if err := b.Ensure(ctx, scope, tp.URL(), ensureCA, holder); err != nil {
 		_ = tp.Close()

@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 // emailDialTimeout / emailSessionTimeout bound connection setup and the whole
@@ -404,14 +406,16 @@ func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, func(), error) {
-	d := deliveryDialer(addr, emailDialTimeout)
-	var conn net.Conn
-	var err error
-	if implicitTLS {
-		td := tls.Dialer{NetDialer: d, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
-		conn, err = td.DialContext(ctx, "tcp", addr)
-	} else {
-		conn, err = d.DialContext(ctx, "tcp", addr)
+	// The limit covers the TLS handshake too.
+	dialCtx, cancel := context.WithTimeout(ctx, emailDialTimeout)
+	defer cancel()
+	conn, err := egressroute.DialService(deliveryDialer(addr, emailDialTimeout))(dialCtx, "tcp", addr)
+	if err == nil && implicitTLS {
+		tc := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		if err = tc.HandshakeContext(dialCtx); err != nil {
+			conn.Close()
+		}
+		conn = tc
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)

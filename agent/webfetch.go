@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -60,13 +62,44 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	}
 	dialer = trackWebFetchDialRefusal(dialer)
 	checkRedirect = trackWebFetchRedirectRefusal(checkRedirect)
-	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
-		DialContext: dialer, DisableDirectRetry: disableDirect})
+	config := actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
+		DialContext: dialer, DisableDirectRetry: disableDirect}
+	webFetch := actool.NewWebFetch(config)
+	if caCert == "" && egressroute.Enabled() {
+		// A CACert makes the SDK build a transport that does not read the proxy
+		// variables. This one is empty, so the trusted CAs stay those of the system.
+		webFetch = routedWebFetch{webFetch, config, actool.NewWebFetch(actool.WebFetchConfig{CACert: os.DevNull,
+			CheckRedirect: checkRedirect, DialContext: dialer, DisableDirectRetry: true})}
+	}
 	var wrapped actool.CoreTool = governedFetch{webFetch}
 	if SandboxRequired() {
 		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policyFn: policyFn, outerCtx: ctx}
 	}
 	return append(tools[:len(tools):len(tools)], wrapped)
+}
+
+// routedWebFetch fetches with vpn while the VPN is on. That takes the place of a
+// global proxy and of one in the environment, which could leave around it. Else it
+// uses the global proxy of now, which need not be the one of config.
+type routedWebFetch struct {
+	actool.CoreTool
+	config actool.WebFetchConfig
+	vpn    actool.CoreTool
+}
+
+func (f routedWebFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	ctx, done := egressroute.Pin(ctx)
+	defer done()
+	if egressroute.Current().VPN {
+		return f.vpn.Call(ctx, input, tc)
+	}
+	if proxy := currentProxy(f.config.Proxy, f.config.CACert); proxy != f.config.Proxy {
+		config := f.config
+		config.Proxy = proxy
+		config.DisableDirectRetry = config.DisableDirectRetry || proxy != ""
+		return actool.NewWebFetch(config).Call(ctx, input, tc)
+	}
+	return f.CoreTool.Call(ctx, input, tc)
 }
 
 // egressGovernor resolves the governor of a WebFetch call, once per call so a
