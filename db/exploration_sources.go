@@ -354,10 +354,7 @@ func (s *ExplorationStore) ActivityTraceSearchAllWithSourcesContext(ctx context.
 	if limit <= 0 {
 		limit = 100
 	}
-	probeLimit := 0
-	if includeDetail {
-		probeLimit = traceSearchProbeLimit()
-	}
+	probeLimit := traceSearchProbeLimit()
 	var db contextQuerier = s.db
 	var tx *sql.Tx
 	if probeLimit > 0 {

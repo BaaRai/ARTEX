@@ -19,7 +19,7 @@ const (
 
 var traceSearchProbeWarnOnce sync.Once
 
-// traceSearchProbeLimit returns the configured detail-search probe size.
+// traceSearchProbeLimit returns the configured trace-search probe size.
 // Zero disables the bounded probe path and preserves the original query.
 func traceSearchProbeLimit() int {
 	raw := strings.TrimSpace(os.Getenv(traceSearchProbeLimitEnv))
@@ -61,16 +61,19 @@ func (s traceScope) search(ctx context.Context, db contextQuerier, keyword strin
 	}
 
 	var hits []Activity
-	if detail && limit <= probeLimit {
-		hits = make([]Activity, 0, limit)
+	if limit <= probeLimit {
 		page := from
 		pageArgs := args
 		for range traceSearchProbeBatches {
-			matches, next, err := traceProbePage(ctx, db, page, pageArgs, probeLimit, limit-len(hits))
+			matches, next, err := traceProbePage(ctx, db, page, pageArgs, probeLimit, limit-len(hits), detail)
 			if err != nil {
 				return nil, err
 			}
-			hits = append(hits, matches...)
+			if len(hits) == 0 {
+				hits = matches
+			} else {
+				hits = append(hits, matches...)
+			}
 			if len(hits) == limit || next == nil {
 				return hits, nil
 			}
@@ -88,21 +91,26 @@ func (s traceScope) search(ctx context.Context, db contextQuerier, keyword strin
 		return nil, err
 	}
 	defer rows.Close()
-	if len(hits) == 0 {
-		return scanTrace(rows)
-	}
 	tail, err := scanTrace(rows)
 	if err != nil {
 		return nil, err
+	}
+	if len(hits) == 0 {
+		return tail, nil
 	}
 	return append(hits, tail...), nil
 }
 
 // LIMIT bounds the page without forcing PostgreSQL to materialize and re-sort
 // an ordered index scan. The unchecked last row starts the next page.
-func traceProbePage(ctx context.Context, db contextQuerier, from string, args []any, size, limit int) ([]Activity, *int64, error) {
+func traceProbePage(ctx context.Context, db contextQuerier, from string, args []any, size, limit int, detail bool) ([]Activity, *int64, error) {
+	// Summary-only pages never need the detail column, even for continuation.
+	detailColumn := ""
+	if detail {
+		detailColumn = ",a.detail"
+	}
 	query := fmt.Sprintf(`WITH page AS (
-    SELECT a.id,a.node_id,a.worker,a.kind,a.tool,a.is_error,a.summary,a.detail %[1]s
+    SELECT a.id,a.node_id,a.worker,a.kind,a.tool,a.is_error,a.summary`+detailColumn+` %[1]s
     ORDER BY a.id LIMIT ($%[2]d::bigint + 1)
 ), numbered AS (
     SELECT page.*, row_number() OVER (ORDER BY id) > $%[2]d::bigint AS sentinel FROM page
@@ -110,14 +118,14 @@ func traceProbePage(ctx context.Context, db contextQuerier, from string, args []
 SELECT id,node_id,COALESCE(worker,''),COALESCE(kind,''),COALESCE(tool,''),is_error,
        CASE WHEN sentinel THEN '' ELSE COALESCE(summary,'') END, sentinel
 FROM numbered
-WHERE CASE WHEN sentinel THEN true ELSE summary ILIKE $2 OR detail ILIKE $2 END
+WHERE CASE WHEN sentinel THEN true ELSE `+traceSearchWhere("", detail, "$2")+` END
 ORDER BY id LIMIT $%[3]d`, from, len(args)+1, len(args)+2)
 	rows, err := db.QueryContext(ctx, query, append(args, size, limit)...)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	var hits []Activity
+	hits := []Activity{}
 	var next *int64
 	for rows.Next() {
 		var a Activity
