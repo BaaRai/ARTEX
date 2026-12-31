@@ -141,7 +141,7 @@ func (p *probeRunInfoProvider) Complete(_ context.Context, _ llm.CompletionReque
 			Content: []llm.ContentBlock{{
 				Type:  llm.BlockToolUse,
 				ID:    "call_1",
-				Name:  "probe_run_info",
+				Name:  "list_tasks", // allowlisted orchestration tool name; see filterOrchestrationChatTools
 				Input: json.RawMessage(`{}`),
 			}},
 		}
@@ -163,7 +163,7 @@ func (p *probeRunInfoProvider) Stream(_ context.Context, _ llm.CompletionRequest
 
 func TestChatAgentPreservesTriggeredRunInfo(t *testing.T) {
 	var seen []agent.RunInfo
-	probeTool := roTool("probe_run_info", "records RunInfo", objSchema(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
+	probeTool := roTool("list_tasks", "records RunInfo", objSchema(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 		seen = append(seen, agent.RunInfoFrom(ctx))
 		return actool.Text("ok"), nil
 	})
