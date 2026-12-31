@@ -218,20 +218,12 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	// Uncovered frontier cells of a coverage-mode task are unfinished work all the
 	// same, so that round is held to the acceptance check below.
 	uncovered := 0
-	pendingCoverage := false
 	if after.OpenGoals == 0 {
 		if uncovered, err = tools.coverageFrontierOpen(); err != nil {
 			return err
 		}
 		if uncovered == 0 {
-			blocker, berr := tools.mcpSkillCoverageBlocker()
-			if berr != nil {
-				return berr
-			}
-			if blocker == "" {
-				return nil
-			}
-			pendingCoverage = true
+			return nil
 		}
 	}
 	if after.Ready > 0 || after.Running > 0 || after.Done > before.Done {
@@ -248,16 +240,13 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if uncovered > 0 {
 		detail = fmt.Sprintf("uncovered_frontier_cells=%d %s", uncovered, detail)
 	}
-	if pendingCoverage {
-		detail = "MCP/skill coverage gate pending (task cannot complete until pending entries are used or skip-recorded). " + detail
-	}
 	if len(toolErrors) > 0 {
 		detail += " Tool failures: " + strings.Join(toolErrors, "; ")
 	}
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || pendingCoverage)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0)}
 }
 
 const planningRoundContract = `

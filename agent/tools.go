@@ -1778,11 +1778,6 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					}
 				}
 				if allMet {
-					if cblocker, cerr := t.mcpSkillCoverageBlocker(); cerr != nil {
-						return actool.Errorf(fmt.Sprintf("goal %d marked met, but MCP/skill coverage check failed (%v); task stays open", goal, cerr)), nil
-					} else if cblocker != "" {
-						return actool.Text(fmt.Sprintf("goal %d marked met; task stays open because %s", goal, cblocker)), nil
-					}
 					blocker, ferr := t.coverageFrontierBlocker()
 					if ferr != nil {
 						return actool.Errorf(fmt.Sprintf("goal %d marked met, but coverage frontier check failed (%v); task stays open", goal, ferr)), nil
@@ -1828,11 +1823,6 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 			}
 			if open > 0 {
 				return actool.Errorf(fmt.Sprintf("goal_met refused: %d of %d goals of this task are still open; the task stays open. Prove each one with prove_goal(goal_id, evidence_id, reason): the task completes automatically when its last goal is marked met.", open, len(goals))), nil
-			}
-			if cblocker, cerr := t.mcpSkillCoverageBlocker(); cerr != nil {
-				return actool.Errorf("goal_met refused (fail-closed): MCP/skill coverage check failed (" + cerr.Error() + "); the task stays open"), nil
-			} else if cblocker != "" {
-				return actool.Errorf("goal_met refused: " + cblocker), nil
 			}
 			blocker, ferr := t.coverageFrontierBlocker()
 			if ferr != nil {
