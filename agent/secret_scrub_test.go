@@ -193,6 +193,75 @@ func TestScrubTranscriptPreservesStructuralDiscriminators(t *testing.T) {
 	}
 }
 
+func TestRedactTranscriptToolInputScrubsOnlyJSONStringValues(t *testing.T) {
+	tests := []struct {
+		name   string
+		secret string
+		input  string
+		check  func(t *testing.T, decoded map[string]any, raw string)
+	}{
+		{
+			name:   "secret matching numeric value",
+			secret: "42",
+			input:  `{"count":42,"note":"value 42"}`,
+			check: func(t *testing.T, decoded map[string]any, raw string) {
+				if decoded["count"] != json.Number("42") {
+					t.Fatalf("numeric value changed: %s", raw)
+				}
+				if decoded["note"] != "value [REDACTED]" {
+					t.Fatalf("string secret not scrubbed: %s", raw)
+				}
+			},
+		},
+		{
+			name:   "secret matching object key",
+			secret: "username",
+			input:  `{"username":"alice","note":"username echoed"}`,
+			check: func(t *testing.T, decoded map[string]any, raw string) {
+				if decoded["username"] != "alice" {
+					t.Fatalf("object key or value changed: %s", raw)
+				}
+				if decoded["note"] != "[REDACTED] echoed" {
+					t.Fatalf("string secret not scrubbed: %s", raw)
+				}
+				if _, ok := decoded["[REDACTED]"]; ok {
+					t.Fatalf("object key was replaced: %s", raw)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rs := &runSecrets{
+				set:  map[string]struct{}{tt.secret: {}},
+				list: []string{tt.secret},
+			}
+			msg := llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentBlock{{
+					Type:  llm.BlockToolUse,
+					ID:    "call-json",
+					Name:  "custom_tool",
+					Input: json.RawMessage(tt.input),
+				}},
+			}
+
+			got := redactTranscriptMessage(msg, rs)
+			raw := string(got.Content[0].Input)
+			if !json.Valid(got.Content[0].Input) {
+				t.Fatalf("tool input is no longer valid JSON: %s", raw)
+			}
+			dec := json.NewDecoder(strings.NewReader(raw))
+			dec.UseNumber()
+			var decoded map[string]any
+			if err := dec.Decode(&decoded); err != nil {
+				t.Fatalf("failed to decode tool input: %v", err)
+			}
+			tt.check(t, decoded, raw)
+		})
+	}
+}
+
 func TestScrubTranscriptWriteAndRenameFailuresAreReturned(t *testing.T) {
 	dir := t.TempDir()
 	store := transcript.NewStore(dir)

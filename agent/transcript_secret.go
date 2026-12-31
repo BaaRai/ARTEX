@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"iter"
 	"os"
 	"path/filepath"
@@ -123,7 +124,58 @@ func scrubTranscriptText(text string, secrets *runSecrets) string {
 	if secrets == nil {
 		return text
 	}
-	return secrets.scrub(text)
+	return scrubTranscriptJSONStrings(text, secrets)
+}
+
+// scrubTranscriptJSONStrings scrubs decoded JSON string values while leaving
+// object keys and numeric values untouched. Non-JSON text falls back to raw
+// replacement.
+func scrubTranscriptJSONStrings(text string, secrets *runSecrets) string {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return secrets.scrub(text)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return secrets.scrub(text)
+	}
+	changed := false
+	var walk func(any) any
+	walk = func(v any) any {
+		switch x := v.(type) {
+		case string:
+			scrubbed := secrets.scrub(x)
+			if scrubbed != x {
+				changed = true
+			}
+			return scrubbed
+		case []any:
+			for i := range x {
+				x[i] = walk(x[i])
+			}
+			return x
+		case map[string]any:
+			for k, val := range x {
+				x[k] = walk(val)
+			}
+			return x
+		default:
+			return v
+		}
+	}
+	cleaned := walk(value)
+	if !changed {
+		return text
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cleaned); err != nil {
+		return secrets.scrub(text)
+	}
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // secretModelProvider observes assistant messages and returns redacted content
@@ -207,7 +259,7 @@ func (h *secretTranscriptHooks) PostToolUse(ctx context.Context, name string, in
 	result = []byte(redact.ToolOutput(name, string(result)))
 	if h.secrets != nil {
 		h.secrets.addFromJSON(result)
-		result = []byte(h.secrets.scrub(string(result)))
+		result = []byte(scrubTranscriptText(string(result), h.secrets))
 	}
 	h.inner.PostToolUse(ctx, name, input, result, isErr)
 }
