@@ -80,6 +80,7 @@ usr/local/lib/spectranox/spectranox_customization.py
 usr/local/lib/spectranox/spectranox_defaults.py
 usr/local/lib/spectranox/spectranox_doomsday.py
 usr/local/lib/spectranox/spectranox_kali_tools.py
+usr/local/lib/spectranox/spectranox_teach.py
 usr/local/lib/spectranox/spectranox_macros.py
 usr/local/lib/spectranox/spectranox-defense.py
 usr/local/lib/spectranox/spectranox_engage_state.py

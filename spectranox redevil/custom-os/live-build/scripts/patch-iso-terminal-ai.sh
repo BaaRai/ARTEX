@@ -37,6 +37,7 @@ sed 's/\r$//' /workspace/llm/spectranox_owasp.py > "${SQ}/usr/local/lib/spectran
 sed 's/\r$//' /workspace/llm/spectranox_banner_art.py > "${SQ}/usr/local/lib/spectranox/spectranox_banner_art.py"
 sed 's/\r$//' /workspace/llm/spectranox_os_actions.py > "${SQ}/usr/local/lib/spectranox/spectranox_os_actions.py"
 sed 's/\r$//' /workspace/llm/spectranox_kali_tools.py > "${SQ}/usr/local/lib/spectranox/spectranox_kali_tools.py"
+sed 's/\r$//' /workspace/llm/spectranox_teach.py > "${SQ}/usr/local/lib/spectranox/spectranox_teach.py"
 sed 's/\r$//' /workspace/llm/spectranox_macros.py > "${SQ}/usr/local/lib/spectranox/spectranox_macros.py"
 sed 's/\r$//' /workspace/llm/spectranox-defense.py > "${SQ}/usr/local/lib/spectranox/spectranox-defense.py"
 sed 's/\r$//' /workspace/llm/spectranox_engage_state.py > "${SQ}/usr/local/lib/spectranox/spectranox_engage_state.py"
@@ -83,6 +84,7 @@ bash /workspace/live-build/scripts/apply-default-desktop-layout.sh "$SQ"
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-home-ui.sh) "$SQ" /workspace/live-build/home-ui
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-redevil.sh) "$SQ" "${REDEVIL_BIN:-/build/artifacts/spectranox-redevil}"
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-astrarex.sh) "$SQ" "${ASTRAREX_SRC:-/build/artifacts/astrarex}"
+bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-fast-start.sh) "$SQ"
 # The `protocol` superuser command (lockdown / doomsday) + its boot re-enforcer,
 # udev hook and root terminal. Before guard-root.sh so it is in the signed manifest.
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-doomsday.sh) "$SQ" /workspace/llm /workspace/live-build

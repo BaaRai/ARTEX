@@ -178,7 +178,7 @@ chmod +x "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox-rag"
 sed 's/\r$//' /workspace/llm/spectranox-cli.py > "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox"
 chmod +x "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox"
 mkdir -p "$VARIANT_DIR/includes.chroot/usr/local/lib/spectranox"
-for pyf in desktop_planner.py spectranox_defaults.py spectranox_banner_art.py spectranox_customization.py spectranox_os_actions.py spectranox_kali_tools.py spectranox_macros.py spectranox-defense.py spectranox_engage_state.py spectranox_tor_identity.py spectranox_opsec_switch.py spectranox_astrarex.py spectranox_owasp.py spectranox-studio.py generate-spectranox-dataset.py train-spectranox-security-ai.py build-spectranox-model.py; do
+for pyf in desktop_planner.py spectranox_defaults.py spectranox_banner_art.py spectranox_customization.py spectranox_os_actions.py spectranox_kali_tools.py spectranox_teach.py spectranox_macros.py spectranox-defense.py spectranox_engage_state.py spectranox_tor_identity.py spectranox_opsec_switch.py spectranox_astrarex.py spectranox_owasp.py spectranox-studio.py generate-spectranox-dataset.py train-spectranox-security-ai.py build-spectranox-model.py; do
   sed 's/\r$//' "/workspace/llm/${pyf}" > "$VARIANT_DIR/includes.chroot/usr/local/lib/spectranox/${pyf}"
 done
 # The defensive knowledge base (MITRE ATT&CK + CAPEC) that the defense_lookup tool reads.
@@ -290,6 +290,9 @@ cat >> "$PRESEED_FILE" <<'EOF'
 
 d-i netcfg/enable boolean false
 d-i partman/early_command string /usr/lib/spectranox/disk-size-check
+# The boot loader goes onto the disk the system is on, without two questions about it.
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/bootdev string default
 EOF
 
 # Copy hooks and ensure LF line endings + executable bits
@@ -311,6 +314,8 @@ fi
 
 # AstraREx (staged by stage-astrarex.sh): only files, so it goes straight into the system; says so when nothing is staged.
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-astrarex.sh) "$VARIANT_DIR/includes.chroot" "${ARTIFACTS_DIR}/astrarex"
+# The quick starter of the spectranox command (its prepared copy is made by its timer at the first start).
+bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-fast-start.sh) "$VARIANT_DIR/includes.chroot"
 
 # Optional: Stage local Ollama models into ISO if explicitly enabled
 if [[ "$BUNDLE_OLLAMA_MODELS" == "true" && -d /models/models ]]; then

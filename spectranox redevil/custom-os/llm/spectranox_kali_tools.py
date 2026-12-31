@@ -800,6 +800,30 @@ KALI_TOOL_CATALOG: dict[str, dict[str, Any]] = {
                      "defense for", "defence for", "protect against", "how to protect", "countermeasure",
                      "how do i detect", "what is t1", "attack pattern", "capec", "att&ck"],
     },
+    "teach_tool": {
+        "category": "security_framework",
+        "mode": "python",
+        "default_cmd": "",
+        "summary": "Explain a tool for students: what it is, every option, and example commands to run on a "
+                   "target (e.g. every nmap command against skillsuprise.com, each one explained)",
+        "keywords": ["explain", "teach me", "teach", "how do i use", "how to use", "how do i do",
+                     "how to do", "what is", "what are the options", "options for", "flags for",
+                     "cheat sheet", "tutorial", "show me how", "learn", "usage of", "examples of",
+                     "walk me through", "every command", "every option", "all the commands"],
+    },
+    "setup_lab": {
+        "category": "security_framework",
+        "mode": "python",
+        "default_cmd": "",
+        "summary": "Set up a practice lab target on this computer (DVWA, OWASP Juice Shop, Mutillidae, "
+                   "WebGoat, a MySQL database, or your own project) — Docker-first, the same on Kali, "
+                   "Parrot, Windows and Spectranox. Figures out the project from the request and installs it",
+        "keywords": ["install dvwa", "set up dvwa", "setup dvwa", "install juice shop", "set up juice shop",
+                     "install mutillidae", "set up mutillidae", "install webgoat", "set up webgoat",
+                     "set up sql", "setup sql", "install mysql", "set up mysql", "set up a database",
+                     "deploy juice shop", "spin up", "set up my project", "set up custom project",
+                     "install lab", "set up lab", "practice lab", "vulnerable app"],
+    },
     "torbrowser-launcher": {
         "category": "privacy",
         "mode": "gui",
@@ -1721,6 +1745,129 @@ def _defense_tool(name: str, command: str) -> dict[str, Any]:
     return {"ok": True, "tool_name": name, "message": message}
 
 
+def _teach_tool(name: str, command: str) -> dict[str, Any]:
+    """Student lesson for a tool: what it is, its options, and example commands to run on a target
+    (the `command` is the student's request, e.g. "nmap skillsuprise.com" or "explain gobuster").
+    Reads only the embedded curriculum — no model, no network — so it is reliable on the weak
+    on-device model and prints the full commands in the terminal for the student to run or copy."""
+    query = (command or "").strip()
+    try:
+        teach = _load_sibling("spectranox_teach")
+    except Exception as exc:
+        _detail("teach_load", repr(exc))
+        return {"ok": False, "tool_name": name, "error": "The tool lessons could not be looked up."}
+    try:
+        message = teach.teach(query) if query else teach.teach("list")
+    except Exception as exc:
+        _detail("teach", repr(exc))
+        return {"ok": False, "tool_name": name, "error": "That lesson could not be shown."}
+    return {"ok": True, "tool_name": name, "message": message}
+
+
+def _setup_lab_tool(name: str, command: str) -> dict[str, Any]:
+    """Set up a practice lab on this computer. It figures out which lab the request means, then
+    installs it with Docker (the same on Kali, Parrot, Windows and Spectranox). If Docker is not
+    set up, or the lab is the student's own project, it does not guess — it shows the exact steps
+    instead. Running is side-effectful (it downloads and starts a container), so this tool is NOT
+    auto-allowed: the AI layer confirms it with the user first, like any other change."""
+    text = (command or "").strip()
+    try:
+        teach = _load_sibling("spectranox_teach")
+    except Exception as exc:
+        _detail("teach_load", repr(exc))
+        return {"ok": False, "tool_name": name, "error": "The lab setup helper could not be loaded."}
+    lab = teach.resolve_lab(text)
+    if not lab:
+        hit = teach.looks_like_install(text)
+        lab = hit[0] if hit else None
+    if not lab:
+        return {"ok": True, "tool_name": name,
+                "message": "Which lab should I set up? I can set up: " + ", ".join(sorted(teach.LABS))
+                           + ". For example: \"set up juice shop\" or \"install dvwa\"."}
+
+    # The student's own project: run their docker-compose.yml / Dockerfile if a folder is given.
+    if lab == "custom-project":
+        return _setup_custom_project(text, teach)
+
+    info = teach.docker_install(lab)
+    if not info or not info.get("container"):
+        return {"ok": True, "tool_name": name, "message": teach.render_lab(lab)}
+
+    if not shutil.which("docker"):
+        return {"ok": True, "tool_name": name, "needs_docker": True,
+                "message": "Docker is not set up on this computer yet, so I cannot install it for you "
+                           "automatically. Here are the full steps instead:\n\n" + teach.render_lab(lab)}
+
+    # Already running under this name? Say so plainly instead of failing on a name clash.
+    try:
+        existing = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^{info['container']}$",
+                                   "--format", "{{.Names}}"], capture_output=True, text=True, timeout=20)
+        if info["container"] in (existing.stdout or ""):
+            msg = ("A lab container named '" + info["container"] + "' already exists. Open it at: "
+                   + (info.get("access") or "the address above") + "\nTo start fresh, remove it first:  "
+                   + (info.get("stop") or ("docker rm -f " + info["container"])))
+            return {"ok": True, "tool_name": name, "already": True, "message": msg}
+    except Exception:
+        pass
+
+    res = run_kali_tool(name="docker", command=info["cmd"], mode="cli", timeout=180)
+    if res.get("ok"):
+        parts = ["Set up " + info["lab"] + " and started it."]
+        if info.get("access"):
+            parts.append(info["access"])
+        if info.get("stop"):
+            parts.append("To stop and remove it when you are done:  " + info["stop"])
+        parts.append("(The first start downloads the lab, so it can take a minute.)")
+        return {"ok": True, "tool_name": name, "command": info["cmd"], "message": "\n".join(parts)}
+    # Docker's own message (daemon not running, no internet, etc.) is the tool speaking, shown as-is.
+    detail = (res.get("stderr") or res.get("error") or "").strip()
+    msg = "Setting up " + info["lab"] + " did not finish."
+    if detail:
+        msg += " " + detail[:400]
+    msg += "\n\nYou can also follow the steps by hand:\n\n" + teach.render_lab(lab)
+    return {"ok": False, "tool_name": name, "command": info["cmd"], "message": msg}
+
+
+def _setup_custom_project(text: str, teach: Any) -> dict[str, Any]:
+    """Set up the student's own project: find a folder they named with a docker-compose.yml or a
+    Dockerfile and bring it up; otherwise show the pattern to follow."""
+    m = re.search(r"((?:[A-Za-z]:\\|/|~/|\./)[^\s'\"]+)", text)
+    folder = None
+    if m:
+        cand = os.path.expanduser(m.group(1))
+        if os.path.isdir(cand):
+            folder = cand
+    if not folder:
+        return {"ok": True, "tool_name": "setup_lab",
+                "message": ("Tell me the folder your project is in (for example \"set up my project in "
+                            "/home/user/mysite\") and I will start it. Here is the general pattern:\n\n"
+                            + teach.render_lab("custom-project"))}
+    if not shutil.which("docker"):
+        return {"ok": True, "tool_name": "setup_lab", "needs_docker": True,
+                "message": "Docker is not set up on this computer yet.\n\n" + teach.render_lab("custom-project")}
+    compose = os.path.join(folder, "docker-compose.yml")
+    compose_alt = os.path.join(folder, "compose.yml")
+    dockerfile = os.path.join(folder, "Dockerfile")
+    if os.path.isfile(compose) or os.path.isfile(compose_alt):
+        cmd = "cd " + shlex.quote(folder) + " && docker compose up -d"
+        res = run_kali_tool(name="docker", command=cmd, mode="cli", timeout=180)
+        if res.get("ok"):
+            return {"ok": True, "tool_name": "setup_lab", "command": cmd,
+                    "message": "Started your project from " + folder + " with Docker Compose. Open the "
+                               "address its compose file maps (often http://localhost:8080)."}
+        detail = (res.get("stderr") or res.get("error") or "").strip()
+        return {"ok": False, "tool_name": "setup_lab", "command": cmd,
+                "message": "Your project did not start." + ((" " + detail[:400]) if detail else "")}
+    if os.path.isfile(dockerfile):
+        return {"ok": True, "tool_name": "setup_lab",
+                "message": ("That folder has a Dockerfile but no compose file. Build and run it with:\n"
+                            "  cd " + folder + " && docker build -t mylab . && docker run -d --name mylab "
+                            "-p 127.0.0.1:8080:80 mylab\nAdjust the port to match your app.")}
+    return {"ok": True, "tool_name": "setup_lab",
+            "message": ("I did not find a docker-compose.yml or Dockerfile in " + folder + ". Add one (see "
+                        "the pattern below), then ask again.\n\n" + teach.render_lab("custom-project"))}
+
+
 # Catalog tools whose work is Python (a Spectranox module), not a shell command.
 _PY_TOOL_HANDLERS: dict[str, Callable[[str, str], dict[str, Any]]] = {
     "tor_new_identity": _tor_tool,
@@ -1728,6 +1875,8 @@ _PY_TOOL_HANDLERS: dict[str, Callable[[str, str], dict[str, Any]]] = {
     "opsec_switch": _opsec_tool,
     "read_saved_scan": _saved_scan_tool,
     "defense_lookup": _defense_tool,
+    "teach_tool": _teach_tool,
+    "setup_lab": _setup_lab_tool,
     "run_macro": _macro_tool,
     "define_macro": _define_macro_tool,
     "forget_macro": _forget_macro_tool,

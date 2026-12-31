@@ -448,7 +448,8 @@ _TOOL_WORDS: dict[str, str] = {
     "run_tls_check": "a certificate check", "run_traceroute": "a route trace",
     "browser_open_and_study": "opening pages in the Spectranox browser",
     "browser_inspect_tabs": "reading the open browser tabs", "list_apps": "listing the apps",
-    "open_app": "opening an app", "study_app": "reading about an app", "read_path": "reading a file or folder",
+    "open_app": "opening an app", "study_app": "reading about an app", "teach_tool": "explaining a tool",
+    "read_path": "reading a file or folder",
     "inspect_system": "looking at this computer", "query_rag": "searching your documents",
     "set_wallpaper": "changing the background picture", "web_search_and_download": "a web search or download",
     "customize_desktop": "changing the desktop", "configure_system": "changing a system setting",
@@ -598,6 +599,7 @@ DEFAULT_GUARDRAILS_POLICY: dict[str, Any] = {
         "list_apps": {"mode": "allow", "ai_initiated_mode": "allow"},
         "open_app": {"mode": "ask", "ai_initiated_mode": "ask"},
         "study_app": {"mode": "allow", "ai_initiated_mode": "allow"},
+        "teach_tool": {"mode": "allow", "ai_initiated_mode": "allow"},
         "read_path": {"mode": "ask", "ai_initiated_mode": "ask"},
         "inspect_system": {"mode": "allow", "ai_initiated_mode": "ask"},
         "query_rag": {"mode": "allow", "ai_initiated_mode": "allow"},
@@ -760,6 +762,7 @@ GUARDRAIL_PRESETS: dict[str, dict[str, Any]] = {
             "list_apps": {"mode": "allow", "ai_initiated_mode": "allow"},
             "open_app": {"mode": "ask", "ai_initiated_mode": "deny"},
             "study_app": {"mode": "allow", "ai_initiated_mode": "allow"},
+            "teach_tool": {"mode": "allow", "ai_initiated_mode": "allow"},
             "read_path": {"mode": "ask", "ai_initiated_mode": "deny"},
             "inspect_system": {"mode": "ask", "ai_initiated_mode": "ask"},
             "query_rag": {"mode": "allow", "ai_initiated_mode": "allow"},
@@ -813,6 +816,7 @@ GUARDRAIL_PRESETS: dict[str, dict[str, Any]] = {
             "list_apps": {"mode": "allow", "ai_initiated_mode": "allow"},
             "open_app": {"mode": "ask", "ai_initiated_mode": "ask"},
             "study_app": {"mode": "allow", "ai_initiated_mode": "allow"},
+            "teach_tool": {"mode": "allow", "ai_initiated_mode": "allow"},
             "read_path": {"mode": "allow", "ai_initiated_mode": "ask"},
             "inspect_system": {"mode": "allow", "ai_initiated_mode": "allow"},
             "query_rag": {"mode": "allow", "ai_initiated_mode": "allow"},
@@ -859,6 +863,7 @@ GUARDRAIL_PRESETS: dict[str, dict[str, Any]] = {
             "list_apps": {"mode": "allow", "ai_initiated_mode": "allow"},
             "open_app": {"mode": "deny", "ai_initiated_mode": "deny"},
             "study_app": {"mode": "allow", "ai_initiated_mode": "allow"},
+            "teach_tool": {"mode": "allow", "ai_initiated_mode": "allow"},
             "read_path": {"mode": "ask", "ai_initiated_mode": "ask"},
             "inspect_system": {"mode": "allow", "ai_initiated_mode": "allow"},
             "query_rag": {"mode": "allow", "ai_initiated_mode": "allow"},
@@ -1688,7 +1693,7 @@ PERMISSION_MODES: tuple[str, ...] = ("ask", "auto", "bypass")
 
 AUTO_MODE_TOOLS: frozenset[str] = frozenset({
     "web_browser", "browser_open_and_study", "browser_inspect_tabs",
-    "open_app", "list_apps", "study_app",
+    "open_app", "list_apps", "study_app", "teach_tool",
     "desktop_control", "control_media", "set_wallpaper", "customize_desktop",
     "read_path", "find_files", "inspect_system", "query_rag", "discover_spectranox_tools",
     "run_whois", "run_subdomains", "run_builtwith", "run_tls_check",
@@ -7011,6 +7016,19 @@ def _run_targeted_action(
         shown_app = str(res.get("query") or app_name)
         return f"# Application Study: {shown_app}\n```json\n{_result_json(res, tname)[:10000]}\n```", f"study_app({shown_app})"
 
+    if tname == "teach_tool":
+        # A student lesson: what a tool is, its options, and example commands to run on a target
+        # (e.g. every nmap command against skillsuprise.com, each explained). Printed as plain text
+        # so the full commands show in the terminal to read, copy, or run — never a JSON blob.
+        q = str(tool_args.get("query") or tool_args.get("command") or tool_args.get("tool") or "").strip()
+        try:
+            lesson = _load_sibling("spectranox_teach").teach(q or "list")
+        except Exception as exc:
+            _detail("teach_failed", "teach_tool: " + _exc_text(exc))
+            return ("# Tool lesson could not be shown\nThe tool lessons could not be opened right now. "
+                    "Try again, or ask about a specific tool such as \"explain nmap\"."), f"teach_tool({q[:40]})"
+        return lesson, f"teach_tool({q[:40] or 'list'})"
+
     if tname == "read_path":
         p = str(tool_args.get("path") or "")
         res = read_local_path(p)
@@ -7495,6 +7513,31 @@ def detect_action_intent(user_text: str) -> dict[str, Any] | None:
     m_study_app = re.match(r"^(?:study|explain|inspect)\s+(?:the\s+)?(?:app|tool|program)\s+([a-zA-Z0-9._-]+)", s, re.IGNORECASE)
     if m_study_app:
         return {"tool": "study_app", "app": m_study_app.group(1).strip()}
+
+    # Tool teaching fast path: "explain nmap", "how do I do an nmap scan to skillsuprise.com",
+    # "teach me gobuster", "what are the options for sqlmap", "nmap cheat sheet". Deterministic and
+    # shown right in the terminal (the full commands print so a student can read, copy, or run them),
+    # so it works even when the on-device model is weak. It claims a prompt only when it both reads
+    # like a teaching question AND names a real security tool, so a plain instruction ("scan
+    # skillsuprise.com", "set dark mode") is never taken for a lesson.
+    _teach_mod = _lazy_module("spectranox_teach")
+    if _teach_mod is not None:
+        try:
+            _teach_hit = _teach_mod.looks_like_teach(s)
+        except Exception:
+            _teach_hit = None
+        if _teach_hit:
+            return {"tool": "teach_tool", "query": s}
+        # Setting up a practice lab is an instruction, not a question ("install dvwa", "set up juice
+        # shop", "set up a SQL database"). It downloads and runs a container, so it goes through the
+        # normal tool runner, which confirms before making changes — it is not auto-run.
+        try:
+            _lab_hit = _teach_mod.looks_like_install(s)
+        except Exception:
+            _lab_hit = None
+        if _lab_hit:
+            return {"tool": "run_spectranox_tool", "name": "setup_lab", "command": s,
+                    "description": "Set up the " + _lab_hit[0] + " practice lab"}
 
     m_list_apps = re.match(r"^(?:list|show|what)\s+(?:installed\s+)?apps(?:\s+(?:matching|for|like)\s+(\S+))?", low)
     if m_list_apps or low in ("/apps", "apps"):
@@ -8093,6 +8136,8 @@ CHAT_SYSTEM_PROMPT = (
     '- Desktop Theme/Appearance: {"tool":"customize_desktop","setting":"dark_mode|light_mode|theme|icons|font|dpi|terminal_theme|terminal_font|terminal_opacity|panel_position|panel_size|panel_autohide|workspaces|desktop_icons|sleep_timeout|list_themes|reset_defaults","value":"..."}\n'
     '- System Config: {"tool":"configure_system","setting":"volume|mute|mic_mute|brightness|resolution|night_light|keep_awake|do_not_disturb|bluetooth|wifi_list|wifi_toggle|wifi_connect|dns|hostname|timezone|service|default_browser|shortcut|status","value":"..."} (volume & brightness value = percent 0-100, a step like +10/-10, or up/down; mute = on/off; never "auto")\n'
     '- Defend against an attack: {"tool":"run_spectranox_tool","name":"defense_lookup","command":"<attack or ATT&CK/CAPEC id>"} (authoritative defenses + detection + tools; USE for "how to stop/defend against X", "how to detect Y", e.g. T1003 or "sql injection")\n'
+    '- Teach/explain a tool (for students): {"tool":"teach_tool","query":"<the student\'s question>"} (what the tool is, every option, and example commands to run on a target, each explained; USE for "explain nmap", "how do I do an nmap scan to skillsuprise.com", "teach me gobuster", "options for sqlmap", "<tool> cheat sheet"). It shows the full commands for the student to read, copy, or run.\n'
+    '- Set up a practice lab target: {"tool":"run_spectranox_tool","name":"setup_lab","command":"<the request>"} (installs DVWA, OWASP Juice Shop, Mutillidae, WebGoat, a MySQL/MariaDB database, or the user\'s own project, Docker-first and the same on Kali/Parrot/Windows/Spectranox; USE for "install dvwa", "set up juice shop", "set up a SQL database"). For "HOW do I install X" (a question), use teach_tool instead to show the guide.\n'
     '- Run a saved multi-step automation (reliable, runs the steps for you): {"tool":"run_spectranox_tool","name":"run_macro","command":"<focus mode|wind down|privacy mode|pentest workspace|security checkup>"}. USE for "focus/demo mode", "wind down", "go into privacy mode", "set up my pentest workspace", "run my morning check". To run a routine AT a time, schedule it: {"tool":"schedule_automation","action":"at","at":"8am today","command":"spectranox-macro \\"focus mode\\"","name":"focus"}.\n'
     '- Save a personal routine: {"tool":"run_spectranox_tool","name":"define_macro","command":"{\\"name\\":\\"morning\\",\\"steps\\":[{\\"do\\":\\"customize_desktop\\",\\"setting\\":\\"dark_mode\\",\\"value\\":\\"on\\"},{\\"do\\":\\"opsec\\",\\"command\\":\\"on\\"}]}"}. Steps may only be customize_desktop/configure_system/desktop_control/launch_app/opsec (benign). Remove one with name "forget_macro".\n'
     '- Local files: {"tool":"find_files","query":"...","kind":"image|document|any","path":"~"} | {"tool":"read_path","path":"..."} | {"tool":"manage_files","action":"mkdir|copy|move|rename|write_text|append_text|list_dir|delete|create_shortcut|extract|compress","path":"...","dest":"...","content":"..."}\n'
@@ -9442,6 +9487,7 @@ def _tool_returns_untrusted_data(tool_name: str, tool_args: dict[str, Any]) -> b
         "web_search_and_download",
         "query_rag",
         "study_app",
+        "teach_tool",
     ):
         return True
     if tname == "web_browser":
@@ -11547,7 +11593,7 @@ def run_agentic_turn(
                 # so compact LLMs never emit a stray undo/duplicate action (e.g. mute=on right after mute=off).
                 read_only_tools = {
                     "list_apps", "find_files", "read_path", "inspect_system", "query_rag", "study_app",
-                    "discover_spectranox_tools",
+                    "teach_tool", "discover_spectranox_tools",
                     "browser_inspect_tabs", "run_whois", "run_subdomains", "run_builtwith", "run_nmap",
                     "run_tls_check", "run_traceroute", "full_recon_scan", "run_webscan",
                 }

@@ -1,0 +1,171 @@
+"""Tests for the student tool/lab teacher (spectranox_teach) and its wiring into the tool engine.
+
+Run from llm/:  python3 -m unittest test_spectranox_teach
+These tests never run a tool or a container: they check the lessons, the routing, and the
+non-executing branches of the lab installer only.
+"""
+import re
+import unittest
+
+import spectranox_teach as teach
+import spectranox_kali_tools as kt
+
+
+class TargetExtraction(unittest.TestCase):
+    def test_default_target_is_skillsuprise(self):
+        self.assertEqual(teach.extract_target("how do i scan with nmap"), "skillsuprise.com")
+
+    def test_named_domain_wins(self):
+        self.assertEqual(teach.extract_target("nmap scan of example.com please"), "example.com")
+
+    def test_url_is_reduced_to_host(self):
+        self.assertEqual(teach.extract_target("scan https://test.example.org/path"), "test.example.org")
+
+    def test_ip_target(self):
+        self.assertEqual(teach.extract_target("explain nmap on 10.0.0.5"), "10.0.0.5")
+
+    def test_a_filename_is_not_a_target(self):
+        self.assertEqual(teach.extract_target("explain how to read config.py"), "skillsuprise.com")
+
+
+class ToolResolution(unittest.TestCase):
+    def test_named_tools(self):
+        for q, tool in [("explain nmap", "nmap"), ("teach me gobuster", "gobuster"),
+                        ("what are the options for sqlmap", "sqlmap"), ("how to use wireshark", "wireshark")]:
+            self.assertEqual(teach.resolve_tool(q), tool, q)
+
+    def test_concepts_map_to_a_tool(self):
+        self.assertEqual(teach.resolve_tool("how do i find hidden directories on a site"), "gobuster")
+        self.assertEqual(teach.resolve_tool("how do i test for sql injection"), "sqlmap")
+        self.assertEqual(teach.resolve_tool("how do i find subdomains"), "subfinder")
+
+
+class TeachGating(unittest.TestCase):
+    def test_teaching_questions_are_claimed(self):
+        for q in ["explain nmap", "how do i do an nmap scan to skillsuprise.com",
+                  "teach me gobuster", "nmap cheat sheet", "what are the options for sqlmap",
+                  "how do i install dvwa in docker", "how to set up juice shop"]:
+            self.assertIsNotNone(teach.looks_like_teach(q), q)
+
+    def test_plain_instructions_are_not_claimed(self):
+        for q in ["scan skillsuprise.com and run it", "set dark mode", "open firefox",
+                  "nmap skillsuprise.com", "install dvwa", "set up juice shop"]:
+            self.assertIsNone(teach.looks_like_teach(q), q)
+
+    def test_install_detection(self):
+        self.assertEqual(teach.looks_like_install("install dvwa")[0], "dvwa")
+        self.assertEqual(teach.looks_like_install("set up juice shop on kali"), ("juice-shop", "Kali"))
+        self.assertEqual(teach.looks_like_install("set up a sql database")[0], "mysql")
+
+    def test_a_teaching_question_is_not_an_install(self):
+        # "how do i install dvwa" is a request to be shown the guide, not to run the install.
+        self.assertIsNone(teach.looks_like_install("how do i install dvwa in docker"))
+        self.assertIsNotNone(teach.looks_like_teach("how do i install dvwa in docker"))
+
+
+class ToolLessonContent(unittest.TestCase):
+    def test_nmap_lesson_is_a_full_ladder_on_the_target(self):
+        out = teach.teach("how do i do an nmap scan to skillsuprise.com")
+        self.assertIn("nmap", out)
+        self.assertIn("skillsuprise.com", out)
+        # Many example commands, each with the tool and an explanation arrow.
+        self.assertGreaterEqual(out.count("$ "), 8)
+        self.assertIn("-sV", out)
+        self.assertIn("Safety:", out)
+        self.assertNotIn("{target}", out)        # the placeholder must be filled in
+
+    def test_target_substitution(self):
+        out = teach.teach("explain nmap on example.com")
+        self.assertIn("nmap example.com", out)
+        self.assertNotIn("skillsuprise.com", out)
+
+    def test_every_authored_tool_renders_cleanly(self):
+        for tool in teach.TEACH:
+            out = teach.render(tool, "example.com")
+            self.assertNotIn("{target}", out, tool)
+            self.assertIn(tool, out, tool)
+            self.assertTrue(out.strip(), tool)
+
+    def test_authored_examples_are_well_formed(self):
+        for tool, entry in teach.TEACH.items():
+            for label, cmd, explain in entry.get("examples", []):
+                self.assertTrue(label.strip(), tool)
+                self.assertTrue(cmd.strip(), tool)
+                self.assertTrue(explain.strip(), tool)
+
+    def test_offensive_tools_carry_authorization_warnings(self):
+        for tool in ("sqlmap", "hydra", "john", "hashcat"):
+            out = teach.render(tool).lower()
+            self.assertTrue("permission" in out or "authorized" in out or "own" in out, tool)
+
+    def test_generic_fallback_has_no_invented_options(self):
+        # A catalog tool with no hand-written lesson: it must point at the tool's own --help and
+        # list no fabricated options.
+        authored = set(teach.TEACH)
+        cat = teach._load_catalog()
+        generic = next((n for n in cat if n.lower() not in authored
+                        and cat[n].get("mode") != "python"), None)
+        self.assertIsNotNone(generic)
+        entry = teach._generic_entry(generic, cat)
+        self.assertTrue(entry.get("generic"))
+        self.assertEqual(entry.get("options"), [])
+        self.assertIn("--help", entry.get("help_hint", ""))
+
+
+class LabSetupContent(unittest.TestCase):
+    def test_every_lab_renders_with_docker_and_safety(self):
+        for lab in teach.LABS:
+            out = teach.render_lab(lab)
+            self.assertIn("Spectranox", out, lab)
+            self.assertIn("Safety:", out, lab)
+            self.assertTrue(out.strip(), lab)
+
+    def test_vulnerable_apps_bind_to_localhost(self):
+        # The deliberately-vulnerable web labs must be shown bound to 127.0.0.1, never the internet.
+        for lab in ("dvwa", "juice-shop", "mutillidae", "webgoat"):
+            out = teach.render_lab(lab)
+            self.assertIn("127.0.0.1", out, lab)
+
+    def test_docker_install_builds_a_named_container(self):
+        for lab in ("dvwa", "juice-shop", "mutillidae", "webgoat", "mysql"):
+            info = teach.docker_install(lab)
+            self.assertIsNotNone(info, lab)
+            self.assertTrue(info["container"])
+            self.assertTrue(info["cmd"].startswith("docker run"), lab)
+
+    def test_custom_project_has_no_single_install_command(self):
+        self.assertIsNone(teach.docker_install("custom-project"))
+
+    def test_mysql_guide_covers_kali_mariadb(self):
+        out = teach.render_lab("mysql")
+        self.assertIn("mariadb", out.lower())
+        self.assertIn("sudo mysql", out)
+
+
+class ToolEngineWiring(unittest.TestCase):
+    def test_catalog_and_handlers_registered(self):
+        for name in ("teach_tool", "setup_lab"):
+            self.assertIn(name, kt.KALI_TOOL_CATALOG, name)
+            self.assertIn(name, kt._PY_TOOL_HANDLERS, name)
+
+    def test_teach_tool_runs_and_is_plain_text(self):
+        res = kt.run_kali_tool(name="teach_tool", command="explain nmap")
+        self.assertTrue(res.get("ok"))
+        self.assertIn("nmap", res.get("message", ""))
+
+    def test_setup_lab_without_a_lab_lists_the_labs(self):
+        # Empty request: it must NOT run anything, only list the labs it can set up.
+        res = kt.run_kali_tool(name="setup_lab", command="")
+        self.assertTrue(res.get("ok"))
+        self.assertIn("juice", res.get("message", "").lower())
+        self.assertNotIn("command", res)         # nothing was executed
+
+    def test_setup_lab_custom_project_without_folder_shows_the_pattern(self):
+        res = kt.run_kali_tool(name="setup_lab", command="set up my custom project")
+        self.assertTrue(res.get("ok"))
+        self.assertIn("docker compose", res.get("message", "").lower())
+        self.assertNotIn("command", res)         # nothing was executed
+
+
+if __name__ == "__main__":
+    unittest.main()

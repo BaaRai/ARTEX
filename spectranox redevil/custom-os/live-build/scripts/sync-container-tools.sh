@@ -15,6 +15,7 @@ sed 's/\r$//' /workspace/llm/spectranox_owasp.py > /usr/local/lib/spectranox/spe
 sed 's/\r$//' /workspace/llm/spectranox_banner_art.py > /usr/local/lib/spectranox/spectranox_banner_art.py
 sed 's/\r$//' /workspace/llm/spectranox_os_actions.py > /usr/local/lib/spectranox/spectranox_os_actions.py
 sed 's/\r$//' /workspace/llm/spectranox_kali_tools.py > /usr/local/lib/spectranox/spectranox_kali_tools.py
+sed 's/\r$//' /workspace/llm/spectranox_teach.py > /usr/local/lib/spectranox/spectranox_teach.py
 sed 's/\r$//' /workspace/llm/spectranox_macros.py > /usr/local/lib/spectranox/spectranox_macros.py
 sed 's/\r$//' /workspace/llm/spectranox-defense.py > /usr/local/lib/spectranox/spectranox-defense.py
 sed 's/\r$//' /workspace/llm/spectranox_engage_state.py > /usr/local/lib/spectranox/spectranox_engage_state.py
@@ -46,6 +47,7 @@ python3 -m py_compile \
   /usr/local/lib/spectranox/spectranox_banner_art.py \
   /usr/local/lib/spectranox/spectranox_os_actions.py \
   /usr/local/lib/spectranox/spectranox_kali_tools.py \
+  /usr/local/lib/spectranox/spectranox_teach.py \
   /usr/local/lib/spectranox/spectranox_tor_identity.py \
   /usr/local/lib/spectranox/spectranox_opsec_switch.py \
   /usr/local/lib/spectranox/spectranox_blackarch.py \

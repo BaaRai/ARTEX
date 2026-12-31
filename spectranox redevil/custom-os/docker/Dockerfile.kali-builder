@@ -74,6 +74,11 @@ COPY llm/spectranox_banner_art.py /usr/local/lib/spectranox/spectranox_banner_ar
 COPY llm/spectranox_opsec_switch.py /usr/local/lib/spectranox/spectranox_opsec_switch.py
 COPY llm/spectranox_os_actions.py /usr/local/lib/spectranox/spectranox_os_actions.py
 COPY llm/spectranox_kali_tools.py /usr/local/lib/spectranox/spectranox_kali_tools.py
+COPY llm/spectranox_teach.py /usr/local/lib/spectranox/spectranox_teach.py
+COPY llm/spectranox_macros.py /usr/local/lib/spectranox/spectranox_macros.py
+COPY llm/spectranox-defense.py /usr/local/lib/spectranox/spectranox-defense.py
+COPY llm/spectranox_engage_state.py /usr/local/lib/spectranox/spectranox_engage_state.py
+COPY llm/spectranox_astrarex.py /usr/local/lib/spectranox/spectranox_astrarex.py
 COPY llm/spectranox_tor_identity.py /usr/local/lib/spectranox/spectranox_tor_identity.py
 COPY llm/spectranox-studio.py /usr/local/lib/spectranox/spectranox-studio.py
 COPY llm/generate-spectranox-dataset.py /usr/local/lib/spectranox/generate-spectranox-dataset.py
