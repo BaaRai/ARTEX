@@ -1180,7 +1180,7 @@ def remap_expected_location(exp_loc, orig_origin, override_origin):
         return exp_loc
     # The prefix is spelled as the server sent it, such as HTTPS://App.example/cb
     n = len(orig_origin)
-    if exp_loc[:n].lower() == orig_origin.lower() and exp_loc[n:n + 1] in ("", "/"):
+    if exp_loc[:n].lower() == orig_origin.lower() and exp_loc[n:n + 1] in ("", "/", "?", "#"):
         return override_origin + exp_loc[n:]
     return exp_loc
 
@@ -3986,17 +3986,26 @@ func sanitizeLocationAssertion(loc string) string {
 	if reLocationUserInfo.MatchString(loc) {
 		return ""
 	}
-	// JSON cannot hold bytes that are not UTF-8, so a replay could not compare them.
-	if strings.ContainsRune(loc, utf8.RuneError) {
-		return ""
+	// Neither raw nor percent-encoded. What cannot be decoded cannot be checked.
+	hasSecret := func(s string) bool {
+		decoded, err := url.PathUnescape(s)
+		return err != nil || looksLikeSecretValue(s) || looksLikeSecretValue(decoded)
 	}
-	sensitive := looksLikeSecretValue(loc)
+	// Snapshots and JSON turn bytes that are not UTF-8 into U+FFFD, so a recorded
+	// U+FFFD may have been another byte: only the text before it can be compared.
+	prefix := func(s string) string {
+		if i := strings.IndexRune(s, utf8.RuneError); i >= 0 {
+			s = s[:i]
+		}
+		return truncateRunes(s, 160)
+	}
+	sensitive := hasSecret(loc)
 	u, err := url.Parse(loc)
 	if err != nil {
 		if sensitive {
 			return ""
 		}
-		return truncateRunes(loc, 160)
+		return prefix(loc)
 	}
 	if u.User != nil {
 		return ""
@@ -4012,11 +4021,11 @@ func sanitizeLocationAssertion(loc string) string {
 		if i := strings.IndexAny(loc, "?#"); i >= 0 {
 			loc = loc[:i]
 		}
-		if decoded, err := url.PathUnescape(loc); err != nil || looksLikeSecretValue(loc) || looksLikeSecretValue(decoded) {
+		if hasSecret(loc) {
 			return ""
 		}
 	}
-	return truncateRunes(loc, 160)
+	return prefix(loc)
 }
 
 func extractSafeBodyMarkers(respText, ct string, reqURL *url.URL, findingQuotes, baselineTexts []string) []string {

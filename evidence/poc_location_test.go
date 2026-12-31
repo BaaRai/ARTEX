@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,8 +45,14 @@ func TestPoCLocationWithTokenVerdict(t *testing.T) {
 		{"ftp:/user:pw@evil.example/cb?token=4f9a1c", ""},
 		{"/reset/%67hp_aaaaaaaaaaaaaaaaaaaa?token=4f9a1c", ""},
 		{"/alice@evil.example?token=4f9a1c", "/alice@evil.example"},
-		// Neither are bytes that JSON cannot hold.
-		{"https://evil.example/caf\xe9", ""},
+		{"/reset/%67hp_aaaaaaaaaaaaaaaaaaaa", ""},
+		{"/reset/%67hp_aaaaaaaaaaaaaaaaaaaa/%zz", ""},
+		{"https://evil.example/cb?next=%67hp_aaaaaaaaaaaaaaaaaaaa", "https://evil.example/cb"},
+		{"https://evil.example/a%20b?next=%2Fhome", "https://evil.example/a%20b?next=%2Fhome"},
+		// The prefix ends before a byte that JSON cannot hold, and before U+FFFD,
+		// which the database stores in place of such a byte.
+		{"https://evil.example/caf\xe9/x", "https://evil.example/caf"},
+		{"https://evil.example/caf\uFFFD/x", "https://evil.example/caf"},
 		{"https://evil.example/@user?token=4f9a1c", "https://evil.example/@user"},
 	} {
 		t.Run(tc.loc, func(t *testing.T) {
@@ -61,6 +68,10 @@ func TestPoCLocationWithTokenVerdict(t *testing.T) {
 			}
 			if v := verdict(tc.loc); v != string(PoCVerdictReproduced) {
 				t.Errorf("unchanged target: verdict = %q", v)
+			}
+			// What was recorded as U+FFFD may have been another byte.
+			if v := verdict(strings.ReplaceAll(tc.loc, "\uFFFD", "\xe9")); v != string(PoCVerdictReproduced) {
+				t.Errorf("unchanged target that sends the original byte: verdict = %q", v)
 			}
 			if v := verdict("/login"); tc.prefix != "" && v != string(PoCVerdictNotReproduced) {
 				t.Errorf("fixed target: verdict = %q", v)
@@ -84,6 +95,8 @@ func TestReproPythonComparesLocationAsSent(t *testing.T) {
 		{"https://evil.example/café?token=4f9a1c", "https://evil.example/café?token=4f9a1c"},
 		// A redirect to the target itself follows --base-url.
 		{"HTTPS://App.example/cb?token=4f9a1c", ts.URL + "/cb?token=4f9a1c"},
+		{"https://app.example?next=home", ts.URL + "?next=home"},
+		{"https://app.example#home", ts.URL + "#home"},
 	} {
 		script := filepath.Join(t.TempDir(), "repro.py")
 		if err := os.WriteFile(script, []byte(RenderReproPython(locationBundle(t, tc.recorded))), 0o700); err != nil {
