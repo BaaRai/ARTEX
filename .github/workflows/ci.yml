@@ -433,6 +433,8 @@ jobs:
       - run: shellcheck -S warning scripts/docker-memory-lab.sh scripts/test-docker-memory-lab.sh
       - run: bash scripts/test-docker-memory-lab.sh
       - run: bash scripts/test-runner-token.sh
+      - run: shellcheck -S warning scripts/test-desktop-overlay.sh
+      - run: bash scripts/test-desktop-overlay.sh
       - run: shellcheck -S warning scripts/test-backup-publication.sh
       - run: bash scripts/test-backup-publication.sh
       # The triage bot's repository summary must expose every top-level
