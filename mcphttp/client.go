@@ -1024,6 +1024,13 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	applyHeaders(req, c.headers)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if expectResp && ctx.Err() == nil && c.streamCtx != nil && c.streamCtx.Err() != nil {
+			select {
+			case response := <-responseCh:
+				return response, nil
+			default:
+			}
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()

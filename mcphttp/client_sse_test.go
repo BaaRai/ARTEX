@@ -544,3 +544,80 @@ func TestReadLegacySSECapsMultilinePayload(t *testing.T) {
 		t.Fatalf("streamCtx.Err() = %v, want context.Canceled", streamCtx.Err())
 	}
 }
+
+func TestLegacySSEPreservesBufferedResponseWhenEOFPrecedesPostHeaders(t *testing.T) {
+	messages := make(chan string)
+	flushed := make(chan struct{}, 4)
+	closeSSE := make(chan struct{})
+	sseDone := make(chan struct{})
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sse":
+			defer close(sseDone)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: endpoint\ndata: /message\n\n")
+			w.(http.Flusher).Flush()
+			for {
+				select {
+				case frame := <-messages:
+					fmt.Fprint(w, frame)
+					w.(http.Flusher).Flush()
+					flushed <- struct{}{}
+				case <-closeSSE:
+					return
+				case <-r.Context().Done():
+					return
+				}
+			}
+		case "/message":
+			var req rpcRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			switch req.Method {
+			case "initialize":
+				w.WriteHeader(http.StatusAccepted)
+				messages <- fmt.Sprintf(
+					"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}}}\n\n",
+					req.ID,
+				)
+				<-flushed
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+			case "tools/call":
+				// Send the SSE response and immediately close the SSE stream (EOF)
+				// before writing POST HTTP headers.
+				messages <- fmt.Sprintf(
+					"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"buffered-ok\"}]}}\n\n",
+					req.ID,
+				)
+				<-flushed
+				close(closeSSE)
+				<-sseDone
+				// Hold POST headers briefly so stream EOF cancellation races ahead of HTTP 202.
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(150 * time.Millisecond):
+				}
+				w.WriteHeader(http.StatusAccepted)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c, err := NewSSE(ctx, "test", srv.URL+"/sse", nil, false)
+	if err != nil {
+		t.Fatalf("NewSSE: %v", err)
+	}
+	defer c.Close()
+
+	got, err := c.Call(ctx, "echo", map[string]any{"value": "x"})
+	if err != nil || got != "buffered-ok" {
+		t.Fatalf("Call() = %q, %v; want buffered-ok, nil", got, err)
+	}
+}
