@@ -9093,7 +9093,8 @@ MSG_RESULT_NOT_SAVED = "The result could not be saved. Check that there is free 
 def _collect_local_check(argv: tuple[str, ...]) -> tuple[int | None, str]:
     binary = shutil.which(argv[0], path="/usr/bin:/usr/sbin:/bin:/sbin") if sys.platform.startswith("linux") else None
     if not binary:
-        return None, f"Linux utility {argv[0]} unavailable"
+        _detail("local_check_tool_missing", argv[0])
+        return None, "This system check could not run because a needed tool is missing."
     try:
         with subprocess.Popen([binary, *argv[1:]], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

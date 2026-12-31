@@ -670,6 +670,7 @@ def default_guardrails_policy_dict() -> dict[str, Any]:
         "tools": {
             "run_nmap": {"mode": "ask", "ai_initiated_mode": "ask"},
             "full_recon_scan": {"mode": "ask", "ai_initiated_mode": "ask"},
+            "run_webscan": {"mode": "ask", "ai_initiated_mode": "ask"},
             "run_whois": {"mode": "allow", "ai_initiated_mode": "ask"},
             "run_subdomains": {"mode": "allow", "ai_initiated_mode": "ask"},
             "run_builtwith": {"mode": "allow", "ai_initiated_mode": "ask"},
