@@ -1,6 +1,6 @@
 # Install ARTEX
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
 ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
 together. You need an LLM API key for exploration, but the console starts without one and you can
@@ -268,8 +268,8 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/baarai/artex:0.7.2` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.2` or
+`ghcr.io/baarai/artex:0.7.3` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.3` or
 `latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up

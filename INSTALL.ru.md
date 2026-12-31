@@ -1,6 +1,6 @@
 # Установка ARTEX
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
 > Это перевод файла [INSTALL.md](INSTALL.md) на русский язык. В случае расхождений официальным источником является английская версия.
 
@@ -200,7 +200,7 @@ docker compose logs artex | grep -i "setup token"
 
 ### Не удается скачать образ GHCR
 
-`ghcr.io/baarai/artex:0.7.2` скачивается без учетных данных GHCR. Ошибка `denied` означает опечатку в теге или тег, предшествующий первой публикации: задайте `ARTEX_IMAGE_TAG` опубликованным тегом (`0.7.2` или `latest`) или используйте сборку из чекаута из [Варианта 2](#вариант-2-ручная-установка-через-docker-compose).
+`ghcr.io/baarai/artex:0.7.3` скачивается без учетных данных GHCR. Ошибка `denied` означает опечатку в теге или тег, предшествующий первой публикации: задайте `ARTEX_IMAGE_TAG` опубликованным тегом (`0.7.3` или `latest`) или используйте сборку из чекаута из [Варианта 2](#вариант-2-ручная-установка-через-docker-compose).
 
 ## Обновление и резервное копирование
 

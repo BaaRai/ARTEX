@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDownIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -80,7 +81,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       let wrote = false;
       for (const target of targets) {
         if (!stillPending.has(target.key)) continue;
-        await api.addTaskScope(taskId, target.kind, target.value);
+        await api.addTaskScope(taskId, target.kind, target.value, undefined, target.port);
         wrote = true;
       }
       if (wrote) {
@@ -148,6 +149,11 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
             <span dir={target.kind === "company" ? "auto" : "ltr"} className="font-mono">
               {target.label}
             </span>
+            {target.port ? (
+              <Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">
+                {t("Port {port}", { port: target.port })}
+              </Badge>
+            ) : null}
             <Button
               size="xs"
               variant="outline"
