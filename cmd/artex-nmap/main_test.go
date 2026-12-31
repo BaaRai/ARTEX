@@ -711,3 +711,18 @@ func TestTaskProxyScanBudgetFromEnv(t *testing.T) {
 		t.Fatalf("budget env not applied: exit %d\n%s\n%s", code, out, errOut)
 	}
 }
+
+// Every cutoff note goes out before any target's port rows, so a huge first
+// host cannot push a later host's retry list past the stdout limit.
+func TestTaskProxyScanCutoffNotesBeforeAllPortRows(t *testing.T) {
+	o := &options{targets: []string{"203.0.113.10", "203.0.113.11"}, ports: []int{80, 81}, cutOff: "reached its time limit of 1s"}
+	results := []result{
+		{target: "203.0.113.10", port: 80, state: stateOpen, reason: "proxy-connect"},
+		{target: "203.0.113.11", port: 81, state: stateUnknown, reason: reasonNotScanned},
+	}
+	out := renderNormal("127.0.0.1:1080", o, results, nil, time.Second, true)
+	note, row := strings.Index(out, "NOT SCANNED"), strings.Index(out, "80/tcp")
+	if note < 0 || row < 0 || note > row {
+		t.Fatalf("cutoff note for the second target must come before the first target's rows:\n%s", out)
+	}
+}

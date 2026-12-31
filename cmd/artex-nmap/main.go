@@ -660,6 +660,15 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 	fmt.Fprintf(&b, "Starting nmap (ARTEX task-proxy TCP connect scan) through the task proxy %s\n", proxy)
 	hostsOpen, unscanned := 0, false
 	byTarget := resultsByTarget(results)
+	// Every cut-off note goes out before any target's port rows: one host with
+	// a huge open-port list must not push a later target's retry list past the
+	// call's output limit.
+	for _, t := range o.targets {
+		if note := unscannedNote(o.cutOff, t, byTarget[t]); note != "" {
+			unscanned = true
+			b.WriteString(note)
+		}
+	}
 	for _, t := range o.targets {
 		tr := byTarget[t]
 		var open, closed, unknown []result
@@ -678,13 +687,6 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 			}
 		}
 		fmt.Fprintf(&b, "Nmap scan report for %s\n", t)
-		// The cut-off note goes before the port rows: the output of a large
-		// open-port list can hit the call's stdout limit, and the retry list
-		// must survive that truncation.
-		if note := unscannedNote(o.cutOff, t, tr); note != "" {
-			unscanned = true
-			b.WriteString(note)
-		}
 		listed := open
 		if !o.openOnly && len(closed)+len(unknown) <= listThreshold {
 			listed = tr
@@ -794,6 +796,7 @@ type xRun struct {
 func renderXML(o *options, results []result, services map[int]string) []byte {
 	run := xRun{Scanner: "artex-nmap", Args: strings.Join(append([]string{"nmap"}, o.args...), " "), Version: "task-proxy-connect"}
 	run.ScanInfo.Type, run.ScanInfo.Protocol = "connect", "tcp"
+	byTarget := resultsByTarget(results)
 	for _, t := range o.targets {
 		h := xHost{Status: xState{State: "unknown", Reason: "no-port-reached"}}
 		if a, err := netip.ParseAddr(t); err == nil {
@@ -805,10 +808,7 @@ func renderXML(o *options, results []result, services map[int]string) []byte {
 		} else {
 			h.Hostnames = []xHostname{{Name: t, Type: "user"}}
 		}
-		for _, r := range results {
-			if r.target != t {
-				continue
-			}
+		for _, r := range byTarget[t] {
 			p := xPort{Protocol: "tcp", PortID: r.port, State: xState{State: r.state, Reason: r.reason}}
 			p.Service.Name, p.Service.Method = serviceName(services, r.port), "table"
 			if r.state == stateOpen {
