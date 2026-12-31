@@ -9,7 +9,6 @@ import (
 // egressExecer is satisfied by *DB, *sql.DB and *sql.Tx.
 type egressExecer interface {
 	Exec(query string, args ...any) (sql.Result, error)
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // ScopeEgress is one materialized egress entry an operator approval granted.

@@ -112,12 +112,12 @@ func TestExactHostScopeSupport(t *testing.T) {
 	d := &DB{DB: sql.OpenDB(conn)}
 	t.Cleanup(func() { _ = d.Close() })
 
-	grants, err := operatorScopeGrantsContext(context.Background(), d, 1)
+	grants, err := operatorScopeGrants(d, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(grants) != 1 || grants[0].Kind != "exact_host" || grants[0].Value != "api.example.com" {
-		t.Fatalf("operatorScopeGrantsContext = %+v, want [{Kind:exact_host Value:api.example.com}]", grants)
+		t.Fatalf("operatorScopeGrants = %+v, want [{Kind:exact_host Value:api.example.com}]", grants)
 	}
 
 	inScope, err := d.Assets().HostInDeclaredScope(1, "api.example.com")

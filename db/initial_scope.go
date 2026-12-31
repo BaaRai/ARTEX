@@ -129,7 +129,7 @@ func (s *AssetStore) SeedInitialGoalOperatorScope(taskID int64, kind, value, tar
 		if hasManual {
 			return false, nil
 		}
-		blockRules, err := loadTaskBlockRulesContext(context.Background(), scoped.scopeQuerier(), taskID)
+		blockRules, err := loadTaskBlockRules(scoped.scopeQuerier(), taskID)
 		if err != nil {
 			return false, err
 		}
