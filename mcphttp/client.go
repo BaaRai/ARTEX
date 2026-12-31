@@ -367,24 +367,44 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 
 func (c *Client) readLegacySSE(r *bufio.Reader) {
 	defer close(c.streamDone)
-	for {
-		line, err := readLimitedLine(r, mcpMaxRPCBytes)
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				select {
-				case c.streamErr <- err:
-				default:
-				}
-			}
+	sendErr := func(err error) {
+		if err == nil || errors.Is(err, context.Canceled) {
 			return
 		}
-		line = strings.TrimRight(line, "\r\n")
-		if !strings.HasPrefix(line, "data:") {
-			continue
+		select {
+		case c.streamErr <- err:
+		default:
 		}
+	}
+	var dataBuf strings.Builder
+	hasData := false
+	appendData := func(line string) error {
+		chunk := strings.TrimPrefix(line, "data:")
+		chunk = strings.TrimPrefix(chunk, " ")
+		extra := len(chunk)
+		if hasData {
+			extra++
+		}
+		if extra > mcpMaxRPCBytes-dataBuf.Len() {
+			return fmt.Errorf("mcp sse payload exceeds %d bytes", mcpMaxRPCBytes)
+		}
+		if hasData {
+			dataBuf.WriteByte('\n')
+		}
+		dataBuf.WriteString(chunk)
+		hasData = true
+		return nil
+	}
+	flush := func() {
+		if !hasData {
+			return
+		}
+		payload := dataBuf.String()
+		dataBuf.Reset()
+		hasData = false
 		var response rpcResponse
-		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &response); err != nil || response.ID == 0 {
-			continue
+		if err := json.Unmarshal([]byte(payload), &response); err != nil || response.ID == 0 {
+			return
 		}
 		c.pendingMu.Lock()
 		ch := c.pending[response.ID]
@@ -392,6 +412,35 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 		c.pendingMu.Unlock()
 		if ch != nil {
 			ch <- &response
+		}
+	}
+	for {
+		line, err := readLimitedLine(r, mcpMaxRPCBytes)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				line = strings.TrimRight(line, "\r\n")
+				if strings.HasPrefix(line, "data:") {
+					if capErr := appendData(line); capErr != nil {
+						sendErr(capErr)
+						return
+					}
+				}
+				flush()
+			}
+			sendErr(err)
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			flush()
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		if capErr := appendData(line); capErr != nil {
+			sendErr(capErr)
+			return
 		}
 	}
 }
