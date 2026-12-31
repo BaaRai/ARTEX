@@ -146,13 +146,22 @@ func (p MineParam) control() MineParam {
 	return p.fresh()
 }
 
+// spec returns the candidate as MineCandidates expects it, keeping any fixed
+// =value so retrying an unresolved entry preserves the original value.
+func (p MineParam) spec() string {
+	if p.kind == "=" {
+		return p.Name + "=" + p.Value
+	}
+	return p.Name
+}
+
 type miner struct {
 	MineRequest
 	out     MineResult
-	refs    []MineAnswer      // to requests without a parameter that the target reads
-	echo    int               // how often such an answer repeats one value
-	effects []map[string]bool // the changes behind each entry of out.Active
-	later   []func()          // what is still to be looked at, the most promising first
+	refs    []MineAnswer // to requests without a parameter that the target reads
+	echo    int          // how often such an answer repeats one value
+	later   []func()     // differing groups still to narrow, before sibling rechecks
+	recheck []MineParam  // siblings from differing groups still to test without confirmed hits
 }
 
 // MineParams looks for the candidates that change the answer. Two unchanged
@@ -169,7 +178,7 @@ func MineParams(req MineRequest) (MineResult, error) {
 	for params := range slices.Chunk(req.Candidates, size) {
 		a, ok := m.send(params)
 		if !ok {
-			m.out.NotTested = append(m.out.NotTested, mineNamesOf(params)...)
+			m.out.NotTested = append(m.out.NotTested, mineSpecsOf(params)...)
 			continue
 		}
 		changes, differs := m.changes(a, params)
@@ -180,10 +189,16 @@ func MineParams(req MineRequest) (MineResult, error) {
 			m.later = append(m.later, func() { m.narrow(params, a, changes) })
 		}
 	}
-	for len(m.later) > 0 {
-		next := m.later[0]
-		m.later = m.later[1:]
-		next()
+	for len(m.later) > 0 || len(m.recheck) > 0 {
+		if len(m.later) > 0 {
+			next := m.later[0]
+			m.later = m.later[1:]
+			next()
+			continue
+		}
+		chunk := m.recheck[:min(len(m.recheck), size)]
+		m.recheck = m.recheck[len(chunk):]
+		m.probe(chunk)
 	}
 	return m.out, nil
 }
@@ -208,16 +223,32 @@ func (m *miner) calibrate() (int, error) {
 		return 0, fmt.Errorf("the unchanged request is answered differently every time: status %d, then %d", first, m.out.BaselineStatus)
 	}
 	// One value of each kind that the candidates have, under random names.
-	var controls []MineParam
-	for _, p := range m.Candidates {
-		same := func(o MineParam) bool { return o.kind == p.kind && (p.kind != "=" || o.Value == p.Value) }
-		if len(controls) < mineGroup && !slices.ContainsFunc(controls, same) {
-			controls = append(controls, p.control())
+	makeControls := func() []MineParam {
+		var controls []MineParam
+		for _, p := range m.Candidates {
+			same := func(o MineParam) bool { return o.kind == p.kind && (p.kind != "=" || o.Value == p.Value) }
+			if len(controls) < mineGroup && !slices.ContainsFunc(controls, same) {
+				controls = append(controls, p.control())
+			}
+		}
+		return controls
+	}
+	var (
+		controls []MineParam
+		a        MineAnswer
+		ok       bool
+	)
+	for range 2 {
+		controls = makeControls()
+		if a, ok = m.send(controls); ok || m.out.Stopped != "" {
+			break
 		}
 	}
-	a, ok := m.send(controls)
 	if !ok {
-		return mineGroup, nil
+		if m.out.Stopped != "" {
+			return mineGroup, nil
+		}
+		return 0, errors.New("the random-name control got no complete answer: incomplete_answer")
 	}
 	m.out.BaselineIDs = append(m.out.BaselineIDs, a.ExchangeID)
 	changes, _ := m.changes(a, controls)
@@ -236,8 +267,12 @@ func (m *miner) calibrate() (int, error) {
 	// group would hide the others.
 	m.refs = nil
 	m.reference(a, controls)
-	if a, ok = m.send(controls); ok {
-		m.reference(a, controls)
+	controls2 := makeControls()
+	if a2, ok := m.send(controls2); ok {
+		if a2.Status != m.refs[0].Status {
+			return 0, fmt.Errorf("the random-name control is answered differently every time: status %d, then %d", m.refs[0].Status, a2.Status)
+		}
+		m.reference(a2, controls2)
 	}
 	return 1, nil
 }
@@ -281,7 +316,7 @@ func (m *miner) send(params []MineParam) (MineAnswer, bool) {
 func (m *miner) probe(params []MineParam) (differs, ok bool) {
 	a, ok := m.send(params)
 	if !ok {
-		m.out.Unconfirmed = append(m.out.Unconfirmed, mineNamesOf(params)...)
+		m.out.Unconfirmed = append(m.out.Unconfirmed, mineSpecsOf(params)...)
 		return false, false
 	}
 	changes, differs := m.changes(a, params)
@@ -297,13 +332,10 @@ func (m *miner) narrow(params []MineParam, a MineAnswer, changes map[string]bool
 		m.confirm(params[0], a, changes)
 		return
 	}
-	since := len(m.effects)
 	// A value that comes back names its parameter.
-	other := maps.Clone(changes)
 	var rest []MineParam
 	for _, p := range params {
 		if key := "reflected " + p.Name; changes[key] {
-			delete(other, key)
 			m.confirm(p, a, changes)
 		} else {
 			rest = append(rest, p)
@@ -311,40 +343,24 @@ func (m *miner) narrow(params []MineParam, a MineAnswer, changes map[string]bool
 	}
 	switch {
 	case len(rest) == len(params):
-		m.halve(params, changes, since)
-	case len(rest) > 0 && !m.explained(other, since):
-		m.probe(rest)
+		m.halve(params, a, changes)
+	case len(rest) > 0:
+		m.recheck = append(m.recheck, rest...)
 	}
 }
 
 // halve looks for a name in a group of which one has to make a difference.
-func (m *miner) halve(params []MineParam, changes map[string]bool, since int) {
+func (m *miner) halve(params []MineParam, a MineAnswer, changes map[string]bool) {
 	if len(params) == 1 {
-		m.probe(params)
+		m.confirm(params[0], a, changes)
 		return
 	}
 	left, right := params[:len(params)/2], params[len(params)/2:]
 	if differs, ok := m.probe(left); ok && !differs {
-		m.halve(right, changes, since)
-	} else if !m.explained(changes, since) {
-		m.later = append(m.later, func() { m.probe(right) })
+		m.halve(right, a, changes)
+	} else {
+		m.recheck = append(m.recheck, right...)
 	}
-}
-
-// explained reports whether the parameters found since then account for all that
-// a group changed, so that its other names did nothing. Another status or type
-// and missing text never count: they can hide what the others do.
-func (m *miner) explained(changes map[string]bool, since int) bool {
-	for key := range changes {
-		switch kind, _, _ := strings.Cut(key, " "); kind {
-		case "status", "type", "without", "less":
-			return false
-		}
-		if !slices.ContainsFunc(m.effects[since:], func(e map[string]bool) bool { return e[key] }) {
-			return false
-		}
-	}
-	return true
 }
 
 // confirm sends a random name and then the candidate alone, both with a new value.
@@ -358,7 +374,7 @@ func (m *miner) confirm(p MineParam, first MineAnswer, changes map[string]bool) 
 	for round := 1; MineMaxRequests-m.out.RequestsSent >= 2; round++ {
 		random, again := []MineParam{p.control()}, []MineParam{p.fresh()}
 		control, ok := m.send(random)
-		if !ok {
+		if !ok || control.Status != m.refs[0].Status {
 			break
 		}
 		m.reference(control, random)
@@ -377,10 +393,10 @@ func (m *miner) confirm(p MineParam, first MineAnswer, changes map[string]bool) 
 		}
 		hit.Value, hit.Status = again[0].Value, answer.Status
 		m.describe(&hit, changes, newMinePage(answer, again))
-		m.out.Active, m.effects = append(m.out.Active, hit), append(m.effects, changes)
+		m.out.Active = append(m.out.Active, hit)
 		return
 	}
-	m.out.Unconfirmed = append(m.out.Unconfirmed, p.Name)
+	m.out.Unconfirmed = append(m.out.Unconfirmed, p.spec())
 }
 
 func mineOnlyNumbers(changes map[string]bool) bool {
@@ -431,12 +447,12 @@ func mineClip(s string) string {
 	return s
 }
 
-func mineNamesOf(params []MineParam) []string {
-	names := make([]string, len(params))
+func mineSpecsOf(params []MineParam) []string {
+	specs := make([]string, len(params))
 	for i, p := range params {
-		names[i] = p.Name
+		specs[i] = p.spec()
 	}
-	return names
+	return specs
 }
 
 // repeats counts how often an answer holds a random value that was sent.

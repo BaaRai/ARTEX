@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,10 @@ func mineShop(t *testing.T) *probeShop {
 		case r.URL.Path == "/checked" && n > 4:
 			w.Header().Set("X-Amzn-Waf-Action", "challenge")
 			w.WriteHeader(http.StatusAccepted)
+		case r.URL.Path == "/dump-redirect" && q.Get("debug") == "true":
+			w.Header().Set("Location", "/trace?leaked="+q.Get("api_key"))
+			w.WriteHeader(http.StatusFound)
+			return
 		}
 		fmt.Fprint(w, "<h1>Orders</h1>")
 		switch r.URL.Path {
@@ -56,6 +61,15 @@ func mineShop(t *testing.T) *probeShop {
 		case "/dump":
 			if q.Get("debug") == "true" {
 				fmt.Fprintf(w, "<pre>cookie %s token %v</pre>", r.Header.Get("Cookie"), q.Get("api_key"))
+			}
+		case "/dump-form":
+			form, _ := url.ParseQuery(string(raw))
+			if form.Get("debug") == "true" || q.Get("debug") == "true" {
+				fmt.Fprintf(w, "<pre>pw %s key %s</pre>", form.Get("password"), form.Get("access_token"))
+			}
+		case "/dump-overlap":
+			if q.Get("debug") == "true" {
+				fmt.Fprintf(w, "<pre>long %s short %s</pre>", q.Get("access_token"), q.Get("api_key"))
 			}
 		}
 	}))
@@ -202,5 +216,114 @@ func TestParamMineHidesTheSession(t *testing.T) {
 	text := s.call(NewToolSet(nil, "worker").paramMineTool(), s.ctx, in, &out)
 	if len(out.Active) != 1 || out.Active[0].Param != "debug" || !strings.Contains(out.Active[0].NewText, "redacted") || strings.Contains(text, "s3cr3t") {
 		t.Fatal(text)
+	}
+}
+
+// Query-only, form-only, redirect-echoed, overlapping, and beyond-256-param
+// credentials are all redacted before comparison and output.
+func TestParamMineRedactsQueryAndFormCredentials(t *testing.T) {
+	t.Parallel()
+	const form = "application/x-www-form-urlencoded"
+	manyParams := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "p%d=v%d&", i, i)
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		name   string
+		makeIn func(s *probeShop) map[string]any
+		secret []string
+		check  func(t *testing.T, out paramMineOutput, text string)
+	}{
+		{
+			name: "query api_key echoed in body",
+			makeIn: func(s *probeShop) map[string]any {
+				return mineRequest(s, "/dump?api_key=q_s3cr3t_api_key", "", "", map[string]any{"candidates": []string{"debug=true", "other"}})
+			},
+			secret: []string{"q_s3cr3t_api_key"},
+			check: func(t *testing.T, out paramMineOutput, text string) {
+				if !strings.Contains(out.Active[0].NewText, "redacted") {
+					t.Fatalf("expected redacted marker in new_text: %s", text)
+				}
+			},
+		},
+		{
+			name: "query api_key echoed in redirect Location",
+			makeIn: func(s *probeShop) map[string]any {
+				return mineRequest(s, "/dump-redirect?api_key=r_s3cr3t_redir", "", "", map[string]any{"candidates": []string{"debug=true", "other"}})
+			},
+			secret: []string{"r_s3cr3t_redir"},
+			check: func(t *testing.T, out paramMineOutput, text string) {
+				if !strings.Contains(out.Active[0].Location, redactedProbeValue) {
+					t.Fatalf("expected redacted marker in location: %s", text)
+				}
+			},
+		},
+		{
+			name: "form password echoed in body",
+			makeIn: func(s *probeShop) map[string]any {
+				return mineRequest(s, "/dump-form", form, "user=alice&password=f_s3cr3t_password", map[string]any{"candidates": []string{"debug=true", "other"}})
+			},
+			secret: []string{"f_s3cr3t_password"},
+			check: func(t *testing.T, out paramMineOutput, text string) {
+				if !strings.Contains(out.Active[0].NewText, "redacted") {
+					t.Fatalf("expected redacted marker in new_text: %s", text)
+				}
+			},
+		},
+		{
+			name: "overlapping query secrets redacted longest first",
+			makeIn: func(s *probeShop) map[string]any {
+				return mineRequest(s, "/dump-overlap?api_key=tok99&access_token=prefix_tok99_suffix", "", "", map[string]any{"candidates": []string{"debug=true", "other"}})
+			},
+			secret: []string{"tok99", "prefix_", "_suffix"},
+			check: func(t *testing.T, out paramMineOutput, text string) {
+				if !strings.Contains(out.Active[0].NewText, "redacted") {
+					t.Fatalf("expected redacted marker in new_text: %s", text)
+				}
+			},
+		},
+		{
+			name: "query credential past 256 RequestValues limit",
+			makeIn: func(s *probeShop) map[string]any {
+				return mineRequest(s, "/dump?"+manyParams(270)+"api_key=tail_q_s3cr3t_270", "", "", map[string]any{"candidates": []string{"debug=true", "other"}})
+			},
+			secret: []string{"tail_q_s3cr3t_270"},
+			check: func(t *testing.T, out paramMineOutput, text string) {
+				if !strings.Contains(out.Active[0].NewText, "redacted") {
+					t.Fatalf("expected redacted marker in new_text: %s", text)
+				}
+			},
+		},
+		{
+			name: "form credential past 256 RequestValues limit",
+			makeIn: func(s *probeShop) map[string]any {
+				return mineRequest(s, "/dump-form", form, manyParams(270)+"password=tail_f_s3cr3t_270", map[string]any{"in": "query", "candidates": []string{"debug=true", "other"}})
+			},
+			secret: []string{"tail_f_s3cr3t_270"},
+			check: func(t *testing.T, out paramMineOutput, text string) {
+				if !strings.Contains(out.Active[0].NewText, "redacted") {
+					t.Fatalf("expected redacted marker in new_text: %s", text)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := mineShop(t)
+			var out paramMineOutput
+			text := s.call(NewToolSet(nil, "worker").paramMineTool(), s.ctx, tc.makeIn(s), &out)
+			if len(out.Active) != 1 || out.Active[0].Param != "debug" {
+				t.Fatalf("expected debug hit, got: %s", text)
+			}
+			for _, sec := range tc.secret {
+				if strings.Contains(text, sec) {
+					t.Fatalf("output leaked %q: %s", sec, text)
+				}
+			}
+			tc.check(t, out, text)
+		})
 	}
 }

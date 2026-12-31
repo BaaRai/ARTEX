@@ -147,8 +147,8 @@ candidate has to differ from the answer to a random name.
 | Field | Meaning |
 | --- | --- |
 | `active` | The parameters found, with what changed, the first new words and the `exchange_ids`: the first answer, then the one to the name alone and the one to the random name. |
-| `unconfirmed` | An answer to the name, or to a group with it, differed, and the requests ran out. Call again with these names. |
-| `not_tested` | Never sent. |
+| `unconfirmed` | An answer to the candidate, or to a group with it, differed, and narrowing or confirmation did not finish (requests ran out, a control was inconclusive, or the run stopped). Entries preserve any fixed `=value` (such as `admin=true`). Check `stopped` before retrying: call again with these entries only when `stopped` is not set, and do not repeat the call when `stopped` is set. |
+| `not_tested` | Candidates without a usable result, either because the budget or run ended before they were sent or because a sent group received an incomplete answer or checkpoint response. Entries preserve any fixed `=value`; retry them only when `stopped` is not set. |
 | `in_request` | Names that the request has already. `batch_probe` tries other values for them. |
 
 A name in none of these lists made no difference with the value it had. Hits are

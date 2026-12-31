@@ -229,7 +229,7 @@ func TestMineSeparatesTheNamesOfAGroup(t *testing.T) {
 	})
 	out, err := m.mine(names...)
 	m.want(out, err, "name05", "name38")
-	if len(out.NotTested)+len(out.Unconfirmed) > 0 || out.RequestsSent > 15 {
+	if len(out.NotTested)+len(out.Unconfirmed) > 0 || out.RequestsSent > MineMaxRequests {
 		t.Fatalf("result %+v", out)
 	}
 	if i := slices.IndexFunc(out.Active, func(h MineHit) bool { return h.Param == "name05" }); out.Active[i].NewText != "archived entries too" {
@@ -359,8 +359,10 @@ func TestMineIgnoresWhatChangesByItself(t *testing.T) {
 
 // A page that changes by itself does not hide a parameter.
 func TestMineOnAPageThatChanges(t *testing.T) {
-	m := newMineRun(t, "query", func(w http.ResponseWriter, r *http.Request, get func(string) string) {
-		fmt.Fprintf(w, "<p>%s</p><input value=%q><p>took %d ms</p>", time.Now().Format(time.RFC3339Nano), mineWord()[2:], time.Now().UnixNano()%97)
+	var m *mineRun
+	m = newMineRun(t, "query", func(w http.ResponseWriter, r *http.Request, get func(string) string) {
+		n := m.arrived.Load()
+		fmt.Fprintf(w, "<p>%s</p><input value=%q><p>took %d ms</p>", time.Now().Add(time.Duration(n)*time.Second).Format(time.RFC3339Nano), mineWord()[2:], n*37%97)
 		if get("verbose") != "" {
 			fmt.Fprint(w, "<p>query plan: scan users</p>")
 		}
@@ -504,8 +506,8 @@ func TestMineStops(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !slices.Contains(append(out.Unconfirmed, out.NotTested...), "debug") {
-				t.Fatalf("debug is not listed as undecided: %+v, %v", out, err)
+			if err != nil || !slices.Contains(append(out.Unconfirmed, out.NotTested...), "debug=true") {
+				t.Fatalf("debug=true is not listed as undecided: %+v, %v", out, err)
 			}
 		})
 	}
@@ -560,5 +562,240 @@ func TestMineCandidates(t *testing.T) {
 	}
 	if _, err := MineCandidates([]string{"X-Role", "x-role"}, true); err == nil {
 		t.Fatal("a header was accepted twice")
+	}
+}
+
+func TestMineCalibrationControlIncomplete(t *testing.T) {
+	t.Run("retries incomplete control and detects unknown-name rejection", func(t *testing.T) {
+		candidates, err := MineCandidates([]string{"known=true", "other"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reqNum int
+		out, err := MineParams(MineRequest{Candidates: candidates, Send: func(added []MineParam) (MineAnswer, error) {
+			reqNum++
+			if reqNum == 3 {
+				// First random-name control returns status 0 without error (transport failure).
+				return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum)}, nil
+			}
+			for _, p := range added {
+				if p.Name != "known" {
+					return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 400, Body: []byte("unknown parameter")}, nil
+				}
+			}
+			return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 200, Body: []byte("ok")}, nil
+		}})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !out.UnknownChanges || !slices.Equal(mineHits(out), []string{"known"}) || len(out.Unconfirmed) > 0 || len(out.NotTested) > 0 {
+			t.Fatalf("result %+v", out)
+		}
+	})
+
+	t.Run("fails calibration when control stays incomplete", func(t *testing.T) {
+		candidates, err := MineCandidates([]string{"known=true", "other"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reqNum int
+		out, err := MineParams(MineRequest{Candidates: candidates, Send: func(added []MineParam) (MineAnswer, error) {
+			reqNum++
+			if reqNum <= 2 {
+				return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 200, Body: []byte("ok")}, nil
+			}
+			if reqNum <= 4 {
+				return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum)}, nil
+			}
+			t.Fatalf("probed candidates despite incomplete control calibration: %+v", added)
+			return MineAnswer{}, nil
+		}})
+		if err == nil || !strings.Contains(err.Error(), "incomplete_answer") || out.RequestsSent != 4 {
+			t.Fatalf("want incomplete calibration error after 4 requests, got out=%+v err=%v", out, err)
+		}
+	})
+
+	t.Run("does not retry control after bot checkpoint", func(t *testing.T) {
+		candidates, err := MineCandidates([]string{"known=true", "other"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reqNum int
+		out, err := MineParams(MineRequest{Candidates: candidates, Send: func(added []MineParam) (MineAnswer, error) {
+			reqNum++
+			if reqNum <= 2 {
+				return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 200, Body: []byte("ok")}, nil
+			}
+			return MineAnswer{
+				ExchangeID: fmt.Sprintf("x-%d", reqNum),
+				Status:     403,
+				Headers:    []Header{{Name: "Cf-Mitigated", Value: "challenge"}},
+			}, nil
+		}})
+		if err != nil || out.Stopped != "bot_checkpoint" || out.RequestsSent != 3 || len(out.Active) != 0 || !slices.Equal(out.NotTested, []string{"known=true", "other"}) {
+			t.Fatalf("result %+v, err %v", out, err)
+		}
+	})
+}
+
+func TestMineKeepsOverlappingSiblings(t *testing.T) {
+	t.Run("halving finds siblings with identical text effect", func(t *testing.T) {
+		m := newMineRun(t, "query", func(w http.ResponseWriter, _ *http.Request, get func(string) string) {
+			fmt.Fprint(w, "<p>list</p>")
+			if get("alpha") != "" || get("beta") != "" {
+				fmt.Fprint(w, "<p>details</p>")
+			}
+		})
+		out, err := m.mine("alpha", "beta")
+		m.want(out, err, "alpha", "beta")
+		if len(out.Unconfirmed) > 0 || len(out.NotTested) > 0 {
+			t.Fatalf("result %+v", out)
+		}
+	})
+
+	t.Run("narrow finds non-reflected sibling with overlapping effect", func(t *testing.T) {
+		m := newMineRun(t, "query", func(w http.ResponseWriter, _ *http.Request, get func(string) string) {
+			fmt.Fprint(w, "<p>list</p>")
+			if v := get("alpha"); v != "" {
+				fmt.Fprintf(w, "<p>details</p><input value=%q>", v)
+				return
+			}
+			if get("beta") != "" {
+				fmt.Fprint(w, "<p>details</p>")
+			}
+		})
+		out, err := m.mine("alpha", "beta")
+		m.want(out, err, "alpha", "beta")
+		if len(out.Unconfirmed) > 0 || len(out.NotTested) > 0 {
+			t.Fatalf("result %+v", out)
+		}
+	})
+
+	t.Run("retains overlapping siblings in unconfirmed when budget runs out", func(t *testing.T) {
+		names := []string{"p1", "p2", "p3", "p4", "p5", "p6"}
+		m := newMineRun(t, "query", func(w http.ResponseWriter, _ *http.Request, get func(string) string) {
+			fmt.Fprint(w, "<p>list</p>")
+			for _, name := range names {
+				if get(name) != "" {
+					fmt.Fprint(w, "<p>details</p>")
+					return
+				}
+			}
+		})
+		out, err := m.mine(names...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := mineHits(out)
+		if len(found) == 0 || len(out.Unconfirmed) == 0 {
+			t.Fatalf("expected some confirmed and remaining unconfirmed: %+v", out)
+		}
+		for _, name := range names {
+			if !slices.Contains(found, name) && !slices.Contains(out.Unconfirmed, name) {
+				t.Fatalf("%s was silently dropped: %+v", name, out)
+			}
+		}
+	})
+}
+
+func TestMineTransientControlErrorDoesNotPoisonBaseline(t *testing.T) {
+	t.Run("single transient 502 on first confirmation control", func(t *testing.T) {
+		candidates, err := MineCandidates([]string{"alpha", "beta"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reqNum, confirmControls int
+		out, err := MineParams(MineRequest{Candidates: candidates, Send: func(added []MineParam) (MineAnswer, error) {
+			reqNum++
+			// After calibration (reqs 1-3), a single random-name request is a confirmation control.
+			if reqNum > 3 && len(added) == 1 && strings.HasPrefix(added[0].Name, "zq") {
+				confirmControls++
+				if confirmControls == 1 {
+					return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 502, Body: []byte("bad gateway")}, nil
+				}
+				return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 200, Body: []byte("ok")}, nil
+			}
+			for _, p := range added {
+				if p.Name == "alpha" || p.Name == "beta" {
+					return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 404, Body: []byte("ok")}, nil
+				}
+			}
+			return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 200, Body: []byte("ok")}, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(mineHits(out), []string{"beta"}) || !slices.Equal(out.Unconfirmed, []string{"alpha"}) || len(out.NotTested) > 0 {
+			t.Fatalf("want active=[beta] unconfirmed=[alpha], got %+v", out)
+		}
+	})
+
+	t.Run("repeated 502 confirmation controls keep both candidates unconfirmed", func(t *testing.T) {
+		candidates, err := MineCandidates([]string{"alpha=true", "beta=true"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reqNum int
+		out, err := MineParams(MineRequest{Candidates: candidates, Send: func(added []MineParam) (MineAnswer, error) {
+			reqNum++
+			if reqNum > 3 && len(added) == 1 && strings.HasPrefix(added[0].Name, "zq") {
+				return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 502, Body: []byte("bad gateway")}, nil
+			}
+			for _, p := range added {
+				if (p.Name == "alpha" || p.Name == "beta") && p.Value == "true" {
+					return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 404, Body: []byte("ok")}, nil
+				}
+			}
+			return MineAnswer{ExchangeID: fmt.Sprintf("x-%d", reqNum), Status: 200, Body: []byte("ok")}, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Active) != 0 || !slices.Equal(out.Unconfirmed, []string{"alpha=true", "beta=true"}) {
+			t.Fatalf("want active=[] unconfirmed=[alpha=true beta=true], got %+v", out)
+		}
+	})
+}
+
+func TestMinePreservesFixedValuesForRetry(t *testing.T) {
+	specs := []string{"f0=true", "f1=true", "f2=true", "f3=true", "f4=true", "f5=true", "f6=true"}
+	m := newMineRun(t, "query", func(w http.ResponseWriter, _ *http.Request, get func(string) string) {
+		fmt.Fprint(w, "<p>base</p>")
+		for i := range 7 {
+			name := fmt.Sprintf("f%d", i)
+			if get(name) == "true" {
+				fmt.Fprintf(w, "<p>hit%d</p>", i)
+			}
+		}
+	})
+	first, err := m.mine(specs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Active) == 0 || len(first.Unconfirmed) == 0 {
+		t.Fatalf("expected partial hits and unconfirmed specs: %+v", first)
+	}
+	for _, entry := range first.Unconfirmed {
+		if !strings.HasSuffix(entry, "=true") {
+			t.Fatalf("unconfirmed entry %q lost its fixed =true value: %+v", entry, first)
+		}
+	}
+	// Passing out.Unconfirmed directly to a follow-up call finds additional hits.
+	m.sent = nil
+	second, err := m.mine(first.Unconfirmed...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Active) == 0 {
+		t.Fatalf("retrying unconfirmed specs %v produced no hits: %+v", first.Unconfirmed, second)
+	}
+	allFound := append(mineHits(first), mineHits(second)...)
+	for _, h := range second.Active {
+		if h.Value != "true" {
+			t.Fatalf("retried hit %+v did not keep value true", h)
+		}
+	}
+	if len(allFound) <= len(first.Active) {
+		t.Fatalf("retry did not find additional hits: first=%v second=%v", mineHits(first), mineHits(second))
 	}
 }

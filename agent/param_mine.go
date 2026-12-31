@@ -1,10 +1,16 @@
 package agent
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -16,7 +22,9 @@ import (
 const paramMineTool = "param_mine"
 
 const paramMineNote = "Leads, never findings. active: the answer changed again when the parameter was sent alone, and did not for a random name with the same kind of value; exchange_ids are the first answer, then the one to it alone and the one to the random name. " +
-	"unconfirmed: an answer differed and the requests ran out, so call again with these names. A candidate that is in no list made no difference with the value it had: try name=value when the target may expect another one. " +
+	"unconfirmed: an answer differed and narrowing or confirmation did not finish; when stopped is empty, pass these entries to candidates in another call (fixed =value specs are preserved). " +
+	"not_tested: candidates with no usable result (not sent, or sent before an incomplete or stopped answer); retry them only when stopped is empty. " +
+	"A candidate that is in no list made no difference with the value it had: try name=value when the target may expect another one. " +
 	"stopped with bot_checkpoint or rate_limit_or_bot_check: do not repeat the call; a browser check is for the browser tools. "
 
 type paramMineInput struct {
@@ -118,8 +126,7 @@ func runParamMine(ctx context.Context, in paramMineInput) (any, error) {
 	if len(hidden) == 0 {
 		return nil, errors.New("the request has every candidate already: use batch_probe to try other values")
 	}
-	credentials, _ := traffic.SplitAccessHeaders(p.x.Headers)
-	secrets := append(traffic.ProbeBodySecrets(p.x.Body), graphqlSessionSecrets(credentials)...)
+	secrets := paramMineSecrets(p.x)
 	out.MineResult, err = wire.MineParams(wire.MineRequest{Candidates: hidden, Send: func(added []wire.MineParam) (wire.MineAnswer, error) {
 		x, err := add(added)
 		if err != nil {
@@ -156,4 +163,85 @@ func runParamMine(ctx context.Context, in paramMineInput) (any, error) {
 	}
 	out.RequestsSent = p.sender.sent // without one that a check kept back
 	return out, nil
+}
+
+// paramMineSecrets gathers every credential value carried by x across headers,
+// URL userinfo, query parameters, JSON bodies, URL-encoded forms, multipart
+// forms, and embedded JWTs, sorted longest first so partial overlaps never
+// leave fragments of a longer secret visible after sequential redaction.
+func paramMineSecrets(x traffic.AccessExchange) []string {
+	credentials, _ := traffic.SplitAccessHeaders(x.Headers)
+	secrets := append(traffic.ProbeBodySecrets(x.Body), graphqlSessionSecrets(credentials)...)
+	secrets = append(secrets, traffic.RequestJWTs(x)...)
+	addPairSecrets := func(place, raw string) {
+		for pair := range strings.SplitSeq(raw, "&") {
+			if pair == "" {
+				continue
+			}
+			rawKey, rawVal, hasVal := strings.Cut(pair, "=")
+			if !hasVal || rawVal == "" {
+				continue
+			}
+			key := rawKey
+			if plain, err := url.QueryUnescape(rawKey); err == nil {
+				key = plain
+			}
+			val := rawVal
+			if plain, err := url.QueryUnescape(rawVal); err == nil {
+				val = plain
+			}
+			if val != "" && traffic.IsSensitiveProbeParam(place, key, val) {
+				secrets = append(secrets, val)
+				if rawVal != val {
+					secrets = append(secrets, rawVal)
+				}
+			} else if rawVal != val && traffic.IsSensitiveProbeParam(place, key, rawVal) {
+				secrets = append(secrets, rawVal)
+			}
+		}
+	}
+	if u, err := url.Parse(x.URL); err == nil {
+		if u.User != nil {
+			if pw, ok := u.User.Password(); ok && pw != "" {
+				secrets = append(secrets, pw)
+			}
+		}
+		if u.RawQuery != "" {
+			addPairSecrets(traffic.ProbeInQuery, u.RawQuery)
+		}
+	}
+	rawContentType := ""
+	for _, h := range x.Headers {
+		if strings.EqualFold(strings.TrimSpace(h.Name), "Content-Type") {
+			rawContentType = h.Value
+		}
+	}
+	contentType := strings.ToLower(rawContentType)
+	switch {
+	case len(x.Body) == 0:
+	case strings.HasPrefix(strings.TrimSpace(contentType), "multipart/"):
+		if _, params, err := mime.ParseMediaType(rawContentType); err == nil && params["boundary"] != "" {
+			r := multipart.NewReader(bytes.NewReader(x.Body), params["boundary"])
+			for {
+				part, err := r.NextRawPart()
+				if err != nil {
+					break
+				}
+				val, readErr := io.ReadAll(part)
+				_ = part.Close()
+				if readErr != nil {
+					break
+				}
+				if s := string(val); s != "" && traffic.IsSensitiveProbeParam(traffic.ProbeInForm, part.FormName(), s) {
+					secrets = append(secrets, s)
+				}
+			}
+		}
+	case strings.Contains(contentType, "form-urlencoded"),
+		contentType == "" && !json.Valid(x.Body) && !bytes.ContainsAny(x.Body, "<\r\n "):
+		addPairSecrets(traffic.ProbeInForm, string(x.Body))
+	}
+	secrets = slices.DeleteFunc(secrets, func(s string) bool { return s == "" })
+	slices.SortFunc(secrets, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	return slices.Compact(secrets)
 }
