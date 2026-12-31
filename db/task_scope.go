@@ -509,7 +509,7 @@ WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, port, source, reason, expanded, approved_by_operator)
 VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,$8,NULLIF($9,''),$10,$11)
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), port)
-DO UPDATE SET source = 'agent', reason = EXCLUDED.reason, expanded = EXCLUDED.expanded
+DO UPDATE SET source = 'agent', reason = COALESCE(EXCLUDED.reason, task_scope.reason), expanded = EXCLUDED.expanded
 WHERE task_scope.source = 'auto' AND NOT task_scope.approved_by_operator`
 	}
 	var (
@@ -665,6 +665,18 @@ func (s *AssetStore) AddOperatorScopeWithPort(taskID int64, kind, value string, 
 // waits for a deletion holding the decision lock, which waits for that row.
 func lockTaskRowForScopeWrite(tx *sql.Tx, taskID int64) error {
 	_, err := tx.Exec(`SELECT 1 FROM tasks WHERE id=$1 FOR KEY SHARE`, taskID)
+	return err
+}
+
+// scopeApprovalLockClass is the first key of the per-task advisory lock that
+// orders operator approvals against each other. It is separate from
+// taskScopeTurboLockClass so that an approval does not wait for a Turbo decision.
+const scopeApprovalLockClass = 0x53434150
+
+// lockScopeApprovals takes the per-task approval lock until the end of the
+// transaction, after the tasks row lock and before any task_scope row lock.
+func lockScopeApprovals(tx *sql.Tx, taskID int64) error {
+	_, err := tx.Exec(`SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, scopeApprovalLockClass, taskID)
 	return err
 }
 
@@ -826,7 +838,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 	if operatorApproved {
 		// Concurrent approvals settle one at a time, so only the first one
 		// finds the request pending.
-		if err := lockTaskScopeDecisions(context.Background(), s.tx, taskID); err != nil {
+		if err := lockScopeApprovals(s.tx, taskID); err != nil {
 			return ts, err
 		}
 		// Read before the write: afterwards the request row is approved too.
@@ -834,11 +846,17 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 		if err != nil {
 			return ts, err
 		}
+		var grants []TaskScope
+		for _, r := range rows {
+			if r.ApprovedByOperator {
+				grants = append(grants, r)
+			}
+		}
 		for _, r := range rows {
 			// A covering grant leaves the request row itself unapproved, so a
 			// request an earlier grant already answered must not count again.
-			answered := func(g TaskScope) bool { return g.ApprovedByOperator && scopeRowCovers(g, r) }
-			if r.Source == "agent" && !r.ApprovedByOperator && scopeRowCovers(ts, r) && !slices.ContainsFunc(rows, answered) {
+			answered := func(g TaskScope) bool { return scopeRowCovers(g, r) }
+			if r.Source == "agent" && !r.ApprovedByOperator && scopeRowCovers(ts, r) && !slices.ContainsFunc(grants, answered) {
 				ts.ApprovedRequest = true
 				break
 			}

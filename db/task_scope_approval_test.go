@@ -155,3 +155,36 @@ func TestConcurrentOperatorApprovalsAnswerRequestOnce(t *testing.T) {
 		})
 	}
 }
+
+// An agent request takes over the row discovery left for the same target. It
+// replaces the stored reason only when it brings its own.
+func TestAgentRequestTakesOverAutoRow(t *testing.T) {
+	t.Parallel()
+	d := openScratchMigratedDB(t, "agent_request_over_auto")
+	as := d.Assets()
+
+	for _, tc := range []struct{ name, reason, want string }{
+		{"own reason", "requested", "requested"},
+		{"no reason", "", "discovered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, err := d.CreateTaskWithOptions(tc.name, "goal", TaskCreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := as.AddAutoScopeWithReason(task.ID, "ip", "", "", "203.0.113.9", "discovered"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := as.AddAgentScope(task.ID, "ip", "203.0.113.9", tc.reason, "agent"); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := as.ListTaskScope(task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Source != "agent" || rows[0].Reason != tc.want || rows[0].ApprovedByOperator {
+				t.Fatalf("rows = %+v, want one unapproved agent row with reason %q", rows, tc.want)
+			}
+		})
+	}
+}

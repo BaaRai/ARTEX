@@ -625,10 +625,10 @@ const taskScopeTurboLockClass = 0x54535450
 
 // lockTaskScopeDecisions takes the per-task decision lock until the end of the
 // transaction. Turbo decisions (agent and auto scope, target-gate promotion,
-// switching Turbo on or off) and the operator's writes and deletions of
-// task_scope rows take it, always after their lock on the tasks row if they
-// take one (a task_scope insert takes it through the foreign key), so they run
-// one at a time per task:
+// switching Turbo on or off) and the operator's deletions of task_scope rows
+// take it, always after their lock on the tasks row if they take one (a
+// task_scope insert takes it through the foreign key), so they run one at a
+// time per task:
 // a deleted grant is either seen as gone or deleted after Turbo's decision
 // commits, and Turbo writers never wait on each other's row locks.
 func lockTaskScopeDecisions(ctx context.Context, tx *sql.Tx, taskID int64) error {
