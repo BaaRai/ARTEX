@@ -717,6 +717,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "hypothesis_reassessment")
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
+	delete(data, "verify_budget")
 	delete(data, "source_exposure")
 	delete(data, "attack_state") // hostStateBlock gives the part about its hosts
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
@@ -766,14 +767,14 @@ func writeIntentAutoScope(as *db.AssetStore, taskID, intentID int64, assets []*d
 
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
 // be nil. emit, if non-nil, receives one ActivityRecord per execution step.
-// notifyFinding, if non-nil, is called (intentID, summary) when this worker writes
-// a finding (report_finding) so the task's planner wakes mid-flight — with context
-// on which intent found what — instead of waiting for the worker to finish.
+// notifyFinding, if non-nil, is called (intentID, summary, duplicate) when this worker
+// writes a finding (report_finding) so the task's planner wakes mid-flight with context
+// on which intent found what, instead of waiting for the worker to finish.
 // Returns the terminal reason (so the engine can distinguish completed vs
 // max_turns) and a per-kind breakdown of what was written back (so an intent that
 // explored but persisted nothing isn't mistaken for done, and the engine can log
 // facts/assets/findings separately instead of lumping them under "facts").
-func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string)) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string, bool)) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, "", "")
 }
 
@@ -781,11 +782,11 @@ func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.
 // human-authored message. The HTTP handler does not edit the transcript;
 // agentcore records the message as a normal user turn when this Worker starts.
 // This keeps Worker continuation identical to the regular agent chat flow.
-func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string, bool), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, strings.TrimSpace(requestID), strings.TrimSpace(message))
 }
 
-func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string, bool), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	if w.wireRuntime != nil {
 		ctx = WithWireRuntime(ctx, w.wireRuntime)
 	} else if w.wireRecorder != nil {

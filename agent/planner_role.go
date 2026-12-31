@@ -27,6 +27,9 @@ const (
 	// maxTraceStepIDs steps each. ARTEX_PLANNER_TRACE_READ_LIMIT overrides it
 	// (0-200, 0 = unlimited); an unset or invalid value keeps 12.
 	plannerTraceReadLimit = 12
+	// plannerEmptyFactsLimit is how many list_facts calls of a round may find nothing.
+	// ARTEX_PLANNER_EMPTY_FACTS_LIMIT overrides it (0-200, 0 = unlimited).
+	plannerEmptyFactsLimit = 6
 )
 
 const plannerRoleRefusal = platformControlBanner + " PLANNER_ROLE: "
@@ -53,12 +56,16 @@ type plannerRoleHooks struct {
 	traceLimit int                 // 0 = unlimited
 	traceReads int                 // trace reads of the round that run or succeeded
 	traces     map[string]struct{} // the same reads by traceReadKey, since newSession
+
+	emptyLimit int // 0 = unlimited
+	empties    int // list_facts calls of the round that found nothing
 }
 
 func newPlannerRoleHooks(inner harness.HookRunner, started func(context.Context) (bool, error)) *plannerRoleHooks {
 	return &plannerRoleHooks{
 		inner: inner, started: started, traces: map[string]struct{}{},
 		traceLimit: envIntInRange("ARTEX_PLANNER_TRACE_READ_LIMIT", plannerTraceReadLimit, 0, 200),
+		emptyLimit: envIntInRange("ARTEX_PLANNER_EMPTY_FACTS_LIMIT", plannerEmptyFactsLimit, 0, 200),
 	}
 }
 
@@ -125,6 +132,18 @@ func (h *plannerRoleHooks) refusal(ctx context.Context, name string, input []byt
 		h.traceReads++
 	}
 	return ""
+}
+
+// emptyFacts counts a list_facts call that found nothing. It returns "" up to the limit of
+// the round, then what replaces the empty page. A search that finds facts never gets here.
+func (h *plannerRoleHooks) emptyFacts() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.empties++
+	if h.emptyLimit == 0 || h.empties <= h.emptyLimit {
+		return ""
+	}
+	return fmt.Sprintf("%sno fact matches, and %d fact searches of this planning round already found nothing. Do not guess more keywords: the facts that exist are in the graph overview and its digests, and in list_facts without q. Read those you need with node_detail or expand_digest, and leave what is still unknown to a worker: dispatch it with add_intent.", plannerRoleRefusal, h.empties-1)
 }
 
 // traceReadSchemas are the schemas of the tools that read worker traces.
