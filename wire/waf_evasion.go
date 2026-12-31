@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	stdunicode "unicode"
 	"unicode/utf16"
 
 	"github.com/Autumn-27/artex/egress"
@@ -206,7 +208,6 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 	hadFraming := len(probeBody) > 0 || wafHasHeader(headers, "Content-Length") || wafHasHeader(headers, "Transfer-Encoding")
 
 	compiled := make([]WAFCompiledVariant, 0, MaxWAFVariants)
-	seenWire := map[string]bool{}
 	add := func(name, category string, variant RawHTTPRequest) error {
 		variant.SendCheck = nil
 		variant.AllowArbitraryHost = false
@@ -218,18 +219,10 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 		wireBytes := make([]byte, 0, len(head)+len(body))
 		wireBytes = append(wireBytes, head...)
 		wireBytes = append(wireBytes, body...)
-		key := string(wireBytes)
-		if seenWire[key] {
-			return nil
-		}
-		seenWire[key] = true
 		compiled = append(compiled, WAFCompiledVariant{
 			Variant: name, Category: category, Request: variant,
 			RequestHead: append([]byte(nil), head...), RequestBody: append([]byte(nil), body...), Wire: wireBytes,
 		})
-		if len(compiled) > MaxWAFVariants {
-			return fmt.Errorf("waf_differential compiled more than %d variants", MaxWAFVariants)
-		}
 		return nil
 	}
 
@@ -479,6 +472,17 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 		}
 		compiled = selected
 	}
+	deduped := make([]WAFCompiledVariant, 0, len(compiled))
+	seenWire := make(map[string]bool, len(compiled))
+	for _, c := range compiled {
+		key := string(c.Wire)
+		if seenWire[key] {
+			continue
+		}
+		seenWire[key] = true
+		deduped = append(deduped, c)
+	}
+	compiled = deduped
 	if len(compiled) == 0 {
 		return nil, errors.New("waf_differential produced no applicable variants")
 	}
@@ -1134,38 +1138,211 @@ func wafCrossed(req WAFDifferentialRequest, c WAFCompiledVariant, baseline, bloc
 	if _, bot := wafBotCheckpoint(res); bot || wafTurnstile(res) && !wafTurnstile(baseline) {
 		return false
 	}
-	if body := bytes.TrimSpace(wireBodyForShape(res)); len(body) > 0 && bytes.Equal(body, bytes.TrimSpace(wireBodyForShape(blocked))) {
+	if wafSameBlockBody(res, blocked) {
 		return false
 	}
-	if location, ok := wafHeaderValue(res.Headers, "Location"); ok && res.StatusCode >= 300 {
-		if u, err := url.Parse(c.Request.URL); err == nil {
-			if to, err := u.Parse(strings.TrimSpace(location)); err == nil && wafSamePath(to.String(), req.BlockedProbe.URL) {
-				return false
-			}
-		}
+	if loc, ok := wafResolvedLocation(c.Request.URL, res); ok && wafSamePath(loc, req.BlockedProbe.URL) {
+		return false
 	}
 	if (c.Category == aclRewrite || c.Category == aclPath) && !wafSamePath(req.BenignBaseline.URL, req.BlockedProbe.URL) {
 		benign, got := wafResponseSignatureOf(baseline), wafResponseSignatureOf(res)
-		return got.status != benign.status || got.skeleton != benign.skeleton
+		if got.status != benign.status || got.skeleton != benign.skeleton {
+			return true
+		}
+		benignLoc, benignHasLoc := wafResolvedLocation(req.BenignBaseline.URL, baseline)
+		gotLoc, gotHasLoc := wafResolvedLocation(c.Request.URL, res)
+		return (benignHasLoc || gotHasLoc) && (benignHasLoc != gotHasLoc || benignLoc != gotLoc)
 	}
 	return true
 }
 
+var wafNonceValueRE = regexp.MustCompile(`(?i)(?:\bnonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)|"nonce"\s*:\s*"[^"]*")`)
+
+// wafSameBlockBody reports whether res carries the same non-empty block page as
+// blocked after normalizing per-request dynamic values such as request IDs,
+// timestamps, UUIDs, hex trace tokens, and CSP nonces. Empty bodies stay
+// excluded so status and redirect checks handle them separately.
+func wafSameBlockBody(res, blocked RawHTTPResult) bool {
+	body := bytes.TrimSpace(wireBodyForShape(res))
+	blockedBody := bytes.TrimSpace(wireBodyForShape(blocked))
+	if len(body) == 0 || len(blockedBody) == 0 {
+		return false
+	}
+	if bytes.Equal(body, blockedBody) {
+		return true
+	}
+	fp := wafBlockedBodyFingerprint(body)
+	return fp != "" && fp == wafBlockedBodyFingerprint(blockedBody)
+}
+
+func wafBlockedBodyFingerprint(body []byte) string {
+	normalized := wafNonceValueRE.ReplaceAll(body, []byte("nonce=0"))
+	var tokens []string
+	hasStatic := false
+	prevWasNonce := false
+	push := func(tok string, dynamic bool) {
+		if dynamic {
+			prevWasNonce = false
+			if len(tokens) == 0 || tokens[len(tokens)-1] != "#" {
+				tokens = append(tokens, "#")
+			}
+			return
+		}
+		hasStatic = true
+		prevWasNonce = tok == "nonce"
+		tokens = append(tokens, tok)
+	}
+	emitWord := func(raw string) {
+		if raw == "" {
+			return
+		}
+		lower := strings.ToLower(raw)
+		if prevWasNonce && len(raw) >= 8 {
+			push("", true)
+			return
+		}
+		if wafIsHTMLHeading(lower) {
+			push(lower, false)
+			return
+		}
+		if wafIsDynamicBlockToken(raw) {
+			push("", true)
+			return
+		}
+		push(lower, false)
+	}
+	emitSpan := func(span string) {
+		if !strings.ContainsRune(span, '-') {
+			emitWord(span)
+			return
+		}
+		if wafIsHexOrDigitDash(span) {
+			push("", true)
+			return
+		}
+		for _, part := range strings.Split(span, "-") {
+			emitWord(part)
+		}
+	}
+
+	s := string(normalized)
+	start := -1
+	for i, r := range s {
+		if stdunicode.IsLetter(r) || stdunicode.IsDigit(r) || r == '-' {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			emitSpan(s[start:i])
+			start = -1
+		}
+	}
+	if start >= 0 {
+		emitSpan(s[start:])
+	}
+	if !hasStatic {
+		return ""
+	}
+	h := sha256.New()
+	for _, tok := range tokens {
+		h.Write([]byte(tok))
+		h.Write([]byte{0})
+	}
+	return string(h.Sum(nil))
+}
+
+func wafIsHTMLHeading(lower string) bool {
+	return len(lower) == 2 && lower[0] == 'h' && lower[1] >= '1' && lower[1] <= '6'
+}
+
+func wafIsHexOrDigitDash(s string) bool {
+	hasDigit := false
+	hexCount := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+			hasDigit = true
+			hexCount++
+		case (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'):
+			hexCount++
+		case c == '-':
+		default:
+			return false
+		}
+	}
+	return hexCount > 0 && (hasDigit || hexCount >= 16)
+}
+
+func wafIsDynamicBlockToken(s string) bool {
+	if len(s) > 24 {
+		return true
+	}
+	allHex := len(s) >= 16
+	for _, r := range s {
+		if stdunicode.IsDigit(r) {
+			return true
+		}
+		if allHex && !((r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			allHex = false
+		}
+	}
+	return allHex
+}
+
+func wafResolvedLocation(reqURL string, res RawHTTPResult) (string, bool) {
+	if res.StatusCode < 300 || res.StatusCode > 399 {
+		return "", false
+	}
+	loc, ok := wafHeaderValue(res.Headers, "Location")
+	if !ok {
+		return "", false
+	}
+	loc = strings.TrimSpace(loc)
+	if loc == "" {
+		return "", false
+	}
+	base, err := url.Parse(strings.TrimSpace(reqURL))
+	if err != nil {
+		return loc, true
+	}
+	to, err := base.Parse(loc)
+	if err != nil {
+		return loc, true
+	}
+	to.Scheme = strings.ToLower(to.Scheme)
+	to.Host = strings.ToLower(to.Host)
+	if (to.Scheme == "http" && to.Port() == "80") || (to.Scheme == "https" && to.Port() == "443") {
+		host := to.Hostname()
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		to.Host = host
+	}
+	if (to.Scheme == "http" || to.Scheme == "https") && to.Path == "" {
+		to.Path = "/"
+	}
+	return to.String(), true
+}
+
 // wafBotCheckpoint reports a bot check that answered instead of the application.
-// Its headers count under any status: AWS WAF sends a challenge with 202 and a
-// CAPTCHA with 405.
+// Both mitigation headers and explicit checkpoint body markers count under any
+// status: AWS WAF sends a challenge with 202 and a CAPTCHA with 405, and a
+// proxy or edge can serve a body-only checkpoint with 200.
 func wafBotCheckpoint(r RawHTTPResult) (egress.BotCheckpoint, bool) {
 	h := http.Header{}
 	for _, x := range r.Headers {
 		h.Add(strings.TrimSpace(x.Name), x.Value)
 	}
-	if c, ok := egress.DetectBotCheckpoint(http.StatusForbidden, h, ""); ok {
+	if c, ok := egress.DetectBotCheckpoint(http.StatusForbidden, h, string(wireBodyForShape(r))); ok {
 		return c, true
 	}
 	if strings.EqualFold(strings.TrimSpace(h.Get("X-Amzn-Waf-Action")), "captcha") {
 		return egress.BotCheckpoint{Provider: "aws-waf", Reason: "x-amzn-waf-action"}, true
 	}
-	return egress.DetectBotCheckpoint(r.StatusCode, h, string(wireBodyForShape(r)))
+	return egress.BotCheckpoint{}, false
 }
 
 // wafTurnstile reports a page that holds a Cloudflare Turnstile check.

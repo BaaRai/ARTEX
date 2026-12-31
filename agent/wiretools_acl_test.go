@@ -151,3 +151,85 @@ func TestACLVariantsCountTheLoginsOfTheBaselineURL(t *testing.T) {
 		t.Errorf("%d requests, %v %s", hits.Load(), err, res.Flatten())
 	}
 }
+
+// A single rewrite variant that retains the blocked POST login body makes two
+// login-bearing requests total (the blocked probe plus the rewrite) and must
+// only reserve the rewrite once so it stays within the two-login limit.
+func TestACLRewriteVariantReservesLoginOnce(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch {
+		case r.RequestURI == "/" && r.Header.Get("X-Original-URL") == "/admin":
+			_, _ = io.WriteString(w, "<html><table><tr><td>alice</td></tr></table></html>")
+		case r.RequestURI == "/admin":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		default:
+			_, _ = io.WriteString(w, "<html><h1>home</h1></html>")
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	openGuarded := func() *traffic.Traffic {
+		tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tr.Close() })
+		tr.SetTaskLogins(func(int64) ([]traffic.TaskLogin, error) {
+			return []traffic.TaskLogin{{Username: "alice", Password: "right", Predefined: true}}, nil
+		})
+		return tr
+	}
+
+	makeInput := func(variants ...string) json.RawMessage {
+		raw, err := json.Marshal(map[string]any{
+			"waf_differential": map[string]any{
+				"benign_baseline": map[string]any{
+					"method": "GET",
+					"url":    srv.URL + "/",
+				},
+				"blocked_probe": map[string]any{
+					"method": "POST",
+					"url":    srv.URL + "/admin",
+					"headers": []map[string]string{
+						{"name": "Content-Type", "value": "application/x-www-form-urlencoded"},
+					},
+					"body": "user=alice&password=guess",
+				},
+				"variants": variants,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(
+		wireTestContext("7", []string{"127.0.0.0/8"}, openGuarded()),
+		makeInput(wire.ACLOriginalURL),
+		&actool.ToolContext{},
+	)
+	if err != nil || res.IsError {
+		t.Fatalf("two-login rewrite call failed: err=%v res=%s", err, res.Flatten())
+	}
+	var out aclOutput
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(out.BypassCandidates, []string{wire.ACLOriginalURL}) || hits.Load() != 3 {
+		t.Errorf("candidates=%v hits=%d, want [%s] and 3", out.BypassCandidates, hits.Load(), wire.ACLOriginalURL)
+	}
+
+	hits.Store(0)
+	res, err = NewToolSet(nil, "worker").rawHTTPTool().Call(
+		wireTestContext("7", []string{"127.0.0.0/8"}, openGuarded()),
+		makeInput(wire.ACLOriginalURL, wire.ACLRewriteURL),
+		&actool.ToolContext{},
+	)
+	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "3 logins at once for the predefined account alice") || hits.Load() != 0 {
+		t.Errorf("three-login rewrite call: hits=%d err=%v res=%s", hits.Load(), err, res.Flatten())
+	}
+}

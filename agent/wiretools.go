@@ -997,9 +997,10 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 			}
 		}
 		probe.Variants = append(probe.Variants, c.Variant)
-		planned = append(planned, blocked)
 		if c.Request.URL == baseline.URL && baseline.URL != blocked.URL {
 			planned = append(planned, c.Request)
+		} else {
+			planned = append(planned, blocked)
 		}
 	}
 	if len(probe.Variants) == 0 {

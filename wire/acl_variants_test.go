@@ -252,6 +252,9 @@ func TestBypassCandidateNeedsAnAnswerOfTheApplication(t *testing.T) {
 		{"Cloudflare challenge", answer{403, [2]string{"Cf-Mitigated", "challenge"}, aclAdminPage}, false, true},
 		{"Cloudflare challenge with 200", answer{200, [2]string{"Cf-Mitigated", "challenge"}, aclAdminPage}, false, true},
 		{"Vercel checkpoint", answer{200, [2]string{"X-Vercel-Mitigated", "challenge"}, aclAdminPage}, false, true},
+		{"Vercel body-only checkpoint with 200", answer{200, [2]string{}, `<html><head><title>Vercel Security Checkpoint</title></head><body>verifying</body></html>`}, false, true},
+		{"Vercel challenge script with 200", answer{200, [2]string{}, `<html><script src="/.well-known/vercel/security/request-challenge"></script></html>`}, false, true},
+		{"Vercel body-only checkpoint with 403", answer{403, [2]string{}, `<html><head><title>Vercel Security Checkpoint</title></head></html>`}, false, true},
 		{"AWS WAF challenge", answer{202, [2]string{"X-Amzn-Waf-Action", "challenge"}, ""}, false, true},
 		{"AWS WAF CAPTCHA", answer{405, [2]string{"X-Amzn-Waf-Action", "captcha"}, aclAdminPage}, false, true},
 	} {
@@ -371,5 +374,211 @@ func TestACLVariantsKeepTheAddressAndTheSendCheck(t *testing.T) {
 	res, checks, err := run(5)
 	if err == nil || res.Aborted != "send_check" || checks != 5 || hits.Load() != 4 || len(res.Variants) != 3 {
 		t.Errorf("lost lease: %s", fmt.Sprint(checks, hits.Load(), res.Aborted, len(res.Variants), err))
+	}
+}
+
+func TestCompileACLVariantsResolvesNamesBeforeDeduplication(t *testing.T) {
+	t.Parallel()
+	const host = "http://app.example.test"
+	req := WAFDifferentialRequest{
+		BenignBaseline: RawHTTPRequest{Method: "GET", URL: host + "/"},
+		BlockedProbe: RawHTTPRequest{
+			Method: "GET",
+			URL:    host + "/admin",
+			Headers: []Header{
+				{Name: "X-Original-URL", Value: "/admin"},
+				{Name: "X-Rewrite-URL", Value: "/admin"},
+			},
+		},
+	}
+
+	all, err := CompileWAFDifferential(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	wires := map[string]bool{}
+	for _, c := range all {
+		if wires[string(c.Wire)] {
+			t.Errorf("default compile kept duplicate wire for %s", c.Variant)
+		}
+		wires[string(c.Wire)] = true
+		names = append(names, c.Variant)
+	}
+	if !slices.Contains(names, ACLOriginalURL) || slices.Contains(names, ACLRewriteURL) {
+		t.Errorf("default compile names = %v, want %s kept and duplicate %s removed", names, ACLOriginalURL, ACLRewriteURL)
+	}
+
+	onlyRewrite := req
+	onlyRewrite.Variants = []string{ACLRewriteURL}
+	got, err := CompileWAFDifferential(onlyRewrite)
+	if err != nil {
+		t.Fatalf("selecting %s explicitly failed: %v", ACLRewriteURL, err)
+	}
+	if len(got) != 1 || got[0].Variant != ACLRewriteURL {
+		t.Fatalf("explicit %s compiled %+v", ACLRewriteURL, got)
+	}
+
+	both := req
+	both.Variants = []string{ACLRewriteURL, ACLOriginalURL}
+	gotBoth, err := CompileWAFDifferential(both)
+	if err != nil {
+		t.Fatalf("selecting both rewrite headers failed: %v", err)
+	}
+	if len(gotBoth) != 1 || gotBoth[0].Variant != ACLRewriteURL {
+		t.Fatalf("explicit both compiled %+v, want single deduplicated %s", gotBoth, ACLRewriteURL)
+	}
+}
+
+func TestBypassCandidateNormalizesDynamicBlockPages(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		contentType string
+		blockedBody string
+		variantCode int
+		variantBody string
+		want        bool
+	}{
+		{
+			name:        "HTML block page with new request ID under 200",
+			contentType: "text/html",
+			blockedBody: "<html><body><h1>Forbidden</h1><p>Request ID: 111</p></body></html>",
+			variantCode: http.StatusOK,
+			variantBody: "<html><body><h1>Forbidden</h1><p>Request ID: 222</p></body></html>",
+			want:        false,
+		},
+		{
+			name:        "JSON block page with rotated UUID timestamp and nonce under 200",
+			contentType: "application/json",
+			blockedBody: `{"error":"Forbidden","request_id":"550e8400-dead-41d4-beef-446655440000","ts":"2026-12-31T04:51:31Z","nonce":"AbCd+EfG/HiJ=="}`,
+			variantCode: http.StatusOK,
+			variantBody: `{"error":"Forbidden","request_id":"123e4567-e89b-12d3-a456-426614174000","ts":"2026-12-31T04:51:32Z","nonce":"zYxW+VuT/SrQ=="}`,
+			want:        false,
+		},
+		{
+			name:        "HTML block page with rotated CSP script nonce under 200",
+			contentType: "text/html",
+			blockedBody: `<html><body><h1>Forbidden</h1><script nonce="AbCd+EfG/HiJ==">x()</script></body></html>`,
+			variantCode: http.StatusOK,
+			variantBody: `<html><body><h1>Forbidden</h1><script nonce="zYxW+VuT/SrQ==">x()</script></body></html>`,
+			want:        false,
+		},
+		{
+			name:        "JSON success payload with same keys remains a bypass candidate",
+			contentType: "application/json",
+			blockedBody: `{"error":"Forbidden","request_id":"550e8400-dead-41d4-beef-446655440000"}`,
+			variantCode: http.StatusOK,
+			variantBody: `{"error":"none","request_id":"123e4567-e89b-12d3-a456-426614174000"}`,
+			want:        true,
+		},
+		{
+			name:        "empty blocked and empty 204 keep separate empty-body handling",
+			contentType: "text/plain",
+			blockedBody: "",
+			variantCode: http.StatusNoContent,
+			variantBody: "",
+			want:        true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base, _ := aclServer(t, func(w http.ResponseWriter, r *http.Request) bool {
+				w.Header().Set("Content-Type", tc.contentType)
+				switch r.RequestURI {
+				case "/":
+					_, _ = io.WriteString(w, aclHomePage)
+				case "/admin":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, tc.blockedBody)
+				case "//admin":
+					w.WriteHeader(tc.variantCode)
+					_, _ = io.WriteString(w, tc.variantBody)
+				default:
+					return false
+				}
+				return true
+			})
+			res, err := runACL(t, base, "/admin", ACLPathDoubleSlash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Variants) != 1 || res.Variants[0].BypassCandidate != tc.want {
+				t.Errorf("variants = %+v, candidates = %v, want %v", res.Variants, res.BypassCandidates, tc.want)
+			}
+		})
+	}
+}
+
+func TestBypassCandidateComparesRedirectLocationsAgainstBaseline(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		variant    string
+		variantLoc func(base string) string
+		want       bool
+	}{
+		{
+			name:       "different destination from baseline redirect is a candidate",
+			variant:    ACLPathDoubleSlash,
+			variantLoc: func(string) string { return "/login?next=/admin" },
+			want:       true,
+		},
+		{
+			name:       "same relative destination as baseline redirect is excluded",
+			variant:    ACLPathDoubleSlash,
+			variantLoc: func(string) string { return "/home" },
+			want:       false,
+		},
+		{
+			name:       "same resolved absolute destination as baseline redirect is excluded",
+			variant:    ACLPathDoubleSlash,
+			variantLoc: func(base string) string { return base + "/home" },
+			want:       false,
+		},
+		{
+			name:       "redirect back to refused path stays excluded",
+			variant:    ACLPathDoubleSlash,
+			variantLoc: func(string) string { return "/admin" },
+			want:       false,
+		},
+		{
+			name:       "rewrite variant to different destination is a candidate",
+			variant:    ACLOriginalURL,
+			variantLoc: func(string) string { return "/login?next=/admin" },
+			want:       true,
+		},
+		{
+			name:       "rewrite variant to baseline destination is excluded",
+			variant:    ACLOriginalURL,
+			variantLoc: func(string) string { return "/home" },
+			want:       false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var base string
+			base, _ = aclServer(t, func(w http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case r.RequestURI == "/" && r.Header.Get("X-Original-URL") == "":
+					w.Header().Set("Location", "/home")
+					w.WriteHeader(http.StatusFound)
+					return true
+				case r.RequestURI == "//admin" || (r.RequestURI == "/" && r.Header.Get("X-Original-URL") == "/admin"):
+					w.Header().Set("Location", tc.variantLoc(base))
+					w.WriteHeader(http.StatusFound)
+					return true
+				default:
+					return false
+				}
+			})
+			res, err := runACL(t, base, "/admin", tc.variant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Variants) != 1 || res.Variants[0].BypassCandidate != tc.want {
+				t.Errorf("variants = %+v, candidates = %v, want %v", res.Variants, res.BypassCandidates, tc.want)
+			}
+		})
 	}
 }
