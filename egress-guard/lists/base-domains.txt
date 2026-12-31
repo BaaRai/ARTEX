@@ -6,6 +6,16 @@ api.deepseek.com
 api.anthropic.com
 api.openai.com
 
+# --- Intel sources used by the freshness gate (阶段 0-2) ---
+cwe.mitre.org
+attack.mitre.org
+www.cisa.gov
+cisa.gov
+owasp.org
+raw.owasp.org
+services.nvd.nist.gov
+api.osv.dev
+
 # --- Passive recon sources seen in past runs ---
 crt.sh
 rapiddns.io
@@ -16,8 +26,6 @@ web.archive.org
 archive.org
 otx.alienvault.com
 urlscan.io
-services.nvd.nist.gov
-api.osv.dev
 
 # --- Public code / advisories (downloads are still gated by the [hardening] approval rules) ---
 github.com

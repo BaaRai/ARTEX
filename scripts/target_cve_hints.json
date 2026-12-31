@@ -1,0 +1,215 @@
+{
+  "generated_at": "2026-12-31",
+  "kev": {
+    "catalogVersion": "2026.12.30",
+    "dateReleased": "2026-12-30T15:51:05.4745Z",
+    "count": 1882
+  },
+  "attack_pack": {
+    "generated_at": "2026-12-31",
+    "entries": 706
+  },
+  "targets": [
+    {
+      "target": "192.168.0.0/24",
+      "focus": "LAN sweep continuation: gateway/router, PAN-OS panel, mongod, Windows hosts (.23/.78), Decepticon platform",
+      "known_surface": "admin creds on gateway, anonymous write on :3000, mongod 27017 relay, PAN-OS vhost"
+    }
+  ],
+  "hints": [
+    {
+      "cveID": "CVE-2026-50751",
+      "vendorProduct": "Check Point Security Gateway",
+      "name": "Check Point Security Gateway Improper Authentication Vulnerability",
+      "dateAdded": "2026-06-08",
+      "requiredAction": "Apply mitigations per vendor instructions, follow applicable BOD 22-01 guidance for cloud services, or discontinue use of the product if mitigations are unavailable.",
+      "score": 4.25,
+      "evidence_overlap": [
+        "authentication",
+        "check",
+        "gateway",
+        "point",
+        "security"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2020-5902",
+      "vendorProduct": "F5 BIG-IP",
+      "name": "F5 BIG-IP Traffic Management User Interface (TMUI) Remote Code Execution Vulnerability",
+      "dateAdded": "2021-11-03",
+      "requiredAction": "Apply updates per vendor instructions.",
+      "score": 4.1,
+      "evidence_overlap": [
+        "execution",
+        "interface",
+        "management",
+        "remote",
+        "traffic"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2025-61884",
+      "vendorProduct": "Oracle E-Business Suite",
+      "name": "Oracle E-Business Suite Server-Side Request Forgery (SSRF) Vulnerability",
+      "dateAdded": "2025-10-20",
+      "requiredAction": "Apply mitigations per vendor instructions, follow applicable BOD 22-01 guidance for cloud services, or discontinue use of the product if mitigations are unavailable.",
+      "score": 3.85,
+      "evidence_overlap": [
+        "business",
+        "oracle",
+        "request",
+        "side",
+        "ssrf"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2026-20131",
+      "vendorProduct": "Cisco Secure Firewall Management Center (FMC)",
+      "name": "Cisco Secure Firewall Management Center (FMC) Software and Cisco Security Cloud Control (SCC) Firewall Management Deserialization of Untrusted Data Vulnerability",
+      "dateAdded": "2026-03-19",
+      "requiredAction": "Apply mitigations per vendor instructions, follow applicable BOD 22-01 guidance for cloud services, or discontinue use of the product if mitigations are unavailable.",
+      "score": 3.85,
+      "evidence_overlap": [
+        "control",
+        "data",
+        "management",
+        "secure",
+        "security"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2020-0688",
+      "vendorProduct": "Microsoft Exchange Server",
+      "name": "Microsoft Exchange Server Validation Key Remote Code Execution Vulnerability",
+      "dateAdded": "2021-11-03",
+      "requiredAction": "Apply updates per vendor instructions.",
+      "score": 3.6,
+      "evidence_overlap": [
+        "exchange",
+        "execution",
+        "microsoft",
+        "remote",
+        "validation"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2022-22954",
+      "vendorProduct": "VMware Workspace ONE Access and Identity Manager",
+      "name": "VMware Workspace ONE Access and Identity Manager Server-Side Template Injection Vulnerability",
+      "dateAdded": "2022-04-14",
+      "requiredAction": "Apply updates per vendor instructions.",
+      "score": 3.6,
+      "evidence_overlap": [
+        "access",
+        "identity",
+        "injection",
+        "side",
+        "workspace"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2018-19949",
+      "vendorProduct": "QNAP Network Attached Storage (NAS)",
+      "name": "QNAP NAS File Station Command Injection Vulnerability",
+      "dateAdded": "2022-05-24",
+      "requiredAction": "Apply updates per vendor instructions.",
+      "score": 3.6,
+      "evidence_overlap": [
+        "attached",
+        "command",
+        "file",
+        "injection",
+        "network"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2023-27532",
+      "vendorProduct": "Veeam Backup & Replication",
+      "name": "Veeam Backup & Replication Cloud Connect Missing Authentication for Critical Function Vulnerability",
+      "dateAdded": "2023-08-22",
+      "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+      "score": 3.6,
+      "evidence_overlap": [
+        "authentication",
+        "backup",
+        "connect",
+        "function",
+        "missing"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2024-21893",
+      "vendorProduct": "Ivanti Connect Secure, Policy Secure, and Neurons",
+      "name": "Ivanti Connect Secure, Policy Secure, and Neurons Server-Side Request Forgery (SSRF) Vulnerability",
+      "dateAdded": "2024-01-31",
+      "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+      "score": 3.6,
+      "evidence_overlap": [
+        "connect",
+        "request",
+        "secure",
+        "side",
+        "ssrf"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2025-29824",
+      "vendorProduct": "Microsoft Windows",
+      "name": "Microsoft Windows Common Log File System (CLFS) Driver Use-After-Free Vulnerability",
+      "dateAdded": "2025-04-08",
+      "requiredAction": "Apply mitigations per vendor instructions, follow applicable BOD 22-01 guidance for cloud services, or discontinue use of the product if mitigations are unavailable.",
+      "score": 3.35,
+      "evidence_overlap": [
+        "after",
+        "driver",
+        "file",
+        "microsoft"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2026-23760",
+      "vendorProduct": "SmarterTools SmarterMail",
+      "name": "SmarterTools SmarterMail Authentication Bypass Using an Alternate Path or Channel Vulnerability",
+      "dateAdded": "2026-01-26",
+      "requiredAction": "Apply mitigations per vendor instructions, follow applicable BOD 22-01 guidance for cloud services, or discontinue use of the product if mitigations are unavailable.",
+      "score": 3.35,
+      "evidence_overlap": [
+        "alternate",
+        "authentication",
+        "channel",
+        "path"
+      ],
+      "target": "192.168.0.0/24"
+    },
+    {
+      "cveID": "CVE-2026-1731",
+      "vendorProduct": "BeyondTrust Remote Support (RS) and Privileged Remote Access (PRA)",
+      "name": "BeyondTrust Remote Support (RS) and Privileged Remote Access (PRA) OS Command Injection Vulnerability",
+      "dateAdded": "2026-02-13",
+      "requiredAction": "Apply mitigations per vendor instructions, follow applicable BOD 22-01 guidance for cloud services, or discontinue use of the product if mitigations are unavailable.",
+      "score": 3.35,
+      "evidence_overlap": [
+        "access",
+        "command",
+        "injection",
+        "remote"
+      ],
+      "target": "192.168.0.0/24"
+    }
+  ],
+  "policy": {
+    "max_per_target": 12,
+    "max_total": 40,
+    "ranking": "KEV membership + vendor/product token overlap with ARTEX findings/assets + KEV recency"
+  }
+}
