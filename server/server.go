@@ -2448,7 +2448,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	guard := newModelURLGuard(s)
 	var proxyURL *url.URL
 	if p := strings.TrimSpace(cfg.Proxy); p != "" {
-		if proxyURL, err = guard.validateURL(r.Context(), p, "proxy"); err != nil {
+		if proxyURL, err = guard.validateProxy(r.Context(), p, modelEndpoint(cfg)); err != nil {
 			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

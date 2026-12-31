@@ -3331,7 +3331,9 @@ function mockSettings(patch?: Record<string, unknown>): unknown {
       .trim()
       .startsWith("__masked__");
   if (patch && "global_proxy" in patch && !masked(patch.global_proxy)) {
-    mockGlobalProxySet = String(patch.global_proxy ?? "").trim() !== "";
+    const proxy = String(patch.global_proxy ?? "").trim() !== "";
+    if (proxy) mockRefuseUnderLockdown();
+    mockGlobalProxySet = proxy;
     for (const x of mockPool) x.active = false;
     if (mockGlobalProxySet) mockEndVPN();
   }
@@ -3403,6 +3405,7 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
   }
   if (seg[2] === "activate" && m === "POST") {
     if (!e.enabled) throw new Error("a disabled proxy pool entry cannot be activated");
+    mockRefuseUnderLockdown();
     for (const x of mockPool) x.active = x === e;
     mockGlobalProxySet = true;
     mockEndVPN();
@@ -3441,6 +3444,10 @@ const mockVPNProfiles: VPNProfile[] = [
 }));
 const mockVPNOptions: VPNOptions = { kill_switch: true, lockdown: false, llm: false, services: false };
 let mockVPNSince: number | null = null; // when the tunnel is or will be up, null before the first request
+
+function mockRefuseUnderLockdown() {
+  if (mockVPNOptions.lockdown) throw new ApiError("Lockdown is on: turn it off before you use a proxy.", 409);
+}
 
 function mockEndVPN() {
   for (const p of mockVPNProfiles) p.active = false;

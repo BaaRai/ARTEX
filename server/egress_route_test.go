@@ -128,6 +128,41 @@ func TestModelClientsThroughVPN(t *testing.T) {
 	}
 }
 
+// A model server of the user's own network is always reached directly, and so is
+// the proxy in front of it.
+func TestProxyOfALocalModelStaysOffTheVPN(t *testing.T) {
+	t.Setenv(LLMPrivateEndpointsEnv, "10.0.0.9:11434")
+	routetest.LocalHost(t, "proxy.example", publicIP)
+	vpn := routetest.Start(t)
+	vpn.Use(true, true)
+	var dialed []string
+	s := &Server{modelDialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return nil, io.ErrUnexpectedEOF
+	}}
+	const proxy = "http://proxy.example:3128"
+	own, _ := url.Parse(proxy)
+	guard := newModelURLGuard(s)
+	client := &http.Client{Transport: &guardedModelTransport{guard: guard, base: s.modelTransport(guard, own), proxy: proxy, checkURL: true}}
+	if _, err := client.Get("http://10.0.0.9:11434/v1"); err == nil {
+		t.Error("connected")
+	}
+	if !slices.Equal(dialed, []string{"proxy.example:3128"}) {
+		t.Errorf("dialled %q, want the proxy", dialed)
+	}
+	if err := s.checkModelRoute(context.Background(), agent.Config{BaseURL: "http://10.0.0.9:11434/v1", Proxy: proxy}); err != nil {
+		t.Errorf("saving: %v", err)
+	}
+	// An endpoint at the address of the proxy must not take its way around the VPN.
+	if _, err := (&http.Client{Transport: s.modelTransport(guard, own)}).Get(proxy + "/v1"); err == nil || len(dialed) != 1 {
+		t.Errorf("got %v, dialled %q", err, dialed)
+	}
+	expectVPN(t, vpn)
+	if got := vpn.Lookups(); len(got) != 0 {
+		t.Errorf("the DNS of the VPN was asked for %q", got)
+	}
+}
+
 func TestHTTPToolUsesVPN(t *testing.T) {
 	local := routetest.LocalDNS(t)
 	vpn := routetest.Start(t)

@@ -2909,6 +2909,26 @@ func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr,
 	return egressroute.LookupLLM(ctx, "ip", host)
 }
 
+type directProxyKey struct{}
+
+// validateProxy is validateURL for the own proxy of a model whose endpoint is
+// endpointURL. An endpoint that does not use the VPN keeps its proxy, which is then
+// reached and looked up directly too.
+func (g *modelURLGuard) validateProxy(ctx context.Context, rawProxy, endpointURL string) (*url.URL, error) {
+	if u, err := url.Parse(strings.TrimSpace(endpointURL)); err == nil && u.Host != "" && !egressroute.LLMThroughVPN(u.Hostname()) {
+		ctx = context.WithValue(ctx, directProxyKey{}, true)
+	}
+	return g.validateURL(ctx, rawProxy, "proxy")
+}
+
+// modelEndpoint is the base URL of cfg, with the default of Ollama.
+func modelEndpoint(cfg agent.Config) string {
+	if isDefaultOllama(cfg) {
+		return agent.DefaultOllamaBaseURL
+	}
+	return cfg.BaseURL
+}
+
 // lookupTargetIPs is lookupModelIPs for a host that is reached like a target.
 func (s *Server) lookupTargetIPs(ctx context.Context, host string) ([]netip.Addr, error) {
 	if s != nil && s.modelLookupIP != nil {
@@ -3021,6 +3041,10 @@ func (g *modelURLGuard) validateModelURL(ctx context.Context, rawURL, role strin
 	lookup := g.s.lookupModelIPs
 	if g.targetRoute {
 		lookup = g.s.lookupTargetIPs
+	} else if ctx.Value(directProxyKey{}) != nil && (g.s == nil || g.s.modelLookupIP == nil) {
+		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
 	}
 	addrs, err := lookup(ctx, normHost)
 	if err != nil || len(addrs) == 0 {
@@ -3095,11 +3119,21 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 	if proxyURL != nil {
 		own = http.ProxyURL(proxyURL)
 	}
+	hostPort := func(u *url.URL) string {
+		port, _ := urlEffectivePort(u)
+		return net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
+	}
 	transport.Proxy = func(r *http.Request) (*url.URL, error) {
-		if own == nil || egressroute.LLMThroughVPN(r.URL.Hostname()) {
-			return nil, nil // DialLLM below uses the VPN itself
+		switch {
+		case own == nil:
+			return nil, nil
+		case !egressroute.LLMThroughVPN(r.URL.Hostname()):
+			return own(r)
+		case strings.EqualFold(hostPort(r.URL), hostPort(proxyURL)):
+			// The dialer below could not tell the endpoint from the proxy.
+			return nil, &modelURLRefusalError{msg: "the endpoint and the proxy have the same address"}
 		}
-		return own(r)
+		return nil, nil // DialLLM below uses the VPN itself
 	}
 	if s.modelRootCAs != nil {
 		if transport.TLSClientConfig == nil {
@@ -3110,15 +3144,17 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		transport.TLSClientConfig.RootCAs = s.modelRootCAs
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}
-	transport.DialContext = egressroute.DialLLM(dialer)
+	viaVPN, around := egressroute.DialLLM(dialer), egressroute.TrackLLM(dialer.DialContext)
 	if s.modelDialContext != nil { // the test hook stands for the network, not for the VPN
-		viaVPN, around := transport.DialContext, egressroute.TrackLLM(s.modelDialContext)
-		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if host, _, err := net.SplitHostPort(addr); err == nil && egressroute.LLMThroughVPN(host) {
-				return viaVPN(ctx, network, addr)
-			}
+		around = egressroute.TrackLLM(s.modelDialContext)
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		// Only endpoints that do not use the VPN have the own proxy.
+		if err != nil || !egressroute.LLMThroughVPN(host) || proxyURL != nil && strings.EqualFold(addr, hostPort(proxyURL)) {
 			return around(ctx, network, addr)
 		}
+		return viaVPN(ctx, network, addr)
 	}
 	agent.ApplyLLMTransportTimeouts(transport)
 	return transport
@@ -3137,7 +3173,7 @@ func isDefaultOllama(cfg agent.Config) bool {
 func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
 	guard := newModelURLGuard(s)
 	if p := strings.TrimSpace(cfg.Proxy); p != "" {
-		if _, err := guard.validateURL(ctx, p, "proxy"); err != nil {
+		if _, err := guard.validateProxy(ctx, p, modelEndpoint(cfg)); err != nil {
 			return err
 		}
 	}
@@ -3191,7 +3227,7 @@ func (t *guardedModelTransport) RoundTrip(req *http.Request) (*http.Response, er
 		return nil, err
 	}
 	if t.proxy != "" && !egressroute.LLMThroughVPN(req.URL.Hostname()) {
-		if _, err := t.guard.validateURL(req.Context(), t.proxy, "proxy"); err != nil {
+		if _, err := t.guard.validateProxy(req.Context(), t.proxy, req.URL.String()); err != nil {
 			return refuse(err)
 		}
 	}
@@ -3362,7 +3398,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var proxyURL *url.URL
 	if p := strings.TrimSpace(req.Proxy); p != "" {
 		var err error
-		proxyURL, err = guard.validateURL(r.Context(), p, "proxy")
+		proxyURL, err = guard.validateProxy(r.Context(), p, candidates[0].url)
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 			return
