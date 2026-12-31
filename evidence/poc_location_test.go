@@ -35,10 +35,13 @@ func TestPoCLocationWithTokenVerdict(t *testing.T) {
 		{"//evil.example/cb?token=4f9a1c", "//evil.example/cb"},
 		{`/\evil.example/cb?token=4f9a1c`, `/\evil.example/cb`},
 		{"https://evil.example/cb#access_token=4f9a1c", "https://evil.example/cb"},
-		// Credentials are never stored, so only the status is left to compare.
+		// Credentials are not stored, so only the status is left to compare.
 		{"https://app.example@evil.example/cb?token=4f9a1c", ""},
 		{`/\user:pw@evil.example/cb?token=4f9a1c`, ""},
 		{"https:/user:pw@evil.example/cb?token=4f9a1c", ""},
+		{`/\user:pw@evil.example/cb`, ""},
+		{"/reset/%67hp_aaaaaaaaaaaaaaaaaaaa?token=4f9a1c", ""},
+		{"/alice@evil.example?token=4f9a1c", "/alice@evil.example"},
 		{"https://evil.example/@user?token=4f9a1c", "https://evil.example/@user"},
 	} {
 		t.Run(tc.loc, func(t *testing.T) {
@@ -62,26 +65,33 @@ func TestPoCLocationWithTokenVerdict(t *testing.T) {
 	}
 }
 
-func TestReproPythonLocationOutsideASCII(t *testing.T) {
+func TestReproPythonComparesLocationAsSent(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 is not installed")
 	}
-	const recorded = "https://evil.example/café?token=4f9a1c"
-	script := filepath.Join(t.TempDir(), "repro.py")
-	if err := os.WriteFile(script, []byte(RenderReproPython(locationBundle(t, recorded))), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for loc, want := range map[string]int{recorded: 0, "/login": 1} {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Location", loc)
-			w.WriteHeader(http.StatusFound)
-		}))
-		cmd := exec.Command(python, script, "--base-url", ts.URL)
-		out, _ := cmd.CombinedOutput()
-		ts.Close()
-		if got := cmd.ProcessState.ExitCode(); got != want {
-			t.Errorf("Location %q: exit code %d, want %d\n%s", loc, got, want, out)
+	var location string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer ts.Close()
+	for _, tc := range []struct{ recorded, unchanged string }{
+		{"https://evil.example/café?token=4f9a1c", "https://evil.example/café?token=4f9a1c"},
+		// A redirect to the target itself follows --base-url.
+		{"HTTPS://App.example/cb?token=4f9a1c", ts.URL + "/cb?token=4f9a1c"},
+	} {
+		script := filepath.Join(t.TempDir(), "repro.py")
+		if err := os.WriteFile(script, []byte(RenderReproPython(locationBundle(t, tc.recorded))), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for loc, want := range map[string]int{tc.unchanged: 0, "/login": 1} {
+			location = loc
+			cmd := exec.Command(python, script, "--base-url", ts.URL)
+			out, _ := cmd.CombinedOutput()
+			if got := cmd.ProcessState.ExitCode(); got != want {
+				t.Errorf("recorded %q, now %q: exit code %d, want %d\n%s", tc.recorded, loc, got, want, out)
+			}
 		}
 	}
 }

@@ -1178,8 +1178,10 @@ def resolve_target(step, base_url):
 def remap_expected_location(exp_loc, orig_origin, override_origin):
     if not exp_loc or not override_origin or not orig_origin:
         return exp_loc
-    if exp_loc == orig_origin or exp_loc.startswith(orig_origin + "/"):
-        return override_origin + exp_loc[len(orig_origin):]
+    # The prefix is spelled as the server sent it, such as HTTPS://App.example/cb
+    n = len(orig_origin)
+    if exp_loc[:n].lower() == orig_origin.lower() and exp_loc[n:n + 1] in ("", "/"):
+        return override_origin + exp_loc[n:]
     return exp_loc
 
 
@@ -3975,12 +3977,15 @@ func buildAssertion(status int, ct string, respHeaders []rawHeader, respBody []b
 	return a
 }
 
-// reLocationUserInfo finds user info where a browser reads it but url.Parse does
-// not: /\user:pass@host, https:/user:pass@host, https:user:pass@host.
-var reLocationUserInfo = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*:)?[/\\]*[^/\\]*@`)
+// reLocationUserInfo also finds user info where a browser reads it but url.Parse
+// does not: /\user:pass@host, https:/user:pass@host, https:user:pass@host.
+var reLocationUserInfo = regexp.MustCompile(`(?i)^(?:https?:[/\\]*|[/\\]{2,})[^/\\?#]*@`)
 
 func sanitizeLocationAssertion(loc string) string {
 	// Never emit raw secrets inside Location assertions.
+	if reLocationUserInfo.MatchString(loc) {
+		return ""
+	}
 	sensitive := looksLikeSecretValue(loc)
 	u, err := url.Parse(loc)
 	if err != nil {
@@ -4003,7 +4008,7 @@ func sanitizeLocationAssertion(loc string) string {
 		if i := strings.IndexAny(loc, "?#"); i >= 0 {
 			loc = loc[:i]
 		}
-		if looksLikeSecretValue(loc) || reLocationUserInfo.MatchString(loc) {
+		if decoded, err := url.PathUnescape(loc); err != nil || looksLikeSecretValue(loc) || looksLikeSecretValue(decoded) {
 			return ""
 		}
 	}
