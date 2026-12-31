@@ -4,9 +4,14 @@ type Property = Record<string, unknown>;
 
 // A union parameter (such as an ID sent as integer or string) is an anyOf-only
 // object: Gemini rejects any other keyword beside anyOf, so its type and
-// description live in the branches.
+// description live in the branches. A property with a type of its own, or with a
+// branch that is not a typed object (a boolean schema, say), is not one of these.
 function branchesOf(p: Property | undefined): Property[] | undefined {
-  return Array.isArray(p?.anyOf) ? (p.anyOf as Property[]) : undefined;
+  if (!p || "type" in p || !Array.isArray(p.anyOf) || p.anyOf.length === 0) return undefined;
+  const branches = p.anyOf as (Property | boolean | null)[];
+  return branches.every((b) => typeof b === "object" && typeof b?.type === "string")
+    ? (branches as Property[])
+    : undefined;
 }
 
 function typeOf(p: Property | undefined): string {
