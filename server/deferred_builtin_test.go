@@ -29,7 +29,7 @@ func specialisedTools() []string {
 		"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 		"ingest_android_surface", "ingest_bbot", "ingest_scan_output", "ingest_source_surface",
 		"ingest_binary_surface",
-		"knowledge_lookup", "probe_body_contract", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow", "traffic_state_twin",
+		"knowledge_lookup", "param_mine", "probe_body_contract", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow", "traffic_state_twin",
 		"ingest_cloud_surface", "cloud_attack_paths",
 		"ingest_openapi_surface",
 		"ingest_ad_surface", "ad_attack_paths",
