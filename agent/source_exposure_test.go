@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -143,6 +145,7 @@ func TestSourceExposureLeavesOutWhatWasCut(t *testing.T) {
 }
 
 func TestExposedFileRanges(t *testing.T) {
+	t.Parallel()
 	x := &exposedFile{lines: 100}
 	for _, r := range []lineRange{{10, 20}, {40, 50}, {21, 25}, {5, 12}, {60, 500}, {-3, 1}, {101, 120}, {45, 46}} {
 		x.add(r)
@@ -190,6 +193,7 @@ func TestSourceExposureCountsACopyOnce(t *testing.T) {
 }
 
 func TestSourceExposureFromAnIngestedSurface(t *testing.T) {
+	t.Parallel()
 	e := newSourceExposure()
 	surf := &sourceintel.Surface{
 		Files:  []sourceintel.SourceFile{exposureFile("app.py", "a\nb\n"), exposureFile("skip.py", "c\n")},
@@ -214,6 +218,7 @@ func TestSourceExposureFromAnIngestedSurface(t *testing.T) {
 }
 
 func TestSourceExposureListIsBounded(t *testing.T) {
+	t.Parallel()
 	e := newSourceExposure()
 	surf := &sourceintel.Surface{Files: []sourceintel.SourceFile{exposureFile("app.py", strings.Repeat("a\n", 50))}}
 	for i := range 20 {
@@ -228,6 +233,7 @@ func TestSourceExposureListIsBounded(t *testing.T) {
 }
 
 func TestSourceExposureListOrder(t *testing.T) {
+	t.Parallel()
 	e := newSourceExposure()
 	e.noteSurface(7, &sourceintel.Surface{
 		Files: []sourceintel.SourceFile{exposureFile("b.py", "1\n2\n"), exposureFile("a.py", "1\n2\n3\n")},
@@ -242,6 +248,7 @@ func TestSourceExposureListOrder(t *testing.T) {
 }
 
 func TestSourceExposureLimits(t *testing.T) {
+	t.Parallel()
 	e := newSourceExposure()
 	surf := &sourceintel.Surface{}
 	for i := range maxExposureFiles + 1 {
@@ -352,6 +359,25 @@ func TestSourceExposureWithoutAMeasure(t *testing.T) {
 	got := sourceExposures.overview(task)
 	if got["lines_read"] != 2 || got["files_read"] != 1 || got["pct"] != nil || got["lines_total"] != nil || got["status"] == nil || got["note"] != sourceExposureNote {
 		t.Errorf("overview = %+v", got)
+	}
+}
+
+// A panic while the files are read ends the scan only: the next one can run.
+func TestSourceScanSurvivesAPanic(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "work", "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "work", "src", "a.py"), []byte("a = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newSourceExposure()
+	e.tasks = nil // the first write to it panics
+	scan := &exposureScan{running: true}
+	e.measure(1, base, filepath.Join(base, "work"), scan)
+	if scan.running || scan.ended.IsZero() || len(e.slot) != 0 {
+		t.Errorf("scan = %+v, %d slots taken", scan, len(e.slot))
 	}
 }
 

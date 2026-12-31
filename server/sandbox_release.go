@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -199,6 +200,13 @@ func (m *Manager) lockTaskSandbox(taskID string) func() {
 		}
 		m.sandboxLockMu.Unlock()
 	}
+}
+
+// releaseFinishedTask is the terminal hook. A task whose workers drained keeps its
+// exec context, so its Python sessions are closed here.
+func (s *Server) releaseFinishedTask(taskID string) {
+	agent.ClosePyExecSessions(taskID)
+	s.releaseFinishedTaskSandbox(taskID)
 }
 
 // releaseFinishedTaskSandbox asynchronously removes the worker, egress proxy,
@@ -447,6 +455,12 @@ func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) {
 	if err != nil {
 		log.Printf("[sandbox] reap task %s failed: %v", taskID, err)
 		return
+	}
+	// The sandbox lock still excludes revival of the deleted worker.
+	if s.m != nil {
+		if t, ok := s.m.Task(taskID); ok {
+			t.terminalStopPending.Store(false)
+		}
 	}
 	if token, pending := s.pendingReaps.Load(taskID); pending {
 		s.finishPendingReap(ctx, taskID, token)

@@ -151,6 +151,7 @@ func contractLabels(rows []*contractRow) string {
 }
 
 func TestProbeBodyContract(t *testing.T) {
+	t.Parallel()
 	const body = `{"email":"bob@example.test","age":30,"note":null}`
 	for _, c := range []struct {
 		name, path, body   string
@@ -214,6 +215,7 @@ func TestProbeBodyContract(t *testing.T) {
 // What an answer says is shown without the values that were sent, and a server
 // error and an accepted type stand out.
 func TestProbeBodyContractAnswers(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	var out contractOutput
 	s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -245,6 +247,7 @@ func TestProbeBodyContractAnswers(t *testing.T) {
 }
 
 func TestProbeBodyContractNested(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	var out contractOutput
 	s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -261,6 +264,7 @@ func TestProbeBodyContractNested(t *testing.T) {
 
 // Everything that is refused is refused before a request is sent.
 func TestProbeBodyContractRefuses(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	tool := NewToolSet(nil, "worker").probeBodyContractTool()
 	many := make([]string, contractMaxCandidates+1)
@@ -301,6 +305,7 @@ func TestProbeBodyContractRefuses(t *testing.T) {
 }
 
 func TestProbeBodyContractStops(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	tool := NewToolSet(nil, "worker").probeBodyContractTool()
 	var out contractOutput
@@ -323,6 +328,7 @@ func TestProbeBodyContractStops(t *testing.T) {
 
 // A credential in the body never comes back in the result, wherever it stands.
 func TestProbeBodyContractHidesSecrets(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	var out contractOutput
 	text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx, contractRequest(s, "/leaky",
@@ -339,6 +345,7 @@ func TestProbeBodyContractHidesSecrets(t *testing.T) {
 }
 
 func TestProbeBodyContractEdgeCases(t *testing.T) {
+	t.Parallel()
 	t.Run("echoed error field is not a refusal and type probe values are masked", func(t *testing.T) {
 		s := &probeShop{matrixRun: newMatrixRun(t)}
 		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -391,6 +398,51 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			contractRequest(s, "/bracket", `{"email":"a@b.test"}`, nil), &out)
 		if got := contractLabels(out.Fields); got != "email=REQUIRED" {
 			t.Fatalf("fields = %q, want email=REQUIRED\n%s", got, text)
+		}
+	})
+
+	t.Run("a candidate whose object was not tried is not ignored", func(t *testing.T) {
+		for _, c := range []struct {
+			drop   int
+			labels string
+		}{{0, "extra=IGNORED"}, {9, "extra=UNCLEAR"}, {8, ""}} {
+			s := &probeShop{matrixRun: newMatrixRun(t)}
+			var calls int
+			s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 2 baselines, 1 without the field, 4 controls, then the string and the object.
+				if calls++; calls == c.drop {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			t.Cleanup(s.srv.Close)
+			var out contractOutput
+			text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+				contractRequest(s, "/cut", `{"name":"alice"}`, map[string]any{"fields": []string{}, "candidates": []string{"extra"}}), &out)
+			if got := contractLabels(out.Candidates); got != c.labels {
+				t.Errorf("request %d fails: candidates = %q, want %q\n%s", c.drop, got, c.labels, text)
+			}
+		}
+	})
+
+	t.Run("an empty list in the answer shows a field that is read", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			body := `{"ok":true}`
+			if strings.Contains(string(raw), `"expand"`) {
+				body = `{"ok":true,"tags":[]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(s.srv.Close)
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/expand", `{"name":"alice"}`, map[string]any{"candidates": []string{"expand", "other"}}), &out)
+		if got := contractLabels(out.Candidates); got != "expand=RECOGNIZED other=IGNORED" {
+			t.Fatalf("candidates = %q\n%s", got, text)
 		}
 	})
 

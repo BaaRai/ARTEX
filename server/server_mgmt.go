@@ -135,6 +135,12 @@ func (b *bodyLimitWriter) Flush() {
 	}
 }
 
+// FlushError lets http.ResponseController report a failed flush. Without it the
+// controller stops at Flush above, which has no error to return.
+func (b *bodyLimitWriter) FlushError() error {
+	return http.NewResponseController(b.ResponseWriter).Flush()
+}
+
 func (b *bodyLimitWriter) Unwrap() http.ResponseWriter { return b.ResponseWriter }
 
 // limitRequestBody caps a non-multipart body at decodeMaxBytes and passes the
@@ -231,6 +237,13 @@ func (s *Server) abortTaskDelete(taskID string) {
 			// The request targeted a task that does not exist. Do not retain a
 			// synthetic pause entry after releasing its temporary delete barrier.
 			keepPaused = false
+		}
+	}
+	// An automatic hold can still be waiting for cleanup or its queue
+	// write. The running row alone cannot authorize lifting that barrier.
+	if !keepPaused && s.m != nil {
+		if task, ok := s.m.Task(taskID); ok {
+			keepPaused = task.localPauseIncomplete || task.pendingQueueMode != "" || task.mirroredStopCleanupOwed()
 		}
 	}
 	s.engine.AbortDelete(taskID, keepPaused)
@@ -976,6 +989,10 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 	}
 	agents, _ := json.Marshal(body.Agents)
 	if err := pg.UpdateTool(key, body.Description, body.Schema, agents, body.Enabled); err != nil {
+		if errors.Is(err, db.ErrInvalidToolSchema) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -1708,28 +1725,66 @@ const (
 	maxSkillTotalBytes = 100 << 20 // 100MB total uncompressed
 	maxSkillFileBytes  = 20 << 20  // 20MB per extracted file
 	maxSkillEntries    = 4000      // max files in the archive
+	maxSkillYAMLBytes  = 16 << 10  // frontmatter read as YAML: its parser compares every pair of keys
 )
 
 // skillNameFromFrontmatter extracts the `name:` value from a SKILL.md's YAML
 // frontmatter (the block between the first two `---` lines). "" if absent.
-func skillNameFromFrontmatter(md []byte) string {
-	lines := strings.Split(string(md), "\n")
-	inFM := false
-	for _, ln := range lines {
-		t := strings.TrimSpace(ln)
-		if t == "---" {
+// It fails when a field has a type the skill loader refuses: the loader would
+// silently drop the whole frontmatter, mcps included. It also fails when the
+// frontmatter is too long to read as YAML: any other reading could give another
+// name than the loader does.
+func skillNameFromFrontmatter(md []byte) (string, error) {
+	// The loader reads frontmatter only at the very start of the file, up to the
+	// first line that starts with "---", whatever follows on that line.
+	raw, loaded := strings.CutPrefix(string(md), "---")
+	if loaded {
+		raw, _, loaded = strings.Cut(strings.TrimLeft(raw, "\r\n"), "\n---")
+	}
+	if !loaded { // not frontmatter for the loader: take the first block between --- lines
+		inFM := false
+		var block []string
+		for ln := range strings.SplitSeq(string(md), "\n") {
 			if !inFM {
-				inFM = true
+				inFM = strings.TrimSpace(ln) == "---"
 				continue
 			}
-			break // end of frontmatter
+			if strings.TrimRight(ln, " \t\r") == "---" { // indented, it is part of a value
+				break
+			}
+			block = append(block, ln)
 		}
-		if inFM && strings.HasPrefix(t, "name:") {
-			v := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
-			return strings.Trim(v, `"'`) // a quoted Chinese name is accepted too
+		raw = strings.Join(block, "\n")
+	}
+	// Read it as YAML, like the skill parser does. These are its text fields.
+	var fm struct {
+		Name          string `yaml:"name"`
+		Description   string `yaml:"description"`
+		License       string `yaml:"license"`
+		Compatibility string `yaml:"compatibility"`
+		WhenToUse     string `yaml:"whenToUse"`
+		WhenToUseUS   string `yaml:"when_to_use"`
+	}
+	if len(raw) <= maxSkillYAMLBytes {
+		err := yaml.Unmarshal([]byte(raw), &fm)
+		if err == nil {
+			return fm.Name, nil // as the loader reads it: validSkillName rejects outer spaces
+		}
+		var typeErr *yaml.TypeError
+		if loaded && errors.As(err, &typeErr) {
+			return "", err
+		}
+	} else if loaded {
+		return "", fmt.Errorf("longer than %d KiB", maxSkillYAMLBytes>>10)
+	}
+	// Invalid YAML (an unquoted ": " in the description, say), or not frontmatter
+	// for the loader: take the name line.
+	for ln := range strings.SplitSeq(raw, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // fsUploadSkill installs a skill from an uploaded .zip. The archive must contain a
@@ -1790,7 +1845,11 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "failed to read SKILL.md: "+err.Error())
 		return
 	}
-	name := skillNameFromFrontmatter(md)
+	name, err := skillNameFromFrontmatter(md)
+	if err != nil {
+		writeErr(w, 400, "invalid SKILL.md frontmatter: "+err.Error())
+		return
+	}
 	if name == "" && prefix != "" {
 		name = path.Base(strings.TrimSuffix(prefix, "/"))
 	}
@@ -2116,9 +2175,17 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Content string `json:"content"`
+		// Create asks for a new, empty file: an existing one is refused, not
+		// overwritten. Content is saved by a second request, so a failed write
+		// cannot leave a partial file that the next attempt trips over.
+		Create bool `json:"create"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if body.Create && body.Content != "" {
+		writeErr(w, 400, "create makes an empty file, save the content afterwards")
 		return
 	}
 	skillExists, cp, err := resolveSkillFile(s.skillDir, name, file)
@@ -2136,14 +2203,42 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
 	if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if err := os.WriteFile(cp.realPath, []byte(body.Content), 0o644); err != nil {
+	if body.Create {
+		err = createEmptyFile(cp.realPath, 0o644)
+	} else {
+		err = os.WriteFile(cp.realPath, []byte(body.Content), 0o644)
+	}
+	if body.Create && errors.Is(err, fs.ErrExist) {
+		writeErr(w, 409, "file already exists")
+		return
+	}
+	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// parentIsFileErr reports whether os.MkdirAll failed on a file in the path. It
+// returns ErrExist when another request creates that file at the same moment.
+func parentIsFileErr(err error) bool {
+	return isNotDirErr(err) || errors.Is(err, fs.ErrExist)
+}
+
+// createEmptyFile creates a file that must not exist yet.
+func createEmptyFile(path string, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
@@ -2178,6 +2273,10 @@ func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(cp.realPath, 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
@@ -2376,6 +2475,11 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.Proxy = stored.Proxy
 	}
 	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	if sameRoute && strings.TrimSpace(p.APIKey) == "" {
+		// SaveProfile compares exact URLs. Keep the saved spelling if the
+		// form supplied an equivalent URL (e.g. with a trailing slash).
+		p.BaseURL = stored.BaseURL
+	}
 	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
 	extra, err := agent.ParseExtraBody(p.ExtraBody)
 	if err != nil {
@@ -2458,6 +2562,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
+	}
+	if p.Format == "openai" && p.Model == agent.DefaultOpenAIModel && p.MaxTokensField == "" {
+		p.MaxTokensField = llm.MaxTokensFieldCompletion
 	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.
@@ -2726,6 +2833,13 @@ func sameRedirectHost(a, b *url.URL) bool {
 	return ha != "" && ha == hb
 }
 
+// Addresses a container runtime gives its host that the checks below would
+// refuse. An allow-listed endpoint may resolve to one. Add single addresses
+// only, never a range.
+var modelHostGatewayAddrs = []netip.Addr{
+	netip.MustParseAddr("0.250.250.254"), // OrbStack host.docker.internal
+}
+
 // Ranges that are not public Internet addresses and that
 // intercept.IsNonPublicAddr does not cover. The shared ones are in use on
 // private networks (overlay networks, fake-IP resolvers), so an allow-listed
@@ -2787,7 +2901,8 @@ func (s *Server) isBlockedModelAddr(addr netip.Addr, allowPrivate bool) bool {
 		// unique-local private addresses, or the shared ranges above, but never
 		// link-local, unspecified, multicast, reserved, or instance-metadata
 		// addresses (such as 169.254.169.254, 100.100.100.200 or fd00:ec2::254).
-		if addr.IsLoopback() {
+		// The listed host gateway addresses are allowed too.
+		if addr.IsLoopback() || slices.Contains(modelHostGatewayAddrs, addr) {
 			return false
 		}
 		if (addr.IsPrivate() || shared) && intercept.ValidateExemptionHost(addr.String()) == nil {

@@ -293,7 +293,7 @@ func bridgeTurnEndReason(err error) string {
 
 // bridgeTaskSecrets are the stored credentials of a task, masked in what the
 // bridge relays.
-func (s *Server) bridgeTaskSecrets(taskID string) []string {
+func (s *Server) bridgeTaskSecrets(taskID string) []db.TaskSecret {
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil {
 		return nil
@@ -303,11 +303,9 @@ func (s *Server) bridgeTaskSecrets(taskID string) []string {
 		log.Printf("[chatbridge] read credentials of task %s to mask them: %v", taskID, err)
 		return nil
 	}
-	out := make([]string, 0, len(creds))
+	out := make([]db.TaskSecret, 0, len(creds))
 	for _, c := range creds {
-		if c.Password != "" {
-			out = append(out, c.Password)
-		}
+		out = append(out, c.SecretValues()...)
 	}
 	return out
 }

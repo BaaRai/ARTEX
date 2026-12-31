@@ -207,6 +207,9 @@ func (l *stagnationLink) markStartupTask(id string) {
 	}
 	l.auditMu.Lock()
 	defer l.auditMu.Unlock()
+	if l.auditCursors == nil {
+		l.auditCursors = make(map[string]*egressAuditCursor)
+	}
 	if _, ok := l.auditCursors[id]; ok {
 		return
 	}
@@ -267,17 +270,21 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	contentType := o.RespHeader.Get("Content-Type")
 	sh := jepa.ShapeOf(o.Status, contentType, jepaHeaders(o.RespHeader), o.RespBody, nil)
 	l.countHostRequest(o)
+	relaxed := l.m.ctfTask(o.TaskID)
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
 		return
 	}
-	ev := l.tracker.Observe(traffic.StagnationSample{
-		TaskID: o.TaskID, IntentID: o.IntentID, Host: host, Method: o.Method, Template: o.Template,
-		ExchangeID: o.ID, StatusCode: o.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
-		ContentType: contentType, Body: o.RespBody, BodyTruncated: o.RespBodyTruncated,
-		DurationMS: o.DurationMS,
-	})
+	var ev traffic.StagnationEvent
+	if !relaxed {
+		ev = l.tracker.Observe(traffic.StagnationSample{
+			TaskID: o.TaskID, IntentID: o.IntentID, Host: host, Method: o.Method, Template: o.Template,
+			ExchangeID: o.ID, StatusCode: o.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
+			ContentType: contentType, Body: o.RespBody, BodyTruncated: o.RespBodyTruncated,
+			DurationMS: o.DurationMS,
+		})
+	}
 	if ev.Warn {
 		evCopy := ev
 		l.wg.Add(1)
@@ -291,6 +298,7 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 			Path: observedPath(o), Query: strings.Contains(o.URL, "?"), ReqBody: len(o.ReqBody) > 0,
 			ReqHeader: o.ReqHeader, Header: o.RespHeader,
 			Body: o.RespBody, Truncated: o.RespBodyTruncated, Duration: time.Duration(o.DurationMS) * time.Millisecond,
+			NoBan: relaxed,
 		})
 		if warn {
 			l.queueHealthLocked(hev)
@@ -338,6 +346,9 @@ func (l *stagnationLink) scanEgressAudit() {
 	tasks := l.m.List()
 	l.auditMu.Lock()
 	defer l.auditMu.Unlock()
+	if l.auditCursors == nil {
+		l.auditCursors = make(map[string]*egressAuditCursor)
+	}
 	for _, t := range tasks {
 		if t == nil || t.ID == "" || isTerminalStatus(t.lifecycleSnapshot().Status) {
 			continue

@@ -33,6 +33,7 @@ import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
 import {
   canSubmitWaiver,
+  coveragePct,
   frontierCellKey,
   frontierProgressPct,
   frontierWaiveKey,
@@ -42,7 +43,13 @@ import {
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { queryKeys } from "@/lib/query/keys";
-import { scopeAddTarget } from "@/lib/scope-approval";
+import {
+  formatScopeRowLabel,
+  parseScopePort,
+  scopeAddTarget,
+  scopeKindSupportsPort,
+  splitScopeValuePort,
+} from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -71,11 +78,10 @@ function cacheHitRate(cacheRead: number, input: number): string {
   return Math.round((cacheRead / input) * 100) + "%";
 }
 
-// Display value of one test-scope row: domain / CIDR / company.
+// Display value of one test-scope row: domain / CIDR / company (with :port when pinned).
 function scopeValue(row: TaskScopeRow): string {
-  if (row.value) return row.value;
-  if (row.domain) return row.domain;
-  if (row.net) return row.net;
+  const formatted = formatScopeRowLabel(row);
+  if (formatted) return formatted;
   if (row.company_id) return row.company_name?.trim() ? row.company_name : t("Company #{id}", { id: row.company_id });
   return "—";
 }
@@ -131,7 +137,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   // Test scope list + add-form state.
   const { rows: scope } = state.scope;
   const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
-  const { kind: scopeKind, value: scopeValueInput } = state.scope.form;
+  const { kind: scopeKind, value: scopeValueInput, port: scopePortInput } = state.scope.form;
+  const scopePortAllowed = scopeKindSupportsPort(scopeKind);
   // Goal management: goal list + add form + inline edit state.
   const { items: goals } = state.goals;
   const { pending: goalBusy, error: goalErr } = state.requests.goals;
@@ -292,14 +299,50 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const addScope = async () => {
     const value = scopeValueInput.trim();
     if (!value) return;
+    let explicitPort = 0;
+    if (scopePortAllowed) {
+      const trimmedPort = scopePortInput.trim();
+      if (trimmedPort) {
+        const parsedPort = parseScopePort(trimmedPort);
+        if (parsedPort === null) {
+          dispatch({
+            type: "request/failed",
+            key: "scope",
+            error: t("Port must be 1–65535 (or http/https)."),
+          });
+          return;
+        }
+        explicitPort = parsedPort;
+      }
+      const split = splitScopeValuePort(scopeKind, value);
+      if (!split.ok && split.reason === "invalid_port") {
+        dispatch({
+          type: "request/failed",
+          key: "scope",
+          error: t("Port must be 1–65535 (or http/https)."),
+        });
+        return;
+      }
+      if (split.ok && split.port > 0 && explicitPort > 0 && split.port !== explicitPort) {
+        dispatch({
+          type: "request/failed",
+          key: "scope",
+          error: t("Value port ({inline}) conflicts with port field ({explicit}).", {
+            inline: split.port,
+            explicit: explicitPort,
+          }),
+        });
+        return;
+      }
+    }
     dispatch({ type: "request/started", key: "scope" });
     try {
       // Read scope first: the banner may have approved a host since this tab
       // loaded, and reusing a stale row would create a second grant because the
-      // server's conflict key includes kind.
+      // server's conflict key includes kind and port.
       const current = (await api.taskScope(taskId)).scope;
-      const target = scopeAddTarget(scopeKind, value, current, taskId);
-      await api.addTaskScope(taskId, target.kind, target.value);
+      const target = scopeAddTarget(scopeKind, value, current, taskId, explicitPort || undefined);
+      await api.addTaskScope(taskId, target.kind, target.value, undefined, target.port);
       dispatch({ type: "scopeAdded" });
       await loadScope();
     } catch (e) {
@@ -430,6 +473,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   const frontierPct = frontier ? frontierProgressPct(frontier) : null;
+  const assetPct = coverage ? coveragePct(coverage.tested, coverage.denominator) : null;
   const submitFrontierWaive = async () => {
     if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
     dispatch({ type: "request/started", key: "frontierWaive" });
@@ -472,6 +516,18 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           <div className="flex flex-col gap-1.5">
             <div className="text-xs font-medium text-muted-foreground">{t("Goal")}</div>
             <p className="text-sm whitespace-pre-wrap break-words">{task?.goal?.trim() || "—"}</p>
+          </div>
+          <div className="flex flex-col gap-1.5 sm:col-span-2">
+            <div className="text-xs font-medium text-muted-foreground">{t("Worker memory profile")}</div>
+            <div>
+              {task?.id === taskId ? (
+                <Badge variant={task.worker_memory_profile === "heavy" ? "default" : "secondary"}>
+                  {task.worker_memory_profile === "heavy" ? t("Heavy") : t("Standard")}
+                </Badge>
+              ) : (
+                <span className="text-sm text-muted-foreground">—</span>
+              )}
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -952,14 +1008,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-baseline gap-3">
-              <span className="text-2xl font-semibold tabular-nums">
-                {coverage.pct != null ? Math.round(coverage.pct * 100) + "%" : "—"}
-              </span>
+              <span className="text-2xl font-semibold tabular-nums">{assetPct != null ? `${assetPct}%` : "—"}</span>
               <span className="text-muted-foreground text-sm">
                 {t("Tested {tested} / in scope {total}", { tested: coverage.tested, total: coverage.denominator })}
               </span>
             </div>
-            {coverage.pct != null && <Progress value={Math.round(coverage.pct * 100)} />}
+            {assetPct != null && <Progress value={assetPct} />}
             {coverage.by_type.length > 0 && (
               <div className="flex flex-wrap gap-1.5 text-xs">
                 {coverage.by_type.map((b) => (
@@ -1094,6 +1148,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             >
               <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
               <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
+              <NativeSelectOption value="exact_host">{t("Exact host")}</NativeSelectOption>
               <NativeSelectOption value="ip">IP</NativeSelectOption>
               <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
               <NativeSelectOption value="icp">ICP</NativeSelectOption>
@@ -1101,17 +1156,17 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
             </NativeSelect>
             <Input
-              className="h-7 w-56 text-sm"
+              className="h-7 w-60 text-sm"
               placeholder={
                 scopeKind === "company"
                   ? t("Company name or id")
                   : scopeKind === "ip" || scopeKind === "cidr"
-                    ? t("e.g. 10.0.0.1 or 10.0.0.0/24")
+                    ? t("e.g. 10.0.0.1:8080 or 10.0.0.0/24:443")
                     : scopeKind === "icp"
                       ? t("e.g. Beijing ICP No.12345678-1")
                       : scopeKind === "keyword"
                         ? t("e.g. a company-name keyword")
-                        : t("e.g. example.com")
+                        : t("e.g. example.com or example.com:8443")
               }
               value={scopeValueInput}
               onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
@@ -1120,6 +1175,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               }}
               disabled={scopeBusy}
             />
+            {scopePortAllowed ? (
+              <Input
+                className="h-7 w-28 text-sm"
+                inputMode="numeric"
+                aria-label={t("Port (optional)")}
+                placeholder={t("Port (optional)")}
+                value={scopePortInput}
+                onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { port: e.target.value } })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addScope();
+                }}
+                disabled={scopeBusy}
+              />
+            ) : null}
             <Button
               size="sm"
               variant="outline"
@@ -1139,6 +1208,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     {SCOPE_KIND_LABELS[row.kind] ?? row.kind}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
+                  {row.port && row.port > 0 ? (
+                    <Badge variant="outline" className="shrink-0 font-mono text-xs">
+                      {t("Port {port}", { port: row.port })}
+                    </Badge>
+                  ) : null}
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
                   {row.task_id.toString() === taskId ? (
                     <Button
@@ -1335,8 +1409,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 }
 
 function egressDecisionVariant(decision: string) {
-  if (decision === "deny") return "destructive" as const;
-  if (decision === "error") return "secondary" as const;
+  if (decision === "deny" || decision.startsWith("deny_")) return "destructive" as const;
+  if (decision === "error" || decision === "resolve_failed") return "secondary" as const;
   return "default" as const;
 }
 

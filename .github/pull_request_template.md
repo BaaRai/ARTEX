@@ -10,6 +10,8 @@
 
 - [ ] This PR covers one coherent change. If it depends on another PR, I linked it above.
 - [ ] For a large mechanical change, I described the verification method under Tests.
+- [ ] "Allow edits by maintainers" is enabled (personal forks).
+- [ ] I did not edit `CHANGELOG.md` (updated by maintainers at release time).
 
 ## Tests
 

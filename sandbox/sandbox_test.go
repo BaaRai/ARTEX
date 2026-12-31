@@ -393,9 +393,10 @@ func renderComposeFiles(t *testing.T, files []string, extra ...string) composePr
 	}
 	cmd := exec.Command("docker", append(args, "config", "--format", "json")...)
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	// Compose can emit warnings on stderr and sensitive values in the rendered JSON.
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("docker compose config failed: %v\n%s", err, out)
+		t.Fatalf("docker compose config failed: %v", err)
 	}
 	var cfg composeProject
 	if err := json.Unmarshal(out, &cfg); err != nil {
@@ -548,6 +549,24 @@ func TestComposeCostBudgetEnvForwarding(t *testing.T) {
 			if got := env[k]; got != want {
 				t.Errorf("%s: artex environment %s = %q, want %q", file, k, got, want)
 			}
+		}
+	}
+}
+
+func TestComposeCDPHarvestEnvForwarding(t *testing.T) {
+	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
+		raw, err := os.ReadFile("../" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var project struct {
+			Services map[string]struct{ Environment map[string]string }
+		}
+		if err := yaml.Unmarshal(raw, &project); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if got, want := project.Services["artex"].Environment["ARTEX_CDP_HARVEST"], "${ARTEX_CDP_HARVEST:-}"; got != want {
+			t.Errorf("%s: artex environment ARTEX_CDP_HARVEST = %q, want %q", file, got, want)
 		}
 	}
 }

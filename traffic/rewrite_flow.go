@@ -499,6 +499,14 @@ func (s *sink) applyRequestRewrites(f *mproxy.Flow) *mproxy.Response {
 	}()
 	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary, Misdirected: misdirected(f)}
 	res := set.Apply(rewrite.PhaseRequest, in)
+	if override := hostOverride(f.Request.Raw()); res.Withheld == 0 && in.Misdirected && override != "" {
+		// Rules match the host of the URL, here the address. A rule for the
+		// virtual host itself would be passed over without a word.
+		named, u := in, *in.Request.URL
+		u.Host = override
+		named.Request.URL = &u
+		res.Withheld = set.Apply(rewrite.PhaseRequest, named).Withheld
+	}
 	if res.Withheld != 0 {
 		return credentialRefusal(f, res.Withheld)
 	}
@@ -574,7 +582,9 @@ func (s *sink) Response(f *mproxy.Flow) {
 		IsBinary: rulesIsBinary,
 	})
 	attr := s.t.takeFlowAttribution(f)
-	s.t.recordViewsWithCall(rq, rs, append(lines, res.Lines...), attr.taskID, attr.bashCallToken, s.t.takeFlowDurationMs(f))
+	rq = applyRequestRedaction(rq, attr.redaction)
+	traceLines := redactRewriteTrace(append(lines, res.Lines...), attr.redaction)
+	s.t.recordViewsWithPolicy(rq, rs, traceLines, attr.taskID, attr.bashCallToken, s.t.takeFlowDurationMs(f), attr.policyStart)
 	if res.Changed {
 		f.Response.StatusCode, f.Response.Header, f.Response.Body = res.Response.Status, res.Response.Header, res.Response.Body
 	}
@@ -681,16 +691,11 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 	}
 }
 
-// RequestError fires when a request through an established MITM tunnel fails. If
-// the failure looks proxy/protocol-caused (h2 quirks, HEAD-with-body, protocol
-// errors) and not a plain target-unreachable error, the host is tunneled for
-// passthroughTTL: this request has already failed, later requests in the window
-// connect straight through, and the first one after the window tries
-// interception again. A request a rule rewrote never flags its host: the rule,
-// not the interception, may be at fault. Its log names the host, the error class
-// and the rules, never the URL or the error text.
+// RequestError fires when a request through an established MITM tunnel fails.
+// Target transport and protocol errors fail only the affected request (502) and
+// never switch the host into unrecorded fail-open passthrough, so a tested
+// target cannot suppress recording of its own traffic.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
-	fingerprint := false
 	taskID := ""
 	rewritten := false
 	if f != nil {
@@ -700,7 +705,7 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 			// this failure counts toward target health even though no exchange is
 			// recorded for it.
 			taskID = s.t.peekFlowTaskID(f)
-			fingerprint = s.t.reportFingerprintOriginFailure(f, err)
+			_ = s.t.reportFingerprintOriginFailure(f, err)
 			if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
 				ids := snap.appliedRuleIDs()
 				for _, id := range ids {
@@ -719,12 +724,6 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 		}
 		s.t.forgetFlowTask(f)
 	}
-	if rewritten || fingerprint {
-		return
-	}
-	if s.t != nil {
-		s.t.maybePassthrough(f, err)
-	}
 }
 
 // HTTPConnectError fires when go-mitmproxy fails to establish an upstream
@@ -742,10 +741,18 @@ func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
 	s.t.forgetFlowTask(f)
 }
 
-// reportableTransportError excludes client-side cancellation/timeout errors,
-// which are not target failures and must not move the target-health counter.
+// reportableTransportError excludes client-side cancellation/timeout errors and
+// failures of the operator's upstream proxy, which are not target failures and
+// must not move the target-health counter.
 func reportableTransportError(err error) bool {
-	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))
+	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !upstreamProxyFailed(err))
+}
+
+// upstreamProxyFailed reports whether the direct leg of a sandbox egress proxy
+// answered with upstreamProxyLine. The error quotes that line, and with the quotes
+// a URL that holds the same text does not match.
+func upstreamProxyFailed(err error) bool {
+	return strings.Contains(err.Error(), `"`+upstreamProxyLine+`"`)
 }
 
 // clientRequestBodyFailure reports whether err came from reading the client's
@@ -903,8 +910,14 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 			out = in
 		}
 	}()
-	if s == nil || s.t == nil || f == nil || !f.Stream || f.SSE != nil {
+	if s == nil || s.t == nil || f == nil || !f.Stream {
 		return in
+	}
+	if f.SSE != nil {
+		if in == nil {
+			return nil
+		}
+		return newSSEBudgetReader(s, f, in)
 	}
 	if s.t.bypassRewritesForFlow(f) {
 		r := &fingerprintResponseReader{in: in, s: s, f: f}
@@ -999,7 +1012,9 @@ func (r *fingerprintResponseReader) record() {
 		r.s.t.snaps.take(keyOf(r.f))
 		rs := flowResponseView(r.f.Response)
 		rs.body = bytes.Clone(r.body)
-		r.s.t.recordViews(flowRequestView(r.f.Request), rs, nil, r.s.t.takeFlowTaskID(r.f), r.s.t.takeFlowDurationMs(r.f))
+		attr := r.s.t.takeFlowAttribution(r.f)
+		rq := applyRequestRedaction(flowRequestView(r.f.Request), attr.redaction)
+		r.s.t.recordViewsWithPolicy(rq, rs, nil, attr.taskID, attr.bashCallToken, r.s.t.takeFlowDurationMs(r.f), attr.policyStart)
 	})
 }
 

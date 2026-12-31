@@ -79,7 +79,8 @@ var genericVulnClasses = map[string]bool{
 
 var nonHostFileExtensions = map[string]bool{
 	"py": true, "go": true, "js": true, "ts": true, "tsx": true, "jsx": true,
-	"rb": true, "php": true, "jsp": true, "asp": true, "aspx": true,
+	"mjs": true, "cjs": true, "mts": true, "cts": true, "map": true,
+	"rb": true, "php": true, "jsp": true, "asp": true, "aspx": true, "java": true,
 	"html": true, "htm": true, "css": true, "scss": true,
 	"json": true, "yaml": true, "yml": true, "xml": true, "toml": true,
 	"ini": true, "cfg": true, "conf": true, "env": true,
@@ -110,6 +111,8 @@ type UnlockedChain struct {
 	Path            []string `json:"path,omitempty"` // capability kinds from the held one to the required one
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
+	// Confirm is set on a lead that comes from the source (sourceLeads).
+	Confirm *confirmationLead `json:"confirm,omitempty"`
 
 	pair    bool // opened by two findings together (pairLeads)
 	assumed bool // rests on what a finding class usually gives (findingPowers)
@@ -155,6 +158,53 @@ func isUntrustedFactProvenance(f *db.Node, p map[string]any) bool {
 		return true
 	}
 	return false
+}
+
+// observedFact returns the payload, the summary and the host of a fact that may open a
+// chain. Dead ends, speculation and text that a target planted open none.
+func observedFact(f *db.Node) (p map[string]any, summ, host string, ok bool) {
+	if json.Unmarshal(f.Payload, &p) != nil || isNonObservationFact(f, p) {
+		return nil, "", "", false
+	}
+	outcome, _ := p["outcome"].(string)
+	confidence, _ := p["confidence"].(string)
+	summ, _ = p["summary"].(string)
+	if isNonPositiveFactOutcome(outcome) || strings.EqualFold(strings.TrimSpace(confidence), "inferred") ||
+		isUntrustedFactProvenance(f, p) || strings.TrimSpace(summ) == "" {
+		return nil, "", "", false
+	}
+	return p, summ, extractFactHost(p, summ), true
+}
+
+// classedFact reads a verified fact as a clue (findingPowers).
+func classedFact(f *db.Node, p map[string]any, summ, host string) (classedNode, bool) {
+	outcome, _ := p["outcome"].(string)
+	prov, _ := p["provenance"].(string)
+	if !strings.EqualFold(strings.TrimSpace(outcome), "verified") || prov != factProvenanceRecorded && prov != factProvenanceOperator {
+		return classedNode{}, false
+	}
+	power := cluePowerOf(summ)
+	return classedNode{id: f.ID, host: host, power: power}, power != nil
+}
+
+// classedFinding returns the row of findingPowers a standing finding has, if any, and the
+// class it counts as for the fixed rules, "" for none.
+func classedFinding(fd *db.Node) (n classedNode, class string, ok bool) {
+	var p map[string]any
+	if isInactiveChainNode(fd) || json.Unmarshal(fd.Payload, &p) != nil {
+		return n, "", false
+	}
+	if st, _ := p["status"].(string); st == "false_positive" || st == "duplicate" || st == "ignored" {
+		return n, "", false
+	}
+	summ, _ := p["summary"].(string)
+	vc, _ := p["vulnclass"].(string)
+	n = classedNode{id: fd.ID, host: extractFindingHost(p, summ), power: findingPowerOf(vc, summ)}
+	class = classifyFindingVulnClass(vc, summ)
+	if class == "xss" && n.power != nil && n.power.class == headlessRenderClass {
+		class = ""
+	}
+	return n, class, true
 }
 
 func chainHostLabel(host string) string {
@@ -470,37 +520,13 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			}
 			continue
 		}
-		var p map[string]any
-		if json.Unmarshal(f.Payload, &p) != nil {
+		p, summ, host, ok := observedFact(f)
+		if !ok {
 			continue
 		}
-		if isNonObservationFact(f, p) {
-			continue
-		}
-		// Skip negative, blocked, incomplete, or inferred facts so dead ends and
-		// speculation never unlock false chains.
-		if outcome, _ := p["outcome"].(string); isNonPositiveFactOutcome(outcome) {
-			continue
-		}
-		if conf, _ := p["confidence"].(string); strings.EqualFold(strings.TrimSpace(conf), "inferred") {
-			continue
-		}
-		// Avoid unverified target-planted text (target_response / dnslog) triggering surface chains.
-		if isUntrustedFactProvenance(f, p) {
-			continue
-		}
-		summ, _ := p["summary"].(string)
-		if strings.TrimSpace(summ) == "" {
-			continue
-		}
-		host := extractFactHost(p, summ)
 		low := strings.ToLower(summ)
-		outcome, _ := p["outcome"].(string)
-		prov, _ := p["provenance"].(string)
-		if strings.EqualFold(strings.TrimSpace(outcome), "verified") && (prov == factProvenanceRecorded || prov == factProvenanceOperator) {
-			if power := cluePowerOf(summ); power != nil {
-				classed = append(classed, classedNode{id: f.ID, host: host, power: power})
-			}
+		if n, ok := classedFact(f, p, summ, host); ok {
+			classed = append(classed, n)
 		}
 		if containsAny(low, "/api/", "order_id", "user_id", "account_id", "invoice", "object id", "graphql", "/v1/", "/v2/") {
 			addSurface("api_objects", host, f.ID)
@@ -532,25 +558,13 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 	}
 	for _, fd := range findings {
-		if isInactiveChainNode(fd) {
+		n, cls, ok := classedFinding(fd)
+		if !ok {
 			continue
 		}
-		var p map[string]any
-		if json.Unmarshal(fd.Payload, &p) != nil {
-			continue
-		}
-		if st, _ := p["status"].(string); st == "false_positive" || st == "duplicate" || st == "ignored" {
-			continue
-		}
-		summ, _ := p["summary"].(string)
-		vc, _ := p["vulnclass"].(string)
-		host := extractFindingHost(p, summ)
-		power := findingPowerOf(vc, summ)
-		if cls := classifyFindingVulnClass(vc, summ); !(cls == "xss" && power != nil && power.class == headlessRenderClass) {
-			addVuln(cls, host, fd.ID)
-		}
-		if power != nil {
-			classed = append(classed, classedNode{id: fd.ID, host: host, power: power})
+		addVuln(cls, n.host, fd.ID)
+		if n.power != nil {
+			classed = append(classed, n)
 		}
 	}
 	hasRCEOnHost := func(host string) bool {
@@ -693,7 +707,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			Priority:        90,
 			Host:            host,
 			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(file_read, %s)", chainHostLabel(host))},
-			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE",
+			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE; save the source files it gives in a directory of their own and ingest that (ingest_source_surface)",
 			EvidenceNodeIDs: ids,
 		})
 	}
@@ -802,6 +816,8 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		})
 	}
 
+	chains = append(chains, adPathLeads(facts, findings, history)...)
+
 	// Tables: one lead per finding class without a rule above, then the pairs.
 	chains = append(chains, findingLeads(classed, projected, func(n classedNode) bool {
 		return hasRCEOnHost(n.host) || slices.ContainsFunc(n.power.verbs, func(verb string) bool { return granted(verb, n) }) ||
@@ -812,6 +828,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 	chains = append(chains, pairLeads(classed, func(p findingPair, host string, since int64) bool {
 		return p.to != "act_as_admin" && hasRCEOnHost(host) || p.to != "" && settledOn(p.to, host, since)
 	})...)
+	chains = append(chains, cloudPathLeads(facts, findings, history)...)
 
 	for i := range chains {
 		if chains[i].ID == "" {
@@ -1106,8 +1123,8 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
 		summ, _ := p["summary"].(string)
-		if strings.TrimSpace(summ) == "" {
-			continue
+		if strings.TrimSpace(summ) == "" || p["branch_winner_id"] != nil {
+			continue // a decided tournament repeats one summary and is no failure
 		}
 		h := extractIntentHost(p, summ)
 		doneChrono = append(doneChrono, doneEntry{id: n.ID, summary: summ, host: h})

@@ -88,19 +88,21 @@ func (s *AssetStore) advanceCoverageEpoch(taskID int64, riskAreas []string) erro
 		return err
 	}
 	var newest int64
-	var scope, account string
+	var scope string
 	var open, lateOpen int
 	if err := tx.QueryRow(`SELECT
   (SELECT COUNT(*)||'/'||COALESCE(max(id),0) FROM task_scope
      WHERE task_id=$1 AND (source='manual' OR approved_by_operator AND source<>'turbo')),
-  (SELECT COUNT(*)||'/'||COALESCE(max(id),0)||'/'||COALESCE(EXTRACT(EPOCH FROM max(updated_at))::text,'0') FROM task_credentials WHERE task_id=$1 AND source='user'),
   COALESCE(max(id),0),
   COUNT(*) FILTER (WHERE id<=$2 AND NOT requires_device AND state IN ('untested','running')),
   COUNT(*) FILTER (WHERE id>$2 AND NOT requires_device AND state IN ('untested','running'))
-FROM coverage_frontier WHERE task_id=$1`, taskID, old.last()).Scan(&scope, &account, &newest, &open, &lateOpen); err != nil {
+FROM coverage_frontier WHERE task_id=$1`, taskID, old.last()).Scan(&scope, &newest, &open, &lateOpen); err != nil {
 		return err
 	}
-	inputs := fmt.Sprintf("scope=%s account=%s risk=%s", scope, account, strings.Join(riskAreas, ","))
+	// The accounts are not part of it: a write of the operator resets the epochs
+	// itself (UpsertTaskCredential, DeleteTaskCredential), and a worker that records
+	// the password of an account the operator declared takes the row over.
+	inputs := fmt.Sprintf("scope=%s risk=%s", scope, strings.Join(riskAreas, ","))
 	now := old.next(inputs, newest, open, lateOpen)
 	if slices.Equal(now.Bounds, old.Bounds) && now.Inputs == old.Inputs {
 		return nil
@@ -143,6 +145,15 @@ func (d *DB) ResetCoverageEpochs(taskID int64) error {
 // transaction so revival commits atomically with the epoch reset.
 func ResetCoverageEpochsTx(tx *sql.Tx, taskID int64) error {
 	return deleteCoverageEpochs(tx, taskID)
+}
+
+// lockTaskForEpochs takes the lock advanceCoverageEpoch holds while it reads the
+// epochs and writes them back, so a reset cannot fall in between and be undone. It
+// comes before the write that asks for the reset: a row that refers to the task
+// takes a weaker lock on it, and two transactions raising theirs would deadlock.
+func lockTaskForEpochs(tx *sql.Tx, taskID int64) error {
+	_, err := tx.Exec(`SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE`, taskID)
+	return err
 }
 
 func deleteCoverageEpochs(q interface {
