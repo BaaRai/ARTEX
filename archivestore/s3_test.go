@@ -432,14 +432,25 @@ func TestS3MultipartFailureAbortsUpload(t *testing.T) {
 
 func TestNewAcceptsCaseInsensitiveLocalhostEndpoint(t *testing.T) {
 	t.Parallel()
-	for _, endpoint := range []string{"http://LOCALHOST:9000", "http://Localhost:9000"} {
-		if _, err := New(Config{
-			Endpoint:  endpoint,
+	for _, tc := range []struct {
+		endpoint string
+		want     string
+	}{
+		{"http://LOCALHOST:9000", "http://localhost:9000"},
+		{"http://LocalHost:9000", "http://localhost:9000"},
+	} {
+		store, err := New(Config{
+			Endpoint:  tc.endpoint,
 			Bucket:    "allowed",
 			AccessKey: "test",
 			SecretKey: "test",
-		}); err != nil {
-			t.Errorf("New(%q) failed: %v", endpoint, err)
+		})
+		if err != nil {
+			t.Errorf("New(%q) failed: %v", tc.endpoint, err)
+			continue
+		}
+		if got := store.client.Options().BaseEndpoint; got == nil || *got != tc.want {
+			t.Errorf("New(%q) BaseEndpoint = %v, want %q", tc.endpoint, got, tc.want)
 		}
 	}
 	if _, err := New(Config{
