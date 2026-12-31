@@ -8,6 +8,8 @@ import (
 	"testing"
 )
 
+var skillSemverTokenRe = regexp.MustCompile(`\bv\d+\.\d+\.\d+[0-9A-Za-z.-]*\b`)
+
 // TestSkillsMatchWorkerImageBinaries prevents skill/image drift between the
 // full panel Dockerfile and the minimal isolated Dockerfile.worker.
 //
@@ -23,7 +25,7 @@ func TestSkillsMatchWorkerImageBinaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Dockerfile.worker: %v", err)
 	}
-	workerText := string(workerRaw)
+	workerInstructions := stripDockerfileComments(string(workerRaw))
 
 	panelRaw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
 	if err != nil {
@@ -36,8 +38,8 @@ func TestSkillsMatchWorkerImageBinaries(t *testing.T) {
 	panelOnlySkills := []struct {
 		skill      string
 		binary     string
-		workerMark string // substring that would appear if Dockerfile.worker installed it
-		versionArg string // optional ARG name in Dockerfile whose version must match the skill
+		workerMark string // substring in non-comment Dockerfile.worker lines if installed
+		versionArg string // optional ARG name in Dockerfile whose version must match every pin in the skill
 	}{
 		{skill: "bbot-recon", binary: "bbot", workerMark: "/usr/local/bin/bbot", versionArg: "BBOT_VERSION"},
 		{skill: "nuclei-scan", binary: "nuclei", workerMark: "/usr/local/bin/nuclei", versionArg: "NUCLEI_VERSION"},
@@ -55,7 +57,7 @@ func TestSkillsMatchWorkerImageBinaries(t *testing.T) {
 			text := string(raw)
 			lower := strings.ToLower(text)
 
-			if !strings.Contains(workerText, tc.workerMark) {
+			if !strings.Contains(workerInstructions, tc.workerMark) {
 				if !strings.Contains(lower, "worker container") && !strings.Contains(text, "Dockerfile.worker") {
 					t.Errorf("%s uses %q (not installed in Dockerfile.worker) without warning about isolated worker containers", skillPath, tc.binary)
 				}
@@ -68,12 +70,30 @@ func TestSkillsMatchWorkerImageBinaries(t *testing.T) {
 			if tc.versionArg != "" {
 				ver := parseDockerfileArg(t, panelText, tc.versionArg)
 				cleanVer := strings.TrimPrefix(ver, "v")
-				if !strings.Contains(text, cleanVer) {
-					t.Errorf("%s does not mention %s=%s from Dockerfile", skillPath, tc.versionArg, ver)
+				tokens := skillSemverTokenRe.FindAllString(text, -1)
+				if len(tokens) == 0 {
+					t.Errorf("%s mentions no pinned version token for %s=%s", skillPath, tc.versionArg, ver)
+				}
+				for _, tok := range tokens {
+					if strings.TrimPrefix(tok, "v") != cleanVer {
+						t.Errorf("%s declares version %s, want v%s (from Dockerfile %s=%s)", skillPath, tok, cleanVer, tc.versionArg, ver)
+					}
 				}
 			}
 		})
 	}
+}
+
+func stripDockerfileComments(text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }
 
 func parseDockerfileArg(t *testing.T, dockerfileText, argName string) string {
