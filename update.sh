@@ -188,7 +188,7 @@ resolve_docker_sock(){
   fi
   DOCKER_SOCK_RESOLVED="$mount"
   if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
-    warn "Podman detected: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
+    warn "Podman detected: the API socket is supported, but task networking, cgroup limits, port publishing and workspace ownership are not verified yet (#799; follow-up to #742); run one task and report what breaks"
   fi
 }
 

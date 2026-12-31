@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -1277,6 +1279,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
+	secretHeaderNames, redactBody := httpToolRedaction(spec, params)
+	hasRedaction := len(secretHeaderNames) > 0 || redactBody
+	if hasRedaction {
+		runCtx = traffic.WithCustomToolRedaction(runCtx, secretHeaderNames, redactBody)
+	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -1300,9 +1307,24 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
-	if toolProxy.own == "" && toolProxy.caFile != "" && !agent.SandboxRequired() {
-		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
-			toolProxy.url = agent.RecordingProxyTaskURLFor(toolProxy.url, strconv.FormatInt(ri.TaskID, 10), false)
+	if toolProxy.own == "" && toolProxy.caFile != "" {
+		rawTarget := toolProxy.rawURL
+		if rawTarget == "" {
+			rawTarget = toolProxy.url
+		}
+		if taskID := customToolRecordingTaskID(ctx); taskID != "" {
+			signed := ""
+			if s.m != nil {
+				if rec := s.m.Traffic(); rec != nil {
+					signed = rec.TaskProxyURL(rawTarget, taskID, false)
+				}
+			}
+			if signed == "" || signed == rawTarget {
+				signed = agent.RecordingProxyTaskURLFor(rawTarget, taskID, false)
+			}
+			if signed != "" && signed != rawTarget {
+				toolProxy.url = signed
+			}
 		}
 	}
 	tr, recorder := s.httpToolTransportWithGuard(ctx, key, toolProxy, proxyGuard)
@@ -1324,9 +1346,20 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		// without the egress check. The tool's own proxy stays a checked hop.
 		hop := ""
 		if toolProxy.own == "" {
-			hop = agent.SandboxProxyHop(toolProxy.url)
+			hopTarget := toolProxy.rawURL
+			if hopTarget == "" {
+				hopTarget = toolProxy.url
+			}
+			hop = agent.SandboxProxyHop(hopTarget)
 		}
 		tr = sandboxHTTPTransportVia(tr, policyFn, hop, proxyDial)
+	} else if tr != nil && toolProxy.own == "" && toolProxy.caFile != "" && hasRedaction {
+		// Non-sandbox secret-bearing requests through the recording proxy pin
+		// each connection via PinUpstream so traffic.WithCustomToolRedaction
+		// masks stored header/body secrets before persistence without altering
+		// the wire request sent to the target.
+		tr.DisableKeepAlives = true
+		tr.DialContext = agent.RecordingProxyPinnedDialContext(toolProxy.url, tr.DialContext)
 	}
 	if tr != nil {
 		base = tr
@@ -1351,6 +1384,35 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}
 	b, _ := json.Marshal(out)
 	return actool.Text(actool.Capture(tc, string(b))), nil
+}
+
+// isPureParamPlaceholder reports whether raw is a single {name} placeholder
+// resolved directly from params, meaning the entire rendered value comes from
+// the caller's tool arguments rather than from operator-stored text in exec.
+func isPureParamPlaceholder(raw string, params map[string]any) bool {
+	if !isPureTemplatePlaceholder(raw) {
+		return false
+	}
+	_, ok := params[raw[1:len(raw)-1]]
+	return ok
+}
+
+// httpToolRedaction computes the header names and body flag that carry stored
+// operator-configured values (masked by maskToolExec) rather than empty values
+// or pure caller-supplied {param} placeholders, so the recording proxy redacts
+// stored custom-tool secrets before persistence while preserving non-secret
+// headers and caller-provided payloads.
+func httpToolRedaction(spec httpExec, params map[string]any) (secretHeaders []string, redactBody bool) {
+	for k, v := range spec.Headers {
+		name := strings.TrimSpace(k)
+		if name == "" || strings.TrimSpace(v) == "" || isPureParamPlaceholder(v, params) {
+			continue
+		}
+		secretHeaders = append(secretHeaders, name)
+	}
+	sort.Strings(secretHeaders)
+	redactBody = strings.TrimSpace(spec.Body) != "" && !isPureParamPlaceholder(spec.Body, params)
+	return secretHeaders, redactBody
 }
 
 // httpToolHasSecrets reports whether an HTTP tool carries stored values the API
@@ -1977,20 +2039,54 @@ func (s *Server) httpToolTransportWithGuard(ctx context.Context, key string, pro
 // call (see chooseHTTPToolProxy).
 type httpToolProxy struct {
 	url    string // the proxy URL, "" when the call is direct
+	rawURL string // bare recording proxy URL when url carries internal loopback credentials
 	caFile string // the recording proxy's CA certificate, when url is that proxy
 	own    string // url when it is the tool's own exec.proxy, else ""
 }
 
+// customToolRecordingTaskID extracts the owning capture task id for a custom
+// HTTP tool invocation from ctx (TrafficTaskID, RunInfo, TargetScope, or
+// SandboxRunInfo), returning "" for unattributed callers such as
+// /api/tools/custom/test.
+func customToolRecordingTaskID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(agent.TrafficTaskIDFrom(ctx)); id != "" {
+		return id
+	}
+	if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+		return strconv.FormatInt(ri.TaskID, 10)
+	}
+	if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+		if id := strings.TrimSpace(scope.TaskID); id != "" {
+			return id
+		}
+	}
+	if info, ok := agent.SandboxRunInfoFromContext(ctx); ok {
+		if id := strings.TrimSpace(info.TaskID); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // chooseHTTPToolProxy chooses the proxy of an http tool call from its exec
 // and the operator's state: use_recording_proxy routes through the recording
-// proxy and trusts its CA while capture is on, else through the global proxy
-// when one is set. own is the tool's own exec.proxy when the call goes
-// through it, "" when the call is direct or goes through the recording or
-// global proxy, endpoints the gate exempts as configured.
+// proxy (carrying internal loopback panel credentials by default, upgraded to
+// per-task credentials in runHTTPTool when a task id is present) and trusts
+// its CA while capture is on, else through the global proxy when one is set.
+// own is the tool's own exec.proxy when the call goes through it, "" when the
+// call is direct or goes through the recording or global proxy, endpoints the
+// gate exempts as configured.
 func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
 	if spec.UseRecordingProxy {
 		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
-			return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
+			return httpToolProxy{
+				url:    proxyURLString(tr.PanelProxyURL()),
+				rawURL: proxyURLString(tr.ProxyAddr()),
+				caFile: tr.CACertPath(),
+			}
 		}
 		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
 			return httpToolProxy{url: addr}
@@ -2027,8 +2123,15 @@ func (s *Server) httpProxyTransport(proxy httpToolProxy) (*http.Transport, bool)
 	}
 	// This is the same selection that built the transport. A global or
 	// explicitly configured proxy can have the very same loopback address.
+	recordingUser := pu.User == nil
+	if !recordingUser {
+		switch pu.User.Username() {
+		case traffic.TaskMarkerUser, traffic.PanelMarkerUser, egress.PaceUser:
+			recordingUser = true
+		}
+	}
 	ip, _ := netip.ParseAddr(pu.Hostname())
-	return tr, caFile != "" && pu.User == nil && ip.Unmap().IsLoopback()
+	return tr, caFile != "" && recordingUser && ip.Unmap().IsLoopback()
 }
 
 // gateProxyURL is a tool proxy as the gate reads it: without credentials,

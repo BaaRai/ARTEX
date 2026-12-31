@@ -169,6 +169,7 @@ func TestChatBridgeApprovals(t *testing.T) {
 }
 
 func TestParseApprovalData(t *testing.T) {
+	t.Parallel()
 	nonce, err := newApprovalNonce()
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +188,7 @@ func TestParseApprovalData(t *testing.T) {
 }
 
 func TestApprovalReasonExcerptFiltersTargetPromptLines(t *testing.T) {
+	t.Parallel()
 	push := db.ChatBridgePush{
 		TaskID:    "task-42",
 		ToolName:  "Bash",
@@ -324,11 +326,12 @@ func TestChatBridgeApprovalRechecksAccess(t *testing.T) {
 }
 
 func TestApprovalMessageMasksJSONToolInputSecrets(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	cases := []struct {
 		name    string
 		input   json.RawMessage
-		secrets []string
+		secrets []db.TaskSecret
 		leaks   []string
 	}{
 		{
@@ -339,20 +342,26 @@ func TestApprovalMessageMasksJSONToolInputSecrets(t *testing.T) {
 		{
 			name:    "stored task credential with embedded double quote",
 			input:   json.RawMessage(`{"command":"curl -d '{\"p\":\"pa\\\"ss-word1\"}' https://t.example/login"}`),
-			secrets: []string{`pa"ss-word1`},
+			secrets: []db.TaskSecret{{Kind: db.SecretPassword, Value: `pa"ss-word1`}},
 			leaks:   []string{"ss-word1", `pa"ss-word1`, `pa\"ss-word1`},
 		},
 		{
 			name:    "stored task credential with embedded quote as plain json value",
 			input:   json.RawMessage(`{"command":"login pa\"ss-word1"}`),
-			secrets: []string{`pa"ss-word1`},
+			secrets: []db.TaskSecret{{Kind: db.SecretPassword, Value: `pa"ss-word1`}},
 			leaks:   []string{"ss-word1"},
 		},
 		{
 			name:    "stored task credential with embedded backslash",
 			input:   json.RawMessage(`{"command":"login pa\\ss-word1"}`),
-			secrets: []string{`pa\ss-word1`},
+			secrets: []db.TaskSecret{{Kind: db.SecretPassword, Value: `pa\ss-word1`}},
 			leaks:   []string{"ss-word1"},
+		},
+		{
+			name:    "stored hash in mixed case, as a value and as a key",
+			input:   json.RawMessage(`{"command":"login svc ` + mixedCase(fakeNTHash) + `","` + mixedCase(fakeNTHash) + `":1}`),
+			secrets: []db.TaskSecret{{Kind: db.SecretNTHash, Value: fakeNTHash}},
+			leaks:   []string{mixedCase(fakeNTHash)},
 		},
 		{
 			name:  "structured password and cookie fields",
@@ -386,6 +395,7 @@ func TestApprovalMessageMasksJSONToolInputSecrets(t *testing.T) {
 }
 
 func TestApprovalMessageConcealedExcerptOmitsAllow(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	vectors := []struct {
 		name  string
@@ -429,6 +439,7 @@ func TestApprovalMessageConcealedExcerptOmitsAllow(t *testing.T) {
 }
 
 func TestApprovalMessageShareTextOffSafety(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 
 	// (a) Target rebinding request with share_text=false must always display the
@@ -668,6 +679,7 @@ func TestChatBridgeApprovalShareTextOffSafety(t *testing.T) {
 }
 
 func TestApprovalMessageOversizedWithholdsAllow(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 
 	// Build a resolved IP list large enough to exceed Telegram's 4,000 UTF-16
@@ -758,6 +770,7 @@ func TestApprovalMessageOversizedWithholdsAllow(t *testing.T) {
 }
 
 func TestApprovalMessageBoundaryWhitespaceWithholdsAllow(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	cases := []struct {
 		name  string
