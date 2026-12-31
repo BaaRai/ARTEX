@@ -23,7 +23,7 @@ func TestToolResultActivityContainingEvidenceBigNodeID(t *testing.T) {
 	es := d.Exploration(expID)
 
 	if _, err := d.Exec(`INSERT INTO exploration_nodes (id, exploration_id, kind, payload, state, worker, created_at, updated_at)
-		VALUES ($1, $2, 'intent', '{}'::jsonb, 'done', 'worker-1', now(), now())`, bigNodeID, expID); err != nil {
+		VALUES ($1, $2, 'intent', '{}'::jsonb, 'done', now(), now())`, bigNodeID, expID); err != nil {
 		t.Fatalf("insert node with id %d: %v", bigNodeID, err)
 	}
 	line := "tool output line carrying the proof"
