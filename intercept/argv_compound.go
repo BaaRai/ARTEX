@@ -36,12 +36,29 @@ type callWord struct {
 	Value       string
 	Literal     bool
 	AssignLike  bool
-	envExpands  bool         // env -S expands a ${NAME} in the word; Value keeps the reference
-	runnerShell bool         // the word is the sh a runner reading supplied, not a shell in the source
-	bounded     bool         // the word boundary is already known, as env -S split it, so it is no raw fragment
-	rendered    bool         // the word is a whitespace fragment of rendered text, quotes still on
-	expands     bool         // a decoded rendered word holds a live expansion, not quoted text
-	word        *syntax.Word // the parsed word; nil for a word the matcher made up
+	envExpands  bool // env -S expands a ${NAME} in the word; Value keeps the reference
+	runnerShell bool // the word is the sh a runner reading supplied, not a shell in the source
+	bounded     bool // the word boundary is already known, as env -S split it, so it is no raw fragment
+	rendered    bool // the word is a whitespace fragment of rendered text, quotes still on
+	expands     bool // a decoded rendered word holds a live expansion, not quoted text
+	splits      bool // an expansion word-splits into extra argv words: an unquoted parameter, command or arithmetic expansion, or a quoted $@ or ${a[@]}
+	// braceTruncated marks the synthetic word that stands for the
+	// remainder of a brace expansion past the per-word bound: those
+	// words exist in the argv but were not enumerated, so a check
+	// that reads the retained prefix as the complete argv would
+	// authorise words it never saw.
+	braceTruncated bool
+	// prefix is the fixed text before the first expansion of a
+	// decoded word that expands (--user-agent in
+	// --user-agent"$UA"), and attachedEmpty reports that the
+	// expansion can expand to nothing, leaving the prefix as the
+	// whole word. A decoded word keeps Literal set with the
+	// expansion spelled out in Value, so without these the option
+	// walk reads the whole spelling as the option name and never
+	// sees that the next word may be the option value.
+	prefix        string
+	attachedEmpty bool
+	word          *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 
 // argvMatch is the result of matching a deny or ask argv rule.
@@ -98,6 +115,11 @@ const (
 	// maxBracePerWord bounds brace expansions extracted from a single word so
 	// high-cardinality products cannot cause unbounded work.
 	maxBracePerWord = 16
+	// maxBraceExamined bounds the expanded words one brace group is
+	// scanned through, implicit empty alternatives included, so
+	// discarding those empties cannot enumerate a product of empty
+	// groups without limit.
+	maxBraceExamined = 64
 	// maxRecoverPrefixLines bounds line-prefix fallback parsing on syntax errors.
 	maxRecoverPrefixLines = 64
 )
@@ -303,28 +325,262 @@ func renderWordQuoteFree(w *syntax.Word, printer *syntax.Printer) string {
 // expandWordQuoteFree brace-expands w (bounded to maxBracePerWord) and renders
 // each expanded word quote-free.
 func expandWordQuoteFree(w *syntax.Word, printer *syntax.Printer) (expanded []string, hadBrace bool) {
-	cw := cloneSyntaxWord(w)
-	if !syntax.SplitBraces(cw) {
+	words, ok, _ := braceExpandedWords(w)
+	if !ok {
 		return []string{renderWordQuoteFree(w, printer)}, false
 	}
-	out := make([]string, 0, 4)
-	yielded := 0
+	out := make([]string, 0, len(words))
+	for _, word := range words {
+		if word.Value != "" {
+			out = append(out, word.Value)
+		}
+	}
+	// Every alternative empty means the word itself vanishes or is
+	// one empty argument; either way it contributes no text, and
+	// rendering the unexpanded group would put brace syntax back
+	// into the decoded command.
+	return out, true
+}
+
+// braceExpandedWords brace-expands w for argv checks, bounded to
+// maxBracePerWord words. An implicit empty alternative produces no
+// word at all (curl -X {,POST} is curl -X POST, so the empty
+// result takes no option value slot) and is discarded, while an
+// explicitly quoted empty alternative stays an empty argument.
+// Discarding empties still counts toward maxBraceExamined, so a
+// product of empty groups cannot enumerate without limit; past
+// that bound truncated reports the
+// remainder the way it reports words past maxBracePerWord. It
+// reports false when w holds no brace group bash would expand,
+// and an empty result with ok set when every alternative was an
+// implicit empty and the word vanishes. truncated reports that
+// the expansion holds more words than the bound retained: the
+// prefix is not the complete argv, and a caller that reads it as
+// complete would miss a body flag or body item in the remainder.
+// Each word carries whether it still holds a live expansion, read
+// from its syntax parts so a quoted spelling ('$ITEM', 'P*')
+// stays literal text while the unquoted form stays unknown until
+// it runs.
+func braceExpandedWords(w *syntax.Word) (words []callWord, ok, truncated bool) {
+	cw := cloneSyntaxWord(w)
+	if !syntax.SplitBraces(cw) {
+		return nil, false, false
+	}
+	printer := syntax.NewPrinter()
+	out := make([]callWord, 0, 4)
+	examined := 0
 	for ew, err := range expand.BracesSeq(nil, cw) {
 		if err != nil {
+			truncated = true
 			break
 		}
-		if s := renderWordQuoteFree(ew, printer); s != "" {
-			out = append(out, s)
-		}
-		yielded++
-		if yielded >= maxBracePerWord {
+		examined++
+		if examined > maxBraceExamined {
+			truncated = true
 			break
 		}
+		value := renderWordQuoteFree(ew, printer)
+		if value == "" && !syntaxWordQuoted(ew.Parts) {
+			continue
+		}
+		if len(out) >= maxBracePerWord {
+			truncated = true
+			break
+		}
+		expands := syntaxWordExpands(ew.Parts, true)
+		word := callWord{
+			Value:      value,
+			Literal:    true,
+			AssignLike: hasAssignPrefix(value),
+			expands:    expands,
+			splits:     syntaxWordSplits(ew.Parts),
+		}
+		if expands {
+			word.prefix = literalWordPrefix(callWord{word: ew})
+			word.attachedEmpty = partsAttachedMayBeEmpty(ew.Parts)
+		}
+		out = append(out, word)
 	}
-	if len(out) == 0 {
-		return []string{renderWordQuoteFree(w, printer)}, true
+	return out, true, truncated
+}
+
+// syntaxWordQuoted reports whether the parts of one expanded word
+// hold a quoted fragment. A quoted empty fragment keeps its word
+// in the argv where an implicit empty brace alternative drops
+// out of it.
+func syntaxWordQuoted(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordQuoted(elem.Parts) {
+					return true
+				}
+			}
+		}
 	}
-	return out, true
+	return false
+}
+
+// syntaxWordExpands reports whether the parts of one expanded word
+// still hold an expansion the shell settles at run time: a parameter
+// or command substitution, an unquoted glob, or a leading tilde.
+// Quoted and escaped spellings are fixed text. atStart reports that
+// the parts begin the word, where a tilde expands; a brace group
+// bash left unexpanded passes it to each of its elements, because
+// {~,x} tilde-expands the ~ the group produces.
+func syntaxWordExpands(parts []syntax.WordPart, atStart bool) bool {
+	for i, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if i == 0 && atStart && strings.HasPrefix(p.Value, "~") {
+				return true
+			}
+			for j := 0; j < len(p.Value); j++ {
+				switch p.Value[j] {
+				case '\\':
+					j++
+				case '*', '?', '[':
+					return true
+				}
+			}
+		case *syntax.SglQuoted:
+			// Fixed text, $'...' included once decoded.
+		case *syntax.DblQuoted:
+			for _, q := range p.Parts {
+				if _, isLit := q.(*syntax.Lit); !isLit {
+					return true
+				}
+			}
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordExpands(elem.Parts, atStart && i == 0) {
+					return true
+				}
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// syntaxWordSplits reports whether the parts of one word hold an
+// expansion that reaches the program as several argv words, so
+// only the first keeps any fixed prefix the written word carries:
+// an unquoted parameter, command or arithmetic expansion, which
+// the shell word-splits, or a quoted $@ or ${a[@]}, which expands
+// to one word per positional parameter or array element even
+// inside double quotes. A quoted scalar expansion and a quoted
+// $* or ${a[*]} stay one word, and a glob or tilde match keeps
+// the written prefix, so none of those splits in this sense.
+func syntaxWordSplits(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ArithmExp:
+			return true
+		case *syntax.DblQuoted:
+			if quotedPartsSplit(p.Parts) {
+				return true
+			}
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordSplits(elem.Parts) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// quotedPartsSplit reports whether the parts inside double quotes
+// hold a parameter expansion that expands to several words: $@,
+// ${a[@]}, the keys ${!a[@]}, the names ${!prefix@} or an
+// unresolved indirect reference ${!ref}, which can name a[@] or
+// @. A scalar, $*, ${a[*]}, one element and a length stay one
+// word.
+func quotedPartsSplit(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.ParamExp:
+			if paramExpSplits(p) {
+				return true
+			}
+		case *syntax.DblQuoted:
+			if quotedPartsSplit(p.Parts) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// paramExpSplits reports whether one parameter expansion, read
+// inside double quotes, expands to several words. Only a default
+// or alternate word is returned as its own words, so only those
+// operators propagate a multi-word expansion nested in their
+// word: ${unset:-$@} and ${x:+$@} split, while a replacement
+// pattern or text (${x/$@/foo}, ${x/foo/$@}), an assigned value,
+// an error message and a removal pattern are joined into the
+// result and stay one word behind a scalar base. An alternate
+// word replaces the base value, so ${a[@]:+alt} is one word; a
+// default keeps whichever side it returns. Every other operator
+// (replacement, slice, case, transform, removal) applies per
+// element, so it splits exactly when the base does.
+func paramExpSplits(p *syntax.ParamExp) bool {
+	if p.Length || p.Width || p.IsSet {
+		return false
+	}
+	if p.Names == syntax.NamesPrefixWords {
+		return true
+	}
+	if p.Names == syntax.NamesPrefix {
+		return false
+	}
+	base := paramExpBaseSplits(p)
+	if p.Exp == nil {
+		return base
+	}
+	switch p.Exp.Op {
+	case syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
+		return p.Exp.Word != nil && quotedPartsSplit(p.Exp.Word.Parts)
+	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull:
+		return base || (p.Exp.Word != nil && quotedPartsSplit(p.Exp.Word.Parts))
+	default:
+		return base
+	}
+}
+
+// paramExpBaseSplits reports whether the parameter an expansion
+// reads is itself several words: the positional parameters, every
+// array element or key, or an unresolved indirect reference,
+// which can name either of those. An indexed indirect reference
+// resolves through the name it holds too: with ref='a[@]' or
+// ref='@', ${!ref[0]} is several words, so only the joined keys
+// ${!a[*]} stay one word there. The other joined forms ($*,
+// ${a[*]}), one element and a scalar stay one word.
+func paramExpBaseSplits(p *syntax.ParamExp) bool {
+	if p.Index != nil {
+		index, ok := p.Index.(*syntax.Word)
+		if !ok || len(index.Parts) != 1 {
+			return p.Excl
+		}
+		lit, ok := index.Parts[0].(*syntax.Lit)
+		if !ok {
+			return p.Excl
+		}
+		if p.Excl {
+			return lit.Value != "*"
+		}
+		return lit.Value == "@"
+	}
+	if p.Param != nil && p.Param.Value == "@" {
+		return true
+	}
+	return p.Excl
 }
 
 const (
@@ -869,7 +1125,7 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 	if argv[0].Value == "" {
 		return false
 	}
-	prog := path.Base(argv[0].Value)
+	prog := canonicalWrapperProg(path.Base(argv[0].Value))
 	rest := argv[1:]
 
 	switch {
@@ -1054,7 +1310,7 @@ func callWordOf(w *syntax.Word) callWord {
 		assignLike = true
 	}
 	if wordHasBraceExp(w) {
-		return callWord{Literal: false, AssignLike: assignLike}
+		return callWord{Literal: false, AssignLike: assignLike, splits: syntaxWordSplits(w.Parts)}
 	}
 
 	var sb strings.Builder
@@ -1093,7 +1349,7 @@ func callWordOf(w *syntax.Word) callWord {
 		}
 	}
 	if !literal {
-		return callWord{Literal: false, AssignLike: assignLike}
+		return callWord{Literal: false, AssignLike: assignLike, splits: syntaxWordSplits(w.Parts)}
 	}
 	val := sb.String()
 	if !assignLike && hasAssignPrefix(val) {
@@ -3074,6 +3330,16 @@ var wrapperSpecs = map[string]wrapperSpec{
 	"pgrphack": {
 		noOptions: true,
 	},
+	// The dynamic loader runs the program named after its options,
+	// under any of its names (ld.so, ld-linux-x86-64.so.2,
+	// ld-musl-x86_64.so.1); canonicalWrapperProg folds those names
+	// to this entry. The list and verify modes inspect a program
+	// without running it.
+	"ld.so": {
+		longNoArg: strSet("inhibit-cache"),
+		longArg:   strSet("library-path", "preload", "argv0", "inhibit-rpath", "audit"),
+		stopLong:  strSet("list", "verify", "list-diagnostics", "list-tunables"),
+	},
 }
 
 // runconContextOption resolves a runcon long-option name to the
@@ -3099,6 +3365,18 @@ func runconContextOption(base string) (string, bool) {
 		}
 	}
 	return match, match != ""
+}
+
+// canonicalWrapperProg folds the dynamic loader's many names to the
+// one wrapperSpecs entry, using the same normalisation as the
+// always-allow denylist, and returns every other program name
+// unchanged.
+func canonicalWrapperProg(prog string) string {
+	switch argvProgramName(prog) {
+	case "ld.so", "ld-linux", "ld-musl":
+		return "ld.so"
+	}
+	return prog
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after
