@@ -621,3 +621,76 @@ func TestLegacySSEPreservesBufferedResponseWhenEOFPrecedesPostHeaders(t *testing
 		t.Fatalf("Call() = %q, %v; want buffered-ok, nil", got, err)
 	}
 }
+
+func TestLegacySSEReturnsStreamErrWhenPayloadLimitPrecedesPostHeaders(t *testing.T) {
+	messages := make(chan string)
+	flushed := make(chan struct{}, 4)
+	sendOversize := make(chan struct{})
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sse":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: endpoint\ndata: /message\n\n")
+			w.(http.Flusher).Flush()
+			for {
+				select {
+				case frame := <-messages:
+					fmt.Fprint(w, frame)
+					w.(http.Flusher).Flush()
+					flushed <- struct{}{}
+				case <-sendOversize:
+					chunk := strings.Repeat("a", 64*1024)
+					for written := 0; written <= mcpMaxRPCBytes; written += len(chunk) {
+						fmt.Fprintf(w, "data: %s\n", chunk)
+					}
+					fmt.Fprint(w, "\n")
+					w.(http.Flusher).Flush()
+					return
+				case <-r.Context().Done():
+					return
+				}
+			}
+		case "/message":
+			var req rpcRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			switch req.Method {
+			case "initialize":
+				w.WriteHeader(http.StatusAccepted)
+				messages <- fmt.Sprintf(
+					"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}}}\n\n",
+					req.ID,
+				)
+				<-flushed
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+			case "tools/call":
+				close(sendOversize)
+				// Hold POST headers so the oversize SSE event cancels the POST first.
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+				w.WriteHeader(http.StatusAccepted)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c, err := NewSSE(ctx, "test", srv.URL+"/sse", nil, false)
+	if err != nil {
+		t.Fatalf("NewSSE: %v", err)
+	}
+	defer c.Close()
+
+	_, err = c.Call(ctx, "echo", map[string]any{"value": "x"})
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("Call() err = %v; want payload size limit error", err)
+	}
+}

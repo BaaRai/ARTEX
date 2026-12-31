@@ -1024,10 +1024,17 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	applyHeaders(req, c.headers)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if expectResp && ctx.Err() == nil && c.streamCtx != nil && c.streamCtx.Err() != nil {
+		if ctx.Err() == nil && c.streamCtx != nil && c.streamCtx.Err() != nil {
+			if expectResp {
+				select {
+				case response := <-responseCh:
+					return response, nil
+				default:
+				}
+			}
 			select {
-			case response := <-responseCh:
-				return response, nil
+			case streamErr := <-c.streamErr:
+				return nil, fmt.Errorf("mcp sse stream: %w", streamErr)
 			default:
 			}
 		}
