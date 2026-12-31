@@ -207,8 +207,10 @@ func TestVisibleTextMigrationAdvancesPastSkippedRows(t *testing.T) {
 	}
 
 	// More rows than one page, each with an empty URL and an empty body but an
-	// existing index entry: every one of them takes the skip branch.
-	const rows = 600
+	// existing index entry: every one of them takes the skip branch. One page
+	// plus one is enough to prove the cursor moves, and keeps the write volume
+	// from starving the parallel capture tests of the SQLite write lock.
+	const rows = 201
 	for i := 0; i < rows; i++ {
 		id := fmt.Sprintf("skip-%04d", i)
 		if _, err := conn.ExecContext(ctx, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
@@ -234,20 +236,33 @@ VALUES(?,'','','','')`, id); err != nil {
 	tr.Close()
 
 	done := make(chan error, 1)
+	reopened := make(chan *Traffic, 1)
 	go func() {
-		reopened, err := Open(dir, "127.0.0.1:0")
-		if reopened != nil {
-			reopened.Close()
-		}
+		re, err := Open(dir, "127.0.0.1:0")
+		reopened <- re
 		done <- err
 	}()
+	var open *Traffic
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("open after a page of skipped rows: %v", err)
 		}
+		open = <-reopened
 	case <-time.After(30 * time.Second):
 		t.Fatal("the conversion never finished: a skipped page left the cursor unchanged")
+	}
+	t.Cleanup(func() { open.Close() })
+
+	// Every preserved entry must still be there: a skip branch that wrote empty
+	// text instead would pass a test that only checked the store opened.
+	var preserved int
+	if err := open.db.QueryRow(`SELECT count(*) FROM ex_fts WHERE ex_fts MATCH ?`,
+		ftsQuote("texto-previo-zzz")).Scan(&preserved); err != nil {
+		t.Fatal(err)
+	}
+	if preserved != rows {
+		t.Errorf("preserved %d of %d index entries; the skip branch must not clear them", preserved, rows)
 	}
 }
 
@@ -341,5 +356,78 @@ func TestReindexBodyTextClipsEachSideIndependently(t *testing.T) {
 	}
 	if got == "" {
 		t.Error("a large text body produced no index text")
+	}
+}
+
+// A wire-recorded body keeps its chunk framing. The live path removes it before
+// indexing; the rebuild must too, or every chunked response loses its text.
+func TestVisibleTextMigrationDechunksWireBodies(t *testing.T) {
+	tr, dir := openTraffic(t)
+	if tr.ftsq == nil {
+		t.Skip("no full-text index in this build")
+	}
+	ctx := context.Background()
+	conn, err := tr.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := "<html><body><p>aguja-chunked-zzz</p></body></html>"
+	chunked := fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(payload), payload)
+	respHead := "HTTP/1.1 200 OK\nContent-Type: text/html\nTransfer-Encoding: chunked\n"
+	if _, err := conn.ExecContext(ctx, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES('ch-1',1700000000,'ch.example','GET','/x','http://ch.example/x',200,'text/html',0,?,'')`, len(chunked)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body)
+VALUES('ch-1','GET /x HTTP/1.1','',?,?)`, respHead, []byte(chunked)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM index_meta`); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	tr.Close()
+
+	reopened, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	if got := secFTSRowsMatching(t, reopened, "aguja-chunked-zzz"); got != 1 {
+		t.Errorf("a chunked body was not dechunked before indexing: %d rows", got)
+	}
+	// The chunk-size line is framing, not content. ex_fts is contentless, so the
+	// indexed text cannot be read back; what proves the dechunk ran is that a
+	// term built from the framing is absent while the payload is present.
+	sizeLine := fmt.Sprintf("%x", len(payload))
+	if got := secFTSRowsMatching(t, reopened, sizeLine+" aguja"); got != 0 {
+		t.Errorf("chunk framing leaked into the index: a term spanning the size line and the payload matched %d rows", got)
+	}
+}
+
+// The stored block can hold both spellings of the content type, and the rebuild
+// must pick the same one capture picked: exact lowercase first.
+func TestContentTypesFromBlockPrefersLowercase(t *testing.T) {
+	head := "HTTP/1.1 200 OK\nContent-Type: application/octet-stream\ncontent-type: text/html\n"
+	exact, folded := contentTypesFromBlock(head)
+	if exact != "text/html" {
+		t.Errorf("exact = %q, want the lowercase spelling", exact)
+	}
+	if folded != "text/html" {
+		t.Errorf("folded = %q, want the lowercase spelling", folded)
+	}
+
+	onlyUpper := "HTTP/1.1 200 OK\nContent-Type: text/plain\n"
+	exact, folded = contentTypesFromBlock(onlyUpper)
+	if exact != "" {
+		t.Errorf("exact = %q, want empty when there is no lowercase spelling", exact)
+	}
+	if folded != "text/plain" {
+		t.Errorf("folded = %q, want text/plain", folded)
+	}
+
+	if exact, folded := contentTypesFromBlock(""); exact != "" || folded != "" {
+		t.Errorf("empty block gave (%q, %q)", exact, folded)
 	}
 }

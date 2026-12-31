@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -86,7 +87,7 @@ func (t *Traffic) ensureVisibleTextIndex(ctx context.Context) error {
 func (t *Traffic) reindexVisibleText(ctx context.Context, conn *sql.Conn) (int, error) {
 	total := 0
 	var lastRowID int64
-	const pageSize = 500
+	const pageSize = 200
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -233,7 +234,23 @@ func reindexBodyText(body []byte, head string) string {
 		return ""
 	}
 	header := headerFromBlock(head)
-	ct := header.Get("Content-Type")
+	exact, folded := contentTypesFromBlock(head)
+	ct := exact
+	if ct == "" {
+		ct = folded
+	}
+	// isBinaryBody sees the header too: use the selected spelling so a body
+	// recorded as text is not skipped because a duplicate spelling said otherwise.
+	if ct != "" {
+		header.Set("Content-Type", ct)
+	}
+	// A wire-recorded body keeps its chunk framing, which the live path removes
+	// before indexing (wireBodyView). Without this, the rebuild would index
+	// chunk-size lines and every response recorded over Transfer-Encoding:
+	// chunked would lose its text.
+	if wireChunked(header) {
+		body = wireBodyView(header, body)
+	}
 	// A captured body may be gzip, deflate, br or zstd. Decode first: the
 	// compressed bytes carry NULs and would be classified as binary, so checking
 	// isBinaryBody before decoding would skip every encoded body.
@@ -263,6 +280,37 @@ func headerFromBlock(head string) http.Header {
 		h.Add(strings.TrimSpace(name), strings.TrimSpace(value))
 	}
 	return h
+}
+
+// contentTypesFromBlock mirrors the selection capture makes: an exact lowercase
+// "content-type" wins, then the first case-insensitive match in sorted key
+// order. A stored block can hold both spellings, and http.Header.Get would pick
+// whichever it normalized first, so the rebuild would classify a body by a
+// different type than the one it was recorded with.
+func contentTypesFromBlock(head string) (exact, folded string) {
+	var keys []string
+	values := map[string]string{}
+	for _, line := range strings.Split(head, "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		name, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		if !strings.EqualFold(name, "content-type") {
+			continue
+		}
+		keys = append(keys, name)
+		values[name] = strings.TrimSpace(value)
+	}
+	if v, ok := values["content-type"]; ok {
+		return v, v
+	}
+	sort.Strings(keys)
+	if len(keys) > 0 {
+		return "", values[keys[0]]
+	}
+	return "", ""
 }
 
 // contentTypeFromHead pulls Content-Type out of a stored header block. The
