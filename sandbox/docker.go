@@ -213,6 +213,13 @@ type taskContainers struct {
 	stops      map[string]int
 }
 
+func (tc *taskContainers) forgetWorker() {
+	tc.workerID = ""
+	tc.workerMemoryProfile = ""
+	tc.workerExtraHosts = ""
+	tc.workerRecovered = false
+}
+
 // untilStop is ctx for a write of the tunnel list by a command in this worker.
 // It also ends when a Kill or Delete comes, which must not wait for a Docker API
 // that does not say the address of the worker. done has to be called at the end
@@ -2187,10 +2194,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
 			return nil, err
 		}
-		tc.workerID = ""
-		tc.workerMemoryProfile = ""
-		tc.workerExtraHosts = ""
-		tc.workerRecovered = false
+		tc.forgetWorker()
 	}
 	// The policy mode is part of the worker's contract. A worker created under
 	// another mode - including one created before this runner recorded the mode,
@@ -2202,10 +2206,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
 			return nil, err
 		}
-		tc.workerID = ""
-		tc.workerMemoryProfile = ""
-		tc.workerExtraHosts = ""
-		tc.workerRecovered = false
+		tc.forgetWorker()
 		tc.workerLandlock = ""
 	}
 
@@ -2714,20 +2715,14 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
 			return err
 		}
-		tc.workerID = ""
-		tc.workerMemoryProfile = ""
-		tc.workerExtraHosts = ""
-		tc.workerRecovered = false
+		tc.forgetWorker()
 		return nil
 	}
 	if startErr := b.startContainer(ctx, tc.workerID); startErr != nil {
 		if removeErr := b.removeContainer(ctx, tc.workerID); removeErr != nil {
 			return errors.Join(startErr, removeErr)
 		}
-		tc.workerID = ""
-		tc.workerMemoryProfile = ""
-		tc.workerExtraHosts = ""
-		tc.workerRecovered = false
+		tc.forgetWorker()
 	}
 	return nil
 }
@@ -3478,10 +3473,7 @@ func (b *DockerBackend) killCaptured(ctx context.Context, tc *taskContainers) er
 func (b *DockerBackend) clearWorkerID(tc *taskContainers, workerID string) {
 	b.mu.Lock()
 	if cur := b.tasks[tc.taskID]; cur == tc && cur.workerID == workerID {
-		cur.workerID = ""
-		cur.workerMemoryProfile = ""
-		cur.workerExtraHosts = ""
-		cur.workerRecovered = false
+		cur.forgetWorker()
 	}
 	b.mu.Unlock()
 }
