@@ -2,6 +2,7 @@ package db
 
 import (
 	"testing"
+	"time"
 )
 
 // TestTaskScopeOperatorApprovalBackfillMigration0023 verifies that migration
@@ -88,5 +89,69 @@ func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
 	}
 	if manualCount != 3 || agentCount != 2 || autoCount != 2 {
 		t.Fatalf("unexpected source counts manual=%d agent=%d auto=%d", manualCount, agentCount, autoCount)
+	}
+}
+
+// Two concurrent operator approvals that answer the same pending request
+// settle one after the other: only the first reports ApprovedRequest, so the
+// planner is woken once.
+func TestConcurrentOperatorApprovalsAnswerRequestOnce(t *testing.T) {
+	t.Parallel()
+	d := openScratchMigratedDB(t, "concurrent_scope_approval")
+	as := d.Assets()
+
+	for _, tc := range []struct{ name, kind, value string }{
+		{"same row", "ip", "203.0.113.9"},
+		{"covering grant", "cidr", "203.0.113.0/24"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, err := d.CreateTaskWithOptions(tc.name, "goal", TaskCreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := as.AddAgentScope(task.ID, "ip", "203.0.113.9", "requested", "agent"); err != nil {
+				t.Fatal(err)
+			}
+
+			tx, err := d.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback() //nolint:errcheck
+			first, err := (&AssetStore{db: as.db, company: as.company, tx: tx}).AddOperatorScope(task.ID, "ip", "203.0.113.9", "operator")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !first.ApprovedRequest {
+				t.Fatal("the first approval did not answer the request")
+			}
+
+			var second TaskScope
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				second, err = as.AddOperatorScope(task.ID, tc.kind, tc.value, "operator")
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("the second approval did not wait for the first (ApprovedRequest=%v, err=%v)", second.ApprovedRequest, err)
+			case <-time.After(700 * time.Millisecond):
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the second approval did not proceed after the first committed")
+			}
+			if second.ApprovedRequest {
+				t.Fatal("both approvals reported answering the same request")
+			}
+		})
 	}
 }

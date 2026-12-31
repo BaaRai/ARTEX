@@ -824,6 +824,11 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value string, explicit
 	}
 	operatorApproved := approvedByOperator
 	if operatorApproved {
+		// Concurrent approvals settle one at a time, so only the first one
+		// finds the request pending.
+		if err := lockTaskScopeDecisions(context.Background(), s.tx, taskID); err != nil {
+			return ts, err
+		}
 		// Read before the write: afterwards the request row is approved too.
 		rows, err := s.ListTaskScope(taskID)
 		if err != nil {
