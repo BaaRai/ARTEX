@@ -223,6 +223,8 @@ type Engine struct {
 	stallEscalation func(ctx context.Context, t *Task, intent *db.Node) context.Context
 	// plannerEscalation does the same for a planning round of planner.
 	plannerEscalation func(ctx context.Context, t *Task, planner *agent.Planner) context.Context
+	// scoutProfile does the same for a worker run whose intent is plain reconnaissance.
+	scoutProfile func(ctx context.Context, t *Task, intent *db.Node) context.Context
 }
 
 type taskRuntime struct {
@@ -2420,6 +2422,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if e.stallEscalation != nil {
 		workCtx = e.stallEscalation(workCtx, t, intent)
 	}
+	if e.scoutProfile != nil && !hasChatMessage {
+		workCtx = e.scoutProfile(workCtx, t, intent)
+	}
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -2432,7 +2437,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
-	workCtx = e.withPocRepairs(workCtx, iid)
+	workCtx = agent.WithSessionRefresh(e.withPocRepairs(workCtx, iid))
 	workCtx = agent.WithTaskLifetime(e.withTaskSandbox(workCtx, t.ID), ectx)
 	if t.ctf() {
 		workCtx = agent.WithCTFMode(workCtx)

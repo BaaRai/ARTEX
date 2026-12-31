@@ -352,6 +352,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
 	s.engine.stallEscalation = s.withStallEscalation
 	s.engine.plannerEscalation = s.withPlannerEscalation
+	s.engine.scoutProfile = s.withScoutProfile
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {

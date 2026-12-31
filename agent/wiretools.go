@@ -901,46 +901,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			req.SendCheck = func() error {
 				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 			}
-			policyStart := captureWirePolicyStart(ctx)
-			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
-			if err != nil && len(res.RequestHead) == 0 {
-				if res.TransportError {
-					notifyWireTransportError(ctx, req)
-				}
-				return actool.Errorf(err.Error()), nil
-			}
-			failure := ""
-			if err != nil {
-				failure = err.Error()
-			} else if res.Error != "" {
-				failure = res.Error
-			}
-			if res.TransportError {
-				notifyWireTransportError(ctx, req)
-			}
-			var id string
-			var rerr error
-			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
-				id, rerr = recordWireExchange(ctx, req, res, failure, policyStart)
-				if rerr == nil {
-					res.ExchangeID = id
-				}
-			}
-			out := rawHTTPResponseSummary(res, id)
-			if rerr != nil {
-				out["recording_error"] = rerr.Error()
-			}
-			if err != nil {
-				msg := err.Error()
-				if res.Error != "" {
-					msg = res.Error
-				}
-				out["error"] = msg
-			}
-			// Keep the diagnostic JSON, but mark failed/incomplete reads
-			// as errors so the post-tool baseline hook never credits a
-			// host with a completed read that did not happen.
-			return wireJSONResult(out, err != nil || res.Truncated || res.Error != ""), nil
+			return runRawHTTPSingle(ctx, req), nil
 		},
 	})
 }
