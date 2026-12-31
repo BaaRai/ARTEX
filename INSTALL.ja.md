@@ -1,6 +1,6 @@
 # ARTEX のインストール
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
 > このドキュメントは [INSTALL.md](INSTALL.md) の日本語訳です。内容に相違がある場合は英語版が公式の参照元となります。
 
@@ -200,7 +200,7 @@ docker compose logs artex | grep -i "setup token"
 
 ### GHCR イメージをプルできない
 
-`ghcr.io/baarai/artex:0.7.2` は GHCR の認証情報なしでプルできます。`denied` エラーは、タグのスペルミスか、初回公開より前のタグであることを意味します。`ARTEX_IMAGE_TAG` を公開済みタグ（`0.7.2` または `latest`）に設定するか、[オプション 2](#オプション-2-docker-compose-手動セットアップ) のチェックアウトビルドを使用してください。
+`ghcr.io/baarai/artex:0.7.3` は GHCR の認証情報なしでプルできます。`denied` エラーは、タグのスペルミスか、初回公開より前のタグであることを意味します。`ARTEX_IMAGE_TAG` を公開済みタグ（`0.7.3` または `latest`）に設定するか、[オプション 2](#オプション-2-docker-compose-手動セットアップ) のチェックアウトビルドを使用してください。
 
 ## アップデートとバックアップ
 

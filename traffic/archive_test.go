@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTrafficArchiveRoundTripAndCurrentRowWins(t *testing.T) {
@@ -910,8 +911,8 @@ func TestTrafficArchiveV2RewriteProvenanceRoundTripAndByteIdentical(t *testing.T
 	const host = "v2-provenance.example"
 	insertEx := func(id string, ts int64, urlPath string) {
 		t.Helper()
-		if _, err := src.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, ts, host, "GET", urlPath, "https://"+host+urlPath, 200, "text/plain", 0, 2, ""); err != nil {
+		if _, err := src.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, ts, host, "GET", urlPath, "https://"+host+urlPath, 200, "text/plain", 0, 2, "", src.nextOrdinal(time.Unix(ts, 0))); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := src.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body)
@@ -1145,7 +1146,7 @@ func TestTrafficArchiveUnknownVersionRefused(t *testing.T) {
 	}
 	defer tr.Close()
 
-	for _, ver := range []int{-1, 0, 3, 99} {
+	for _, ver := range []int{-1, 0, 4, 99} {
 		dir := filepath.Join(t.TempDir(), "traffic")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
