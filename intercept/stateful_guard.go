@@ -4569,15 +4569,14 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 					assignSegIdx = addPrefixAssignSegments(call)
 					addHeredocSegments(stmt)
 					// When the outer shell expanded variables into the eval
-					// string before the child parsed it (e.g. eval "curl -d x '$U'"),
-					// the inner parser sees literal '$U' and cannot report U in
-					// subOther; keep any outer arg ref not proven skipped-only
-					// when the eval payload ran a live HTTP client.
+					// string before the child parsed it (e.g. eval "curl -d \"\$U\" '$U'"),
+					// the inner parser sees literal '$U' and cannot tell an
+					// outer expansion from its own skipped-only reads; always
+					// keep outer arg refs live when the eval payload ran a
+					// live HTTP client.
 					if subLiveHTTP {
 						for _, ref := range collectParamRefs(call.Args...) {
-							if !subSkippedOnly[ref] {
-								addUses([]string{ref}, false, -1)
-							}
+							addUses([]string{ref}, false, -1)
 						}
 					}
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {

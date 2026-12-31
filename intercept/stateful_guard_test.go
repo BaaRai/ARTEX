@@ -2449,6 +2449,23 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 			`command -- reboot`,
 			`ssh root@host -p 22 reboot`,
 			`kubectl exec pod -c app -- reboot`,
+			`adb reboot`,
+			`adb shell reboot`,
+			`sshpass -p x ssh h reboot`,
+			`strace reboot`,
+			`gosu root reboot`,
+			`screen -dm reboot`,
+			`script -c reboot`,
+			`parallel ::: reboot`,
+			`bash -c '! reboot'`,
+			`bash -c 'if reboot; then :; fi'`,
+			`bash -c '> /tmp/power-log reboot'`,
+			`sudo bash -c '! reboot'`,
+			`bash <<< reboot`,
+			`bash <<< 'reboot'`,
+			"bash <<'EOF'\n! reboot\nEOF",
+			`sudo bash <<< reboot`,
+			`eval '! reboot'`,
 		}
 		for _, cmd := range mustDeny {
 			raw, _ := json.Marshal(map[string]string{"command": cmd})
@@ -2461,10 +2478,15 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 		mustAllow := []string{
 			`curl -s -X POST http://10.250.3.40/wifi_chipset/reboot`,
 			`curl -s -X POST http://10.250.3.40/api -d '{"action":"reboot"}'`,
+			`curl -s -X POST http://10.250.3.40/api <<< '{"action":"reboot"}'`,
 			`curl -H 'Content-Type: application/json' --data '{"message":"\nreboot"}' https://example.com/api`,
 			`curl -s 'http://10.250.3.40/api?a=1&reboot=true'`,
 			`for k in reboot reset; do echo $k; done`,
 			`grep -E 'shutdown|reboot' /var/log/syslog`,
+			`grep reboot <<< reboot`,
+			`bash -c 'echo ok' <<< reboot`,
+			`bash script.sh <<< reboot`,
+			`bash -c 'curl -s http://10.250.3.40/wifi_chipset/reboot'`,
 			`eval 'curl http://10.250.3.40/wifi_chipset/reboot'`,
 			`xargs -I{} curl http://10.250.3.40/{}/reboot`,
 		}
@@ -2474,5 +2496,31 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 				t.Errorf("%s falsely matched Bash command %q: %+v", r.Name, cmd, dec)
 			}
 		}
+	}
+}
+
+func TestStatefulGuardEvalMixedOuterAndBodyVarUseKeepsHost(t *testing.T) {
+	t.Parallel()
+	cmd := `U='http://10.250.3.41/'; eval "curl -d \"\$U\" '$U'"`
+	hosts, mut, _, ok, _, _, _, _ := classifyShellCommandWithBudget(cmd, 0, newRunnerExpansionBudget())
+	if !ok || !mut {
+		t.Fatalf("expected ok=true mutating=true for %q, got ok=%v mut=%v", cmd, ok, mut)
+	}
+	found := false
+	for _, h := range hosts {
+		if h == "10.250.3.41" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected 10.250.3.41 in hosts for %q, got %v", cmd, hosts)
+	}
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	raw, _ := json.Marshal(map[string]string{"command": cmd})
+	if err := CheckStatefulTool(ctx, "Bash", raw, "", ""); err == nil ||
+		!strings.Contains(err.Error(), "10.250.3.41") {
+		t.Fatalf("expected pre-mutation baseline block for 10.250.3.41 on %q, got %v", cmd, err)
 	}
 }

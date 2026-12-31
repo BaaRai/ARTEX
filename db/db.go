@@ -1364,6 +1364,13 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 	cmdPos := `(?:^|(?i:"(?:command|text|paste)")\s*:\s*"|;|&&|\\u0026\\u0026|\|\||\|(?:&|\\u0026)|(?:[|&]|\\u0026)` + sp + `|\r?\n|` + jsonNewline + `|\$\(|\(|` + "`" + `|\{` + sp + `|\b(?:then|do|else|elif)` + sp + `|` + execCall + `)`
 	optQuote := `(?:` + sp + `(?:\\?["'])?|(?:\\?["']))` + ws + `*`
 	wrappers := []string{
+		dir + `sshpass` + opts(valued(`-[pfe]`), valued(`--(?:password|passwordfile|env)`), dash) + sp,
+		dir + `adb` + opts(valued(`-[sHP]`), dash) + sp + `(?:shell` + sp + `)?`,
+		dir + `strace` + opts(valued(`-[a-zA-Z]*[eoOpPsSuEwabDiIzZ]`), dash) + sp,
+		dir + `gosu` + opts(dash) + sp + argWord + sp,
+		dir + `screen` + opts(valued(`-[a-zA-Z]*[S]`), dash) + sp,
+		dir + `script` + opts(valued(`-[a-zA-Z]*[EIOSTmt]`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
+		dir + `parallel` + opts(valued(`-[a-zA-Z]*[jSNiIkKmp]`), dash) + sp + `(?:` + `:::` + sp + `)?`,
 		assign + sp,
 		dir + `(?:sudo|doas)` + opts(valued(`-[a-zA-Z]*[ugCDhprtTUR]`), valued(`--(?:user|group|chdir|host|prompt|role|type|other-user|chroot|close-from)`), dash, assign) + sp,
 		dir + `env` + opts(valued(`-[a-zA-Z]*[uC]`), valued(`--(?:unset|chdir)`), dash, assign) + sp,
