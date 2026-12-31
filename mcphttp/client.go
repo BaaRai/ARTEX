@@ -311,20 +311,44 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 
 // readLimitedLine reads one line, delimiter included, and refuses a line
 // longer than max. ReadString would buffer the whole line, and a legacy SSE
-// peer can withhold the newline.
+// peer can withhold the newline. Lines end on LF or CR per WHATWG HTML §9.2.5.
 func readLimitedLine(r *bufio.Reader, max int) (string, error) {
+	return readLimitedSSELine(r, max, nil)
+}
+
+// readLimitedSSELine reads one SSE line terminated by CR or LF without peeking
+// past a trailing CR (so a peer flushing a bare-CR event without closing the
+// stream never stalls waiting for a future byte). When skipLF is non-nil, a
+// trailing CR sets *skipLF so the next call consumes one optional leading LF
+// without synthesizing an artificial blank line.
+func readLimitedSSELine(r *bufio.Reader, max int, skipLF *bool) (string, error) {
 	if max < 0 {
 		max = 0
 	}
 	var b strings.Builder
 	for {
-		frag, err := r.ReadSlice('\n')
-		if len(frag) > max || b.Len() > max-len(frag) {
+		ch, err := r.ReadByte()
+		if err != nil {
+			return b.String(), err
+		}
+		if skipLF != nil && *skipLF {
+			*skipLF = false
+			if ch == '\n' {
+				continue
+			}
+		}
+		if b.Len() >= max {
 			return "", fmt.Errorf("mcp sse line exceeds %d bytes", max)
 		}
-		b.Write(frag)
-		if err == nil || !errors.Is(err, bufio.ErrBufferFull) || len(frag) == 0 {
-			return b.String(), err
+		b.WriteByte(ch)
+		if ch == '\n' {
+			return b.String(), nil
+		}
+		if ch == '\r' {
+			if skipLF != nil {
+				*skipLF = true
+			}
+			return b.String(), nil
 		}
 	}
 }
@@ -334,8 +358,9 @@ func readLimitedLine(r *bufio.Reader, max int) (string, error) {
 // follow carry the operator's headers, and a remote server must not be able to
 // retarget them.
 func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
+	var skipLF bool
 	for {
-		line, err := readLimitedLine(r, mcpMaxRPCBytes)
+		line, err := readLimitedSSELine(r, mcpMaxRPCBytes, &skipLF)
 		if err != nil {
 			return "", fmt.Errorf("mcp sse endpoint: %w", err)
 		}
@@ -422,8 +447,9 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 			ch <- &response
 		}
 	}
+	var skipLF bool
 	for {
-		line, err := readLimitedLine(r, mcpMaxRPCBytes)
+		line, err := readLimitedSSELine(r, mcpMaxRPCBytes, &skipLF)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				line = strings.TrimRight(line, "\r\n")

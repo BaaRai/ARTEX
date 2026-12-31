@@ -137,6 +137,90 @@ func TestReadLimitedLine(t *testing.T) {
 	}
 }
 
+func TestReadLimitedSSELineCRAndCRLF(t *testing.T) {
+	t.Run("bare CR lines", func(t *testing.T) {
+		r := bufio.NewReader(strings.NewReader("first\rsecond\r\r"))
+		var skipLF bool
+		for _, want := range []string{"first\r", "second\r", "\r"} {
+			got, err := readLimitedSSELine(r, 16, &skipLF)
+			if err != nil || got != want {
+				t.Fatalf("got %q, %v; want %q, nil", got, err, want)
+			}
+		}
+		got, err := readLimitedSSELine(r, 16, &skipLF)
+		if got != "" || !errors.Is(err, io.EOF) {
+			t.Fatalf("after bare CR = %q, %v; want \"\", io.EOF", got, err)
+		}
+	})
+
+	t.Run("CRLF consumes optional LF without artificial blank line", func(t *testing.T) {
+		r := bufio.NewReader(strings.NewReader("first\r\nsecond\r\n\r\nthird\r\n\nfourth\r\r\nfifth\n"))
+		var skipLF bool
+		for _, want := range []string{"first\r", "second\r", "\r", "third\r", "\n", "fourth\r", "\r", "fifth\n"} {
+			got, err := readLimitedSSELine(r, 16, &skipLF)
+			if err != nil || got != want {
+				t.Fatalf("got %q, %v; want %q, nil", got, err, want)
+			}
+		}
+		got, err := readLimitedSSELine(r, 16, &skipLF)
+		if got != "" || !errors.Is(err, io.EOF) {
+			t.Fatalf("after CRLF = %q, %v; want \"\", io.EOF", got, err)
+		}
+	})
+
+	t.Run("does not block after CR waiting for optional LF", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		defer pw.Close()
+
+		done := make(chan struct {
+			line string
+			err  error
+		}, 1)
+		go func() {
+			var skipLF bool
+			line, err := readLimitedSSELine(bufio.NewReader(pr), 16, &skipLF)
+			done <- struct {
+				line string
+				err  error
+			}{line, err}
+		}()
+
+		if _, err := io.WriteString(pw, "hello\r"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		select {
+		case res := <-done:
+			if res.err != nil || res.line != "hello\r" {
+				t.Fatalf("got %q, %v; want %q, nil", res.line, res.err, "hello\r")
+			}
+		case <-time.After(1 * time.Second):
+			_ = pw.Close()
+			<-done
+			t.Fatal("readLimitedSSELine blocked after CR waiting for a future byte")
+		}
+	})
+
+	t.Run("enforces line limit on bare CR", func(t *testing.T) {
+		var skipLF bool
+		exact := strings.Repeat("a", 7) + "\r"
+		r := bufio.NewReader(strings.NewReader(exact + "\nnext\r\n"))
+		got, err := readLimitedSSELine(r, 8, &skipLF)
+		if err != nil || got != exact {
+			t.Fatalf("exact CR = %q, %v", got, err)
+		}
+		got, err = readLimitedSSELine(r, 8, &skipLF)
+		if err != nil || got != "next\r" {
+			t.Fatalf("after exact CRLF = %q, %v; want %q, nil", got, err, "next\r")
+		}
+		skipLF = false
+		over := strings.Repeat("b", 8) + "\r"
+		if _, err = readLimitedSSELine(bufio.NewReader(strings.NewReader(over)), 8, &skipLF); err == nil || !strings.Contains(err.Error(), "exceeds 8 bytes") {
+			t.Fatalf("over CR: %v", err)
+		}
+	})
+}
+
 func TestReadSSEEndpointRejectsLongLine(t *testing.T) {
 	base, err := url.Parse("https://mcp.example.com/sse")
 	if err != nil {
@@ -684,5 +768,98 @@ func TestLegacySSEReturnsStreamErrWhenPayloadLimitPrecedesPostHeaders(t *testing
 	_, err = c.Call(ctx, "echo", map[string]any{"value": "x"})
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("Call() err = %v; want payload size limit error", err)
+	}
+}
+
+func TestReadLegacySSEBareCRMultilineWithoutEOF(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	ch1 := make(chan *rpcResponse, 1)
+	ch2 := make(chan *rpcResponse, 1)
+	c := &Client{
+		streamDone: make(chan struct{}),
+		streamErr:  make(chan error, 1),
+		pending:    map[int]chan *rpcResponse{9: ch1, 10: ch2},
+	}
+	go c.readLegacySSE(bufio.NewReader(pr))
+
+	bareCR := "event: message\r" +
+		"data: {\"jsonrpc\":\"2.0\",\r" +
+		"data: \"id\":9,\r" +
+		"data: \"result\":{\"ok\":true}}\r\r"
+	if _, err := io.WriteString(pw, bareCR); err != nil {
+		t.Fatalf("write bare-CR event: %v", err)
+	}
+
+	select {
+	case resp := <-ch1:
+		if resp == nil || resp.ID != 9 {
+			t.Fatalf("bare-CR response = %+v, want ID 9", resp)
+		}
+	case <-time.After(1 * time.Second):
+		_ = pw.Close()
+		<-c.streamDone
+		t.Fatal("bare-CR multiline SSE event was not dispatched while stream remained open")
+	}
+
+	crlf := "event: message\r\n" +
+		"data: {\"jsonrpc\":\"2.0\",\r\n" +
+		"data: \"id\":10,\r\n" +
+		"data: \"result\":{\"ok\":true}}\r\n\r\n"
+	if _, err := io.WriteString(pw, crlf); err != nil {
+		t.Fatalf("write CRLF event: %v", err)
+	}
+
+	select {
+	case resp := <-ch2:
+		if resp == nil || resp.ID != 10 {
+			t.Fatalf("CRLF response = %+v, want ID 10", resp)
+		}
+	case <-time.After(1 * time.Second):
+		_ = pw.Close()
+		<-c.streamDone
+		t.Fatal("CRLF multiline SSE event following bare-CR event was not dispatched")
+	}
+
+	_ = pw.Close()
+	<-c.streamDone
+}
+
+func TestReadSSEEndpointBareCR(t *testing.T) {
+	base, err := url.Parse("https://mcp.example.com/sse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	done := make(chan struct {
+		endpoint string
+		err      error
+	}, 1)
+	go func() {
+		ep, readErr := readSSEEndpoint(bufio.NewReader(pr), base)
+		done <- struct {
+			endpoint string
+			err      error
+		}{ep, readErr}
+	}()
+
+	if _, err := io.WriteString(pw, "event: endpoint\rdata: /message?sessionId=cr\r\r"); err != nil {
+		t.Fatalf("write endpoint: %v", err)
+	}
+
+	select {
+	case res := <-done:
+		if res.err != nil || res.endpoint != "https://mcp.example.com/message?sessionId=cr" {
+			t.Fatalf("readSSEEndpoint = %q, %v", res.endpoint, res.err)
+		}
+	case <-time.After(1 * time.Second):
+		_ = pw.Close()
+		<-done
+		t.Fatal("readSSEEndpoint blocked on bare-CR endpoint frame without EOF")
 	}
 }
