@@ -19,6 +19,7 @@ func TestValidChatSessionID(t *testing.T) {
 		"conv-new",
 		"conv-broken",
 		"conv-signed",
+		"conv-0123456789abcdef0123456789abcdef",
 		"conv-" + strings.Repeat("9", 19),
 	}
 	for _, id := range ok {

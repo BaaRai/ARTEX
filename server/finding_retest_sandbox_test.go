@@ -95,8 +95,14 @@ func TestRetestSandboxSharesWorkspaceAndApprovedScope(t *testing.T) {
 		var calls atomic.Int32
 		setRetestProvider(s, retestProvider{complete: func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 			info, ok := agent.SandboxRunInfoFromContext(ctx)
-			if !ok || "conv-"+strings.TrimPrefix(info.TaskID, "retest-") != transcript.SessionIDFrom(ctx) {
+			convID := intercept.ConvIDFromContext(ctx)
+			if !ok || convID <= 0 || info.TaskID != "retest-"+strconv.FormatInt(convID, 10) {
 				return llm.Message{}, "", llm.Usage{}, errors.New("missing or mismatched retest identity")
+			}
+			sessionID := transcript.SessionIDFrom(ctx)
+			conv, err := s.m.pg.GetConversation(convID)
+			if err != nil || conv == nil || !db.IsGeneratedConversationSessionKey(sessionID) || conv.TranscriptKey() != sessionID {
+				return llm.Message{}, "", llm.Usage{}, fmt.Errorf("unexpected retest session id %q", sessionID)
 			}
 			gate, ok := intercept.TargetScopeFromContext(ctx)
 			if !ok || !gate.Enabled() {
