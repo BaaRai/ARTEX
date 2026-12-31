@@ -735,8 +735,10 @@ func TestProbeToolsExistWhileTrafficIsRecorded(t *testing.T) {
 			t.Errorf("%s is missing", tool)
 		}
 	}
-	if !slices.Contains(on, probeBodyContractTool) {
-		t.Errorf("%s is missing", probeBodyContractTool)
+	for _, tool := range []string{probeBodyContractTool, paramMineTool} {
+		if !slices.Contains(on, tool) {
+			t.Errorf("%s is missing", tool)
+		}
 	}
 	if len(names(t.Context())) != 0 || strings.Count(workerTrafficBlock(true), probeToolsRule) != 1 {
 		t.Error("the tools and their rule belong to recorded traffic")

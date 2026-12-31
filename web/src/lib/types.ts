@@ -775,7 +775,7 @@ export interface LLMAuditProfile {
 }
 
 export interface LLMTransition {
-  mode: "automatic" | "manual" | "exhausted" | "stall_escalation";
+  mode: "automatic" | "manual" | "exhausted" | "stall_escalation" | "scout_routing";
   reason: string;
   previous?: LLMAuditProfile;
   next?: LLMAuditProfile;
