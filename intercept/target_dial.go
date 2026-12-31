@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 // The HTTP clients the platform owns (WebFetch and the custom http tool)
@@ -30,8 +31,9 @@ import (
 // fails the connection at once with TARGET_APPROVAL_PENDING, unless the gate
 // was switched off meanwhile, when it dials as with the gate off.
 
-// baseDial opens a connection with the dialer settings of http.DefaultTransport.
-var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+// baseDial opens a connection with the dialer settings of http.DefaultTransport,
+// on the egress route of the panel.
+var baseDial = egressroute.DialTarget(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
 
 // PinnedDialer returns the DialContext of a platform-owned HTTP client run by
 // the tool toolName. The scope is read from the context net/http passes to the
@@ -432,6 +434,9 @@ func (i *Interceptor) checkUnscopedTarget(ctx context.Context, tool string, t Ta
 // TARGET_GATE_UNAVAILABLE.
 func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, addr string) (*net.UDPAddr, error) {
 	return func(ctx context.Context, addr string) (*net.UDPAddr, error) {
+		if err := refuseUDP(addr); err != nil {
+			return nil, err
+		}
 		scope, ok := TargetScopeFromContext(ctx)
 		switch {
 		case !ok && scoped:
@@ -455,6 +460,9 @@ func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, 
 // resolution, and TargetScope pin/exemption logic as DialSOCKS5 / PinnedDialer.
 // Returns the first verified IPv4 *net.UDPAddr.
 func (i *Interceptor) ResolveUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
+	if err := refuseUDP(addr); err != nil {
+		return nil, err
+	}
 	if i == nil {
 		return resolvePlainUDP4(ctx, addr)
 	}
@@ -530,6 +538,14 @@ func firstIPv4UDPAddr(ips []string, port int) (*net.UDPAddr, error) {
 	return nil, &net.AddrError{Err: "no IPv4 address found", Addr: strings.Join(ips, ", ")}
 }
 
+// refuseUDP keeps datagrams from leaving around the VPN, which carries none.
+func refuseUDP(addr string) error {
+	if !egressroute.Current().VPN {
+		return nil
+	}
+	return &dialError{code: TargetGateUnavailable, target: addr, reason: egressroute.ErrUDP.Error(), err: egressroute.ErrUDP}
+}
+
 func resolvePlainUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -546,13 +562,13 @@ func resolvePlainUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
 		}
 		return &net.UDPAddr{IP: ip4, Port: port}, nil
 	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	ips, err := egressroute.LookupNetIP(ctx, "ip4", host)
 	if err != nil {
 		return nil, err
 	}
 	for _, ip := range ips {
-		if ip4 := ip.To4(); ip4 != nil {
-			return &net.UDPAddr{IP: ip4, Port: port}, nil
+		if ip4 := ip.Unmap(); ip4.Is4() {
+			return &net.UDPAddr{IP: ip4.AsSlice(), Port: port}, nil
 		}
 	}
 	return nil, &net.AddrError{Err: "no IPv4 address found", Addr: addr}

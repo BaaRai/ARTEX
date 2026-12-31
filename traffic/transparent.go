@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 // Opt-in environment flags for the Linux transparent TCP inbound listener (P4.1b).
@@ -127,8 +128,7 @@ func (c TransparentTCPConfig) withDefaults() TransparentTCPConfig {
 		c.PaceTimeout = DefaultSOCKS5PaceTimeout
 	}
 	if c.DialContext == nil {
-		var d net.Dialer
-		c.DialContext = d.DialContext
+		c.DialContext = egressroute.DialTarget(&net.Dialer{})
 	}
 	if c.origDst == nil {
 		c.origDst = originalDstIPv4

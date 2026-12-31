@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 // Resolver turns a host name into its addresses. The gate compares what it
@@ -35,13 +37,14 @@ func (i *Interceptor) SetBaseDialer(f func(ctx context.Context, network, addr st
 }
 
 // systemResolver is the resolver of the ARTEX process. It reads the same
-// resolver configuration as the tools that run in the same container.
+// resolver configuration as the tools that run in the same container, or asks
+// the DNS of the VPN while that is on.
 type systemResolver struct{}
 
 func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
-	return lookupBothFamilies(ctx, net.DefaultResolver.LookupNetIP, host)
+	return lookupBothFamilies(ctx, egressroute.LookupNetIP, host)
 }
 
 // lookupBothFamilies asks for the A and AAAA answers of host at once. Go

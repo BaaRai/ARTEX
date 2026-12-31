@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 var (
@@ -136,6 +137,12 @@ func (s *socks5Server) newUDPAssociationID(started time.Time) string {
 }
 
 func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost string, reqPort int) {
+	if egressroute.Current().VPN {
+		slog.Warn("[traffic/socks5-udp] UDP ASSOCIATE refused", "err", egressroute.ErrUDP)
+		_ = writeSOCKS5Reply(client, socks5RepCmdNotSupported, nil)
+		return
+	}
+
 	// 1. Enforce max concurrent sessions before allocating UDP sockets.
 	select {
 	case s.sem <- struct{}{}:
@@ -222,6 +229,8 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 		})
 	}
 	defer closeAssoc()
+	// The association ends when the VPN takes over the targets.
+	defer egressroute.TrackTarget(&udpAssociation{closeAssoc})()
 
 	// Close association when server stops.
 	stopWatchDone := make(chan struct{})
@@ -491,7 +500,18 @@ func (s *socks5Server) resolveAndPaceUDP4(assocCtx context.Context, targetAddr s
 	return s.resolveUDP4(assocCtx, targetAddr)
 }
 
+// udpAssociation is the io.Closer of one association.
+type udpAssociation struct{ close func() }
+
+func (a *udpAssociation) Close() error {
+	a.close()
+	return nil
+}
+
 func (s *socks5Server) resolveUDP4(ctx context.Context, targetAddr string) (*net.UDPAddr, error) {
+	if egressroute.Current().VPN {
+		return nil, egressroute.ErrUDP
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
 	defer cancel()
 	dstAddr, err := s.cfg.ResolveUDP4(ctx, targetAddr)
