@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -626,4 +627,218 @@ func TestProviderGateEnvForwardedInCompose(t *testing.T) {
 			}
 		}
 	}
+}
+
+// An explicit quota-exhaustion 429 whose body is one byte over the bounded
+// inspection limit still normalizes to 402 (classified from the bounded
+// prefix), with the full body preserved verbatim for the caller.
+func TestQuotaAwareTransportOversizedExplicitQuotaNormalized(t *testing.T) {
+	t.Parallel()
+	prefix := `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota","padding":"`
+	suffix := `"}}`
+	body := prefix + strings.Repeat("x", maxRateLimitErrorBody+1-len(prefix)-len(suffix)) + suffix
+	if len(body) != maxRateLimitErrorBody+1 {
+		t.Fatalf("body is %d bytes, want %d", len(body), maxRateLimitErrorBody+1)
+	}
+	var calls atomic.Int32
+	transport := quotaAwareTransport{base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return gateTestResponse(http.StatusTooManyRequests, body), nil
+	})}
+	resp, err := transport.RoundTrip(gateTestRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusPaymentRequired {
+		t.Fatalf("status=%d, want 402 for oversized explicit quota body", resp.StatusCode)
+	}
+	if string(got) != body {
+		t.Fatalf("oversized quota body not preserved verbatim: got %d bytes, want %d", len(got), len(body))
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls=%d, want exactly one request", got)
+	}
+}
+
+// With the gate/retries disabled, an oversized explicit quota 429 must stop
+// after one SDK request exactly like a small one: the bounded-prefix
+// classification normalizes it to 402, so the SDK does not retry it as a
+// transient rate limit.
+func TestProviderDoesNotRetryOversizedExplicitQuota429WithGateDisabled(t *testing.T) {
+	t.Parallel()
+	prefix := `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota","padding":"`
+	suffix := `"}}`
+	body := prefix + strings.Repeat("x", maxRateLimitErrorBody+1-len(prefix)-len(suffix)) + suffix
+	if len(body) != maxRateLimitErrorBody+1 {
+		t.Fatalf("body is %d bytes, want %d", len(body), maxRateLimitErrorBody+1)
+	}
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer upstream.Close()
+
+	cfg := ConfigFrom("openai", "test-model", upstream.URL, "test-key", "")
+	cfg.MaxConcurrentRequests = -1
+	cfg.MinRequestInterval = -1
+	cfg.RateLimitRetries = -1
+	provider, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamErr error
+	for _, err := range provider.Stream(context.Background(), llm.CompletionRequest{
+		Messages: []llm.Message{llm.UserText("ping")},
+	}) {
+		if err != nil {
+			streamErr = err
+		}
+	}
+	if streamErr == nil || !IsQuotaExhaustedMessage(streamErr.Error()) {
+		t.Fatalf("expected explicit quota error, got %v", streamErr)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("oversized explicit quota request retried: %d requests, want exactly one", got)
+	}
+}
+
+type closeTrackingBody struct {
+	io.Reader
+	closes atomic.Int32
+}
+
+func (b *closeTrackingBody) Close() error {
+	b.closes.Add(1)
+	return nil
+}
+
+// When waiting is canceled before the request is handed to the transport —
+// queueing for the initial gate slot, or spacing a rate-limit retry — the
+// request body that will now never be sent is closed instead of leaked.
+func TestQuotaAwareTransportCancelledWaitClosesRequestBody(t *testing.T) {
+	t.Parallel()
+	t.Run("initial gate acquire", func(t *testing.T) {
+		t.Parallel()
+		gate := newProviderGate(1, 0)
+		release, err := gate.acquire(context.Background()) // hold the only slot
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			"https://example.invalid/v1/chat/completions", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := &closeTrackingBody{Reader: strings.NewReader(`{}`)}
+		req.Body = body
+		var calls atomic.Int32
+		transport := quotaAwareTransport{
+			gate: gate,
+			base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return gateTestResponse(http.StatusOK, "ok"), nil
+			}),
+		}
+		resp, err := transport.RoundTrip(req)
+		if resp != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("resp=%v err=%v, want nil/context.Canceled", resp, err)
+		}
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("base transport called %d times, want 0", got)
+		}
+		if got := body.closes.Load(); got != 1 {
+			t.Fatalf("request body closed %d times, want 1", got)
+		}
+	})
+
+	t.Run("retry spacing wait", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			"https://example.invalid/v1/chat/completions", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// GetBody is called once for the capture snapshot and again to build
+		// the retry clone; signal on the second so the test cancels while
+		// the retry is spacing, after its fresh body exists.
+		var getBodyCalls atomic.Int32
+		var bodiesMu sync.Mutex
+		var bodies []*closeTrackingBody
+		retryBodyReady := make(chan struct{})
+		req.GetBody = func() (io.ReadCloser, error) {
+			body := &closeTrackingBody{Reader: strings.NewReader(`{}`)}
+			bodiesMu.Lock()
+			bodies = append(bodies, body)
+			bodiesMu.Unlock()
+			if getBodyCalls.Add(1) == 2 {
+				close(retryBodyReady)
+			}
+			return body, nil
+		}
+		var calls atomic.Int32
+		transport := quotaAwareTransport{
+			gate:             newProviderGate(0, 5*time.Second),
+			rateLimitRetries: 1,
+			rateLimitBackoff: time.Millisecond,
+			base: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				_, _ = io.ReadAll(req.Body)
+				_ = req.Body.Close()
+				return gateTestResponse(http.StatusTooManyRequests, `{"message":"rate limit exceeded"}`), nil
+			}),
+		}
+		type result struct {
+			resp *http.Response
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			resp, err := transport.RoundTrip(req)
+			done <- result{resp, err}
+		}()
+		select {
+		case <-retryBodyReady:
+		case <-time.After(2 * time.Second):
+			t.Fatal("retry body was never created")
+		}
+		cancel()
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("RoundTrip did not return after cancellation")
+		}
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		defer res.resp.Body.Close()
+		if res.resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("status=%d, want last 429 response", res.resp.StatusCode)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("base transport called %d times, want 1 (retry never sent)", got)
+		}
+		bodiesMu.Lock()
+		defer bodiesMu.Unlock()
+		if len(bodies) != 2 {
+			t.Fatalf("GetBody produced %d bodies, want snapshot + retry", len(bodies))
+		}
+		if got := bodies[1].closes.Load(); got != 1 {
+			t.Fatalf("retry request body closed %d times, want 1", got)
+		}
+	})
 }

@@ -710,7 +710,8 @@ const (
 	maxRateLimitRetries = 10
 	// maxRateLimitErrorBody bounds the 429/403 body read for quota and
 	// rate-limit classification. A larger body is passed through verbatim
-	// (unclassified, unretried) rather than buffered whole.
+	// and unretried rather than buffered whole; only explicit quota
+	// exhaustion is still classified, from the bounded prefix.
 	maxRateLimitErrorBody = 64 << 10
 )
 
@@ -992,6 +993,11 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if t.gate != nil {
 		rel, gerr := t.gate.acquire(req.Context())
 		if gerr != nil {
+			// The request never reaches the transport, so nothing else
+			// will close its body.
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
 			return nil, gerr
 		}
 		release = rel
@@ -1023,6 +1029,11 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 			// it, so the next request spaces from the retry), without taking
 			// a second concurrency slot — this request still holds its own.
 			if gerr := t.gate.waitStart(req.Context()); gerr != nil {
+				// The retry clone never reaches the transport, so close
+				// its fresh body here instead of leaking it.
+				if attemptReq.Body != nil {
+					_ = attemptReq.Body.Close()
+				}
 				releaseGate()
 				return lastResp, nil
 			}
@@ -1058,11 +1069,24 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 		// Bounded inspection: never buffer an unbounded error body just to
 		// classify it. An oversized or unreadable body is preserved verbatim
-		// (prefix + remainder) and returned unclassified and unretried, with
-		// the gate slot held until the caller consumes it.
+		// (prefix + remainder) and returned unretried, with the gate slot
+		// held until the caller consumes it. The bounded prefix is still
+		// classified status-aware before the stream is restored, so an
+		// explicit quota exhaustion normalizes to 402 (and stops the SDK
+		// retrying it as a transient 429) even when the full body is
+		// oversized — exactly as a small body does below.
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitErrorBody+1))
 		if readErr != nil || len(body) > maxRateLimitErrorBody {
+			quotaExhausted := IsQuotaExhaustedResponse(resp.StatusCode, string(body))
 			resp.Body = &prefixBody{Reader: io.MultiReader(bytes.NewReader(body), resp.Body), Closer: resp.Body}
+			if quotaExhausted {
+				releaseGate()
+				if resp.StatusCode == http.StatusTooManyRequests {
+					resp.StatusCode = http.StatusPaymentRequired
+					resp.Status = "402 Payment Required"
+				}
+				return resp, nil
+			}
 			if release != nil {
 				resp.Body = &releaseOnCloseBody{ReadCloser: resp.Body, release: release}
 			}
