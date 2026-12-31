@@ -583,46 +583,37 @@ func paramExpBaseSplits(p *syntax.ParamExp) bool {
 	return p.Excl
 }
 
+const (
+	decodedMaxNestedDepth  = 4
+	decodedMaxNestedParses = 16
+)
+
 // decodedCommandsFromAST renders the commands of f for deny/ask text rules and
 // risk scoring. Each word is brace-expanded (bounded) and rendered quote-free.
 // Returns up to two forms: the flat Bash-expanded command line (what Bash
 // actually passes to execve) and, when brace expansion occurred, a collapsed
 // first-branch form so rules expecting flags right after a brace-expanded
-// program name also match.
+// program name also match. Literal nested shell scripts (passed via -c, eval,
+// trap actions, or piped/redirected stdin to a shell) are reparsed and appended
+// so commands behind negation, conditionals, or redirections stay visible to
+// command-position rules.
 func decodedCommandsFromAST(f *syntax.File) []string {
+	cmds, _ := decodedCommandsFromASTWithTruncated(f)
+	return cmds
+}
+
+func decodedCommandsFromASTWithTruncated(f *syntax.File) ([]string, bool) {
 	if f == nil {
-		return nil
+		return nil, false
 	}
 	printer := syntax.NewPrinter()
 	var flatCmds, firstCmds []string
 	anyBrace := false
-	syntax.Walk(f, func(n syntax.Node) bool {
-		call, ok := n.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		flatWords := make([]string, 0, len(call.Args))
-		firstWords := make([]string, 0, len(call.Args))
-		for _, w := range call.Args {
-			expanded, hadBrace := expandWordQuoteFree(w, printer)
-			if hadBrace {
-				anyBrace = true
-			}
-			flatWords = append(flatWords, expanded...)
-			if len(expanded) > 0 {
-				firstWords = append(firstWords, expanded[0])
-			}
-		}
-		if len(flatWords) > 0 {
-			flatCmds = append(flatCmds, strings.Join(flatWords, " "))
-		}
-		if len(firstWords) > 0 {
-			firstCmds = append(firstCmds, strings.Join(firstWords, " "))
-		}
-		return true
-	})
+	parses := 0
+	truncated := false
+	collectDecodedCommands(f, nil, 0, &parses, &truncated, printer, &flatCmds, &firstCmds, &anyBrace)
 	if len(flatCmds) == 0 {
-		return nil
+		return nil, truncated
 	}
 	// "; " and not a newline: JSON writes a newline as \n, and its "n" would
 	// glue to the next word (no word boundary before "rm" in "\nrm").
@@ -634,7 +625,297 @@ func decodedCommandsFromAST(f *syntax.File) []string {
 			out = append(out, first)
 		}
 	}
-	return out
+	return out, truncated
+}
+
+type decodedNestedPayload struct {
+	script    string
+	keepStdin bool
+}
+
+func collectDecodedCommands(
+	f *syntax.File,
+	outerStdin *argvFeed,
+	depth int,
+	parses *int,
+	truncated *bool,
+	printer *syntax.Printer,
+	flatCmds *[]string,
+	firstCmds *[]string,
+	anyBrace *bool,
+) {
+	if f == nil {
+		return
+	}
+	piped := map[*syntax.Stmt]*argvFeed{}
+	inherited := map[*syntax.Stmt]*argvFeed{}
+	callStmt := map[*syntax.CallExpr]*syntax.Stmt{}
+	stmtFeed := map[*syntax.Stmt]*argvFeed{}
+
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				piped[n.Y] = producerFeed(n.X)
+			}
+			return true
+		case *syntax.Stmt:
+			feed, own := redirectFeed(n.Redirs)
+			if !own {
+				feed, own = piped[n]
+			}
+			if !own {
+				var ok bool
+				if feed, ok = inherited[n]; !ok {
+					feed = outerStdin
+				}
+			}
+			stmtFeed[n] = feed
+			if call, ok := n.Cmd.(*syntax.CallExpr); ok {
+				callStmt[call] = n
+			} else if own && n.Cmd != nil {
+				syntax.Walk(n.Cmd, func(m syntax.Node) bool {
+					if _, isWord := m.(*syntax.Word); isWord {
+						return false
+					}
+					if s, ok := m.(*syntax.Stmt); ok {
+						inherited[s] = feed
+					}
+					return true
+				})
+			}
+			return true
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 {
+				return true
+			}
+			flatWords := make([]string, 0, len(n.Args))
+			firstWords := make([]string, 0, len(n.Args))
+			for _, w := range n.Args {
+				expanded, hadBrace := expandWordQuoteFree(w, printer)
+				if hadBrace {
+					*anyBrace = true
+				}
+				flatWords = append(flatWords, expanded...)
+				if len(expanded) > 0 {
+					firstWords = append(firstWords, expanded[0])
+				}
+			}
+			if len(flatWords) > 0 {
+				*flatCmds = append(*flatCmds, strings.Join(flatWords, " "))
+			}
+			if len(firstWords) > 0 {
+				*firstCmds = append(*firstCmds, strings.Join(firstWords, " "))
+			}
+			words := make([]callWord, len(n.Args))
+			for i, arg := range n.Args {
+				words[i] = callWordOf(arg)
+				words[i].word = arg
+			}
+			var feed *argvFeed
+			if st := callStmt[n]; st != nil {
+				feed = stmtFeed[st]
+			}
+			readings, _ := unwrapReadings(words)
+			type seenKey struct {
+				script    string
+				keepStdin bool
+			}
+			seenPayloads := map[seenKey]bool{}
+			for _, r := range readings {
+				for _, payload := range decodedNestedShellPayloads(r.prog, r.rest, feed) {
+					key := seenKey{script: payload.script, keepStdin: payload.keepStdin}
+					if seenPayloads[key] {
+						continue
+					}
+					seenPayloads[key] = true
+					if depth >= decodedMaxNestedDepth || *parses >= decodedMaxNestedParses {
+						*truncated = true
+						continue
+					}
+					*parses++
+					var childStdin *argvFeed
+					if payload.keepStdin {
+						childStdin = feed
+					}
+					sub, hasCmd, _ := parseBashString(payload.script)
+					if hasCmd && sub != nil {
+						collectDecodedCommands(sub, childStdin, depth+1, parses, truncated, printer, flatCmds, firstCmds, anyBrace)
+					}
+				}
+			}
+			return true
+		}
+		return true
+	})
+}
+
+// decodedNestedShellPayloads returns literal nested shell scripts executed by a
+// shell invocation (via -c/--command or via a literal stdin feed when the shell
+// reads its script from stdin), by eval, or by a trap action. Non-shell
+// consumers (such as HTTP clients reading a request body from stdin) return nil.
+func decodedNestedShellPayloads(prog string, args []callWord, stdin *argvFeed) []decodedNestedPayload {
+	if prog == "eval" {
+		if payload, ok := extractEvalPayload(prog, args); ok {
+			return []decodedNestedPayload{{script: payload, keepStdin: true}}
+		}
+		return nil
+	}
+	if prog == "trap" {
+		if payload, ok := extractTrapActionPayload(args); ok {
+			return []decodedNestedPayload{{script: payload, keepStdin: true}}
+		}
+		return nil
+	}
+	if !isShellWrapper(prog) {
+		return nil
+	}
+	hasC, hasS := false, false
+	i := 0
+	for i < len(args) {
+		if !args[i].Literal {
+			if hasC {
+				return nil
+			}
+			break
+		}
+		tok := args[i].Value
+		if tok == "--" || tok == "-" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "+") {
+			break
+		}
+		if strings.HasPrefix(tok, "--") {
+			name := tok[2:]
+			if flagName, val, ok := strings.Cut(name, "="); ok {
+				if flagName == "command" {
+					if strings.TrimSpace(val) != "" {
+						return []decodedNestedPayload{{script: val, keepStdin: true}}
+					}
+					return nil
+				}
+				if shellLongArg[flagName] {
+					i++
+					continue
+				}
+				return nil
+			}
+			if name == "command" {
+				if i+1 < len(args) && args[i+1].Literal && strings.TrimSpace(args[i+1].Value) != "" {
+					return []decodedNestedPayload{{script: args[i+1].Value, keepStdin: true}}
+				}
+				return nil
+			}
+			if shellLongNoArg[name] {
+				i++
+				continue
+			}
+			if shellLongArg[name] {
+				if i+1 >= len(args) {
+					return nil
+				}
+				i += 2
+				continue
+			}
+			return nil
+		}
+		sign := tok[0]
+		flags := tok[1:]
+		if flags == "" {
+			break
+		}
+		consumedNext := false
+		for j := 0; j < len(flags); j++ {
+			ch := flags[j]
+			switch {
+			case ch == 'c' && sign == '-':
+				hasC = true
+			case ch == 's' && sign == '-':
+				hasS = true
+			case ch == 'o' || ch == 'O':
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						return nil
+					}
+					consumedNext = true
+				}
+			case strings.IndexByte(shellShortNoArg, ch) >= 0:
+				continue
+			default:
+				return nil
+			}
+		}
+		if consumedNext {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	switch {
+	case hasC:
+		if i < len(args) && args[i].Literal && strings.TrimSpace(args[i].Value) != "" {
+			return []decodedNestedPayload{{script: args[i].Value, keepStdin: true}}
+		}
+		return nil
+	case hasS || i >= len(args):
+		if stdin != nil && stdin.literal && strings.TrimSpace(stdin.text) != "" {
+			return []decodedNestedPayload{{script: stdin.text, keepStdin: false}}
+		}
+		return nil
+	default:
+		if f := scriptFeed(args[i], stdin); f != nil && f.literal && strings.TrimSpace(f.text) != "" {
+			return []decodedNestedPayload{{script: f.text, keepStdin: false}}
+		}
+		return nil
+	}
+}
+
+// extractTrapActionPayload extracts the literal shell action from a POSIX/Bash
+// `trap [--] <action> <sigspec>...` invocation while ignoring list/print/reset
+// forms (`trap`, `trap -l`, `trap -p`, `trap - SIG`, `trap ” SIG`, `trap SIG`,
+// `trap 0 2 15`).
+func extractTrapActionPayload(args []callWord) (string, bool) {
+	i := 0
+	for i < len(args) && args[i].Literal {
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if tok == "-" {
+			// Single '-' is the reset action, not an option flag.
+			break
+		}
+		if !strings.HasPrefix(tok, "-") {
+			break
+		}
+		// -l / -p list or print traps without installing an executable action.
+		return "", false
+	}
+	rest := args[i:]
+	if len(rest) < 2 || !rest[0].Literal {
+		return "", false
+	}
+	action := strings.TrimSpace(rest[0].Value)
+	if action == "" || action == "-" {
+		return "", false
+	}
+	// An all-digit first operand resets the listed signal numbers (`trap 0 2`).
+	allDigits := true
+	for k := 0; k < len(action); k++ {
+		if action[k] < '0' || action[k] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return "", false
+	}
+	return action, true
 }
 
 // wrapDecodedCommandJSON returns input (a JSON object) with its "command"
@@ -675,11 +956,12 @@ func wrapDecodedCommandJSON(input []byte, cmd string) (string, bool) {
 }
 
 // bashDecodedInputsFromAST returns the decoded JSON command views of f for
-// deny/ask text rule evaluation (never used for allow rules).
-func bashDecodedInputsFromAST(input []byte, f *syntax.File) []string {
-	cmds := decodedCommandsFromAST(f)
+// deny/ask text rule evaluation (never used for allow rules), along with
+// whether nested shell decoding stopped at its depth or parse limit.
+func bashDecodedInputsFromAST(input []byte, f *syntax.File) ([]string, bool) {
+	cmds, truncated := decodedCommandsFromASTWithTruncated(f)
 	if len(cmds) == 0 {
-		return nil
+		return nil, truncated
 	}
 	out := make([]string, 0, len(cmds))
 	for _, cmd := range cmds {
@@ -687,7 +969,7 @@ func bashDecodedInputsFromAST(input []byte, f *syntax.File) []string {
 			out = append(out, wrapped)
 		}
 	}
-	return out
+	return out, truncated
 }
 
 // bashCommandMatchesArgv parses command and matches every call in it. A
