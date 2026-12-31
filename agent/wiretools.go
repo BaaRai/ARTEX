@@ -83,7 +83,7 @@ const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a bala
 func (t *ToolSet) WorkerWireTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.rawHTTPTool(), t.raceHTTPTool(), t.authMatrixTool(),
-		t.verifySQLiTool(), t.verifyTimingTool(), t.batchProbeTool(), t.probeBodyContractTool(),
+		t.verifySQLiTool(), t.verifyTimingTool(), t.batchProbeTool(), t.probeBodyContractTool(), t.paramMineTool(),
 		t.verifyGraphQLTool(), t.verifyJWTTool(),
 	}
 }
@@ -98,7 +98,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 		return tools
 	}
 	tools = append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
-		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
+		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool(), tsx.paramMineTool())
 	if _, ok := rec.(sessionVaultReader); ok {
 		tools = append(tools, tsx.browserSessionsTool())
 	}

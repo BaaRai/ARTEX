@@ -1030,7 +1030,7 @@ func stagnationAppliesToTool(name string, input []byte) bool {
 		return false
 	}
 	switch name {
-	case "Bash", "WebFetch", "py_exec", "batch_probe", "probe_body_contract",
+	case "Bash", "WebFetch", "py_exec", "batch_probe", "probe_body_contract", "param_mine",
 		"shell_open", "shell_send", "Monitor", "ExecuteExtraTool":
 		return true
 	case "RawHTTP":
