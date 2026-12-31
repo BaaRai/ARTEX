@@ -301,7 +301,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		if dec, matchedTool, matchedInput, ok := g.interceptor.MatchBuiltinCall(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchedTool, matchedInput, "denied")
-			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, causeRuleBlocked)
+			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, causeForDecision(dec))
 		}
 	}
 	scope, gated := g.gateScope(ctx)
@@ -367,10 +367,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
 		// The decision origin is explicit: a judge deny is platform control,
 		// not an operator rule, so it carries the platform code.
-		cause := causeRuleBlocked
-		if dec.FromJudge {
-			cause = causePlatformBlock
-		}
+		cause := causeForDecision(dec)
 		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, cause)
 	}
 	var unpinned []intercept.TargetRequest
@@ -542,6 +539,25 @@ func systemBlockMessage(reason string) string {
 // Outside the hook there is no typed cause, so the platform code is the fallback.
 func BlockMessage(reason string) string {
 	return codedMessage(systemBlockMessage(reason), causePlatformBlock)
+}
+
+// causeForDecision maps a deny decision to the typed block code that matches
+// its origin: an explicit operator rule keeps the operator-rule code, while a
+// judge decision or an unreadable rule store are platform errors and use the
+// platform block code (BaaRai review on #1692).
+func causeForDecision(dec intercept.Decision) blockCause {
+	if dec.FromJudge || dec.StoreFailure {
+		return causePlatformBlock
+	}
+	return causeRuleBlocked
+}
+
+// DecisionBlockMessage renders a deny decision with the block code that
+// matches its origin. The panel's custom-tool test endpoint uses it so an
+// explicit operator rule reads as a rule block there too, and a rule-store
+// failure never masquerades as the operator's decision.
+func DecisionBlockMessage(dec intercept.Decision) string {
+	return codedMessage(systemBlockMessage(dec.Message), causeForDecision(dec))
 }
 
 // maxBlockReasonRunes bounds the reason a block message carries back to the

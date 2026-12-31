@@ -562,7 +562,7 @@ func (i *Interceptor) loadLocked() error {
 // storeUnreadableDecision is what the matchers answer when the rules cannot be
 // loaded: a deny, so that a call is never let through unchecked.
 func storeUnreadableDecision() Decision {
-	return Decision{Action: "deny", Message: "the intercept rules could not be loaded, so the call cannot be checked; it is blocked until the rule store is readable again"}
+	return Decision{Action: "deny", StoreFailure: true, Message: "the intercept rules could not be loaded, so the call cannot be checked; it is blocked until the rule store is readable again"}
 }
 
 // enabledToolsFromSetting maps the stored intercept_enabled_tools value to the
@@ -682,7 +682,13 @@ type Decision struct {
 	// FromJudge reports that the LLM fallback judge produced this decision,
 	// as opposed to a stored rule: the guard uses it to pick the typed block
 	// code instead of matching the message text.
-	FromJudge      bool
+	FromJudge bool
+
+	// StoreFailure reports that the decision comes from an unreadable rule
+	// store, not from an operator rule. The guard maps it to the platform-error
+	// block code, so infrastructure failures are not mistaken for an operator's
+	// deny rule (BaaRai review on #1692).
+	StoreFailure   bool
 	RuleName       string
 	ConfigDigest   string
 	ProfileID      int64
