@@ -135,17 +135,9 @@ func redactAuthMatrixCell(ctx context.Context, cell *authMatrixCell) {
 // strings. It fails closed if no session redactor is available or if an
 // encoded/compressed response body cannot be cleanly decoded for redaction.
 func recordBlindWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string, policyStart ...*db.ConstraintPolicySnapshot) (string, error) {
-	vault, ok := WireRecorderFrom(ctx).(sessionVaultReader)
-	if !ok {
-		return "", errors.New("session redactor unavailable; refusing unredacted recording")
-	}
-	reqHead, reqBody := res.RequestHead, res.RequestBody
-	if len(reqHead) == 0 {
-		h, b, _, err := req.BuildRequest()
-		if err != nil {
-			return "", err
-		}
-		reqHead, reqBody = h, b
+	vault, reqHead, reqBody, err := blindRecordInputs(ctx, req, res)
+	if err != nil {
+		return "", err
 	}
 
 	redactedReq := req
@@ -162,7 +154,27 @@ func recordBlindWireExchange(ctx context.Context, req wire.RawHTTPRequest, res w
 		redactedRes.RequestHead = rewriteHeadHeaders(redactedRes.RequestHead, false, len(redactedRes.RequestBody))
 	}
 
-	redactedResp, extraSecrets, bodyOmitted := redactBlindResponse(vault, res, nil)
+	return finishBlindRecord(ctx, vault, redactedReq, res, redactedRes, failure, nil, policyStart...)
+}
+
+func blindRecordInputs(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult) (vault sessionVaultReader, reqHead, reqBody []byte, err error) {
+	vault, ok := WireRecorderFrom(ctx).(sessionVaultReader)
+	if !ok {
+		return nil, nil, nil, errors.New("session redactor unavailable; refusing unredacted recording")
+	}
+	reqHead, reqBody = res.RequestHead, res.RequestBody
+	if len(reqHead) == 0 {
+		h, b, _, err := req.BuildRequest()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		reqHead, reqBody = h, b
+	}
+	return vault, reqHead, reqBody, nil
+}
+
+func finishBlindRecord(ctx context.Context, vault sessionVaultReader, redactedReq wire.RawHTTPRequest, res, redactedRes wire.RawHTTPResult, failure string, adapted []string, policyStart ...*db.ConstraintPolicySnapshot) (string, error) {
+	redactedResp, extraSecrets, bodyOmitted := redactBlindResponse(vault, res, adapted)
 	redactedRes.ResponseHead = redactedResp.ResponseHead
 	redactedRes.ResponseBody = redactedResp.ResponseBody
 	redactedRes.StatusLine = redactedResp.StatusLine
