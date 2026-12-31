@@ -191,7 +191,7 @@ func (t *Traffic) LatestProbeResponse(host, path string, sinceTS int64) (status 
 		var st int
 		var ln int64
 		if scanErr := rows.Scan(&id, &rawURL, &st, &ln); scanErr != nil {
-			continue
+			return 0, 0, "", false, scanErr
 		}
 		u, perr := url.Parse(rawURL)
 		if perr != nil {
@@ -206,26 +206,29 @@ func (t *Traffic) LatestProbeResponse(host, path string, sinceTS int64) (status 
 			break
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, "", false, err
+	}
 	if matchID == "" {
 		return 0, 0, "", false, nil
 	}
 	var resp []byte
 	var respBlob sql.NullString
-	err = t.db.QueryRow(`SELECT resp_body, resp_blob FROM exchange_bodies WHERE id=?`, matchID).Scan(&resp, &respBlob)
-	if err != nil {
-		return status, length, "", true, nil
+	if err := t.db.QueryRow(`SELECT resp_body, resp_blob FROM exchange_bodies WHERE id=?`, matchID).Scan(&resp, &respBlob); err != nil {
+		return 0, 0, "", false, err
 	}
 	if respBlob.Valid && respBlob.String != "" {
 		f, _, berr := t.Blob(respBlob.String)
-		if berr == nil {
-			defer f.Close()
-			h := sha256.New()
-			_, _ = io.Copy(h, f)
-			bodyHash = hex.EncodeToString(h.Sum(nil))
-			return status, length, bodyHash, true, nil
+		if berr != nil {
+			return 0, 0, "", false, berr
 		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return 0, 0, "", false, err
+		}
+		return status, length, hex.EncodeToString(h.Sum(nil)), true, nil
 	}
 	sum := sha256.Sum256(resp)
-	bodyHash = hex.EncodeToString(sum[:])
-	return status, length, bodyHash, true, nil
+	return status, length, hex.EncodeToString(sum[:]), true, nil
 }
