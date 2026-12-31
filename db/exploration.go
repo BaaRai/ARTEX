@@ -2365,7 +2365,7 @@ func (s *ExplorationStore) toolResultActivityContainingEvidence(nodeID int64, wo
                              WHERE strpos(COALESCE(a.detail,''), line) > 0
                                 OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
 FROM activity a
-WHERE exploration_id=$1 AND ($2 = 0 OR node_id=$2) AND ($5 = '' OR COALESCE(a.worker,'') = $5) AND `+authoritativeToolResultFilter+`
+WHERE exploration_id=$1 AND ($2::bigint = 0 OR node_id=$2::bigint) AND ($5 = '' OR COALESCE(a.worker,'') = $5) AND `+authoritativeToolResultFilter+`
   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS line
               WHERE strpos(COALESCE(a.detail,''), line) > 0
                  OR strpos(COALESCE(a.summary,''), line) > 0)
