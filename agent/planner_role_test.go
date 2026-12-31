@@ -526,3 +526,75 @@ func TestPlannerRetryReadsATraceAgain(t *testing.T) {
 		t.Fatalf("inner calls %v, %d refusals; want one read in each attempt, one refusal, then add_intent", calls, refused)
 	}
 }
+
+// Searches that find nothing are answered up to the limit of a round and refused after it.
+// One that finds facts always gets them, and the next round starts at zero.
+func TestPlannerEmptyFactSearches(t *testing.T) {
+	provider := &progressProbeProvider{}
+	p, s, id := progressFixture(t, provider)
+	p.maxTurns = 40
+	if _, err := s.AddNode(db.KindFact, map[string]any{"summary": "the login form sets a session cookie"}, 0, "confirmed", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		env  string
+		want int
+	}{{"", 6}, {"2", 2}, {"0", 9}, {"201", 6}, {"-1", 6}, {"few", 6}} {
+		t.Setenv("ARTEX_PLANNER_EMPTY_FACTS_LIMIT", tc.env)
+		// The first attempt ends without work: the retry of the round shares the count.
+		script := []llm.Message{progressTool("list_facts", map[string]any{"q": "session"}), progressTool("list_facts", map[string]any{"q": "nothing 0"}), progressText("Later.")}
+		for i := range 8 {
+			script = append(script, progressTool("list_facts", map[string]any{"q": fmt.Sprint("nothing ", i+1)}), progressTool("list_facts", map[string]any{"q": "session"}))
+		}
+		script = append(script, progressTool("list_facts", map[string]any{}), progressTool("add_intent", map[string]any{"summary": fmt.Sprintf("Compare fixture %q", tc.env)}))
+		var empty, found, refused int
+		provider.calls = 0
+		provider.response = func(call int, _ llm.CompletionRequest) (llm.Message, string, error) {
+			if call > len(script) {
+				return progressText("done"), "end_turn", nil
+			}
+			if script[call-1].Content[0].Type == llm.BlockToolUse {
+				return script[call-1], "tool_use", nil
+			}
+			return script[call-1], "end_turn", nil
+		}
+		_, _, err := p.Plan(t.Context(), id, nil, s, "Produce the missing comparison", nil, nil, func(a db.Activity) {
+			if a.Kind != "tool_result" {
+				return
+			}
+			switch text := a.Summary + a.Detail; {
+			case strings.Contains(text, plannerRoleRefusal):
+				refused++
+				if !a.IsError || !strings.Contains(text, "list_facts without q") || !strings.Contains(text, "add_intent") {
+					t.Errorf("refusal %q", text)
+				}
+			case strings.Contains(text, "session cookie"):
+				found++
+			case strings.Contains(text, `"total":0`):
+				empty++
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if empty != tc.want || refused != 9-tc.want || found != 10 {
+			t.Errorf("%q: %d empty pages, %d refusals, %d with facts; want %d, %d and 10", tc.env, empty, refused, found, tc.want, 9-tc.want)
+		}
+		// Without queued work the first attempt of the next round is retried as well.
+		ready, err := s.ReadyFrontier(5)
+		if err != nil || len(ready) != 1 {
+			t.Fatalf("ready = %v, %v", ready, err)
+		}
+		if err := s.SetIntentState(ready[0].ID, "exhausted"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Without the round of a planner there is no limit.
+	tsx := NewToolSet(s, "worker")
+	for range 20 {
+		if res, err := tsx.listFacts().Call(t.Context(), json.RawMessage(`{"q":"nothing"}`), nil); err != nil || res.IsError {
+			t.Fatalf("%s, %v", res.Flatten(), err)
+		}
+	}
+}

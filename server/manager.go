@@ -84,6 +84,7 @@ type Task struct {
 	Guard                *guard.Guard           `json:"-"`
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
+	mustPlan             atomic.Bool               // Notify ran since the last planning round started
 	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
 	branches             atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
 	lifecycleMu          sync.RWMutex
@@ -2897,8 +2898,15 @@ func (m *Manager) List() []*Task {
 
 // Notify signals that the asset/exploration graph changed (debounced consumer
 // wakes the planner). Non-blocking. The change may be an intent that is open again, so
-// it also wakes the idle workers.
+// it also wakes the idle workers. The planning round it asks for always runs.
 func (t *Task) Notify() {
+	t.mustPlan.Store(true)
+	t.nudge()
+}
+
+// nudge is Notify for an event that may leave the planner nothing to decide. Without
+// quiet mode, the round runs only when the task changed since the last one (nothingNew).
+func (t *Task) nudge() {
 	t.Store.WakeWorkers()
 	select {
 	case t.notify <- struct{}{}:
@@ -2930,7 +2938,7 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 // then wakes the planner — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
 	t.queueFinding(intentID, summary)
-	t.Notify()
+	t.nudge() // a finding that only matched a known one needs no round
 }
 
 // queueFinding is NotifyFinding without the wake: the next round, whatever wakes it,
@@ -2979,6 +2987,25 @@ func (t *Task) pendingDone() []int64 {
 		}
 	}
 	return ids
+}
+
+// pendingEvents returns how many triggers are queued.
+func (t *Task) pendingEvents() int {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	return len(t.pendingTriggers)
+}
+
+// dropFindings clears the queued triggers and returns true when they are the n ones the
+// caller looked at and each of them is a finding. Else it keeps all and returns false.
+func (t *Task) dropFindings(n int) bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	if len(t.pendingTriggers) != n || slices.ContainsFunc(t.pendingTriggers, func(ev agent.TriggerEvent) bool { return ev.Kind != "finding" }) {
+		return false
+	}
+	t.pendingTriggers = nil
+	return true
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true

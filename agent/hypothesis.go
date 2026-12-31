@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
@@ -18,6 +19,7 @@ type hypothesisPayload struct {
 	CloseReason  string `json:"close_reason,omitempty"`
 	ReopenReason string `json:"reopen_reason,omitempty"`
 	NewEvidence  string `json:"new_evidence,omitempty"`
+	ReopenedAt   string `json:"reopened_at,omitempty"` // RFC 3339: its turn budget starts again
 }
 
 func isHypothesisNode(n *db.Node) (hypothesisPayload, bool) {
@@ -92,6 +94,7 @@ func (t *ToolSet) upsertHypothesis() actool.CoreTool {
 					}
 					p.NewEvidence = strings.TrimSpace(a.NewEvidence)
 					p.ReopenReason = strings.TrimSpace(a.ReopenReason)
+					p.ReopenedAt = time.Now().UTC().Format(time.RFC3339)
 				}
 				if h := strings.TrimSpace(a.Hypothesis); h != "" {
 					p.Hypothesis = h
@@ -185,6 +188,7 @@ func (t *ToolSet) checkClosedHypothesis(it intentItem) (func(), error) {
 	}
 	matchedPayload.NewEvidence = strings.TrimSpace(it.NewEvidence)
 	matchedPayload.ReopenReason = strings.TrimSpace(it.ReopenReason)
+	matchedPayload.ReopenedAt = time.Now().UTC().Format(time.RFC3339)
 	matchedID := matched.ID
 	return func() {
 		_ = t.updateHypothesisNode(matchedID, matchedPayload, "open")

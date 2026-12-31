@@ -1,6 +1,9 @@
 package db
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestPlanHeartbeatFloor(t *testing.T) {
 	for _, tc := range []struct {
@@ -124,4 +127,93 @@ func TestCreateTaskCTFDefaults(t *testing.T) {
 	if _, err := d.CreateTaskWithOptions("bad mode", "g", TaskCreateOptions{TaskMode: "lab"}); err != ErrTaskModeInvalid {
 		t.Fatalf("an unknown mode gives %v", err)
 	}
+}
+
+func TestPlannerNews(t *testing.T) {
+	d, _, _ := testSetup(t)
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("planner news", "g", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	other, err := d.CreateTaskWithOptions("planner news neighbour", "g", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(other.ID)
+	s, neighbour := d.Exploration(task.ExplorationID), d.Exploration(other.ExplorationID)
+	seen, err := s.LastNodeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(s *ExplorationStore, kind, state, origin string, payload map[string]any) int64 {
+		t.Helper()
+		id, err := s.AddNode(kind, payload, 0, state, origin, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	news := func(what string, want bool) {
+		t.Helper()
+		if got, err := s.NewResultSince(seen); err != nil || got != want {
+			t.Fatalf("%s: news %v, %v; want %v", what, got, err, want)
+		}
+		if seen, err = s.LastNodeID(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	news("nothing", false)
+	add(neighbour, KindFact, "confirmed", "worker", map[string]any{"summary": "elsewhere"})
+	add(s, KindFact, "confirmed", "worker", map[string]any{"summary": "stop", "subtype": FactSubtypeAutoCheckpoint})
+	add(s, KindFact, "confirmed", "planner", map[string]any{"subtype": FactSubtypeHypothesis, "hypothesis": "h"})
+	add(s, KindFact, "dismissed", "worker", map[string]any{"summary": "wrong"})
+	add(s, KindIntent, "open", "planner", map[string]any{"summary": "next"})
+	add(s, KindIntent, "done", "worker", map[string]any{"summary": "ended"})
+	news("no result", false)
+	for _, n := range [][2]string{{KindFact, "confirmed"}, {KindFinding, "confirmed"}, {KindHint, "active"}, {KindGoal, "open"}} {
+		add(s, n[0], n[1], "worker", map[string]any{"summary": "new"})
+		news("a new "+n[0], true)
+		news("the same "+n[0], false)
+	}
+
+	mark := func(want PlanMark) {
+		t.Helper()
+		if got, err := s.PlanMark(); err != nil || got != want {
+			t.Fatalf("mark %+v, %v; want %+v", got, err, want)
+		}
+	}
+	mark(PlanMark{})
+	link := func(taskID int64, source string) {
+		t.Helper()
+		var id int64
+		if err := d.QueryRow(`INSERT INTO assets(type,domain,task_ids) VALUES('root_domain','news-'||nextval('assets_id_seq')||'.test',ARRAY[$1::bigint]) RETURNING id`, taskID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Assets().SetTaskAssetSource(taskID, id, source, "test", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(task.ID, "system")
+	link(other.ID, "agent")
+	mark(PlanMark{})
+	link(task.ID, "agent")
+	mark(PlanMark{Assets: 1})
+	bind := func(taskID int64, s *ExplorationStore, role string) {
+		t.Helper()
+		node := add(s, KindFinding, "confirmed", "worker", map[string]any{"summary": "bug"})
+		if _, err := d.Exec(`WITH f AS (INSERT INTO findings(task_id,node_id,name) VALUES($1,$2,'bug') RETURNING id),
+s AS (INSERT INTO traffic_evidence_snapshots(id,source_traffic_id,captured_at,url,method,status,req_head,resp_head,req_hash,resp_hash,req_len,resp_len)
+  VALUES($4,'t',0,'https://news.test/','GET',200,'','','','',0,0) RETURNING id)
+INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,position) SELECT f.id,s.id,$3,1 FROM f,s`, taskID, node, role, fmt.Sprint("news-", node)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind(task.ID, s, "baseline")
+	bind(other.ID, neighbour, "proof")
+	mark(PlanMark{Assets: 1})
+	bind(task.ID, s, "proof")
+	bind(task.ID, s, "verification")
+	mark(PlanMark{Assets: 1, Proofs: 2})
 }

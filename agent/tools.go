@@ -211,6 +211,9 @@ type ToolSet struct {
 	// intent id (engine callback, wired by the planner): the worker injects it before
 	// its next tool call and re-plans, without being killed. nil = tool unavailable.
 	steerWork func(intentID int64, msg string) error
+	// emptyFacts, if set, is told of each list_facts call that found nothing and returns
+	// what the model reads in its place (plannerRoleHooks.emptyFacts). "" = the empty page.
+	emptyFacts func() string
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
@@ -1961,6 +1964,11 @@ func (t *ToolSet) listFacts() actool.CoreTool {
 			if err != nil {
 				return actool.Result{}, err
 			}
+			if total == 0 && t.emptyFacts != nil {
+				if refusal := t.emptyFacts(); refusal != "" {
+					return actool.Errorf(refusal), nil
+				}
+			}
 			out := make([]map[string]any, 0, len(f))
 			for _, n := range f {
 				out = append(out, compactFact(n))
@@ -2598,6 +2606,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
+	}
+	if id := pid(it.HypothesisID); id > 0 {
+		payload["hypothesis_id"] = id
 	}
 	if len(it.Gains) > 0 {
 		payload["gains"] = it.Gains

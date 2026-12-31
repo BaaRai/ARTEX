@@ -68,8 +68,9 @@ func (e *Engine) claimPuct(t *Task, name string, hold *banHold, high []string) (
 	paths := e.puctPaths(t, slices.Concat(ready, running))
 	state.Running = paths[len(ready):]
 	items := make([]db.PuctItem, len(ready))
+	spent, budget := e.spentBranches(ctx, t), agent.VerifyBudgetTurns()
 	for i, in := range ready {
-		items[i] = db.PuctItem{Path: paths[i], Priority: in.Priority}
+		items[i] = db.PuctItem{Path: paths[i], Priority: in.Priority, Cuts: agent.BranchCuts(spent, in, paths[i], budget)}
 	}
 	order := db.PuctOrder(items, state, puctCandidates)
 	if len(order) == 0 {
@@ -91,6 +92,32 @@ func (e *Engine) claimPuct(t *Task, name string, hold *banHold, high []string) (
 		log.Printf("[worker %s] task %s intent #%d ranked before #%d", name, t.ID, in.ID, ready[0].ID)
 	}
 	return in, token, claimedAt
+}
+
+// spentBranches returns the hypotheses and places of a task that used up their budget of
+// model turns since their last verified result. On an error there are none.
+func (e *Engine) spentBranches(ctx context.Context, t *Task) []agent.SpentBranch {
+	budget := agent.VerifyBudgetTurns()
+	if budget == 0 {
+		return nil
+	}
+	runs, err := t.Store.RecentIntentTurns(ctx)
+	turns, intents := 0, make([]*db.Node, len(runs))
+	for i, r := range runs {
+		turns += r.Turns
+		intents[i] = r.Intent
+	}
+	var hypotheses []*db.Node
+	if err == nil && turns > budget {
+		hypotheses, err = t.Store.FactsBySubtypeContext(ctx, db.FactSubtypeHypothesis)
+	}
+	if err != nil {
+		log.Printf("[planner] task %s: turns per hypothesis not read: %v", t.ID, err)
+	}
+	if err != nil || turns <= budget {
+		return nil
+	}
+	return agent.SpentBranches(runs, e.puctPaths(t, intents), hypotheses, budget)
 }
 
 // puctPaths returns the places of intents, with one query for all their assets. The first
