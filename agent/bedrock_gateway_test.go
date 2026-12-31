@@ -567,3 +567,14 @@ func TestBedrockGatewayChatChunkStreamTrailingUsage(t *testing.T) {
 		t.Fatalf("text=%q stop=%q stops=%d usage=%+v", streamed, stop, stops, usage)
 	}
 }
+
+func TestValidateBedrockGatewayLocalhostCaseInsensitive(t *testing.T) {
+	for _, rawURL := range []string{"http://LOCALHOST:8080", "http://Localhost:8080/bedrock"} {
+		if _, err := validateBedrockGateway(rawURL, "tok", "anthropic.claude-v2", ""); err != nil {
+			t.Errorf("validateBedrockGateway(%q) failed: %v", rawURL, err)
+		}
+	}
+	if _, err := validateBedrockGateway("http://EXAMPLE.COM:8080", "tok", "anthropic.claude-v2", ""); err == nil {
+		t.Error("validateBedrockGateway(http://EXAMPLE.COM:8080) unexpectedly succeeded")
+	}
+}
