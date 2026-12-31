@@ -74,6 +74,7 @@ func headerToken(h HARHeader) string {
 // same-name cookies on distinct paths do not collide during browser-session renewal.
 type formerCredential struct {
 	digest   [sha256.Size]byte
+	cookie   string
 	domain   string
 	path     string
 	hostOnly bool
@@ -89,6 +90,7 @@ func formerCredentials(old, now *storedSession) []formerCredential {
 			if len(c.Value) >= sessionValueMin {
 				out = append(out, formerCredential{
 					digest:   SessionCredential{Cookie: c.Name, Value: c.Value}.digest(),
+					cookie:   c.Name,
 					domain:   c.Domain,
 					path:     c.Path,
 					hostOnly: c.HostOnly,
@@ -141,48 +143,49 @@ func (v *SessionVault) successor(host string, c SessionCredential) string {
 	return label
 }
 
-// replaced reports whether an update of the browser session label replaced c.
-func (v *SessionVault) replaced(label string, c SessionCredential) bool {
+// snapshotBrowserSession takes one atomic snapshot of label's replaced credentials and
+// scoped cookie replacements against allowed cookie values resolved for a URL. Callers
+// use the returned maps directly so Session() and Apply() never perform a second live
+// vault lookup.
+func (v *SessionVault) snapshotBrowserSession(label string, allowedByName map[string][]string) (formerDigests map[[sha256.Size]byte]bool, scopedByDigest map[[sha256.Size]byte]string) {
 	if v == nil {
-		return false
+		return nil, nil
 	}
 	key := strings.ToLower(strings.TrimSpace(label))
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	s := v.sessions[key]
-	return s != nil && slices.ContainsFunc(s.former, func(f formerCredential) bool { return f.digest == c.digest() })
-}
-
-// scopedCookieReplacement returns the replacement cookie value for old when multiple
-// same-name cookies apply to the target URL, matching the exact scope recorded when old
-// was replaced. Returns "" when no unique matching scoped replacement exists.
-func (v *SessionVault) scopedCookieReplacement(label string, old SessionCredential, allowed []string) string {
-	if v == nil || old.Cookie == "" {
-		return ""
+	if s == nil || len(s.former) == 0 {
+		return nil, nil
 	}
-	key := strings.ToLower(strings.TrimSpace(label))
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	s := v.sessions[key]
-	if s == nil {
-		return ""
-	}
-	digest := old.digest()
-	found := ""
+	formerDigests = make(map[[sha256.Size]byte]bool, len(s.former))
 	for _, f := range s.former {
-		if f.digest != digest {
+		formerDigests[f.digest] = true
+	}
+	scopedByDigest = map[[sha256.Size]byte]string{}
+	ambiguous := map[[sha256.Size]byte]bool{}
+	for _, f := range s.former {
+		if f.cookie == "" {
+			continue // token header, not a cookie
+		}
+		allowed := allowedByName[f.cookie]
+		if len(allowed) <= 1 {
 			continue
 		}
 		for _, c := range s.cookies {
-			if c.Name == old.Cookie && c.Domain == f.domain && c.Path == f.path && c.HostOnly == f.hostOnly && slices.Contains(allowed, c.Value) {
-				if found != "" && found != c.Value {
-					return ""
+			if c.Name == f.cookie && c.Domain == f.domain && c.Path == f.path && c.HostOnly == f.hostOnly && slices.Contains(allowed, c.Value) {
+				if prev, ok := scopedByDigest[f.digest]; ok && prev != c.Value {
+					ambiguous[f.digest] = true
+					delete(scopedByDigest, f.digest)
+					continue
 				}
-				found = c.Value
+				if !ambiguous[f.digest] {
+					scopedByDigest[f.digest] = c.Value
+				}
 			}
 		}
 	}
-	return found
+	return formerDigests, scopedByDigest
 }
 
 // SessionHistory says where the session of a request comes from and how it was used.
@@ -561,11 +564,12 @@ func (h SessionHistory) AfterLogin(page, answer AccessAnswer) (SessionSwap, bool
 	return s, h.sameAccount(s)
 }
 
-// FromBrowser returns the current credentials of the browser session label in v, false
-// when it does not hold a newer credential, its replacement cookie scope is ambiguous, or
-// its JWT subject differs from the old one.
+// FromBrowser returns the current credentials of the browser session label in v as an
+// immutable snapshot, false when it does not hold a newer credential, its replacement
+// cookie scope is ambiguous, or its JWT subject differs from the old one.
 func (h SessionHistory) FromBrowser(v *SessionVault, label string, credentials []HARHeader) (SessionSwap, bool) {
 	lists := requestCookieValues(credentials)
+	formerDigests, scopedByDigest := v.snapshotBrowserSession(label, lists)
 	s := SessionSwap{
 		cookies: requestCookies(credentials),
 		cookieFor: func(old SessionCredential) string {
@@ -576,11 +580,11 @@ func (h SessionHistory) FromBrowser(v *SessionVault, label string, credentials [
 			case 1:
 				return vals[0]
 			default:
-				return v.scopedCookieReplacement(label, old, vals)
+				return scopedByDigest[old.digest()]
 			}
 		},
 		headers: map[string]string{},
-		ended:   func(c SessionCredential) bool { return v.replaced(label, c) },
+		ended:   func(c SessionCredential) bool { return formerDigests[c.digest()] },
 	}
 	for _, c := range credentials {
 		if name := strings.ToLower(c.Name); name != "cookie" {

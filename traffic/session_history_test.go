@@ -250,4 +250,32 @@ func TestFromBrowserScopedCookies(t *testing.T) {
 			t.Fatal("ambiguous scoped replacement should be rejected")
 		}
 	})
+
+	t.Run("snapshot stays consistent across concurrent vault mutations", func(t *testing.T) {
+		t.Parallel()
+		v := NewSessionVault()
+		upsert(t, v, "app-old-session", "root-session-01")
+		upsert(t, v, "app-new-session", "root-session-01")
+
+		creds, err := v.CredentialsForURL("alice", "http://shop.test/app/orders")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := SessionCredential{Cookie: "sid", Value: "app-old-session"}
+		swap, ok := (SessionHistory{Session: old}).FromBrowser(v, "alice", creds)
+		if !ok {
+			t.Fatalf("FromBrowser failed: creds=%+v", creds)
+		}
+		// Mutate and delete the vault session AFTER FromBrowser returns.
+		upsert(t, v, "app-mutated-999", "root-session-01")
+		v.Delete("alice")
+
+		if got := swap.Session(old).Value; got != "app-new-session" {
+			t.Fatalf("swap.Session(old) after vault mutation = %q, want app-new-session", got)
+		}
+		got := swap.Apply([]HARHeader{{Name: "Cookie", Value: "sid=app-old-session; sid=root-session-01"}}, old)
+		if findHeaderValue(got, "Cookie") != "sid=app-new-session; sid=root-session-01" {
+			t.Fatalf("Apply after vault mutation = %q, want sid=app-new-session; sid=root-session-01", findHeaderValue(got, "Cookie"))
+		}
+	})
 }

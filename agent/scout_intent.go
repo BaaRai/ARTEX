@@ -22,10 +22,12 @@ var (
 	scoutOtherRe = regexp.MustCompile(`\b(?:exploit|payload|inject|bypass|circumvent|evad|verif|confirm|prov(?:e|ing)\b|proof|validat|reproduc|retest|poc\b|pwn|attack|abus|test|try\b|attempt|check|vulnerab|weak|flaw|bug|cve\b|hypothes|finding|capabilit|` +
 		`chain|escalat|privileg|pivot|lateral|tunnel|flags?\b|goal|takeover|take over|hijack|forg|craft|tamper|manipulat|modif|chang|spoof|smuggl|desync|rac(?:e|ing)\b|fuzz|brute|spray|crack|shell|execut|command|root\b|admin|` +
 		`log[- ]?in|log[- ]?out|log[- ]?on|log[- ]?off|sign[- ]?in|sign[- ]?out|sign[- ]?up|auth|session|cookie|jwt|token|oauth|credential|password|passwd|secret|keys?\b|api ?key|users?\b|username|accounts?\b|e?mails?\b|identit|tenant|objects?\b|ids?\b|roles?\b|permission|access control|` +
+		`mutat|(?:post|put|patch)\s+(?:to\b|/)|(?:send|issue|make)\s+(?:a\s+|an\s+)?(?:post|put|patch)\b|(?:post|put|patch)\s+requests?\b|posting\b|` +
 		`upload|overwrit|writ(?:e|ing)\b|creat|delet|registr|register|submit|extract|dump|leak|exfil|steal|sensitive|disclos|decrypt|decompil|revers|binar|then use|use it|use them)`)
 
-	// scoutURLHostRe matches the scheme and authority of an explicit HTTP(S) URL.
-	scoutURLHostRe = regexp.MustCompile(`https?://(?:\[[0-9a-f:]+\]|[\w-]+(?:\.[\w-]+)*)(?::\d+)?`)
+	// scoutURLAuthorityRe matches the scheme and full authority (including optional
+	// userinfo@) of an explicit HTTP(S) URL.
+	scoutURLAuthorityRe = regexp.MustCompile(`https?://[^\s/?#"'<>(),;]+`)
 
 	// scoutHostRe matches a bare dotted hostname (optionally with port).
 	scoutHostRe = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)+(?::\d+)?`)
@@ -54,20 +56,39 @@ func isScoutFileExt(host string) bool {
 
 // stripScoutTargetHosts removes identified target hosts (URL authorities, payload host
 // fields, or the first schemeless host when no URL is present) without stripping dotted
-// filenames such as exploit.py.
-func stripScoutTargetHosts(p map[string]any, text string) string {
+// filenames such as exploit.py. hasCredURL is true when any HTTP(S) URL authority
+// contains userinfo credentials (e.g. http://user:pass@host/).
+func stripScoutTargetHosts(p map[string]any, text string) (cleaned string, hasCredURL bool) {
 	hosts := map[string]bool{}
 	if h := extractFactHost(p, ""); h != "" {
 		hosts[h] = true
 	}
 	foundURL := false
-	cleaned := scoutURLHostRe.ReplaceAllStringFunc(text, func(tok string) string {
+	cleaned = scoutURLAuthorityRe.ReplaceAllStringFunc(text, func(tok string) string {
 		foundURL = true
-		if u, err := url.Parse(tok); err == nil && u.Hostname() != "" {
-			hosts[strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))] = true
+		trimmed := strings.TrimRight(tok, ".:")
+		suffix := tok[len(trimmed):]
+		schemeEnd := strings.Index(trimmed, "://")
+		authority := trimmed[schemeEnd+3:]
+		if strings.Contains(authority, "@") {
+			hasCredURL = true
+			return tok
 		}
-		return " "
+		if u, err := url.Parse(trimmed); err == nil {
+			if u.User != nil {
+				hasCredURL = true
+				return tok
+			}
+			if h := strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")); h != "" {
+				hosts[h] = true
+				return " " + suffix
+			}
+		}
+		return tok
 	})
+	if hasCredURL {
+		return cleaned, true
+	}
 	if !foundURL {
 		for _, raw := range strings.Fields(cleaned) {
 			tok := strings.TrimRight(trimHostToken(raw), ":")
@@ -78,7 +99,7 @@ func stripScoutTargetHosts(p map[string]any, text string) string {
 		}
 	}
 	if len(hosts) == 0 {
-		return cleaned
+		return cleaned, false
 	}
 	return scoutHostRe.ReplaceAllStringFunc(cleaned, func(tok string) string {
 		bare := tok
@@ -89,7 +110,7 @@ func stripScoutTargetHosts(p map[string]any, text string) string {
 			return " "
 		}
 		return tok
-	})
+	}), false
 }
 
 // ScoutIntent reports whether an intent of the planner is plain reconnaissance, so that a
@@ -109,12 +130,16 @@ func ScoutIntent(intent *db.Node) bool {
 		}
 	}
 	summary, _ := p["summary"].(string)
-	if family := extractIntentVector(p, summary); family != "" && family != "recon" {
-		return false
-	}
 	text := strings.Join(strings.Fields(strings.ToLower(summary)), " ")
 	if !scoutStartRe.MatchString(text) {
 		return false
 	}
-	return !scoutOtherRe.MatchString(stripScoutTargetHosts(p, strings.ReplaceAll(text, "attack surface", "")))
+	hostless, hasCredURL := stripScoutTargetHosts(p, text)
+	if hasCredURL {
+		return false
+	}
+	if family := extractIntentVector(p, hostless); family != "" && family != "recon" {
+		return false
+	}
+	return !scoutOtherRe.MatchString(strings.ReplaceAll(hostless, "attack surface", ""))
 }

@@ -28,6 +28,10 @@ func TestScoutIntent(t *testing.T) {
 		"[recon] Fingerprint the web server and its versions",
 		"Crawl the public pages and collect the JavaScript files",
 		"Identify the open ports and services of 10.0.0.0/28",
+		"Enumerate routes on https://shop.example/ and GET /cart",
+		"Enumerate routes on https://graphql.example/",
+		"Enumerate routes on https://mcp.example/",
+		"Perform initial reconnaissance of graphql.example: headers and robots.txt",
 	} {
 		if !ScoutIntent(node("planner", map[string]any{"summary": summary, "asset_ids": []int{4}})) {
 			t.Errorf("not taken as reconnaissance: %q", summary)
@@ -65,6 +69,13 @@ func TestScoutIntent(t *testing.T) {
 		"Enumerate routes on admin.example.com and run exploit.py",
 		"Enumerate routes and run exploit.py",
 		"Crawl https://shop.example/login.php",
+		"Enumerate routes on https://shop.example/ and POST /cart to add an item",
+		"Enumerate routes on https://shop.example/ and PUT /items/1",
+		"Enumerate routes on https://shop.example/ and PATCH /settings",
+		"Enumerate routes on https://shop.example/ and send a POST request",
+		"Crawl http://user:secretpass@shop.example/",
+		"Enumerate routes on https://alice@shop.example/",
+		"Enumerate routes on https://shop.example/graphql",
 	} {
 		if ScoutIntent(node("planner", map[string]any{"summary": summary})) {
 			t.Errorf("taken as reconnaissance: %q", summary)
@@ -95,6 +106,9 @@ func TestScoutIntent(t *testing.T) {
 	}
 	if ScoutIntent(node("planner", map[string]any{"summary": recon, "vuln_class": "xss"})) {
 		t.Error("an intent with a vulnerability class taken as reconnaissance")
+	}
+	if ScoutIntent(node("planner", map[string]any{"summary": "Enumerate routes on https://graphql.example/", "vector": "graphql"})) {
+		t.Error("an intent with explicit payload vector=graphql taken as reconnaissance")
 	}
 	if ScoutIntent(nil) || ScoutIntent(&db.Node{Origin: "planner", Payload: []byte("x")}) {
 		t.Error("an unreadable intent taken as reconnaissance")

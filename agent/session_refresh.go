@@ -194,12 +194,23 @@ func (s *runSession) put(store sessionStore, req wire.RawHTTPRequest, held traff
 		}
 		swap, source, send.blind, send.release = &now, "browser session "+s.label, true, release
 	}
-	if swap == nil || swap.Session(held).Value == held.Value {
+	if swap == nil {
+		send.release()
+		return sessionSend{req: req, release: func() {}}
+	}
+	replacement := swap.Session(held).Value
+	if replacement == "" || replacement == held.Value {
+		send.release()
+		return sessionSend{req: req, release: func() {}}
+	}
+	origHeaders := harHeaders(req.Headers)
+	rewritten := swap.Apply(origHeaders, held)
+	if slices.Equal(rewritten, origHeaders) {
 		send.release()
 		return sessionSend{req: req, release: func() {}}
 	}
 	send.req.Headers = nil
-	for _, h := range swap.Apply(harHeaders(req.Headers), held) {
+	for _, h := range rewritten {
 		send.req.Headers = append(send.req.Headers, wire.Header(h))
 	}
 	send.note = &refreshNote{Result: "sent_with_new_session", Source: source, LoginExchangeID: s.loginID}
@@ -265,7 +276,7 @@ func refreshSession(ctx context.Context, sent sessionSend, res wire.RawHTTPResul
 	if len(s.spent) >= sessionRefreshMax {
 		return next, false, nil
 	}
-	h, err := store.SessionHistory(ctx, taskID, x.URL, x.Headers)
+	h, err := store.SessionHistory(ctx, taskID, x.URL, sessionCredentialHeaders(held))
 	if err != nil || h.LoggedOut || len(h.Pages) == 0 {
 		return next, false, nil
 	}
@@ -302,6 +313,18 @@ func refreshSession(ctx context.Context, sent sessionSend, res wire.RawHTTPResul
 	}
 	note.Next = refreshNextSentFor(s.label != "")
 	return next, true, note
+}
+
+// sessionCredentialHeaders constructs the minimal header carrying only c so a
+// SessionHistory lookup binds exclusively to the tracked credential.
+func sessionCredentialHeaders(c traffic.SessionCredential) []traffic.HARHeader {
+	if c.Cookie != "" {
+		return []traffic.HARHeader{{Name: "Cookie", Value: c.Cookie + "=" + c.Value}}
+	}
+	if c.Header != "" {
+		return []traffic.HARHeader{{Name: c.Header, Value: c.Value}}
+	}
+	return nil
 }
 
 // withoutSessionCredential returns credentials with only target removed, keeping all
@@ -437,8 +460,10 @@ func sendRawHTTP(ctx context.Context, sent sessionSend) (out map[string]any, res
 		notifyWireTransportError(ctx, req)
 	}
 	record, shown := recordWireExchange, res
+	bodyOmitted := false
 	if sent.blind {
-		record, shown = recordBlindWireExchange, blindResult(ctx, res)
+		record = recordBlindWireExchange
+		shown, bodyOmitted = blindResult(ctx, res)
 	}
 	var id string
 	var rerr error
@@ -446,6 +471,16 @@ func sendRawHTTP(ctx context.Context, sent sessionSend) (out map[string]any, res
 		id, rerr = record(ctx, req, res, failure, policyStart)
 		if rerr == nil {
 			res.ExchangeID = id
+		}
+	}
+	if bodyOmitted {
+		shown.Truncated = true
+		res.Truncated = true
+		if strings.TrimSpace(shown.Error) == "" && err == nil {
+			shown.Error = "encoded response body omitted: could not be decoded for redaction"
+		}
+		if strings.TrimSpace(res.Error) == "" {
+			res.Error = shown.Error
 		}
 	}
 	out = rawHTTPResponseSummary(shown, id)
@@ -458,23 +493,21 @@ func sendRawHTTP(ctx context.Context, sent sessionSend) (out map[string]any, res
 			msg = shown.Error
 		}
 		out["error"] = msg
+	} else if shown.Error != "" {
+		out["error"] = shown.Error
 	}
 	return out, res, err
 }
 
-// blindResult returns the answer without the values of the browser sessions.
-func blindResult(ctx context.Context, res wire.RawHTTPResult) wire.RawHTTPResult {
+// blindResult returns the answer without the values of browser sessions or fresh
+// credentials issued in the response, and whether an undecodable body was omitted.
+func blindResult(ctx context.Context, res wire.RawHTTPResult) (wire.RawHTTPResult, bool) {
 	vault, ok := WireRecorderFrom(ctx).(sessionVaultReader)
 	if !ok {
-		return wire.RawHTTPResult{StatusCode: res.StatusCode, DurationMS: res.DurationMS, Truncated: true}
+		return wire.RawHTTPResult{StatusCode: res.StatusCode, DurationMS: res.DurationMS, Truncated: true}, true
 	}
-	head := vault.RedactSessionHead(res.ResponseHead)
-	body, _ := redactBlindResponseBody(vault, res, &head)
-	res.ResponseHead, res.ResponseBody, res.Body = head, body, body
-	res.Headers = responseHeadersForRedaction(wire.RawHTTPResult{ResponseHead: head})
-	res.StatusLine = string(vault.RedactSessionBytes([]byte(res.StatusLine)))
-	res.Error = string(vault.RedactSessionBytes([]byte(res.Error)))
-	return res
+	redacted, _, bodyOmitted := redactBlindResponse(vault, res, nil)
+	return redacted, bodyOmitted
 }
 
 // runRawHTTPSingle sends one request, with the live session in place of an ended one.

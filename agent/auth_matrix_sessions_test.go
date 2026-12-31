@@ -1408,3 +1408,68 @@ func TestAuthMatrixMidFlightDeleteAndHistoricalLRUOverflowStillRedacts(t *testin
 		t.Errorf("reflected secret leaked in recorded body: %s", bobBody)
 	}
 }
+
+func TestRecordBlindWireExchangeRedactsFreshResponseCredentials(t *testing.T) {
+	t.Parallel()
+	const (
+		freshSID = "fresh-blind-sid-C-9999"
+		freshTok = "fresh-blind-tok-D-8888"
+	)
+	jsonBody := fmt.Sprintf(`{"ok":true,"echo":%q,"access_token":%q}`, freshSID, freshTok)
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
+	_, _ = gz.Write([]byte(jsonBody))
+	_ = gz.Close()
+
+	for _, tc := range []struct {
+		name     string
+		encoding string
+		body     []byte
+	}{
+		{"plain", "", []byte(jsonBody)},
+		{"gzip", "gzip", gzBuf.Bytes()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newMatrixRun(t)
+			hdrs := []wire.Header{
+				{Name: "Content-Type", Value: "application/json"},
+				{Name: "Set-Cookie", Value: "sid=" + freshSID + "; Path=/; HttpOnly"},
+				{Name: "X-Echo", Value: freshSID},
+			}
+			headStr := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: sid=" + freshSID + "; Path=/; HttpOnly\r\nX-Echo: " + freshSID + "\r\n"
+			if tc.encoding != "" {
+				hdrs = append(hdrs, wire.Header{Name: "Content-Encoding", Value: tc.encoding})
+				headStr += "Content-Encoding: " + tc.encoding + "\r\n"
+			}
+			headStr += fmt.Sprintf("Content-Length: %d\r\n\r\n", len(tc.body))
+
+			id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+				Method: "GET",
+				URL:    "http://127.0.0.1/rotate",
+			}, wire.RawHTTPResult{
+				StatusCode:   200,
+				Headers:      hdrs,
+				RequestHead:  []byte("GET /rotate HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+				ResponseHead: []byte(headStr),
+				ResponseBody: tc.body,
+			}, "")
+			if err != nil || id == "" {
+				t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+			}
+			var respHead string
+			var respBody []byte
+			if err := m.tr.DB().QueryRow(`SELECT resp_head, resp_body FROM exchange_bodies WHERE id = ?`, id).Scan(&respHead, &respBody); err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{freshSID, freshTok} {
+				if strings.Contains(respHead, secret) || strings.Contains(string(respBody), secret) {
+					t.Fatalf("recorded blind exchange (%s) leaked %q:\nhead=%s\nbody=%s", tc.name, secret, respHead, respBody)
+				}
+			}
+			if !strings.Contains(string(respBody), `"ok":true`) || !strings.Contains(string(respBody), `[hidden]`) {
+				t.Fatalf("recorded blind body unexpected (%s): %s", tc.name, respBody)
+			}
+		})
+	}
+}

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -131,6 +133,29 @@ func (a *refreshApp) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 		case strings.HasPrefix(r.URL.Path, "/admin"):
 			w.WriteHeader(http.StatusUnauthorized) // not for this account
+		case r.URL.Path == "/rotate-plain" || r.URL.Path == "/rotate-gzip":
+			const freshSID = "fresh-issued-C-9999"
+			const freshTok = "fresh-bearer-D-8888"
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: freshSID, Path: "/", HttpOnly: true})
+			w.Header().Set("X-Echo", freshSID)
+			w.Header().Set("Content-Type", "application/json")
+			payload := fmt.Sprintf(`{"ok":true,"echo":%q,"access_token":%q}`, freshSID, freshTok)
+			if r.URL.Path == "/rotate-gzip" {
+				var buf bytes.Buffer
+				gz := gzip.NewWriter(&buf)
+				_, _ = gz.Write([]byte(payload))
+				_ = gz.Close()
+				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(buf.Bytes())
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(payload))
+		case r.URL.Path == "/lzma":
+			w.Header().Set("Content-Encoding", "lzma")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("lzma-payload-secret-1234"))
 		default:
 			fmt.Fprintf(w, "page %s of %s", r.URL.Path, user)
 			if a.echo {
@@ -909,4 +934,159 @@ func TestSessionRefreshMixedCredentialsControlPage(t *testing.T) {
 		t.Fatalf("refresh with mixed-credential control page: %s", got.text)
 	}
 	r.wantSeen("mixed credentials control", "GET /orders ", "GET /profile alice", "GET /profile alice", "GET /account ", "POST /login ", "GET /orders alice")
+}
+
+// Fresh credentials issued in a blind RawHTTP response (Set-Cookie echoed in body, plus
+// secret JSON fields) must be redacted from both worker output and stored traffic records,
+// including for gzip-encoded responses.
+func TestSessionRefreshBlindRedactsFreshResponseCredentials(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/rotate-plain", "/rotate-gzip"} {
+		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
+			t.Parallel()
+			r := newRefreshRun(t)
+			old := r.opened("alice")
+			r.browser("alice", old)
+			cookie := wire.Header{Name: "Cookie", Value: "sid=" + old}
+			r.get("/account", cookie)
+			r.app.expire()
+			fresh := r.opened("alice")
+			r.browser("alice", fresh)
+
+			r.get("/orders", cookie)
+			if got := r.get("/orders", cookie); got.Status != 200 || got.Refresh == nil || got.Refresh.Result != "refreshed" {
+				t.Fatalf("initial browser refresh: %s", got.text)
+			}
+
+			got := r.get(path, cookie)
+			if got.Status != 200 || !strings.Contains(got.Body, `"ok":true`) || !strings.Contains(got.Body, `[hidden]`) {
+				t.Fatalf("blind %s response unexpected: %s", path, got.text)
+			}
+			for _, secret := range []string{fresh, "fresh-issued-C-9999", "fresh-bearer-D-8888"} {
+				if strings.Contains(got.text, secret) {
+					t.Fatalf("worker output for %s leaked %q: %s", path, secret, got.text)
+				}
+				for _, x := range r.tr.exchanges {
+					if strings.Contains(string(x.RequestHead)+string(x.ResponseHead)+string(x.ResponseBody), secret) {
+						t.Fatalf("recorded exchange for %s %s leaked %q", x.Method, x.URL, secret)
+					}
+				}
+				var hits int
+				if err := r.tr.DB().QueryRow(
+					`SELECT count(*) FROM exchange_bodies WHERE req_head LIKE ? OR req_body LIKE ? OR resp_head LIKE ? OR resp_body LIKE ?`,
+					"%"+secret+"%", "%"+secret+"%", "%"+secret+"%", "%"+secret+"%",
+				).Scan(&hits); err != nil {
+					t.Fatal(err)
+				}
+				if hits != 0 {
+					t.Fatalf("SQLite exchange_bodies for %s leaked %q (%d rows)", path, secret, hits)
+				}
+			}
+		})
+	}
+}
+
+// When a blind response body uses an unsupported Content-Encoding such as lzma and is
+// omitted by fail-closed redaction, RawHTTP must propagate truncation/error instead of
+// returning a clean complete success.
+func TestSessionRefreshBlindOmittedEncodedBodyReturnsError(t *testing.T) {
+	t.Parallel()
+	r := newRefreshRun(t)
+	old := r.opened("alice")
+	r.browser("alice", old)
+	cookie := wire.Header{Name: "Cookie", Value: "sid=" + old}
+	r.get("/account", cookie)
+	r.app.expire()
+	r.browser("alice", r.opened("alice"))
+
+	r.get("/orders", cookie)
+	if got := r.get("/orders", cookie); got.Status != 200 || got.Refresh == nil || got.Refresh.Result != "refreshed" {
+		t.Fatalf("initial browser refresh: %s", got.text)
+	}
+
+	b, _ := json.Marshal(map[string]any{"method": "GET", "url": r.app.URL + "/lzma", "headers": []wire.Header{cookie}})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(r.ctx, b, &actool.ToolContext{})
+	if err != nil {
+		t.Fatalf("RawHTTP transport error: %v", err)
+	}
+	text := res.Flatten()
+	if !res.IsError {
+		t.Fatalf("expected IsError=true when blind response body was omitted, got clean success: %s", text)
+	}
+	if strings.Contains(text, "lzma-payload-secret-1234") {
+		t.Fatalf("worker output leaked raw lzma bytes: %s", text)
+	}
+	var out struct {
+		Status    int    `json:"status"`
+		Body      string `json:"body"`
+		Truncated bool   `json:"truncated"`
+		Error     string `json:"error"`
+		ID        string `json:"exchange_id"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("unmarshal omitted blind response: %v (%s)", err, text)
+	}
+	if !out.Truncated || out.Body != blindOmittedEncodedBodyMarker || strings.TrimSpace(out.Error) == "" {
+		t.Fatalf("expected truncated=true, omission marker, and error, got: %s", text)
+	}
+	var storedIncomplete int
+	var storedBody []byte
+	if err := r.tr.DB().QueryRow(
+		`SELECT e.incomplete, b.resp_body FROM exchanges e JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ?`, out.ID,
+	).Scan(&storedIncomplete, &storedBody); err != nil {
+		t.Fatal(err)
+	}
+	if storedIncomplete != 1 || string(storedBody) != blindOmittedEncodedBodyMarker {
+		t.Fatalf("SQLite row incomplete=%d body=%q", storedIncomplete, storedBody)
+	}
+}
+
+// When a second refused request carries credentials from two logins, renewal must bind
+// exclusively to the tracked held credential (Alice) and never renew from Bob's newer login.
+func TestSessionRefreshBindsRenewalToTrackedHeldCredential(t *testing.T) {
+	t.Parallel()
+	r := newRefreshRun(t)
+	aliceCookie := r.login("alice")
+	bobCookie := r.login("bob")
+	_, aliceSID, _ := strings.Cut(aliceCookie.Value, "sid=")
+	_, bobSID, _ := strings.Cut(bobCookie.Value, "sid=")
+	r.app.expire()
+
+	// First refusal tracks Alice's credential.
+	if first := r.get("/orders", aliceCookie); first.Status != 401 || first.Refresh != nil {
+		t.Fatalf("first alice refusal: %s", first.text)
+	}
+	// Second refusal carries both Alice's tracked cookie and Bob's newer cookie.
+	both := wire.Header{Name: "Cookie", Value: "sid=" + aliceSID + "; sid=" + bobSID}
+	second := r.get("/orders", both)
+	if second.Status != 200 || second.Refresh == nil || second.Refresh.Result != "refreshed" || second.Refresh.Source != "login" {
+		t.Fatalf("second refusal refresh: %s", second.text)
+	}
+	// Later Alice-only request must receive Alice's renewed session, never Bob's.
+	next := r.get("/orders", aliceCookie)
+	if next.Status != 200 || next.Body != "page /orders of alice" {
+		t.Fatalf("alice-only request after renewal got %q (full: %s), want page /orders of alice", next.Body, next.text)
+	}
+}
+
+// put must treat an empty replacement (or an unapplied rewrite) as no replacement and
+// must never record sent_with_new_session when the outgoing request was unchanged.
+func TestSessionRefreshPutRejectsEmptySwap(t *testing.T) {
+	t.Parallel()
+	r := newRefreshRun(t)
+	held := traffic.SessionCredential{Cookie: "sid", Value: "alice-old-0001"}
+	req := wire.RawHTTPRequest{
+		Method:  "GET",
+		URL:     r.app.URL + "/orders",
+		Headers: []wire.Header{{Name: "Cookie", Value: "sid=alice-old-0001"}},
+	}
+	s := &runSession{swap: &traffic.SessionSwap{}}
+	got := s.put(r.tr, req, held)
+	defer got.release()
+	if got.note != nil {
+		t.Fatalf("empty swap unexpectedly produced note %+v", got.note)
+	}
+	if !slices.Equal(got.req.Headers, req.Headers) {
+		t.Fatalf("empty swap mutated headers: %+v", got.req.Headers)
+	}
 }
