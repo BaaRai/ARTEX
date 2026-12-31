@@ -12952,6 +12952,14 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
                               f"found {probe['counts']['findings']} issue(s).")
         except Exception:
             log_warn("WEBSCAN", "The endpoint probe did not finish; the rest of the scan is unaffected.")
+        try:
+            wp = ws.wordpress_checks(url, fetch=_probe_fetch, record_evidence=rec, target=host)
+            if wp.get("detected"):
+                report.setdefault("findings", []).extend(wp["findings"])
+                log_ok("WEBSCAN", f"WordPress checks: {wp['counts']['findings']} finding(s)"
+                                  f"{(' (version ' + wp['version'] + ')') if wp.get('version') else ''}.")
+        except Exception:
+            log_warn("WEBSCAN", "The WordPress checks did not finish; the rest of the scan is unaffected.")
 
     # Save the plain-words reports next to the evidence and (optionally) where asked.
     prof_md = ws.render_profile_md(profile)

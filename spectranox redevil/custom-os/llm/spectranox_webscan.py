@@ -2378,6 +2378,127 @@ def probe_endpoints(
             "counts": {"probed": len(probed), "findings": len(findings)}}
 
 
+def wordpress_checks(
+    base_url: str,
+    *,
+    fetch: Callable[..., dict[str, Any]],
+    record_evidence: Callable[..., dict[str, Any]] | None = None,
+    target: str = "",
+) -> dict[str, Any]:
+    """WordPress-specific checks (a native stand-in for WPScan, which needs Ruby and is hard to
+    install on some systems). READ-ONLY GETs only. Looks for the common WordPress weaknesses, each
+    evidence-linked: REST user enumeration, XML-RPC enabled (brute-force & pingback amplification),
+    author-id user enumeration, the version shown in readme.html, an exposed login, and a readable
+    debug log. Returns detected=False and no findings when the site is not WordPress."""
+    import urllib.parse as _up
+    findings: list[dict[str, Any]] = []
+    detected = False
+    version = ""
+    checks: list[str] = []
+
+    def _get(path: str) -> dict[str, Any]:
+        try:
+            return fetch(_up.urljoin(base_url, path))
+        except Exception:
+            return {"status": None, "headers": {}, "body": ""}
+
+    # REST user enumeration — /wp-json/wp/v2/users lists accounts (names + login slugs).
+    r = _get("/wp-json/wp/v2/users")
+    body = str(r.get("body") or "")
+    if r.get("status") == 200 and re.search(r'"slug"\s*:', body) and re.search(r'"id"\s*:\s*\d', body):
+        detected = True
+        checks.append("rest-user-enum")
+        names = re.findall(r'"slug"\s*:\s*"([^"]{1,40})"', body)
+        findings.append(new_finding(
+            title="WordPress user names are listed by the REST API", severity="medium",
+            tool="wpscan", target=target or base_url, owasp="A01", cwe="CWE-200",
+            description="The /wp-json/wp/v2/users endpoint hands out the account login names, which gives an "
+                        "attacker half of every login and a list to try passwords against.",
+            observed="users seen: " + ", ".join(dict.fromkeys(names))[:160],
+            remediation="Restrict the users REST route (require auth) or disable REST user listing."))
+
+    # XML-RPC enabled — a GET returns the 'POST only' notice; it enables brute force and pingback DDoS.
+    r = _get("/xmlrpc.php")
+    body = str(r.get("body") or "")
+    if r.get("status") in (200, 405) and "XML-RPC server accepts POST requests only" in body:
+        detected = True
+        checks.append("xmlrpc")
+        findings.append(new_finding(
+            title="WordPress XML-RPC is enabled", severity="low",
+            tool="wpscan", target=target or base_url, owasp="A05", cwe="CWE-799",
+            description="xmlrpc.php is active. It lets an attacker try many passwords in one request "
+                        "(system.multicall) and can be abused for pingback denial-of-service.",
+            observed="GET /xmlrpc.php returns the POST-only notice",
+            remediation="Disable XML-RPC if unused, or block it at the web server / firewall."))
+
+    # Author-id user enumeration — /?author=1 redirects to /author/<login>/.
+    r = _get("/?author=1")
+    loc = {str(k).lower(): str(v) for k, v in (r.get("headers") or {}).items()}.get("location", "")
+    m = re.search(r"/author/([^/]+)/?", loc or str(r.get("body") or ""))
+    if m:
+        detected = True
+        checks.append("author-enum")
+        findings.append(new_finding(
+            title="WordPress user name revealed by author id", severity="low",
+            tool="wpscan", target=target or base_url, owasp="A01", cwe="CWE-200",
+            description="Requesting ?author=1 reveals a login name, letting an attacker enumerate accounts by id.",
+            observed=f"?author=1 → {m.group(1)}",
+            remediation="Block author-id enumeration (redirect ?author= or a security plugin)."))
+
+    # Version disclosure — readme.html states the exact WordPress version.
+    r = _get("/readme.html")
+    body = str(r.get("body") or "")
+    if r.get("status") == 200 and "WordPress" in body:
+        detected = True
+        vm = re.search(r"Version\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", body)
+        version = vm.group(1) if vm else ""
+        checks.append("version-readme")
+        findings.append(new_finding(
+            title=f"WordPress version is shown in readme.html{(' (' + version + ')') if version else ''}",
+            severity="low", tool="wpscan", target=target or base_url, owasp="A06", cwe="CWE-200",
+            description="readme.html gives the exact WordPress version, which lets an attacker look up known weaknesses.",
+            observed=f"/readme.html → version {version or 'shown'}",
+            remediation="Remove or block readme.html; keep WordPress updated."))
+
+    # Login page exposed (informational — normal, but worth noting with the rest).
+    r = _get("/wp-login.php")
+    body = str(r.get("body") or "")
+    if r.get("status") == 200 and ("user_login" in body or "loginform" in body):
+        detected = True
+        checks.append("login-exposed")
+        findings.append(new_finding(
+            title="WordPress login page is reachable", severity="info",
+            tool="wpscan", target=target or base_url, owasp="A07",
+            description="The admin login is open to the internet. Pair it with a username list and it becomes a brute-force target.",
+            observed="GET /wp-login.php → HTTP 200 login form",
+            remediation="Add rate-limiting / 2FA on login; consider restricting wp-login.php by IP."))
+
+    # Readable debug log — a classic WordPress leak of paths, queries and sometimes secrets.
+    r = _get("/wp-content/debug.log")
+    body = str(r.get("body") or "")
+    if r.get("status") == 200 and re.search(r"PHP (?:Notice|Warning|Fatal)|\[\d{2}-\w{3}-\d{4}", body):
+        detected = True
+        checks.append("debug-log")
+        findings.append(new_finding(
+            title="WordPress debug log is publicly readable", severity="high",
+            tool="wpscan", target=target or base_url, owasp="A05", cwe="CWE-532",
+            description="wp-content/debug.log is served to anyone. It leaks file paths, SQL and sometimes tokens.",
+            observed="GET /wp-content/debug.log → HTTP 200 with log lines",
+            remediation="Delete the debug log, turn off WP_DEBUG_LOG in production, and block the path."))
+
+    ev_id = ""
+    if record_evidence is not None and (detected or findings):
+        ev = record_evidence("wordpress_checks", target or base_url,
+                             {"detected": detected, "version": version, "checks": checks,
+                              "finding_count": len(findings)},
+                             summary=f"WordPress checks on {target or base_url}")
+        ev_id = ev.get("evidence_id", "")
+        for f in findings:
+            attach_evidence(f, ev_id)
+    return {"detected": detected, "version": version, "checks": checks, "findings": findings,
+            "evidence_id": ev_id, "counts": {"findings": len(findings)}}
+
+
 # (name, severity, regex, owasp, cwe). Patterns are anchored so a normal page stays quiet.
 _SECRET_PATTERNS: list[tuple[str, str, str, str, str]] = [
     ("Private key block", "critical", r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----", "A02", "CWE-312"),

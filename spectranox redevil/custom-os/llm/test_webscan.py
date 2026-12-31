@@ -1011,6 +1011,49 @@ def test_render_diff_md_and_bad_input():
     assert "Fixed:" in md and "[high] X" in md
 
 
+# --- WordPress checks (native WPScan stand-in) ------------------------------
+
+def _wp_fetcher(replies):
+    import urllib.parse as up
+    def fetch(u, method="GET"):
+        pu = up.urlparse(u)
+        key = pu.path + (("?" + pu.query) if pu.query else "")
+        return replies.get(key, replies.get(pu.path, {"status": 404, "headers": {}, "body": ""}))
+    return fetch
+
+
+def test_wordpress_checks_finds_the_common_issues():
+    rec = _Recorder()
+    replies = {
+        "/wp-json/wp/v2/users": {"status": 200, "headers": {},
+            "body": '[{"id":1,"name":"Admin","slug":"admin"},{"id":2,"slug":"editor"}]'},
+        "/xmlrpc.php": {"status": 405, "headers": {}, "body": "XML-RPC server accepts POST requests only."},
+        "/?author=1": {"status": 301, "headers": {"Location": "https://w.test/author/admin/"}, "body": ""},
+        "/readme.html": {"status": 200, "headers": {}, "body": "<h1>WordPress</h1> Version 6.4.2 "},
+        "/wp-login.php": {"status": 200, "headers": {}, "body": "<form id=loginform><input name=user_login>"},
+        "/wp-content/debug.log": {"status": 200, "headers": {},
+            "body": "[31-Dec-2026 10:00:00 UTC] PHP Warning: boom in /var/www/x.php"},
+    }
+    r = ws.wordpress_checks("https://w.test", fetch=_wp_fetcher(replies), record_evidence=rec, target="w.test")
+    assert r["detected"] and r["version"] == "6.4.2"
+    titles = {f["title"] for f in r["findings"]}
+    assert any("user names are listed by the REST API" in t for t in titles)
+    assert any("XML-RPC is enabled" in t for t in titles)
+    assert any("debug log is publicly readable" in t for t in titles)
+    # debug log is the high-severity one, and every finding is evidence-linked
+    dbg = [f for f in r["findings"] if "debug log" in f["title"]][0]
+    assert dbg["severity"] == "high"
+    assert all(f["evidence_id"] for f in r["findings"])
+
+
+def test_wordpress_checks_quiet_on_non_wordpress():
+    r = ws.wordpress_checks("https://x.test",
+                            fetch=lambda u, method="GET": {"status": 404, "headers": {}, "body": ""},
+                            target="x.test")
+    assert r["detected"] is False
+    assert r["findings"] == []
+
+
 def test_summarize_payload_fields_json_and_form():
     j = ws._summarize_payload_fields('{"a":1,"password":"x"}', "application/json")
     assert j["kind"] == "json" and j["field_count"] == 2
