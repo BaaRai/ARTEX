@@ -3,9 +3,11 @@ package traffic
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A database written before the index held visible text still has markup in
@@ -186,3 +188,93 @@ func TestVisibleTextMigrationReadsSpilledBodies(t *testing.T) {
 }
 
 var _ = http.MethodGet
+
+// A page whose rows are all skipped must still advance the cursor. The skip
+// exists for index rows whose bodies are gone; before this, a full page of them
+// left lastRowID unchanged and the conversion read the same page forever, which
+// hung Open and every start after it.
+func TestVisibleTextMigrationAdvancesPastSkippedRows(t *testing.T) {
+	tr, dir := openTraffic(t)
+	if tr.ftsq == nil {
+		t.Skip("no full-text index in this build")
+	}
+	ctx := context.Background()
+	conn, err := tr.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// More rows than one page, each with an empty URL and an empty body but an
+	// existing index entry: every one of them takes the skip branch.
+	const rows = 600
+	for i := 0; i < rows; i++ {
+		id := fmt.Sprintf("skip-%04d", i)
+		if _, err := conn.ExecContext(ctx, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,1700000000,'','GET','','',0,'',0,0,'')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body)
+VALUES(?,'','','','')`, id); err != nil {
+			t.Fatal(err)
+		}
+		var rowid int64
+		if err := conn.QueryRowContext(ctx, `SELECT rowid FROM exchanges WHERE id=?`, id).Scan(&rowid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO ex_fts(rowid,content) VALUES(?,'texto-previo-zzz')`, rowid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM index_meta`); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	tr.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		reopened, err := Open(dir, "127.0.0.1:0")
+		if reopened != nil {
+			reopened.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("open after a page of skipped rows: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the conversion never finished: a skipped page left the cursor unchanged")
+	}
+}
+
+// A query error while checking whether a row already has an index entry must
+// abort the conversion, not be read as "no entry": the row would then be
+// overwritten with empty text and its search would stop working.
+func TestRowHasIndexTextReportsErrors(t *testing.T) {
+	tr, _ := openTraffic(t)
+	if tr.ftsq == nil {
+		t.Skip("no full-text index in this build")
+	}
+	ctx := context.Background()
+	conn, err := tr.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Rollback() // every later statement on this transaction fails
+
+	indexed, err := rowHasIndexText(ctx, tx, 1)
+	if err == nil {
+		t.Fatalf("rowHasIndexText returned (%v, nil) on a closed transaction; the error must surface", indexed)
+	}
+	if indexed {
+		t.Error("a failed query reported an existing index entry")
+	}
+}

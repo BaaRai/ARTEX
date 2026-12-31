@@ -130,6 +130,10 @@ LIMIT ?`, lastRowID, pageSize)
 			return total, err
 		}
 		for _, r := range page {
+			// Advance the cursor for every row, including one skipped below: a
+			// page whose rows are all skipped would otherwise leave lastRowID
+			// unchanged, and the next iteration would read the same page forever.
+			lastRowID = r.rowid
 			// A body above maxInlineBody lives in the blob store, and only its
 			// preview is inline: reading the column alone would index the preview
 			// and silently drop the rest of the page.
@@ -149,8 +153,15 @@ LIMIT ?`, lastRowID, pageSize)
 			// gone (pruned archives, hand-built fixtures); rewriting those with an
 			// empty string would make a working search stop finding them, which is
 			// worse than leaving them as they are.
-			if !hasSearchableText(idx) && rowHasIndexText(ctx, tx, r.rowid) {
-				continue
+			if !hasSearchableText(idx) {
+				indexed, err := rowHasIndexText(ctx, tx, r.rowid)
+				if err != nil {
+					tx.Rollback() //nolint:errcheck // the caller reports the real error
+					return total, fmt.Errorf("read the index entry of a row: %w", err)
+				}
+				if indexed {
+					continue
+				}
 			}
 			if _, err := tx.ExecContext(ctx,
 				`INSERT OR REPLACE INTO ex_fts(rowid,content) VALUES(?,?)`,
@@ -158,7 +169,6 @@ LIMIT ?`, lastRowID, pageSize)
 				tx.Rollback() //nolint:errcheck // the caller reports the real error
 				return total, fmt.Errorf("rewrite index row: %w", err)
 			}
-			lastRowID = r.rowid
 		}
 		if err := tx.Commit(); err != nil {
 			return total, err
@@ -180,12 +190,19 @@ func hasSearchableText(idx string) bool {
 }
 
 // rowHasIndexText reports whether rowid already has an entry in ex_fts, which is
-// what makes it worth preserving when its body cannot be rebuilt.
-func rowHasIndexText(ctx context.Context, tx *sql.Tx, rowid int64) bool {
+// what makes it worth preserving when its body cannot be rebuilt. A query error
+// is returned rather than reported as "no entry": treating a transient failure
+// as absence would overwrite the row with empty text and lose the search.
+func rowHasIndexText(ctx context.Context, tx *sql.Tx, rowid int64) (bool, error) {
 	var one int
-	err := tx.QueryRowContext(ctx,
-		`SELECT 1 FROM ex_fts WHERE rowid IN (SELECT rowid FROM ex_fts WHERE rowid=?) LIMIT 1`, rowid).Scan(&one)
-	return err == nil
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM ex_fts WHERE rowid=?`, rowid).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // bodyForReindex returns the full body for a row: the blob when it spilled,
