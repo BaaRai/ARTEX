@@ -253,6 +253,15 @@ func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
 		"traffic_signals", "traffic_search", "traffic_get",
 	}
 
+	// Absolute ceiling on the always-visible worker tool schema JSON sent on
+	// every turn (with default deferred built-in tools enabled). Specialized
+	// tools belong in intercept.DeferrableBuiltin rather than growing Turn-1
+	// context unseen. Current baseline: 36 tools / 62,184 bytes.
+	const (
+		maxVisibleWorkerTools       = 38
+		maxVisibleWorkerSchemaBytes = 64 * 1024
+	)
+
 	for _, tc := range []struct {
 		name         string
 		ghidraURL    string
@@ -321,6 +330,14 @@ func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
 				saved, float64(saved)/1024, promptAdd, saved-promptAdd, float64(saved-promptAdd)/1024)
 			if saved < tc.minSavedByte {
 				t.Errorf("%s: saved %d bytes, want at least %d bytes", tc.name, saved, tc.minSavedByte)
+			}
+			if len(onSchemas) > maxVisibleWorkerTools {
+				t.Errorf("%s: always-visible worker tools = %d, exceeds ceiling %d (register specialized tools in intercept.DeferrableBuiltin)",
+					tc.name, len(onSchemas), maxVisibleWorkerTools)
+			}
+			if len(onRaw) > maxVisibleWorkerSchemaBytes {
+				t.Errorf("%s: always-visible worker schema = %d bytes, exceeds ceiling %d bytes (register specialized tools in intercept.DeferrableBuiltin or trim descriptions)",
+					tc.name, len(onRaw), maxVisibleWorkerSchemaBytes)
 			}
 		})
 	}
