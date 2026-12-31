@@ -191,6 +191,13 @@ WHY_HELD = "its install script needs pictures the build deleted, so every update
 
 UNITS = "/etc/systemd/system"
 WANTS = UNITS + "/multi-user.target.wants"       # switched on as the image's own units are
+# The remote desktop KEY unit is started WITH remote desktop (xrdp), not at every start.
+# Measured on a real start with one processor (2026-12-30): at every live start a key and a
+# certificate were made for a service that is switched off, 4.7 of the 18.5 seconds.
+# The CERTIFICATE unit stays at every start, because the database (PostgreSQL, ssl = on) reads
+# the same certificate and a machine image is shipped without one; but it only makes one
+# when there is none, so a live start (live-config has just made it) costs it nothing.
+XRDP_WANTS = UNITS + "/xrdp.service.wants"
 HOLD_UNIT = UNITS + "/spectranox-hold-artwork.service"
 HOLD_STAMP = "/var/lib/spectranox-os/artwork-held-after-install"
 HOLD_UNIT_TEXT = (
@@ -236,7 +243,7 @@ KEY_UNIT_TEXT = (
     f"ExecStart=/usr/bin/python3 -B /{TOOLS}/package_settings.py --note-key /\n"
     "\n"
     "[Install]\n"
-    "WantedBy=multi-user.target\n")
+    "WantedBy=xrdp.service\n")
 
 SNAKEOIL_CERT = "/etc/ssl/certs/ssl-cert-snakeoil.pem"        # the system's self-signed certificate
 SNAKEOIL_KEY = "/etc/ssl/private/ssl-cert-snakeoil.key"
@@ -249,17 +256,19 @@ CERT_UNIT_TEXT = (
     "# certificate for secure remote desktop connections, made at a start that finds none,\n"
     "# before xrdp starts, as xrdp's install script makes them. The image carries no\n"
     "# certificate, so that no two computers share one: live-config makes it at a live start,\n"
-    "# the installer for an installed system; this makes it only when neither did.\n"
+    "# the installer for an installed system; this makes it only when neither did (a machine\n"
+    "# image is shipped without one). The database reads the same certificate.\n"
     "[Unit]\n"
     "Description=Make this computer's own remote desktop certificate\n"
     f"ConditionPathExists=!{XRDP_CERT}\n"
     "ConditionFileIsExecutable=/usr/sbin/xrdp\n"
     "ConditionFileIsExecutable=/usr/sbin/make-ssl-cert\n"
+    "After=live-config.service\n"
     "Before=xrdp.service\n"
     "\n"
     "[Service]\n"
     "Type=oneshot\n"
-    "ExecStart=/usr/sbin/make-ssl-cert generate-default-snakeoil\n"
+    f"ExecStart=/bin/sh -c 'test -s {SNAKEOIL_KEY} || exec /usr/sbin/make-ssl-cert generate-default-snakeoil'\n"
     f"ExecStart=/bin/ln -sf {SNAKEOIL_CERT} {XRDP_CERT}\n"
     f"ExecStart=/bin/ln -sf {SNAKEOIL_KEY} /etc/xrdp/key.pem\n"
     "\n"
@@ -433,7 +442,18 @@ def shared_key(root, states):
 
 
 def unit_link(unit):
-    return (f"{WANTS}/{os.path.basename(unit)}", "../" + os.path.basename(unit))
+    wants = XRDP_WANTS if unit == KEY_UNIT else WANTS
+    return (f"{wants}/{os.path.basename(unit)}", "../" + os.path.basename(unit))
+
+
+def unit_old_link(unit):
+    """A place a unit was switched on in by an earlier image and must not be any more: the key unit
+    at every start (run 36 and earlier), the certificate unit only with remote desktop (run 38)."""
+    if unit == KEY_UNIT:
+        return f"{WANTS}/{os.path.basename(unit)}"
+    if unit == CERT_UNIT:
+        return f"{XRDP_WANTS}/{os.path.basename(unit)}"
+    return None
 
 
 def unit_in_place(root, unit, text):
@@ -444,6 +464,9 @@ def unit_in_place(root, unit, text):
         same = os.path.isfile(path) and not os.path.islink(path) and names.read_text(path) == text
     except OSError:
         same = False
+    old = unit_old_link(unit)
+    if old and os.path.lexists(p(root, old)):
+        return False                                # still started at every start: not as written
     return same and os.path.islink(p(root, link)) and os.readlink(p(root, link)) == target
 
 
@@ -652,6 +675,9 @@ def install_unit(root, unit, text):
         if os.path.lexists(path):
             os.unlink(path)
         os.symlink(target, path)
+    old = unit_old_link(unit)
+    if old and os.path.lexists(p(root, old)):
+        os.unlink(p(root, old))
     return "already in place" if was else "installed and switched on"
 
 

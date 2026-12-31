@@ -1,0 +1,3 @@
+#!/bin/sh
+# astrarex-audit: checks a website with AstraREx from the terminal. The plan is asked by astrarex itself.
+exec "$(dirname "$(readlink -f "$0")")/astrarex" audit "$@"

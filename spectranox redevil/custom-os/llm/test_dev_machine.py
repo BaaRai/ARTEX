@@ -269,6 +269,7 @@ class FollowsThePatchTests(unittest.TestCase):
     # The patch's functions that its steps 4 to 6 call, and whether the test media follow.
     DONE = {"clear_root", "enable_cryptsetup_in_initramfs", "in_root", "list_initramfs", "check_initramfs", "list_files",
             "check_live_disks_rule", "count_in", "hold_kernel_packages", "install_home_screen", "install_programs",
+            "install_browser_and_astrarex",
             "clear_leftovers", "clear_new_bytecode", "logs_after", "boot_files_are_their_own", "name_leaks",
             "logs_are_as_before", "leftovers_are_as_before", "leave_root", "root_processes"}
     LEFT_OUT = {
@@ -321,7 +322,7 @@ class FollowsThePatchTests(unittest.TestCase):
                  'check_initramfs "${WORK}/initrd-old.list"', 'check_live_disks_rule "$NEW_INITRD"',
                  "(( NEW_THEME >= 1 && PIECES_WANTED >= 1 && NEW_PIECES == PIECES_WANTED && NEW_FRAMES == 0 ))",
                  "hold_kernel_packages\n",
-                 "\ninstall_home_screen", "\ninstall_programs", 'debrand_image.py" "$SQ" "$HOME_UI" "${MNT}/boot/grub/theme"',
+                 "\ninstall_home_screen", "\ninstall_programs", "\ninstall_browser_and_astrarex", 'debrand_image.py" "$SQ" "$HOME_UI" "${MNT}/boot/grub/theme"',
                  "\nclear_leftovers\n", "\nclear_new_bytecode\n", 'python3 -B "${SCRIPTS}/package_settings.py" "$SQ"',
                  'package_settings.py" --check "$SQ"', "\nlogs_after\n", "\nboot_files_are_their_own\n", "in_root updatedb",
                  "\nlogs_are_as_before\n", "\nleftovers_are_as_before\n", "\nleave_root\n",
@@ -1450,7 +1451,7 @@ class TheCheckFindsWhatIsWrongTests(WholeRunCase):
                       "boot.iso starts the image's kernel with the initramfs of the system"):
             with self.subTest(check=start):
                 self.assertEqual(self.result(lines, start)[0], "OK", "\n".join(self.result(lines, start)))
-        self.assertRegex(res.stdout, r"(?m)^OK     the AI command, its parts and the protocol command are the project's files \(25 files; ")
+        self.assertRegex(res.stdout, r"(?m)^OK     the AI command, its parts and the protocol command are the project's files \(26 files; ")
         # A made-up system has no guard, so that check finds a fault, and the status says so.
         self.assertEqual(self.result(lines, "the guard's signed manifest verifies")[0], "FAULT")
         self.assertEqual(res.returncode, 1)

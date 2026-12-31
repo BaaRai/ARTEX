@@ -153,9 +153,10 @@ DEV_FILES=(changes.img boot.iso manifest.txt)
 # The project's scripts and settings a run works with (beside the build lists, the rules of
 # live-build/apt and os-config.env): asked for before a run starts, and named by the check
 # when one of them has changed since.
-DEV_USED_SCRIPTS=(make-dev-disk.sh patch-iso-packages.sh image-checks.sh build-params.sh hw-thresholds.env
+DEV_USED_SCRIPTS=(make-dev-disk.sh patch-iso-packages.sh image-checks.sh build-params.sh hw-thresholds.env light-initrd-trim.sh
                   apply-os-optimizations.sh build-light-initrd.sh apply-boot-animation.sh install-plymouth-boot-sync.sh
                   apply-on-demand-services.sh apply-image-rules.sh apply-home-ui.sh apply-doomsday.sh
+                  apply-redevil.sh apply-astrarex.sh
                   debrand_image.py package_settings.py apply-guard.sh apply-control.sh sign-manifest.sh debrand_iso.py)
 DEV_USED_SECURITY=(space-guard.sh guard.json control.json)
 DEV_STEPS=9
@@ -223,7 +224,7 @@ dev_load_patch() {     # dev_load_patch FOLDER_FOR_THE_COPY
   # shellcheck disable=SC1090
   source "$lib" --read-as-a-library
   for f in set_work in_root leave_root clear_root root_processes load_config package_names install_home_screen \
-           install_programs same_as_source enable_cryptsetup_in_initramfs hold_kernel_packages leftovers_before \
+           install_programs install_browser_and_astrarex same_as_source enable_cryptsetup_in_initramfs hold_kernel_packages leftovers_before \
            clear_leftovers pyc_now clear_new_bytecode logs_after logs_are_as_before leftovers_are_as_before \
            boot_files_are_their_own name_leaks check_initramfs iso_maps list_initramfs count_in check_live_disks_rule \
            linked_boot_files; do
@@ -771,7 +772,10 @@ forensic = next((e for e in live if "noautomount" in e["options"].split()), None
 for e in (persist, forensic):
     if e and (e["linux"], e["initrd"]) != (plain["linux"], plain["initrd"]):
         stop("the entries of the image's menu start different kernels: " + e["title"])
-kernel, last_initrd = src(plain["linux"]), src(plain["initrd"])
+# An image whose entries start the light start-up file still carries the full one: "the
+# image's own initramfs" of the plain entry and of the check is that full file.
+plain_initrd = "/live/initrd.img" if plain["initrd"].endswith("/initrd-light.img") and src("/live/initrd.img") else plain["initrd"]
+kernel, last_initrd = src(plain["linux"]), src(plain_initrd)
 if not kernel or not last_initrd:
     stop("the image lacks the kernel or the initramfs its menu starts (%s, %s)" % (plain["linux"], plain["initrd"]))
 
@@ -1172,6 +1176,9 @@ dev_build_inner() {     # dev_build_inner BASE_ISO      (the settings come in DE
   dev_note < "${WORK}/step-out.txt"
   dev_say "  installing the project's programs (the AI command, protocol)..."
   install_programs > "${WORK}/step-out.txt"
+  dev_note < "${WORK}/step-out.txt"
+  dev_say "  installing the Redevil browser and AstraREx (apply-redevil.sh, apply-astrarex.sh)..."
+  install_browser_and_astrarex > "${WORK}/step-out.txt"
   dev_note < "${WORK}/step-out.txt"
   # What a user sees names no other distribution (5b). Stops if anything is left.
   dev_say "  keeping the base system's name out of what a user sees (apply-debranding.sh)..."

@@ -1471,6 +1471,13 @@ def load_module(path, name):
     return mod
 
 
+
+def settled(text):
+    """TEXT as debrand_iso.py leaves an answer file that needed nothing else: no network set-up
+    in the installer, and the disk size check before its disk step (2026-12-31)."""
+    mod = load_module(ISO, "debrand_iso_settled")
+    return mod.with_disk_check(mod.with_no_network_setup(text))
+
 def initrd_member(path, name):
     """One file of an installer start file (a gzip-compressed cpio archive), or None."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1807,16 +1814,78 @@ class DebrandIsoTests(unittest.TestCase):
         self.debrand()
         for rel in ("install/initrd.gz", "install/gtk/initrd.gz"):
             answers = initrd_member(self.out / rel, "preseed.cfg")[0].decode()
-            self.assertEqual(answers, CLEAN_PRESEED, rel)
+            self.assertEqual(answers, settled(CLEAN_PRESEED), rel)
         apply_out(self.tree, self.out)
         again = self.tmp / "again"
         res = self.run_py(self.tree, again, HOME_UI, "1.0")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertNotIn("install/initrd.gz", (again / ".changed").read_text().split())
-        self.assertEqual(initrd_member(again / "install/gtk/initrd.gz", "preseed.cfg")[0].decode(), CLEAN_PRESEED,
+        self.assertEqual(initrd_member(again / "install/gtk/initrd.gz", "preseed.cfg")[0].decode(), settled(CLEAN_PRESEED),
                          "the graphical one is written again for its banner: the same answers")
 
     @unittest.skipUnless(have("dpkg-deb"), "needs dpkg-deb")
+    def test_the_installer_sets_up_no_network_so_no_domain_name_can_stop_it(self):
+        """Seen on a real installation (2026-12-31): with a network the installer offers the router's
+        own domain name ("hgu_lan") and then refuses it as invalid; the person is stuck there."""
+        iso = load_module(ISO, "debrand_iso_network")
+        plain = "d-i passwd/root-login boolean false\nd-i netcfg/get_hostname string spectranox\n"
+        out = iso.with_no_network_setup(plain)
+        self.assertTrue(out.startswith(plain))
+        self.assertEqual(out.count("d-i netcfg/enable boolean false\n"), 1)
+        self.assertEqual(iso.with_no_network_setup(out), out, "a second run adds nothing")
+        self.assertEqual(iso.network_setup_faults(out), [])
+        self.assertEqual(len(iso.network_setup_faults(plain)), 1)
+        self.assertEqual(len(iso.network_setup_faults(plain + "d-i netcfg/enable boolean true\n")), 1)
+        self.assertEqual(len(iso.network_setup_faults("#d-i netcfg/enable boolean false\n")), 1, "a comment is no answer")
+        # an answer that is there is left alone, whatever it says; other line ends are kept
+        said = plain + "d-i netcfg/enable boolean true\n"
+        self.assertEqual(iso.with_no_network_setup(said), said)
+        crlf = iso.with_no_network_setup(plain.replace("\n", "\r\n"))
+        self.assertNotIn("\n", crlf.replace("\r\n", ""))
+        self.assertTrue(iso.with_no_network_setup("d-i a/b string c").endswith("d-i netcfg/enable boolean false\n"))
+        for line in out.splitlines():
+            self.assertNotRegex(line, r"(?i)kali|debian")
+
+    def test_the_installer_says_before_the_disk_step_that_the_disk_is_too_small(self):
+        """Seen on a real installation (2026-12-31): on a 25 GB disk the installer copies for 13 minutes
+        and then only says "An installation step failed"."""
+        iso = load_module(ISO, "debrand_iso_disk")
+        plain = "d-i passwd/root-login boolean false\n"
+        out = iso.with_disk_check(plain)
+        self.assertTrue(out.endswith("d-i partman/early_command string /usr/lib/spectranox/disk-size-check\n"))
+        self.assertEqual(iso.with_disk_check(out), out, "a second run adds nothing")
+        own = plain + "d-i partman/early_command string something-else\n"
+        self.assertEqual(iso.with_disk_check(own), own, "a command that is there is left alone")
+        script = HOME_UI / "installer/disk-size-check.sh"
+        texts = (HOME_UI / "installer/spectranox-installer.templates").read_text(encoding="utf-8")
+        self.assertIn("Template: spectranox/disk-too-small\nType: error\n", texts)
+        self.assertIn("${HAVE} GB", texts)
+        self.assertIn("at least 40 GB", texts)
+        if os.name != "posix" or not shutil.which("sh"):
+            self.skipTest("needs sh")
+        self.assertEqual(subprocess.run(["sh", "-n", str(script)], capture_output=True).returncode, 0)
+
+        def largest(disks):
+            root = Path(tempfile.mkdtemp(prefix="sx-disks-"))
+            self.addCleanup(shutil.rmtree, root, True)
+            for name, (gib, removable, ro) in disks.items():
+                (root / name).mkdir()
+                (root / name / "size").write_text(str(int(gib * 2097152)) + "\n")
+                (root / name / "removable").write_text(removable + "\n")
+                (root / name / "ro").write_text(ro + "\n")
+            r = subprocess.run(["sh", str(script)], capture_output=True, text=True, timeout=20,
+                               env=dict(os.environ, SPECTRANOX_SYS_BLOCK=str(root), SPECTRANOX_DISK_CHECK_PRINT="1"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.split()
+
+        self.assertEqual(largest({"sda": (25, "0", "0"), "sr0": (13, "1", "0"), "loop0": (11, "0", "1")}), ["25", "small"])
+        self.assertEqual(largest({"sda": (50, "0", "0"), "sr0": (13, "1", "0")}), ["50"])
+        self.assertEqual(largest({"nvme0n1": (476, "0", "0"), "sdb": (14, "1", "0")}), ["476"])     # a USB stick is not counted
+        self.assertEqual(largest({"sda": (37.2, "0", "0")}), ["37"])                                  # sold as "40 GB": enough
+        self.assertEqual(largest({"sda": (35.9, "0", "0")}), ["35", "small"])
+        self.assertEqual(largest({"vda": (20, "0", "0"), "vdb": (60, "0", "0")}), ["60"])
+        self.assertEqual(largest({"sr0": (13, "1", "0")}), ["0"])                                     # no disk: says nothing
+
     def test_a_computer_name_left_to_the_network_is_named(self):
         # The check, for an installer that has the network program (on the medium, as in run
         # 15, or in the start file itself): without a forced name it names the fault.
@@ -1840,7 +1909,7 @@ class DebrandIsoTests(unittest.TestCase):
         self.assertIn("install/initrd.gz", (self.out / ".changed").read_text().split())
         apply_out(self.tree, self.out)
         self.assertEqual(self.installer_findings(), [])
-        self.assertEqual(initrd_member(self.tree / "install/initrd.gz", "preseed.cfg")[0].decode(), CLEAN_PRESEED)
+        self.assertEqual(initrd_member(self.tree / "install/initrd.gz", "preseed.cfg")[0].decode(), settled(CLEAN_PRESEED))
         # The network program in the start file itself.
         shutil.rmtree(self.tree / "pool-udeb")
         files = self.good_start_file(UNFORCED_PRESEED)
@@ -2084,7 +2153,8 @@ class DebrandIsoTests(unittest.TestCase):
                  "answers after that line")
         self.assertEqual(self.installer_findings(), [named, "fills in the account itself (passwd/ answers in /preseed.cfg)"])
         self.debrand()
-        self.assertEqual(initrd_member(self.out / "install/initrd.gz", "preseed.cfg")[0].decode(), CLEAN_PRESEED + "this-line-has-no-blank\n")
+        self.assertEqual(initrd_member(self.out / "install/initrd.gz", "preseed.cfg")[0].decode(),
+                         settled(CLEAN_PRESEED + "this-line-has-no-blank\n"))
         apply_out(self.tree, self.out)
         self.assertEqual(self.installer_findings(), [named])
 

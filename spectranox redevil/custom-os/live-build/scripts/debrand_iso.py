@@ -85,6 +85,11 @@ NAME_CHECK = "usr/lib/finish-install.d/05spectranox-free-user-name"
 # when it starts): without one it shows "Running <the step's file name>...".
 TEXTS_SRC = "installer/spectranox-installer.templates"
 TEXTS = "var/lib/dpkg/info/spectranox-installer.templates"
+# Says before the disk is touched that the largest disk is too small (see the file itself);
+# the installer runs it through DISK_CHECK_ANSWER in its answer file.
+DISK_CHECK_SRC = "installer/disk-size-check.sh"
+DISK_CHECK = "usr/lib/spectranox/disk-size-check"
+DISK_CHECK_ASKED = "partman/early_command"
 # Where the installer's steps lie, and the texts it looks for before that fallback, by the step's
 # file name without its leading number (finish-install, live-installer, base-installer).
 STEP_TEXTS = (("usr/lib/finish-install.d", ("finish-install/progress/",)),
@@ -181,6 +186,48 @@ def with_forced_hostname(text):
     if after + 2 == len(lines):              # the answer was the file's last line, without a line end
         lines.append("")
     return "\n".join(lines)
+
+
+NETWORK_SETUP = "netcfg/enable"
+NETWORK_SETUP_NOTE = ("# The installer does not set up the network. It needs none (everything is on the disc),\n"
+                      "# and with one it asks for a domain name and offers the router's own: a name such as\n"
+                      "# \"hgu_lan\" it then refuses as invalid, and the person is stuck on that screen\n"
+                      "# (seen on a real installation, 2026-12-31). The installed system finds its network\n"
+                      "# by itself at its first start.")
+
+
+def with_no_network_setup(text):
+    """TEXT with the installer's network set-up switched off (NETWORK_SETUP false): added at the
+    end, unless the file answers that question already. A second run adds nothing."""
+    if last_answer(text, NETWORK_SETUP) is not None or f"d-i {NETWORK_SETUP} boolean false" in text:
+        return text                    # (the second: written already, behind a line the installer cannot read)
+    end = "\r\n" if "\r\n" in text else "\n"
+    body = text if text.endswith(("\n", "\r")) or not text else text + end
+    return body + end + NETWORK_SETUP_NOTE.replace("\n", end) + end + f"d-i {NETWORK_SETUP} boolean false" + end
+
+
+def with_disk_check(text):
+    """TEXT with the disk size check run before the installer's disk step (DISK_CHECK_ASKED),
+    added at the end unless the file already gives that step a command. A second run adds nothing."""
+    if last_answer(text, DISK_CHECK_ASKED) is not None or f"d-i {DISK_CHECK_ASKED} string /{DISK_CHECK}" in text:
+        return text
+    end = "\r\n" if "\r\n" in text else "\n"
+    body = text if text.endswith(("\n", "\r")) or not text else text + end
+    return (body + end + "# Before the disk step: say so when the largest disk is too small for the system." + end
+            + f"d-i {DISK_CHECK_ASKED} string /{DISK_CHECK}" + end)
+
+
+def network_setup_faults(text, templates=None):
+    """The installer would set up the network and ask for a domain name: it has the network
+    program (it knows NETWORK_SETUP; TEMPLATES as in hostname_faults, None: do not look) and its
+    answer file does not switch the set-up off."""
+    if templates is not None and NETWORK_SETUP not in templates:
+        return []
+    answer = last_answer(text, NETWORK_SETUP)
+    if answer is not None and answer[1].strip() == "false":
+        return []
+    return [f"sets up the network and asks for a domain name, where a router's own name stops the installation "
+            f"(no 'd-i {NETWORK_SETUP} boolean false' in /preseed.cfg)"]
 
 
 def hostname_faults(text, templates):
@@ -1014,7 +1061,7 @@ def with_light_entry(rel, text):
             '\tinitrd\t/live/initrd-light.img\n'
             '}\n'
         )
-        m = re.search(r'(menuentry\s+"[^"]*Live[^"]*"[^\n]*\{[^}]*?initrd\s+/live/initrd\.img\s*\n\})', text)
+        m = re.search(r'(menuentry\s+"[^"]*Live[^"]*"[^\n]*\{[^}]*?initrd\s+/live/initrd(?:-light)?\.img\s*\n\})', text)
         if m:
             return text[:m.end()] + entry + text[m.end():]
     elif norm == "isolinux/live.cfg":
@@ -1032,9 +1079,52 @@ def with_light_entry(rel, text):
     return text
 
 
+ALL_DRIVERS_TITLE = "Spectranox (all drivers at start)"
+ALL_DRIVERS_LABEL = "live-amd64-alldrivers"
+_PLAIN_INITRD = re.compile(r"(?m)^([ \t]*initrd[ \t]+)/live/initrd\.img[ \t]*$")
+
+
+def with_light_default(rel, text):
+    """Every live entry starts the light start-up file, and one entry is added that starts
+    the full one. Measured on a real start (2026-12-30): with the full file (390 MB unpacked)
+    a computer with 1 GB of memory stops in the kernel ("No working init found") on the very
+    entry the menu offers first; with the light one it reaches the desktop. What the light
+    file leaves out (light-initrd-trim.sh) is loaded a moment later from the system itself,
+    so the full file is only for a computer that cannot start without one of those drivers.
+    Does nothing a second time, and nothing where the menu is not the one it knows."""
+    norm = rel.replace("\\", "/")
+    if norm == "boot/grub/grub.cfg":
+        if ALL_DRIVERS_TITLE in text:
+            return text
+        m = re.search(r'menuentry\s+"[^"]*Live[^"]*"[^\n]*\{\s*\n[ \t]*linux[ \t]+([^\n]+)\n'
+                      r'[ \t]*initrd[ \t]+/live/initrd\.img[ \t]*\n\}\n?', text)
+        if not m:
+            return text
+        entry = ('menuentry "%s" {\n\tlinux\t%s\n\tinitrd\t/live/initrd.img\n}\n'
+                 % (ALL_DRIVERS_TITLE, m.group(1).rstrip()))
+        new = _PLAIN_INITRD.sub(lambda i: i.group(1) + "/live/initrd-light.img", text)
+        at = re.search(r'menuentry\s+"Spectranox \(Light\)".*?\n\}\n', new, re.S) \
+            or re.search(r'menuentry\s+"[^"]*Live[^"]*".*?\n\}\n', new, re.S)
+        return new[:at.end()] + entry + new[at.end():]
+    if norm == "isolinux/live.cfg":
+        if ALL_DRIVERS_LABEL in text:
+            return text
+        block = r'label\s+%s[ \t]*\n(?:[ \t]+[^\n]+\n)+'
+        m = re.search(block % "live-amd64", text)
+        ap = re.search(r"(?m)^[ \t]+append[ \t]+([^\n]+)$", m.group(0)) if m else None
+        if not ap or not _PLAIN_INITRD.search(m.group(0)):
+            return text
+        entry = ("\nlabel %s\n        menu label Spectranox (all ^drivers at start)\n        linux /live/vmlinuz\n"
+                 "        initrd /live/initrd.img\n        append %s\n" % (ALL_DRIVERS_LABEL, ap.group(1).rstrip()))
+        new = _PLAIN_INITRD.sub(lambda i: i.group(1) + "/live/initrd-light.img", text)
+        at = re.search(block % "live-amd64-light", new) or re.search(block % "live-amd64", new)
+        return new[:at.end()].rstrip("\n") + "\n" + entry + new[at.end():]
+    return text
+
+
 def debrand(src, out, assets, version):
     # What goes into every installer start file: without one of them nothing is begun.
-    missing = [rel for rel in (NAME_CHECK_SRC, TEXTS_SRC) if not os.path.isfile(os.path.join(assets, rel))]
+    missing = [rel for rel in (NAME_CHECK_SRC, TEXTS_SRC, DISK_CHECK_SRC) if not os.path.isfile(os.path.join(assets, rel))]
     if missing:
         raise SystemExit("ERROR: missing in " + assets + ": " + ", ".join(missing) + " (the installer's user-name check "
                          "and the texts for its steps)")
@@ -1051,6 +1141,7 @@ def debrand(src, out, assets, version):
         new = VERSIONED.sub(lambda m: f"/live/{m.group(1)}" if plain[m.group(1)] else m.group(0), text)
         if want_light:
             new = with_light_entry(rel, new)
+            new = with_light_default(rel, new)
         referenced.update(m.group(0) for m in VERSIONED.finditer(new))
         if new != text:
             put(out, rel, new.encode("utf-8", "surrogateescape"))
@@ -1094,7 +1185,7 @@ def debrand(src, out, assets, version):
     #    steps in plain words.
     ours_in_installer = []
     renamed_texts, left_texts = 0, []
-    for src_rel, dest_rel, mode in ((NAME_CHECK_SRC, NAME_CHECK, 0o755), (TEXTS_SRC, TEXTS, 0o644)):
+    for src_rel, dest_rel, mode in ((NAME_CHECK_SRC, NAME_CHECK, 0o755), (TEXTS_SRC, TEXTS, 0o644), (DISK_CHECK_SRC, DISK_CHECK, 0o755)):
         with open(os.path.join(assets, src_rel), "rb") as fh:
             ours_in_installer.append((dest_rel, fh.read().replace(b"\r\n", b"\n"), mode))
     for rel in INSTALLER_INITRDS:
@@ -1124,7 +1215,7 @@ def debrand(src, out, assets, version):
             if os.path.isfile(preseed) and not os.path.islink(preseed):
                 with open(preseed, encoding="utf-8", errors="surrogateescape", newline="") as fh:
                     old = fh.read()
-                new = with_forced_hostname(without_account(old).replace(OLD_HEADER, NEW_HEADER))
+                new = with_disk_check(with_no_network_setup(with_forced_hostname(without_account(old).replace(OLD_HEADER, NEW_HEADER))))
                 if new != old:
                     with open(preseed, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
                         fh.write(new)
@@ -1308,6 +1399,12 @@ def check(tree, iso=None):
             found.append(f"boot menu {os.path.relpath(path, tree)} names {m.group(0)}")
         if "/live/initrd-light.img" in text and not os.path.isfile(os.path.join(tree, "live/initrd-light.img")):
             found.append(f"boot menu {os.path.relpath(path, tree)} names /live/initrd-light.img, which is not on the ISO")
+        norm = os.path.relpath(path, tree).replace("\\", "/")
+        if norm in ("boot/grub/grub.cfg", "isolinux/live.cfg") and os.path.isfile(os.path.join(tree, "live/initrd-light.img")):
+            first = re.search(r"(?m)^[ \t]*initrd[ \t]+(/live/\S+)", text)
+            if first and first.group(1) != "/live/initrd-light.img":
+                found.append(f"boot menu {norm}: its first entry starts {first.group(1)}, which a computer with "
+                             "1 GB of memory cannot start (the light start-up file is on the ISO)")
     live = os.path.join(tree, "live")
     if os.path.isdir(live):
         found += [f"file /live/{f}" for f in sorted(os.listdir(live)) if "kali" in f.lower()]
@@ -1376,6 +1473,7 @@ def check(tree, iso=None):
         found += menu_faults(rel, own, titles)
         if answer_text is not None:
             found += [f"the installer ({rel}) {fault}" for fault in hostname_faults(answer_text, titles)]
+            found += [f"the installer ({rel}) {fault}" for fault in network_setup_faults(answer_text, titles)]
         found += [f"the installer ({rel}) {fault}" for fault in
                   loading_faults(templates, [control.get("Package", "") or udeb for udeb, control, _paths, _texts in medium])]
         for udeb, control, paths, texts in medium:

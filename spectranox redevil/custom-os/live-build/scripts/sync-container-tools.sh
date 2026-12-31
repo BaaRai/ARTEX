@@ -21,6 +21,7 @@ sed 's/\r$//' /workspace/llm/spectranox_engage_state.py > /usr/local/lib/spectra
 sed 's/\r$//' /workspace/llm/spectranox_tor_identity.py > /usr/local/lib/spectranox/spectranox_tor_identity.py
 sed 's/\r$//' /workspace/llm/spectranox_opsec_switch.py > /usr/local/lib/spectranox/spectranox_opsec_switch.py
 sed 's/\r$//' /workspace/llm/spectranox_blackarch.py > /usr/local/lib/spectranox/spectranox_blackarch.py
+sed 's/\r$//' /workspace/llm/spectranox_astrarex.py > /usr/local/lib/spectranox/spectranox_astrarex.py
 sed 's/\r$//' /workspace/llm/blackarch-pack.json > /usr/local/lib/spectranox/blackarch-pack.json
 sed 's/\r$//' /workspace/llm/spectranox-studio.py > /usr/local/lib/spectranox/spectranox-studio.py
 sed 's/\r$//' /workspace/llm/generate-spectranox-dataset.py > /usr/local/lib/spectranox/generate-spectranox-dataset.py
@@ -48,6 +49,7 @@ python3 -m py_compile \
   /usr/local/lib/spectranox/spectranox_tor_identity.py \
   /usr/local/lib/spectranox/spectranox_opsec_switch.py \
   /usr/local/lib/spectranox/spectranox_blackarch.py \
+  /usr/local/lib/spectranox/spectranox_astrarex.py \
   /usr/local/lib/spectranox/spectranox-studio.py \
   /usr/local/lib/spectranox/generate-spectranox-dataset.py
 python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' /usr/local/lib/spectranox/blackarch-pack.json

@@ -109,3 +109,10 @@ Description: Finishing the installation...
 Template: debian-installer/openssh-client-udeb/title
 Type: text
 Description: Secure shell (SSH) client
+
+Template: spectranox/disk-too-small
+Type: error
+Description: This disk is too small
+ The largest disk of this computer has ${HAVE} GB. Spectranox Security OS needs a disk of at least 40 GB: on a smaller one the installation stops half way.
+ .
+ Shut the computer down, give it a larger disk (in a virtual machine: 50 GB or more) and start the installation again.

@@ -447,9 +447,9 @@ class ProjectPartsTests(unittest.TestCase):
         self.assertEqual(os.readlink(root / "usr/bin/spectranox"), "/usr/local/bin/spectranox")
         self.assertIn("home screen installed from", res.stdout)
         record = (work / "programs.txt").read_text().splitlines()
-        self.assertEqual(len(record), 25, "the files of the AI command, the protocol command and its library")
+        self.assertEqual(len(record), 26, "the files of the AI command, the protocol command and its library")
         for part in ("spectranox_opsec_switch.py", "spectranox_tor_identity.py", "spectranox_blackarch.py", "blackarch-pack.json",
-                     "spectranox_banner_art.py"):
+                     "spectranox_banner_art.py", "spectranox_astrarex.py"):
             self.assertTrue(any(line.endswith(f"  /usr/local/lib/spectranox/{part}") for line in record), part)
             self.assertEqual((root / "usr/local/lib/spectranox" / part).read_text(encoding="utf-8"), read_lf(OS_DIR / "llm" / part))
         # The launchers of the tools and the session start of the remote link are held against the project too.
@@ -2058,7 +2058,8 @@ class PackagePatchRunTests(unittest.TestCase):
         for folder in (self.scripts, self.security, self.bin, self.state, self.out, self.keys):
             folder.mkdir()
         for name in ("patch-iso-packages.sh", "image-checks.sh", "apply-image-rules.sh", "apply-os-optimizations.sh",
-                     "apply-home-ui.sh", "apply-doomsday.sh", "apply-boot-animation.sh", "install-plymouth-boot-sync.sh",
+                     "apply-home-ui.sh", "apply-doomsday.sh", "apply-redevil.sh", "apply-astrarex.sh", "apply-boot-animation.sh",
+                     "install-plymouth-boot-sync.sh",
                      "apply-on-demand-services.sh",
                      "package_settings.py", "debrand_image.py", "debrand_iso.py"):
             write_lf_copy(SCRIPTS / name, self.scripts / name)

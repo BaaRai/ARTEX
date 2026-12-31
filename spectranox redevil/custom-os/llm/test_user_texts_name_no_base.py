@@ -1285,6 +1285,9 @@ OS_ID = "the ID read from /etc/os-release: the base system counts as one this ru
 ACCOUNT = "an account name tried when looking for the desktop user"
 KERNEL = "the pattern that takes the base system's mark off the kernel version shown"
 ALLOWED_LINES: dict[str, dict[str, str]] = {
+    "llm/spectranox_macros.py": {
+        'kt = _load("spectranox_kali_tools")': MODULE,
+    },
     "llm/spectranox-cli.py": {
         '"spectranox_kali_tools": "Spectranox tools",': MODULE,
         "import spectranox_kali_tools  # type: ignore": MODULE,
@@ -1365,6 +1368,7 @@ def shipped_files() -> list[Path]:
     files += [LLM_DIR / "guardrails.default.json", LLM_DIR / "ethics-legal-policy.default.json"]
     home_ui = OS_DIR / "live-build" / "home-ui"
     files += sorted(home_ui.glob("*.py")) + [home_ui / "spectranox-shell"]
+    files += sorted(p for p in (home_ui / "astrarex").iterdir() if p.is_file())
     files += sorted(p for p in (OS_DIR / "live-build" / "artex-skills").rglob("*") if p.is_file())
     return files
 

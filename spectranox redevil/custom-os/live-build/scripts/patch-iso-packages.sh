@@ -777,6 +777,7 @@ PROGRAM_FILES=(deepseek-ctl.sh:usr/local/bin/deepseek-ctl
                spectranox_tor_identity.py:usr/local/lib/spectranox/spectranox_tor_identity.py
                spectranox_opsec_switch.py:usr/local/lib/spectranox/spectranox_opsec_switch.py
                spectranox_blackarch.py:usr/local/lib/spectranox/spectranox_blackarch.py
+               spectranox_astrarex.py:usr/local/lib/spectranox/spectranox_astrarex.py
                blackarch-pack.json:usr/local/lib/spectranox/blackarch-pack.json
                spectranox-studio.py:usr/local/lib/spectranox/spectranox-studio.py
                generate-spectranox-dataset.py:usr/local/lib/spectranox/generate-spectranox-dataset.py
@@ -853,6 +854,10 @@ install_programs() {
   # `spectranox-macro <name>` runs a saved or preset automation (also how a scheduled job runs one).
   chmod 0755 "${SQ}/usr/local/lib/spectranox/spectranox_macros.py"
   ln -sf /usr/local/lib/spectranox/spectranox_macros.py "${SQ}/usr/local/bin/spectranox-macro"
+  # `spectranox-defense "<attack>"` answers how to defend against it (the tool list names this command;
+  # until 2026-12-30 only the AI could reach it, the command itself was not there).
+  chmod 0755 "${SQ}/usr/local/lib/spectranox/spectranox-defense.py"
+  ln -sf /usr/local/lib/spectranox/spectranox-defense.py "${SQ}/usr/local/bin/spectranox-defense"
   ln -sf /usr/local/bin/spectranox "${SQ}/usr/bin/spectranox"
   ln -sf /usr/local/bin/spectranox-rag "${SQ}/usr/bin/spectranox-rag"
   ln -sf /usr/local/bin/deepseek-ctl "${SQ}/usr/bin/spectranox-ai"
@@ -871,6 +876,30 @@ install_programs() {
     echo "$(sha256sum < "${SQ}/${pair#*:}" | awk '{print substr($1, 1, 16)}')  /${pair#*:}" >> "${WORK}/programs.txt"
   done
   echo "  the project's programs installed from ${LLM_DIR}: $(wc -l < "${WORK}/programs.txt") files (the AI command and its parts, the protocol command)"
+}
+
+# The Redevil browser and AstraREx, from where their builds put them (the browser's Linux build;
+# stage-astrarex.sh). Each is left as the image has it when nothing is staged, and that is said.
+# APP_FILES: what was installed, as paths in the image; the new image is held against it (MUST_HAVE).
+REDEVIL_BIN="${REDEVIL_BIN:-/build/artifacts/spectranox-redevil}"
+ASTRAREX_SRC="${ASTRAREX_SRC:-/build/artifacts/astrarex}"
+APP_FILES=()
+install_browser_and_astrarex() {
+  APP_FILES=()
+  bash <(sed 's/\r$//' "${SCRIPTS}/apply-redevil.sh") "$SQ" "$REDEVIL_BIN" > "${WORK}/apps.txt" 2>&1 \
+    || { cat "${WORK}/apps.txt" >&2; echo "ERROR: the Redevil browser could not be installed" >&2; return 1; }
+  HOME_UI="$HOME_UI" LLM_DIR="$LLM_DIR" bash <(sed 's/\r$//' "${SCRIPTS}/apply-astrarex.sh") "$SQ" "$ASTRAREX_SRC" >> "${WORK}/apps.txt" 2>&1 \
+    || { cat "${WORK}/apps.txt" >&2; echo "ERROR: AstraREx could not be installed" >&2; return 1; }
+  if [[ -f "$REDEVIL_BIN" ]]; then
+    cmp -s "$REDEVIL_BIN" "${SQ}/usr/local/bin/spectranox-redevil" \
+      || { echo "ERROR: the image's browser is not ${REDEVIL_BIN}" >&2; return 1; }
+    APP_FILES+=(usr/local/bin/spectranox-redevil usr/share/applications/spectranox-redevil.desktop)
+  fi
+  if [[ -d "$ASTRAREX_SRC" ]]; then
+    APP_FILES+=(usr/local/bin/astrarex usr/local/bin/astrarex-audit usr/share/applications/astrarex.desktop
+                opt/astrarex-ai/server/index.mjs opt/astrarex-ai/dist/index.html opt/astrarex-ai/node_modules/express/package.json)
+  fi
+  sed 's/^/  /' "${WORK}/apps.txt"
 }
 
 # --- the initramfs ------------------------------------------------------------------
@@ -1424,10 +1453,11 @@ if [[ "$MODE" == "run" ]]; then
     [[ -f "${SECURITY}/${f}" ]] || { echo "ERROR: missing ${SECURITY}/${f}" >&2; exit 1; }
   done
   [[ -f "${SCRIPTS}/apply-image-rules.sh" ]] || { echo "ERROR: missing ${SCRIPTS}/apply-image-rules.sh" >&2; exit 1; }
-  for f in apply-home-ui.sh apply-doomsday.sh apply-boot-animation.sh install-plymouth-boot-sync.sh apply-on-demand-services.sh package_settings.py debrand_image.py debrand_iso.py; do
+  for f in apply-home-ui.sh apply-doomsday.sh apply-redevil.sh apply-astrarex.sh apply-boot-animation.sh install-plymouth-boot-sync.sh apply-on-demand-services.sh package_settings.py debrand_image.py debrand_iso.py; do
     [[ -f "${SCRIPTS}/${f}" ]] || { echo "ERROR: missing ${SCRIPTS}/${f}" >&2; exit 1; }
   done
-  for f in spectranox-shell.py spectranox-shell installer/finish-install-free-user-name.sh installer/spectranox-installer.templates; do
+  for f in spectranox-shell.py spectranox-shell astrarex/astrarex-launcher astrarex/astrarex-audit astrarex/astrarex.desktop \
+           installer/finish-install-free-user-name.sh installer/spectranox-installer.templates; do
     [[ -f "${HOME_UI}/${f}" ]] || { echo "ERROR: missing ${HOME_UI}/${f}" >&2; exit 1; }
   done
   for f in "${PROGRAM_FILES[@]%%:*}" spectranox-protocol.py spectranox_doomsday.py; do
@@ -1869,6 +1899,8 @@ echo "  installing the project's home screen (apply-home-ui.sh)..."
 install_home_screen
 echo "  installing the project's programs (the AI command, protocol)..."
 install_programs
+echo "  installing the Redevil browser and AstraREx (apply-redevil.sh, apply-astrarex.sh)..."
+install_browser_and_astrarex
 # What a user sees names no other distribution (the owner, 2026-12-23). After the look
 # above, so that a file the build changed and that this step changes again is not put
 # back; before the guard signs the files it holds (step 6). Stops if anything is left.
@@ -1990,6 +2022,8 @@ fi
   echo "the project's home screen (apply-home-ui.sh, from ${HOME_UI}): shell.py ${HOME_UI_SUM}"
   echo "the project's programs (from ${LLM_DIR}):"
   sed 's/^/  /' "${WORK}/programs.txt"
+  echo "the Redevil browser and AstraREx (from ${REDEVIL_BIN} and ${ASTRAREX_SRC}):"
+  sed 's/^/  /' "${WORK}/apps.txt"
   echo "what a user sees (apply-debranding.sh):"
   sed 's/^ *\[debrand\] /  /' "${WORK}/debranding.txt"
   echo "updates that must not stop or fail (package_settings.py):"
@@ -2096,6 +2130,8 @@ umount "$MNT"
 # its libraries, the cover switch, the extra tool collection, the protocol command; with
 # the guard also the control layer: scope, Settings, the conversation page, the remote
 # link, the plans). make-dev-disk.sh reads these lines too: no comment inside them.
+# (In the list below: the remote desktop key unit is switched on WITH remote desktop,
+# package_settings.py XRDP_WANTS; the other settings units at every start.)
 MUST_HAVE=("${RULE_FILES[@]}"
            usr/lib/spectranox-os/debrand_image.py usr/lib/spectranox-os/grub-clean-entries
            etc/apt/apt.conf.d/99spectranox-names etc/dpkg/dpkg.cfg.d/spectranox-before-dpkg
@@ -2107,8 +2143,10 @@ MUST_HAVE=("${RULE_FILES[@]}"
            usr/local/bin/spectranox usr/local/bin/protocol usr/lib/spectranox-os/package_settings.py
            etc/apt/apt.conf.d/99spectranox-package-settings etc/dpkg/dpkg.cfg.d/spectranox-package-settings)
 MUST_HAVE+=($(product_files))
+MUST_HAVE+=("${APP_FILES[@]}")
 for unit in "${SETTINGS_UNITS[@]}"; do
-  MUST_HAVE+=("etc/systemd/system/${unit}" "etc/systemd/system/multi-user.target.wants/${unit}")
+  case "$unit" in spectranox-xrdp-key.service) wants="xrdp.service.wants" ;; *) wants="multi-user.target.wants" ;; esac
+  MUST_HAVE+=("etc/systemd/system/${unit}" "etc/systemd/system/${wants}/${unit}")
 done
 if [[ "${SPECTRANOX_GUARD:-true}" == "true" ]]; then
   MUST_HAVE+=($(product_files guard))

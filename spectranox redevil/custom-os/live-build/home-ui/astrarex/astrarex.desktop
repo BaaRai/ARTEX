@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AstraREx
+GenericName=Security Workbench
+Comment=Build and run security checks on a page in the browser
+Exec=astrarex
+TryExec=astrarex
+Icon=astrarex
+Terminal=false
+StartupNotify=false
+Categories=X-AIToolsFrameworks;X-Spectranox;Security;Network;
+Keywords=security;audit;workflow;website;report;

@@ -14,7 +14,7 @@ set -euo pipefail
 # C:\SpectranoxOS-Build\keys on the host) and is never copied into the image.
 #
 # What is covered: the Spectranox programs, the guard and its configuration, the
-# activation screen, the home-screen shell, the browser and the units that start
+# activation screen, the home-screen shell, the browser, AstraREx's launchers and the units that start
 # them. What is deliberately NOT covered, because it changes in normal use:
 # the OS version file, the license and telemetry state, and the AI policy files
 # (guardrails, ethics policy, workflows), which `sudo spectranox` can rewrite.
@@ -33,7 +33,7 @@ covered_files() {
   (
     cd "${ROOT:-/}"
     list() { find "$@" 2>/dev/null || true; }
-    list usr/local/bin -maxdepth 1 -type f \( -name 'spectranox*' -o -name 'deepseek-ctl' -o -name 'protocol' \)
+    list usr/local/bin -maxdepth 1 -type f \( -name 'spectranox*' -o -name 'deepseek-ctl' -o -name 'protocol' -o -name 'astrarex*' \)
     list usr/local/lib/spectranox -maxdepth 1 -type f
     list usr/local/share/spectranox-shell -type f -name '*.py'
     list usr/local/share/spectranox-activation -maxdepth 1 -type f

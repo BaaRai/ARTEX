@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -178,6 +179,166 @@ class AdaptiveHardwareTuneTests(unittest.TestCase):
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertFalse((hi_out / "ollama.service.d/30-spectranox-hw.conf").exists())
+
+    # ---- light mode by itself on a computer with about 1 GB (2026-12-30) ----
+
+    def run_generator(self, ram_mb: int, cmdline: str = "quiet splash"):
+        gen = self.root / "etc/systemd/system-generators/spectranox-hw-generator"
+        case = Path(tempfile.mkdtemp(prefix="gen-", dir=self.tmp))
+        dirs = [case / n for n in ("normal", "early", "late")]
+        for d in dirs:
+            d.mkdir()
+        (case / "meminfo").write_text(f"MemTotal:       {ram_mb * 1024} kB\n", encoding="utf-8")
+        (case / "cmdline").write_text(cmdline + "\n", encoding="utf-8")
+        r = subprocess.run(
+            ["sh", gen.as_posix()] + [d.as_posix() for d in dirs],
+            env=dict(os.environ, SPECTRANOX_MEMINFO=(case / "meminfo").as_posix(),
+                     SPECTRANOX_CMDLINE=(case / "cmdline").as_posix(),
+                     SPECTRANOX_THRESHOLDS_FILE=(self.root / "etc/spectranox/hw-thresholds.env").as_posix()),
+            capture_output=True, text=True, timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return dirs
+
+    def light_units(self):
+        import re
+        thresh = read_lf(SCRIPTS / "hw-thresholds.env")
+        m = re.search(r'^SPECTRANOX_LIGHT_MASK_UNITS="([^"]+)"$', thresh, re.M)
+        self.assertTrue(m, "hw-thresholds.env names no services for light mode")
+        return m.group(1).split()
+
+    def test_one_gigabyte_gets_light_mode_by_itself_from_any_menu_entry(self):
+        units = self.light_units()
+        normal, early, late = self.run_generator(963)
+        held = sorted(p.name for p in early.iterdir())
+        self.assertEqual(held, sorted(units))
+        for p in early.iterdir():
+            self.assertEqual(os.readlink(p), "/dev/null")
+        self.assertEqual(list(late.iterdir()), [])
+        state, _ = self.run_tuner(ram_mb=963)
+        self.assertTrue((state / "light-mode").is_file())
+        self.assertTrue((state / "no-compositor").is_file())
+        env = (state / "hw-profile.env").read_text(encoding="utf-8")
+        self.assertIn("SPECTRANOX_LIGHT_BOOT=1", env)
+        self.assertIn("SPECTRANOX_AI_DEFAULT_ROUTE=cloud", env)
+
+    def test_light_mode_by_itself_stops_above_its_limit_and_can_be_switched_off(self):
+        for ram in (1465, 1969, 7943):
+            _n, early, _l = self.run_generator(ram)
+            self.assertEqual(list(early.iterdir()), [], ram)
+            state, _ = self.run_tuner(ram_mb=ram)
+            self.assertFalse((state / "light-mode").exists(), ram)
+        _n, early, _l = self.run_generator(963, "quiet splash spectranox-full")
+        self.assertEqual(list(early.iterdir()), [])
+        state, _ = self.run_tuner(ram_mb=963, cmdline="quiet splash spectranox-full")
+        self.assertFalse((state / "light-mode").exists())
+        self.assertTrue((state / "low-ram").is_file())      # still the low tier, only not light
+
+    def test_light_mode_services_are_one_list(self):
+        import re
+        iso = read_lf(SCRIPTS / "debrand_iso.py")
+        block = re.search(r"LIGHT_MASK_UNITS = \((.*?)\n\)", iso, re.S)
+        self.assertTrue(block)
+        self.assertEqual(re.findall(r'"([^"]+)"', block.group(1)), self.light_units())
+        thresh = read_lf(SCRIPTS / "hw-thresholds.env")
+        self.assertIn("SPECTRANOX_LIGHT_RAM_MAX_MB=1280", thresh)
+
+    # ---- the screen never stays black after login (2026-12-30) ----
+
+    def run_guard(self, screen: str, accept):
+        """One look of spectranox-display-guard at a stand-in display. `screen` is what
+        xrandr --current prints while the screen is off; `accept` names the sizes the
+        display takes. Returns the xrandr calls it made."""
+        guard = self.root / "usr/local/libexec/spectranox-display-guard"
+        case = Path(tempfile.mkdtemp(prefix="guard-", dir=self.tmp))
+        bindir = case / "bin"
+        bindir.mkdir()
+        (case / "off.txt").write_text(screen, encoding="utf-8")
+        fake = bindir / "xrandr"
+        fake.write_text(f"""#!/bin/sh
+D={case.as_posix()}
+echo "$*" >> $D/calls
+case "$*" in
+  --current)
+    if [ -f $D/on ]; then sed "s/ connected primary (/ connected primary $(cat $D/on)+0+0 (/" $D/off.txt; else cat $D/off.txt; fi ;;
+  *--auto) exit 1 ;;
+  *--mode*) m="$4"; for ok in {" ".join(accept)}; do if [ "$m" = "$ok" ]; then echo "${{m%%_*}}" > $D/on; exit 0; fi; done; exit 1 ;;
+esac
+""", encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
+        for name in ("notify-send", "sleep"):
+            (bindir / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
+            (bindir / name).chmod(0o755)
+        r = subprocess.run(["sh", guard.as_posix()],
+                           env=dict(os.environ, PATH=bindir.as_posix() + ":" + os.environ["PATH"], DISPLAY=":99",
+                                    XDG_RUNTIME_DIR=case.as_posix(), SPECTRANOX_DISPLAY_GUARD_ONCE="1"),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return (case / "calls").read_text(encoding="utf-8").splitlines(), case
+
+    SCREEN_OFF = (
+        "Screen 0: minimum 320 x 200, current 1920 x 1080, maximum 16384 x 16384\n"
+        "VGA-1 connected primary (normal left inverted right x axis y axis)\n"
+        "   1280x800      59.81    59.91  \n"
+        "   1024x768      60.00  \n"
+        "   800x600       60.32    56.25  \n"
+        "   1920x1080_vbox  59.93  \n")
+
+    def test_display_guard_switches_a_dark_screen_on_at_the_largest_size_it_takes(self):
+        self.assertTrue((self.root / "etc/xdg/autostart/spectranox-display-guard.desktop").is_file())
+        calls, case = self.run_guard(self.SCREEN_OFF, ["1280x800", "1024x768"])
+        tries = [c for c in calls if c != "--current"]
+        # first what the display prefers; then never the size that was refused, largest first
+        self.assertEqual(tries, ["--output VGA-1 --auto", "--output VGA-1 --mode 1280x800"])
+        self.assertIn("switched on at 1280x800", (case / "spectranox-display-guard.log").read_text(encoding="utf-8"))
+        calls, _ = self.run_guard(self.SCREEN_OFF, ["800x600"])
+        self.assertEqual([c for c in calls if "--mode" in c][-1], "--output VGA-1 --mode 800x600")
+
+    def test_display_guard_leaves_a_working_screen_alone(self):
+        on = self.SCREEN_OFF.replace("connected primary (", "connected primary 1280x800+0+0 (")
+        calls, _ = self.run_guard(on, ["1280x800"])
+        self.assertEqual(set(calls), {"--current"})
+        none = "Screen 0: minimum 320 x 200, current 1024 x 768, maximum 16384 x 16384\nVGA-1 disconnected (normal left inverted right x axis y axis)\n"
+        calls, _ = self.run_guard(none, [])
+        self.assertEqual(set(calls), {"--current"})
+
+    # ---- no tool fills the disk behind the user's back (2026-12-30) ----
+
+    def run_postal(self, args, **env):
+        guard = self.root / "usr/local/sbin/libpostal_data"
+        self.assertTrue(guard.is_file())
+        case = Path(tempfile.mkdtemp(prefix="postal-", dir=self.tmp))
+        real = case / "real"
+        real.write_text(f"#!/bin/sh\necho \"$*\" > {case.as_posix()}/ran\n", encoding="utf-8", newline="\n")
+        real.chmod(0o755)
+        r = subprocess.run(["sh", guard.as_posix()] + args, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, SPECTRANOX_LIBPOSTAL_REAL=real.as_posix(), **env))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ran = (case / "ran").read_text(encoding="utf-8").strip() if (case / "ran").exists() else None
+        return ran, r.stderr
+
+    def test_the_two_gigabyte_download_never_starts_unasked_or_without_room(self):
+        dl = ["download", "all", "/var/lib/libpostal"]
+        ran, said = self.run_postal(dl, SPECTRANOX_LIBPOSTAL_IN_MEMORY="yes", SPECTRANOX_LIBPOSTAL_FREE_MB="900000")
+        self.assertIsNone(ran)                                     # a live system: never
+        self.assertIn("keeps its", said)
+        ran, said = self.run_postal(dl, SPECTRANOX_LIBPOSTAL_IN_MEMORY="no", SPECTRANOX_LIBPOSTAL_FREE_MB="482")
+        self.assertIsNone(ran)                                     # no room: never
+        self.assertIn("482 MB", said)
+        ran, said = self.run_postal(dl, SPECTRANOX_LIBPOSTAL_IN_MEMORY="no", SPECTRANOX_LIBPOSTAL_FREE_MB="90000")
+        self.assertIsNone(ran)                                     # room, but nobody at a terminal to ask
+        self.assertIn("sudo libpostal_data download all /var/lib/libpostal", said)
+        ran, _ = self.run_postal(dl, SPECTRANOX_LIBPOSTAL_IN_MEMORY="no", SPECTRANOX_LIBPOSTAL_FREE_MB="90000",
+                                 SPECTRANOX_LIBPOSTAL_ANSWER="yes")
+        self.assertEqual(ran, "download all /var/lib/libpostal")   # room and a yes: the packaged program runs
+        ran, _ = self.run_postal(["upload", "x"], SPECTRANOX_LIBPOSTAL_IN_MEMORY="yes")
+        self.assertEqual(ran, "upload x")                          # anything but a download is passed on
+        for said_text in (said,):
+            self.assertNotRegex(said_text, r"(?i)kali|traceback|/usr/bin")
+
+    def test_virtualbox_resize_helper_is_started_only_for_the_display_it_is_made_for(self):
+        entry = (self.root / "etc/xdg/autostart/spectranox-vbox-display.desktop").read_text(encoding="utf-8")
+        self.assertIn("/sys/bus/pci/drivers/vmwgfx/", entry)
+        self.assertNotIn("VBoxClient --display", entry)
 
     def test_ifupdown_skip_helper_skips_loopback_only_and_runs_for_real_interfaces(self):
         helper = self.root / "usr/local/libexec/spectranox-has-ifupdown-ifaces"
@@ -510,6 +671,8 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
         builder = SCRIPTS / "build-light-initrd.sh"
         self.assertTrue(builder.is_file())
         b_txt = read_lf(builder)
+        self.assertIn("light-initrd-trim.sh", b_txt)        # one list, shared with installed systems
+        b_txt += read_lf(SCRIPTS / "light-initrd-trim.sh")
         for kept in ("drivers/gpu/drm/i915", "drivers/gpu/drm/amd/amdgpu", "drivers/gpu/drm/radeon",
                      "cryptsetup", "dm-crypt", "spectranox\\.script", "SPECTRANOX_INITRD_LEVEL"):
             self.assertIn(kept, b_txt)
@@ -554,6 +717,24 @@ class ShellVoiceAndLaunchersTests(unittest.TestCase):
         self.assertIn("initrd /live/initrd-light.img", iso_light)
         self.assertIn("spectranox-light", iso_light)
         self.assertEqual(mod.with_light_entry("isolinux/live.cfg", iso_light), iso_light)
+
+        # Every live entry starts the light file (a 1 GB computer stops in the kernel on the full
+        # one), and one added entry starts the full file with the first entry's own line.
+        for rel, menu, title in (("boot/grub/grub.cfg", grub_light, 'menuentry "Spectranox (all drivers at start)"'),
+                                 ("isolinux/live.cfg", iso_light, "label live-amd64-alldrivers")):
+            out = mod.with_light_default(rel, menu)
+            self.assertEqual(mod.with_light_default(rel, out), out, rel)
+            self.assertEqual(out.count(title), 1, rel)
+            starts = re.findall(r"(?m)^[ \t]*initrd[ \t]+(\S+)", out)
+            self.assertEqual(starts.count("/live/initrd.img"), 1, rel)
+            self.assertEqual(starts[0], "/live/initrd-light.img", rel)
+            self.assertEqual(set(starts), {"/live/initrd.img", "/live/initrd-light.img"}, rel)
+            full = out[out.index(title):]
+            self.assertIn("/live/initrd.img", full[:full.index("initrd.img") + 12])
+            self.assertNotIn("spectranox-light", full.split("\n")[1] + full.split("\n")[4])
+        # a menu that already has the Light entry (an image patched again) gets the same
+        again = mod.with_light_default("boot/grub/grub.cfg", mod.with_light_entry("boot/grub/grub.cfg", grub_light))
+        self.assertEqual(again, mod.with_light_default("boot/grub/grub.cfg", grub_light))
 
     def test_on_demand_blackarch_pack_cli_and_os_actions(self):
         import importlib.util

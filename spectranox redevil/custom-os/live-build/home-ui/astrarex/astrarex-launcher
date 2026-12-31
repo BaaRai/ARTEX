@@ -1,0 +1,430 @@
+#!/usr/bin/python3 -I
+"""astrarex: opens AstraREx, the visual security workbench, in the browser.
+
+    astrarex            start it (when it is not running yet) and open it
+    astrarex status     say whether it is running
+    astrarex stop       stop it
+    astrarex audit ...  the audit in the terminal (the same as astrarex-audit ...)
+
+It runs as the person who starts it, answers only on this computer, and starts only when it is
+asked for: nothing starts it with the computer. The plan is asked first
+(spectranox_astrarex.astrarex_included): on a plan without it nothing is started. Started from
+the menu, with no terminal, everything is said in a small window.
+
+Installed by live-build/scripts/apply-astrarex.sh. The program's own files and the library of
+the decision are looked for from where this file lies (/usr/local/bin -> /opt/astrarex-ai and
+/usr/local/lib/spectranox); no setting of the person's session changes that.
+"""
+import fcntl
+import importlib.util
+import math
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TOP = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", ".."))
+APP = os.path.join(TOP, "opt/astrarex-ai")
+SERVER = os.path.join(APP, "server/index.mjs")
+AUDIT = os.path.join(APP, "server/cli/astrarexAuditCli.mjs")
+GATE = os.path.join(TOP, "usr/local/lib/spectranox/spectranox_astrarex.py")
+LOW_RAM = "/run/spectranox/low-ram"      # made at every start of a computer with little memory
+LOW_RAM_HEAP_MB = 256
+PORT = 7474
+URL = "http://127.0.0.1:%d/" % PORT
+WAIT_S = 40                              # how long a start may take
+USUAL_START_S = 6
+
+EXIT_FAULT, EXIT_USAGE, EXIT_LOCKED = 1, 2, 3
+MSG_LOCKED = "AstraREx comes with Security Edition and Ultimate Security Edition."
+MSG_NOT_COMPLETE = "AstraREx is not complete on this computer. Update the system and try again."
+MSG_FAILED = "AstraREx could not be started. Restart the computer and try again."
+MSG_SLOW = "AstraREx is taking too long to start. Close some programs and try again."
+MSG_TAKEN = "Another program is in the place AstraREx needs. Close that program and try again."
+MSG_NO_SUDO = "AstraREx runs without sudo. Type: astrarex"
+MSG_HOW_TO_STOP = "To stop it, type: astrarex stop"
+USAGE = """astrarex            start AstraREx and open it in the browser
+astrarex status     say whether AstraREx is running
+astrarex stop       stop AstraREx
+astrarex-audit      check a website from the terminal (astrarex-audit --help)"""
+
+
+def in_terminal():
+    return any(os.isatty(fd) for fd in (0, 1, 2))
+
+
+def has_screen():
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def gtk():
+    """GTK when this was started from the menu (a screen and no terminal), else None."""
+    if in_terminal() or not has_screen():
+        return None
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        return Gtk if Gtk.init_check()[0] else None
+    except Exception:
+        return None
+
+
+# --- the plan --------------------------------------------------------------------------------
+def load_gate():
+    """The library of the decision, or None: without it AstraREx stays locked."""
+    try:
+        spec = importlib.util.spec_from_file_location("spectranox_astrarex", GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        return gate
+    except Exception:
+        return None
+
+
+def allowed():
+    """True when the plan has AstraREx. Otherwise the person is told, with the way to the plans."""
+    gate = load_gate()
+    decision, text, plans = {}, MSG_LOCKED, None
+    try:
+        decision = gate.astrarex_included()
+        if decision.get("included") is True:
+            return True
+        text = gate.locked_text(decision)
+        plans = gate.plans_command() if gate.points_at_plans(decision) else None
+    except Exception:
+        pass
+    Gtk = gtk()
+    if Gtk is None:
+        print(text, file=sys.stderr)
+        return False
+    dialog = Gtk.MessageDialog(transient_for=None, flags=0, message_type=Gtk.MessageType.INFO,
+                               buttons=Gtk.ButtonsType.NONE, text="AstraREx is locked")
+    dialog.set_title("AstraREx")
+    dialog.set_icon_name("astrarex")
+    dialog.set_position(Gtk.WindowPosition.CENTER)
+    dialog.format_secondary_text(str(decision.get("reason") or MSG_LOCKED))
+    dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+    if plans:
+        dialog.add_button("See the plans", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+    answer = dialog.run()
+    dialog.destroy()
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+    if plans and answer == Gtk.ResponseType.OK:
+        start_apart(plans)
+    return False
+
+
+# --- what is said while it starts, and when it cannot --------------------------------------------
+class Progress:
+    """How far the start is: a line in the terminal, or a small window when started from the menu."""
+
+    def __init__(self):
+        self.Gtk = gtk()
+        self.line = os.isatty(2)
+        self.window = None
+        self.began = time.monotonic()
+        if self.Gtk is not None:
+            Gtk = self.Gtk
+            self.window = Gtk.Window(title="AstraREx")
+            self.window.set_icon_name("astrarex")
+            self.window.set_position(Gtk.WindowPosition.CENTER)
+            self.window.set_resizable(False)
+            self.window.set_border_width(20)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.pack_start(Gtk.Label(label="Starting AstraREx..."), False, False, 0)
+            self.bar = Gtk.ProgressBar(show_text=True)
+            self.bar.set_size_request(320, -1)
+            box.pack_start(self.bar, False, False, 0)
+            self.window.add(box)
+            self.window.show_all()
+        elif not self.line:
+            print("Starting AstraREx...", file=sys.stderr)
+
+    def wait(self, seconds=0.25):
+        # against a usual start; it slows down towards 99 and stays there until AstraREx answers
+        elapsed = time.monotonic() - self.began
+        self.show(min(99, int(100 * (1 - math.exp(-elapsed / USUAL_START_S)))))
+        time.sleep(seconds)
+
+    def show(self, percent):
+        if self.window is not None:
+            self.bar.set_fraction(percent / 100)
+            self.bar.set_text("%d%%" % percent)
+            while self.Gtk.events_pending():
+                self.Gtk.main_iteration()
+        elif self.line:
+            sys.stderr.write("\rStarting AstraREx... %3d%%  " % percent)
+            sys.stderr.flush()
+
+    def done(self, ready):
+        if self.window is not None:
+            self.window.destroy()
+            while self.Gtk.events_pending():
+                self.Gtk.main_iteration()
+        elif self.line:
+            sys.stderr.write("\rStarting AstraREx... 100%  ready\n" if ready else "\r%40s\r" % "")
+            sys.stderr.flush()
+
+
+def say_fault(text):
+    Gtk = gtk()
+    if Gtk is None:
+        print(text, file=sys.stderr)
+        return
+    dialog = Gtk.MessageDialog(transient_for=None, flags=0, message_type=Gtk.MessageType.WARNING,
+                               buttons=Gtk.ButtonsType.CLOSE, text="AstraREx did not start")
+    dialog.set_title("AstraREx")
+    dialog.set_icon_name("astrarex")
+    dialog.set_position(Gtk.WindowPosition.CENTER)
+    dialog.format_secondary_text(text)
+    dialog.run()
+    dialog.destroy()
+
+
+# --- the server ----------------------------------------------------------------------------------
+def own_servers():
+    """The process numbers of this person's AstraREx."""
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            if os.stat("/proc/" + name).st_uid != os.getuid():
+                continue
+            with open("/proc/%s/cmdline" % name, "rb") as fh:
+                words = fh.read().split(b"\0")
+        except OSError:
+            continue
+        if os.path.basename(words[0]) in (b"node", b"nodejs") and os.fsencode(SERVER) in words[1:]:
+            found.append(int(name))
+    return found
+
+
+def answer():
+    """"astrarex" when AstraREx answers, "other" when something else does, "" when nothing does.
+    The page is asked for, not the health report: that one would start the AI engine."""
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(URL, timeout=3) as page:
+            return "astrarex" if b"AstraREx" in page.read(65536) else "other"
+    except urllib.error.HTTPError:
+        return "other"
+    except Exception:
+        return ""
+
+
+def data_home():
+    top = os.path.join(os.path.expanduser("~"), ".astrarex-ai")
+    os.makedirs(os.path.join(top, "data"), mode=0o700, exist_ok=True)
+    os.chmod(top, 0o700)
+    return top
+
+
+def node():
+    return shutil.which("node", path="/usr/local/bin:/usr/bin:/bin")
+
+
+def heap_option():
+    return ["--max-old-space-size=%d" % LOW_RAM_HEAP_MB] if os.path.exists(LOW_RAM) else []
+
+
+def server_environment(top):
+    env = dict(os.environ, ASTRAREX_HOST="127.0.0.1", ASTRAREX_PORT=str(PORT),
+               ASTRAREX_DATA_DIR=os.path.join(top, "data"))
+    # The tools AstraREx starts are looked for in the system's folders too.
+    env["PATH"] = ":".join([env.get("PATH") or "/usr/local/bin:/usr/bin:/bin", "/usr/local/sbin", "/usr/sbin", "/sbin"])
+    # The AI engine's address as the engine's own commands write it has no http:// in front; AstraREx needs it.
+    engine = env.get("OLLAMA_HOST") or ""
+    if engine and "://" not in engine:
+        env["OLLAMA_HOST"] = "http://" + engine
+    return env
+
+
+def give_way():
+    """When memory runs out the system ends AstraREx and what it started before the desktop."""
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as fh:
+            fh.write("500\n")
+    except OSError:
+        pass
+
+
+def start_server(top):
+    log = os.open(os.path.join(top, "server.log"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        return subprocess.Popen([node(), *heap_option(), SERVER], cwd=APP, env=server_environment(top),
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                preexec_fn=give_way)
+    finally:
+        os.close(log)
+
+
+def ensure_running():
+    """Starts AstraREx when it is not running and waits until it answers. "" or what went wrong."""
+    if not (node() and os.path.isfile(SERVER) and os.path.isdir(os.path.join(APP, "node_modules/express"))):
+        return MSG_NOT_COMPLETE
+    now = answer()
+    if now == "astrarex" and own_servers():
+        return ""
+    if now:                              # somebody else's AstraREx, or another program
+        return MSG_TAKEN
+    started = None
+    try:
+        top = data_home()
+        lock = open(os.path.join(top, ".starting"), "w", encoding="ascii")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not own_servers():
+                started = start_server(top)
+        except BlockingIOError:
+            pass                         # a second click: the first one starts it, this one waits with it
+    except OSError:
+        return MSG_FAILED
+    progress = Progress()
+    fault = MSG_SLOW
+    try:
+        end = time.monotonic() + WAIT_S
+        while time.monotonic() < end:
+            if started is not None and started.poll() is not None:
+                fault = MSG_TAKEN if answer() else MSG_FAILED
+                break
+            if answer() == "astrarex":
+                fault = ""
+                break
+            progress.wait()
+    except KeyboardInterrupt:
+        fault = "AstraREx was not started."
+    finally:
+        progress.done(not fault)
+        lock.close()
+    if fault and started is not None and started.poll() is None:
+        stop_server(started.pid)
+        started.wait()
+    return fault
+
+
+def signal_all(pid, sig):
+    """To AstraREx and the tools it has running (it leads a process group of its own)."""
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def alive(pid):
+    """Still there, and not only waiting for its parent to take note of its end."""
+    try:
+        with open("/proc/%d/stat" % pid, encoding="ascii", errors="replace") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def stop_server(pid):
+    signal_all(pid, signal.SIGTERM)
+    end = time.monotonic() + 5           # it saves its data first
+    while time.monotonic() < end:
+        if not alive(pid):
+            return
+        time.sleep(0.1)
+    signal_all(pid, signal.SIGKILL)
+
+
+# --- the commands -----------------------------------------------------------------------------------
+def start_apart(command):
+    """A program that goes on when this one ends."""
+    try:
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def refused():
+    """The exit code that ends a start: without a plan that has it, or with sudo. 0: go on."""
+    if not allowed():
+        return EXIT_LOCKED
+    if os.getuid() == 0 and os.environ.get("SUDO_UID", "0") != "0":
+        say_fault(MSG_NO_SUDO)
+        return EXIT_USAGE
+    return 0
+
+
+def cmd_open():
+    code = refused()
+    if code:
+        return code
+    fault = ensure_running()
+    if fault:
+        say_fault(fault)
+        return EXIT_FAULT
+    browser = shutil.which("xdg-open")
+    if has_screen() and browser and start_apart([browser, URL]):
+        print("AstraREx is open in your browser. " + MSG_HOW_TO_STOP)
+    else:
+        print("AstraREx is running. Open this page in a browser on this computer: %s\n%s" % (URL, MSG_HOW_TO_STOP))
+    return 0
+
+
+def cmd_status():
+    running = bool(own_servers())
+    print("AstraREx is running. " + MSG_HOW_TO_STOP if running else "AstraREx is not running.")
+    return 0 if running else EXIT_FAULT
+
+
+def cmd_stop():
+    servers = own_servers()
+    for pid in servers:
+        stop_server(pid)
+    print("AstraREx is stopped." if servers else "AstraREx is not running.")
+    return 0
+
+
+def cmd_audit(args):
+    code = refused()
+    if code:
+        return code
+    # The help, and an audit through another computer's AstraREx, need nothing started here.
+    if args and not {"-h", "--help", "--server"} & set(args):
+        was_running = bool(own_servers())
+        fault = ensure_running()
+        if fault:
+            say_fault(fault)
+            return EXIT_FAULT
+        if not was_running:
+            print("AstraREx stays running after the audit. " + MSG_HOW_TO_STOP, file=sys.stderr)
+    if not (node() and os.path.isfile(AUDIT)):
+        say_fault(MSG_NOT_COMPLETE)
+        return EXIT_FAULT
+    sys.stdout.flush()
+    os.execv(node(), [node(), *heap_option(), AUDIT, *args])
+
+
+def main(args):
+    if args[:1] == ["audit"]:
+        return cmd_audit(args[1:])
+    if args in ([], ["start"], ["open"]):
+        return cmd_open()
+    if args == ["status"]:
+        return cmd_status()
+    if args == ["stop"]:
+        return cmd_stop()
+    print(USAGE, file=sys.stdout if args in (["-h"], ["--help"], ["help"]) else sys.stderr)
+    return 0 if args in (["-h"], ["--help"], ["help"]) else EXIT_USAGE
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

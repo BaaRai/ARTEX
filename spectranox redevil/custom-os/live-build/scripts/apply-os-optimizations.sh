@@ -622,8 +622,11 @@ cat > "${ROOT}/etc/systemd/system-generators/spectranox-hw-generator" <<'EOF'
 # before PID 1 loads units, so low/mid-RAM systems enforce limits on first boot.
 normal_dir="${1:-}"
 [ -n "$normal_dir" ] || exit 0
+early_dir="${2:-}"
 THRESHOLDS="${SPECTRANOX_THRESHOLDS_FILE:-/etc/spectranox/hw-thresholds.env}"
 SPECTRANOX_MID_RAM_MAX_MB=""
+SPECTRANOX_LIGHT_RAM_MAX_MB=""
+SPECTRANOX_LIGHT_MASK_UNITS=""
 if [ -r "$THRESHOLDS" ]; then
   # shellcheck disable=SC1090
   . "$THRESHOLDS"
@@ -651,6 +654,28 @@ Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_KEEP_ALIVE=2m"
 Environment="OLLAMA_CONTEXT_LENGTH=2048"
 OLLEOF
+fi
+# Light mode by itself. A computer with about 1 GB of memory gets what the
+# "Spectranox (Light)" menu entry gives, whichever entry was started and also on an
+# installed system: the background services nobody can use in that little memory
+# are not started. They are only held back for this start (a link in the
+# generator's own folder), nothing on disk changes, and with more memory in the
+# same computer they are back at the next start. "spectranox-full" on the kernel
+# line switches this off.
+if [ -n "$early_dir" ] && [ -n "$SPECTRANOX_LIGHT_RAM_MAX_MB" ] && [ "$ram_mb" -gt 0 ] \
+   && [ "$ram_mb" -le "$SPECTRANOX_LIGHT_RAM_MAX_MB" ]; then
+  CMDLINE="${SPECTRANOX_CMDLINE:-/proc/cmdline}"
+  full=0
+  if [ -r "$CMDLINE" ]; then
+    read -r line < "$CMDLINE" || line=""
+    case " $line " in *" spectranox-full "*) full=1 ;; esac
+  fi
+  if [ "$full" -eq 0 ]; then
+    mkdir -p "$early_dir"
+    for unit in $SPECTRANOX_LIGHT_MASK_UNITS; do
+      ln -sf /dev/null "${early_dir}/${unit}" 2>/dev/null || true
+    done
+  fi
 fi
 exit 0
 EOF
@@ -983,7 +1008,7 @@ cat > "${ROOT}/etc/xdg/autostart/spectranox-vbox-display.desktop" <<'EOF'
 Type=Application
 Name=Spectranox VirtualBox Fullscreen Auto-Resize
 Comment=Ensure VirtualBox VMSVGA guest display auto-resizes to full screen cleanly
-Exec=/bin/sh -c 'if command -v VBoxClient >/dev/null 2>&1 && grep -qi virtualbox /sys/class/dmi/id/product_name 2>/dev/null; then VBoxClient --vmsvga-session >/dev/null 2>&1 || VBoxClient --display >/dev/null 2>&1 || true; fi'
+Exec=/bin/sh -c 'if command -v VBoxClient >/dev/null 2>&1 && grep -qi virtualbox /sys/class/dmi/id/product_name 2>/dev/null && ls -d /sys/bus/pci/drivers/vmwgfx/0000:* >/dev/null 2>&1; then VBoxClient --vmsvga-session >/dev/null 2>&1 || true; fi'
 OnlyShowIn=XFCE;
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
@@ -1025,6 +1050,7 @@ APPLY_SYSCTL="${SPECTRANOX_APPLY_SYSCTL:-1}"
 
 SPECTRANOX_LOW_RAM_MAX_MB=""
 SPECTRANOX_MID_RAM_MAX_MB=""
+SPECTRANOX_LIGHT_RAM_MAX_MB=""
 if [ -r "$THRESHOLDS" ]; then
   # shellcheck disable=SC1090
   . "$THRESHOLDS"
@@ -1076,6 +1102,13 @@ fi
 
 light_boot=0
 if [ -r "$CMDLINE" ] && grep -Eq '(^|[[:space:]])spectranox-light([[:space:]]|$)' "$CMDLINE" 2>/dev/null; then
+  light_boot=1
+fi
+# Light mode by itself on a computer with about 1 GB of memory (the start-up generator
+# holds the same services back by the same number); "spectranox-full" switches it off.
+if [ "$light_boot" -eq 0 ] && [ -n "$SPECTRANOX_LIGHT_RAM_MAX_MB" ] && [ "$ram_mb" -gt 0 ] \
+   && [ "$ram_mb" -le "$SPECTRANOX_LIGHT_RAM_MAX_MB" ] \
+   && ! grep -Eq '(^|[[:space:]])spectranox-full([[:space:]]|$)' "$CMDLINE" 2>/dev/null; then
   light_boot=1
 fi
 
@@ -1333,7 +1366,135 @@ OnlyShowIn=XFCE;
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
-echo "  [OK] Installed spectranox-hw-tune, session/profile compat & cross-hypervisor auto-resize"
+# -----------------------------------------------------------------------------
+# 12d. The screen never stays black after login (spectranox-display-guard)
+#
+# Found on the published machine image (2026-12-30): imported into VirtualBox it
+# had the old "VBoxVGA" graphics setting with 8 MB of video memory. After login
+# the VirtualBox helper asks for the size of the host window; a full-HD window
+# needs more than 8 MB, the display refuses that size, and the helper leaves the
+# only screen switched off: the desktop runs, the user sees black. With no size
+# from the host at all, the same helper also leaves the screen off.
+#
+# The guard runs in every desktop session, on every kind of machine. Whenever a
+# screen is connected and none is switched on, it switches one on: first the size
+# the display prefers, then the next smaller size until one is accepted. It waits
+# on the display's own change notices, so it uses no processor time while idle.
+# -----------------------------------------------------------------------------
+cat > "${ROOT}/usr/local/libexec/spectranox-display-guard" <<'EOF'
+#!/bin/sh
+# Keeps at least one connected screen switched on for the whole desktop session.
+# Never fails and never waits on anything but the display itself.
+[ -n "${DISPLAY:-}" ] || exit 0
+command -v xrandr >/dev/null 2>&1 || exit 0
+RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+LOCK="${RUN_DIR}/spectranox-display-guard.pid"
+if [ -r "$LOCK" ]; then
+  old="$(cat "$LOCK" 2>/dev/null)"
+  case "$old" in ''|*[!0-9]*) ;; *) kill -0 "$old" 2>/dev/null && exit 0 ;; esac
+fi
+echo $$ > "$LOCK" 2>/dev/null || true
+ONCE="${SPECTRANOX_DISPLAY_GUARD_ONCE:-0}"       # 1: look once and leave (tests)
+LOG="${RUN_DIR}/spectranox-display-guard.log"
+note() { echo "$(date +%H:%M:%S) $*" >> "$LOG" 2>/dev/null || true; }
+
+# "<connected screens> <switched on> <first one that is off, or -> <wanted WxH>"
+state() {
+  xrandr --current 2>/dev/null | awk '
+    /^Screen/ { for (i = 1; i <= NF; i++) if ($i == "current") { w = $(i + 1); h = $(i + 3); sub(",", "", h) } }
+    / connected/ { c++; if ($0 ~ / connected (primary )?[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/) a++; else if (off == "") off = $1 }
+    END { printf "%d %d %s %sx%s\n", c + 0, a + 0, (off == "" ? "-" : off), w + 0, h + 0 }'
+}
+is_on() {
+  xrandr --current 2>/dev/null | awk -v o="$1" '$1 == o { if ($0 ~ / connected (primary )?[0-9]+x[0-9]+\+/) ok = 1 } END { exit ok ? 0 : 1 }'
+}
+# The sizes a screen offers, largest first, each as "AREA NAME".
+sizes_of() {
+  xrandr --current 2>/dev/null | awk -v o="$1" '
+    $1 == o { f = 1; next }
+    f && /^[^ \t]/ { f = 0 }
+    f && $1 ~ /^[0-9]+x[0-9]+/ { n = $1; split(n, d, /[x_i]/); print d[1] * d[2], n }' | sort -rn -u
+}
+recover() {
+  out="$1"; want="$2"
+  ww="${want%x*}"; wh="${want#*x}"
+  case "$ww$wh" in ''|*[!0-9]*) ww=0; wh=0 ;; esac
+  xrandr --output "$out" --auto >/dev/null 2>&1
+  sleep 1
+  if is_on "$out"; then note "$out was off: switched on"; return 0; fi
+  # Only the sizes the display itself offers are tried, largest first. Sizes made up in
+  # between (1680x1050, 1600x900) were tried on the real machine and refused as well.
+  limit=$((ww * wh))
+  for pass in fits any; do
+    sizes_of "$out" | while read -r area name; do
+      [ "$pass" = fits ] && [ "$limit" -gt 0 ] && [ "$area" -ge "$limit" ] && continue
+      xrandr --output "$out" --mode "$name" >/dev/null 2>&1 || continue
+      sleep 1
+      if is_on "$out"; then echo "$name" > "${RUN_DIR}/spectranox-display-guard.size"; exit 9; fi
+    done
+    if [ $? -eq 9 ]; then
+      note "$out refused ${want}: switched on at $(cat "${RUN_DIR}/spectranox-display-guard.size" 2>/dev/null)"
+      tell_small
+      return 0
+    fi
+  done
+  note "$out could not be switched on at any size"
+  return 1
+}
+# Said once per session, and only where the cause is known: a VirtualBox machine
+# with the old graphics setting, whose video memory is too small for the window.
+tell_small() {
+  [ -e "${RUN_DIR}/spectranox-display-guard.told" ] && return 0
+  : > "${RUN_DIR}/spectranox-display-guard.told" 2>/dev/null || true
+  grep -qi virtualbox /sys/class/dmi/id/product_name 2>/dev/null || return 0
+  ls -d /sys/bus/pci/drivers/vmwgfx/0000:* >/dev/null 2>&1 && return 0
+  command -v notify-send >/dev/null 2>&1 || return 0
+  notify-send -t 30000 -i video-display "The screen size was lowered" \
+    "This virtual machine has too little video memory for a window this large. To use the whole window: shut down, open the machine's Settings > Display in VirtualBox, set Graphics Controller to VMSVGA and Video Memory to 128 MB." \
+    >/dev/null 2>&1 || true
+}
+recent=0; mark=0
+check() {
+  # shellcheck disable=SC2046
+  set -- $(state)
+  [ "${1:-0}" -ge 1 ] 2>/dev/null && [ "${2:-1}" -eq 0 ] 2>/dev/null || return 0
+  [ "${3:--}" != "-" ] || return 0
+  # Never fight another program for the screen: at most six tries a minute.
+  now="$(date +%s)"
+  if [ $((now - mark)) -ge 60 ]; then mark="$now"; recent=0; fi
+  recent=$((recent + 1))
+  [ "$recent" -le 6 ] || return 0
+  recover "$3" "${4:-0x0}"
+}
+
+if [ "$ONCE" = 1 ]; then check; rm -f "$LOCK"; exit 0; fi
+# The helpers that can switch the screen off start in the first seconds of a session.
+for pause in 2 2 3 5 8; do sleep "$pause"; check; done
+# After that: look again each time the display says something changed.
+if command -v xev >/dev/null 2>&1 && command -v stdbuf >/dev/null 2>&1; then
+  stdbuf -oL xev -root -event randr 2>/dev/null | while read -r line; do
+    case "$line" in
+      RRScreenChangeNotify*|RRNotify*) sleep 1; check ;;
+    esac
+  done
+else
+  while sleep 10; do check; done
+fi
+rm -f "$LOCK" 2>/dev/null
+exit 0
+EOF
+chmod 0755 "${ROOT}/usr/local/libexec/spectranox-display-guard"
+
+cat > "${ROOT}/etc/xdg/autostart/spectranox-display-guard.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Spectranox Display Guard
+Comment=Keeps the screen switched on after login
+Exec=/usr/local/libexec/spectranox-display-guard
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+echo "  [OK] Installed spectranox-hw-tune, session/profile compat & cross-hypervisor auto-resize, display guard"
 
 # -----------------------------------------------------------------------------
 # 13. Full rtlsdr-scanner Python 3.14 & Matplotlib 3.9+ Compatibility Fix
@@ -1378,6 +1539,68 @@ PY
   rm -rf "${RTLSDR_DIR}/__pycache__" 2>/dev/null || true
   echo "  [OK] Patched rtlsdr-scanner for Python 3.14 & Matplotlib 3.9+ (0 errors, 0 warnings)"
 fi
+
+# -----------------------------------------------------------------------------
+# 13b. No tool fills the disk behind the user's back (libpostal_data guard)
+#
+# Found on a real 1 GB live start (2026-12-30): the packaged start script of
+# amass calls "sudo libpostal_data download all /var/lib/libpostal" on its first
+# run, also for "amass --version": about 2 GB, without asking. A live system
+# keeps its files in memory, so the download filled the whole disk (482 MB) and
+# the memory with it, and the tools started after it failed. amass works without
+# that data (it is only used to read postal addresses).
+#
+# sudo and root look in /usr/local/sbin first, so this stands in front of the
+# packaged program and no packaged file is changed. It lets the download through
+# only where there is room on a real disk and a person at a terminal says yes.
+# -----------------------------------------------------------------------------
+mkdir -p "${ROOT}/usr/local/sbin"
+cat > "${ROOT}/usr/local/sbin/libpostal_data" <<'EOF'
+#!/bin/sh
+# Spectranox: stands in front of /usr/bin/libpostal_data (see apply-os-optimizations.sh, 13b).
+REAL="${SPECTRANOX_LIBPOSTAL_REAL:-/usr/bin/libpostal_data}"
+NEED_MB="${SPECTRANOX_LIBPOSTAL_NEED_MB:-4096}"       # the data unpacked, and room to unpack it
+[ -x "$REAL" ] || exit 0
+[ "${1:-}" = "download" ] || exec "$REAL" "$@"
+dir="${3:-/var/lib/libpostal}"
+probe="$dir"
+while [ -n "$probe" ] && [ ! -d "$probe" ]; do probe="$(dirname "$probe")"; done
+[ -n "$probe" ] || probe=/
+free_mb="${SPECTRANOX_LIBPOSTAL_FREE_MB:-$(df -Pm "$probe" 2>/dev/null | awk 'NR==2 { print $4 }')}"
+case "$free_mb" in ''|*[!0-9]*) free_mb=0 ;; esac
+# A live system without saved changes keeps every file it writes in memory.
+in_memory="${SPECTRANOX_LIBPOSTAL_IN_MEMORY:-}"
+if [ -z "$in_memory" ]; then
+  in_memory=no
+  if [ -d /run/live/overlay ] && [ "$(df -PT /run/live/overlay 2>/dev/null | awk 'NR==2 { print $2 }')" = tmpfs ]; then
+    in_memory=yes
+  fi
+fi
+say() { echo "$*" >&2; }
+if [ "$in_memory" = yes ]; then
+  say "The address data for this tool (about 2 GB) was not downloaded: this system keeps its"
+  say "files in memory and has no room for it. The tool works without it."
+  exit 0
+fi
+if [ "$free_mb" -lt "$NEED_MB" ]; then
+  say "The address data for this tool (about 2 GB) was not downloaded: the disk has ${free_mb} MB"
+  say "free and it needs ${NEED_MB} MB. The tool works without it."
+  exit 0
+fi
+if [ "${SPECTRANOX_LIBPOSTAL_ANSWER:-}" = yes ]; then exec "$REAL" "$@"; fi
+if [ -t 0 ] && [ -t 2 ]; then
+  printf 'This tool can use address data of about 2 GB. Download it now? [y/N] ' >&2
+  read -r answer || answer=""
+  case "$answer" in y|Y|yes|Yes|YES) exec "$REAL" "$@" ;; esac
+  say "Not downloaded. The tool works without it."
+  exit 0
+fi
+say "The address data for this tool (about 2 GB) was not downloaded. To get it, run in a terminal:"
+say "  sudo libpostal_data download all ${dir}"
+exit 0
+EOF
+chmod 0755 "${ROOT}/usr/local/sbin/libpostal_data"
+echo "  [OK] Installed the libpostal_data guard (no unasked 2 GB download on a tool's first run)"
 
 # -----------------------------------------------------------------------------
 # 14. Installed-System GRUB Performance Defaults & Silenced Minimal-Kali MOTD
@@ -1427,6 +1650,14 @@ if [[ -d "${ROOT}/etc/initramfs-tools/conf.d" ]] || [[ -d "${ROOT}/etc/initramfs
 # Spectranox OS high-ratio zstd initramfs compression (faster ISO/USB read, zero decompression penalty)
 COMPRESS=${SPECTRANOX_INITRD_COMP}
 COMPRESSLEVEL=${SPECTRANOX_INITRD_LEVEL}
+# An installed system (its /etc/fstab names a real disk for /) builds this file again at
+# every kernel update, on its own processor. Measured 2026-12-30 on one processor:
+# level ${SPECTRANOX_INITRD_LEVEL} takes 142 s (about 10 minutes on a 1 GB machine) for 153 MB, level 9 takes
+# 8 s for 162 MB. The image itself is built at level ${SPECTRANOX_INITRD_LEVEL}: there the size is read from a
+# USB stick at every start, and it is built once.
+if awk '\$1 !~ /^#/ && \$2 == "/" && \$3 !~ /^(overlay|aufs|tmpfs|squashfs|rootfs)\$/ { f = 1 } END { exit f ? 0 : 1 }' /etc/fstab 2>/dev/null; then
+  COMPRESSLEVEL=9
+fi
 EOF
   echo "  [OK] Configured /etc/initramfs-tools/conf.d/spectranox-zstd (COMPRESS=${SPECTRANOX_INITRD_COMP}, COMPRESSLEVEL=${SPECTRANOX_INITRD_LEVEL})"
 fi

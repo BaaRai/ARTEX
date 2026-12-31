@@ -823,7 +823,7 @@ class XrdpKeyTests(DpkgRoot):
         self.dpkg(self.package("xrdp", "1", XRDP, arch=arch))
         self.key = write(self.root / "etc/xrdp/rsakeys.ini", BUILD_KEY, 0o640)
         self.unit = self.root / package_settings.KEY_UNIT.lstrip("/")
-        self.link = self.root / "etc/systemd/system/multi-user.target.wants/spectranox-xrdp-key.service"
+        self.link = self.root / "etc/systemd/system/xrdp.service.wants/spectranox-xrdp-key.service"
 
     def key_lines(self):
         return [line for line in self.check() if line.startswith((package_settings.XRDP_KEY + " ",
@@ -889,7 +889,7 @@ class XrdpKeyTests(DpkgRoot):
         self.assertEqual(fields["ExecStart"], ["/usr/bin/xrdp-keygen xrdp auto", "/bin/chown root:xrdp /etc/xrdp/rsakeys.ini",
                                                "/bin/chmod 0640 /etc/xrdp/rsakeys.ini",
                                                "/usr/bin/python3 -B /usr/lib/spectranox-os/package_settings.py --note-key /"])
-        self.assertEqual(fields["WantedBy"], ["multi-user.target"])
+        self.assertEqual(fields["WantedBy"], ["xrdp.service"])
         self.assertNotRegex(fields["Description"][0], r"(?i)kali|offsec|backtrack")
 
     def test_the_certificate_unit_runs_xrdps_own_certificate_step_before_xrdp(self):
@@ -899,15 +899,36 @@ class XrdpKeyTests(DpkgRoot):
         self.assertEqual(fields["ConditionPathExists"], ["!/etc/xrdp/cert.pem"], "a link to nothing counts as none")
         self.assertEqual(fields["ConditionFileIsExecutable"], ["/usr/sbin/xrdp", "/usr/sbin/make-ssl-cert"])
         self.assertEqual(fields["Before"], ["xrdp.service"])
+        self.assertEqual(fields["After"], ["live-config.service"])       # a live start has just made one
         self.assertEqual(fields["Type"], ["oneshot"])
         self.assertEqual(fields["ExecStart"], [
-            "/usr/sbin/make-ssl-cert generate-default-snakeoil",
+            # only when there is none: the database reads it too, and a machine image ships without it
+            "/bin/sh -c 'test -s /etc/ssl/private/ssl-cert-snakeoil.key || exec /usr/sbin/make-ssl-cert generate-default-snakeoil'",
             "/bin/ln -sf /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/xrdp/cert.pem",
             "/bin/ln -sf /etc/ssl/private/ssl-cert-snakeoil.key /etc/xrdp/key.pem"])
         self.assertEqual(fields["WantedBy"], ["multi-user.target"])
         self.assertNotRegex(fields["Description"][0], r"(?i)kali|offsec|backtrack")
         self.assertEqual(tuple(arg for line in fields["ExecStart"][1:] for arg in line.split()[2:3]),
                          package_settings.SNAKEOIL, "the links point where the image's links pointed")
+
+    def test_links_of_earlier_images_are_set_right(self):
+        """Run 36 and earlier made the key at every start (2.6 s of a one-processor start, for a service
+        that is off); run 38 made the certificate only with remote desktop, which left a machine image's
+        database without one. Both old links are taken away, and the check names them."""
+        self.assertEqual(self.settle().returncode, 0)
+        sysd = self.root / "etc/systemd/system"
+        for folder, name in (("multi-user.target.wants", "spectranox-xrdp-key.service"),
+                             ("xrdp.service.wants", "spectranox-xrdp-certificate.service")):
+            (sysd / folder).mkdir(parents=True, exist_ok=True)
+            os.symlink("../" + name, sysd / folder / name)
+        self.assertEqual(len(self.check()), 2)
+        self.assertEqual(self.settle().returncode, 0)
+        self.assertEqual(self.check(), [])
+        self.assertFalse(os.path.lexists(sysd / "multi-user.target.wants/spectranox-xrdp-key.service"))
+        self.assertFalse(os.path.lexists(sysd / "xrdp.service.wants/spectranox-xrdp-certificate.service"))
+        self.assertEqual(os.readlink(sysd / "xrdp.service.wants/spectranox-xrdp-key.service"), "../spectranox-xrdp-key.service")
+        self.assertEqual(os.readlink(sysd / "multi-user.target.wants/spectranox-xrdp-certificate.service"),
+                         "../spectranox-xrdp-certificate.service")
 
     def test_the_check_names_a_missing_certificate_unit(self):
         self.assertEqual(self.settle().returncode, 0)
@@ -1095,7 +1116,7 @@ class UnitFileTests(unittest.TestCase):
         for unit, text in units.items():
             write(root / unit.lstrip("/"), text)
         for prog in ("usr/bin/xrdp-keygen", "bin/chown", "bin/chmod", "usr/bin/python3", "usr/sbin/make-ssl-cert",
-                     "bin/ln", "usr/sbin/xrdp"):                                   # what the units run
+                     "bin/ln", "bin/sh", "usr/sbin/xrdp"):                                   # what the units run
             write(root / prog, "#!/bin/sh\n", 0o755)
         res = subprocess.run(["systemd-analyze", "verify", f"--root={root}", *units], capture_output=True, text=True,
                              timeout=120, env=dict(os.environ, SYSTEMD_LOG_LEVEL="notice", LC_ALL="C"))

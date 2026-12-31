@@ -178,7 +178,7 @@ chmod +x "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox-rag"
 sed 's/\r$//' /workspace/llm/spectranox-cli.py > "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox"
 chmod +x "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox"
 mkdir -p "$VARIANT_DIR/includes.chroot/usr/local/lib/spectranox"
-for pyf in desktop_planner.py spectranox_defaults.py spectranox_banner_art.py spectranox_customization.py spectranox_os_actions.py spectranox_kali_tools.py spectranox_macros.py spectranox-defense.py spectranox_engage_state.py spectranox_tor_identity.py spectranox_opsec_switch.py spectranox_owasp.py spectranox-studio.py generate-spectranox-dataset.py train-spectranox-security-ai.py build-spectranox-model.py; do
+for pyf in desktop_planner.py spectranox_defaults.py spectranox_banner_art.py spectranox_customization.py spectranox_os_actions.py spectranox_kali_tools.py spectranox_macros.py spectranox-defense.py spectranox_engage_state.py spectranox_tor_identity.py spectranox_opsec_switch.py spectranox_astrarex.py spectranox_owasp.py spectranox-studio.py generate-spectranox-dataset.py train-spectranox-security-ai.py build-spectranox-model.py; do
   sed 's/\r$//' "/workspace/llm/${pyf}" > "$VARIANT_DIR/includes.chroot/usr/local/lib/spectranox/${pyf}"
 done
 # The defensive knowledge base (MITRE ATT&CK + CAPEC) that the defense_lookup tool reads.
@@ -187,6 +187,10 @@ sed 's/\r$//' /workspace/llm/defense-knowledge/defense-knowledge.json > "$VARIAN
 # The `spectranox-macro` command runs a saved or preset automation (also how a scheduled job runs one).
 chmod +x "$VARIANT_DIR/includes.chroot/usr/local/lib/spectranox/spectranox_macros.py"
 ln -sf /usr/local/lib/spectranox/spectranox_macros.py "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox-macro"
+# `spectranox-defense "<attack>"` answers how to defend against it (the tool list names this command;
+# until 2026-12-30 only the AI could reach it, the command itself was not there).
+[[ -f "$VARIANT_DIR/includes.chroot/usr/local/lib/spectranox/spectranox-defense.py" ]] && chmod +x "$VARIANT_DIR/includes.chroot/usr/local/lib/spectranox/spectranox-defense.py"
+ln -sf /usr/local/lib/spectranox/spectranox-defense.py "$VARIANT_DIR/includes.chroot/usr/local/bin/spectranox-defense"
 # The extra tool collection: its engine and its list beside the other libraries. Nothing of
 # the collection itself is installed; a tool comes in only when the user asks and confirms.
 for part in spectranox_blackarch.py blackarch-pack.json; do
@@ -279,6 +283,14 @@ cat >> "$PRESEED_FILE" <<EOF
 d-i netcfg/get_hostname string ${OS_HOSTNAME}
 d-i netcfg/hostname string ${OS_HOSTNAME}
 EOF
+# Two more answers (2026-12-31, both from real installations that stopped): the installer does
+# not set up the network (debrand_iso.py NETWORK_SETUP_NOTE says why), and before its disk step
+# it says so when the largest disk is too small (debrand_iso.py puts the program there).
+cat >> "$PRESEED_FILE" <<'EOF'
+
+d-i netcfg/enable boolean false
+d-i partman/early_command string /usr/lib/spectranox/disk-size-check
+EOF
 
 # Copy hooks and ensure LF line endings + executable bits
 for hook in /workspace/live-build/overlay/hooks/live/*; do
@@ -296,6 +308,9 @@ if [[ -f "${ARTIFACTS_DIR}/spectranox-redevil" ]]; then
   chmod +x "$VARIANT_DIR/includes.chroot/opt/spectranox-staging/spectranox-redevil"
   echo "  -> Staged Spectranox Redevil binary for ISO inclusion."
 fi
+
+# AstraREx (staged by stage-astrarex.sh): only files, so it goes straight into the system; says so when nothing is staged.
+bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-astrarex.sh) "$VARIANT_DIR/includes.chroot" "${ARTIFACTS_DIR}/astrarex"
 
 # Optional: Stage local Ollama models into ISO if explicitly enabled
 if [[ "$BUNDLE_OLLAMA_MODELS" == "true" && -d /models/models ]]; then

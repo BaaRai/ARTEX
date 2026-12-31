@@ -44,9 +44,14 @@ mkdir -p "${SQ}/usr/local/lib/spectranox/defense-knowledge"
 sed 's/\r$//' /workspace/llm/defense-knowledge/defense-knowledge.json > "${SQ}/usr/local/lib/spectranox/defense-knowledge/defense-knowledge.json"
 chmod 0755 "${SQ}/usr/local/lib/spectranox/spectranox_macros.py"
 ln -sf /usr/local/lib/spectranox/spectranox_macros.py "${SQ}/usr/local/bin/spectranox-macro"
+# `spectranox-defense "<attack>"` answers how to defend against it (the tool list names this command;
+# until 2026-12-30 only the AI could reach it, the command itself was not there).
+[[ -f "${SQ}/usr/local/lib/spectranox/spectranox-defense.py" ]] && chmod 0755 "${SQ}/usr/local/lib/spectranox/spectranox-defense.py"
+ln -sf /usr/local/lib/spectranox/spectranox-defense.py "${SQ}/usr/local/bin/spectranox-defense"
 sed 's/\r$//' /workspace/llm/spectranox_tor_identity.py > "${SQ}/usr/local/lib/spectranox/spectranox_tor_identity.py"
 sed 's/\r$//' /workspace/llm/spectranox_opsec_switch.py > "${SQ}/usr/local/lib/spectranox/spectranox_opsec_switch.py"
 sed 's/\r$//' /workspace/llm/spectranox_blackarch.py > "${SQ}/usr/local/lib/spectranox/spectranox_blackarch.py"
+sed 's/\r$//' /workspace/llm/spectranox_astrarex.py > "${SQ}/usr/local/lib/spectranox/spectranox_astrarex.py"
 sed 's/\r$//' /workspace/llm/blackarch-pack.json > "${SQ}/usr/local/lib/spectranox/blackarch-pack.json"
 sed 's/\r$//' /workspace/llm/spectranox-studio.py > "${SQ}/usr/local/lib/spectranox/spectranox-studio.py"
 sed 's/\r$//' /workspace/llm/generate-spectranox-dataset.py > "${SQ}/usr/local/lib/spectranox/generate-spectranox-dataset.py"
@@ -77,6 +82,7 @@ bash /workspace/live-build/scripts/apply-desktop-branding.sh \
 bash /workspace/live-build/scripts/apply-default-desktop-layout.sh "$SQ"
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-home-ui.sh) "$SQ" /workspace/live-build/home-ui
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-redevil.sh) "$SQ" "${REDEVIL_BIN:-/build/artifacts/spectranox-redevil}"
+bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-astrarex.sh) "$SQ" "${ASTRAREX_SRC:-/build/artifacts/astrarex}"
 # The `protocol` superuser command (lockdown / doomsday) + its boot re-enforcer,
 # udev hook and root terminal. Before guard-root.sh so it is in the signed manifest.
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-doomsday.sh) "$SQ" /workspace/llm /workspace/live-build

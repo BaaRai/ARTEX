@@ -122,22 +122,12 @@ FWDIR="$WORK/main/usr/lib/firmware"
 
 # Trim non-boot heavy GPU/SmartNIC/SAN firmware TOGETHER WITH their kernel modules.
 # Keep i915, amdgpu, radeon, VM DRM drivers, cryptsetup/dm-crypt, Plymouth splash, and storage/1GbE.
-rm -rf \
-  "$KDRV/drivers/gpu/drm/nouveau"           "$FWDIR/nvidia" \
-  "$KDRV/drivers/gpu/drm/xe"                "$FWDIR/xe" \
-  "$KDRV/drivers/net/ethernet/netronome"    "$FWDIR/netronome" \
-  "$KDRV/drivers/net/ethernet/cavium"       "$FWDIR/liquidio" \
-  "$KDRV/drivers/net/ethernet/chelsio"      "$KDRV/drivers/scsi/csiostor" "$FWDIR/cxgb4" \
-  "$KDRV/drivers/net/ethernet/qlogic"       "$KDRV/drivers/scsi/qla2xxx" "$KDRV/drivers/scsi/qedf" "$KDRV/drivers/scsi/qedi" "$FWDIR/qed" \
-  "$KDRV/drivers/net/ethernet/broadcom/bnx2x" "$FWDIR/bnx2x" \
-  "$KDRV/drivers/net/ethernet/myricom" \
-  "$KDRV/drivers/net/ethernet/brocade"      "$KDRV/drivers/scsi/bfa" \
-  "$KDRV/drivers/net/ethernet/mellanox"     "$KDRV/drivers/infiniband" "$FWDIR/mellanox" \
-  "$KDRV/sound"
-rm -f \
-  "$FWDIR"/phanfw.bin "$FWDIR"/ql2*.bin \
-  "$FWDIR"/myri10ge*.dat \
-  "$FWDIR"/ct2fw-*.bin "$FWDIR"/ctfw-*.bin "$FWDIR"/cbfw-*.bin
+TRIM_SRC="${SCRIPTS_DIR}/light-initrd-trim.sh"
+[[ -f "$TRIM_SRC" ]] || TRIM_SRC="/workspace/live-build/scripts/light-initrd-trim.sh"
+[[ -f "$TRIM_SRC" ]] || { echo "ERROR: light-initrd-trim.sh (the list of what a light initramfs leaves out) not found" >&2; exit 1; }
+# shellcheck source=light-initrd-trim.sh
+source <(sed 's/\r$//' "$TRIM_SRC")
+spectranox_light_trim "$KDRV" "$FWDIR"
 
 # Verify kept graphics, crypto, splash, and live-boot components before depmod
 for kept_dir in \
