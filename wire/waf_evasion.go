@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 
+	"github.com/Autumn-27/artex/egress"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
 )
@@ -67,6 +70,44 @@ var DefaultWAFVariants = []string{
 	WAFHPPBodyBlockedFirst,
 }
 
+// Access-control variant names: a proxy in front of an application can refuse a
+// path or a client that the application itself serves.
+const (
+	ACLOriginalURL       = "acl_x_original_url"
+	ACLRewriteURL        = "acl_x_rewrite_url"
+	ACLForwardedFor      = "acl_x_forwarded_for"
+	ACLCustomIPAuth      = "acl_x_custom_ip_authorization"
+	ACLRealIP            = "acl_x_real_ip"
+	ACLPathDotSegment    = "acl_path_dot_segment"
+	ACLPathParameter     = "acl_path_dotdot_parameter"
+	ACLPathDoubleSlash   = "acl_path_double_slash"
+	ACLPathTrailingSlash = "acl_path_trailing_slash"
+	ACLPathJSONSuffix    = "acl_path_json_suffix"
+)
+
+// ACLVariants is the compile order of the access-control variants, which follow
+// DefaultWAFVariants. They have a list of their own because the RawHTTP schema
+// names every entry of DefaultWAFVariants and goes out with each worker request.
+var ACLVariants = []string{
+	ACLOriginalURL,
+	ACLRewriteURL,
+	ACLForwardedFor,
+	ACLCustomIPAuth,
+	ACLRealIP,
+	ACLPathDotSegment,
+	ACLPathParameter,
+	ACLPathDoubleSlash,
+	ACLPathTrailingSlash,
+	ACLPathJSONSuffix,
+}
+
+// Categories of the access-control variants.
+const (
+	aclRewrite = "acl_rewrite" // the path travels in a header
+	aclClient  = "acl_client"  // the client claims a loopback address
+	aclPath    = "acl_path"    // another spelling of the path
+)
+
 // WAFDifferentialRequest describes one bounded differential probe. The benign
 // baseline is expected to pass the WAF and the blocked probe is expected to be
 // rejected with 403/406. Variants are compiled from BlockedProbe while keeping
@@ -90,7 +131,8 @@ type WAFCompiledVariant struct {
 }
 
 // WAFVariantResult is the comparison of one variant's response against the
-// benign baseline and the blocked-probe signatures.
+// benign baseline and the blocked-probe signatures. See wafCrossed for
+// BypassCandidate.
 type WAFVariantResult struct {
 	Variant         string         `json:"variant"`
 	Category        string         `json:"category,omitempty"`
@@ -109,7 +151,8 @@ type WAFVariantResult struct {
 }
 
 // WAFDifferentialResult holds the two calibration responses, every variant
-// result, and the explicit list of variants that crossed the WAF.
+// result, and the explicit list of variants that crossed the WAF. Aborted is
+// send_check or bot_checkpoint when the remaining variants were not sent.
 type WAFDifferentialResult struct {
 	BenignBaseline   RawHTTPResult      `json:"-"`
 	BlockedProbe     RawHTTPResult      `json:"-"`
@@ -132,8 +175,8 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 	if len(req.BenignBaseline.RawWire) > 0 || len(req.BlockedProbe.RawWire) > 0 {
 		return nil, errors.New("waf_differential benign_baseline and blocked_probe must use structured method/headers/body, not raw_wire")
 	}
-	if len(req.Variants) > len(DefaultWAFVariants) {
-		return nil, fmt.Errorf("waf_differential variants count %d exceeds maximum %d", len(req.Variants), len(DefaultWAFVariants))
+	if len(req.Variants) > MaxWAFVariants {
+		return nil, fmt.Errorf("waf_differential variants count %d exceeds maximum %d", len(req.Variants), MaxWAFVariants)
 	}
 	benignTI, _, err := parseRequestURL(req.BenignBaseline.URL)
 	if err != nil {
@@ -162,7 +205,7 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 	bodyKind := classifyWAFBody(ct, probeBody)
 	hadFraming := len(probeBody) > 0 || wafHasHeader(headers, "Content-Length") || wafHasHeader(headers, "Transfer-Encoding")
 
-	compiled := make([]WAFCompiledVariant, 0, len(DefaultWAFVariants))
+	compiled := make([]WAFCompiledVariant, 0, MaxWAFVariants)
 	seenWire := map[string]bool{}
 	add := func(name, category string, variant RawHTTPRequest) error {
 		variant.SendCheck = nil
@@ -401,6 +444,10 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 		}
 	}
 
+	if err := compileACLVariants(probe, req.BenignBaseline.URL, headers, hadFraming, add); err != nil {
+		return nil, err
+	}
+
 	if len(req.Variants) > 0 {
 		byName := map[string]WAFCompiledVariant{}
 		for _, c := range compiled {
@@ -408,6 +455,9 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 		}
 		known := map[string]bool{}
 		for _, name := range DefaultWAFVariants {
+			known[name] = true
+		}
+		for _, name := range ACLVariants {
 			known[name] = true
 		}
 		selected := make([]WAFCompiledVariant, 0, len(req.Variants))
@@ -436,6 +486,88 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 		return nil, fmt.Errorf("waf_differential compiled %d variants, exceeding maximum %d", len(compiled), MaxWAFVariants)
 	}
 	return compiled, nil
+}
+
+// compileACLVariants adds the forms of a refused request that an application can
+// still serve when the refusal comes from an access rule in front of it. Method,
+// body and the other headers stay those of the probe.
+func compileACLVariants(probe RawHTTPRequest, benignURL string, headers []Header, hadFraming bool, add func(name, category string, variant RawHTTPRequest) error) error {
+	u, err := url.Parse(strings.TrimSpace(probe.URL))
+	if err != nil {
+		return err
+	}
+	compile := func(name, category, rawURL, header, value string) error {
+		h := setWAFFraming(headers, len(probe.Body), false, hadFraming)
+		if header != "" {
+			h = replaceWAFHeader(h, header, value)
+		}
+		v := probe
+		v.URL, v.Headers = rawURL, h
+		v.Body = append([]byte(nil), probe.Body...)
+		return add(name, category, v)
+	}
+
+	// The request line names the page that passes and the header the refused one,
+	// so this says something only when the two are different pages.
+	notRoot := strings.Trim(u.EscapedPath(), "/") != ""
+	if notRoot && !wafSamePath(probe.URL, benignURL) {
+		for _, v := range [][2]string{{ACLOriginalURL, "X-Original-URL"}, {ACLRewriteURL, "X-Rewrite-URL"}} {
+			if err := compile(v[0], aclRewrite, benignURL, v[1], u.RequestURI()); err != nil {
+				return err
+			}
+		}
+	}
+
+	const loopback = "127.0.0.1"
+	for _, v := range [][2]string{{ACLForwardedFor, "X-Forwarded-For"}, {ACLCustomIPAuth, "X-Custom-IP-Authorization"}, {ACLRealIP, "X-Real-IP"}} {
+		if sent, _ := wafHeaderValue(headers, v[1]); strings.TrimSpace(sent) == loopback {
+			continue // the probe itself was refused with it
+		}
+		if err := compile(v[0], aclClient, probe.URL, v[1], loopback); err != nil {
+			return err
+		}
+	}
+
+	if !notRoot {
+		return nil
+	}
+	full := u.EscapedPath()
+	bare := strings.TrimRight(full, "/")
+	cut := strings.LastIndexByte(bare, '/') + 1
+	parent, leaf := full[:cut], full[cut:]
+	// The segment that ..; leaves is entered again, so that the variant still
+	// names the refused resource and not one beside its directory.
+	again := strings.TrimPrefix(parent[strings.LastIndexByte(strings.TrimRight(parent, "/"), '/')+1:], "/")
+	paths := [][2]string{
+		{ACLPathDotSegment, "/%2e" + full},
+		{ACLPathParameter, parent + "..;/" + again + leaf},
+		{ACLPathDoubleSlash, "/" + full},
+	}
+	if bare == full {
+		paths = append(paths, [2]string{ACLPathTrailingSlash, full + "/"})
+	}
+	if !strings.HasSuffix(strings.ToLower(bare), ".json") {
+		paths = append(paths, [2]string{ACLPathJSONSuffix, bare + ".json"})
+	}
+	for _, v := range paths {
+		rawURL := u.Scheme + "://" + u.Host + v[1]
+		if u.RawQuery != "" {
+			rawURL += "?" + u.RawQuery
+		}
+		if err := compile(v[0], aclPath, rawURL, "", ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wafSamePath reports whether two URLs name the same host and path, however the
+// path is written.
+func wafSamePath(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	return errA == nil && errB == nil && strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
+		path.Clean("/"+ua.Path) == path.Clean("/"+ub.Path)
 }
 
 type wafBodyKind int
@@ -988,6 +1120,65 @@ func wafResponseSignatureOf(r RawHTTPResult) wafResponseSignature {
 	}
 }
 
+// wafCrossed reports whether an answer shows that a variant got past what refused
+// the probe. The status has to be one of success: a 401, 404, 415, 429 or 5xx
+// differs from the refusal without showing the application's answer. The same
+// goes for a bot check, for the block page under another status, for a redirect
+// back to the refused URL and, when the variant asks for another page than the
+// baseline, for the baseline page: the header was ignored, or every unknown path
+// gets that page.
+func wafCrossed(req WAFDifferentialRequest, c WAFCompiledVariant, baseline, blocked, res RawHTTPResult) bool {
+	if res.StatusCode < 200 || res.StatusCode > 399 || wafResponseSignatureOf(res) == wafResponseSignatureOf(blocked) {
+		return false
+	}
+	if _, bot := wafBotCheckpoint(res); bot || wafTurnstile(res) && !wafTurnstile(baseline) {
+		return false
+	}
+	if body := bytes.TrimSpace(wireBodyForShape(res)); len(body) > 0 && bytes.Equal(body, bytes.TrimSpace(wireBodyForShape(blocked))) {
+		return false
+	}
+	if location, ok := wafHeaderValue(res.Headers, "Location"); ok && res.StatusCode >= 300 {
+		if u, err := url.Parse(c.Request.URL); err == nil {
+			if to, err := u.Parse(strings.TrimSpace(location)); err == nil && wafSamePath(to.String(), req.BlockedProbe.URL) {
+				return false
+			}
+		}
+	}
+	if (c.Category == aclRewrite || c.Category == aclPath) && !wafSamePath(req.BenignBaseline.URL, req.BlockedProbe.URL) {
+		benign, got := wafResponseSignatureOf(baseline), wafResponseSignatureOf(res)
+		return got.status != benign.status || got.skeleton != benign.skeleton
+	}
+	return true
+}
+
+// wafBotCheckpoint reports a bot check that answered instead of the application.
+// Its headers count under any status: AWS WAF sends a challenge with 202 and a
+// CAPTCHA with 405.
+func wafBotCheckpoint(r RawHTTPResult) (egress.BotCheckpoint, bool) {
+	h := http.Header{}
+	for _, x := range r.Headers {
+		h.Add(strings.TrimSpace(x.Name), x.Value)
+	}
+	if c, ok := egress.DetectBotCheckpoint(http.StatusForbidden, h, ""); ok {
+		return c, true
+	}
+	if strings.EqualFold(strings.TrimSpace(h.Get("X-Amzn-Waf-Action")), "captcha") {
+		return egress.BotCheckpoint{Provider: "aws-waf", Reason: "x-amzn-waf-action"}, true
+	}
+	return egress.DetectBotCheckpoint(r.StatusCode, h, string(wireBodyForShape(r)))
+}
+
+// wafTurnstile reports a page that holds a Cloudflare Turnstile check.
+func wafTurnstile(r RawHTTPResult) bool {
+	body := wireBodyForShape(r)
+	for _, mark := range []string{"challenges.cloudflare.com/turnstile", "cf-turnstile", "_cf_chl_opt"} {
+		if bytes.Contains(body, []byte(mark)) {
+			return true
+		}
+	}
+	return false
+}
+
 func ensureWAFFraming(req RawHTTPRequest) RawHTTPRequest {
 	if len(req.Body) == 0 || len(req.RawWire) > 0 {
 		return req
@@ -1002,7 +1193,8 @@ func ensureWAFFraming(req RawHTTPRequest) RawHTTPRequest {
 // WAFDifferential sends the benign baseline, the blocked probe, then the
 // compiled variants on fresh connections, comparing each response signature
 // against both calibration responses. It returns partial calibration/variant
-// results with any error so callers can record every completed exchange.
+// results with any error so callers can record every completed exchange. A bot
+// check ends the run: it asks for a browser, not for another variant.
 func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialContext) (WAFDifferentialResult, error) {
 	compiled, err := CompileWAFDifferential(req)
 	if err != nil {
@@ -1040,6 +1232,10 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 		}
 		return out, err
 	}
+	if c, bot := wafBotCheckpoint(baseline); bot {
+		out.Aborted = "bot_checkpoint"
+		return out, c
+	}
 	blocked, err := sendOne(req.BlockedProbe)
 	out.BlockedProbe = blocked
 	if err != nil {
@@ -1050,6 +1246,10 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 			out.Aborted = "send_check"
 		}
 		return out, err
+	}
+	if c, bot := wafBotCheckpoint(blocked); bot {
+		out.Aborted = "bot_checkpoint"
+		return out, c
 	}
 	if blocked.StatusCode != 403 && blocked.StatusCode != 406 {
 		return out, fmt.Errorf("waf_differential blocked_probe returned status %d, expected 403 or 406", blocked.StatusCode)
@@ -1087,7 +1287,7 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 			vr.HeaderFP = got.headerFP
 			vr.MatchesBlocked = got.String() == blockedSig.String()
 			vr.MatchesBenign = got.String() == benignSig.String()
-			vr.BypassCandidate = !vr.MatchesBlocked && res.StatusCode != 403 && res.StatusCode != 406
+			vr.BypassCandidate = wafCrossed(req, c, baseline, blocked, res)
 		}
 		out.Variants = append(out.Variants, vr)
 		if vr.BypassCandidate {
@@ -1096,6 +1296,10 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 		if leaseLost {
 			out.Aborted = "send_check"
 			return out, errors.New("waf_differential aborted after send_check failure: " + vr.Error)
+		}
+		if check, bot := wafBotCheckpoint(res); bot {
+			out.Aborted = "bot_checkpoint"
+			return out, check
 		}
 	}
 	return out, nil
