@@ -72,6 +72,8 @@ services:
       # The panel stays off egress-net, where every task proxy and any
       # container an operator attaches would reach :8787 and :8788.
       - capture-net
+      # Where the optional artex-vpn is reached. Internal, and empty without it.
+      - vpn-net
     environment:
       # Parts, not a pasted URL. PostgresDSN percent-encodes the password, so a
       # value with / ? % @ : or a space still connects. ARTEX_PG_DSN, when set,
@@ -225,6 +227,9 @@ services:
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      # Shared secret of the panel, the runner and artex-vpn. Empty = no VPN.
+      ARTEX_VPN_TOKEN: ${ARTEX_VPN_TOKEN:-}
+      ARTEX_VPN_SOCKS_ADDR: ${ARTEX_VPN_SOCKS_ADDR:-artex-vpn:1080}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -324,11 +329,62 @@ services:
       # targets directly).
       ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-artex:8788}
       ARTEX_CAPTURE_NET: ${ARTEX_CAPTURE_NET:-capture-net}
+      # Shared secret of the panel, the runner and artex-vpn. Empty = no VPN.
+      ARTEX_VPN_TOKEN: ${ARTEX_VPN_TOKEN:-}
+      ARTEX_VPN_SOCKS_ADDR: ${ARTEX_VPN_SOCKS_ADDR:-artex-vpn:1080}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
+    restart: unless-stopped
+
+  # Optional VPN for the traffic of all tasks. It runs only with
+  # `--profile vpn` and needs ARTEX_VPN_TOKEN in .env; it refuses to start
+  # without. One WireGuard or OpenVPN tunnel, offered to the panel and the task
+  # egress proxies as SOCKS5 on :1080, with a control API on :8790. Both need the
+  # token and neither is published. Its firewall drops what is not in the tunnel.
+  artex-vpn:
+    build:
+      context: .
+      dockerfile: Dockerfile.vpn
+    image: artex-vpn:local
+    profiles: ["vpn"]
+    # The only service with NET_ADMIN and the TUN device. SO_BINDTODEVICE without
+    # NET_RAW needs Linux 5.7 or later.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    read_only: true
+    tmpfs:
+      # The VPN file is written here for OpenVPN to read, so never to a disk.
+      - /run/artex-vpn:mode=0700
+    sysctls:
+      # IPv6 inside the tunnel. Without it IPv6 targets are blocked.
+      net.ipv6.conf.all.disable_ipv6: "0"
+      # Loose: strict filtering drops the answers that come out of the tunnel.
+      net.ipv4.conf.all.rp_filter: "2"
+    networks:
+      # The way to the VPN server, and where the task egress proxies are.
+      - egress-net
+      # The panel, which stays off egress-net.
+      - vpn-net
+    environment:
+      ARTEX_VPN_TOKEN: ${ARTEX_VPN_TOKEN:-}
+    healthcheck:
+      # Asks for /v1/status. Healthy whether or not a VPN is connected.
+      test: ["CMD", "artex-vpn", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # It takes up to 10 seconds to remove the tunnel.
+    stop_grace_period: 15s
     logging: *default-logging
     restart: unless-stopped
 
@@ -355,6 +411,8 @@ networks:
   capture-net:
     name: ${ARTEX_CAPTURE_NET:-capture-net}
     driver: bridge
+    internal: true
+  vpn-net:
     internal: true
 
 volumes:

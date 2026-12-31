@@ -16,6 +16,9 @@ The `--profile build-only` build is required: `artex-worker` and `artex-egress-p
 build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
 skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
+With the built-in VPN (`ARTEX_VPN_TOKEN` set) build and start `artex-vpn` too: see
+[Updating](vpn.md#updating) in `vpn.md`.
+
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
 token printed to the server's startup console (stderr). Compose collects this
 stream for the command above. The persisted application log only records that

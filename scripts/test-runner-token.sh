@@ -156,5 +156,26 @@ else
   bad_case "install.sh and update.sh treat the token identically"
 fi
 
+# artex-vpn is built and started only for those who use it, and in both scripts.
+for script in install.sh update.sh; do
+  unset -f vpn_service
+  eval "$(sed -n '/^vpn_service(){/,/^}/p' "$script")"
+  problems=""
+  for line in '' '# ARTEX_VPN_TOKEN=' 'ARTEX_VPN_TOKEN=' 'ARTEX_VPN_TOKEN=""' 'ARTEX_VPN_TOKEN= # off'; do
+    printf '%s\n' "$line" > "$work/.env"
+    [ -z "$(cd "$work" && vpn_service)" ] || problems="$problems, on for '$line'"
+  done
+  for line in ARTEX_VPN_TOKEN=0123456789abcdef 'ARTEX_VPN_TOKEN="0123456789abcdef"'; do
+    printf '%s\n' "$line" > "$work/.env"
+    [ "$(cd "$work" && vpn_service)" = artex-vpn ] || problems="$problems, off for '$line'"
+  done
+  rm "$work/.env"
+  [ -z "$(cd "$work" && vpn_service 2>&1)" ] || problems="$problems, not silent without .env"
+  for verb in build 'up -d'; do
+    grep -Eq "^ .*COMPOSE_CMD\[@\]\}\" $verb .*\"\\\$vpn\"" "$script" || problems="$problems, '$verb' leaves it out"
+  done
+  if [ -z "$problems" ]; then ok_case "$script: artex-vpn"; else bad_case "$script: artex-vpn:${problems#,}"; fi
+done
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

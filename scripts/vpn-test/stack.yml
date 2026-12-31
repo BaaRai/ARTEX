@@ -1,0 +1,137 @@
+# Laid over the repository's docker-compose.yml by scripts/test-vpn.sh stack: the
+# services of the product as they are, with other names and networks, and a small
+# internet around them.
+#
+#   artex ----------- default ----+
+#                                 router -- inet -- internet, vpn1, vpn2
+#   artex-vpn, task               |
+#   egress proxies -- egress-net -+
+#
+# "router" is the user's own connection: whatever leaves "default" or "egress-net"
+# passes it and arrives with its address, INET.250, the real address of the user.
+# "inet" is an internal network, so nothing gets out of the test.
+#
+# Every service gets an image of its own name, so that no local image of the user
+# is replaced. No port is published.
+x-peer: &peer
+  image: ${STACK_IMAGE}-peer
+  init: true
+
+services:
+  postgres:
+    restart: "no"
+
+  artex:
+    image: ${STACK_IMAGE}-artex
+    build: !reset null
+    ports: !reset []
+    dns: "${INET}.53"
+    restart: "no" # a crash must show
+
+  artex-runner:
+    image: ${STACK_IMAGE}-runner
+    build: !reset null
+    restart: "no"
+
+  artex-vpn:
+    image: ${STACK_IMAGE}-vpn
+    build: !reset null
+    dns: "${INET}.53"
+    restart: "no"
+    depends_on: [router]
+
+  # Never started by Compose; the runner starts them by the names in the script.
+  artex-worker:
+    image: ${STACK_IMAGE}-worker
+  artex-egress-proxy:
+    image: ${STACK_IMAGE}-egress-proxy
+
+  router:
+    <<: *peer
+    command: ["sh", "/test/router.sh"]
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    environment: &addresses
+      INET: ${INET}
+      HOME4: ${HOME4}
+      EGRESS4: ${EGRESS4}
+    networks:
+      default:
+        ipv4_address: ${HOME4}.250
+      egress-net:
+        ipv4_address: ${EGRESS4}.250
+      inet:
+        ipv4_address: ${INET}.250
+
+  # Targets, a model endpoint, a webhook receiver and the DNS server that the
+  # user's machine asks, each on an address of its own.
+  internet:
+    <<: *peer
+    command: ["sh", "/test/internet.sh"]
+    cap_add: [NET_ADMIN]
+    environment: *addresses
+    networks:
+      inet:
+        ipv4_address: ${INET}.53
+
+  vpn1: &server
+    <<: *peer
+    command: ["sh", "/test/server.sh", "wireguard"]
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun"]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    environment:
+      VPN_NAME: vpn1.outside.test
+      INSIDE_NAMES: --local=/test/ --address=/lab.test/${INET}.80 --address=/llm.test/${INET}.90 --address=/hook.test/${INET}.91
+    volumes: ["keys1:/keys"]
+    networks:
+      inet:
+        ipv4_address: ${INET}.11
+
+  vpn2:
+    <<: *server
+    command: ["sh", "/test/server.sh", "openvpn"]
+    environment:
+      VPN_NAME: vpn2.outside.test
+      INSIDE_NAMES: --local=/test/ --address=/lab.test/${INET}.80 --address=/llm.test/${INET}.90 --address=/hook.test/${INET}.91
+    volumes: ["keys2:/keys"]
+    networks:
+      inet:
+        ipv4_address: ${INET}.12
+
+  # The browser of the user: speaks to the API of the panel.
+  operator:
+    <<: *peer
+    command: ["sleep", "infinity"]
+    volumes: ["keys1:/keys1:ro", "keys2:/keys2:ro"]
+    networks: [default]
+
+networks:
+  # The gateway of both is the router: it takes the address that Docker would
+  # otherwise give to the bridge.
+  default:
+    driver_opts: &routed
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${HOME4}.0/24
+          gateway: ${HOME4}.1
+  egress-net:
+    driver_opts: *routed
+    ipam:
+      config:
+        - subnet: ${EGRESS4}.0/24
+          gateway: ${EGRESS4}.1
+  inet:
+    internal: true
+    driver_opts: *routed
+    ipam:
+      config:
+        - subnet: ${INET}.0/24
+          gateway: ${INET}.1
+
+volumes:
+  keys1:
+  keys2:

@@ -73,6 +73,13 @@ ensure_runner_token(){
   ok "ARTEX_RUNNER_TOKEN generated"
 }
 
+# vpn_service names artex-vpn when .env turns the built-in VPN on. The service is
+# in the vpn profile: only when it is named does Compose build or start it, and
+# an old one next to a new panel may not understand it.
+vpn_service(){
+  if grep -Eq "^ARTEX_VPN_TOKEN=[\"']?[^[:space:]\"'#]" .env 2>/dev/null; then echo artex-vpn; fi
+}
+
 # json_str prints $1 as a JSON string literal: backslash, double quote and the
 # control characters read -r can return are escaped.
 json_str(){
@@ -376,10 +383,13 @@ install_docker(){
   persist_docker_sock
   use_desktop_overlay_on_windows
   info "building the panel and the sandbox images from this checkout..."
-  "${COMPOSE_CMD[@]}" build artex artex-runner
+  local vpn
+  vpn="$(vpn_service)"
+  "${COMPOSE_CMD[@]}" build artex artex-runner ${vpn:+"$vpn"}
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
   info "starting..."
   "${COMPOSE_CMD[@]}" up -d
+  if [ -n "$vpn" ]; then "${COMPOSE_CMD[@]}" up -d "$vpn"; fi
   ok "started → http://localhost:8787"
   info "view logs: ${COMPOSE_CMD[*]} logs -f artex"
 }

@@ -658,6 +658,11 @@ and remains visible until the next sample replaces it.
 
 ### Upstream proxy for task egress
 
+To send all tasks through a WireGuard or OpenVPN file instead, with a kill switch, see
+[vpn.md](vpn.md). The two exclude each other: a VPN cannot be connected while
+`ARTEX_EGRESS_UPSTREAM_PROXY` is set. On the VPN the egress proxy of each task uses `artex-vpn` as its
+upstream, as described below, and also resolves the names of targets through it.
+
 `ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP, HTTPS, or SOCKS5
 proxy. When it is set, the egress proxy of every task opens its connections to
 targets through it, recorded ones included, so that they come from the address
