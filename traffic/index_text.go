@@ -73,6 +73,34 @@ var skipElements = map[string]bool{
 	"object":   true,
 }
 
+// clipToMaxIndexBody bounds one body's contribution to the full-text index after
+// extraction, so a page whose markup is large but whose text is small keeps all
+// of its text.
+func clipToMaxIndexBody(text string) string {
+	if len(text) <= maxIndexBody {
+		return text
+	}
+	return string(clipBytes([]byte(text), maxIndexBody))
+}
+
+// opensTag reports whether body, which starts with '<', begins an HTML tag. A
+// tag starts with a letter (or '!', '?' for a doctype or processing
+// instruction) or with '/' for a closing tag. Anything else — "< b", "< 3",
+// "<3" — is literal text, and a page full of comparisons must keep its words.
+func opensTag(body []byte) bool {
+	if len(body) < 2 || body[0] != '<' {
+		return false
+	}
+	c := body[1]
+	switch {
+	case c == '/' || c == '!' || c == '?':
+		return true
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		return true
+	}
+	return false
+}
+
 // visibleText strips markup, comments and the content of skipElements, then
 // collapses whitespace. It is deliberately a small scanner rather than an HTML
 // parser: the input is untrusted bytes of any size, and a malformed document
@@ -144,6 +172,15 @@ func visibleText(body []byte) string {
 					continue
 				}
 				i = len(body) // unterminated comment: nothing after it is text
+				continue
+			}
+			// A '<' that does not open a tag is literal text, not markup: "a < b"
+			// and "if x < 3" are ordinary page content, and treating the rest of
+			// the document as a tag name lost every word after it. A tag opens
+			// only with a name, a closing slash, or a comment/doctype marker.
+			if !opensTag(body[i:]) {
+				writeRune('<')
+				i++
 				continue
 			}
 			inTag = true

@@ -147,3 +147,61 @@ func TestIndexTextForShrinksTypicalPage(t *testing.T) {
 		t.Errorf("the visible text was lost: %q", got)
 	}
 }
+
+// A '<' that does not open a tag is literal text. Before this, "a < b" kept only
+// "a" and everything after it was read as a tag name, which lost the rest of the
+// page from the index.
+func TestIndexTextForKeepsTextAfterALiteralLessThan(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{"comparison", `<p>a < b y c</p>`, []string{"a", "<", "b y c"}},
+		{"numeric comparison", `<p>if x < 3 then fin</p>`, []string{"if x", "<", "3 then fin"}},
+		{"no closing bracket", `<div>texto con < sin cerrar`, []string{"texto con", "<", "sin cerrar"}},
+		{"adjacent", `<p>1<2</p>`, []string{"1", "<", "2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := indexTextFor([]byte(tc.body), "text/html")
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("lost %q from %q: got %q", want, tc.body, got)
+				}
+			}
+		})
+	}
+}
+
+// Real tags must still be stripped: the literal-'<' fix must not turn markup
+// into indexed text.
+func TestIndexTextForStillStripsRealTags(t *testing.T) {
+	body := `<div class="x"><b>negrita</b> y <script>var z = 1</script>texto</div>`
+	got := indexTextFor([]byte(body), "text/html")
+	for _, unwanted := range []string{"class=", "<b>", "var z", "<div"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("markup survived as text: %q in %q", unwanted, got)
+		}
+	}
+	for _, want := range []string{"negrita", "texto"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lost %q: got %q", want, got)
+		}
+	}
+}
+
+func TestOpensTag(t *testing.T) {
+	yes := []string{"<div", "<a", "<p>", "</p>", "<!doctype", "<?xml"}
+	no := []string{"< ", "<3", "<", "< b", "<\n"}
+	for _, s := range yes {
+		if !opensTag([]byte(s)) {
+			t.Errorf("opensTag(%q) = false, want true", s)
+		}
+	}
+	for _, s := range no {
+		if opensTag([]byte(s)) {
+			t.Errorf("opensTag(%q) = true, want false", s)
+		}
+	}
+}

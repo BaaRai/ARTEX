@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 )
 
@@ -139,15 +140,13 @@ LIMIT ?`, lastRowID, pageSize)
 			// and silently drop the rest of the page.
 			reqBody := t.bodyForReindex(r.reqBody, r.reqBlob)
 			respBody := t.bodyForReindex(r.respBody, r.respBlob)
-			// The request side keeps its own text: an uploaded file or a form is
-			// what an operator searches for, and it is rarely markup.
-			idx := strings.Join([]string{
-				r.url,
-				r.reqHead,
-				indexTextFor(reqBody, contentTypeFromHead(r.reqHead)),
-				r.respHead,
-				indexTextFor(respBody, contentTypeFromHead(r.respHead)),
-			}, "\n")
+			// Decode before extracting: a captured body can be gzip or br, and
+			// indexing the compressed bytes finds nothing. Then clip each side
+			// independently, so a large response does not use up the request's
+			// allowance or the other way round.
+			reqIndex := reindexBodyText(reqBody, r.reqHead)
+			respIndex := reindexBodyText(respBody, r.respHead)
+			idx := strings.Join([]string{r.url, r.reqHead, reqIndex, r.respHead, respIndex}, "\n")
 			// Only replace a row when the rebuilt text still carries something the
 			// old index matched. A database can hold index rows whose bodies are
 			// gone (pruned archives, hand-built fixtures); rewriting those with an
@@ -165,7 +164,7 @@ LIMIT ?`, lastRowID, pageSize)
 			}
 			if _, err := tx.ExecContext(ctx,
 				`INSERT OR REPLACE INTO ex_fts(rowid,content) VALUES(?,?)`,
-				r.rowid, string(clipBytes([]byte(idx), maxIndexBody))); err != nil {
+				r.rowid, idx); err != nil {
 				tx.Rollback() //nolint:errcheck // the caller reports the real error
 				return total, fmt.Errorf("rewrite index row: %w", err)
 			}
@@ -224,6 +223,46 @@ func (t *Traffic) bodyForReindex(inline []byte, blob sql.NullString) []byte {
 		return inline
 	}
 	return data
+}
+
+// reindexBodyText turns a stored body into the text the index should hold: the
+// same extraction capture uses, applied after decoding any content encoding and
+// clipped on its own so each side gets the full allowance.
+func reindexBodyText(body []byte, head string) string {
+	if len(body) == 0 {
+		return ""
+	}
+	header := headerFromBlock(head)
+	ct := header.Get("Content-Type")
+	// A captured body may be gzip, deflate, br or zstd. Decode first: the
+	// compressed bytes carry NULs and would be classified as binary, so checking
+	// isBinaryBody before decoding would skip every encoded body.
+	if decoded, ok := indexBody(header, body); ok {
+		if isBinaryBody(ct, []byte(decoded)) {
+			return ""
+		}
+		return clipToMaxIndexBody(indexTextFor([]byte(decoded), ct))
+	}
+	if isBinaryBody(ct, body) {
+		return ""
+	}
+	return clipToMaxIndexBody(indexTextFor(body, ct))
+}
+
+// headerFromBlock rebuilds an http.Header from a stored header block. Only the
+// fields the index needs survive, which is why this does not try to be a full
+// HTTP parser.
+func headerFromBlock(head string) http.Header {
+	h := http.Header{}
+	for _, line := range strings.Split(head, "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		name, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		h.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+	}
+	return h
 }
 
 // contentTypeFromHead pulls Content-Type out of a stored header block. The

@@ -570,19 +570,24 @@ func (t *Traffic) archiveIndex(body storedBody, header http.Header) (string, err
 		return archiveIndexBlob(f, header)
 	}
 	text := ""
-	if !isBinaryBody(header.Get("Content-Type"), raw) {
-		text = string(clipBytes(raw, maxIndexBody))
+	ct := header.Get("Content-Type")
+	if !isBinaryBody(ct, raw) {
+		// Same extraction as capture and migration: a restored page must be
+		// indexed by its visible text, or a search behaves differently depending
+		// on whether the exchange was recorded live or restored from an archive.
+		text = indexTextFor(raw, ct)
 	}
 	if decoded, ok := indexBody(header, raw); ok {
-		text = decoded
+		text = indexTextFor([]byte(decoded), ct)
 	}
-	return text, nil
+	return clipToMaxIndexBody(text), nil
 }
 
 func archiveIndexBlob(blob io.ReadSeeker, header http.Header) (string, error) {
+	ct := header.Get("Content-Type")
 	if archiveIndexDecodes(header) {
 		if decoded, ok := indexBodyReader(header, io.LimitReader(blob, int64(maxIndexCompressedInput))); ok {
-			return decoded, nil
+			return clipToMaxIndexBody(indexTextFor([]byte(decoded), ct)), nil
 		}
 		if _, err := blob.Seek(0, io.SeekStart); err != nil {
 			return "", err
@@ -593,10 +598,10 @@ func archiveIndexBlob(blob io.ReadSeeker, header http.Header) (string, error) {
 		return "", err
 	}
 	text := ""
-	if !isBinaryBody(header.Get("Content-Type"), raw) {
-		text = string(raw)
+	if !isBinaryBody(ct, raw) {
+		text = indexTextFor(raw, ct)
 	}
-	return text, nil
+	return clipToMaxIndexBody(text), nil
 }
 
 func archiveIndexDecodes(header http.Header) bool {

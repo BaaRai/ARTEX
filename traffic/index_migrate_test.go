@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"fmt"
@@ -276,5 +278,68 @@ func TestRowHasIndexTextReportsErrors(t *testing.T) {
 	}
 	if indexed {
 		t.Error("a failed query reported an existing index entry")
+	}
+}
+
+// A captured body can be gzip: indexing the compressed bytes would index noise.
+// The migration must decode first, as capture does.
+func TestVisibleTextMigrationDecodesCompressedBodies(t *testing.T) {
+	tr, dir := openTraffic(t)
+	if tr.ftsq == nil {
+		t.Skip("no full-text index in this build")
+	}
+	ctx := context.Background()
+	conn, err := tr.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write([]byte(`<html><body><p>aguja-comprimida-zzz</p></body></html>`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := conn.ExecContext(ctx, `INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES('gz-1',1700000000,'gz.example','GET','/x','http://gz.example/x',200,'text/html',0,?, '')`, buf.Len()); err != nil {
+		t.Fatal(err)
+	}
+	// The stored head is a real header block: the line separator is a newline,
+	// and the encoding lives in it. A fixture that writes the escape sequence
+	// literally produces a head no header scan can read.
+	respHead := "HTTP/1.1 200 OK\nContent-Type: text/html\nContent-Encoding: gzip\n"
+	if _, err := conn.ExecContext(ctx, `INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body)
+VALUES('gz-1','GET /x HTTP/1.1','',?,?)`, respHead, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM index_meta`); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	tr.Close()
+
+	reopened, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	if got := secFTSRowsMatching(t, reopened, "aguja-comprimida-zzz"); got != 1 {
+		t.Errorf("a gzip body was not decoded before indexing: %d rows", got)
+	}
+}
+
+// Each side gets its own allowance: a large response must not consume the
+// request's share of the index.
+func TestReindexBodyTextClipsEachSideIndependently(t *testing.T) {
+	big := strings.Repeat("respuesta ", maxIndexBody/9)
+	got := reindexBodyText([]byte(big), "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n")
+	if len(got) > maxIndexBody {
+		t.Errorf("clipped text is %d bytes, the limit is %d", len(got), maxIndexBody)
+	}
+	if got == "" {
+		t.Error("a large text body produced no index text")
 	}
 }
