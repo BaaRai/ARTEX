@@ -41,7 +41,7 @@ func (s *Server) pgToolStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"stats": stats})
 }
 
-// commandTaskFilter parses the ?task= exploration id. Absent or unparsable → nil
+// commandTaskFilter parses the ?task= task id. Absent or unparsable → nil
 // (no filter), matching the list endpoint's long-standing lenient behaviour.
 func commandTaskFilter(v string) *int64 {
 	if v == "" {

@@ -11,6 +11,7 @@ import (
 type CommandRecord struct {
 	ID        int64     `json:"id"`
 	ExpID     int64     `json:"exploration_id"`
+	TaskID    int64     `json:"task_id"` // 0 when the exploration has no task
 	Worker    string    `json:"worker"`
 	Tool      string    `json:"tool"`
 	Command   string    `json:"command"`
@@ -55,14 +56,14 @@ func toolPairJoin(from, to, toKind, fromKind, normal, replayed string) string {
 // commandFilter builds the WHERE clause shared by the tool-execution list and
 // its per-tool tally, so the summary always describes exactly the rows the table
 // pages through. Returns the clause, its args, and the next placeholder index.
-func commandFilter(expID *int64, q string) (string, []any, int) {
+func commandFilter(taskID *int64, q string) (string, []any, int) {
 	where := `WHERE u.kind = 'tool_use'`
 	args := []any{}
 	argN := 1
 
-	if expID != nil {
-		where += fmt.Sprintf(` AND u.exploration_id = $%d`, argN)
-		args = append(args, *expID)
+	if taskID != nil {
+		where += fmt.Sprintf(` AND u.exploration_id = (SELECT exploration_id FROM tasks WHERE id = $%d)`, argN)
+		args = append(args, *taskID)
 		argN++
 	}
 	if q != "" {
@@ -83,8 +84,8 @@ type ToolStat struct {
 // ToolStats counts executions grouped by tool under the same filters
 // ListCommands takes. Unpaginated on purpose: the tally describes the whole
 // filtered set, not the page currently on screen.
-func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
-	where, args, _ := commandFilter(expID, q)
+func (d *DB) ToolStats(taskID *int64, q string) ([]ToolStat, error) {
+	where, args, _ := commandFilter(taskID, q)
 
 	rows, err := d.Query(`
 SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
@@ -113,7 +114,7 @@ ORDER BY total DESC, tool ASC`, args...)
 // ListCommands returns tool executions (tool_use + paired tool_result) across all
 // explorations, with optional filtering and pagination. Covers every tool, not
 // just Bash; q matches the tool name or its input.
-func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandRecord, int, error) {
+func (d *DB) ListCommands(taskID *int64, q string, page, size int) ([]CommandRecord, int, error) {
 	if size <= 0 {
 		size = 50
 	}
@@ -122,7 +123,7 @@ func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandReco
 	}
 	offset := page * size
 
-	where, args, argN := commandFilter(expID, q)
+	where, args, argN := commandFilter(taskID, q)
 
 	// count
 	var total int
@@ -133,9 +134,10 @@ func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandReco
 
 	// data query: join tool_use with its tool_result
 	dataQ := `
-SELECT u.id, u.exploration_id, COALESCE(u.worker,''), COALESCE(u.tool,''), COALESCE(u.detail,''),
+SELECT u.id, u.exploration_id, COALESCE(t.id,0), COALESCE(u.worker,''), COALESCE(u.tool,''), COALESCE(u.detail,''),
        COALESCE(r.detail,''), COALESCE(r.is_error, false), u.created_at
 FROM activity u
+LEFT JOIN tasks t ON t.exploration_id = u.exploration_id
 LEFT ` + ToolResultJoin + `
 ` + where + `
 ORDER BY u.id DESC
@@ -151,7 +153,7 @@ LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1)
 	out := []CommandRecord{}
 	for rows.Next() {
 		var c CommandRecord
-		if err := rows.Scan(&c.ID, &c.ExpID, &c.Worker, &c.Tool, &c.Command, &c.Output, &c.IsError, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ExpID, &c.TaskID, &c.Worker, &c.Tool, &c.Command, &c.Output, &c.IsError, &c.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, c)

@@ -1759,6 +1759,7 @@ export interface ConvTokenSummary {
 export interface CommandRecord {
   id: number;
   exploration_id: number;
+  task_id: number; // 0 when the exploration has no task
   worker: string;
   tool: string;
   command: string; // raw tool input (JSON)

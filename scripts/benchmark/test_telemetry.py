@@ -236,7 +236,7 @@ def _full_api_routes(task_id: str = "42", exp_id: int = 900) -> dict[str, object
                 },
             ],
         },
-        f"/api/commands/stats?task={exp_id}": {
+        f"/api/commands/stats?task={task_id}": {
             "stats": [
                 {"tool": "http_request", "total": 45, "errors": 3},
                 {"tool": "bash", "total": 25, "errors": 1},
