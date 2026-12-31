@@ -1,4 +1,10 @@
-import { HISTORY_LINES_MAX, initialLogsPageState, LIVE_LINES_MAX, logsPageReducer } from "./logs-page.reducer.ts";
+import {
+  HISTORY_LINES_MAX,
+  initialLogsPageState,
+  LIVE_LINES_MAX,
+  logRowKey,
+  logsPageReducer,
+} from "./logs-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -188,4 +194,24 @@ test("older history does not repeat a shown line that has no ID yet", () => {
     s.lines.map((l) => l.db_id),
     [7, 8, 9],
   );
+});
+
+test("saved lines with the same time and text stay separate lines", () => {
+  const twin = (seq, extra) => line(seq, { ts: "2026-12-25T10:00:01Z", text: "retrying", ...extra });
+  const ids = (s) => s.lines.map((l) => l.db_id);
+  const both = [twin(99, { db_id: 101 }), twin(100, { db_id: 102 })];
+
+  const one = reduce([live(...both)]);
+  assert.deepEqual(ids(one), [101, 102]);
+  // A reconnect replays the same rows, saved or not yet.
+  assert.deepEqual(ids(reduce([live(...both), live(twin(101))], one)), [101, 102]);
+  // The rows need separate keys on the page.
+  assert.equal(new Set(one.lines.map(logRowKey)).size, 2);
+
+  // Only one of them can be the line that was on screen without an ID.
+  assert.deepEqual(ids(reduce([live(twin(101)), live(...both)])), [101, 102]);
+  assert.deepEqual(ids(reduce([live(twin(101), ...both)])), [101, 102]);
+
+  const older = reduce([live(twin(100, { db_id: 103 })), { type: "olderLoaded", items: both, hasMore: false }]);
+  assert.deepEqual(ids(older), [101, 102, 103]);
 });
