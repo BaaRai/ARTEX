@@ -5,6 +5,7 @@ import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, TrashIcon } from "lucide-react";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,11 +41,6 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
   React.useEffect(() => {
     if (credentials.dataUpdatedAt) dispatch({ type: "errorCleared" });
   }, [credentials.dataUpdatedAt]);
-  React.useEffect(() => {
-    if (credentials.error && credentials.errorUpdatedAt) {
-      dispatch({ type: "failed", error: credentials.error.message });
-    }
-  }, [credentials.error, credentials.errorUpdatedAt]);
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.taskCredentials(taskId) });
 
   const addCredential = useMutation({
@@ -93,8 +89,13 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {error ? <p className="text-destructive text-sm">{error}</p> : null}
+        {credentials.isError && (
+          <ReadErrorNotice error={credentials.error} onRetry={() => void credentials.refetch()} />
+        )}
         {items === null ? (
-          <Skeleton className="h-24 w-full" />
+          credentials.isError ? null : (
+            <Skeleton className="h-24 w-full" />
+          )
         ) : items.length === 0 && credentials.isError ? null : items.length === 0 ? (
           <Empty>
             <EmptyHeader>

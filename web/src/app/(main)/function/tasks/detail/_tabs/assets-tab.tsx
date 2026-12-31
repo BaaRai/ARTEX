@@ -41,7 +41,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
 import { POLL, refreshQueries } from "@/lib/query/client";
@@ -413,7 +413,8 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     !(refreshing && (listQuery.isFetching || countsQuery.isFetching)) && !listQuery.isPending && !countsQuery.isPending;
   const loading = listQuery.isFetching || countsQuery.isFetching;
 
-  const loadError = (dsl ? null : listQuery.error) ?? countsQuery.error;
+  const dslRejected = !!dsl && listQuery.error instanceof ApiError && listQuery.error.status === 400;
+  const loadError = (dslRejected ? null : listQuery.error) ?? countsQuery.error;
   const retryAssets = React.useCallback(async () => {
     await Promise.all([listQuery.refetch(), countsQuery.refetch()]);
   }, [listQuery.refetch, countsQuery.refetch]);
@@ -426,7 +427,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   }, [loadError, retryAssets]);
   React.useEffect(() => () => void toast.dismiss(ASSETS_TOAST), []);
   const listFailure =
-    !dsl && listQuery.isError && rows.length === 0 ? (
+    !dslRejected && listQuery.isError && rows.length === 0 ? (
       <ReadErrorNotice error={listQuery.error} onRetry={() => void retryAssets()} />
     ) : null;
 

@@ -307,12 +307,12 @@ function AssetSheet({
   const Icon = meta?.icon;
   const raw = node ? JSON.stringify(node, null, 2) : "";
   const assetId = node?.asset_id ?? 0;
-  const refs =
-    useQuery({
-      queryKey: queryKeys.taskAssetRefs(taskId, assetId),
-      queryFn: () => api.taskAssetRefs(taskId, assetId),
-      enabled: !!assetId,
-    }).data ?? null;
+  const refsQuery = useQuery({
+    queryKey: queryKeys.taskAssetRefs(taskId, assetId),
+    queryFn: () => api.taskAssetRefs(taskId, assetId),
+    enabled: !!assetId,
+  });
+  const refs = refsQuery.data ?? null;
   return (
     <Sheet open={node !== null} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-md">
@@ -363,6 +363,9 @@ function AssetSheet({
                     {node.asset_id ? <span className="font-mono text-xs">{node.asset_id}</span> : undefined}
                   </DetailRow>
                 </section>
+                {refsQuery.isError && (
+                  <ReadErrorNotice error={refsQuery.error} onRetry={() => void refsQuery.refetch()} />
+                )}
                 {refs && (refs.intents.length > 0 || refs.facts.length > 0 || refs.findings.length > 0) && (
                   <section className="flex flex-col gap-3 border-t pt-3">
                     <RefList title={t("Related intents")} items={refs.intents} />

@@ -191,12 +191,15 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const poll = { refetchInterval: 3000, ...POLL };
   const taskQuery = useQuery({ queryKey: queryKeys.task(taskId), queryFn: () => api.task(taskId), ...poll });
   const stats = useQuery({ queryKey: queryKeys.stats(taskId), queryFn: () => api.stats(taskId), ...poll }).data ?? null;
-  const intents =
-    useQuery({ queryKey: queryKeys.intents(taskId), queryFn: () => api.intents(taskId), ...poll }).data ?? NO_INTENTS;
+  const intentsQuery = useQuery({ queryKey: queryKeys.intents(taskId), queryFn: () => api.intents(taskId), ...poll });
+  const intents = intentsQuery.data ?? NO_INTENTS;
   const intentsSeen = useReadState(queryKeys.intents(taskId), { silent: true }).seen;
-  const findings =
-    useQuery({ queryKey: queryKeys.findings(taskId), queryFn: () => api.findings(taskId), ...poll }).data ??
-    NO_FINDINGS;
+  const findingsQuery = useQuery({
+    queryKey: queryKeys.findings(taskId),
+    queryFn: () => api.findings(taskId),
+    ...poll,
+  });
+  const findings = findingsQuery.data ?? NO_FINDINGS;
   const activeTask = stats?.active_task;
   let task = taskQuery.data ?? null;
   if (task && activeTask) {
@@ -229,13 +232,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   }).seen;
   const frontier = coverage?.frontier ?? fallbackFrontier ?? null;
   const frontierSeen = coverage?.frontier ? coverageSeen : fallbackSeen;
-  const modelTokens =
-    useQuery({
-      queryKey: queryKeys.tokensByModel(taskId),
-      queryFn: () => api.tokensByModel(taskId),
-      select: (resp) => resp.models,
-      ...poll,
-    }).data ?? [];
+  const tokensQuery = useQuery({
+    queryKey: queryKeys.tokensByModel(taskId),
+    queryFn: () => api.tokensByModel(taskId),
+    select: (resp) => resp.models,
+    ...poll,
+  });
+  const modelTokens = tokensQuery.data ?? [];
   const pendingRemovals = usePendingVariables<Removal>(REMOVAL_KEY);
   const withoutPending = <T extends { id: string | number }>(list: Removal["list"], rows: T[]) =>
     pendingRemovals.length === 0
@@ -427,6 +430,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const open = intents.filter((i) => i.state === "open");
   const blocked = intents.filter((i) => i.state === "blocked");
   const taskFindings = findings.filter((f) => f.task_id === taskId);
+  const intentCount = (list: TaskNode[]) => (intentsQuery.data ? list.length : "—");
+  const findingCount = findingsQuery.data ? taskFindings.length : "—";
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   const frontierPct = frontier ? frontierProgressPct(frontier) : null;
   const waive = useMutation({
@@ -1027,6 +1032,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          {tokensQuery.isError && (
+            <ReadErrorNotice error={tokensQuery.error} onRetry={() => void tokensQuery.refetch()} />
+          )}
           {modelTokens.length > 0 ? (
             <>
               {/* Totals overview */}
@@ -1083,9 +1091,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               </div>
             </>
           ) : (
-            <p className="text-muted-foreground text-sm">
-              {t("No LLM usage yet (the task has made no calls, or records are still being written).")}
-            </p>
+            tokensQuery.data && (
+              <p className="text-muted-foreground text-sm">
+                {t("No LLM usage yet (the task has made no calls, or records are still being written).")}
+              </p>
+            )
           )}
         </CardContent>
       </Card>
@@ -1262,13 +1272,18 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
+            {intentsQuery.isError && (
+              <ReadErrorNotice error={intentsQuery.error} onRetry={() => void intentsQuery.refetch()} />
+            )}
             {running.slice(0, 6).map((i) => (
               <div key={i.id} className="flex items-center gap-2 text-sm">
                 <StatusBadge domain="intent" value={i.state} />
                 <span className="min-w-0 flex-1 truncate">{i.payload}</span>
               </div>
             ))}
-            {running.length === 0 && <p className="text-sm text-muted-foreground">{t("No running intents")}</p>}
+            {intentsQuery.data && running.length === 0 && (
+              <p className="text-sm text-muted-foreground">{t("No running intents")}</p>
+            )}
           </CardContent>
         </Card>
 
@@ -1280,19 +1295,19 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-3 text-sm">
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{taskFindings.length}</div>
+              <div className="text-2xl font-semibold tabular-nums text-red-600">{findingCount}</div>
               <div className="text-xs text-muted-foreground">{t("Confirmed vulnerabilities")}</div>
             </div>
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-blue-600">{running.length}</div>
+              <div className="text-2xl font-semibold tabular-nums text-blue-600">{intentCount(running)}</div>
               <div className="text-xs text-muted-foreground">{t("Running")}</div>
             </div>
             <div>
-              <div className="text-2xl font-semibold tabular-nums">{open.length}</div>
+              <div className="text-2xl font-semibold tabular-nums">{intentCount(open)}</div>
               <div className="text-xs text-muted-foreground">{t("frontier open")}</div>
             </div>
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{blocked.length}</div>
+              <div className="text-2xl font-semibold tabular-nums text-red-600">{intentCount(blocked)}</div>
               <div className="text-xs text-muted-foreground">{t("Blocked intents")}</div>
             </div>
           </CardContent>
@@ -1305,13 +1320,18 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
+            {findingsQuery.isError && (
+              <ReadErrorNotice error={findingsQuery.error} onRetry={() => void findingsQuery.refetch()} />
+            )}
             {taskFindings.slice(0, 6).map((f) => (
               <div key={f.id} className="flex items-center gap-2 text-sm">
                 <StatusBadge domain="severity" value={f.severity} dot />
                 <span className="min-w-0 flex-1 truncate">{f.summary}</span>
               </div>
             ))}
-            {taskFindings.length === 0 && <p className="text-sm text-muted-foreground">{t("No findings yet")}</p>}
+            {findingsQuery.data && taskFindings.length === 0 && (
+              <p className="text-sm text-muted-foreground">{t("No findings yet")}</p>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -1367,11 +1387,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
       {/* Stat cards */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
-        <StatCard label={t("Open intents")} value={open.length} icon={ShieldCheckIcon} sub={t("frontier open")} />
-        <StatCard label={t("Confirmed findings")} value={taskFindings.length} icon={BugIcon} sub={t("this task")} />
+        <StatCard label={t("Open intents")} value={intentCount(open)} icon={ShieldCheckIcon} sub={t("frontier open")} />
+        <StatCard label={t("Confirmed findings")} value={findingCount} icon={BugIcon} sub={t("this task")} />
         <StatCard
           label={t("Total intents")}
-          value={intents.length}
+          value={intentCount(intents)}
           icon={AlertTriangleIcon}
           sub={t("all intents of this task")}
         />
