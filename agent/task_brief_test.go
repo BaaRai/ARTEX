@@ -307,6 +307,16 @@ func TestIntentLooksMutating(t *testing.T) {
 		{"Do not submit forms or create accounts", false},
 		{"Do not POST https://edge.lab.local/cart (read-only GETs only)", false},
 		{"Do not POST https://edge.lab.local/cart\nGET /docs only", false},
+		{"Read-only only; do not touch write methods.", false},
+		{"READ-ONLY (GET only - no PUT/POST/DELETE; host has an active lease held by #10192, so do not mutate)", false},
+		{"with read-only GETs only (no PUT/DELETE/POST)", false},
+		{"GET /docs; no PUT/POST/DELETE requests to /admin", false},
+		{"GET /docs (no POST/PUT/DELETE methods)", false},
+		{"Read-only GETs, no PUT/POST/DELETE or PATCH", false},
+		{"Without touching POST/PUT/DELETE", false},
+		{"avoid PUT/POST/DELETE methods on https://edge.lab.local/docs", false},
+		{"without PUT/POST/DELETE writes to /x", false},
+		{"read-only GET, skip PUT/POST/DELETE endpoints", false},
 
 		{"Test POST/PUT/DELETE on /api/s3", true},
 		{"Read-only where possible; test POST /cart", true},
@@ -341,6 +351,8 @@ func TestIntentLooksMutating(t *testing.T) {
 		{"Avoid any upload filter by using PUT /shell.php", true},
 		{"Avoid the upload filter with a second extension", true},
 		{"Skip POST body checks by sending JSON to /cart", true},
+		{"Skip POST endpoint validation by sending JSON to https://edge.lab.local/cart", true},
+		{"Skip POST endpoint checks on /cart", true},
 		{"Do not wait for the lease to POST /cart", true},
 		{"Do not omit the POST to /cart", true},
 		{"Do not POST /cart more than once", true},
@@ -356,6 +368,18 @@ func TestIntentLooksMutating(t *testing.T) {
 		{"Do not delete user 7, disable it", true},
 		{"Impossible to verify without a POST to /cart", true},
 		{"The step is incomplete without a DELETE on /api/users/7", true},
+		{"No PUT/POST/DELETE has been tested yet, test them", true},
+		{"No PUT/POST/DELETE has been tested, test them", true},
+		{"No POST/PUT/DELETE requests to /import were attempted, attempt them", true},
+		{"Do not touch write methods until baseline is ready", true},
+		{"Do not touch write methods (until baseline is ready)", true},
+		{"Do not touch write methods, add a new admin", true},
+		{"GET only (no PUT/POST/DELETE) until baseline is ready", true},
+		{"Found no POST/PUT/DELETE requests; test /import", true},
+		{"Never touched POST route /api/import", true},
+		{"No POST attempts so far on https://edge.lab.local/import; test it", true},
+		{"Until baseline is ready, no POST/PUT/DELETE requests to https://edge.lab.local/api", true},
+		{"Until baseline is ready, do not touch write methods on https://edge.lab.local/api", true},
 	} {
 		if got := intentLooksMutating(c.summary); got != c.want {
 			t.Errorf("intentLooksMutating(%q) = %v, want %v", c.summary, got, c.want)
@@ -370,10 +394,23 @@ func TestActiveLeaseLetsNegatedMutationThrough(t *testing.T) {
 		t.Fatal("failed to acquire the lease")
 	}
 	ts := &ToolSet{taskID: 121, statefulGuard: g}
-	if err := ts.checkActiveLeaseForNewIntent(intentItem{Summary: readOnlyLeaseSummary}); err != nil {
-		t.Errorf("a read-only intent was refused: %v", err)
+	for _, summary := range []string{
+		readOnlyLeaseSummary,
+		"Map https://edge.lab.local/docs. Read-only only; do not touch write methods.",
+		"Inspect https://edge.lab.local/api READ-ONLY (GET only - no PUT/POST/DELETE; host has an active lease held by #10192, so do not mutate)",
+		"Enumerate https://edge.lab.local/items with read-only GETs only (no PUT/DELETE/POST)",
+	} {
+		if err := ts.checkActiveLeaseForNewIntent(intentItem{Summary: summary}); err != nil {
+			t.Errorf("a read-only intent %q was refused: %v", summary, err)
+		}
 	}
-	if err := ts.checkActiveLeaseForNewIntent(intentItem{Summary: readOnlyLeaseSummary + " Then POST /team once."}); err == nil {
-		t.Error("an intent that also asks for a POST passed")
+	for _, summary := range []string{
+		readOnlyLeaseSummary + " Then POST /team once.",
+		"No PUT/POST/DELETE has been tested yet on https://edge.lab.local/api, test them",
+		"Do not touch write methods on https://edge.lab.local/api until baseline is ready",
+	} {
+		if err := ts.checkActiveLeaseForNewIntent(intentItem{Summary: summary}); err == nil {
+			t.Errorf("a mutating intent %q passed", summary)
+		}
 	}
 }
