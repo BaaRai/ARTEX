@@ -378,6 +378,12 @@ install_docker(){
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
+  # The task-scoped MCP images named by mcp/mcp-profiles.json are not compose
+  # services: the runner starts one container of each on demand, so they are built
+  # here like the worker and the proxy. The runtime base comes first.
+  docker build -f Dockerfile.mcp-rea --target runtime -t artex-mcp-runtime:local .
+  docker build -f mcp/Dockerfile --target osv-intel -t artex-mcp-osv:local .
+  docker build -f mcp/Dockerfile --target passive-recon -t artex-mcp-recon:local .
   info "starting..."
   "${COMPOSE_CMD[@]}" up -d
   ok "started → http://localhost:8787"

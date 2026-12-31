@@ -51,6 +51,9 @@ type cveLookupClient struct {
 	ttl         time.Duration
 	now         func() time.Time
 	policyAware bool
+	// nvdSearchURL overrides the NVD endpoint cve_search queries. Empty means
+	// the vulnfeed default. Tests point it at an httptest server.
+	nvdSearchURL string
 
 	mu    sync.Mutex
 	cache map[string]cveLookupEntry
@@ -83,7 +86,7 @@ func newCVELookupClient(client *http.Client, baseURL string, maxBytes int64, ttl
 	}
 }
 
-func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert string) (*http.Client, func(), error) {
+func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert, label string) (*http.Client, func(), error) {
 	if !c.policyAware {
 		return c.httpClient, func() {}, nil
 	}
@@ -116,7 +119,7 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
 	_, scoped := intercept.TargetScopeFromContext(ctx)
-	dial := intercept.PinnedDialer("cve_lookup", scoped)
+	dial := intercept.PinnedDialer(label, scoped)
 	if SandboxRequired() {
 		policyFn := func(callCtx context.Context) *sandbox.EgressPolicy {
 			if _, ok := SandboxRunInfoFromContext(callCtx); ok {
@@ -128,7 +131,7 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 			transport.Proxy = func(request *http.Request) (*url.URL, error) {
 				policy := policyFn(request.Context())
 				if policy == nil {
-					return nil, errors.New("sandbox cve_lookup blocked: missing task egress policy")
+					return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", label)
 				}
 				reqPort := 80
 				if strings.EqualFold(request.URL.Scheme, "https") {
@@ -138,16 +141,16 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 					if p, perr := strconv.Atoi(ps); perr == nil && p > 0 && p <= 65535 {
 						reqPort = p
 					} else {
-						return nil, fmt.Errorf("sandbox cve_lookup blocked: invalid port %q", ps)
+						return nil, fmt.Errorf("sandbox %s blocked: invalid port %q", label, ps)
 					}
 				}
 				if _, err := policy.ResolveAndCheckPort(request.Context(), request.URL.Hostname(), reqPort); err != nil {
-					return nil, fmt.Errorf("sandbox cve_lookup blocked: %w", err)
+					return nil, fmt.Errorf("sandbox %s blocked: %w", label, err)
 				}
 				return proxyFor(request)
 			}
 		}
-		baseDial := sandboxScopeDialContextDynamicScoped("cve_lookup", policyFn, SandboxProxyHop(proxy), scoped, dial)
+		baseDial := sandboxScopeDialContextDynamicScoped(label, policyFn, SandboxProxyHop(proxy), scoped, dial)
 		dial = func(callCtx context.Context, network, addr string) (net.Conn, error) {
 			return baseDial(inheritSandboxRunInfo(callCtx, ctx), network, addr)
 		}
@@ -236,7 +239,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 	if proxy != "" && caCert != "" && !SandboxRequired() {
 		proxy = RecordingProxyTaskURLFor(proxy, recordingProxyTaskID(ctx, nil), false)
 	}
-	requestClient, closeTransport, err := c.requestClient(requestCtx, proxy, caCert)
+	requestClient, closeTransport, err := c.requestClient(requestCtx, proxy, caCert, "cve_lookup")
 	if err != nil {
 		return "", err
 	}
@@ -332,7 +335,7 @@ func cveLookupTool(client *cveLookupClient) actool.CoreTool {
 
 const (
 	legacyCVELookupDescription = "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. The upstream HTTP request has a five-second timeout after task target and sandbox authorization checks; approval waits use their task policy bounds. Outbound access follows the task's target and network policies. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected."
-	cveLookupDescription       = legacyCVELookupDescription + " This tool fetches one exact CVE ID only; for keyword or product CVE searches on NVD, use NVD REST API 2.0 (https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=..., not the retired v1.0 API)."
+	cveLookupDescription       = legacyCVELookupDescription + " This tool fetches one exact CVE ID only; for a product or version search when no id is known, use cve_search, which queries NVD REST API 2.0 (https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=..., not the retired v1.0 API)."
 )
 
 func cveLookupToolVia(client *cveLookupClient, proxy, caCert string) actool.CoreTool {

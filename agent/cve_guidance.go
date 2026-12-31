@@ -4,7 +4,7 @@ import "strings"
 
 const (
 	cveResearchGuidanceHeader = "**CVE research policy**:"
-	cveResearchGuidanceBody   = cveResearchGuidanceHeader + " When you already have an exact CVE ID (e.g. CVE-2025-1234), prefer the built-in cve_lookup tool (CISA Vulnrichment) when available. When querying NVD directly (e.g. searching by product/version keyword), use NVD REST API 2.0 (https://services.nvd.nist.gov/rest/json/cves/2.0 with keywordSearch=..., e.g. ?keywordSearch=Apache+2.4.49) — never the retired cves/1.0 endpoint or v1 keyword parameter (which return HTTP 403/404). Under sandbox egress policy, do not loop on proxy 403 denials to services.nvd.nist.gov — check or request access via network_access (when available) or pivot to direct target verification."
+	cveResearchGuidanceBody   = cveResearchGuidanceHeader + " When you already have an exact CVE ID (e.g. CVE-2025-1234), prefer the built-in cve_lookup tool (CISA Vulnrichment) when available. When you have a product or version but no id, prefer the built-in cve_search tool, which queries NVD REST API 2.0 by keyword. Querying NVD directly (https://services.nvd.nist.gov/rest/json/cves/2.0 with keywordSearch=..., e.g. ?keywordSearch=Apache+2.4.49) is the fallback for agents cve_search is not bound to, never the retired cves/1.0 endpoint or v1 keyword parameter (which return HTTP 403/404). Under sandbox egress policy, do not loop on proxy 403 denials to services.nvd.nist.gov: check or request access via network_access (when available) or pivot to direct target verification."
 )
 
 // AppendCVEResearchGuidance appends the code-owned CVE research policy to

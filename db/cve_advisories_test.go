@@ -2,9 +2,14 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/vulnfeed"
 )
 
@@ -42,7 +47,7 @@ func TestCVEAdvisoryUpsertAndPresenceSync(t *testing.T) {
 	published := time.Date(2026, 12, 30, 15, 5, 25, 0, time.UTC)
 	score := 9.6
 
-	_, err := store.UpsertAdvisories(ctx, []vulnfeed.Advisory{
+	_, fresh, err := store.UpsertAdvisories(ctx, []vulnfeed.Advisory{
 		{
 			CVEID: testAdvisoryCVE, Source: vulnfeed.SourceCVEList,
 			Published: published, Vendor: "doramart", Product: "DoraCMS",
@@ -61,6 +66,10 @@ func TestCVEAdvisoryUpsertAndPresenceSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertAdvisories: %v", err)
 	}
+	// Both rows are new on the first pass, which is what the watcher notifies on.
+	if len(fresh) != 2 {
+		t.Errorf("first pass reported %d fresh advisories (%v), want 2", len(fresh), fresh)
+	}
 
 	var count int
 	if err := d.QueryRowContext(ctx,
@@ -74,11 +83,17 @@ func TestCVEAdvisoryUpsertAndPresenceSync(t *testing.T) {
 
 	// Re-upserting the cvelist row without a vendor must not blank the stored
 	// one, and must not create a second row.
-	_, err = store.UpsertAdvisories(ctx, []vulnfeed.Advisory{
+	_, secondFresh, err := store.UpsertAdvisories(ctx, []vulnfeed.Advisory{
 		{CVEID: testAdvisoryCVE, Source: vulnfeed.SourceCVEList, Summary: "revised summary"},
 	})
 	if err != nil {
 		t.Fatalf("second UpsertAdvisories: %v", err)
+	}
+	// Nothing is fresh on the second pass: a refresh of what is already stored
+	// must not re-announce it. Asserted on this call's own result, not the first
+	// pass's slice, which this statement does not overwrite.
+	if len(secondFresh) != 0 {
+		t.Errorf("second pass reported %d fresh advisories (%v), want 0", len(secondFresh), secondFresh)
 	}
 	var (
 		vendor, product, summary string
@@ -176,7 +191,7 @@ func TestFingerprintWideningAndCandidateMatch(t *testing.T) {
 	}
 
 	// A stored advisory is matched to the asset by product name.
-	if _, err := store.UpsertAdvisories(ctx, []vulnfeed.Advisory{
+	if _, _, err := store.UpsertAdvisories(ctx, []vulnfeed.Advisory{
 		{CVEID: testAdvisoryCVE, Source: vulnfeed.SourceNVD, Vendor: "nginx", Product: "nginx"},
 	}); err != nil {
 		t.Fatalf("UpsertAdvisories: %v", err)
@@ -247,5 +262,113 @@ func TestVulnfeedCursorRoundTrip(t *testing.T) {
 	cursor, _ = store.GetVulnfeedCursor(ctx, "cvelist:sha")
 	if cursor != "def456" {
 		t.Errorf("cursor = %q, want the updated def456", cursor)
+	}
+}
+
+// TestRecordFindingCrossChecksCVSSAgainstTheCitedCVE covers the note written
+// when a worker cites a public CVE record and supplies a vector whose derived
+// score disagrees with the score that record carries. The finding is never lost
+// to the cross-check: the note reaches the caller, the findings row and the node
+// payload, and the supplied vector stays what the finding is scored by.
+func TestRecordFindingCrossChecksCVSSAgainstTheCitedCVE(t *testing.T) {
+	d := openAdvisoryTestDB(t)
+	ctx := t.Context()
+	const advisoryScore = 9.6
+	if _, _, err := d.CVEAdvisories().UpsertAdvisories(ctx, []vulnfeed.Advisory{{
+		CVEID: testAdvisoryCVE, Source: vulnfeed.SourceNVD,
+		Vendor: "fortinet", Product: "fortios", Summary: "FortiOS out-of-bounds write",
+		CVSS: advisoryScore, HasCVSS: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	tk, err := d.CreateTask("cve cross-check", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(tk.ID)
+	es := d.Exploration(tk.ExplorationID)
+
+	// Both vectors are parsed rather than assumed, so the test states which side
+	// of the tolerance it is on instead of hardcoding a score that a future cvss
+	// change could move.
+	const agreeingVector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+	const disagreeingVector = "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N"
+	agreeing, err := cvss.Parse(agreeingVector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disagreeing, err := cvss.Parse(disagreeingVector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(agreeing.Score()-advisoryScore) > cvssMismatchTolerance {
+		t.Fatalf("test setup: %s scores %.1f, expected within %.1f of %.1f", agreeingVector, agreeing.Score(), cvssMismatchTolerance, advisoryScore)
+	}
+	if math.Abs(disagreeing.Score()-advisoryScore) <= cvssMismatchTolerance {
+		t.Fatalf("test setup: %s scores %.1f, expected more than %.1f from %.1f", disagreeingVector, disagreeing.Score(), cvssMismatchTolerance, advisoryScore)
+	}
+
+	record := func(tag, cveID, vector string) *RecordedFinding {
+		t.Helper()
+		rec, err := es.RecordFinding(ctx, RecordFindingInput{
+			TaskID: tk.ID, VulnClass: "RCE", Severity: "high", Worker: "test",
+			Summary: "cross-check " + tag, CVEID: cveID, CVSSVector: vector,
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", tag, err)
+		}
+		t.Cleanup(func() { d.DeleteFinding(rec.FindingID) })
+		return rec
+	}
+
+	// 1) A vector that disagrees with the cited record is noted, and the citation
+	// is stored in canonical upper-case form even though it arrived lower-case.
+	dis := record("disagreeing", strings.ToLower(testAdvisoryCVE), disagreeingVector)
+	if dis.CVSSMismatch == "" {
+		t.Fatalf("expected a mismatch note for a vector scoring %.1f against a record scored %.1f", disagreeing.Score(), advisoryScore)
+	}
+	for _, want := range []string{testAdvisoryCVE, fmt.Sprintf("%.1f", advisoryScore), disagreeing.String(), fmt.Sprintf("%.1f", disagreeing.Score())} {
+		if !strings.Contains(dis.CVSSMismatch, want) {
+			t.Errorf("mismatch note %q does not mention %q", dis.CVSSMismatch, want)
+		}
+	}
+	if dis.CVSSScore == nil || *dis.CVSSScore != disagreeing.Score() {
+		t.Errorf("the supplied vector still scores the finding: got %v, want %.1f", dis.CVSSScore, disagreeing.Score())
+	}
+
+	// 2) A vector within tolerance of the record says nothing.
+	if ok := record("agreeing", testAdvisoryCVE, agreeingVector); ok.CVSSMismatch != "" {
+		t.Errorf("expected no note within tolerance, got %q", ok.CVSSMismatch)
+	}
+
+	// 3) An id that cannot be matched against cve_advisories is dropped, and a
+	// dropped citation produces no note rather than a misleading one.
+	dropped := record("unmatchable", "fortios 7.2", disagreeingVector)
+	if dropped.CVSSMismatch != "" {
+		t.Errorf("expected no note without a citable id, got %q", dropped.CVSSMismatch)
+	}
+	var storedCVE sql.NullString
+	if err := d.QueryRow(`SELECT cve_id FROM findings WHERE id=$1`, dropped.FindingID).Scan(&storedCVE); err != nil {
+		t.Fatal(err)
+	}
+	if storedCVE.Valid {
+		t.Errorf("expected the unmatchable id to be dropped, findings.cve_id=%q", storedCVE.String)
+	}
+
+	// 4) Both columns survive the round trip through GetFinding, which scans the
+	// shared column list and would otherwise shift fields into each other.
+	got, err := d.GetFinding(dis.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil {
+		t.Fatal("GetFinding returned no row")
+	}
+	if got.CVEID != testAdvisoryCVE {
+		t.Errorf("GetFinding CVEID = %q, want %q", got.CVEID, testAdvisoryCVE)
+	}
+	if got.CVSSMismatch != dis.CVSSMismatch {
+		t.Errorf("GetFinding CVSSMismatch = %q, want %q", got.CVSSMismatch, dis.CVSSMismatch)
 	}
 }

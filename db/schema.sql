@@ -1376,6 +1376,14 @@ CREATE INDEX IF NOT EXISTS idx_findings_report_state ON findings (report_state, 
 -- base score and qualitative rating are computed from it on read/export,
 -- never stored. NULL = no vector; such findings behave as before.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_vector TEXT;
+-- Optional citation of the public CVE record the finding is based on, and the
+-- note written at report time when the supplied vector's derived score
+-- disagrees with the score cve_advisories holds for that id. NULL cve_id = no
+-- citation; empty cvss_mismatch = nothing to say. Neither is ever a CHECK or a
+-- blocker: the supplied vector stays what the finding is scored by.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cve_id TEXT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_mismatch TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS findings_cve_id_idx ON findings (cve_id) WHERE cve_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
     id TEXT PRIMARY KEY,

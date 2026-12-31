@@ -43,28 +43,35 @@ const reportMaxGaps = 200
 type findingView struct {
 	VulnClass  string
 	CVSSVector string // from the node payload; the standalone row (Q) wins when present
-	Name       string
-	Severity   string
-	Summary    string
-	PoC        string
-	Status     string  // triage label mirrored onto the node ("" when never triaged)
-	Q          Quality // proof-strength fields grafted from the standalone row
+	// CVEID is the public record the finding cites, and CVSSMismatch how the
+	// supplied vector disagrees with that record's own score. Both come from
+	// the node payload and are empty when the finding cites nothing.
+	CVSSMismatch string
+	CVEID        string
+	Name         string
+	Severity     string
+	Summary      string
+	PoC          string
+	Status       string  // triage label mirrored onto the node ("" when never triaged)
+	Q            Quality // proof-strength fields grafted from the standalone row
 }
 
 func parseFinding(n *db.Node) findingView {
 	var p struct {
-		VulnClass  string `json:"vulnclass"`
-		CVSSVector string `json:"cvss_vector"`
-		Name       string `json:"name"`
-		Severity   string `json:"severity"`
-		Summary    string `json:"summary"`
-		Status     string `json:"status"`
-		Evidence   struct {
+		VulnClass    string `json:"vulnclass"`
+		CVSSVector   string `json:"cvss_vector"`
+		Name         string `json:"name"`
+		Severity     string `json:"severity"`
+		Summary      string `json:"summary"`
+		Status       string `json:"status"`
+		CVEID        string `json:"cve_id"`
+		CVSSMismatch string `json:"cvss_mismatch"`
+		Evidence     struct {
 			PoC string `json:"poc"`
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{VulnClass: p.VulnClass, CVSSVector: p.CVSSVector, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
+	return findingView{VulnClass: p.VulnClass, CVSSVector: p.CVSSVector, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status, CVEID: p.CVEID, CVSSMismatch: p.CVSSMismatch}
 }
 
 var severities = [...]string{"Critical", "High", "Medium", "Low"}
@@ -285,6 +292,12 @@ func Markdown(in Input) string {
 				vector = f.Q.CVSSVector
 			}
 			writeCVSSLine(&b, vector, f.Severity)
+			if f.CVEID != "" {
+				fmt.Fprintf(&b, "- **Cited CVE**: %s\n", f.CVEID)
+				if f.CVSSMismatch != "" {
+					fmt.Fprintf(&b, "- **CVSS cross-check**: %s\n", f.CVSSMismatch)
+				}
+			}
 			b.WriteString("\n")
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))

@@ -281,6 +281,65 @@ func TestSearchNVDByCPE(t *testing.T) {
 	}
 }
 
+func TestSearchNVDByKeyword(t *testing.T) {
+	response := `{
+      "totalResults": 2,
+      "vulnerabilities": [
+        {"cve": {
+          "id": "cve-2024-21762",
+          "published": "2024-02-09T18:15:00.000",
+          "descriptions": [{"lang":"en","value":"Out-of-bounds write in Fortinet FortiSSLVPN"}],
+          "metrics": {"cvssMetricV31":[{"cvssData":{"baseScore":9.6}}]},
+          "configurations": [{"nodes":[{"cpeMatch":[
+            {"criteria":"cpe:2.3:o:fortinet:fortios:7.2.0:*:*:*:*:*:*:*","vulnerable":true}
+          ]}]}]
+        }},
+        {"cve": {
+          "id": "CVE-2021-43080",
+          "descriptions": [{"lang":"en","value":"Fortinet FortiOS out-of-bounds write"}],
+          "metrics": {"cvssMetricV31":[{"cvssData":{"baseScore":4.6}}]}
+        }}
+      ]
+    }`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query().Get("keywordSearch"); q != "fortios 7.2" {
+			t.Errorf("keywordSearch = %q, want %q", q, "fortios 7.2")
+		}
+		_, _ = io.WriteString(w, response)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := NewClient()
+	client.HTTPClient = srv.Client()
+	client.NVDSearchURL = srv.URL
+
+	got, err := client.SearchNVDByKeyword(context.Background(), "fortios 7.2")
+	if err != nil {
+		t.Fatalf("SearchNVDByKeyword: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d advisories, want 2", len(got))
+	}
+	if got[0].CVEID != "CVE-2024-21762" || got[0].Vendor != "fortinet" || got[0].Product != "fortios" {
+		t.Errorf("first advisory = %q %q/%q", got[0].CVEID, got[0].Vendor, got[0].Product)
+	}
+	// A hit with no CPE criteria is still returned, with vendor and product empty
+	// rather than dropped: a keyword search is a hypothesis list, not a match.
+	if got[1].CVEID != "CVE-2021-43080" || got[1].Vendor != "" || got[1].Product != "" {
+		t.Errorf("second advisory = %q %q/%q", got[1].CVEID, got[1].Vendor, got[1].Product)
+	}
+	if !got[1].HasCVSS || got[1].CVSS != 4.6 {
+		t.Errorf("second CVSS = %v (has=%v), want 4.6", got[1].CVSS, got[1].HasCVSS)
+	}
+}
+
+func TestSearchNVDByKeywordNeedsATerm(t *testing.T) {
+	client := NewClient()
+	if _, err := client.SearchNVDByKeyword(context.Background(), "   "); err == nil {
+		t.Fatal("a blank keyword query was accepted")
+	}
+}
+
 func TestQueryOSV(t *testing.T) {
 	response := `{
       "vulns": [

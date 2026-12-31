@@ -150,8 +150,8 @@ RUN set -eux; \
 # NUCLEI_TEMPLATES_DIR in the runtime stage, so the lookup does not depend on HOME or
 # on which user the process runs as. Tag and commit are both pinned and asserted: a
 # moved tag fails the build rather than silently changing the template set.
-ARG NUCLEI_TEMPLATES_VERSION=v10.5.1
-ARG NUCLEI_TEMPLATES_COMMIT=79fb682760ab3d5b0e22afbb44709353cbebf023
+ARG NUCLEI_TEMPLATES_VERSION=v10.5.5
+ARG NUCLEI_TEMPLATES_COMMIT=7d56adf81c64cc2473d828efbbf728b926667db1
 RUN set -eux; \
     git clone --quiet --depth 1 --branch "$NUCLEI_TEMPLATES_VERSION" \
       https://github.com/projectdiscovery/nuclei-templates /opt/nuclei-templates; \

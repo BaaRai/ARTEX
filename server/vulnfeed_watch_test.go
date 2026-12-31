@@ -1,9 +1,11 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/vulnfeed"
 )
 
 func TestSplitServerHeader(t *testing.T) {
@@ -119,5 +121,71 @@ func TestMatchAdvisoryToAsset(t *testing.T) {
 				t.Errorf("kind = %q, want %q", kind, tc.wantKind)
 			}
 		})
+	}
+}
+
+func TestAdvisorySeverity(t *testing.T) {
+	cases := []struct {
+		name     string
+		advisory vulnfeed.Advisory
+		want     string
+	}{
+		{"kev ransomware is critical", vulnfeed.Advisory{InKEV: true, KEVRansomware: true, HasCVSS: true, CVSS: 9.8}, "critical"},
+		{"kev is at least high", vulnfeed.Advisory{InKEV: true, HasCVSS: true, CVSS: 4.0}, "high"},
+		{"score 9.6 is critical", vulnfeed.Advisory{HasCVSS: true, CVSS: 9.6}, "critical"},
+		{"score 7.4 is high", vulnfeed.Advisory{HasCVSS: true, CVSS: 7.4}, "high"},
+		{"score 6.1 is medium", vulnfeed.Advisory{HasCVSS: true, CVSS: 6.1}, "medium"},
+		{"score 3.3 is low", vulnfeed.Advisory{HasCVSS: true, CVSS: 3.3}, "low"},
+		// An unscored advisory still carries a known severity: an unknown one is
+		// dropped by every channel that sets min_severity.
+		{"unscored is info", vulnfeed.Advisory{}, "info"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := advisorySeverity(tc.advisory); got != tc.want {
+				t.Errorf("advisorySeverity = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAdvisoryVulnClassDropsFeedPlaceholders(t *testing.T) {
+	cases := []struct {
+		name     string
+		advisory vulnfeed.Advisory
+		want     string
+	}{
+		{"vendor and product", vulnfeed.Advisory{Vendor: "Fortinet", Product: "FortiOS"}, "Fortinet/FortiOS"},
+		{"cvelist writes n/a as the vendor", vulnfeed.Advisory{Vendor: "n/a", Product: "DoraCMS"}, "DoraCMS"},
+		{"vendor equal to product", vulnfeed.Advisory{Vendor: "nginx", Product: "nginx"}, "nginx"},
+		{"product only", vulnfeed.Advisory{Product: "lodash"}, "lodash"},
+		{"nothing named", vulnfeed.Advisory{}, "cve"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := advisoryVulnClass(tc.advisory); got != tc.want {
+				t.Errorf("advisoryVulnClass = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAdvisorySummaryCarriesTheKEVFacts(t *testing.T) {
+	kev := vulnfeed.Advisory{
+		Summary: "Out-of-bounds write in FortiSSLVPN", InKEV: true,
+		KEVDateAdded: "2024-02-09", HasCVSS: true, CVSS: 9.6,
+	}
+	got := advisorySummary(kev)
+	for _, want := range []string{"Out-of-bounds write", "added to CISA KEV on 2024-02-09", "CVSS 9.6"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary missing %q: %q", want, got)
+		}
+	}
+	// A KEV entry with no summary of its own still says why it matters.
+	if only := advisorySummary(vulnfeed.Advisory{InKEV: true, KEVRansomware: true}); !strings.Contains(only, "ransomware") {
+		t.Errorf("summary lost the ransomware note: %q", only)
+	}
+	if plain := advisorySummary(vulnfeed.Advisory{Summary: "nothing special"}); plain != "nothing special" {
+		t.Errorf("an advisory with no feed facts was decorated: %q", plain)
 	}
 }

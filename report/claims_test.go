@@ -125,3 +125,21 @@ func TestZeroDaySupportDoesNotCoverOtherClaims(t *testing.T) {
 		t.Fatal("an incomplete id counted as support")
 	}
 }
+
+// Support is scoped to the block that makes the claim, so an id cited for
+// something else in the report, or sitting inside code or a block quote, no
+// longer unlocks "zero-day" everywhere.
+func TestZeroDaySupportIsScopedToTheClaimBlock(t *testing.T) {
+	for _, text := range []string{
+		"## Finding A\n\nThis is a zero-day in the parser.\n\n## Finding B\n\nFinding B is CVE-2026-12345.",
+		"This is a zero-day in the parser.\n\n```\nCVE-2026-12345\n```",
+		"> CVE-2026-12345 was published by the vendor\n\nThis is a zero-day in the parser.",
+	} {
+		if err := UnsupportedClaim(text); err == nil {
+			t.Errorf("%q: support leaked across blocks", text)
+		}
+	}
+	if err := UnsupportedClaim("This is a zero-day in the parser, published later as CVE-2026-12345."); err != nil {
+		t.Errorf("an id in the same block was rejected: %v", err)
+	}
+}

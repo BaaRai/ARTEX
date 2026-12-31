@@ -932,6 +932,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
 		t.cveLookup(),
+		t.cveSearch(),
 		t.ingestOpenAPISurface(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),

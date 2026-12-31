@@ -575,6 +575,15 @@ func (n *Notifier) itemFor(ctx context.Context, snap notify.Snapshot, baseURL st
 		FromStatus: snap.FromStatus,
 		ToStatus:   snap.ToStatus,
 	}
+	if snap.Kind == notify.EventCVDPublished {
+		// A feed notice has no finding and no task, so the findings detail route
+		// would be a dead link. Point at the public record instead, which is what
+		// an operator reading this on a phone actually wants.
+		if strings.HasPrefix(snap.Name, "CVE-") {
+			item.DetailURL = "https://nvd.nist.gov/vuln/detail/" + snap.Name
+		}
+		return item, nil
+	}
 	if baseURL != "" {
 		// The detail page route is in web/src/app/(main)/function/findings/detail/page.tsx;
 		// it reads the finding id from the `id` query parameter.

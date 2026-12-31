@@ -112,17 +112,17 @@ type advisoryExecer interface {
 // blanking it, so a later KEV refresh cannot erase a product name an earlier
 // cvelist record supplied. last_seen always advances: it is when the watcher
 // last confirmed the record, not when it first appeared.
-func (s *CVEAdvisoryStore) UpsertAdvisories(ctx context.Context, advisories []vulnfeed.Advisory) (int, error) {
+func (s *CVEAdvisoryStore) UpsertAdvisories(ctx context.Context, advisories []vulnfeed.Advisory) (stored int, fresh []string, err error) {
 	if len(advisories) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	stored := 0
+	stored = 0
 	for _, advisory := range advisories {
 		id := strings.ToUpper(strings.TrimSpace(advisory.CVEID))
 		if id == "" {
@@ -145,7 +145,12 @@ func (s *CVEAdvisoryStore) UpsertAdvisories(ctx context.Context, advisories []vu
 			nullableFloat(advisory.CVSS, advisory.HasCVSS),
 			rawJSON(advisory.Raw),
 		}
-		_, err := tx.ExecContext(ctx, `
+		// xmax = 0 is how PostgreSQL reports that an ON CONFLICT row was inserted
+		// rather than updated: on an update the row carries the updating
+		// transaction's id. The watcher notifies on new rows only, so a refresh of
+		// the whole catalogue does not re-announce what it already knew.
+		var inserted bool
+		if err := tx.QueryRowContext(ctx, `
 INSERT INTO cve_advisories(
     cve_id, source, published, modified, vendor, product, summary,
     cwes, cpes, in_kev, kev_date_added, kev_required_action,
@@ -166,16 +171,19 @@ ON CONFLICT (cve_id, source) DO UPDATE SET
     kev_ransomware      = cve_advisories.kev_ransomware OR EXCLUDED.kev_ransomware,
     cvss                = COALESCE(EXCLUDED.cvss, cve_advisories.cvss),
     raw                 = COALESCE(EXCLUDED.raw, cve_advisories.raw),
-    last_seen           = now()`, args...)
-		if err != nil {
-			return stored, fmt.Errorf("db: upsert advisory %s: %w", id, err)
+    last_seen           = now()
+RETURNING (xmax = 0) AS inserted`, args...).Scan(&inserted); err != nil {
+			return stored, fresh, fmt.Errorf("db: upsert advisory %s: %w", id, err)
 		}
 		stored++
+		if inserted {
+			fresh = append(fresh, id)
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return stored, err
+		return stored, fresh, err
 	}
-	return stored, nil
+	return stored, fresh, nil
 }
 
 // SyncKEVPresence marks which stored advisories the current KEV catalogue still

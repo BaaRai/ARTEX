@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -533,7 +535,14 @@ type RecordFindingInput struct {
 	// over a bad vector (the agent tool) validate first and pass "" with a
 	// note to the caller instead.
 	CVSSVector string
-	AssetIDs   []int64
+	// CVEID is the optional public CVE record the finding cites, in
+	// CVE-YYYY-NNNN form. When it is set alongside CVSSVector, the vector's
+	// derived score is compared against the score cve_advisories holds for
+	// that id and any disagreement is stored as a note. An unrecognised id is
+	// dropped rather than rejected, so a malformed citation cannot lose a
+	// finding.
+	CVEID    string
+	AssetIDs []int64
 }
 
 type RecordedFinding struct {
@@ -544,6 +553,13 @@ type RecordedFinding struct {
 	CVSSVector string   `json:"cvss_vector,omitempty"`
 	CVSSScore  *float64 `json:"cvss_score,omitempty"`
 	CVSSRating string   `json:"cvss_rating,omitempty"`
+	// CVEID is the cited public record, empty when none was given or the given
+	// id was not in CVE-YYYY-NNNN form. CVSSMismatch explains, in plain text,
+	// how the supplied vector disagrees with that record's own score; empty
+	// means no citation, no vector, no advisory row for the id yet, or
+	// agreement. It is returned so the caller can hand the worker a chance to
+	// correct the vector before the finding is final.
+	CVSSMismatch string `json:"cvss_mismatch,omitempty"`
 }
 
 // ctx is passed in by the caller for this transaction (rather than taking
@@ -593,9 +609,30 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	} else {
 		in.CVSSVector = ""
 	}
+	// A citation is only useful if it can be matched against cve_advisories,
+	// which keys on the exact id. Drop anything that is not CVE-YYYY-NNNN
+	// rather than storing it: an unmatchable id would read as "checked and
+	// fine" to whoever looks next.
+	in.CVEID = NormalizeCVEID(in.CVEID)
+	// The cross-check runs before the node payload is built so the payload, the
+	// findings row and the returned result all carry the same note. A miss is
+	// not an error: the feeds may not carry the id yet, and a finding must never
+	// be lost to a cross-check.
+	var cvssMismatchNote string
+	if cvssParsed != nil && in.CVEID != "" {
+		if note, err := cvssMismatchTx(ctx, tx, in.CVEID, *cvssParsed); err == nil {
+			cvssMismatchNote = note
+		}
+	}
 	payloadMap := map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}}
 	if in.CVSSVector != "" {
 		payloadMap["cvss_vector"] = in.CVSSVector
+	}
+	if in.CVEID != "" {
+		payloadMap["cve_id"] = in.CVEID
+	}
+	if cvssMismatchNote != "" {
+		payloadMap["cvss_mismatch"] = cvssMismatchNote
 	}
 	payload, _ := json.Marshal(payloadMap)
 	out := &RecordedFinding{}
@@ -618,9 +655,15 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,'')) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector).Scan(&out.FindingID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector,cve_id)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,''),NULLIF($13,'')) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector, in.CVEID).Scan(&out.FindingID); err != nil {
 		return nil, err
+	}
+	if cvssMismatchNote != "" {
+		if _, err := tx.Exec(`UPDATE findings SET cvss_mismatch=$1 WHERE id=$2`, cvssMismatchNote, out.FindingID); err != nil {
+			return nil, err
+		}
+		out.CVSSMismatch = cvssMismatchNote
 	}
 	// Register a push event in the **same transaction**: committing guarantees
 	// "finding persisted" and "push task exists" are atomic — there is no window
@@ -1042,4 +1085,52 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 		return err
 	})
 	return
+}
+
+// cveIDRe matches the exact public CVE identifier form. cve_advisories keys on
+// it verbatim, so anything else cannot be matched and is dropped at ingest.
+var cveIDRe = regexp.MustCompile(`(?i)^CVE-([0-9]{4})-(0[0-9]{3}|[1-9][0-9]{3,18})$`)
+
+// NormalizeCVEID returns the id in canonical upper-case form, or "" when the
+// input is not a CVE identifier. It accepts the same shape as the agent's
+// cve_lookup tool, so a citation and a lookup agree on what counts as an id.
+func NormalizeCVEID(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if !cveIDRe.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+// cvssMismatchTolerance is how far the supplied vector's derived base score may
+// sit from the score cve_advisories holds for the cited CVE before it is
+// reported. CVSS rounds up to one decimal, and a CNA and NVD often disagree
+// with each other on the same CVE, so a small gap is normal. Only a gap wide
+// enough to cross a rating band is worth an operator's attention.
+const cvssMismatchTolerance = 0.5
+
+// cvssMismatchTx returns a plain-language note when v's derived base score
+// disagrees with the score stored for cveID, and "" when there is nothing to
+// say: no advisory row for the id, no score on it, or agreement. NVD is
+// preferred over the other feeds when a CVE appears in more than one, because
+// that is the source a worker's citation usually refers to.
+func cvssMismatchTx(ctx context.Context, tx *sql.Tx, cveID string, v cvss.Vector) (string, error) {
+	var score float64
+	err := tx.QueryRowContext(ctx, `
+SELECT cvss FROM cve_advisories
+WHERE cve_id=$1 AND cvss IS NOT NULL
+ORDER BY (source <> 'nvd'), last_seen DESC
+LIMIT 1`, cveID).Scan(&score)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	derived := v.Score()
+	if math.Abs(derived-score) <= cvssMismatchTolerance {
+		return "", nil
+	}
+	return fmt.Sprintf("cited %s carries a CVSS base score of %.1f (%s); the supplied vector %s scores %.1f (%s). The finding is scored by the supplied vector, so confirm which one the evidence supports.",
+		cveID, score, cvss.RatingForScore(score), v.String(), derived, cvss.RatingForScore(derived)), nil
 }

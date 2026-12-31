@@ -558,11 +558,15 @@ var (
 // that nothing in it can support, and how to write it instead. It is asked when
 // a report is written; stored reports are rendered as they are. Code, quoted
 // text and block quotes are what somebody else said, a negated claim is none,
-// and "zero-day" stands when the report cites the public record of the
-// vulnerability.
+// and "zero-day" stands when the block that makes the claim cites the public
+// record of the vulnerability.
 func UnsupportedClaim(markdown string) error {
-	support := zeroDaySupportRe.MatchString(decodeCommonMarkText(markdown))
 	for _, block := range reportProse(markdown) {
+		// Support is scoped to the block making the claim, not the document: an
+		// id cited for an unrelated finding in another section must not unlock
+		// "zero-day" here, and an id inside a code fence or a block quote must
+		// not count as support at all.
+		support := zeroDaySupportRe.MatchString(decodeCommonMarkText(block))
 		block = claimHyphenRe.ReplaceAllString(claimURLRe.ReplaceAllString(claimQuotedRe.ReplaceAllString(block, " "), " "), "-")
 		for _, clause := range claimClauseRe.Split(block, -1) {
 			if phrase := assertedPhrase(absoluteSecureRe, clause); phrase != "" {

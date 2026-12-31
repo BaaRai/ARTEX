@@ -396,16 +396,21 @@ type FindingDTO struct {
 	// the finding has no vector. Score is a pointer so a scored 0.0 is
 	// distinguishable from unscored. Severity stays authoritative: a
 	// rating that disagrees with it is shown, never reconciled silently.
-	CVSSVector  string   `json:"cvss_vector,omitempty"`
-	CVSSScore   *float64 `json:"cvss_score,omitempty"`
-	CVSSRating  string   `json:"cvss_rating,omitempty"`
-	Name        string   `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
-	Severity    string   `json:"severity"`     // critical | high | medium | low
-	Status      string   `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string   `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
-	Summary     string   `json:"summary"`
-	Evidence    string   `json:"evidence"`
-	Report      string   `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	CVSSVector string   `json:"cvss_vector,omitempty"`
+	CVSSScore  *float64 `json:"cvss_score,omitempty"`
+	CVSSRating string   `json:"cvss_rating,omitempty"`
+	// CVEID is the public CVE record the finding cites, when it cites one.
+	// CVSSMismatch explains how the supplied vector disagrees with that
+	// record's own score; both absent when there is nothing to say.
+	CVEID        string `json:"cve_id,omitempty"`
+	CVSSMismatch string `json:"cvss_mismatch,omitempty"`
+	Name         string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
+	Severity     string `json:"severity"`     // critical | high | medium | low
+	Status       string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState  string `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Summary      string `json:"summary"`
+	Evidence     string `json:"evidence"`
+	Report       string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -456,15 +461,19 @@ func assetLabel(a *db.Asset) string {
 }
 
 // findingPayload mirrors the JSON written by the worker's report_finding tool
-// (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
+// (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc},
+// cvss_vector, cve_id, cvss_mismatch}. The last three are written only when the
+// finding has them, so they are absent rather than empty on older nodes.
 type findingPayload struct {
-	VulnClass  string          `json:"vulnclass"`
-	CVSSVector string          `json:"cvss_vector"`
-	Name       string          `json:"name"`
-	Title      string          `json:"title"`
-	Severity   string          `json:"severity"`
-	Summary    string          `json:"summary"`
-	Evidence   json.RawMessage `json:"evidence"`
+	VulnClass    string          `json:"vulnclass"`
+	CVSSVector   string          `json:"cvss_vector"`
+	Name         string          `json:"name"`
+	Title        string          `json:"title"`
+	Severity     string          `json:"severity"`
+	Summary      string          `json:"summary"`
+	Evidence     json.RawMessage `json:"evidence"`
+	CVEID        string          `json:"cve_id"`
+	CVSSMismatch string          `json:"cvss_mismatch"`
 }
 
 // applyCVSS fills the derived CVSS fields from a stored vector. An empty
@@ -502,6 +511,7 @@ func findingDTO(n *db.Node) FindingDTO {
 		TS:        rfc3339(n.CreatedAt),
 	}
 	applyCVSS(&d, p.CVSSVector)
+	d.CVEID, d.CVSSMismatch = p.CVEID, p.CVSSMismatch
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
 	}
@@ -581,6 +591,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		TS:          rfc3339(f.CreatedAt),
 	}
 	applyCVSS(&d, f.CVSSVector)
+	d.CVEID, d.CVSSMismatch = f.CVEID, f.CVSSMismatch
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {
 		d.TaskID = i64s(*f.TaskID)

@@ -40,6 +40,11 @@ const (
 const (
 	EventFindingCreated       = "finding_created"
 	EventFindingStatusChanged = "finding_status_changed"
+	// EventCVDPublished is a feed notice about a vulnerability the runtime
+	// watcher has just stored, not about a finding on a target. It carries no
+	// FindingID and no TaskID, and its Severity comes from the advisory's own
+	// CVSS, so an operator's min_severity filter still applies to it.
+	EventCVDPublished = "cve_published"
 )
 
 // severityRank maps vulnerability severity to comparable ordinals. Unknown

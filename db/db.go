@@ -786,6 +786,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		return fmt.Errorf("seed skill visibility: %w", err)
 	}
+	if err := d.seedBuiltinMCPVisibility(); err != nil {
+		return fmt.Errorf("seed mcp visibility: %w", err)
+	}
 	if err := d.seedDefaultInterceptRules(); err != nil {
 		return fmt.Errorf("seed intercept rules: %w", err)
 	}
@@ -932,6 +935,76 @@ SELECT id, $2, true FROM agents WHERE key=$1
 ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 				return fmt.Errorf("skill %s → agent %s: %w", skillName, key, err)
 			}
+		}
+	}
+	return nil
+}
+
+// builtinMCPVisibility maps a shipped task-scoped MCP server name → the built-in
+// agent keys that get it. These are the two servers mcp/mcp-profiles.json defines
+// and install.sh and update.sh now build. Before this seed both existed only as
+// hand-built images no agent could reach: the server row, the grant and the image
+// all had to be created by hand in the panel.
+//
+// Under the sandbox the runner profile of the same name is authoritative for the
+// command and the image (docs/MCP-CONTAINERS.md), so the row's command and args
+// only matter on the non-sandbox path; they are kept equal to the profile so both
+// agree.
+var builtinMCPVisibility = map[string]struct {
+	agents []string
+	cmd    string
+	args   string
+}{
+	"osv-intel": {
+		agents: []string{"pentest", "worker"},
+		cmd:    "/usr/bin/python3",
+		args:   `["-I", "/opt/artex-mcp/osv_intel.py"]`,
+	},
+	"passive-recon": {
+		agents: []string{"pentest", "worker"},
+		cmd:    "/usr/bin/python3",
+		args:   `["-I", "/opt/artex-mcp/passive_recon.py"]`,
+	},
+}
+
+// seedBuiltinMCPVisibility inserts each shipped MCP server if absent and grants it
+// to the built-in engagement agents once per installation. The server row is never
+// clobbered, so an operator's enabled choice survives a restart, matching the
+// browser-MCP seed.
+//
+// The one-time marker is what makes a revoke stick. ToggleVisibility deletes a row
+// when an operator turns a server off, so "never granted" and "explicitly revoked"
+// are indistinguishable in agent_visibility, and re-running the seed on every
+// start would hand the grant back. The marker follows the
+// asset_intercept_default_rules_v1 pattern.
+func (d *DB) seedBuiltinMCPVisibility() error {
+	for name, seed := range builtinMCPVisibility {
+		marker := "mcp_seed_" + name
+		if v, _, _ := d.GetSetting(marker); v == "done" {
+			continue
+		}
+		var serverID int64
+		err := d.QueryRow(`
+INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
+VALUES ($1, 'stdio', $2, $3::jsonb, '{}', true)
+ON CONFLICT (name) DO NOTHING
+RETURNING id`, name, seed.cmd, seed.args).Scan(&serverID)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = d.QueryRow(`SELECT id FROM mcp_servers WHERE name=$1`, name).Scan(&serverID)
+		}
+		if err != nil {
+			return fmt.Errorf("seed mcp server %s: %w", name, err)
+		}
+		for _, key := range seed.agents {
+			if _, err := d.Exec(`
+INSERT INTO agent_visibility(agent_id, resource_kind, resource_id, enabled)
+SELECT id, 'mcp', $2, true FROM agents WHERE key=$1
+ON CONFLICT (agent_id, resource_kind, resource_id, mcp_tool_name) DO NOTHING`, key, serverID); err != nil {
+				return fmt.Errorf("mcp %s → agent %s: %w", name, key, err)
+			}
+		}
+		if err := d.SetSetting(marker, "done"); err != nil {
+			return fmt.Errorf("mark mcp seed %s done: %w", name, err)
 		}
 	}
 	return nil

@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/vulnfeed"
 )
 
@@ -42,6 +45,12 @@ const (
 	// NVD queries are spaced and capped per tick.
 	vulnFeedNVDPerTick = 20
 	vulnFeedNVDSpacing = 7 * time.Second
+
+	// vulnFeedNotifyPerTick bounds how many cve_published events one tick writes.
+	// Delivery already caps fan-out and digest size, but writing thousands of rows
+	// on the first run against the whole KEV catalogue is waste, and KEV is sorted
+	// first so the cap spends itself on the highest signal.
+	vulnFeedNotifyPerTick = 20
 
 	feedCursorKEVLastRun     = "kev:last_run"
 	feedCursorCVEListLastRun = "cvelist:last_run"
@@ -128,7 +137,7 @@ func (w *vulnFeedWatcher) syncKEV(ctx context.Context) {
 		slog.Warn("[vulnfeed] KEV fetch failed", "err", err)
 		return
 	}
-	stored, err := w.pg.CVEAdvisories().UpsertAdvisories(ctx, result.Advisories)
+	stored, fresh, err := w.pg.CVEAdvisories().UpsertAdvisories(ctx, result.Advisories)
 	if err != nil {
 		slog.Warn("[vulnfeed] KEV store failed", "err", err)
 		return
@@ -140,8 +149,9 @@ func (w *vulnFeedWatcher) syncKEV(ctx context.Context) {
 	if _, err := w.pg.CVEAdvisories().SyncKEVPresence(ctx, ids); err != nil {
 		slog.Warn("[vulnfeed] KEV presence sync failed", "err", err)
 	}
+	w.notifyPublished(ctx, result.Advisories, fresh)
 	slog.Info("[vulnfeed] KEV catalogue synced",
-		"catalog_version", result.CatalogVersion, "records", len(ids), "stored", stored)
+		"catalog_version", result.CatalogVersion, "records", len(ids), "stored", stored, "new", len(fresh))
 }
 
 // syncCVEList fetches CVE records added or modified in cvelistV5 since the last
@@ -197,7 +207,7 @@ func (w *vulnFeedWatcher) syncCVEList(ctx context.Context) {
 	if newest == "" {
 		return
 	}
-	stored, err := store.UpsertAdvisories(ctx, fetched)
+	stored, fresh, err := store.UpsertAdvisories(ctx, fetched)
 	if err != nil {
 		slog.Warn("[vulnfeed] cvelist store failed", "err", err)
 		return
@@ -205,8 +215,9 @@ func (w *vulnFeedWatcher) syncCVEList(ctx context.Context) {
 	if err := store.SetVulnfeedCursor(ctx, feedCursorCVEListSHA, newest); err != nil {
 		slog.Warn("[vulnfeed] cvelist cursor write failed", "err", err)
 	}
+	w.notifyPublished(ctx, fetched, fresh)
 	slog.Info("[vulnfeed] cvelistV5 delta synced",
-		"commits", len(commits), "records_fetched", records, "stored", stored)
+		"commits", len(commits), "records_fetched", records, "stored", stored, "new", len(fresh))
 }
 
 // matchFingerprints matches stored advisories and live NVD queries against the
@@ -312,7 +323,10 @@ func (w *vulnFeedWatcher) queryNVDForCPEs(ctx context.Context, store *db.CVEAdvi
 		if len(advisories) == 0 {
 			continue
 		}
-		if _, err := store.UpsertAdvisories(ctx, advisories); err != nil {
+		// No cve_published event here: an NVD CPE hit is a product match against
+		// an existing record, not a newly published CVE, and this is the noisiest
+		// source of all.
+		if _, _, err := store.UpsertAdvisories(ctx, advisories); err != nil {
 			slog.Warn("[vulnfeed] NVD advisory store failed", "err", err)
 			continue
 		}
@@ -367,4 +381,146 @@ func feedString(value any) string {
 	default:
 		return ""
 	}
+}
+
+// notifyPublished writes a cve_published event for each advisory this run had not
+// stored before. It is a feed notice, not a finding: FindingID and TaskID stay 0,
+// and Severity comes from the advisory's own CVSS so an operator's min_severity
+// filter still applies to it.
+//
+// Only the publication feeds call this. An NVD CPE hit is a product match against
+// a record that may be years old, and notifying on that would turn the channel
+// into a per-asset vulnerability log.
+func (w *vulnFeedWatcher) notifyPublished(ctx context.Context, advisories []vulnfeed.Advisory, fresh []string) {
+	if w == nil || w.pg == nil || len(fresh) == 0 {
+		return
+	}
+	freshSet := make(map[string]bool, len(fresh))
+	for _, id := range fresh {
+		freshSet[strings.ToUpper(strings.TrimSpace(id))] = true
+	}
+	// KEV first: it is the only feed that asserts known exploitation, so the
+	// per-tick cap spends itself on the records an operator acts on.
+	ordered := make([]vulnfeed.Advisory, len(advisories))
+	copy(ordered, advisories)
+	slices.SortStableFunc(ordered, func(a, b vulnfeed.Advisory) int {
+		if a.InKEV == b.InKEV {
+			return 0
+		}
+		if b.InKEV {
+			return 1
+		}
+		return -1
+	})
+	written := 0
+	for _, advisory := range ordered {
+		if written >= vulnFeedNotifyPerTick {
+			break
+		}
+		id := strings.ToUpper(strings.TrimSpace(advisory.CVEID))
+		if id == "" || !freshSet[id] {
+			continue
+		}
+		written++
+		snap := notify.Snapshot{
+			Kind:      notify.EventCVDPublished,
+			FindingID: 0,
+			VulnClass: advisoryVulnClass(advisory),
+			Name:      id,
+			Severity:  advisorySeverity(advisory),
+			Summary:   advisorySummary(advisory),
+		}
+		if _, err := w.pg.AddNotificationEvent(ctx, notify.EventCVDPublished, 0, snap); err != nil {
+			slog.Warn("[vulnfeed] cve_published event write failed", "cve", id, "err", err)
+		}
+	}
+	if written > 0 {
+		slog.Info("[vulnfeed] published events queued", "events", written, "new", len(fresh))
+	}
+}
+
+// advisoryVulnClass names the advisory for the channel's vuln-class filter and for
+// the item title. cvelistV5 CNAs frequently write the literal vendor "n/a", which
+// is a placeholder rather than a name and must not become one.
+func advisoryVulnClass(advisory vulnfeed.Advisory) string {
+	vendor, product := feedVendor(advisory.Vendor), feedProduct(advisory.Product)
+	switch {
+	case vendor != "" && product != "" && !strings.EqualFold(vendor, product):
+		return vendor + "/" + product
+	case product != "":
+		return product
+	case vendor != "":
+		return vendor
+	default:
+		return "cve"
+	}
+}
+
+// feedVendor and feedProduct trim a feed's placeholder values away.
+func feedVendor(vendor string) string {
+	vendor = strings.TrimSpace(vendor)
+	if strings.EqualFold(vendor, "n/a") || vendor == "-" {
+		return ""
+	}
+	return vendor
+}
+
+func feedProduct(product string) string {
+	product = strings.TrimSpace(product)
+	if strings.EqualFold(product, "n/a") || product == "-" {
+		return ""
+	}
+	return product
+}
+
+// advisorySeverity maps the advisory's own CVSS onto the notify ladder. A KEV entry
+// is at least high, because the catalogue asserts known exploitation, which a score
+// alone does not capture; a KEV entry flagged for ransomware use is critical. An
+// advisory with no score is info rather than unknown: an unknown severity is
+// dropped by every channel that sets min_severity, and a silently dropped notice is
+// worse than a quiet one.
+func advisorySeverity(advisory vulnfeed.Advisory) string {
+	switch {
+	case advisory.InKEV && advisory.KEVRansomware:
+		return "critical"
+	case advisory.InKEV:
+		return "high"
+	case !advisory.HasCVSS:
+		return "info"
+	case advisory.CVSS >= 9:
+		return "critical"
+	case advisory.CVSS >= 7:
+		return "high"
+	case advisory.CVSS >= 4:
+		return "medium"
+	default:
+		return "low"
+	}
+}
+
+// advisorySummary is the advisory's own summary plus the facts an operator acts on.
+func advisorySummary(advisory vulnfeed.Advisory) string {
+	summary := strings.TrimSpace(advisory.Summary)
+	var notes []string
+	if advisory.InKEV {
+		if advisory.KEVDateAdded != "" {
+			notes = append(notes, "added to CISA KEV on "+advisory.KEVDateAdded)
+		} else {
+			notes = append(notes, "listed in CISA KEV")
+		}
+	}
+	if advisory.KEVRansomware {
+		notes = append(notes, "known ransomware campaign use")
+	}
+	if advisory.HasCVSS {
+		notes = append(notes, fmt.Sprintf("CVSS %.1f", advisory.CVSS))
+	}
+	if len(notes) == 0 {
+		return summary
+	}
+	joined := strings.Join(notes, "; ")
+	if summary == "" {
+		return joined
+	}
+	return summary + " (" + joined + ")"
 }
