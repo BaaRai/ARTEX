@@ -74,6 +74,11 @@ type egressUpstreamSetter interface {
 	RestoreStartupEgressUpstream(ctx context.Context) error
 }
 
+// maxEgressUpstreamBody bounds the request body of the egress upstream endpoint.
+// The payload is one proxy URL and one boolean; anything larger is not a valid
+// request, and reading it would only waste memory.
+const maxEgressUpstreamBody = 4096
+
 // handleEgressUpstream replaces the proxy task egress uses, or restores the
 // value the runner started with. The answer never includes the proxy URL.
 func (rs *RunnerServer) handleEgressUpstream(w http.ResponseWriter, r *http.Request) {
@@ -81,9 +86,30 @@ func (rs *RunnerServer) handleEgressUpstream(w http.ResponseWriter, r *http.Requ
 		Proxy          string `json:"proxy"`
 		RestoreStartup bool   `json:"restore_startup"`
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
+	// A payload that is not exactly one object with an explicit intent is
+	// rejected before anything is changed: an empty body, a bare `{}`, trailing
+	// data after the object and an oversized body all used to answer 200, and
+	// some of them still cleared the upstream.
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxEgressUpstreamBody+1))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	// Trailing data means the caller sent more than the one object this endpoint
+	// accepts; reading it back is the only way to tell, since Decode stops at the
+	// end of the first value.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	if req.RestoreStartup && strings.TrimSpace(req.Proxy) != "" {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	if !req.RestoreStartup && strings.TrimSpace(req.Proxy) == "" {
+		// Clearing the upstream has its own intent: restore_startup with an empty
+		// startup value. An empty proxy here is an omission, not a request.
 		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
 		return
 	}
