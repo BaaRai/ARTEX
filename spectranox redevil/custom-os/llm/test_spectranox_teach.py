@@ -93,6 +93,20 @@ class ToolLessonContent(unittest.TestCase):
                 self.assertTrue(cmd.strip(), tool)
                 self.assertTrue(explain.strip(), tool)
 
+    def test_lessons_are_beginner_friendly(self):
+        out = teach.render("nmap")
+        self.assertIn("New to this?", out)
+        self.assertIn("(start here)", out)                 # the first command is marked
+        self.assertIn("Words that may be new:", out)
+        self.assertIn("port =", out)                       # jargon it uses is defined in plain words
+
+    def test_glossary_only_defines_words_the_lesson_uses(self):
+        # nmap never talks about cross-site scripting, so its lesson must not define XSS.
+        out = teach.render("nmap")
+        self.assertNotIn("XSS (cross-site scripting) =", out)
+        # sqlmap does, so its lesson should define it.
+        self.assertIn("SQL injection =", teach.render("sqlmap"))
+
     def test_offensive_tools_carry_authorization_warnings(self):
         for tool in ("sqlmap", "hydra", "john", "hashcat"):
             out = teach.render(tool).lower()
@@ -119,6 +133,12 @@ class LabSetupContent(unittest.TestCase):
             self.assertIn("Spectranox", out, lab)
             self.assertIn("Safety:", out, lab)
             self.assertTrue(out.strip(), lab)
+
+    def test_labs_have_a_docker_beginner_note_and_start_here(self):
+        for lab in ("dvwa", "juice-shop"):
+            out = teach.render_lab(lab)
+            self.assertIn("New to Docker?", out, lab)
+            self.assertIn("(start here)", out, lab)
 
     def test_vulnerable_apps_bind_to_localhost(self):
         # The deliberately-vulnerable web labs must be shown bound to 127.0.0.1, never the internet.

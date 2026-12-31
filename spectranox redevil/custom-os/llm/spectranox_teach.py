@@ -30,6 +30,60 @@ from typing import Any
 
 DEFAULT_TARGET = "skillsuprise.com"
 
+# Plain-English definitions for a complete beginner. The renderer adds the ones a lesson actually
+# uses, so a learner never meets a word the lesson did not explain. Each is (surface patterns, the
+# word as shown, its plain meaning). Keep every meaning jargon-free.
+GLOSSARY: list[tuple[tuple[str, ...], str, str]] = [
+    (("port", "ports"), "port",
+     "a numbered doorway on a computer where one kind of network service listens (web pages usually "
+     "use port 80 or 443)"),
+    (("service", "services"), "service",
+     "a program that answers over the network, such as a web server or a mail server"),
+    (("host", "hosts"), "host", "one computer or device on a network"),
+    (("version", "versions"), "version",
+     "which release of a program is running — an old version may have known weaknesses"),
+    (("dns",), "DNS",
+     "the internet's address book: it turns a website name into the number computers use to reach it"),
+    (("subdomain", "subdomains"), "subdomain",
+     "a name in front of the main domain, like mail.example.com or dev.example.com"),
+    (("packet", "packets"), "packet",
+     "a small piece of data sent across a network; everything online travels as many packets"),
+    (("hash", "hashes"), "hash",
+     "a scrambled fingerprint of a password or file — you cannot read the original straight back from it"),
+    (("waf", "web application firewall"), "WAF (web application firewall)",
+     "a shield in front of a website that blocks or filters attacks"),
+    (("cms",), "CMS", "a system for building a website without coding, such as WordPress"),
+    (("smb",), "SMB", "the way Windows computers share files and folders over a network"),
+    (("tls", "ssl"), "TLS/SSL", "the lock that encrypts a website — the 's' in https"),
+    (("cipher", "ciphers"), "cipher", "a method used to encrypt data; some older ones are weak"),
+    (("certificate", "certificates"), "certificate",
+     "the file that proves a website is genuine and sets up the https lock"),
+    (("brute force", "brute-force", "brute"), "brute force",
+     "trying many guesses (passwords or names) until one works"),
+    (("wordlist", "word list", "wordlists"), "wordlist", "a text file full of words to try, one per line"),
+    (("fuzz", "fuzzer", "fuzzing"), "fuzzing",
+     "throwing many different inputs at something to see what reacts"),
+    (("enumerate", "enumeration", "enumerator"), "enumeration",
+     "listing what a target has — users, shares, folders — so you know what is there"),
+    (("osint",), "OSINT",
+     "open-source intelligence: facts gathered from public sources, without touching the target"),
+    (("sudo", "root"), "sudo / root",
+     "administrator power; putting sudo in front of a command runs it with that power"),
+    (("sql injection", "sqli"), "SQL injection",
+     "a flaw where typing database commands into a web form lets you tamper with its database"),
+    (("xss", "cross-site scripting"), "XSS (cross-site scripting)",
+     "a flaw where a site runs attacker text as code in a visitor's browser"),
+    (("metadata",), "metadata",
+     "hidden information stored inside a file, such as when and where a photo was taken"),
+    (("container", "docker"), "Docker / container",
+     "Docker runs an app inside a sealed box (a container) so it does not touch the rest of your "
+     "computer and is easy to remove"),
+    (("monitor mode",), "monitor mode",
+     "a special Wi-Fi mode that lets an adapter see all nearby wireless traffic, not just its own"),
+    (("pcap", ".pcap"), "pcap",
+     "a saved file of captured network packets you can open later"),
+]
+
 # ----------------------------------------------------------------------------------------
 # The curriculum. Each tool: plain concept, when to use it, the real options a learner
 # uses (flag, plain meaning), and an example ladder (label, command with {target}, what it
@@ -1435,9 +1489,14 @@ def render_lab(lab: str, os_hint: str = "") -> str:
     docker_steps = entry.get("docker") or []
     if docker_steps:
         lines.append("Fastest way — Docker (the same command on Kali, Parrot OS, Windows and Spectranox OS):")
+        lines.append("New to Docker? It runs the lab inside a sealed box, so it is easy to remove and does "
+                     "not change the rest of your computer. Install it first if you do not have it: Docker "
+                     "Desktop on Windows, or 'sudo apt install -y docker.io' on Kali/Parrot. On Spectranox "
+                     "it is already set up.")
         lines.append("")
         for i, (label, cmd, explain) in enumerate(docker_steps, 1):
-            lines.append("  " + str(i) + ") " + label)
+            tag = "  (start here)" if i == 1 else ""
+            lines.append("  " + str(i) + ") " + label + tag)
             lines.append("     $ " + cmd)
             lines.append("       -> " + explain)
             lines.append("")
@@ -1704,6 +1763,25 @@ def _fill(text: str, target: str) -> str:
     return (text or "").replace("{target}", target)
 
 
+def _glossary_for(body: str, limit: int = 10) -> list[str]:
+    """Plain-English definitions for the jargon that actually appears in BODY, so a beginner never
+    meets an unexplained word. At most `limit`, in the order they are listed."""
+    low = (body or "").lower()
+    out: list[str] = []
+    for patterns, word, meaning in GLOSSARY:
+        for p in patterns:
+            if " " in p or "." in p or "-" in p:
+                hit = p in low
+            else:
+                hit = re.search(r"(?<![a-z0-9])" + re.escape(p) + r"(?![a-z0-9])", low) is not None
+            if hit:
+                out.append(word + " = " + meaning)
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
 def render(tool: str, target: str | None = None, catalog: dict[str, dict[str, Any]] | None = None) -> str:
     """The full teaching card for TOOL, with example commands filled in for TARGET, as plain text
     the terminal prints so a student can read, copy, or run each command."""
@@ -1723,6 +1801,9 @@ def render(tool: str, target: str | None = None, catalog: dict[str, dict[str, An
     if entry.get("when"):
         lines.append("When to use it: " + _fill(entry["when"], target))
     lines.append("")
+    lines.append("New to this? Read 'What it is' above, then try the first command below — every "
+                 "command is followed by a plain line saying exactly what it does.")
+    lines.append("")
     opts = entry.get("options") or []
     if opts:
         lines.append("The options you will use:")
@@ -1735,12 +1816,20 @@ def render(tool: str, target: str | None = None, catalog: dict[str, dict[str, An
         lines.append("Commands to try on " + target + " — read one, copy it, or run it right here:")
         lines.append("")
         for i, (label, cmd, explain) in enumerate(examples, 1):
-            lines.append("  " + str(i) + ") " + label)
+            tag = "  (start here)" if i == 1 else ""
+            lines.append("  " + str(i) + ") " + label + tag)
             lines.append("     $ " + _fill(cmd, target))
             lines.append("       -> " + _fill(explain, target))
             lines.append("")
     if entry.get("help_hint"):
         lines.append(entry["help_hint"])
+        lines.append("")
+    body_so_far = "\n".join(lines)
+    glossary = _glossary_for(body_so_far)
+    if glossary:
+        lines.append("Words that may be new:")
+        for g in glossary:
+            lines.append("  - " + g)
         lines.append("")
     if entry.get("safety"):
         safety = _fill(entry["safety"], target)
