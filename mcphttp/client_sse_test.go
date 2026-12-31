@@ -497,11 +497,26 @@ func TestReadLegacySSEFlushesMultilineAtEOF(t *testing.T) {
 	}
 }
 
+type trackingCloser struct {
+	closed bool
+}
+
+func (t *trackingCloser) Read([]byte) (int, error) { return 0, io.EOF }
+func (t *trackingCloser) Close() error {
+	t.closed = true
+	return nil
+}
+
 func TestReadLegacySSECapsMultilinePayload(t *testing.T) {
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	body := &trackingCloser{}
 	c := &Client{
-		streamDone: make(chan struct{}),
-		streamErr:  make(chan error, 1),
-		pending:    make(map[int]chan *rpcResponse),
+		streamBody:   body,
+		streamCtx:    streamCtx,
+		streamCancel: streamCancel,
+		streamDone:   make(chan struct{}),
+		streamErr:    make(chan error, 1),
+		pending:      make(map[int]chan *rpcResponse),
 	}
 	chunk := strings.Repeat("a", 64*1024)
 	var b strings.Builder
@@ -521,5 +536,11 @@ func TestReadLegacySSECapsMultilinePayload(t *testing.T) {
 		}
 	default:
 		t.Fatal("oversize multiline SSE event did not report an error")
+	}
+	if !body.closed {
+		t.Fatal("oversize multiline SSE event left streamBody open")
+	}
+	if !errors.Is(streamCtx.Err(), context.Canceled) {
+		t.Fatalf("streamCtx.Err() = %v, want context.Canceled", streamCtx.Err())
 	}
 }

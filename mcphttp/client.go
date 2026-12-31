@@ -366,7 +366,15 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 }
 
 func (c *Client) readLegacySSE(r *bufio.Reader) {
-	defer close(c.streamDone)
+	defer func() {
+		if c.streamCancel != nil {
+			c.streamCancel()
+		}
+		if c.streamBody != nil {
+			_ = c.streamBody.Close()
+		}
+		close(c.streamDone)
+	}()
 	sendErr := func(err error) {
 		if err == nil || errors.Is(err, context.Canceled) {
 			return
