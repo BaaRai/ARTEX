@@ -251,7 +251,7 @@ var (
 	// have been tried" stay mutating). Any other negation can describe the
 	// target or how to mutate it ("without a token POST /cart").
 	prohibitionRe = regexp.MustCompile(`(?i)(?:\b(?:(?:do not|don['\x{2019}]?t|never)\s+` + mutationFillers + mutatingVerb + `(.*)` +
-		`|(?:without|no further|avoid|skip|instead of)\s+` + mutationFillers + `(?:post|put|patch|delete)((?:\s+(?:to|on|at|against|requests?|probes?|calls?|attempts?|methods?|writes?|endpoints?)\b|\s*/).*|\s*))` +
+		`|(?:without|no further|avoid|skip|instead of)\s+` + mutationFillers + `(?:post|put|patch|delete)((?:\s+(?:to|on|at|against|requests?|probes?|calls?|attempts?)\b|\s*/).*|\s+(?:methods?|writes?|endpoints?)(?:\s+(?:to|on|at|against|for|in|from|or|nor)\b.*|\s*/.*|\s*)|\s*))` +
 		`|^\s*no\s+` + mutationFillers + `(?:post|put|patch|delete)((?:\s+(?:requests?|probes?|calls?|attempts?|methods?))?(?:\s+(?:(?:to|on|at|against)\s+)?(?:/\S*|\S+://\S+))?\s*))$`)
 	// A negation before the prohibition turns it around ("don't skip POST /cart").
 	negationRe = regexp.MustCompile(`(?i)\b(?:not|no|never|cannot|impossible|incomplete|unable|don['\x{2019}]?t|\w+n['\x{2019}]t)\b`)

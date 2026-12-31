@@ -351,6 +351,8 @@ func TestIntentLooksMutating(t *testing.T) {
 		{"Avoid any upload filter by using PUT /shell.php", true},
 		{"Avoid the upload filter with a second extension", true},
 		{"Skip POST body checks by sending JSON to /cart", true},
+		{"Skip POST endpoint validation by sending JSON to https://edge.lab.local/cart", true},
+		{"Skip POST endpoint checks on /cart", true},
 		{"Do not wait for the lease to POST /cart", true},
 		{"Do not omit the POST to /cart", true},
 		{"Do not POST /cart more than once", true},
