@@ -27,7 +27,7 @@ export type SessionState = {
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean; // older history remains above the loaded window
-  earliestSeq: number; // earliest loaded id — reverse-pagination anchor
+  earliestSeq: number; // earliest id of the loaded pages (not of late live steps) — reverse-pagination anchor
   unread: number;
   lastTs: string; // most-recent activity time (drives live badge; updated even when unloaded)
   error?: string;
@@ -52,6 +52,12 @@ export function emptyState(): SessionState {
 // this, so history responses can never clobber live records received meanwhile.
 export function mergeBySeq(current: Activity[], incoming: Activity[]): Activity[] {
   return incoming.length ? mergeActivities(current, incoming) : current;
+}
+
+// The next older page ends before the lowest id of the page just fetched. A live step
+// can commit late with an id below that page, and what lies between is not loaded yet.
+function historyCursor(page: Activity[], fallback: number): number {
+  return page.reduce((min, a) => Math.min(min, a.seq), page[0]?.seq ?? fallback);
 }
 
 export type MainSegment = { seq: number; created_at: string };
@@ -269,7 +275,7 @@ function receiveActivity(
   if (trimmable && items.length > maxKeep) {
     items = items.slice(items.length - maxKeep);
     hasMore = true;
-    earliestSeq = items[0].seq;
+    earliestSeq = Math.max(earliestSeq, items[0].seq); // the oldest row can be a late step
   }
   const unread = k === activeK ? 0 : cur.unread + 1;
   return { ...prev, [k]: { ...cur, items, lastTs: a.ts, unread, hasMore, earliestSeq } };
@@ -377,7 +383,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           loaded: true,
           loading: false,
           hasMore: action.hasMore,
-          earliestSeq: items.length ? items[0].seq : 0,
+          earliestSeq: historyCursor(action.items, items[0]?.seq ?? 0),
           unread: 0,
           error: undefined,
         };
@@ -391,7 +397,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           loaded: true,
           loading: false,
           hasMore: action.hasMore,
-          earliestSeq: items.length ? items[0].seq : 0,
+          earliestSeq: historyCursor(action.items, items[0]?.seq ?? 0),
           unread: 0,
         };
       });
@@ -404,7 +410,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           loaded: true,
           loading: false,
           hasMore: false,
-          earliestSeq: items.length ? items[0].seq : 0,
+          earliestSeq: historyCursor(action.items, items[0]?.seq ?? 0),
           unread: 0,
           lastTs: items.length ? items[items.length - 1].ts : s.lastTs,
           error: undefined,
@@ -422,7 +428,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           items,
           loadingMore: false,
           hasMore: action.hasMore,
-          earliestSeq: items.length ? items[0].seq : s.earliestSeq,
+          earliestSeq: historyCursor(action.items, s.earliestSeq),
         };
       });
     case "sessionOlderLoadFailed":
@@ -430,7 +436,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
     case "focusPageMerged":
       return patchSession(state, action.key, (s) => {
         const items = mergeBySeq(action.items, s.items);
-        return { ...s, items, hasMore: action.hasMore, earliestSeq: items[0]?.seq ?? s.earliestSeq };
+        return { ...s, items, hasMore: action.hasMore, earliestSeq: historyCursor(action.items, s.earliestSeq) };
       });
     case "sessionRead":
       return patchSession(state, action.key, (s) => ({ ...s, unread: 0 }));
