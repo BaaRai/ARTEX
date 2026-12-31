@@ -205,6 +205,8 @@ services:
       ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
       # Max distinct get_worker_trace / search_all_worker_traces reads per planning round (empty = 12; 0 = unlimited; max 200).
       ARTEX_PLANNER_TRACE_READ_LIMIT: ${ARTEX_PLANNER_TRACE_READ_LIMIT:-}
+      # list_facts calls per planning round that may find nothing (empty = 6; 0 = unlimited; max 200).
+      ARTEX_PLANNER_EMPTY_FACTS_LIMIT: ${ARTEX_PLANNER_EMPTY_FACTS_LIMIT:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
@@ -223,6 +225,8 @@ services:
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
+      # Model turns of one hypothesis or route without a verified result (empty = 60; 0 = off).
+      ARTEX_VERIFY_BUDGET_TURNS: ${ARTEX_VERIFY_BUDGET_TURNS:-}
       ARTEX_EXPGRAPH: ${ARTEX_EXPGRAPH:-on}
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}

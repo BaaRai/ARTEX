@@ -1352,8 +1352,23 @@ func assignValueWords(a *syntax.Assign) []*syntax.Word {
 	return nil
 }
 
+// redirInlineWord returns the inline input word carried by a heredoc (<<EOF)
+// or here-string (<<< word) redirection, or nil for file/fd redirections.
+func redirInlineWord(r *syntax.Redirect) *syntax.Word {
+	if r == nil {
+		return nil
+	}
+	if r.Hdoc != nil {
+		return r.Hdoc
+	}
+	if r.Op == syntax.WordHdoc && r.Word != nil {
+		return r.Word
+	}
+	return nil
+}
+
 // callParamRefs returns the variables a statement expands, including
-// prefix assignment values and heredocs.
+// prefix assignment values, heredocs, and here-strings.
 func callParamRefs(call *syntax.CallExpr, stmt *syntax.Stmt) []string {
 	var words []*syntax.Word
 	for _, a := range call.Assigns {
@@ -1362,8 +1377,8 @@ func callParamRefs(call *syntax.CallExpr, stmt *syntax.Stmt) []string {
 	words = append(words, call.Args...)
 	if stmt != nil {
 		for _, r := range stmt.Redirs {
-			if r.Hdoc != nil {
-				words = append(words, r.Hdoc)
+			if w := redirInlineWord(r); w != nil {
+				words = append(words, w)
 			}
 		}
 	}
@@ -1724,7 +1739,7 @@ func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, dept
 			}
 			defer done()
 		}
-		if subHosts, subMut, subSkipped, parsed, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
+		if subHosts, subMut, subSkipped, parsed, incomplete, _, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
 			hosts = append(hosts, subHosts...)
 			if r.runnerShell && !subSkipped {
 				// As for the first reading, a runner
@@ -2208,7 +2223,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		return false
 	}
 	if prog == "pwsh" || prog == "powershell" {
-		if _, subMut, _, subOK, subIncomplete, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); subOK && (subMut || subIncomplete) {
+		if _, subMut, _, subOK, subIncomplete, _, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); subOK && (subMut || subIncomplete) {
 			return true
 		}
 	}
@@ -2218,7 +2233,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		if lit == "" {
 			continue
 		}
-		if _, subMut, _, subOK, subIncomplete, _, _ := classifyShellCommandWithBudget(lit, depth+1, budget); subOK {
+		if _, subMut, _, subOK, subIncomplete, _, _, _ := classifyShellCommandWithBudget(lit, depth+1, budget); subOK {
 			if subMut || subIncomplete {
 				return true
 			}
@@ -4055,8 +4070,8 @@ func renderStmtSubst(stmt *syntax.Stmt, subst string) string {
 		}
 	}
 	for _, r := range stmt.Redirs {
-		if r.Hdoc != nil {
-			parts = append(parts, renderWordSubst(r.Hdoc, subst))
+		if w := redirInlineWord(r); w != nil {
+			parts = append(parts, renderWordSubst(w, subst))
 		}
 	}
 	return strings.Join(parts, " ")
@@ -4187,7 +4202,39 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				}
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
-				extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
+				if keptWords, _, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered && len(readings) == 1 && !incomplete {
+					parts := make([]string, 0, len(call.Assigns)+len(r.wrappers)+len(keptWords)+1)
+					for _, a := range call.Assigns {
+						if s := renderAssignSegment(a); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					for _, w := range r.wrappers {
+						if s := renderCallWordHostText(w); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					if prog != "" {
+						parts = append(parts, prog)
+					}
+					for _, w := range keptWords {
+						if s := renderCallWordHostText(w); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					if !stdinDataOnly && stmt != nil {
+						for _, redir := range stmt.Redirs {
+							if w := redirInlineWord(redir); w != nil {
+								if s := renderWordShallow(w); s != "" {
+									parts = append(parts, s)
+								}
+							}
+						}
+					}
+					extractHostsFromText(strings.Join(parts, " "), func(h string) { outHosts = append(outHosts, h) })
+				} else {
+					extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
+				}
 				flagText := rendered
 				if r.text != "" {
 					flagText = r.text
@@ -4264,16 +4311,17 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // variables, for a caller whose assignment feeds a nested sh -c or
 // eval payload.
 func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
-	return classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
+	hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars, _ = classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
+	return
 }
 
-func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
+func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool, hasLiveHTTP bool) {
 	if depth > 3 || strings.TrimSpace(cmd) == "" {
-		return nil, false, false, false, false, nil, nil
+		return nil, false, false, false, false, nil, nil, false
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
-		return nil, false, false, false, false, nil, nil
+		return nil, false, false, false, false, nil, nil, false
 	}
 
 	var extraHosts []string
@@ -4497,8 +4545,8 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		if stmt != nil {
 			for _, r := range stmt.Redirs {
-				if r.Hdoc != nil {
-					addUses(collectParamRefs(r.Hdoc), false, -1)
+				if w := redirInlineWord(r); w != nil {
+					addUses(collectParamRefs(w), false, -1)
 				}
 			}
 		}
@@ -4552,16 +4600,16 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		if stmt != nil {
 			for _, r := range stmt.Redirs {
-				if r.Hdoc != nil {
-					addSegment(renderWordShallow(r.Hdoc), "")
+				if w := redirInlineWord(r); w != nil {
+					addSegment(renderWordShallow(w), "")
 				}
 			}
 		}
 	}
 	addHeredocSegments := func(stmt *syntax.Stmt) {
 		for _, r := range stmt.Redirs {
-			if r.Hdoc != nil {
-				addSegment(renderWordShallow(r.Hdoc), "")
+			if w := redirInlineWord(r); w != nil {
+				addSegment(renderWordShallow(w), "")
 			}
 		}
 	}
@@ -4636,6 +4684,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		if secondaryMutating {
 			mutating = true
+			hasLiveHTTP = true
 			addSegment(stmtShallow, "")
 			addUses(refs, false, -1)
 		}
@@ -4650,6 +4699,9 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 					mutating = true
 				}
 				httpClient = subClient
+				if subClient {
+					hasLiveHTTP = true
+				}
 			}
 			// A deeplink variable feeds no HTTP request; a variable
 			// handed to a real HTTP client inside adb shell does.
@@ -4689,36 +4741,23 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 				}
 			}
 			var subHosts []string
-			var subMut, subSkipped, subOK, subIncomplete bool
+			var subMut, subSkipped, subOK, subIncomplete, subLiveHTTP bool
 			var subSkippedOnly, subOther map[string]bool
 			if expand {
-				subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther = classifyShellCommandWithBudget(payload, payloadDepth, budget)
+				subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther, subLiveHTTP = classifyShellCommandWithBudget(payload, payloadDepth, budget)
 				done()
-				// A nonempty payload that could not be
-				// classified at all, because it did not
-				// parse or the nesting depth ran out, is
-				// incomplete, not read-only: the text
-				// check below misses an implicit HTTPie
-				// body item, and a payload that resembles
-				// echo was never confirmed as printed
-				// text. An empty payload runs nothing and
-				// keeps its verdict, as does one that
-				// classified successfully.
 				incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
 			}
 			if !subOK && textMatchesMutatingHTTP(shellPayloadWithArgs(payload, rest[payloadIdx+1:])) {
-				// The payload was not fully classified: the
-				// nesting depth ran out, or it did not
-				// parse. That is not a read-only verdict,
-				// so the payload text is read
-				// conservatively. A payload that was fully
-				// classified keeps its verdict, so a
-				// printed request stays a read.
 				mutating = true
+				hasLiveHTTP = true
 			}
 			if subOK {
 				if subMut {
 					mutating = true
+				}
+				if subLiveHTTP {
+					hasLiveHTTP = true
 				}
 				extraHosts = append(extraHosts, subHosts...)
 				if readings[0].runnerShell && !subSkipped {
@@ -4795,11 +4834,14 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 
 		if payload, hasPayload := extractEvalPayload(prog, rest); hasPayload {
-			subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
+			subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther, subLiveHTTP := classifyShellCommandWithBudget(payload, depth+1, budget)
 			incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
 			if subOK {
 				if subMut {
 					mutating = true
+				}
+				if subLiveHTTP {
+					hasLiveHTTP = true
 				}
 				extraHosts = append(extraHosts, subHosts...)
 				var assignSegIdx []int
@@ -4813,6 +4855,17 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 					// preview drops.
 					assignSegIdx = addPrefixAssignSegments(call)
 					addHeredocSegments(stmt)
+					// When the outer shell expanded variables into the eval
+					// string before the child parsed it (e.g. eval "curl -d \"\$U\" '$U'"),
+					// the inner parser sees literal '$U' and cannot tell an
+					// outer expansion from its own skipped-only reads; always
+					// keep outer arg refs live when the eval payload ran a
+					// live HTTP client.
+					if subLiveHTTP {
+						for _, ref := range collectParamRefs(call.Args...) {
+							addUses([]string{ref}, false, -1)
+						}
+					}
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
@@ -4822,6 +4875,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			}
 			if textMatchesMutatingHTTP(payload) {
 				mutating = true
+				hasLiveHTTP = true
 			}
 		}
 
@@ -4885,12 +4939,76 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			addAssignmentSegments(call, words, stmt)
 		} else if execExcluded {
 			addUses(refs, true, -1)
+		} else if !secondaryMutating && !readingsIncomplete && len(readings) == 1 {
+			if keptWords, strippedWords, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered {
+				skippedNonHTTP = true
+				hasLiveHTTP = true
+				for _, a := range call.Assigns {
+					addSegment(renderAssignSegment(a), "")
+					addUses(collectParamRefs(assignValueWords(a)...), false, -1)
+				}
+				for _, w := range wrappers {
+					if text := renderCallWordHostText(w); text != "" {
+						addSegment(text, "")
+					}
+					addUses(envParamRefs(w), false, -1)
+					if w.word != nil {
+						addUses(collectParamRefs(w.word), false, -1)
+					}
+				}
+				keptParts := make([]string, 0, len(keptWords)+1)
+				if prog != "" {
+					keptParts = append(keptParts, prog)
+				}
+				for _, w := range keptWords {
+					if text := renderCallWordHostText(w); text != "" {
+						keptParts = append(keptParts, text)
+					}
+					addUses(envParamRefs(w), false, -1)
+					if w.word != nil {
+						addUses(collectParamRefs(w.word), false, -1)
+					}
+				}
+				if len(keptParts) > 0 {
+					addSegment(strings.Join(keptParts, " "), "")
+				}
+				for _, w := range strippedWords {
+					addUses(envParamRefs(w), true, -1)
+					if w.word != nil {
+						addUses(collectParamRefs(w.word), true, -1)
+					}
+				}
+				if stmt != nil {
+					for _, r := range stmt.Redirs {
+						w := redirInlineWord(r)
+						if w == nil {
+							continue
+						}
+						if stdinDataOnly {
+							addUses(collectParamRefs(w), true, -1)
+						} else {
+							addSegment(renderWordShallow(w), "")
+							addUses(collectParamRefs(w), false, -1)
+						}
+					}
+				}
+			} else {
+				if p := strings.ToLower(strings.TrimSpace(prog)); httpClientProgs[p] || isScriptInterpreter(p) {
+					hasLiveHTTP = true
+				}
+				addSegment(shallow, "")
+				addUses(refs, false, -1)
+			}
 		} else {
+			if p := strings.ToLower(strings.TrimSpace(prog)); httpClientProgs[p] || isScriptInterpreter(p) {
+				hasLiveHTTP = true
+			}
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
 		}
 		if commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, shallow, stmt, depth, budget) {
 			mutating = true
+			hasLiveHTTP = true
 		}
 		return true
 	})
@@ -4913,7 +5031,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		// Only the destinations a nested or runner reading decoded
 		// travel back: the caller scans the statement text itself
 		// for the rest.
-		return hosts, mutating, false, true, incomplete, skippedOnlyVars, otherUseVars
+		return hosts, mutating, false, true, incomplete, skippedOnlyVars, otherUseVars, hasLiveHTTP
 	}
 
 	// Collect hosts only from non-skipped parts of the AST and any inner
@@ -4927,7 +5045,450 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		extractHostsFromText(seg.text, addHost)
 	}
-	return hosts, mutating, true, true, incomplete, skippedOnlyVars, otherUseVars
+	return hosts, mutating, true, true, incomplete, skippedOnlyVars, otherUseVars, hasLiveHTTP
+}
+
+// curlExtraBoolLongFlags covers common no-argument curl long options not listed
+// in target_command.go's curlOptions.longFlags, so stateful-guard payload host
+// filtering does not fall back to raw scanning when they appear alongside -d/-H.
+var curlExtraBoolLongFlags = nameSet(
+	"next location-trusted post301 post302 post303 anyauth basic digest ntlm " +
+		"negotiate proxytunnel http0.9 ignore-content-length suppress-connect-headers " +
+		"disallow-username-in-url no-npn tcp-fastopen no-clobber",
+)
+
+func stripExpandPrefix(name string) string {
+	for {
+		next, ok := strings.CutPrefix(name, "expand-")
+		if !ok {
+			return name
+		}
+		name = next
+	}
+}
+
+func renderCallWordHostText(w callWord) string {
+	if !w.Literal && w.word != nil {
+		return renderWordShallow(w.word)
+	}
+	return w.Value
+}
+
+// wordIsSingleShellArg reports whether w is guaranteed to produce exactly one
+// runtime argv element (no IFS word splitting, no unquoted glob/brace
+// expansion, and no multi-word array/positional expansion like "$@" or
+// "${arr[@]}"). Used by filterHTTPClientHostWords so any word that could shift
+// argument boundaries at runtime fails closed to the full host scan.
+func wordIsSingleShellArg(w callWord) bool {
+	if w.word == nil {
+		return w.Literal && !w.envExpands
+	}
+	for _, part := range w.word.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(p.Value, "*?[{") {
+				return false
+			}
+		case *syntax.SglQuoted:
+			// Single quotes prevent splitting, globbing, and expansion.
+		case *syntax.DblQuoted:
+			multi := false
+			syntax.Walk(p, func(n syntax.Node) bool {
+				if multi {
+					return false
+				}
+				// Command substitutions run in their own subshell and produce one
+				// quoted argument string in the outer word, so do not descend into
+				// their internal parameter expansions (syntax.Walk of the outer
+				// file still inspects them as statements).
+				if _, isCmd := n.(*syntax.CmdSubst); isCmd {
+					return false
+				}
+				param, ok := n.(*syntax.ParamExp)
+				if !ok {
+					return true
+				}
+				if (param.Param != nil && param.Param.Value == "@") ||
+					param.Names == syntax.NamesPrefixWords ||
+					(param.Index != nil && arithmIsAtSubscript(param.Index)) {
+					multi = true
+					return false
+				}
+				return true
+			})
+			if multi {
+				return false
+			}
+		default:
+			// Unquoted parameter expansion, command/process substitution,
+			// arithmetic expansion, brace expansion, or extglob can split
+			// into zero or multiple runtime arguments.
+			return false
+		}
+	}
+	return true
+}
+
+func arithmIsAtSubscript(expr syntax.ArithmExpr) bool {
+	w, ok := expr.(*syntax.Word)
+	if !ok || len(w.Parts) != 1 {
+		return false
+	}
+	lit, ok := w.Parts[0].(*syntax.Lit)
+	return ok && lit.Value == "@"
+}
+
+// filterHTTPClientHostWords splits the argument list of a curl, curlie, wget,
+// or wget2 invocation into kept destination/option words and stripped request
+// body/header value words for stateful-guard host extraction. Only options
+// whose values are sent inside the HTTP request payload or headers (never TCP
+// destinations) are stripped; URLs, proxies, resolve/connect-to overrides, and
+// config files are always kept. Any unknown option, ambiguous non-literal
+// option name, word that can split or shift runtime argument boundaries, or
+// missing required value fails closed and returns changed=false.
+//
+// This affects only StatefulTargetGuard baseline/lease host extraction;
+// ExtractTargets / target-gate scope enforcement is unchanged.
+func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []callWord, stdinDataOnly, changed bool) {
+	p := strings.ToLower(strings.TrimSpace(prog))
+	isCurl := false
+	switch p {
+	case "curl", "curl.exe", "curlie", "curlie.exe":
+		isCurl = true
+	case "wget", "wget.exe", "wget2", "wget2.exe":
+		isCurl = false
+	default:
+		return rest, nil, false, false
+	}
+
+	isStrippedDataLong := func(name string) bool {
+		if isCurl {
+			return curlOptions.longData[stripExpandPrefix(name)]
+		}
+		return wgetOptions.longData[name]
+	}
+	isStrippedLong := func(name string) bool {
+		if isStrippedDataLong(name) {
+			return true
+		}
+		base := name
+		if isCurl {
+			base = stripExpandPrefix(name)
+		}
+		switch base {
+		case "header", "referer", "user-agent":
+			return true
+		case "cookie":
+			return isCurl
+		}
+		return false
+	}
+	isNonStrippedValueLong := func(name string) bool {
+		if isStrippedLong(name) {
+			return false
+		}
+		if isCurl {
+			base := stripExpandPrefix(name)
+			return curlOptions.longArgs[base] || base == "variable" || base == "config"
+		}
+		return wgetOptions.longArgs[name] || name == "config"
+	}
+	isBoolLong := func(name string) bool {
+		if isCurl {
+			if curlOptions.longFlags[name] || curlExtraBoolLongFlags[name] {
+				return true
+			}
+			if base, ok := strings.CutPrefix(name, "no-"); ok {
+				return curlOptions.longFlags[base] || curlExtraBoolLongFlags[base]
+			}
+			return false
+		}
+		return wgetOptions.longFlags[name]
+	}
+	isStrippedDataShort := func(c byte) bool {
+		return isCurl && curlOptions.shortData[c]
+	}
+	isStrippedShort := func(c byte) bool {
+		if isCurl {
+			return curlOptions.shortData[c] || c == 'H' || c == 'e' || c == 'A' || c == 'b'
+		}
+		return c == 'U'
+	}
+	isNonStrippedValueShort := func(c byte) bool {
+		if isStrippedShort(c) {
+			return false
+		}
+		if isCurl {
+			return curlOptions.shortArgs[c]
+		}
+		return wgetOptions.shortArgs[c]
+	}
+	isBoolShort := func(c byte) bool {
+		if isCurl {
+			return curlOptions.shortFlags[c] || c == ':'
+		}
+		return wgetOptions.shortFlags[c]
+	}
+	// checkNonBodyStdin marks sawNonBodyStdin when a non-body option may read
+	// stdin (config files, curl --variable ...@-, or any non-output option with
+	// "-" / "@-" or a non-literal value that could resolve to stdin).
+	isOutputOnlyLong := func(name string) bool {
+		base := name
+		if isCurl {
+			base = stripExpandPrefix(name)
+		}
+		switch base {
+		case "output", "dump-header", "cookie-jar", "output-document", "output-file", "append-output", "save-cookies":
+			return true
+		}
+		return false
+	}
+	isOutputOnlyShort := func(c byte) bool {
+		if isCurl {
+			return c == 'o' || c == 'D' || c == 'c'
+		}
+		return c == 'o' || c == 'O' || c == 'a'
+	}
+	valueReadsStdin := func(v string, literal bool) bool {
+		if !literal {
+			return true
+		}
+		return v == "-" || strings.Contains(v, "@-")
+	}
+
+	kept = make([]callWord, 0, len(rest))
+	endOfOptions := false
+	sawStdinData := false
+	sawNonBodyStdin := false
+	// sawAmbiguousOptWord becomes true if a non-literal argument with no fixed
+	// non-dash prefix (e.g. "$OPT") appears while options are still parsed.
+	// Such a word could expand to an option that consumes the next argument
+	// (-d, -o, -K) and shifts later option boundaries, so any stripped option
+	// after it fails closed and stdin is not treated as body-only.
+	sawAmbiguousOptWord := false
+
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if !wordIsSingleShellArg(w) {
+			return rest, nil, false, false
+		}
+		if endOfOptions {
+			kept = append(kept, w)
+			continue
+		}
+		if !w.Literal {
+			tok := wordPrefix(w)
+			if w.envExpands {
+				tok, _, _ = strings.Cut(tok, "${")
+			}
+			if strings.HasPrefix(tok, "--") {
+				name, _, hasEq := strings.Cut(tok[2:], "=")
+				if !hasEq {
+					return rest, nil, false, false
+				}
+				if isStrippedLong(name) {
+					if sawAmbiguousOptWord {
+						return rest, nil, false, false
+					}
+					stripped = append(stripped, w)
+					changed = true
+					continue
+				}
+				if isNonStrippedValueLong(name) {
+					base := name
+					if isCurl {
+						base = stripExpandPrefix(name)
+					}
+					if base == "config" || base == "variable" || !isOutputOnlyLong(name) {
+						sawNonBodyStdin = true
+					}
+					kept = append(kept, w)
+					continue
+				}
+				return rest, nil, false, false
+			}
+			if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
+				handled := false
+				for j := 1; j < len(tok); j++ {
+					c := tok[j]
+					switch {
+					case isStrippedShort(c):
+						if sawAmbiguousOptWord {
+							return rest, nil, false, false
+						}
+						// If an expansion immediately follows the option letter and
+						// can expand to empty with more words following, the client
+						// consumes the next word as its value and shifts all
+						// subsequent option boundaries; fail closed.
+						if j == len(tok)-1 && attachedExpansionMayBeEmpty(w) && i+1 < len(rest) {
+							return rest, nil, false, false
+						}
+						stripped = append(stripped, w)
+						changed = true
+						handled = true
+					case isNonStrippedValueShort(c):
+						if !isOutputOnlyShort(c) {
+							sawNonBodyStdin = true
+						}
+						if j == len(tok)-1 && attachedExpansionMayBeEmpty(w) {
+							return rest, nil, false, false
+						}
+						kept = append(kept, w)
+						handled = true
+					case isBoolShort(c):
+						if j == len(tok)-1 {
+							return rest, nil, false, false
+						}
+					default:
+						return rest, nil, false, false
+					}
+					if handled {
+						break
+					}
+				}
+				if !handled {
+					return rest, nil, false, false
+				}
+				continue
+			}
+			if tok == "" || strings.HasPrefix(tok, "-") {
+				// No fixed non-dash prefix (empty or bare "-" before an expansion
+				// like "-$OPT"): runtime value could be an option such as -d, -o, or -K.
+				sawAmbiguousOptWord = true
+				sawNonBodyStdin = true
+			}
+			kept = append(kept, w)
+			continue
+		}
+
+		tok := w.Value
+		if tok == "--" {
+			kept = append(kept, w)
+			endOfOptions = true
+			continue
+		}
+		if tok == "-" || !strings.HasPrefix(tok, "-") {
+			kept = append(kept, w)
+			continue
+		}
+		if strings.HasPrefix(tok, "--") {
+			name, val, hasEq := strings.Cut(tok[2:], "=")
+			switch {
+			case isStrippedLong(name):
+				if sawAmbiguousOptWord {
+					return rest, nil, false, false
+				}
+				if hasEq {
+					if isCurl && isStrippedDataLong(name) && val == "@-" {
+						sawStdinData = true
+					}
+					stripped = append(stripped, w)
+					changed = true
+				} else {
+					if i+1 >= len(rest) || !wordIsSingleShellArg(rest[i+1]) {
+						return rest, nil, false, false
+					}
+					if isCurl && isStrippedDataLong(name) && rest[i+1].Literal && rest[i+1].Value == "@-" {
+						sawStdinData = true
+					}
+					kept = append(kept, w)
+					stripped = append(stripped, rest[i+1])
+					changed = true
+					i++
+				}
+			case isNonStrippedValueLong(name):
+				base := name
+				if isCurl {
+					base = stripExpandPrefix(name)
+				}
+				kept = append(kept, w)
+				if hasEq {
+					if base == "config" || base == "variable" || (!isOutputOnlyLong(name) && valueReadsStdin(val, true)) {
+						sawNonBodyStdin = true
+					}
+				} else {
+					if i+1 >= len(rest) || !wordIsSingleShellArg(rest[i+1]) {
+						return rest, nil, false, false
+					}
+					if base == "config" || base == "variable" || (!isOutputOnlyLong(name) && valueReadsStdin(rest[i+1].Value, rest[i+1].Literal)) {
+						sawNonBodyStdin = true
+					}
+					kept = append(kept, rest[i+1])
+					i++
+				}
+			case isBoolLong(name):
+				if hasEq {
+					return rest, nil, false, false
+				}
+				kept = append(kept, w)
+			default:
+				return rest, nil, false, false
+			}
+			continue
+		}
+
+		// Short option cluster.
+		clusterDone := false
+		for j := 1; j < len(tok); j++ {
+			c := tok[j]
+			switch {
+			case isStrippedShort(c):
+				if sawAmbiguousOptWord {
+					return rest, nil, false, false
+				}
+				if j < len(tok)-1 {
+					if isStrippedDataShort(c) && tok[j+1:] == "@-" {
+						sawStdinData = true
+					}
+					stripped = append(stripped, w)
+					changed = true
+				} else {
+					if i+1 >= len(rest) || !wordIsSingleShellArg(rest[i+1]) {
+						return rest, nil, false, false
+					}
+					if isStrippedDataShort(c) && rest[i+1].Literal && rest[i+1].Value == "@-" {
+						sawStdinData = true
+					}
+					kept = append(kept, w)
+					stripped = append(stripped, rest[i+1])
+					changed = true
+					i++
+				}
+				clusterDone = true
+			case isNonStrippedValueShort(c):
+				kept = append(kept, w)
+				if j < len(tok)-1 {
+					if (isCurl && c == 'K') || (!isOutputOnlyShort(c) && valueReadsStdin(tok[j+1:], true)) {
+						sawNonBodyStdin = true
+					}
+				} else {
+					if i+1 >= len(rest) || !wordIsSingleShellArg(rest[i+1]) {
+						return rest, nil, false, false
+					}
+					if (isCurl && c == 'K') || (!isOutputOnlyShort(c) && valueReadsStdin(rest[i+1].Value, rest[i+1].Literal)) {
+						sawNonBodyStdin = true
+					}
+					kept = append(kept, rest[i+1])
+					i++
+				}
+				clusterDone = true
+			case isBoolShort(c):
+				// continue cluster
+			default:
+				return rest, nil, false, false
+			}
+			if clusterDone {
+				break
+			}
+		}
+		if !clusterDone {
+			kept = append(kept, w)
+		}
+	}
+	if !changed {
+		return rest, nil, false, false
+	}
+	return kept, stripped, sawStdinData && !sawNonBodyStdin, true
 }
 
 // statefulAction is the host classification of one HTTP-ish tool call. A
@@ -5519,7 +6080,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 
 	budget := newRunnerExpansionBudget()
 	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
-		astHosts, astMut, skippedNonHTTP, parsed, astIncomplete, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
+		astHosts, astMut, skippedNonHTTP, parsed, astIncomplete, _, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
 		// A raw request line or a method override header mutates whatever
 		// program carries it, including one the walk does not read as an HTTP
 		// client (openssl s_client, nc, a here-string), so the command text is

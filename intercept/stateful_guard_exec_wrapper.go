@@ -1355,7 +1355,7 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 		textMutating := false
 		var textHosts []string
 		for _, payload := range payloads {
-			if subHosts, mut, subSkipped, ok, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); ok {
+			if subHosts, mut, subSkipped, ok, incomplete, _, _, subLiveHTTP := classifyShellCommandWithBudget(payload, payloadDepth, budget); ok {
 				if mut || incomplete {
 					mutating = true
 				}
@@ -1367,7 +1367,9 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 				// list as the verdict instead of the raw text.
 				hosts = append(hosts, subHosts...)
 				if subSkipped {
-					excluded = true
+					if !subLiveHTTP {
+						excluded = true
+					}
 				} else {
 					extractHostsFromText(payload, func(h string) {
 						hosts = append(hosts, h)
@@ -1394,14 +1396,16 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 				// it would invent a request that never
 				// runs.
 				if inner, quoted := decodedShellWordText(payload); quoted && !strings.HasPrefix(payload, `\`) {
-					if subHosts, mut, subSkipped, ok, incomplete, _, _ := classifyShellCommandWithBudget(inner, payloadDepth, budget); ok {
+					if subHosts, mut, subSkipped, ok, incomplete, _, _, innerLiveHTTP := classifyShellCommandWithBudget(inner, payloadDepth, budget); ok {
 						classified = true
 						if mut || incomplete {
 							mutating = true
 						}
 						hosts = append(hosts, subHosts...)
 						if subSkipped {
-							excluded = true
+							if !innerLiveHTTP {
+								excluded = true
+							}
 						} else {
 							extractHostsFromText(inner, func(h string) {
 								hosts = append(hosts, h)
@@ -1474,9 +1478,11 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 		child = renderReadingText(p, rest)
 	}
 	skipped := false
-	if subHosts, mut, subSkipped, ok, incomplete, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
+	liveHTTP := false
+	if subHosts, mut, subSkipped, ok, incomplete, _, _, subLiveHTTP := classifyShellCommandWithBudget(child, 1, budget); ok {
 		mutating = mut || incomplete
 		skipped = subSkipped
+		liveHTTP = subLiveHTTP
 		hosts = append(hosts, subHosts...)
 	} else if textMatchesMutatingHTTP(child) {
 		mutating = true
@@ -1503,7 +1509,7 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 			hosts = append(hosts, h)
 		})
 	}
-	return hosts, mutating, skipped && !mutating
+	return hosts, mutating, skipped && !mutating && !liveHTTP
 }
 
 // firstWordRunsHTTP reports whether the first word of a command line

@@ -142,6 +142,7 @@ type Engine struct {
 	// while it is unchanged and work is still in flight.
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
 	planSeen     sync.Map // taskID -> int64, newest node when the last completed round started
+	planMarks    sync.Map // taskID -> db.PlanMark at the same moment, missing after a failed round
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
@@ -532,6 +533,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.planSeen.Delete(taskID)
+	e.planMarks.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.deadline.Delete(taskID)
 	e.stamped.Delete(taskID)
@@ -1522,6 +1524,29 @@ func (e *Engine) quietSkips(t *Task) bool {
 	return e.quietSkipEdge(t) && !e.finishedWorkNeedsPlan(t, finished) && t.drainTriggersIfNoOOB(len(finished))
 }
 
+// nothingNew reports whether an edge round of a task without quiet mode has nothing to
+// decide on: only nudges woke it, no result, asset or proof came in since the last round,
+// and an intent still waits for a worker. It then drops the triggers of findings that
+// matched a known one. A store error counts as news.
+func (e *Engine) nothingNew(t *Task) bool {
+	node, planned := e.planSeen.Load(t.ID)
+	mark, marked := e.planMarks.Load(t.ID)
+	if !planned || !marked || t.mustPlan.Load() {
+		return false
+	}
+	events := t.pendingEvents() // before the graph is read: a finding is stored before its trigger
+	if _, ready, err := t.Store.WorkerLoad(); err != nil || ready == 0 {
+		return false
+	}
+	if news, err := t.Store.NewResultSince(node.(int64)); err != nil || news {
+		return false
+	}
+	if now, err := t.Store.PlanMark(); err != nil || now != mark {
+		return false
+	}
+	return t.dropDuplicateFindings(events)
+}
+
 // plannerGateContext tags a planning round's context for the target gate: the
 // task, the "planner" lane (so an approval request raised from the round shows
 // inline in the planner transcript) and the approval scope. wait bounds how long
@@ -1914,6 +1939,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
 			return
 		}
+		if src == "edge" && !t.planQuietMode() && e.nothingNew(t) {
+			log.Printf("[planner] task %s: nothing new since the last round, edge round skipped", t.ID)
+			return
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -1939,9 +1968,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			Summary: fmt.Sprintf("Planning round %d", e.nextPlannerRound(t.ID))})
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
+		t.mustPlan.Store(false) // before the drain: what comes later has its own round
 		triggers := t.drainTriggers()
 		triggers = e.filterStaleTransientHints(triggers)
 		seenNode, seenErr := t.Store.LastNodeID()
+		mark, markErr := t.Store.PlanMark()
 		if src == "recovery" {
 			if state, err := t.Store.PlanningProgress(ectx); err == nil && state.State == "stalled" {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
@@ -2015,6 +2046,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		if seenErr == nil {
 			e.planSeen.Store(t.ID, seenNode)
+		}
+		if err == nil && seenErr == nil && markErr == nil {
+			e.planMarks.Store(t.ID, mark)
+		} else {
+			e.planMarks.Delete(t.ID) // the next edge plans whatever woke it
 		}
 		if completionRetry {
 			e.queueCompletionRetry(t)
@@ -2415,11 +2451,18 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// min(intent budget, task remaining above the wrap-up reserve).
 	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	workCtx, chargeHosts := e.meterHosts(workCtx, t.ID, intent.ID, meter)
-	notifyFinding := t.NotifyFinding
+	notifyFinding := func(intentID int64, summary string, duplicate bool) {
+		if duplicate {
+			t.NotifyDuplicateFinding(intentID, summary)
+			return
+		}
+		t.NotifyFinding(intentID, summary)
+	}
 	if intent.Origin == db.OriginTournament {
-		notifyFinding = func(intentID int64, summary string) {
+		base := notifyFinding
+		notifyFinding = func(intentID int64, summary string, duplicate bool) {
 			e.settleTournaments(t)
-			t.NotifyFinding(intentID, summary)
+			base(intentID, summary, duplicate)
 		}
 	}
 	if intent.Origin == "seed" {
@@ -2436,8 +2479,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
 			seedOnce.Do(grace.notify)
 		})
-		notifyFinding = func(intentID int64, summary string) {
-			t.queueFinding(intentID, summary)
+		notifyFinding = func(intentID int64, summary string, duplicate bool) {
+			t.queueFinding(intentID, summary, duplicate)
 			grace.notify()
 		}
 		if capDur := agent.SeedIntentBudget(t.lifecycleSnapshot().TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
@@ -2703,7 +2746,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		log.Printf("[worker %s] task %s intent #%d killed (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
-		t.Notify()
+		t.nudge() // the planner stopped it: that alone is no news to it
 		return true
 	}
 	if err != nil {

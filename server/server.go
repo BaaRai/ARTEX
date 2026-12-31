@@ -1891,7 +1891,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	// A task can be visible before bootstrap creates its goals. Viewing it
 	// may wake admitted loops, but must never start them ahead of admission.
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued && s.engine.Started(t.ID) {
-		t.Notify()
+		t.nudge()
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
