@@ -648,22 +648,30 @@ func writeSOCKS5Reply(conn net.Conn, rep byte, bindAddr net.Addr) error {
 	return err
 }
 
-func (s *socks5Server) dialTarget(targetAddr string) (net.Conn, byte) {
-	baseCtx := context.Background()
-	if s.cfg.BaseContext != nil {
-		if ctx := s.cfg.BaseContext(); ctx != nil {
-			baseCtx = ctx
+func baseContext(base func() context.Context) context.Context {
+	if base != nil {
+		if ctx := base(); ctx != nil {
+			return ctx
 		}
 	}
-	stopCtx, stopCancel := context.WithCancel(baseCtx)
-	defer stopCancel()
+	return context.Background()
+}
+
+func stopBoundContext(base func() context.Context, stop <-chan struct{}) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(baseContext(base))
 	go func() {
 		select {
-		case <-s.stop:
-			stopCancel()
-		case <-stopCtx.Done():
+		case <-stop:
+			cancel()
+		case <-ctx.Done():
 		}
 	}()
+	return ctx, cancel
+}
+
+func (s *socks5Server) dialTarget(targetAddr string) (net.Conn, byte) {
+	stopCtx, stopCancel := stopBoundContext(s.cfg.BaseContext, s.stop)
+	defer stopCancel()
 
 	// Run through the same egress governor (egress.Do) and target gate dialer
 	// (intercept.PinnedDialer / Interceptor.DialSOCKS5) the HTTP path uses.

@@ -3,7 +3,9 @@ package traffic
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -52,6 +54,18 @@ func (t *Traffic) scopeTaskIDs(scope TaskScope, ctx context.Context) ([]int64, e
 		return nil, errors.New("traffic tools require a task context; no task is attached to this call")
 	}
 	return ids, nil
+}
+
+func (t *Traffic) hostLimitArgs(ctx context.Context, scope TaskScope, in json.RawMessage) (host string, limit int, taskIDs []int64, err error) {
+	var args struct {
+		Host  string `json:"host"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.Unmarshal(in, &args); err != nil {
+		return "", 0, nil, fmt.Errorf("decode arguments: %w", err)
+	}
+	taskIDs, err = t.scopeTaskIDs(scope, ctx)
+	return args.Host, args.Limit, taskIDs, err
 }
 
 func (t *Traffic) checkExchangeTask(ctx context.Context, id string, taskIDs []int64) error {

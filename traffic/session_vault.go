@@ -2087,13 +2087,26 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 	redactValue := func(s string) string {
 		return redactPlainTextWith(s, r.repl)
 	}
-	redactURL := func(raw string) string {
-		return redactURLWithRedactors(raw, r)
-	}
-	redactHost := func(raw string) string {
-		return redactHostHeaderValue(raw, redactValue, r)
-	}
+	return headLineRedactor{
+		hidden: func(name string) bool { return isRedactedHeadHeader(name, r.knownTokens) },
+		value:  redactValue,
+		url:    func(raw string) string { return redactURLWithRedactors(raw, r) },
+		host:   func(raw string) string { return redactHostHeaderValue(raw, redactValue, r) },
+		contentType: func(val string) string {
+			return redactContentTypeValue(val, redactValue, r)
+		},
+	}.redact(rawHead)
+}
 
+type headLineRedactor struct {
+	hidden      func(name string) bool
+	value       func(string) string
+	url         func(string) string
+	host        func(string) string
+	contentType func(string) string
+}
+
+func (h headLineRedactor) redact(rawHead []byte) []byte {
 	s := string(rawHead)
 	var out strings.Builder
 	out.Grow(len(s))
@@ -2116,13 +2129,13 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			s = s[nl+1:]
 		}
 		if lineIdx == 0 {
-			out.WriteString(redactHeadStartLine(line, redactValue, redactURL, redactHost))
+			out.WriteString(redactHeadStartLine(line, h.value, h.url, h.host))
 			out.WriteString(eol)
 			lineIdx++
 			continue
 		}
 		if !inHeaders {
-			out.WriteString(redactValue(line))
+			out.WriteString(h.value(line))
 			out.WriteString(eol)
 			continue
 		}
@@ -2133,11 +2146,11 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 		}
 		name, rest, ok := strings.Cut(line, ":")
 		if !ok || strings.TrimSpace(name) == "" {
-			out.WriteString(redactValue(line))
+			out.WriteString(h.value(line))
 			out.WriteString(eol)
 			continue
 		}
-		if isRedactedHeadHeader(name, r.knownTokens) {
+		if h.hidden(name) {
 			out.WriteString(name)
 			out.WriteString(": ")
 			out.WriteString(vaultRedactedPlaceholder)
@@ -2156,31 +2169,31 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 		val := rest[wsLen:]
 		switch lower {
 		case "host":
-			out.WriteString(redactHost(val))
+			out.WriteString(h.host(val))
 		case "content-length":
 			if isValidContentLengthValue(val) {
 				out.WriteString(val)
 			} else {
-				out.WriteString(redactValue(val))
+				out.WriteString(h.value(val))
 			}
 		case "transfer-encoding", "content-encoding":
 			if isAllowedEncodingHeaderValue(val) {
 				out.WriteString(val)
 			} else {
-				out.WriteString(redactValue(val))
+				out.WriteString(h.value(val))
 			}
 		case "connection":
 			if isAllowedConnectionHeaderValue(val) {
 				out.WriteString(val)
 			} else {
-				out.WriteString(redactValue(val))
+				out.WriteString(h.value(val))
 			}
 		case "content-type":
-			out.WriteString(redactContentTypeValue(val, redactValue, r))
+			out.WriteString(h.contentType(val))
 		case "location":
-			out.WriteString(redactURL(val))
+			out.WriteString(h.url(val))
 		default:
-			out.WriteString(redactValue(val))
+			out.WriteString(h.value(val))
 		}
 		out.WriteString(eol)
 	}

@@ -173,13 +173,8 @@ INSERT INTO raw_tcp_streams(
 		return "", fmt.Errorf("insert raw_tcp_streams: %w", err)
 	}
 
-	for _, h := range []string{c2sBlob, s2cBlob} {
-		if h == "" {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash, exchange_id) VALUES(?, ?)`, h, id); err != nil {
-			return "", fmt.Errorf("register raw tcp blob ref: %w", err)
-		}
+	if err := registerBlobRefs(tx, id, c2sBlob, s2cBlob); err != nil {
+		return "", fmt.Errorf("register raw tcp blob ref: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

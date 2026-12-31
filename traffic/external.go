@@ -112,13 +112,8 @@ VALUES(?,?,?,?,?,?,?)`,
 		return fmt.Errorf("writing body: %w", err)
 	}
 
-	for _, h := range []string{reqB.hash, respB.hash} {
-		if h == "" {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			return fmt.Errorf("registering blob reference: %w", err)
-		}
+	if err := registerBlobRefs(tx, id, reqB.hash, respB.hash); err != nil {
+		return fmt.Errorf("registering blob reference: %w", err)
 	}
 
 	if t.fts {

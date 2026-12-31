@@ -205,13 +205,7 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 
 	assocID := s.newUDPAssociationID(time.Now().UTC())
 
-	baseCtx := context.Background()
-	if s.cfg.BaseContext != nil {
-		if ctx := s.cfg.BaseContext(); ctx != nil {
-			baseCtx = ctx
-		}
-	}
-	assocCtx, assocCancel := context.WithCancel(baseCtx)
+	assocCtx, assocCancel := context.WithCancel(baseContext(s.cfg.BaseContext))
 	var closeOnce sync.Once
 	closeAssoc := func() {
 		closeOnce.Do(func() {

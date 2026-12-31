@@ -1421,13 +1421,8 @@ VALUES(?,?,?,?,?,?,?)`,
 			return &recordError{"writing body", err}
 		}
 
-		for _, h := range []string{reqB.hash, respB.hash} {
-			if h == "" {
-				continue
-			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-				return &recordError{"registering blob reference", err}
-			}
+		if err := registerBlobRefs(tx, id, reqB.hash, respB.hash); err != nil {
+			return &recordError{"registering blob reference", err}
 		}
 
 		if err := writeTrace(tx, id, lines, trace); err != nil {
