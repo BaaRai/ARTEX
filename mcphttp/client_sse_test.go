@@ -595,13 +595,9 @@ func TestLegacySSEPreservesBufferedResponseWhenEOFPrecedesPostHeaders(t *testing
 				<-flushed
 				close(closeSSE)
 				<-sseDone
-				// Hold POST headers briefly so stream EOF cancellation races ahead of HTTP 202.
-				select {
-				case <-r.Context().Done():
-					return
-				case <-time.After(150 * time.Millisecond):
-				}
-				w.WriteHeader(http.StatusAccepted)
+				// Hold POST headers until stream EOF cancels the POST request.
+				<-r.Context().Done()
+				return
 			}
 		default:
 			http.NotFound(w, r)
@@ -668,13 +664,9 @@ func TestLegacySSEReturnsStreamErrWhenPayloadLimitPrecedesPostHeaders(t *testing
 				w.WriteHeader(http.StatusAccepted)
 			case "tools/call":
 				close(sendOversize)
-				// Hold POST headers so the oversize SSE event cancels the POST first.
-				select {
-				case <-r.Context().Done():
-					return
-				case <-time.After(2 * time.Second):
-				}
-				w.WriteHeader(http.StatusAccepted)
+				// Hold POST headers until the oversize SSE event cancels the POST request.
+				<-r.Context().Done()
+				return
 			}
 		default:
 			http.NotFound(w, r)
