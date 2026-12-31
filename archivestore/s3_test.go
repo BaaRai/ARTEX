@@ -429,3 +429,25 @@ func TestS3MultipartFailureAbortsUpload(t *testing.T) {
 		t.Fatal("source was not retained", err)
 	}
 }
+
+func TestNewAcceptsCaseInsensitiveLocalhostEndpoint(t *testing.T) {
+	t.Parallel()
+	for _, endpoint := range []string{"http://LOCALHOST:9000", "http://Localhost:9000"} {
+		if _, err := New(Config{
+			Endpoint:  endpoint,
+			Bucket:    "allowed",
+			AccessKey: "test",
+			SecretKey: "test",
+		}); err != nil {
+			t.Errorf("New(%q) failed: %v", endpoint, err)
+		}
+	}
+	if _, err := New(Config{
+		Endpoint:  "http://EXAMPLE.COM:9000",
+		Bucket:    "allowed",
+		AccessKey: "test",
+		SecretKey: "test",
+	}); err == nil {
+		t.Error("New(http://EXAMPLE.COM:9000) unexpectedly succeeded")
+	}
+}

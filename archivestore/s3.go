@@ -65,7 +65,7 @@ func New(c Config) (*Store, error) {
 	u, err := url.Parse(c.Endpoint)
 	loopback := false
 	if err == nil {
-		loopback = u.Hostname() == "localhost"
+		loopback = strings.EqualFold(u.Hostname(), "localhost")
 		if ip := net.ParseIP(u.Hostname()); ip != nil {
 			loopback = ip.IsLoopback()
 		}
