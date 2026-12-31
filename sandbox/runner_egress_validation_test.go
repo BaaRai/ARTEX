@@ -90,22 +90,66 @@ func TestEgressUpstreamAcceptsTheTwoExplicitIntents(t *testing.T) {
 	}
 }
 
-// A body that is exactly the maximum size is still accepted: the limit bounds
-// the payload, it does not forbid a long one.
-func TestEgressUpstreamAcceptsABodyAtTheLimit(t *testing.T) {
+// A body of exactly the maximum size is accepted, and one byte more is not: the
+// limit bounds the payload without forbidding a long one, and the boundary is
+// what an off-by-one would break.
+func TestEgressUpstreamBodyLimitIsExact(t *testing.T) {
+	// Build a valid object and pad it with JSON whitespace to an exact size, so
+	// the test fails if the cutoff ever moves: the old fixture was 546 bytes and
+	// would still pass a limit lowered to 1024.
+	padded := func(size int) string {
+		base := `{"proxy":"socks5://p.example:1080"}`
+		if size < len(base) {
+			t.Fatalf("cannot pad %d bytes into a %d-byte body", len(base), size)
+		}
+		return base + strings.Repeat(" ", size-len(base))
+	}
+
+	for _, tc := range []struct {
+		name string
+		size int
+		want int
+	}{
+		{"at the limit", maxEgressUpstreamBody, http.StatusOK},
+		{"one byte over", maxEgressUpstreamBody + 1, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := padded(tc.size)
+			if len(body) != tc.size {
+				t.Fatalf("fixture is %d bytes, want exactly %d", len(body), tc.size)
+			}
+			b, _ := newFakeProxyDocker(t)
+			rs, err := NewRunnerServer("tok-egress", "test", b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := putEgress(t, rs, body)
+			if rec.Code != tc.want {
+				t.Errorf("status %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+			if got, want := b.EgressUpstreamProxyConfigured(), tc.want == http.StatusOK; got != want {
+				t.Errorf("applied=%v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A valid object padded past the limit and followed by junk is rejected: the
+// reader cutoff must not hide the overflow from the trailing-data check.
+func TestEgressUpstreamRejectsOverflowFollowedByData(t *testing.T) {
+	base := `{"proxy":"socks5://p.example:1080"}`
+	body := base + strings.Repeat(" ", maxEgressUpstreamBody-len(base)+1) + "junk"
+
 	b, _ := newFakeProxyDocker(t)
 	rs, err := NewRunnerServer("tok-egress", "test", b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Build a valid proxy URL whose JSON body is close to the limit.
-	host := strings.Repeat("a", 512) + ".example"
-	body := `{"proxy":"socks5://` + host + `:1080"}`
-	if len(body) >= 4096 {
-		t.Fatalf("fixture body is %d bytes, the limit is %d", len(body), 4096)
-	}
 	rec := putEgress(t, rs, body)
-	if rec.Code != http.StatusOK {
-		t.Errorf("status %d, want 200: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if b.EgressUpstreamProxyConfigured() {
+		t.Error("an oversized payload changed the upstream")
 	}
 }

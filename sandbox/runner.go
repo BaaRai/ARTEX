@@ -90,7 +90,12 @@ func (rs *RunnerServer) handleEgressUpstream(w http.ResponseWriter, r *http.Requ
 	// rejected before anything is changed: an empty body, a bare `{}`, trailing
 	// data after the object and an oversized body all used to answer 200, and
 	// some of them still cleared the upstream.
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxEgressUpstreamBody+1))
+	//
+	// MaxBytesReader, not LimitReader: LimitReader turns an overflow into a clean
+	// EOF, so an oversized body would decode and apply, and its tail would never
+	// be seen by the trailing-data check.
+	body := http.MaxBytesReader(w, r.Body, maxEgressUpstreamBody)
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
