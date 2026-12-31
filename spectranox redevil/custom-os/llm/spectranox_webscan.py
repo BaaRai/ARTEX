@@ -438,8 +438,11 @@ def parse_nikto(raw: Any, target: str = "") -> list[dict[str, Any]]:
             msg = str(v.get("msg") or v.get("message") or "").strip()
             osvdb = str(v.get("OSVDB") or v.get("id") or "")
             refs = [str(v["references"])] if v.get("references") else []
+            # First sentence for the title, but do not break on the dot inside names like
+            # "robots.txt" or a version "2.6.1": split only on a period followed by whitespace.
+            first_sentence = re.split(r"\.\s+", msg)[0].strip()
             findings.append(new_finding(
-                title=(msg.split(".")[0][:120] or "Nikto finding"),
+                title=(first_sentence[:120] or "Nikto finding"),
                 severity="medium",
                 tool="nikto",
                 target=tgt,

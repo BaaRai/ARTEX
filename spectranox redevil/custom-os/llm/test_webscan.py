@@ -103,6 +103,18 @@ def test_parse_nikto():
     assert f[0]["evidence_id"] == ""  # not linked yet
 
 
+def test_parse_nikto_title_keeps_dotted_names():
+    # Real Nikto message: the title must not break on the dot inside "robots.txt".
+    data = [{"host": "site.test", "vulnerabilities": [
+        {"msg": "/robots.txt: Entry '/search/' is returned a non-forbidden or redirect "
+                "HTTP code (200). See: https://portswigger.net/kb/issues/00600600",
+         "url": "/robots.txt", "method": "GET"}]}]
+    f = ws.parse_nikto(json.dumps(data))
+    assert f[0]["title"].startswith("/robots.txt: Entry '/search/'")
+    assert "200" in f[0]["title"]  # whole first sentence, not cut at "robots"
+    assert "See:" not in f[0]["title"]  # trailing reference sentence dropped
+
+
 def test_parse_nuclei_jsonl():
     lines = "\n".join([
         json.dumps({"template-id": "tls-version", "info": {"name": "TLS 1.0 enabled",
