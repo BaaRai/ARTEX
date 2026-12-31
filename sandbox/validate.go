@@ -286,6 +286,13 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if err := validateCapture(req.Capture); err != nil {
 		return err
 	}
+	if req.Tunnels != nil {
+		tunnels, err := ValidateTunnels(*req.Tunnels)
+		if err != nil {
+			return err
+		}
+		req.Tunnels = &tunnels
+	}
 	return ValidateEnv(req.Env)
 }
 

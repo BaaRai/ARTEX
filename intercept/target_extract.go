@@ -35,6 +35,8 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
+	// exports of cloud accounts and clusters are read from files, and nothing is sent
+	"ingest_cloud_surface", "cloud_attack_paths",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
 	"ingest_binary_surface",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
@@ -49,6 +51,11 @@ var noTargetTools = strSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"set_finding_status",
+	// the tunnel registry: the ranges behind a tunnel are described, and nothing is
+	// sent there. The egress proxy checks each later connection.
+	"register_pivot", "list_pivots", "remove_pivot",
+	// exports of a directory are read from files, and nothing is sent
+	"ingest_ad_surface", "ad_attack_paths",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",

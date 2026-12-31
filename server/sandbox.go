@@ -274,7 +274,7 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		d = strings.ToLower(strings.TrimSpace(d))
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
-		// The "=" marker is produced only for an exact_host row. A suffix
+		// Only addExact produces the "=" marker for exact hosts. A suffix
 		// value that starts with it is dropped, so it cannot be read as an
 		// exact grant. A suffix that merely contains "=" stays here: the
 		// overlay still rejects it when it is not a hostname.
@@ -315,9 +315,9 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		if !r.Enabled {
 			return
 		}
-		// Apply the same validation as the write path to older stored rules.
+		// A stored rule may be older than the checks of the write path.
 		req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
-		if err := validateAssetInterceptRuleReq(&req); err != nil {
+		if err := validateStoredBlockRule(&req); err != nil {
 			errs = append(errs, fmt.Errorf("deny rule %d: %w", r.ID, err))
 			return
 		}
@@ -416,7 +416,9 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 				continue
 			}
 			switch r.Kind {
-			case "exact_domain", "domain_suffix":
+			case "exact_domain":
+				addExact(r.Pattern, 0)
+			case "domain_suffix":
 				addDom(r.Pattern, 0)
 			case "cidr", "exact_ip":
 				addCIDR(r.Pattern, 0)

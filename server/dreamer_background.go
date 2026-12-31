@@ -144,7 +144,7 @@ func dreamerCanonEOL(s string) string {
 // any trailing prefix of a stored credential split by the SQL read boundary is
 // also masked in the same span-merging pass so no lines or fragments survive
 // code omission or line trimming.
-func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
+func dreamerMaskSecrets(text string, secrets []db.TaskSecret, truncated bool) string {
 	norm := dreamerCanonEOL(text)
 	if len(secrets) == 0 || norm == "" {
 		return norm
@@ -154,22 +154,26 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 	if truncated && strings.HasSuffix(norm, "\r") {
 		trailingCRNorm = strings.TrimRight(norm, "\r") + "\n"
 	}
-	for _, raw := range secrets {
-		s := dreamerCanonEOL(raw)
+	lower := db.LowerHex(norm)
+	for _, secret := range secrets {
+		s, in := dreamerCanonEOL(secret.Value), norm
 		if s == "" {
 			continue
 		}
+		if secret.AnyCase() {
+			in = lower
+		}
 		for from := 0; ; {
-			i := strings.Index(norm[from:], s)
+			i := strings.Index(in[from:], s)
 			if i < 0 {
 				break
 			}
-			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			spans = append(spans, [2]int{secret.MaskFrom(in, from+i), from + i + len(s)})
 			from += i + 1
 		}
 		if truncated {
-			if k := dreamerSecretPrefixSuffixLen(s, norm); k > 0 {
-				spans = append(spans, [2]int{len(norm) - k, len(norm)})
+			if k := dreamerSecretPrefixSuffixLen(s, in); k > 0 {
+				spans = append(spans, [2]int{secret.MaskFrom(in, len(norm)-k), len(norm)})
 			}
 			if trailingCRNorm != "" {
 				if strings.HasSuffix(trailingCRNorm, s) {
@@ -201,7 +205,7 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 // left(..., dreamerReadRunes+1), masking complete stored secrets and any partial
 // secret prefix split at the read boundary before code omission, marker
 // neutralisation, and trailing-line/tail trimming.
-func dreamerProjectActivityText(detail string, secrets []string) string {
+func dreamerProjectActivityText(detail string, secrets []db.TaskSecret) string {
 	truncated := utf8.RuneCountInString(detail) > dreamerReadRunes
 	text := dreamerMaskSecrets(detail, secrets, truncated)
 	text = agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
@@ -575,7 +579,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	diag.batchInserted = published.Inserted
 	code = dreamerCommitStatus(published.Committed, pubErr)
 	if code == "" && slices.ContainsFunc(writebacks, func(wb db.DreamerWriteback) bool { return wb.Kind == db.KindIntent && wb.NodeID > 0 }) {
-		t.Notify()
+		t.nudge() // the new intents need a worker; what else was written decides on a round
 	}
 }
 
@@ -644,7 +648,7 @@ AND (
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
       END OFFSET 0) pa
-    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivitySQL("pa") + `)
+    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivityByIDSQL("pa") + `)
 )
 ORDER BY newest.id DESC LIMIT 20`
 
@@ -664,11 +668,9 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	if err != nil {
 		return out, nil, err
 	}
-	secrets := []string{}
+	secrets := []db.TaskSecret{}
 	for _, c := range creds {
-		if c.Password != "" {
-			secrets = append(secrets, c.Password)
-		}
+		secrets = append(secrets, c.SecretValues()...)
 	}
 	// Cut only the result of clean: a cut before the masking could leave a part of
 	// a secret, and one before the neutralising could grow beyond the limits.

@@ -172,15 +172,16 @@ func eachRecordedCall(ts *db.ExplorationStore, intentID int64, visit func(record
 		for _, a := range slices.Backward(page) {
 			if a.Kind == "tool_result" {
 				var m struct {
-					Hook     bool `json:"hook_refused"`
-					Platform bool `json:"platform_refused"`
+					Hook        bool `json:"hook_refused"`
+					Platform    bool `json:"platform_refused"`
+					Interrupted bool `json:"interrupted"`
 				}
 				_ = json.Unmarshal(a.Metadata, &m)
 				refused[a.ToolUseID] = m.Hook || m.Platform
 				results[a.ToolUseID] = callEnded
 				if a.IsError {
 					results[a.ToolUseID] = callFailed
-					if strings.TrimSpace(a.Summary) == interruptedToolResult {
+					if m.Interrupted || strings.TrimSpace(a.Summary) == interruptedToolResult {
 						results[a.ToolUseID] = callNoResult
 					}
 				}
@@ -237,6 +238,10 @@ func platformRecordTools() map[string]bool {
 		if name != "py_exec" && !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
 			out[name] = true
 		}
+	}
+	// These change the list of tunnels. list_pivots and ad_attack_paths only answer questions.
+	for _, name := range []string{"register_pivot", "remove_pivot"} {
+		delete(out, name)
 	}
 	return out
 }

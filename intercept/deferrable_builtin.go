@@ -12,7 +12,10 @@ var deferrableNoTargetBuiltins = strSet(
 	"traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_state_twin", "diff_identity",
 	"ingest_binary_surface",
 	"cve_lookup", "knowledge_lookup",
+	"ingest_cloud_surface", "cloud_attack_paths",
 	"ingest_openapi_surface",
+	"ingest_ad_surface", "ad_attack_paths",
+	"register_pivot", "list_pivots", "remove_pivot",
 )
 
 // deferrableTargetBuiltins are the specialised network/protocol verifier and
@@ -23,7 +26,7 @@ var deferrableNoTargetBuiltins = strSet(
 var deferrableTargetBuiltins = strSet(
 	"AuthMatrix",
 	"verify_graphql", "verify_jwt_oidc",
-	"verify_sqli", "verify_timing", "batch_probe", "probe_body_contract",
+	"verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "param_mine",
 )
 
 // DeferrableNoTargetBuiltin reports whether name is a specialised built-in tool

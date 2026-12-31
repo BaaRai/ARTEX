@@ -1779,6 +1779,9 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 			return err
 		}
 		err := b.create(context.WithoutCancel(ctx), "pods", obj, created)
+		if errors.Is(err, errKubeTokenEmpty) {
+			return err // token validation failed before the request was sent
+		}
 		if err != nil || created.Metadata.UID == "" {
 			var apiErr *kubeAPIError
 			if errors.As(err, &apiErr) && apiErr.Code >= 400 && apiErr.Code < 500 && apiErr.Code != http.StatusRequestTimeout {

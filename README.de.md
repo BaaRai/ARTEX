@@ -488,7 +488,7 @@ eingebauten Skills des Images verwendet.
 #### Compose-Stack aus dem vorgefertigten Image
 
 `docker-compose.ghcr.yml` betreibt denselben ARTEX-+-PostgreSQL-Stack aus dem veröffentlichten Image, ohne
-Build aus dem Checkout. Es pinnt `0.7.2`, sofern `ARTEX_IMAGE_TAG` nichts anderes vorgibt. Lade die Datei und
+Build aus dem Checkout. Es pinnt `0.7.3`, sofern `ARTEX_IMAGE_TAG` nichts anderes vorgibt. Lade die Datei und
 `.env.example` für die Erstinstallation herunter:
 
 ```bash
@@ -522,8 +522,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` ist in `docker-compose.ghcr.yml` standardmäßig `0.7.2`; setze es auf einen veröffentlichten Tag (zum
-Beispiel `ARTEX_IMAGE_TAG=0.7.2`), um explizit zu pinnen, oder auf `latest`, um mitzuschwimmen. Um
+`ARTEX_IMAGE_TAG` ist in `docker-compose.ghcr.yml` standardmäßig `0.7.3`; setze es auf einen veröffentlichten Tag (zum
+Beispiel `ARTEX_IMAGE_TAG=0.7.3`), um explizit zu pinnen, oder auf `latest`, um mitzuschwimmen. Um
 eigene Skills zu verwenden, kopiere sie in ein Host-Verzeichnis und füge `- ./skills:/app/skills` zu den `artex`-
 Volumes hinzu, was die eingebauten `/app/skills` überschreibt, sowie `- ./skills:/app/skills:ro` zu den
 `artex-runner`-Volumes, damit sandboxed Befehle dieselben Skills lesen.

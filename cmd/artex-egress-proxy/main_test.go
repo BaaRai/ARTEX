@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -286,5 +288,54 @@ func TestEgressProxyProcessServesAuthenticatedPanelDial(t *testing.T) {
 			t.Fatalf("egress.jsonl missing panel-rawhttp allow entry: %s", string(raw))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The list of tunnels is read next to the audit log that the runner names. Without
+// that name the log is inside the task directory, and a list there would be one that
+// the worker wrote.
+func TestEgressProxyProcessReadsTunnelsNextToTheNamedLog(t *testing.T) {
+	answer := func(text string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, text) }))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	target, listener := answer("direct"), answer("tunnel")
+	_, port, _ := net.SplitHostPort(listener.Listener.Addr().String())
+	list := fmt.Sprintf(`{"worker":"127.0.0.1","tunnels":[{"type":"forward","port":%s,"to":%q}]}`, port, target.Listener.Addr())
+	for _, named := range []bool{true, false} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, sandbox.TunnelsFile), []byte(list), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// A task ID that makes dir the task directory of the default path.
+		env, want := []string{"ARTEX_EGRESS_LOG_PATH= ", "ARTEX_TASK_ID=../../.." + dir}, "direct"
+		if named {
+			env, want = []string{"ARTEX_EGRESS_LOG_PATH=" + filepath.Join(dir, "egress.jsonl")}, "tunnel"
+		}
+		cmd, addr := proxyCommand(t, env...)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+			Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: addr}), DisableKeepAlives: true,
+		}}
+		var resp *http.Response
+		var err error
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if resp, err = client.Get(target.URL); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != want {
+			t.Errorf("log named %t: %s %q, want %q", named, resp.Status, body, want)
+		}
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 	}
 }
