@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/vpnapi"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -88,6 +89,12 @@ type DockerConfig struct {
 	// open every connection to a target through (EnvEgressUpstreamProxy, checked
 	// with ParseUpstreamProxy). Empty connects directly.
 	EgressUpstreamProxy string
+	// VPNToken is the shared secret of artex-vpn (vpnapi.EnvToken, checked with
+	// vpnapi.CheckToken), and VPNSocksAddr the host:port of its SOCKS5 server.
+	// Set, tasks follow the egress route of the panel (EgressRoute). An empty
+	// token leaves everything as it was without a VPN.
+	VPNToken     string
+	VPNSocksAddr string
 	// AllowUnisolatedPodmanBridge explicitly opts in to creating or reusing
 	// Podman task bridges without Docker Engine 28+ isolated gateway options
 	// (EnvAllowUnisolatedPodmanBridge). False by default (fail closed).
@@ -159,6 +166,7 @@ type taskContainers struct {
 	workerModeKnown     bool
 	workerMemoryProfile WorkerMemoryProfile
 	proxyID             string
+	proxyRoute          EgressRoute // the route proxyID was built with; zero when not known
 	netName             string
 	scopeHash           string
 	proxyExtraHosts     string
@@ -290,6 +298,17 @@ func (tc *taskContainers) retireProxyAddr() {
 	tc.proxyMu.Unlock()
 }
 
+// forgetProxy clears what is known of a proxy that is gone. The caller holds
+// cleanupMu and has called retireProxyAddr.
+func (tc *taskContainers) forgetProxy() {
+	tc.proxyID = ""
+	tc.proxyRoute = EgressRoute{}
+	tc.proxyExtraHosts = ""
+	tc.panelDialToken = ""
+	tc.proxyOnCaptureNet = false
+	tc.proxyHasCaptureNever = false
+}
+
 func (tc *taskContainers) setProxyCaptureAddr(addr string) {
 	tc.proxyMu.Lock()
 	tc.proxyCaptureAddr = addr
@@ -333,6 +352,12 @@ type DockerBackend struct {
 	mu             sync.Mutex
 	tasks          map[string]*taskContainers
 	inventoryReady bool // protected by mu
+	// route is the egress route of all tasks while cfg.VPNToken is set; the zero
+	// value is a route not known yet. routeApplied says that no proxy of another
+	// route is left. mu protects both; they change only under routeLock.
+	route          EgressRoute
+	routeApplied   bool
+	routeLock      chan struct{}
 	runtimeChecked bool
 	runtimeGVisor  bool
 	// reclaiming holds one token while reclaimTaskNetworks runs: a mutex whose
@@ -478,6 +503,7 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
 
+		routeLock:     make(chan struct{}, 1),
 		reclaiming:    make(chan struct{}, 1),
 		sharedNetLock: make(chan struct{}, 1),
 		mcpStarting:   make(chan struct{}, 1),
@@ -730,8 +756,9 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	for _, id := range proxies {
 		if err := b.removeContainer(ctx, id); err != nil {
 			log.Printf("[runner] recover: %v", err)
-			// Started without the setting, it would keep connecting directly.
-			if b.cfg.EgressUpstreamProxy != "" {
+			// Started without the setting, or on another route, it would keep
+			// connecting directly.
+			if b.cfg.EgressUpstreamProxy != "" || b.cfg.VPNToken != "" {
 				kept = errors.Join(kept, err)
 			}
 		}
@@ -1274,27 +1301,31 @@ var (
 	errForeignNameHolder = errors.New("container name held by a container not managed by this runner")
 )
 
+// createConflictWait bounds the wait for a create that Docker has not finished.
+const createConflictWait = 10 * time.Second
+
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict {
+	for deadline := time.Now().Add(createConflictWait); resp.StatusCode == http.StatusConflict; {
 		reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
 		if !errors.Is(holdErr, errReclaimName) {
 			return "", fmt.Errorf("create container %s: HTTP 409: %w", name, holdErr)
 		}
-		// Ours (or gone between the create and the inspect): reclaim the
-		// name and retry the create exactly once. A second 409 after a
-		// successful reclaim is reported, not retried further.
+		// Ours (or not visible to the inspect): reclaim the name and retry
+		// the create. A 409 after a successful remove is reported, not
+		// retried further.
 		//
 		// reclaimID is the inspected holder's ID: the removal targets that
 		// container by ID, never the name, so a foreign container that
 		// takes the name between the inspect and the remove cannot be
-		// deleted by mistake (TOCTOU). An empty reclaimID means the holder
-		// vanished (inspect 404): the name is already free, no remove is
-		// needed before the retry.
+		// deleted by mistake (TOCTOU). An empty reclaimID (inspect 404) means
+		// that the holder vanished, or that Docker is still at a create whose
+		// caller went away: it holds the name for a second or two before the
+		// container can be inspected. So that 409 is retried until deadline.
 		if reclaimID != "" {
 			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
 				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
@@ -1305,17 +1336,20 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 			return "", fmt.Errorf("create container %s (retry after 409): %w", name, retryErr)
 		}
 		defer retryResp.Body.Close()
-		if retryResp.StatusCode >= 300 {
-			raw, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
-			return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, retryResp.StatusCode, strings.TrimSpace(string(raw)))
+		resp = retryResp
+		if resp.StatusCode < 300 {
+			break
 		}
-		var out struct {
-			ID string `json:"Id"`
+		if resp.StatusCode != http.StatusConflict || reclaimID != "" || time.Now().After(deadline) {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, resp.StatusCode, strings.TrimSpace(string(raw)))
 		}
-		if err := json.NewDecoder(retryResp.Body).Decode(&out); err != nil {
-			return "", err
+		resp.Body.Close()
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("create container %s (retry after 409): %w", name, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
 		}
-		return out.ID, nil
 	}
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -2159,6 +2193,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	route, err := b.taskRoute()
+	if err != nil {
+		return nil, err
+	}
 	if capture != nil && capture.on && b.cfg.CaptureUpstream != "" {
 		if err := b.writeCaptureCA(tc.taskID, capture.caPEM); err != nil {
 			return nil, fmt.Errorf("write capture CA: %w", err)
@@ -2209,7 +2247,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.workerLandlock = ""
 	}
 
-	if tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash {
+	if tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash && tc.proxyRoute == route {
 		proxyOK := false
 		needCaptureNet := tc.capture || tc.panelDial
 		proxyCanReuse := !needCaptureNet || (tc.proxyHasCaptureNever && tc.proxyOnCaptureNet && tc.panelDialToken != "")
@@ -2234,11 +2272,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		} else if !proxyOK && tc.proxyID != "" {
 			tc.retireProxyAddr()
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID = ""
-			tc.proxyExtraHosts = ""
-			tc.panelDialToken = ""
-			tc.proxyOnCaptureNet = false
-			tc.proxyHasCaptureNever = false
+			tc.forgetProxy()
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
@@ -2250,7 +2284,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 	}
 
-	if err := b.ensureProxyLocked(ctx, tc, scopeDomains, scopeCIDRs, denyRules, sh, extraHostsHash, tc.panelDial); err != nil {
+	if err := b.ensureProxyLocked(ctx, tc, scopeDomains, scopeCIDRs, denyRules, route, sh, extraHostsHash, tc.panelDial); err != nil {
 		return nil, err
 	}
 
@@ -2384,7 +2418,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 // guaranteed to carry a valid panel-dial token, include CaptureNet's subnet in
 // ARTEX_NEVER_CIDRS, and be attached to the internal CaptureNet so the panel
 // can reach DefaultPanelDialPort without joining egress-net.
-func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, sh, extraHostsHash string, needPanelDial bool) error {
+func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, route EgressRoute, sh, extraHostsHash string, needPanelDial bool) error {
 	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
@@ -2421,7 +2455,7 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	// (when panel-dial is needed), and already has CaptureNet in its never-list,
 	// we can attach it to CaptureNet in place without disrupting active worker
 	// connections.
-	if tc.proxyID != "" && tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash {
+	if tc.proxyID != "" && tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash && tc.proxyRoute == route {
 		canAttachInPlace := !needCaptureNet || (tc.proxyHasCaptureNever && (!needPanelDial || IsValidPanelDialToken(tc.panelDialToken)))
 		if canAttachInPlace {
 			if needCaptureNet && !tc.proxyOnCaptureNet {
@@ -2461,11 +2495,7 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	// The old proxy goes first: it must not outlive a failed replacement.
 	tc.retireProxyAddr()
 	b.removeContainer(ctx, proxyName)
-	tc.proxyID = ""
-	tc.proxyExtraHosts = ""
-	tc.panelDialToken = ""
-	tc.proxyOnCaptureNet = false
-	tc.proxyHasCaptureNever = false
+	tc.forgetProxy()
 	if needCaptureNet {
 		if b.cfg.CaptureNet == "" {
 			return errors.New("capture network is not configured")
@@ -2490,8 +2520,13 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 		}
 		denyJSON = string(raw)
 	}
+	upstreamProxy := b.cfg.EgressUpstreamProxy
 	proxyCIDRs := strings.Join(scopeCIDRs, ",")
-	if b.cfg.EgressUpstreamProxy != "" {
+	if route.Mode == RouteVPN {
+		upstreamProxy = vpnapi.SocksURL(b.cfg.VPNSocksAddr, b.cfg.VPNToken).String()
+		proxyCIDRs += "," + EgressNeedsVPNDNS
+	}
+	if upstreamProxy != "" {
 		proxyCIDRs += "," + EgressNeedsUpstream
 	}
 	proxyEnv := []string{
@@ -2510,8 +2545,11 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	if b.cfg.ADBSerial != "" {
 		proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)
 	}
-	if b.cfg.EgressUpstreamProxy != "" {
-		proxyEnv = append(proxyEnv, EnvEgressUpstreamProxy+"="+b.cfg.EgressUpstreamProxy)
+	if upstreamProxy != "" {
+		proxyEnv = append(proxyEnv, EnvEgressUpstreamProxy+"="+upstreamProxy)
+	}
+	if route.Mode == RouteVPN {
+		proxyEnv = append(proxyEnv, EnvEgressVPNDNS+"=1")
 	}
 	if tc.capture {
 		proxyEnv = append(proxyEnv,
@@ -2579,6 +2617,7 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 		return err
 	}
 	tc.proxyID = pid
+	tc.proxyRoute = route
 	tc.panelDialToken = panelToken
 	tc.proxyOnCaptureNet = needCaptureNet
 	tc.proxyHasCaptureNever = hasCaptureNever
@@ -2602,6 +2641,9 @@ func (b *DockerBackend) EnsureEgressDial(ctx context.Context, taskID string, req
 	if b.cfg.CaptureNet == "" {
 		return EgressDialResponse{}, fmt.Errorf("%w: capture network is not configured for panel egress dial", ErrBadRequest)
 	}
+	if err := b.admitRoute(ctx, req.Route); err != nil {
+		return EgressDialResponse{}, err
+	}
 	tc, epoch, err := b.taskForSetup(taskID)
 	if err != nil {
 		return EgressDialResponse{}, err
@@ -2624,6 +2666,10 @@ func (b *DockerBackend) EnsureEgressDial(ctx context.Context, taskID string, req
 	if err := ctx.Err(); err != nil {
 		return EgressDialResponse{}, err
 	}
+	route, err := b.taskRoute()
+	if err != nil {
+		return EgressDialResponse{}, err
+	}
 	if req.Capture != nil && b.cfg.CaptureUpstream != "" {
 		if err := b.writeCaptureCA(tc.taskID, req.Capture.CACertPEM); err != nil {
 			return EgressDialResponse{}, fmt.Errorf("write capture CA: %w", err)
@@ -2640,7 +2686,7 @@ func (b *DockerBackend) EnsureEgressDial(ctx context.Context, taskID string, req
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
-	if err := b.ensureProxyLocked(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, sh, extraHostsHash, true); err != nil {
+	if err := b.ensureProxyLocked(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, route, sh, extraHostsHash, true); err != nil {
 		return EgressDialResponse{}, err
 	}
 	// A panel dial needs no worker. Without one the tunnels open nothing: the last address
@@ -2736,6 +2782,9 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	if _, err := b.validateWorkerMemoryProfile(req.WorkerMemoryProfile); err != nil {
+		return ExecResponse{}, err
+	}
+	if err := b.admitRoute(ctx, req.Route); err != nil {
 		return ExecResponse{}, err
 	}
 	capture := req.Capture != nil

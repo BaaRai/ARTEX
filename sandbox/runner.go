@@ -56,6 +56,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/egress-dial", rs.withAuth(rs.handleEgressDial))
+	rs.mux.HandleFunc("POST /v1/egress-route", rs.withAuth(rs.handleEgressRoute))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec-heavy", rs.withAuth(rs.handleExecHeavy))
@@ -186,6 +187,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
 		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
 	}
+	if reporter, ok := rs.backend.(interface{ VPNSupported() bool }); ok {
+		resp.VPNSupported = reporter.VPNSupported()
+	}
 	if dockerOK {
 		if reporter, ok := rs.backend.(interface {
 			InfrastructureNeverCIDRs(context.Context) ([]string, error)
@@ -277,6 +281,7 @@ func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request)
 		ScopeCIDRs:   req.ScopeCIDRs,
 		DenyRules:    req.DenyRules,
 		Capture:      req.Capture,
+		Route:        req.Route,
 	}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
@@ -303,6 +308,30 @@ func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, res)
+}
+
+func (rs *RunnerServer) handleEgressRoute(w http.ResponseWriter, r *http.Request) {
+	var route EgressRoute
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&route) != nil || dec.Decode(new(any)) != io.EOF {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress route")
+		return
+	}
+	if err := ValidateEgressRoute(route); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	b, ok := rs.backend.(EgressRouter)
+	if !ok {
+		writeRunnerErr(w, http.StatusBadRequest, "egress routes are not supported by this backend")
+		return
+	}
+	if err := b.SetEgressRoute(r.Context(), route); err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, route)
 }
 
 func (rs *RunnerServer) handleCancelExec(w http.ResponseWriter, r *http.Request) {
@@ -371,6 +400,8 @@ func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 		// Its own status, so that the panel does not read a healthy runner's
 		// answer as an outage. A panel that does not know it reads it as before.
 		writeRunnerErr(w, http.StatusGone, err.Error())
+	case errors.Is(err, ErrEgressRoute):
+		writeRunnerErr(w, http.StatusPreconditionFailed, err.Error())
 	case errors.Is(err, ErrBadRequest):
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotFound):

@@ -58,6 +58,9 @@ type WebSearchOpts struct {
 	DeepSeekBaseURL string
 	DeepSeekAPIKey  string
 	DeepSeekModel   string
+	// ProxyNow returns the Proxy of this moment, for a run that goes on after a
+	// change. It counts only while the VPN can be used. nil: Proxy stays.
+	ProxyNow func() string
 }
 
 func (o WebSearchOpts) applyTo(opts *agentcore.Options) {
@@ -73,6 +76,7 @@ func (o WebSearchOpts) applyTo(opts *agentcore.Options) {
 	opts.DeepSeekSearchAPIKey = o.DeepSeekAPIKey
 	opts.DeepSeekSearchModel = o.DeepSeekModel
 	opts.WebSearchProxy = o.Proxy
+	routeWebSearch(opts, o.ProxyNow)
 }
 
 type Worker struct {

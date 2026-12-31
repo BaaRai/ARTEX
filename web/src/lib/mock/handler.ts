@@ -43,6 +43,10 @@ import type {
   TrafficEvidenceRole,
   TrafficEvidenceSnapshot,
   VerifyReplayResponse,
+  VPNOptions,
+  VPNProfile,
+  VPNSample,
+  VPNStatus,
 } from "../types";
 import * as D from "./data";
 
@@ -2931,6 +2935,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
   if (path === "/settings/global-proxy/test") return { ok: true, latency_ms: 120, ip: "203.0.113.7" };
   if (seg[0] === "proxy-pool") return mockProxyPool(m, seg, b);
+  if (seg[0] === "vpn") return mockVPN(m, seg, q, b);
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
     return {
@@ -3326,8 +3331,11 @@ function mockSettings(patch?: Record<string, unknown>): unknown {
       .trim()
       .startsWith("__masked__");
   if (patch && "global_proxy" in patch && !masked(patch.global_proxy)) {
-    mockGlobalProxySet = String(patch.global_proxy ?? "").trim() !== "";
+    const proxy = String(patch.global_proxy ?? "").trim() !== "";
+    if (proxy) mockRefuseUnderLockdown();
+    mockGlobalProxySet = proxy;
     for (const x of mockPool) x.active = false;
+    if (mockGlobalProxySet) mockEndVPN();
   }
   if (patch && "proxy_check_url" in patch && !masked(patch.proxy_check_url)) {
     mockCheckURLSet = String(patch.proxy_check_url ?? "").trim() !== "";
@@ -3378,9 +3386,10 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
     // The UI leaves the address out to keep it; a blank one is refused, as on the server.
     const address = typed === undefined || typed.startsWith("__masked__") ? "" : mockValidAddress(typed);
     if (address !== "") mockCheckDuplicate(address, e);
+    const moved = address !== "" && address !== mockPoolAddresses.get(e);
+    if (moved && e.active) mockRefuseUnderLockdown();
     if (label !== undefined) e.label = label;
     if (typeof b.enabled === "boolean") e.enabled = b.enabled;
-    const moved = address !== "" && address !== mockPoolAddresses.get(e);
     if (moved) {
       mockPoolAddresses.set(e, address);
       e.egress_ip = null;
@@ -3397,8 +3406,10 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
   }
   if (seg[2] === "activate" && m === "POST") {
     if (!e.enabled) throw new Error("a disabled proxy pool entry cannot be activated");
+    mockRefuseUnderLockdown();
     for (const x of mockPool) x.active = x === e;
     mockGlobalProxySet = true;
+    mockEndVPN();
     return structuredClone({ ...e, applied });
   }
   if (seg[2] === "check" && m === "POST") {
@@ -3412,4 +3423,161 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
     return structuredClone({ ...e, check });
   }
   throw new Error("mock: unsupported proxy pool route");
+}
+
+// ── built-in VPN ──────────────────────────────────────────────────────────────
+// Like the server, it never returns the file or the login. After a connect the
+// runner takes the route within 2 s, and the tunnel is up after 5 s.
+const mockVPNSyncMs = 2000;
+const mockVPNConnectMs = 5000;
+const mockVPNProfiles: VPNProfile[] = [
+  { id: 1, label: "NL-Amsterdam", kind: "wireguard" as const, needs_login: false },
+  { id: 2, label: "Lab-01", kind: "openvpn" as const, needs_login: true },
+].map((p) => ({
+  ...p,
+  dns: "",
+  config_set: true,
+  username_set: false,
+  password_set: false,
+  active: p.id === 1,
+  created_at: "2026-12-30T00:00:00Z",
+  updated_at: "2026-12-30T00:00:00Z",
+}));
+const mockVPNOptions: VPNOptions = { kill_switch: true, lockdown: false, llm: false, services: false };
+let mockVPNSince: number | null = null; // when the tunnel is or will be up, null before the first request
+
+function mockRefuseUnderLockdown() {
+  if (mockVPNOptions.lockdown) throw new ApiError("Lockdown is on: turn it off before you use a proxy.", 409);
+}
+
+function mockEndVPN() {
+  for (const p of mockVPNProfiles) p.active = false;
+}
+
+function mockVPNSample(t: number): VPNSample {
+  const wave = (period: number) => 1 + Math.sin((t / 1000 / period) * 2 * Math.PI);
+  return { t, rx_bps: Math.round(9e5 * wave(47) * wave(130)), tx_bps: Math.round(1.6e5 * wave(31) * wave(90)) };
+}
+
+function mockVPNStatus(after: number): VPNStatus {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  mockVPNSince ??= now - 2_530_000;
+  const since = mockVPNSince;
+  const active = mockVPNProfiles.find((p) => p.active);
+  const connected = !!active && now >= since;
+  const synced = !active || now >= since - mockVPNConnectMs + mockVPNSyncMs;
+  const samples: VPNSample[] = [];
+  if (connected) {
+    for (let t = Math.max(since, now - 599_000, after + 1000); t <= now; t += 1000) samples.push(mockVPNSample(t));
+  }
+  const other = mockGlobalProxySet ? "proxy" : "direct";
+  const route = active || mockVPNOptions.lockdown ? "vpn" : other;
+  const down = active ? "connecting" : "disconnected";
+  const seconds = (now - since) / 1000;
+  return {
+    available: true,
+    unavailable_reason: "",
+    unavailable_code: "",
+    enforced: true,
+    route,
+    runner_synced: synced,
+    state: connected ? "connected" : down,
+    blocked: route === "vpn" && !connected && synced,
+    profile: active ? { id: active.id, label: active.label, kind: active.kind } : null,
+    since: connected ? new Date(since).toISOString() : null,
+    exit_ip: connected ? "203.0.113.9" : "",
+    tunnel_ips: connected ? ["10.2.0.2"] : [],
+    server: connected ? "192.0.2.10:51820" : "",
+    rx_bytes: connected ? seconds * 112_500 : 0,
+    tx_bytes: connected ? seconds * 20_000 : 0,
+    samples,
+    options: { ...mockVPNOptions },
+    error: synced
+      ? ""
+      : "The sandbox runner has not confirmed the new route yet. Commands that are already running may still use the old route. New ones wait or fail.",
+    log: connected ? [{ at: new Date(since).toISOString(), text: "The tunnel is up." }] : [],
+  };
+}
+
+/** The addresses of a DNS field, written like the server does. */
+function mockValidDNS(raw: string): string {
+  if (raw.trim() === "") return "";
+  const parts = raw.split(",").map((part) => part.trim());
+  const isIP = (ip: string) =>
+    ip.includes(":")
+      ? /^[\da-f:.]+$/i.test(ip) && URL.canParse(`http://[${ip}]/`)
+      : /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(ip);
+  if (parts.length > 4 || !parts.every(isIP)) {
+    throw new ApiError("dns must be at most 4 IP addresses separated by commas", 400);
+  }
+  return parts.join(", ");
+}
+
+function mockVPN(m: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
+  if (seg[1] === "status") return mockVPNStatus(Number(q.get("since") ?? 0));
+  if (seg[1] === "options" && m === "PUT") {
+    Object.assign(mockVPNOptions, b);
+    return mockVPNStatus(0);
+  }
+  if (seg[1] === "disconnect") {
+    mockEndVPN();
+    return mockVPNStatus(0);
+  }
+  if (seg[1] !== "profiles") throw new ApiError("mock: unsupported VPN route", 404);
+  if (seg.length === 2 && m === "GET") return structuredClone({ profiles: mockVPNProfiles });
+
+  const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const now = new Date().toISOString();
+  const label = text(b.label)?.trim();
+  if (label === "") throw new ApiError("invalid VPN profile: a label is required", 400);
+  const rawDNS = text(b.dns);
+  const dns = rawDNS === undefined ? undefined : mockValidDNS(rawDNS);
+  if (seg.length === 2) {
+    const config = text(b.config) ?? "";
+    const wireguard = /^\s*\[Interface\]/im.test(config);
+    if (!wireguard && !/^\s*remote\s/m.test(config)) {
+      throw new ApiError("the file is neither a WireGuard nor an OpenVPN file", 400);
+    }
+    const created: VPNProfile = {
+      id: Math.max(0, ...mockVPNProfiles.map((p) => p.id)) + 1,
+      label: label ?? "",
+      kind: wireguard ? "wireguard" : "openvpn",
+      dns: dns ?? "",
+      needs_login: /^\s*auth-user-pass/m.test(config),
+      config_set: true,
+      username_set: false,
+      password_set: false,
+      active: false,
+      created_at: now,
+      updated_at: now,
+    };
+    mockVPNProfiles.push(created);
+    return structuredClone(created);
+  }
+
+  const p = mockVPNProfiles.find((x) => x.id === Number(seg[2]));
+  if (!p) throw new ApiError("VPN profile not found", 404);
+  if (seg[3] === "connect") {
+    if (p.needs_login && !(p.username_set && p.password_set)) {
+      throw new ApiError("This profile needs a user name and a password.", 409);
+    }
+    for (const x of mockVPNProfiles) x.active = x === p;
+    for (const x of mockPool) x.active = false;
+    mockGlobalProxySet = false;
+    mockVPNSince = Date.now() + mockVPNConnectMs;
+    return mockVPNStatus(0);
+  }
+  if (p.active && (m === "DELETE" || Object.keys(b).some((k) => k !== "label"))) {
+    throw new ApiError("the VPN profile is active: disconnect it first", 409);
+  }
+  if (m === "DELETE") {
+    mockVPNProfiles.splice(mockVPNProfiles.indexOf(p), 1);
+    return { deleted: p.id };
+  }
+  p.label = label ?? p.label;
+  p.dns = dns ?? p.dns;
+  if (text(b.username) !== undefined) p.username_set = b.username !== "";
+  if (text(b.password) !== undefined) p.password_set = b.password !== "";
+  p.updated_at = now;
+  return structuredClone(p);
 }

@@ -1622,6 +1622,9 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 	if err := kubeTaskID(taskID); err != nil {
 		return EgressDialResponse{}, err
 	}
+	if err := refuseVPNRoute(req.Route); err != nil {
+		return EgressDialResponse{}, err
+	}
 	if len(b.cfg.CapturePodLabels) == 0 {
 		return EgressDialResponse{}, fmt.Errorf("%w: kubernetes backend requires ARTEX_KUBE_CAPTURE_LABELS (panel pod labels) for panel egress dial", ErrBadRequest)
 	}
@@ -2001,6 +2004,9 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		return ExecResponse{}, err
 	}
 	if err := ValidateExecRequest(&req); err != nil {
+		return ExecResponse{}, err
+	}
+	if err := refuseVPNRoute(req.Route); err != nil {
 		return ExecResponse{}, err
 	}
 	if req.WorkerMemoryProfile == WorkerMemoryProfileHeavy && b.cfg.WorkerHeavyMemoryMiB == 0 {

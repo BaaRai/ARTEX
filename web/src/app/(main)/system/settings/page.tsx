@@ -46,9 +46,11 @@ import {
   showSandboxGlobalProxyWarning,
   systemSettingsPageReducer,
 } from "./_state/system-settings-page.reducer";
+import { refreshVPNViews } from "./_state/use-vpn-status";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { ProxyPoolCard } from "./proxy-pool-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
+import { VPNCard } from "./vpn-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -327,7 +329,10 @@ export default function SystemSettingsPage() {
     // A manual save deactivates the proxy pool, and the server saves before it
     // applies, so even a failed save may have changed both: read the
     // settings and the pool list again.
-    onSettled: () => refreshProxyViews(queryClient),
+    onSettled: () => {
+      refreshVPNViews(queryClient);
+      return refreshProxyViews(queryClient);
+    },
   });
   const globalProxyBusy = useIsMutating({ mutationKey: globalProxyMutationKey }) > 0;
   // Unknown after a proxy write whose follow-up reads failed: the cached route may be stale.
@@ -412,6 +417,8 @@ export default function SystemSettingsPage() {
       {!loaded && settingsQuery.isError && (
         <ReadErrorNotice error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
       )}
+
+      <VPNCard />
 
       {/* Multi-column instead of grid: the web search card is several times taller than the others and
           its height varies with the selected backend (brave/tavily key inputs are conditional). A grid

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Autumn-27/artex/internal/vpnapi"
 	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -178,6 +179,24 @@ func logLandlockState(mode string) {
 	log.Printf("[runner] with ABI 0 on this host, a worker that cannot enforce the policy runs the command unconfined and warns on stderr; set %s=required to fail closed instead", sandbox.EnvLandlockMode)
 }
 
+// vpnSettings reads the shared secret of artex-vpn and the address of its SOCKS5
+// server. An empty token turns the VPN off. No error holds the token.
+func vpnSettings() (token, socksAddr string, err error) {
+	token = os.Getenv(vpnapi.EnvToken)
+	if token == "" {
+		return "", "", nil
+	}
+	if err := vpnapi.CheckToken(token); err != nil {
+		return "", "", fmt.Errorf("%s: %w", vpnapi.EnvToken, err)
+	}
+	socksAddr = envOr(vpnapi.EnvSocksAddr, "artex-vpn:1080")
+	// The egress proxy gets it as its upstream proxy, so it has to pass as one.
+	if u, err := sandbox.ParseUpstreamProxy(vpnapi.SocksURL(socksAddr, token).String()); err != nil || u.Host != socksAddr || u.Path != "" {
+		return "", "", fmt.Errorf("%s must be host:port, and not a loopback, link-local, metadata or management address", vpnapi.EnvSocksAddr)
+	}
+	return token, socksAddr, nil
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
@@ -233,6 +252,10 @@ func buildBackend() (sandbox.Backend, error) {
 		if observeDockerMemory {
 			log.Print("[runner] Docker memory observation enabled")
 		}
+		vpnToken, vpnSocksAddr, err := vpnSettings()
+		if err != nil {
+			return nil, err
+		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
 		allowUnisolatedPodman := envBool(sandbox.EnvAllowUnisolatedPodmanBridge)
 		if allowUnisolatedPodman {
@@ -247,7 +270,7 @@ func buildBackend() (sandbox.Backend, error) {
 		if heavyErr != nil {
 			return nil, heavyErr
 		}
-		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t worker_memory_mib=%d heavy_memory_mib=%d", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "", standardWorkerMiB, heavyWorkerMiB)
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t vpn=%t worker_memory_mib=%d heavy_memory_mib=%d", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "", vpnToken != "", standardWorkerMiB, heavyWorkerMiB)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			Landlock:             landlockMode,
 			SocketPath:           sock,
@@ -276,6 +299,8 @@ func buildBackend() (sandbox.Backend, error) {
 
 			ObserveDockerMemory:         observeDockerMemory,
 			EgressUpstreamProxy:         upstreamProxy,
+			VPNToken:                    vpnToken,
+			VPNSocksAddr:                vpnSocksAddr,
 			AllowUnisolatedPodmanBridge: allowUnisolatedPodman,
 		}), nil
 	case sandbox.BackendKubernetes:
@@ -328,8 +353,10 @@ func main() {
 	defer stop()
 
 	if n, err := backend.Recover(ctx); err != nil {
-		if strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstreamProxy)) != "" {
-			log.Fatalf("[runner] startup container recovery failed: %v; refusing to start with %s, because an old egress proxy could still connect to targets directly", err, sandbox.EnvEgressUpstreamProxy)
+		for _, setting := range []string{sandbox.EnvEgressUpstreamProxy, vpnapi.EnvToken} {
+			if strings.TrimSpace(os.Getenv(setting)) != "" {
+				log.Fatalf("[runner] startup container recovery failed: %v; refusing to start with %s, because an old egress proxy could still connect to targets directly", err, setting)
+			}
 		}
 		log.Printf("[runner] startup container recovery warning: %v", err)
 	} else {

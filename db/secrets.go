@@ -98,7 +98,7 @@ var (
 	colHookSource      = secretColumn{"traffic_tamper_hooks", "source", false, ""}
 	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
 	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
-	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress}, secretSettingColumns()...)
+	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress, colVPNConfig, colVPNUsername, colVPNPassword}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
@@ -486,7 +486,7 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		return 0, 0, fmt.Errorf("new secret key: %w", err)
 	}
 	// Held until the new box is published: a seal-under-active-key write in this
-	// process (proxy pool, creation-time task credentials) waits for it, so it
+	// process (proxy pool, VPN profiles, creation-time task credentials) waits for it, so it
 	// never seals or hashes under the old key after the rotation commits
 	// (see proxyPoolTx and CreateTaskWithContext).
 	secretKeyMu.Lock()
@@ -498,7 +498,7 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		}
 		defer tx.Rollback() //nolint:errcheck
 
-		// Hold off proxy pool writers from before the addresses are sealed
+		// Hold off proxy pool and VPN profile writers from before the addresses are sealed
 		// again until commit: the uniqueness hashes are rehashed below, and a
 		// write in between would be sealed or hashed under the old key.
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE proxy_pool IN SHARE ROW EXCLUSIVE MODE`); err != nil {

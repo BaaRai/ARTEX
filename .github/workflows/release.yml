@@ -189,7 +189,8 @@ jobs:
   # The panel image above is useless for agent execution without them when
   # ARTEX_SANDBOX=required, so they are published from the same tag. The
   # optional world model sidecar (artex-jepa, docs/jepa.md) is published with
-  # them: the Helm chart pulls it by the release tag.
+  # them: the Helm chart pulls it by the release tag. So is the optional VPN
+  # (artex-vpn), which docker-compose.ghcr.yml starts with --profile vpn.
   sandbox-images:
     needs: verify-release-pins
     runs-on: ubuntu-latest
@@ -202,6 +203,7 @@ jobs:
           - { name: runner, dockerfile: Dockerfile.runner, verify_bin: /usr/local/bin/artex-runner }
           - { name: worker, dockerfile: Dockerfile.worker, verify_bin: /usr/local/bin/artex-exec-wrap }
           - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy, verify_bin: /usr/local/bin/artex-egress-proxy }
+          - { name: vpn, dockerfile: Dockerfile.vpn, verify_bin: /usr/local/bin/artex-vpn }
           - { name: jepa, dockerfile: Dockerfile.jepa, verify_bin: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

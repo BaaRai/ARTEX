@@ -59,7 +59,10 @@ type proxyPoolPatchReq struct {
 
 // proxyPoolWriteErr answers a failed entry write.
 func proxyPoolWriteErr(w http.ResponseWriter, err error) {
+	var refusal vpnRefusal
 	switch {
+	case errors.As(err, &refusal):
+		writeErr(w, 409, err.Error())
 	case errors.Is(err, sql.ErrNoRows):
 		writeErr(w, 404, "proxy pool entry not found")
 	case errors.Is(err, db.ErrProxyPoolInvalid), errors.Is(err, db.ErrProxyPoolLimit):
@@ -177,8 +180,11 @@ func (s *Server) proxyPoolActivate(w http.ResponseWriter, r *http.Request) {
 }
 
 // rebuildAgentsForProxy rebuilds the agents so capture-off Bash and WebFetch
-// take the new global proxy, as PUT /api/settings does. Best effort.
+// take the new global proxy, as PUT /api/settings does. Best effort. Agents of
+// tasks and of chats with their own profile are built again when they are used, so
+// they are dropped whatever becomes of the global ones.
 func (s *Server) rebuildAgentsForProxy() string {
+	s.resetProfileAgents(false)
 	_, on, err := s.reloadLLM(s.currentLLMConfig)
 	if !on {
 		return applySkipped

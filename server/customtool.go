@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
@@ -1209,7 +1210,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// the tool's own proxy with a check or a pinned dialer that was skipped
 	// because another read saw the recording or global proxy.
 	toolProxy := s.chooseHTTPToolProxy(spec)
-	if strings.TrimSpace(spec.Proxy) != "" && toolProxy.url == "" {
+	if strings.TrimSpace(spec.Proxy) != "" && toolProxy.url == "" && !toolProxy.vpn {
 		return actool.Errorf("invalid custom HTTP tool proxy URL"), nil
 	}
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
@@ -1277,6 +1278,16 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if spec.Body != "" {
 		bodyReader = strings.NewReader(renderTemplate(spec.Body, params, identity))
 	}
+	if egressroute.Enabled() && toolProxy.caFile == "" {
+		// The gate can wait for an approval for minutes. From here on a change of
+		// the route ends the call, and the choice of before must still hold.
+		pinned, done := egressroute.Pin(ctx)
+		defer done()
+		ctx = pinned
+		if s.chooseHTTPToolProxy(spec) != toolProxy {
+			return actool.Errorf("the egress proxy changed during the call: run the tool again"), nil
+		}
+	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
 	secretHeaderNames, redactBody := httpToolRedaction(spec, params)
@@ -1307,6 +1318,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
+	if egressroute.Enabled() {
+		base = routedToolTransport
+	}
 	if toolProxy.own == "" && toolProxy.caFile != "" {
 		rawTarget := toolProxy.rawURL
 		if rawTarget == "" {
@@ -1768,7 +1782,7 @@ func (g *customToolProxyGuard) validateProxyURL(ctx context.Context, rawProxy st
 	if !allowPrivate && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
 		return nil, errors.New("proxy URL host is not allowed")
 	}
-	addrs, err := g.lookupServer.lookupModelIPs(ctx, normHost)
+	addrs, err := g.lookupServer.lookupTargetIPs(ctx, normHost)
 	if err != nil || len(addrs) == 0 {
 		return nil, errors.New("failed to resolve proxy host")
 	}
@@ -1960,6 +1974,7 @@ func sandboxHTTPTransportVia(tr *http.Transport, policy func(context.Context) *s
 		}
 		tr = base.Clone()
 		tr.Proxy = nil
+		tr.DialContext = routedToolTransport.DialContext
 	}
 	tr.DisableKeepAlives = true
 	baseDial := tr.DialContext
@@ -1992,6 +2007,19 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpTo
 	return s.httpToolTransportWithGuard(ctx, key, proxy, nil)
 }
 
+// routedToolTransport is http.DefaultTransport on the egress route of the panel.
+var routedToolTransport = func() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = func(r *http.Request) (*url.URL, error) {
+		if egressroute.Current().VPN {
+			return nil, nil // a proxy on this host would leave around the VPN
+		}
+		return http.ProxyFromEnvironment(r)
+	}
+	tr.DialContext = egressroute.DialTarget(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
+	return tr
+}()
+
 func (s *Server) httpToolTransportWithGuard(ctx context.Context, key string, proxy httpToolProxy, proxyGuard *customToolProxyGuard) (*http.Transport, bool) {
 	if tr, recorder := s.httpProxyTransport(proxy); tr != nil {
 		if proxy.own != "" && !agent.SandboxRequired() {
@@ -2013,7 +2041,7 @@ func (s *Server) httpToolTransportWithGuard(ctx context.Context, key string, pro
 						proxyGuard.allowConfiguredLiteral(u)
 					}
 				}
-				tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: proxyGuard.blockDial}).DialContext
+				tr.DialContext = egressroute.DialTarget(&net.Dialer{Timeout: 10 * time.Second, Control: proxyGuard.blockDial})
 				tr.DisableKeepAlives = true
 			}
 		}
@@ -2042,6 +2070,7 @@ type httpToolProxy struct {
 	rawURL string // bare recording proxy URL when url carries internal loopback credentials
 	caFile string // the recording proxy's CA certificate, when url is that proxy
 	own    string // url when it is the tool's own exec.proxy, else ""
+	vpn    bool   // the VPN takes the place of the recording, global and own proxy
 }
 
 // customToolRecordingTaskID extracts the owning capture task id for a custom
@@ -2088,6 +2117,9 @@ func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
 				caFile: tr.CACertPath(),
 			}
 		}
+		if egressroute.Current().VPN {
+			return httpToolProxy{vpn: true} // no proxy: every dialer below uses the VPN itself
+		}
 		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
 			return httpToolProxy{url: addr}
 		}
@@ -2110,6 +2142,9 @@ func (s *Server) httpProxyTransport(proxy httpToolProxy) (*http.Transport, bool)
 		return nil, false
 	}
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	if egressroute.Enabled() { // a dialer turns the automatic HTTP/2 off
+		tr.DialContext = egressroute.DialTarget(&net.Dialer{})
+	}
 	caFile := proxy.caFile
 	if caFile != "" {
 		// Keep recorded HTTP requests on separate connections across redirects.

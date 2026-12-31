@@ -163,6 +163,8 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
 		case http.StatusGone:
 			return fmt.Errorf("%w: %s", ErrWorkerReplaced, msg)
+		case http.StatusPreconditionFailed:
+			return fmt.Errorf("%w: %s", ErrEgressRoute, msg)
 		default:
 			return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: msg})
 		}
@@ -248,6 +250,17 @@ func (c *Client) DeleteIfCurrent(ctx context.Context, taskID, generation string)
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID)+"/idle?generation="+url.QueryEscape(generation), nil, &out)
 	return out, err
+}
+
+// SetEgressRoute calls POST /v1/egress-route: it moves the runner to route r. When
+// it returns nil, no egress proxy of another route or VPN instance runs any more.
+// After an error the runner may be on either route, and proxies of the old one may
+// still run. Calls must not overlap: the runner keeps the route that arrives last.
+func (c *Client) SetEgressRoute(ctx context.Context, r EgressRoute) error {
+	if err := ValidateEgressRoute(r); err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPost, "/v1/egress-route", r, nil)
 }
 
 // EnsureEgressDial calls POST /v1/tasks/{id}/egress-dial to ensure the task's

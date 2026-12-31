@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
@@ -219,10 +220,11 @@ var notifyTransport = func() *http.Transport {
 	clone := t.Clone()
 	// Clone keeps ProxyFromEnvironment. The dial would then be to the proxy, so
 	// blockInternalDial would see the proxy address and a link-local target
-	// could still be reached through it. Notifications go direct.
+	// could still be reached through it. Notifications go direct, or through the
+	// VPN by egressroute.DialService, which shows the guard the target's address.
 	clone.Proxy = nil
 	clone.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		return deliveryDialer(address, 10*time.Second).DialContext(ctx, network, address)
+		return egressroute.DialService(deliveryDialer(address, 10*time.Second))(ctx, network, address)
 	}
 	return clone
 }()
@@ -232,7 +234,8 @@ var notifyTransport = func() *http.Transport {
 // It deliberately does **not** reuse the project's global egress proxy (the
 // server-side GlobalProxy): that proxy is for traffic to penetration-testing
 // targets, often an unstable tunnel, and notification availability should not be
-// hostage to jitter in the target network. IM pushes go direct. The timeout is
+// hostage to jitter in the target network. IM pushes go direct, unless the user
+// sends notifications through the VPN too. The timeout is
 // 15 seconds — a peer slower than that is effectively down.
 //
 // Redirects must keep the original scheme, host, and effective port via

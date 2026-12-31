@@ -3,12 +3,16 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // fakeDockerConflict routes container create/inspect/remove against an
@@ -21,6 +25,7 @@ type fakeDockerConflict struct {
 	inspected   []string
 	holder      *holderSpec
 	createAfter int // first createAfter creates return 409
+	hidden      int // the first hidden inspects do not show the holder yet
 	// swapOnInspect: when set, the fake resolves this name->ID mapping for
 	// DELETE requests instead of the holder's ID, simulating a foreign
 	// container taking the name between the inspect and the remove.
@@ -49,7 +54,7 @@ func (f *fakeDockerConflict) handler() http.Handler {
 		case r.Method == http.MethodGet && len(r.URL.Path) > len("/containers/") && r.URL.Path[len(r.URL.Path)-5:] == "/json":
 			name := r.URL.Path[len("/containers/") : len(r.URL.Path)-5]
 			f.inspected = append(f.inspected, name)
-			if f.holder == nil {
+			if f.holder == nil || len(f.inspected) <= f.hidden {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -204,6 +209,62 @@ func TestCreateConflictVanishedHolderNeverRemovesByName(t *testing.T) {
 	if len(fake.removes) != 0 {
 		t.Fatalf("vanished holder must not trigger any remove, got removes %v", fake.removes)
 	}
+}
+
+// TestCreateConflictWaitsForUnfinishedCreate: a create whose caller went away goes
+// on in Docker, which holds the name for a second or two before an inspect shows
+// the container.
+func TestCreateConflictWaitsForUnfinishedCreate(t *testing.T) {
+	fake := &fakeDockerConflict{createAfter: 4, hidden: 3, holder: &holderSpec{
+		id:     "late",
+		labels: labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
+	}}
+	b := newConflictBackend(t, fake)
+	id, err := b.createContainer(t.Context(), "artex-egress-t1", conflictSpec("t1"))
+	if err != nil || id != "fresh-5" {
+		t.Fatalf("createContainer = %q, %v, want the container of the fifth create", id, err)
+	}
+	if len(fake.removes) != 1 || fake.removes[0] != "late" {
+		t.Fatalf("removes = %v, want the holder by its ID", fake.removes)
+	}
+}
+
+// TestCreateConflictUnfinishedForeignCreate: what appears under the name later may
+// also belong to somebody else.
+func TestCreateConflictUnfinishedForeignCreate(t *testing.T) {
+	fake := &fakeDockerConflict{createAfter: 9, hidden: 2, holder: &holderSpec{id: "foreign"}}
+	b := newConflictBackend(t, fake)
+	_, err := b.createContainer(t.Context(), "artex-egress-t1", conflictSpec("t1"))
+	if !errors.Is(err, errForeignNameHolder) || len(fake.removes) != 0 {
+		t.Fatalf("createContainer = %v, removes %v, want a refusal and no remove", err, fake.removes)
+	}
+}
+
+// TestCreateConflictUnfinishedCreateIsBounded: a name that stays taken by nothing
+// visible ends in an error, also when the caller has no deadline.
+func TestCreateConflictUnfinishedCreateIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := &fakeDockerConflict{createAfter: 1 << 30}
+		b := NewDockerBackend(DockerConfig{WorkspaceRoot: t.TempDir(), AuditRoot: t.TempDir()})
+		b.http.Transport = handlerTransport{fake.handler()}
+		start := time.Now()
+		_, err := b.createContainer(t.Context(), "artex-egress-t1", conflictSpec("t1"))
+		if err == nil || !strings.Contains(err.Error(), "409") {
+			t.Fatalf("createContainer = %v, want the conflict", err)
+		}
+		if waited := time.Since(start); waited < 5*time.Second || waited > 15*time.Second {
+			t.Fatalf("gave up after %v", waited)
+		}
+	})
+}
+
+// handlerTransport calls the handler without a network, for synctest.
+type handlerTransport struct{ http.Handler }
+
+func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Result(), nil
 }
 
 // TestCreateConflictRefusesSpecWithoutLabels: when the spec's labels are

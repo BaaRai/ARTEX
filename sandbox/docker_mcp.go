@@ -94,6 +94,9 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 			err = errors.Join(ctx.Err(), err)
 		}
 	}()
+	if err := b.admitRoute(ctx, req.Route); err != nil {
+		return out, err
+	}
 	tc, epoch, err := b.taskForSetup(taskID)
 	if err != nil {
 		return out, err
@@ -144,6 +147,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	// Capture state configured the container/proxy above; it must not travel
 	// further into the MCP bridge payload or child-process arguments.
 	req.Capture = nil
+	req.Route = nil
 	req.WorkerMemoryProfile = "" // Runner-only metadata must not enlarge the bridge request.
 	cleanup := func(ctx context.Context) error {
 		tc.cleanupMu.Lock()

@@ -213,6 +213,11 @@ func ValidateExecRequest(req *ExecRequest) error {
 			return fmt.Errorf("%w: argv[%d] contains NUL byte", ErrBadRequest, i)
 		}
 	}
+	if req.Route != nil {
+		if err := ValidateEgressRoute(*req.Route); err != nil {
+			return err
+		}
+	}
 	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
 	if err != nil {
 		return err

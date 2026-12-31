@@ -408,7 +408,8 @@ func (d *DB) DeleteProxyPoolEntry(id int64) error {
 }
 
 // ActivateProxyPoolEntry makes entry id the active one and writes its address
-// as the global proxy, in one transaction. It does not apply the proxy: the
+// as the global proxy, in one transaction, which also deactivates the VPN
+// profile. It does not apply the proxy: the
 // caller does, after this commits. check validates the address of the row
 // being committed; its error aborts the activation. sql.ErrNoRows when the
 // entry does not exist, ErrProxyPoolDisabled when it is disabled.
@@ -425,6 +426,9 @@ func (d *DB) ActivateProxyPoolEntry(id int64, check func(address string) error) 
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE proxy_pool SET active=false WHERE active AND id<>$1`, id); err != nil {
+			return err
+		}
+		if err := deactivateVPN(tx); err != nil {
 			return err
 		}
 		if out, err = scanProxyPoolEntry(tx.QueryRow(`UPDATE proxy_pool SET active=true WHERE id=$1 RETURNING `+proxyPoolCols, id)); err != nil {

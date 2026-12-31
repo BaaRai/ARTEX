@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
@@ -93,6 +94,9 @@ type SandboxExecutor struct {
 	// NeverCIDRs optionally seeds infrastructure hard-deny CIDRs known to the
 	// panel before the first runner health check completes.
 	NeverCIDRs []string
+	// Routes gives every runner request its egress route; nil without
+	// ARTEX_VPN_TOKEN.
+	Routes EgressRoutes
 
 	neverMu         sync.Mutex
 	neverCached     []netip.Prefix
@@ -106,6 +110,48 @@ type SandboxExecutor struct {
 
 	egressDialMu    sync.Mutex
 	egressDialCache map[string]*egressDialCacheEntry
+}
+
+// EgressRoutes knows the egress route of the panel (server's VPN controller).
+type EgressRoutes interface {
+	// TaskRoute returns the route for one runner request. It fails when the
+	// request must not be sent, because the runner may not be on that route.
+	TaskRoute(ctx context.Context) (*sandbox.EgressRoute, error)
+	// Resync sends the current route to a runner that refused a request with
+	// sandbox.ErrEgressRoute.
+	Resync(ctx context.Context) error
+}
+
+// WithRoute runs call, one runner request, with the current egress route. A
+// runner on another route, as after a restart, has run nothing: it gets the
+// current route, and the request is sent once more.
+func (ex *SandboxExecutor) WithRoute(ctx context.Context, call func(*sandbox.EgressRoute) error) error {
+	if ex == nil || ex.Routes == nil {
+		return call(nil)
+	}
+	for retried := false; ; retried = true {
+		route, err := ex.Routes.TaskRoute(ctx)
+		if err != nil {
+			return err
+		}
+		if err = call(route); retried || !errors.Is(err, sandbox.ErrEgressRoute) {
+			return err
+		}
+		if err := ex.Routes.Resync(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// ResetEgressDial forgets the egress proxies of all tasks: a change of the route
+// removes them. A lookup that is under way answers its callers, but is not kept.
+func (ex *SandboxExecutor) ResetEgressDial() {
+	if ex == nil {
+		return
+	}
+	ex.egressDialMu.Lock()
+	defer ex.egressDialMu.Unlock()
+	clear(ex.egressDialCache)
 }
 
 // UpdateNeverCIDRs replaces the cached runner infrastructure hard-deny prefixes
@@ -298,7 +344,12 @@ func (ex *SandboxExecutor) resolveEgressDial(ctx context.Context, info SandboxRu
 		ex.egressDialCache[info.TaskID] = entry
 		ex.egressDialMu.Unlock()
 
-		resp, err := dr.EnsureEgressDial(ctx, info.TaskID, req)
+		var resp sandbox.EgressDialResponse
+		err := ex.WithRoute(ctx, func(route *sandbox.EgressRoute) (err error) {
+			req.Route = route
+			resp, err = dr.EnsureEgressDial(ctx, info.TaskID, req)
+			return err
+		})
 		if err == nil {
 			resp.Addr = strings.TrimSpace(resp.Addr)
 			resp.Token = strings.TrimSpace(resp.Token)
@@ -831,7 +882,12 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		}
 		req.PathGrants = grants
 	}
-	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
+	var resp sandbox.ExecResponse
+	err := ex.WithRoute(ctx, func(route *sandbox.EgressRoute) (err error) {
+		req.Route = route
+		resp, err = ex.Runner.Exec(ctx, info.TaskID, req)
+		return err
+	})
 	if err == nil {
 		recordSandboxProxy(info.TaskID, resp.ProxyRevision, resp.ProxyHosts...)
 	}
@@ -1550,7 +1606,7 @@ func recordingProxyHopFor(proxy string) string {
 func RecordingProxyPinnedDialContext(proxyURL string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	hop := recordingProxyHopFor(proxyURL)
 	if baseDial == nil {
-		baseDial = (&net.Dialer{}).DialContext
+		baseDial = egressroute.DialTarget(&net.Dialer{})
 	}
 	if hop == "" {
 		return baseDial
@@ -1656,7 +1712,7 @@ func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.Eg
 		return nil, fmt.Errorf("sandbox %s blocked: the recording proxy %s cannot pin its upstream connections", label, hop)
 	}
 	if baseDial == nil {
-		baseDial = (&net.Dialer{}).DialContext
+		baseDial = egressroute.DialTarget(&net.Dialer{})
 	}
 	conn, err := baseDial(ctx, network, hop)
 	if err != nil {
@@ -1811,8 +1867,7 @@ func sandboxScopeDialContextDynamicScoped(label string, policyFn func(context.Co
 		if baseDial != nil {
 			conn, err = baseDial(ctx, network, pinnedAddr)
 		} else {
-			var d net.Dialer
-			conn, err = d.DialContext(ctx, network, pinnedAddr)
+			conn, err = egressroute.DialTarget(&net.Dialer{})(ctx, network, pinnedAddr)
 		}
 		if err != nil {
 			decision := sandbox.EgressDecisionError

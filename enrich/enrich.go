@@ -30,6 +30,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/sandbox"
 
 	"github.com/miekg/dns"
@@ -133,6 +134,9 @@ func attributionIPFromContext(ctx context.Context) string {
 type Engine struct {
 	as     *db.AssetStore
 	resolv *dnsx.DNSX
+	// vpnDNS is whether lookups may go to the DNS of the VPN while that is on.
+	// It is false when the setting turns DNS enrichment off or is invalid.
+	vpnDNS bool
 	client *http.Client
 
 	// sandboxPolicy returns the task's egress policy while the panel runs in
@@ -160,10 +164,13 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 	if workers <= 0 {
 		workers = 4
 	}
-	resolv := newResolver(os.Getenv(dnsResolversEnv), os.ReadFile)
+	setting := os.Getenv(dnsResolversEnv)
+	resolv := newResolver(setting, os.ReadFile)
+	_, disabled, err := resolveResolverList(setting, os.ReadFile)
 	e := &Engine{
 		as:     as,
 		resolv: resolv,
+		vpnDNS: !disabled && err == nil,
 		client: buildClient(proxy),
 		jobs:   make(chan job, queueSize),
 		closed: make(chan struct{}),
@@ -485,17 +492,83 @@ func (e *Engine) doDNS(host string) {
 	e.doDNSContext(context.Background(), host)
 }
 
+// lookup returns the records of host. The resolvers of the setting are asked over
+// UDP, which cannot go through the VPN. While that is on, its own DNS answers
+// instead, for A and AAAA records only.
+func (e *Engine) lookup(ctx context.Context, host string) (recA, recAAAA, recCNAME []string) {
+	if !egressroute.Current().VPN {
+		if e.resolv == nil {
+			return nil, nil, nil
+		}
+		if egressroute.Enabled() {
+			var direct bool
+			if recA, recAAAA, recCNAME, direct = e.queryWhileDirect(host); direct {
+				return recA, recAAAA, recCNAME
+			}
+			return e.lookup(ctx, host)
+		}
+		data, err := e.resolv.QueryMultiple(host)
+		if err != nil || data == nil {
+			return nil, nil, nil
+		}
+		return data.A, data.AAAA, data.CNAME
+	}
+	if !e.vpnDNS {
+		return nil, nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
+	defer cancel()
+	ips, err := egressroute.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, nil, nil
+	}
+	for _, ip := range ips {
+		if ip.Is4() {
+			recA = append(recA, ip.String())
+		} else {
+			recAAAA = append(recAAAA, ip.String())
+		}
+	}
+	return recA, recAAAA, nil
+}
+
+// queryWhileDirect is QueryMultiple of e.resolv with the route checked before each
+// attempt. direct is false when the VPN came on before the end.
+func (e *Engine) queryWhileDirect(host string) (recA, recAAAA, recCNAME []string, direct bool) {
+	for _, question := range e.resolv.Options.QuestionTypes {
+		options := *e.resolv.Options
+		options.MaxRetries, options.QuestionTypes = 1, []uint16{question}
+		once, err := dnsx.New(options)
+		if err != nil {
+			return nil, nil, nil, true
+		}
+		for range e.resolv.Options.MaxRetries {
+			if egressroute.Current().VPN {
+				return nil, nil, nil, false
+			}
+			data, queryErr := once.QueryMultiple(host)
+			if err = queryErr; err != nil || data == nil {
+				continue
+			}
+			recA = uniq(append(recA, data.A...))
+			recAAAA = uniq(append(recAAAA, data.AAAA...))
+			recCNAME = uniq(append(recCNAME, data.CNAME...))
+			if data.StatusCodeRaw == dns.RcodeSuccess && len(recA)+len(recAAAA)+len(recCNAME) > 0 {
+				break
+			}
+		}
+		if err != nil {
+			return nil, nil, nil, !egressroute.Current().VPN
+		}
+	}
+	return recA, recAAAA, recCNAME, true
+}
+
 func (e *Engine) doDNSContext(ctx context.Context, host string) {
-	if e.resolv == nil {
-		return
-	}
-	data, err := e.resolv.QueryMultiple(host)
-	if err != nil || data == nil {
-		return
-	}
+	recA, recAAAA, recCNAME := e.lookup(ctx, host)
 	taskID := taskIDFromContext(ctx)
 	originCompany := originCompanyFromContext(ctx)
-	ips := uniq(append(append([]string{}, data.A...), data.AAAA...))
+	ips := uniq(slices.Concat(recA, recAAAA))
 	// Upsert resolved IPs into the asset store.
 	for _, ip := range ips {
 		_, _ = e.as.UpsertIP(db.UpsertIPReq{
@@ -507,7 +580,7 @@ func (e *Engine) doDNSContext(ctx context.Context, host string) {
 		})
 	}
 	// Record A records as subdomains if host looks like a subdomain.
-	for _, a := range data.A {
+	for _, a := range recA {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:          host,
 			RecordType:      "A",
@@ -517,7 +590,7 @@ func (e *Engine) doDNSContext(ctx context.Context, host string) {
 			OriginCompanyID: originCompany,
 		})
 	}
-	for _, aaaa := range data.AAAA {
+	for _, aaaa := range recAAAA {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:          host,
 			RecordType:      "AAAA",
@@ -527,7 +600,7 @@ func (e *Engine) doDNSContext(ctx context.Context, host string) {
 			OriginCompanyID: originCompany,
 		})
 	}
-	for _, cname := range data.CNAME {
+	for _, cname := range recCNAME {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:          host,
 			RecordType:      "CNAME",

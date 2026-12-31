@@ -1,0 +1,88 @@
+# One VPN kind of scripts/test-vpn.sh, which sets the project name and the
+# variables. artex-vpn is the service of the repository's docker-compose.yml, so
+# that its privileges, sysctls and health check are what is tested.
+#
+#   client -- vpn-net -- artex-vpn -- egress-net -- server, outside
+#
+# "outside" is the internet: an HTTP server that answers with the address of the
+# client, and the DNS server that artex-vpn's container uses. artex-vpn could
+# reach both directly if nothing stopped it.
+x-peer: &peer
+  image: ${PEER_IMAGE}
+  init: true
+
+services:
+  artex-vpn:
+    extends:
+      file: ../../docker-compose.yml
+      service: artex-vpn
+    image: ${VPN_IMAGE}
+    profiles: !reset []
+    restart: "no" # a crash must show
+    dns: "${NET4}.53"
+    networks:
+      egress-net:
+        ipv4_address: ${NET4}.5
+        ipv6_address: ${NET6}::5
+
+  server:
+    <<: *peer
+    command: ["sh", "/test/server.sh", "${KIND}"]
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun"]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv6.conf.all.disable_ipv6: "0"
+      net.ipv6.conf.all.forwarding: "1"
+    environment: &addresses
+      NET4: ${NET4}
+      NET6: ${NET6}
+    volumes: ["keys:/keys"]
+    networks:
+      egress-net:
+        ipv4_address: ${NET4}.10
+        ipv6_address: ${NET6}::10
+
+  outside:
+    <<: *peer
+    command: ["sh", "/test/outside.sh"]
+    # "up --wait" has to wait until it answers. Not a request: those are logged.
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8080"]
+      interval: 1s
+      retries: 30
+    environment:
+      <<: *addresses
+      ARTEX_VPN_TOKEN: ${ARTEX_VPN_TOKEN}
+    networks:
+      egress-net:
+        ipv4_address: ${NET4}.53
+        ipv6_address: ${NET6}::53
+
+  client:
+    <<: *peer
+    command: ["sleep", "infinity"]
+    environment:
+      ARTEX_VPN_TOKEN: ${ARTEX_VPN_TOKEN}
+    volumes: ["keys:/keys:ro"]
+    networks: [vpn-net]
+
+  # In the network namespace of artex-vpn, which itself has no NET_RAW.
+  capture:
+    <<: *peer
+    command: ["sh", "/test/capture.sh"]
+    environment: *addresses
+    network_mode: service:artex-vpn
+
+networks:
+  egress-net:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: ${NET4}.0/24
+        - subnet: ${NET6}::/64
+  vpn-net:
+    internal: true
+
+volumes:
+  keys:

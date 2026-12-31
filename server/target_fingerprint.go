@@ -20,6 +20,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"golang.org/x/net/html"
@@ -730,6 +731,9 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 				}
 				return transport
 			}
+		}
+		if egressroute.Enabled() { // the proxy can change before the last connection
+			return &fingerprintProxyTransport{Transport: fingerprintTransportVia(policy, s.m.browserPolicyUpstreamOpen())}
 		}
 		if configuredProxy != "" {
 			proxy := proxyURLString(configuredProxy)

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 const (
@@ -34,13 +36,16 @@ const (
 type BrowserProxyConfig struct {
 	Traffic *Traffic
 	TaskID  string
+	// NoTask is for a browser without a task. TaskID is then empty and what
+	// Traffic records belongs to no task.
+	NoTask bool
 	// Dial is the upstream decision for every target opened for this browser.
 	// When Traffic is set and Dial is nil, the recording proxy opens the target
 	// through its normal upstream (global egress proxy when configured). When
 	// Traffic is nil, Dial is required.
 	Dial PinDial
 	// UpstreamOpen opens the policy-approved address in policy-only mode
-	// (Traffic == nil). Nil dials directly with net.Dialer.
+	// (Traffic == nil). Nil uses egressroute.DialTarget.
 	UpstreamOpen DialFunc
 	// NoiseFilter reports Chromium-internal background requests that must not
 	// reach the recording proxy, egress denials or passive signals. Nil uses
@@ -90,7 +95,9 @@ func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
 		return nil, errors.New("browser proxy requires a traffic recorder or policy dial")
 	}
 	taskID := strings.TrimSpace(cfg.TaskID)
-	if taskID == "" || taskID == "0" || !validCaptureTaskID(taskID) {
+	if cfg.NoTask {
+		taskID = ""
+	} else if taskID == "" || taskID == "0" || !validCaptureTaskID(taskID) {
 		return nil, fmt.Errorf("browser proxy requires a valid task id (got %q)", cfg.TaskID)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -99,7 +106,7 @@ func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
 	}
 	base := "http://" + ln.Addr().String()
 	var authURL, localAuthPass string
-	if cfg.Traffic != nil {
+	if cfg.Traffic != nil && !cfg.NoTask {
 		authURL = cfg.Traffic.TaskProxyURL(base, taskID, false)
 	} else {
 		var secret [32]byte
@@ -155,6 +162,15 @@ func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
 // (true) or enforces policy directly without traffic recording (false).
 func (b *BrowserProxy) Recording() bool {
 	return b != nil && b.t != nil
+}
+
+// CACertPath is the CA that a browser behind this proxy has to trust, "" when the
+// proxy does not record.
+func (b *BrowserProxy) CACertPath() string {
+	if !b.Recording() {
+		return ""
+	}
+	return b.t.CACertPath()
 }
 
 // URL returns the bare loopback proxy URL for direct Chromium launches (which
@@ -258,7 +274,7 @@ type browserProxyRequest struct {
 }
 
 func (b *BrowserProxy) verifyAuth(header string) bool {
-	if b.t != nil {
+	if b.t != nil && b.localAuthPass == "" {
 		taskID, _ := b.t.verifyTaskAttribution(header)
 		return taskID != "" && taskID == b.taskID
 	}
@@ -350,8 +366,7 @@ func (b *BrowserProxy) handlePolicyOnly(client net.Conn, br *bufio.Reader, req *
 func (b *BrowserProxy) openPolicyOnly(host string, port int) (conn net.Conn, denied bool, err error) {
 	baseOpen := b.upstreamOpen
 	if baseOpen == nil {
-		d := &net.Dialer{Timeout: browserProxyDialTimeout}
-		baseOpen = d.DialContext
+		baseOpen = egressroute.DialTarget(&net.Dialer{Timeout: browserProxyDialTimeout})
 	}
 	var openCalled atomic.Bool
 	open := func(ctx context.Context, network, addr string) (net.Conn, error) {

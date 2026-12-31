@@ -63,7 +63,8 @@ func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) er
 }
 
 // SaveSettings upserts values as SetSettingsAtomic does. When globalProxy is
-// not nil it also sets it by hand (SetManualGlobalProxy), in one transaction.
+// not nil it also sets it by hand (SetManualGlobalProxy), in one transaction. A
+// proxy deactivates the VPN profile; an empty value, no proxy, leaves it.
 func (d *DB) SaveSettings(ctx context.Context, values map[string]string, globalProxy *string) error {
 	if globalProxy == nil {
 		return d.SetSettingsAtomic(ctx, values)
@@ -71,6 +72,11 @@ func (d *DB) SaveSettings(ctx context.Context, values map[string]string, globalP
 	return d.proxyPoolTx(func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE proxy_pool SET active=false WHERE active`); err != nil {
 			return err
+		}
+		if *globalProxy != "" {
+			if err := deactivateVPN(tx); err != nil {
+				return err
+			}
 		}
 		all := map[string]string{GlobalProxySetting: *globalProxy}
 		maps.Copy(all, values)

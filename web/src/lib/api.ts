@@ -148,6 +148,9 @@ import type {
   UsageStats,
   VerifyReplayRequest,
   VerifyReplayResponse,
+  VPNOptions,
+  VPNProfile,
+  VPNStatus,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -1374,6 +1377,22 @@ export const api = {
   proxyPoolActivate: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/activate`),
   // Checks the stored entry (never an address from the request) and stores the result on it.
   proxyPoolCheck: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/check`),
+
+  // ---- Built-in VPN ----
+  // The file, the user name and the password are write-only: a profile tells only whether they are set.
+  vpnProfiles: () => get<{ profiles: VPNProfile[] }>(`/vpn/profiles`).then((r) => arr(r.profiles)),
+  vpnCreateProfile: (body: { label: string; config: string; dns?: string }) => post<VPNProfile>(`/vpn/profiles`, body),
+  // A field that is left out keeps its value. The active profile takes only a new label.
+  vpnUpdateProfile: (id: number, body: { label?: string; username?: string; password?: string; dns?: string }) =>
+    patch<VPNProfile>(`/vpn/profiles/${id}`, body),
+  vpnDeleteProfile: (id: number) => del<{ deleted: number }>(`/vpn/profiles/${id}`),
+  // Answers 200 also when the tunnel fails later: read state and error of the status.
+  vpnConnect: (id: number) => post<VPNStatus>(`/vpn/profiles/${id}/connect`),
+  vpnDisconnect: () => post<VPNStatus>(`/vpn/disconnect`),
+  vpnSetOptions: (body: Partial<VPNOptions>) => put<VPNStatus>(`/vpn/options`, body),
+  // since (unix ms) leaves out the samples up to that time.
+  vpnStatus: (since: number | undefined, signal?: AbortSignal) =>
+    http<VPNStatus>(`/vpn/status${since === undefined ? "" : `?since=${since}`}`, { signal }),
 
   // ---- Vulnerability IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own

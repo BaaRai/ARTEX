@@ -32,7 +32,8 @@ func main() {
 	domains := sandbox.ParseCSV(os.Getenv("ARTEX_SCOPE_DOMAINS"))
 	cidrs := sandbox.ParseCSV(os.Getenv("ARTEX_SCOPE_CIDRS"))
 	needsUpstream := slices.Contains(cidrs, sandbox.EgressNeedsUpstream)
-	cidrs = slices.DeleteFunc(cidrs, func(c string) bool { return c == sandbox.EgressNeedsUpstream })
+	needsVPNDNS := slices.Contains(cidrs, sandbox.EgressNeedsVPNDNS)
+	cidrs = slices.DeleteFunc(cidrs, func(c string) bool { return c == sandbox.EgressNeedsUpstream || c == sandbox.EgressNeedsVPNDNS })
 	httpPort := envInt("ARTEX_PROXY_PORT", sandbox.DefaultProxyPort)
 	socksPort := envInt("ARTEX_SOCKS_PORT", sandbox.DefaultSocksPort)
 	logPath := strings.TrimSpace(os.Getenv("ARTEX_EGRESS_LOG_PATH"))
@@ -93,6 +94,17 @@ func main() {
 			log.Fatalf("[egress-proxy] %v", err)
 		}
 	}
+	// The same goes for lookups: the DNS server of this host would see the targets.
+	vpnDNS := strings.TrimSpace(os.Getenv(sandbox.EnvEgressVPNDNS))
+	if (vpnDNS != "" || needsVPNDNS) && vpnDNS != "1" {
+		log.Fatalf("[egress-proxy] %s must be 1 on the VPN route", sandbox.EnvEgressVPNDNS)
+	}
+	if vpnDNS != "" {
+		// After UseUpstreamProxy, which finds artex-vpn with Docker's DNS.
+		if err := policy.UseVPNResolver(); err != nil {
+			log.Fatalf("[egress-proxy] %v", err)
+		}
+	}
 	// Only next to the log that the runner names: the default above is inside the task
 	// directory, where the worker could write a list of its own.
 	if named := strings.TrimSpace(os.Getenv("ARTEX_EGRESS_LOG_PATH")); named != "" {
@@ -150,7 +162,7 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t upstream_proxy=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", upstreamProxy != "")
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t upstream_proxy=%t vpn_dns=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", upstreamProxy != "", vpnDNS != "")
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

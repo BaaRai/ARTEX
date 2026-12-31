@@ -20,6 +20,7 @@ import (
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -216,6 +217,9 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, cveLookupTimeout)
 	defer cancel()
+	requestCtx, done := egressroute.Pin(requestCtx)
+	defer done()
+	proxy = currentProxy(proxy, caCert)
 	now := c.now()
 	c.mu.Lock()
 	if cached, ok := c.cache[id]; ok {

@@ -38,6 +38,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -614,7 +615,9 @@ func Open(dir, addr string) (*Traffic, error) {
 			return route.legFor(req), nil
 		}
 		u := t.upstream.Load()
-		if u != nil && strings.EqualFold(u.Scheme, "https") {
+		// go-mitmproxy would dial by itself: the VPN needs openUpstreamTLS, also
+		// before it is on, so that CloseUpstreams finds the direct connections.
+		if egressroute.Enabled() || u != nil && strings.EqualFold(u.Scheme, "https") {
 			return t.upstreamLeg()
 		}
 		return u, nil
@@ -934,9 +937,13 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 
 // UsesUpstreamProxy reports whether the recorder's effective upstream is the
 // supplied setting. It compares normalized URLs without exposing credentials.
+// The VPN overrides every setting, so while it is on they all have one effect.
 func (t *Traffic) UsesUpstreamProxy(raw string) bool {
 	if t == nil {
 		return false
+	}
+	if egressroute.Current().VPN {
+		return true
 	}
 	if strings.TrimSpace(raw) == "" {
 		return t.upstream.Load() == nil
@@ -948,6 +955,12 @@ func (t *Traffic) UsesUpstreamProxy(raw string) bool {
 	got := t.upstream.Load()
 	return got != nil && got.String() == want.String()
 }
+
+// CloseUpstreams closes every connection to a target, those of the browser proxies
+// and of the other clients of this process included. Call it after a change of the
+// route that egressroute.Set cannot see, such as a new tunnel behind the same
+// address. t may be nil.
+func (t *Traffic) CloseUpstreams() { egressroute.CloseTargets() }
 
 // SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap
 // is atomic; nil clears the rules. A flow already rewritten keeps the snapshot
@@ -992,7 +1005,10 @@ func (t *Traffic) CACertPath() string {
 }
 
 // Start runs the proxy and returns http.ErrServerClosed when Close stops it.
-func (t *Traffic) Start() error { return t.proxy.Start() }
+func (t *Traffic) Start() error {
+	defer egressroute.RegisterListener(t.addr)()
+	return t.proxy.Start()
+}
 
 // Close stops the listeners and waits for background tree reclamation before
 // closing the index, so shutdown never leaves a goroutine unlinking files out

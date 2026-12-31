@@ -24,6 +24,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/internal/proxyguard"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	"golang.org/x/net/http/httpguts"
@@ -1201,9 +1202,9 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 }
 
 // upstreamLeg starts the loopback relay used by the ordinary recorder path
-// when the global egress proxy uses https://. Routing through this relay
-// decouples HTTPS upstream proxy certificate verification from go-mitmproxy's
-// target-side SslInsecure: true setting.
+// when the global egress proxy uses https:// or the process can use the VPN.
+// Routing through this relay decouples HTTPS upstream proxy certificate
+// verification from go-mitmproxy's target-side SslInsecure: true setting.
 func (t *Traffic) upstreamLeg() (*url.URL, error) {
 	if t.stopping() {
 		return nil, errors.New("recording proxy is closed")
@@ -1328,10 +1329,10 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 }
 
 func (t *Traffic) openUpstreamTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+	ctx = egressroute.WithRoute(ctx) // a proxy that is set now must not be missed
 	u := t.upstream.Load()
 	if u == nil {
-		var d net.Dialer
-		return d.DialContext(ctx, network, addr)
+		return dialTarget(ctx, network, addr)
 	}
 	return dialUpstreamProxyWithTLS(ctx, u, network, addr, t.upstreamTLSConfig.Load())
 }
@@ -1354,7 +1355,25 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 	return dialUpstreamProxyWithTLS(ctx, u, network, addr, nil)
 }
 
+// dialTarget opens a connection on the egress route of the panel.
+var dialTarget = egressroute.DialTarget(&net.Dialer{})
+
+// proxyForward lets the SOCKS5 client reach its proxy with dialTarget.
+type proxyForward struct{}
+
+func (proxyForward) Dial(network, addr string) (net.Conn, error) {
+	return dialTarget(context.Background(), network, addr)
+}
+
+func (proxyForward) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return dialTarget(ctx, network, addr)
+}
+
 func dialUpstreamProxyWithTLS(ctx context.Context, u *url.URL, network, addr string, tlsConfig *tls.Config) (net.Conn, error) {
+	ctx = egressroute.WithRoute(ctx)
+	if egressroute.Current().VPN {
+		return dialTarget(ctx, network, addr) // in place of the global egress proxy
+	}
 	// A proxy that accepts the connection and then says nothing would hold the
 	// caller for as long as its own context lasts.
 	ctx, cancel := context.WithTimeout(ctx, upstreamHandshakeTimeout)
@@ -1365,14 +1384,13 @@ func dialUpstreamProxyWithTLS(ctx context.Context, u *url.URL, network, addr str
 			pass, _ := u.User.Password()
 			auth = &xproxy.Auth{User: u.User.Username(), Password: pass}
 		}
-		d, err := xproxy.SOCKS5("tcp", u.Host, auth, xproxy.Direct)
+		d, err := xproxy.SOCKS5("tcp", u.Host, auth, proxyForward{})
 		if err != nil {
 			return nil, errors.New("global egress proxy: " + err.Error())
 		}
 		return d.(xproxy.ContextDialer).DialContext(ctx, network, addr)
 	}
-	var d net.Dialer
-	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, d.DialContext, tlsConfig)
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, dialTarget, tlsConfig)
 }
 
 // dialHTTPUpstreamProxy dials addr through an HTTP or HTTPS proxy, verifying

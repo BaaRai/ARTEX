@@ -77,6 +77,14 @@ ensure_runner_token(){
   ok "ARTEX_RUNNER_TOKEN generated"
 }
 
+# vpn_service names artex-vpn when .env turns the built-in VPN on. The service is
+# in the vpn profile: only when it is named does Compose build or start it, and
+# an old one next to a new panel may not understand it.
+vpn_service(){
+  # Every form of an assignment that Compose's .env parser accepts.
+  if grep -Eq "^[[:space:]]*(export[[:space:]]+)?ARTEX_VPN_TOKEN[[:space:]]*[=:][[:space:]]*[\"']?[^[:space:]\"'#]" .env 2>/dev/null; then echo artex-vpn; fi
+}
+
 # ── Optional: sync the repo to the latest code (compose/scripts/local build sources all update through it) ───────
 sync_repo(){
   [ -d .git ] && command -v git >/dev/null 2>&1 || { warn "not a git working copy, skipping git pull"; return 0; }
@@ -248,15 +256,17 @@ update_docker(){
   normalize_env
   ensure_runner_token
   persist_docker_sock
-  # Touch only artex and artex-runner: postgres is pinned to 16-alpine and does not
-  # need upgrading along (pulling it wastes bandwidth, and a major version bump
-  # risks compatibility). The worker and proxy images are built locally because the
+  local vpn
+  vpn="$(vpn_service)"
+  # Touch only artex, artex-runner and, if it is used, artex-vpn: postgres is
+  # pinned to 16-alpine and does not need upgrading along (pulling it wastes
+  # bandwidth, and a major version bump risks compatibility). The worker and proxy images are built locally because the
   # runner creates one container of each per task.
   info "Building the panel and the sandbox images from this checkout…"
-  "${COMPOSE_CMD[@]}" build artex artex-runner
+  "${COMPOSE_CMD[@]}" build artex artex-runner ${vpn:+"$vpn"}
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
-  info "Recreating artex and artex-runner (schema migrates automatically on restart)…"
-  "${COMPOSE_CMD[@]}" up -d artex artex-runner
+  info "Recreating artex, artex-runner${vpn:+ and $vpn} (schema migrates automatically on restart)…"
+  "${COMPOSE_CMD[@]}" up -d artex artex-runner ${vpn:+"$vpn"}
   ok "Update complete → http://localhost:8787"
   info "View logs: ${COMPOSE_CMD[*]} logs -f artex"
   info "Clean up old images (optional): docker image prune -f"

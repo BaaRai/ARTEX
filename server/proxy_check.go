@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/egressroute"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -188,7 +189,7 @@ func (c *proxyConn) close() {
 
 // dialProxy connects to proxy, over TLS for an https proxy.
 func dialProxy(ctx context.Context, proxy *url.URL) (*proxyConn, error) {
-	sock, err := (&net.Dialer{}).DialContext(ctx, "tcp", proxy.Host)
+	sock, err := egressroute.DialTarget(&net.Dialer{})(ctx, "tcp", proxy.Host)
 	if err != nil {
 		return nil, checkFail(msgProxyCheckConnect)
 	}

@@ -184,6 +184,12 @@ var (
 	// IsUnavailable is false for it: the caller sees a failed command, and the
 	// task is not paused as for a runner outage.
 	ErrWorkerReplaced = errors.New("sandbox worker was replaced while the command ran")
+	// ErrEgressRoute marks a request whose egress route is not the one the runner
+	// is on, or that asks for the direct route from a runner that does not know its
+	// route, as after a restart. Nothing ran. The runner is healthy, so
+	// IsUnavailable is false for it: the panel sends its current route with
+	// Client.SetEgressRoute, and the request can be sent again.
+	ErrEgressRoute = errors.New("sandbox egress route mismatch")
 	// ErrWorkerPolicy marks a worker command that cannot start under the
 	// configured policy (required mode on a host that cannot enforce it). The
 	// Docker backend reports the same situation as an ordinary exit-126 result,
@@ -285,6 +291,9 @@ type ExecRequest struct {
 	// WorkerMemoryProfile selects the task's worker memory profile; empty means
 	// standard. Heavy is only accepted when configured on the runner.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
+	// Route is the egress route the panel is on (EgressRoute). A runner with
+	// ARTEX_VPN_TOKEN set refuses a request without it.
+	Route *EgressRoute `json:"route,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
@@ -350,6 +359,7 @@ type EgressDialRequest struct {
 	ScopeCIDRs   []string     `json:"scope_cidrs,omitempty"`
 	DenyRules    []DenyRule   `json:"deny_rules,omitempty"`
 	Capture      *ExecCapture `json:"capture,omitempty"`
+	Route        *EgressRoute `json:"route,omitempty"` // as in ExecRequest
 }
 
 // EgressDialResponse is the response body for POST /v1/tasks/{id}/egress-dial.
@@ -421,6 +431,9 @@ type HealthResponse struct {
 	// EgressUpstreamProxyConfigured reports whether ARTEX_EGRESS_UPSTREAM_PROXY
 	// is configured on the runner without exposing the proxy URL or credentials.
 	EgressUpstreamProxyConfigured bool `json:"egress_upstream_proxy_configured,omitempty"`
+	// VPNSupported reports whether this runner can send task egress through
+	// artex-vpn (EgressRoute mode "vpn").
+	VPNSupported bool `json:"vpn_supported,omitempty"`
 	// NeverCIDRs reports infrastructure hard-deny CIDRs known to this runner
 	// (common hard-deny list plus backend cluster/bridge subnets and gateways)
 	// so panel-side egress policies can enforce the same floor.

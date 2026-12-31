@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 // Resolver turns a host name into its addresses. The gate compares what it
@@ -35,13 +37,14 @@ func (i *Interceptor) SetBaseDialer(f func(ctx context.Context, network, addr st
 }
 
 // systemResolver is the resolver of the ARTEX process. It reads the same
-// resolver configuration as the tools that run in the same container.
+// resolver configuration as the tools that run in the same container, or asks
+// the DNS of the VPN while that is on.
 type systemResolver struct{}
 
 func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
-	return lookupBothFamilies(ctx, net.DefaultResolver.LookupNetIP, host)
+	return lookupBothFamilies(ctx, egressroute.LookupNetIP, host)
 }
 
 // lookupBothFamilies asks for the A and AAAA answers of host at once. Go
@@ -107,12 +110,14 @@ type resolveFlight struct {
 // resolveCache resolves names through one Resolver. Positive answers are kept
 // per host for resolveCacheTTL, concurrent lookups for one host collapse into
 // one, and a failure or an empty answer is never kept: the next call tries
-// again.
+// again. Answers of one egress route are not used on another: a name can have
+// other addresses in the DNS of the VPN.
 type resolveCache struct {
 	now func() time.Time
 
 	mu       sync.Mutex
 	resolver Resolver
+	epoch    uint64 // egressroute.TargetEpoch of entries and flights
 	entries  map[string]resolution
 	flights  map[string]*resolveFlight
 }
@@ -138,6 +143,9 @@ func (c *resolveCache) name() string {
 // approval request uses, because a human reads and pins those addresses.
 func (c *resolveCache) lookup(ctx context.Context, host string, fresh bool) (resolution, error) {
 	c.mu.Lock()
+	if epoch := egressroute.TargetEpoch(); epoch != c.epoch {
+		c.epoch, c.entries, c.flights = epoch, map[string]resolution{}, map[string]*resolveFlight{}
+	}
 	if e, ok := c.entries[host]; ok && !fresh && c.now().Sub(e.at) < resolveCacheTTL {
 		c.mu.Unlock()
 		return e, nil
@@ -174,8 +182,11 @@ func (c *resolveCache) fly(r Resolver, host string, f *resolveFlight) {
 		f.res = resolution{ips: canonicalIPs(addrs), at: c.now()}
 	}
 	c.mu.Lock()
-	delete(c.flights, host)
-	if f.err == nil {
+	current := c.flights[host] == f // not after a change of the route
+	if current {
+		delete(c.flights, host)
+	}
+	if f.err == nil && current {
 		if _, ok := c.entries[host]; !ok {
 			// Only a new name needs room. A refreshed answer replaces the one
 			// the cache already holds, so it must not cost another name its place.

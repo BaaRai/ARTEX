@@ -381,6 +381,9 @@ worker remains confined to the intent it claimed.
 
 ### Platform
 
+- **Built-in VPN (optional)**: one WireGuard or OpenVPN tunnel for the traffic of all tasks, with a
+  kill switch and a Lockdown mode, so that targets do not see your real IP; see
+  [`docs/vpn.md`](docs/vpn.md).
 - **LLM profiles with failover**: Anthropic, OpenAI, OpenAI-compatible relays and keyless Ollama;
   multiple profiles per task with automatic failover.
 - **Token accounting**: per-task and per-session usage, cache reads/writes, and an LLM record view

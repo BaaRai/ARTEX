@@ -43,6 +43,7 @@ jobs:
       shell: ${{ steps.filter.outputs.shell }}
       helm: ${{ steps.filter.outputs.helm }}
       jepa: ${{ steps.filter.outputs.jepa }}
+      vpn: ${{ steps.filter.outputs.vpn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push'
@@ -89,6 +90,20 @@ jobs:
               - 'jepa_service/**'
               - 'jepa/testdata/wire/**'
               - 'Dockerfile.jepa'
+              - '.github/**'
+            # The artex-vpn image, and the Compose service that the test starts.
+            vpn:
+              - 'vpn/**'
+              - 'cmd/artex-vpn/**'
+              - 'internal/proxyguard/**'
+              - 'internal/vpnapi/**'
+              - 'internal/vpnconf/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'Dockerfile.vpn'
+              - 'docker-compose.yml'
+              - 'scripts/test-vpn.sh'
+              - 'scripts/vpn-test/**'
               - '.github/**'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
@@ -442,6 +457,8 @@ jobs:
       - run: bash scripts/test-runner-token.sh
       - run: shellcheck -S warning scripts/test-backup-publication.sh
       - run: bash scripts/test-backup-publication.sh
+      # test-vpn.sh itself runs in the vpn job.
+      - run: shellcheck -S warning scripts/test-vpn.sh scripts/vpn-test/*.sh
       # The triage bot's repository summary must expose every top-level
       # directory; a truncated file list once made it deny that docs/ and
       # scripts/benchmark/ exist.
@@ -586,6 +603,20 @@ jobs:
       # a build backend that no lock pins.
       - run: uv sync --frozen --extra model --no-install-project
       - run: uv run --no-sync pytest
+
+  # artex-vpn against real WireGuard and OpenVPN servers in containers: traffic
+  # uses the tunnel or is blocked, and nothing else leaves the container.
+  vpn:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.vpn == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-vpn-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash scripts/test-vpn.sh
 
   web:
     needs: changes

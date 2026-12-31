@@ -61,6 +61,9 @@ docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
 
+With the built-in VPN (`ARTEX_VPN_TOKEN` set) build and start `artex-vpn` too: see
+[Updating](docs/vpn.md#updating) in `docs/vpn.md`.
+
 `ARTEX_RUNNER_TOKEN` is empty in `.env.example` on purpose: it is a secret shared by the panel and
 the runner, so each installation needs its own value. Paste what `openssl rand -hex 32` prints after
 `ARTEX_RUNNER_TOKEN=` before the first `docker compose` command. In PowerShell, where `cp` and
@@ -101,6 +104,8 @@ docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
+
+With the built-in VPN also build and start `artex-vpn`: see [Updating](docs/vpn.md#updating).
 
 Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows, `./install.sh`
 (Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later `docker compose`

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/egressroute"
 )
 
 // The update check is opt-in: only ARTEX_UPDATE_CHECK=1 (or true/on/yes) lets
@@ -72,6 +76,20 @@ func (u *updateCheck) newerVersion(ctx context.Context, now time.Time, current s
 	return ""
 }
 
+// updateCheckTransport is http.DefaultTransport, except that it uses the VPN when
+// services do.
+var updateCheckTransport = func() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = func(r *http.Request) (*url.URL, error) {
+		if u, err := egressroute.ServiceProxy(r); u != nil || err != nil {
+			return u, err
+		}
+		return http.ProxyFromEnvironment(r)
+	}
+	tr.DialContext = egressroute.DialService(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
+	return tr
+}()
+
 // fetchLatestRelease sends only a generic User-Agent: no cookies, no host or
 // user identifiers.
 func fetchLatestRelease(ctx context.Context) (string, error) {
@@ -81,7 +99,7 @@ func fetchLatestRelease(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("User-Agent", "artex-update-check")
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: updateCheckTransport}).Do(req)
 	if err != nil {
 		return "", err
 	}

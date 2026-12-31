@@ -23,13 +23,16 @@ updates:
       - dependency-name: "golang"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
-  # egress-guard/Dockerfile sits outside the root directory above, and
-  # Dependabot does not walk subdirectories, so its digest-pinned alpine
-  # base needs its own entry or it is never refreshed. Minor alpine
+  # egress-guard/Dockerfile and the test image scripts/vpn-test/Dockerfile sit
+  # outside the root directory above, and Dependabot does not walk
+  # subdirectories, so their digest-pinned alpine base needs its own entry or
+  # it is never refreshed. Minor alpine
   # bumps arrive as reviewable pull requests; only a major jump is held
   # back, matching the node entry above.
   - package-ecosystem: "docker"
-    directory: "/egress-guard"
+    directories:
+      - "/egress-guard"
+      - "/scripts/vpn-test"
     schedule:
       interval: "weekly"
     cooldown:
