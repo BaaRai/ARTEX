@@ -186,6 +186,14 @@ func buildBackend() (sandbox.Backend, error) {
 		return nil, err
 	}
 	logLandlockState(landlockMode)
+	nmapMaxProbes, err := sandbox.ParseNmapMaxProbes(os.Getenv(sandbox.EnvNmapMaxProbes))
+	if err != nil {
+		return nil, err
+	}
+	nmapScanBudgetSeconds, err := sandbox.ParseNmapScanBudgetSeconds(os.Getenv(sandbox.EnvNmapScanBudgetSeconds))
+	if err != nil {
+		return nil, err
+	}
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	keysRoot := envOr(sandbox.EnvKeysRoot, sandbox.DefaultKeysRoot)
@@ -277,6 +285,8 @@ func buildBackend() (sandbox.Backend, error) {
 			ObserveDockerMemory:         observeDockerMemory,
 			EgressUpstreamProxy:         upstreamProxy,
 			AllowUnisolatedPodmanBridge: allowUnisolatedPodman,
+			NmapMaxProbes:               nmapMaxProbes,
+			NmapScanBudgetSeconds:       nmapScanBudgetSeconds,
 		}), nil
 	case sandbox.BackendKubernetes:
 		if upstreamProxy != "" {
@@ -289,6 +299,7 @@ func buildBackend() (sandbox.Backend, error) {
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
 		cfg.Landlock = landlockMode
+		cfg.NmapMaxProbes, cfg.NmapScanBudgetSeconds = nmapMaxProbes, nmapScanBudgetSeconds
 		b, err := sandbox.NewKubernetesBackend(cfg)
 		if err != nil {
 			return nil, err

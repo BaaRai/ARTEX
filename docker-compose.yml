@@ -314,6 +314,10 @@ services:
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}
       # Opt-in heavy worker memory profile (MiB > standard); unset disables heavy.
       ARTEX_WORKER_HEAVY_MEMORY_MIB: ${ARTEX_WORKER_HEAVY_MEMORY_MIB:-}
+      # artex-nmap limits passed into workers; empty keeps the wrapper defaults
+      # (65535 connections per run, 300 s per run).
+      ARTEX_NMAP_MAX_PROBES: ${ARTEX_NMAP_MAX_PROBES:-}
+      ARTEX_NMAP_SCAN_BUDGET_S: ${ARTEX_NMAP_SCAN_BUDGET_S:-}
       ARTEX_MCP_MEMORY_BUDGET_MIB: ${ARTEX_MCP_MEMORY_BUDGET_MIB:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}

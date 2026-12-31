@@ -153,6 +153,11 @@ sandbox:
   # a RuntimeClass such as gvisor can differ per node, so the worker pod, not the
   # runner, decides.
   landlock: enforce
+  # artex-nmap limits passed into workers; 0 uses the wrapper defaults
+  # (65535 connections per run, 300 seconds per run).
+  nmap:
+    maxProbes: 0
+    scanBudgetSeconds: 0
   # Name of the cluster's globalDefault PriorityClass, if it has one: the
   # Priority admission plugin adds it to task pods.
   globalDefaultPriorityClass: ""

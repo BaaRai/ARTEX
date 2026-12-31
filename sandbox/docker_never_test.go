@@ -32,8 +32,18 @@ type fakeProxyDocker struct {
 }
 
 func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
+	return newFakeProxyDockerConfig(t, DockerConfig{})
+}
+
+func newFakeProxyDockerConfig(t *testing.T, cfg DockerConfig) (*DockerBackend, *fakeProxyDocker) {
 	root := t.TempDir()
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	if cfg.WorkspaceRoot == "" {
+		cfg.WorkspaceRoot = root
+	}
+	if cfg.AuditRoot == "" {
+		cfg.AuditRoot = root
+	}
+	b := NewDockerBackend(cfg)
 	f := &fakeProxyDocker{nets: dockerNets}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

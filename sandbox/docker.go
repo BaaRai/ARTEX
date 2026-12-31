@@ -107,6 +107,10 @@ type DockerConfig struct {
 	// ObserveDockerMemory enables the read-only Docker memory observation in
 	// runner health. Default false leaves existing behavior unchanged.
 	ObserveDockerMemory bool
+	// NmapMaxProbes and NmapScanBudgetSeconds are the operator-set artex-nmap
+	// limits passed into the worker environment. Zero leaves the wrapper default.
+	NmapMaxProbes         int
+	NmapScanBudgetSeconds int
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -2292,6 +2296,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 		if len(b.cfg.ADBAllowEndpoints) > 0 {
 			workerEnvList = append(workerEnvList, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
+		}
+		for _, kv := range NmapWorkerEnv(b.cfg.NmapMaxProbes, b.cfg.NmapScanBudgetSeconds) {
+			workerEnvList = append(workerEnvList, kv[0]+"="+kv[1])
 		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,

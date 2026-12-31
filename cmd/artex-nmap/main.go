@@ -41,18 +41,24 @@ import (
 )
 
 const (
-	maxProbes       = 1024 // connections through the proxy per run
-	defaultInFlight = 16
-	defaultTopPorts = 1000
-	listThreshold   = 25 // non-open ports listed one by one up to this count
-	stateOpen       = "open"
-	stateClosed     = "closed"
-	stateUnknown    = "inconclusive"
+	defaultMaxProbes = 65535 // connections through the proxy per run: one full TCP range
+	maxAllowedProbes = 65535
+	defaultInFlight  = 16
+	defaultTopPorts  = 1000
+	listThreshold    = 25 // non-open ports listed one by one up to this count
+	stateOpen        = "open"
+	stateClosed      = "closed"
+	stateUnknown     = "inconclusive"
 
 	// Reasons of the ports that have no answer because the run reached
 	// scanBudget or was stopped: never probed, or cut off during the probe.
 	reasonNotScanned = "not-scanned"
 	reasonTimeLimit  = "time-limit"
+
+	// Operator-set limits, passed in the worker environment by the runner.
+	envMaxProbes         = "ARTEX_NMAP_MAX_PROBES"
+	envScanBudgetSeconds = "ARTEX_NMAP_SCAN_BUDGET_S"
+	maxScanBudgetSeconds = 86400
 )
 
 // Test seams.
@@ -112,8 +118,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		fmt.Fprintf(stdout, "nmap (ARTEX task-proxy TCP connect scan)\nRuns TCP connect scans through the task egress proxy (ALL_PROXY).\n%s\n%s\n", supportedHelp, bypassNote)
 		return 0
 	}
+	limits, err := loadScanLimits(getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "nmap (ARTEX task-proxy scan): %v\nNothing was scanned.\n", err)
+		return 1
+	}
 	services, top := loadServices(servicesPath)
-	opts, err := parseArgs(args, top)
+	opts, err := parseArgsWithLimit(args, top, limits.maxProbes)
 	if err != nil {
 		fmt.Fprintf(stderr, "nmap (ARTEX task-proxy scan): %v\nNothing was scanned.\n", err)
 		return 1
@@ -126,8 +137,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 
 	start := time.Now()
-	results := scan(ctx, proxy, opts)
-	opts.cutOff = fmt.Sprintf("reached its time limit of %s", scanBudget)
+	results := scan(ctx, proxy, opts, limits.budget)
+	opts.cutOff = fmt.Sprintf("reached its time limit of %s", limits.budget)
 	if ctx.Err() != nil {
 		opts.cutOff = "was stopped from outside, for example by the timeout of the call,"
 	}
@@ -177,7 +188,40 @@ func unsupported(opt string) error {
 	return fmt.Errorf("option %s is not supported by the task-proxy scan. %s %s", opt, supportedHelp, bypassNote)
 }
 
+// scanLimits are the bounds of one run: the connections it may open and its
+// wall-clock budget. Unset environment variables keep the defaults.
+type scanLimits struct {
+	maxProbes int
+	budget    time.Duration
+}
+
+// loadScanLimits reads the operator-set bounds from the worker environment.
+// An invalid value fails the scan before any connection instead of silently
+// falling back to a different bound.
+func loadScanLimits(getenv func(string) string) (scanLimits, error) {
+	l := scanLimits{maxProbes: defaultMaxProbes, budget: scanBudget}
+	if raw := strings.TrimSpace(getenv(envMaxProbes)); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > maxAllowedProbes {
+			return l, fmt.Errorf("invalid %s %q: use a whole number from 1 to %d", envMaxProbes, raw, maxAllowedProbes)
+		}
+		l.maxProbes = n
+	}
+	if raw := strings.TrimSpace(getenv(envScanBudgetSeconds)); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > maxScanBudgetSeconds {
+			return l, fmt.Errorf("invalid %s %q: use a whole number of seconds from 1 to %d", envScanBudgetSeconds, raw, maxScanBudgetSeconds)
+		}
+		l.budget = time.Duration(n) * time.Second
+	}
+	return l, nil
+}
+
 func parseArgs(args []string, top []int) (*options, error) {
+	return parseArgsWithLimit(args, top, defaultMaxProbes)
+}
+
+func parseArgsWithLimit(args []string, top []int, maxProbes int) (*options, error) {
 	o := &options{args: args, inFlight: defaultInFlight}
 	portsSet := false
 	value := func(i *int, opt, attached string) (string, error) {
@@ -275,7 +319,7 @@ func parseArgs(args []string, top []int) (*options, error) {
 	}
 	o.targets = dedupe(o.targets)
 	if n := len(o.targets) * len(o.ports); n > maxProbes {
-		return nil, fmt.Errorf("the scan would open %d connections through the task proxy; the limit is %d per run: scan fewer ports or targets per run", n, maxProbes)
+		return nil, fmt.Errorf("the scan would open %d connections through the task proxy; the limit is %d per run (%s): scan fewer ports or targets per run", n, maxProbes, envMaxProbes)
 	}
 	return o, nil
 }
@@ -338,9 +382,6 @@ func parsePorts(spec string) ([]int, error) {
 		b, err2 := strconv.Atoi(hi)
 		if err1 != nil || err2 != nil || a < 1 || b > 65535 || a > b {
 			return nil, fmt.Errorf("invalid port spec %q: use numbers and ranges such as 22,80,8000-8100", part)
-		}
-		if b-a >= maxProbes {
-			return nil, fmt.Errorf("port range %q is more than %d ports; the limit is %d connections per run", part, maxProbes, maxProbes)
 		}
 		for p := a; p <= b; p++ {
 			if !seen[p] {
@@ -414,14 +455,14 @@ func proxyAddr(getenv func(string) string) (string, error) {
 	return net.JoinHostPort(u.Hostname(), port), nil
 }
 
-func scan(parent context.Context, proxy string, o *options) []result {
+func scan(parent context.Context, proxy string, o *options, budget time.Duration) []result {
 	var jobs []result
 	for _, t := range o.targets {
 		for _, p := range o.ports {
 			jobs = append(jobs, result{target: t, port: p, state: stateUnknown, reason: reasonNotScanned})
 		}
 	}
-	ctx, cancel := context.WithTimeout(parent, scanBudget)
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	var interval time.Duration
 	if o.maxRate > 0 {
