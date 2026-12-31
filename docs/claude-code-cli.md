@@ -31,7 +31,14 @@ Released images do not contain the CLI, so build the image from a checkout.
    CLAUDE_CODE_OAUTH_TOKEN=<token>
    ```
 
-3. Run `docker compose up -d --build`.
+3. Build and start the stack:
+
+   ```bash
+   docker compose build artex artex-runner
+   docker compose --profile build-only build artex-worker artex-egress-proxy
+   docker compose up -d
+   ```
+
 4. Create and test the profile as described above.
 
 Only the `artex` container receives the token. ARTEX removes it from its environment at startup, like its other secrets, and passes it only to the CLI process.

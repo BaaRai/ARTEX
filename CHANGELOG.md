@@ -4,10 +4,6 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
-### Added
-
-- **Claude Code CLI as an LLM backend, experimental (#1731).** The new profile format `claude-code-cli` runs each model turn through a Claude Code CLI that is installed and logged in on the ARTEX server, without an API key. The CLI gets the list of ARTEX's tools and none of its own, and only proposes calls: ARTEX's loop runs them, so interception, approvals, budgets, compaction and transcripts are unchanged. The format works in task chains and the failover pool, and a reached usage limit moves a task to its next profile. `ARTEX_WITH_CLAUDE_CODE=1` adds the CLI to a locally built image, and `CLAUDE_CODE_OAUTH_TOKEN` is its login there. Migration `0050_claude_code_cli_profiles.sql` allows the format; an older version does not start on an upgraded database, so take a dump before upgrading. See [docs/claude-code-cli.md](docs/claude-code-cli.md).
-
 ## [0.7.3] - 2026-12-30
 
 ### Added

@@ -135,6 +135,8 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       if (patch.cw !== undefined) form.contextMode = "manual";
       // The server rejects a session prompt cache key for the CLI.
       if (form.format === "claude-code-cli" && form.promptCacheKeyMode === "session") form.promptCacheKeyMode = "off";
+      // The CLI hides this control, and "custom" without a header name is rejected.
+      if (form.format === "claude-code-cli" && form.sessionHeaderMode === "custom") form.sessionHeaderMode = "auto";
       if (form.model !== state.form.model) form.catalogFormat = undefined;
       if (form.contextMode === "catalog" && (form.model !== state.form.model || form.format !== state.form.format)) {
         form.contextMode = "detect";

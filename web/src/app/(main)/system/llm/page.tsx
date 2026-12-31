@@ -573,9 +573,9 @@ function ProfileSheet({
         toStore(effort),
         profileId,
         streaming,
-        sessionHeaderKey.trim(),
-        userAgent.trim(),
-        customHeaders,
+        isCLI ? "" : sessionHeaderKey.trim(),
+        isCLI ? "" : userAgent.trim(),
+        isCLI ? "" : customHeaders,
         // Test with the output-cap key the profile would actually send (OpenAI reasoning models reject max_tokens).
         format === "openai" ? toStore(maxTokensField) : "",
         {
@@ -726,8 +726,8 @@ function ProfileSheet({
       max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
       request_timeout_seconds: profileTimeoutUpdate(profile, timeoutSeconds),
       extra_body: requestExtraBody,
-      session_header_key: sessionHeaderKey.trim(),
-      user_agent: userAgent.trim(),
+      session_header_key: isCLI ? "" : sessionHeaderKey.trim(),
+      user_agent: isCLI ? "" : userAgent.trim(),
       custom_headers: format === "bedrock-gateway" ? customHeaders : "",
       clear_custom_headers: clearCustomHeaders,
       session_header_mode: sessionHeaderMode,
@@ -826,38 +826,40 @@ function ProfileSheet({
             </div>
           )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
-            <Select
-              value={sessionHeaderMode}
-              onValueChange={(v) =>
-                dispatch({ type: "formFieldChanged", patch: { sessionHeaderMode: v as typeof sessionHeaderMode } })
-              }
-            >
-              <SelectTrigger id="p-session-header-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="custom">{t("Custom")}</SelectItem>
-                <SelectItem value="off">{t("Off")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Automatic uses verified defaults for the endpoint and API format. Unknown endpoints send no routing header.",
+          {!isCLI && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
+              <Select
+                value={sessionHeaderMode}
+                onValueChange={(v) =>
+                  dispatch({ type: "formFieldChanged", patch: { sessionHeaderMode: v as typeof sessionHeaderMode } })
+                }
+              >
+                <SelectTrigger id="p-session-header-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                  <SelectItem value="custom">{t("Custom")}</SelectItem>
+                  <SelectItem value="off">{t("Off")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Automatic uses verified defaults for the endpoint and API format. Unknown endpoints send no routing header.",
+                )}
+              </p>
+              {sessionHeaderMode === "custom" && (
+                <Input
+                  id="p-session-header"
+                  className="font-mono"
+                  placeholder={t("e.g. x-session-id")}
+                  value={sessionHeaderKey}
+                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { sessionHeaderKey: e.target.value } })}
+                />
               )}
-            </p>
-            {sessionHeaderMode === "custom" && (
-              <Input
-                id="p-session-header"
-                className="font-mono"
-                placeholder={t("e.g. x-session-id")}
-                value={sessionHeaderKey}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { sessionHeaderKey: e.target.value } })}
-              />
-            )}
-          </div>
+            </div>
+          )}
 
           <div className="grid gap-2">
             <Label htmlFor="p-session-recovery-mode">{t("Expired session recovery")}</Label>
@@ -906,23 +908,25 @@ function ProfileSheet({
             </p>
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
-            <Input
-              id="p-user-agent"
-              className="font-mono"
-              placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
-              value={userAgent}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { userAgent: e.target.value } })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {rich(
-                t(
-                  "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
-                ),
-              )}
-            </p>
-          </div>
+          {!isCLI && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
+              <Input
+                id="p-user-agent"
+                className="font-mono"
+                placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
+                value={userAgent}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { userAgent: e.target.value } })}
+              />
+              <p className="text-muted-foreground text-xs">
+                {rich(
+                  t(
+                    "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
+                  ),
+                )}
+              </p>
+            </div>
+          )}
 
           <CachePolicyPreview
             enabled={open}

@@ -129,6 +129,12 @@ test("switching to the CLI drops a session prompt cache key", () => {
   assert.equal(switched.form.promptCacheKeyMode, "off");
 });
 
+test("switching to the CLI drops a custom session header mode", () => {
+  const custom = reduce([{ type: "formFieldChanged", patch: { format: "openai", sessionHeaderMode: "custom" } }]);
+  const switched = reduce([{ type: "formFieldChanged", patch: { format: "claude-code-cli" } }], custom);
+  assert.equal(switched.form.sessionHeaderMode, "auto");
+});
+
 test("local and Bedrock deployments only use a public context when explicitly accepted", () => {
   for (const format of ["ollama", "bedrock-gateway", "claude-code-cli"]) {
     const change = { type: "formFieldChanged", patch: { format } };
