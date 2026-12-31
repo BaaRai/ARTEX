@@ -175,18 +175,28 @@ pada `/mnt/c`, gunakan [overlay Desktop](#docker-desktop-di-windows-dan-macos). 
 periksa bahwa `./data`, `./keys` dan `./skills` berada di filesystem yang menegakkan ownership
 POSIX, bukan mount Windows atau 9p.
 
-### SELinux menolak akses ke `./data`, `./keys` atau `./skills`
+### SELinux menolak akses ke `./data`, `./keys`, `./skills` atau `/var/run/docker.sock`
 
-Di Fedora, RHEL, Rocky atau Alma dengan SELinux enforcing, bind mount membutuhkan label. Lapisi
-overlay opt-in, yang menerapkan label privat `:Z` sehingga hanya container ARTEX yang bisa membaca
-key:
+Di Fedora, RHEL, Rocky atau Alma dengan SELinux enforcing, bind mount membutuhkan label dan
+`artex-runner` memerlukan `label=disable` untuk mengakses socket Docker. Overlay SELinux bersifat
+opt-in secara ketat dan tidak dipilih otomatis oleh `./install.sh` maupun `./update.sh`.
+
+Saat memutakhirkan deployment `./data` yang sudah ada, hentikan `artex` terlebih dahulu
+(`docker compose stop artex`), pindahkan semua entri di bawah `./data` kecuali `private`, `tasks`,
+`egress-audit`, dan `jepa` ke `./data/private/`, lalu jalankan perintah di bawah ini. Lihat
+[`INSTALL.md`](INSTALL.md) untuk detail lengkapnya (termasuk `COMPOSE_FILE` dan
+`docker-compose.jepa-selinux.yml`).
+
+Lapisi overlay opt-in tersebut (memberi label privat `:Z` ke `./keys` dan `./data/private`, label
+bersama `:z` hanya ke `./data/tasks`, `./data/egress-audit` dan `./skills`, serta `label=disable`
+dengan `no-new-privileges:true` dan `CHOWN` hanya pada `artex-runner`):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Jangan tambahkan `:z` ke file dasar: label bersama memungkinkan container lain di host membaca key
-enkripsi.
+Jangan tambahkan `:z` ke `./keys` atau `./data/private`: label bersama memungkinkan container lain
+di host membaca kunci enkripsi, indeks trafik, dan transkrip.
 
 ### `docker buildx version` gagal
 

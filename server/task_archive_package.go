@@ -22,16 +22,26 @@ import (
 )
 
 const (
-	archiveDirMode  = 0o700
-	archiveFileMode = 0o600
-	maxArchiveFiles = 1_000_000
-	maxArchiveBytes = int64(1 << 47) // 128 TiB safety ceiling for corrupt headers.
+	archiveDirMode              = 0o700
+	archiveFileMode             = 0o600
+	archiveCrossMoveJournalName = "cross-move.json"
+	maxArchiveFiles             = 1_000_000
+	maxArchiveBytes             = int64(1 << 47) // 128 TiB safety ceiling for corrupt headers.
 )
 
 // taskArchiveBeforeOpenHook is an optional test hook invoked with the payload-relative
 // name of each regular file immediately before writeTaskArchivePackage opens it,
 // allowing deterministic TOCTOU regression tests (always nil in production).
 var taskArchiveBeforeOpenHook func(name string)
+
+var errTaskArchiveRollbackIncomplete = errors.New("task archive rollback incomplete")
+
+// Optional test hooks for deterministic cross-mount (EXDEV) and crash
+// recovery tests (always nil in production).
+var (
+	taskArchiveRenameHook    func(src, dst string, rename func() error) error
+	taskArchiveCrossMoveHook func(phase, op, src, dst string) error
+)
 
 type archiveFileMove struct {
 	Source   string `json:"source"`
@@ -74,19 +84,40 @@ func writeArchiveJournal(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, archiveFileMode)
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	if _, err := file.Write(raw); err != nil {
-		_ = file.Close()
+	tmpName := tmp.Name()
+	committed := false
+	closed := false
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(archiveFileMode); err != nil {
 		return err
 	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
+	if _, err := tmp.Write(raw); err != nil {
 		return err
 	}
-	return file.Close()
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	closed = true
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
+	return syncDir(dir)
 }
 
 func taskArchiveRoot(dataDir string) string {
@@ -101,6 +132,12 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	root := filepath.Join(taskArchiveRoot(dataDir), ".staging", strconv.FormatInt(archiveID, 10))
 	stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload")}
 	journalPath := filepath.Join(root, "journal.json")
+	rollbackStage := func(cause error) error {
+		if rbErr := stage.rollback(); rbErr != nil {
+			return errors.Join(cause, errTaskArchiveRollbackIncomplete, rbErr)
+		}
+		return cause
+	}
 	if raw, err := os.ReadFile(journalPath); err == nil {
 		if err := json.Unmarshal(raw, &stage.journal); err != nil {
 			return nil, fmt.Errorf("read task archive staging journal: %w", err)
@@ -112,18 +149,23 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 		// the payload is complete: a previous round may have failed mid-loop with a
 		// rollback that itself errored, which leaves the root in place. Replay the moves
 		// rather than packaging a payload that is missing transcripts or workspace files.
-		if err := os.MkdirAll(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
-			return nil, err
+		if err := mkdirAllSyncedHost(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
+			return nil, rollbackStage(err)
+		}
+		if err := syncDir(filepath.Dir(stage.root)); err != nil {
+			return nil, rollbackStage(err)
 		}
 		if err := stage.applyMoves(); err != nil {
-			_ = stage.rollback()
-			return nil, err
+			return nil, rollbackStage(err)
 		}
 		return stage, nil
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
+	if err := mkdirAllSyncedHost(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
+		return nil, err
+	}
+	if err := syncDir(filepath.Dir(stage.root)); err != nil {
 		return nil, err
 	}
 	stage.journal = archiveStageJournal{ArchiveID: archiveID, TaskID: taskID}
@@ -160,12 +202,10 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	// roll back any prefix of the moves after an abrupt process termination.
 	stage.journal.Moves = targets
 	if err := writeArchiveJournal(journalPath, stage.journal); err != nil {
-		_ = stage.rollback()
-		return nil, err
+		return nil, rollbackStage(err)
 	}
 	if err := stage.applyMoves(); err != nil {
-		_ = stage.rollback()
-		return nil, err
+		return nil, rollbackStage(err)
 	}
 	return stage, nil
 }
@@ -200,6 +240,10 @@ func (s *taskArchiveFileStage) applyMoves() error {
 		return err
 	}
 	defer root.Close()
+	if err := s.resolvePendingCrossMove(root); err != nil {
+		return err
+	}
+	plan := newArchiveMovePlanTracker(root)
 	for _, move := range s.journal.Moves {
 		destination := filepath.Join(s.payload, move.Relative)
 		destinationRel, err := archiveRelUnder(dataDir, destination)
@@ -224,11 +268,25 @@ func (s *taskArchiveFileStage) applyMoves() error {
 			return err
 		}
 		if parent := filepath.Dir(destinationRel); parent != "." {
-			if err := root.MkdirAll(parent, archiveDirMode); err != nil {
+			if err := mkdirAllSyncedRoot(root, parent, archiveDirMode); err != nil {
 				return err
 			}
 		}
-		if err := root.Rename(sourceRel, destinationRel); err != nil {
+		err = moveArchivePath(archiveCrossMoveReq{
+			controlDir: s.root,
+			op:         "stage",
+			srcRoot:    root,
+			srcRel:     sourceRel,
+			dstRoot:    root,
+			dstRel:     destinationRel,
+			recordSrc:  sourceRel,
+			recordDst:  destinationRel,
+			srcDisplay: move.Source,
+			dstDisplay: destination,
+			plan:       plan,
+			dstPlanRel: destinationRel,
+		})
+		if err != nil {
 			return fmt.Errorf("stage task archive path %s: %w", move.Source, err)
 		}
 	}
@@ -241,7 +299,7 @@ func (s *taskArchiveFileStage) rollback() error {
 	}
 	err := s.rollbackFiles()
 	if err == nil {
-		err = os.RemoveAll(s.root)
+		err = removeHostPathConfined(s.root)
 	}
 	s.done = true
 	return err
@@ -260,6 +318,10 @@ func (s *taskArchiveFileStage) rollbackFiles() error {
 		return err
 	}
 	defer root.Close()
+	if err := s.resolvePendingCrossMove(root); err != nil {
+		return err
+	}
+	plan := newArchiveMovePlanTracker(root)
 	var errs []error
 	for _, move := range slices.Backward(s.journal.Moves) {
 		staged := filepath.Join(s.payload, move.Relative)
@@ -287,13 +349,28 @@ func (s *taskArchiveFileStage) rollbackFiles() error {
 			continue
 		}
 		if parent := filepath.Dir(sourceRel); parent != "." {
-			if err := root.MkdirAll(parent, 0o755); err != nil {
+			if err := mkdirAllSyncedRoot(root, parent, 0o755); err != nil {
 				errs = append(errs, err)
 				continue
 			}
 		}
-		if err := root.Rename(stagedRel, sourceRel); err != nil {
+		err = moveArchivePath(archiveCrossMoveReq{
+			controlDir: s.root,
+			op:         "stage-rollback",
+			srcRoot:    root,
+			srcRel:     stagedRel,
+			dstRoot:    root,
+			dstRel:     sourceRel,
+			recordSrc:  stagedRel,
+			recordDst:  sourceRel,
+			srcDisplay: staged,
+			dstDisplay: move.Source,
+			plan:       plan,
+			dstPlanRel: sourceRel,
+		})
+		if err != nil {
 			errs = append(errs, err)
+			break
 		}
 	}
 	return errors.Join(errs...)
@@ -304,7 +381,7 @@ func (s *taskArchiveFileStage) commit() error {
 		return nil
 	}
 	s.done = true
-	return os.RemoveAll(s.root)
+	return removeHostPathConfined(s.root)
 }
 
 // installTaskArchiveFiles moves the extracted workspace, spill directory and
@@ -355,29 +432,45 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 	}
 	stage.moves = sources
 	journal := archiveRestoreJournal{ArchiveID: archiveID, TaskID: numericTaskID, Moves: sources}
+	// Ensure extractedDir's entry in .restore is durable before writing
+	// restore-journal.json or publishing any destination move.
+	if err := syncDir(filepath.Dir(extractedDir)); err != nil {
+		return nil, err
+	}
 	if err := writeArchiveJournal(filepath.Join(extractedDir, "restore-journal.json"), journal); err != nil {
 		return nil, err
 	}
-	for _, move := range sources {
-		if err := os.MkdirAll(filepath.Dir(move.Destination), 0o755); err != nil {
-			_ = stage.rollback()
-			return nil, err
+	rollbackInstall := func(cause error) error {
+		if rbErr := stage.rollback(); rbErr != nil {
+			return errors.Join(cause, errTaskArchiveRollbackIncomplete, rbErr)
 		}
-		if err := os.Rename(move.Source, move.Destination); err != nil {
-			_ = stage.rollback()
-			return nil, err
+		return cause
+	}
+	var plan *archiveMovePlanTracker
+	if dataRoot, rootErr := os.OpenRoot(dataDir); rootErr == nil {
+		defer dataRoot.Close()
+		plan = newArchiveMovePlanTracker(dataRoot)
+	}
+	for _, move := range sources {
+		if err := mkdirAllSyncedHost(filepath.Dir(move.Destination), 0o755); err != nil {
+			return nil, rollbackInstall(err)
+		}
+		var dstPlanRel string
+		if plan != nil {
+			dstPlanRel, _ = archiveRelUnder(dataDir, move.Destination)
+		}
+		if err := moveArchiveBetweenDirs(extractedDir, "restore", move.Source, move.Destination, plan, dstPlanRel); err != nil {
+			return nil, rollbackInstall(err)
 		}
 	}
 	if hasWorkspace {
 		if err := shareRestoredTaskDir(priv, taskDir); err != nil {
-			_ = stage.rollback()
-			return nil, fmt.Errorf("restore the run directory ownership of %s: %w", taskDir, err)
+			return nil, rollbackInstall(fmt.Errorf("restore the run directory ownership of %s: %w", taskDir, err))
 		}
 	}
 	if hasSpill {
 		if err := shareRestoredSpillDir(priv, spillDir); err != nil {
-			_ = stage.rollback()
-			return nil, fmt.Errorf("restore the spill directory ownership of %s: %w", spillDir, err)
+			return nil, rollbackInstall(fmt.Errorf("restore the spill directory ownership of %s: %w", spillDir, err))
 		}
 	}
 	return stage, nil
@@ -386,6 +479,14 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 func (s *taskArchiveRestoreFiles) rollback() error {
 	if s == nil || s.done {
 		return nil
+	}
+	if err := s.resolvePendingCrossMove(); err != nil {
+		return err
+	}
+	var plan *archiveMovePlanTracker
+	if extractedRoot, rootErr := os.OpenRoot(s.extracted); rootErr == nil {
+		defer extractedRoot.Close()
+		plan = newArchiveMovePlanTracker(extractedRoot)
 	}
 	var errs []error
 	for _, move := range slices.Backward(s.moves) {
@@ -402,12 +503,17 @@ func (s *taskArchiveRestoreFiles) rollback() error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(move.Source), archiveDirMode); err != nil {
+		if err := mkdirAllSyncedHost(filepath.Dir(move.Source), archiveDirMode); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.Rename(move.Destination, move.Source); err != nil {
+		var dstPlanRel string
+		if plan != nil {
+			dstPlanRel, _ = archiveRelUnder(s.extracted, move.Source)
+		}
+		if err := moveArchiveBetweenDirs(s.extracted, "restore-rollback", move.Destination, move.Source, plan, dstPlanRel); err != nil {
 			errs = append(errs, err)
+			break
 		}
 	}
 	s.done = true
@@ -419,7 +525,7 @@ func (s *taskArchiveRestoreFiles) commit() error {
 		return nil
 	}
 	s.done = true
-	return os.RemoveAll(s.extracted)
+	return removeHostPathConfined(s.extracted)
 }
 
 // recoverTaskArchiveRestoreStages resolves file installs left by an interrupted
@@ -444,7 +550,7 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 		raw, err := os.ReadFile(filepath.Join(root, "restore-journal.json"))
 		if os.IsNotExist(err) {
 			// Extraction was interrupted before any destination rename.
-			if err := os.RemoveAll(root); err != nil {
+			if err := removeHostPathConfined(root); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -477,7 +583,11 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		if restored {
-			if err := os.RemoveAll(root); err != nil {
+			if err := cleanupRestoredCrossMoveTemp(root, journal.Moves); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if err := removeHostPathConfined(root); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -487,7 +597,7 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.RemoveAll(root); err != nil {
+		if err := removeHostPathConfined(root); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -520,7 +630,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			// copies already inside the package. Without a journal there is nothing to
 			// roll back, and reporting an error here keeps the archive worker from ever
 			// starting, so discard the directory instead.
-			if err := os.RemoveAll(root); err != nil {
+			if err := removeHostPathConfined(root); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -555,7 +665,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			}
 		}
 		if archive != nil && archive.ArchivePath != "" && archive.SHA256 != "" {
-			if err := os.RemoveAll(root); err != nil {
+			if err := removeHostPathConfined(root); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -577,7 +687,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 				continue
 			}
 			if current != 0 && current != journal.ArchiveID {
-				if err := os.RemoveAll(root); err != nil {
+				if err := removeHostPathConfined(root); err != nil {
 					errs = append(errs, err)
 				}
 				continue
@@ -602,7 +712,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.RemoveAll(root); err != nil {
+		if err := removeHostPathConfined(root); err != nil {
 			errs = append(errs, err)
 		}
 	}

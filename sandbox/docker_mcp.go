@@ -302,7 +302,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	m.admitted = false
 	proxy := ProxyName(tc.taskID)
 	env := mcpContainerEnv(proxy)
-	binds := []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"}
+	binds := []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw" + b.bindSELinuxSuffix(ctx, b.cfg.WorkspaceRoot)}
 	if captureMounted {
 		caPath := WorkerCaptureDir + "/" + captureCAFile
 		for _, k := range captureEnvNames {
@@ -311,7 +311,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		if playwrightCapture {
 			env = append(env, "PLAYWRIGHT_MCP_CONFIG="+WorkerCaptureDir+"/"+capturePlaywrightConfigFile)
 		}
-		binds = append(binds, b.hostCaptureDir(ctx, tc.taskID)+":"+WorkerCaptureDir+":ro")
+		binds = append(binds, b.hostCaptureDir(ctx, tc.taskID)+":"+WorkerCaptureDir+":ro"+b.bindSELinuxSuffix(ctx, b.cfg.AuditRoot))
 	}
 	if len(b.cfg.ADBAllowEndpoints) > 0 {
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxy, DefaultSocksPort)

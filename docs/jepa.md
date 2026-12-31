@@ -116,7 +116,12 @@ It runs `python -m jepa_service.train --data /archive --out /data/jepa/model.saf
 docker compose -f docker-compose.yml -f docker-compose.jepa.yml run --rm jepa-train --resume /data/jepa/model.safetensors
 ```
 
-On an SELinux host that uses `docker-compose.selinux.yml`, the data directory carries a label private to the panel container, and the training job cannot read the archive.
+On an SELinux host that opts into `docker-compose.selinux.yml`, also layer `docker-compose.jepa-selinux.yml` after both `docker-compose.jepa.yml` and `docker-compose.selinux.yml` so panel-private `./data/private` keeps a non-overlapping `:Z` label while only `./data/jepa` carries a shared `:z` label for `artex` and `jepa-train` (`/archive:ro,z`). If upgrading an existing `./data` deployment, stop `artex` first (`docker compose stop artex`), move every entry under `./data` except `private`, `tasks`, `egress-audit`, and `jepa` into `./data/private/`, and then start the deployment (see [INSTALL.md](../INSTALL.md#selinux-denies-access-to-data-keys-skills-or-varrundockersock) for details):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.jepa.yml -f docker-compose.selinux.yml -f docker-compose.jepa-selinux.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.jepa.yml -f docker-compose.selinux.yml -f docker-compose.jepa-selinux.yml run --rm jepa-train
+```
 
 **Reload.** The service loads the checkpoint at start. After training, either restart it:
 

@@ -177,19 +177,44 @@ WSL2 on `/mnt/c`, use the [Desktop overlay](#docker-desktop-on-windows-and-macos
 check that `./data`, `./keys` and `./skills` are on a filesystem that enforces POSIX ownership, not a
 Windows or 9p mount.
 
-### SELinux denies access to `./data`, `./keys` or `./skills`
+### SELinux denies access to `./data`, `./keys`, `./skills` or `/var/run/docker.sock`
 
-On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels to `./data` and `./keys` so only the ARTEX container can
-read the keys, and a shared `:z` label to `./skills`, which the sandbox workers read too:
+On Fedora, RHEL, Rocky or Alma with SELinux enforcing, bind mounts need labels and `artex-runner`
+needs label confinement disabled to dial the container engine socket. The SELinux overlay is
+strictly opt-in and is not auto-selected by `./install.sh` or `./update.sh`.
+
+If upgrading an existing SELinux deployment (which previously mounted `./data`) or switching an
+existing non-SELinux checkout, stop `artex` first (`docker compose stop artex`) and move all
+existing entries under `./data` except `private`, `tasks`, `egress-audit`, and `jepa` into
+`./data/private/` before running the startup command below.
+
+Layer the overlay explicitly:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Do not add `:z` to `./data` or `./keys`: a shared label lets other containers on the host read the
-encryption keys. Keep secrets out of `./skills` for the same reason. The shared label also lets
-processes in other containers write `./skills` where its file permissions allow.
+To use the opt-in overlay with `./install.sh`, `./update.sh`, or plain `docker compose`, add
+`COMPOSE_FILE=docker-compose.yml:docker-compose.selinux.yml` to `.env` before running them.
+
+The overlay applies private `:Z` labels to `./keys` (keeping `jwt.key` and `secret.key` private
+to `artex`) and `./data/private` (keeping panel-private traffic indexes, transcripts and `noa`
+private without overlapping the shared child directories), shared `:z` labels only to `./data/tasks`,
+`./data/egress-audit` and `./skills`, and `label=disable` (keeping `no-new-privileges:true` and
+`CHOWN` only) on `artex-runner` alone so it can reach `/var/run/docker.sock` while all other
+containers stay confined. Keeping panel-private data in `./data/private` instead of parent `./data`
+ensures a `docker compose restart artex` never recursively relabels running task or archive
+directories back to `artex`'s private categories. If you also enable the optional JEPA
+overlay (`docker-compose.jepa.yml`), layer `docker-compose.jepa-selinux.yml` after both files
+(`-f docker-compose.yml -f docker-compose.jepa.yml -f docker-compose.selinux.yml -f docker-compose.jepa-selinux.yml`,
+or list all four in `COMPOSE_FILE`) so `./data/jepa` is shared with `:z` only when both JEPA and
+SELinux are enabled. When `artex-runner` mounts its task or audit directories with `:z`, it also
+propagates `:z` to per-task worker, egress proxy, and MCP container binds.
+
+Do not add `:z` to `./keys` or `./data/private`: a shared label lets other containers on the host
+read the encryption keys, traffic indexes and transcripts. Keep secrets out of `./skills`,
+`./data/tasks`, `./data/egress-audit` and `./data/jepa` for the same reason. The shared label also
+lets processes in other containers write those shared subdirectories where their file permissions allow.
 
 A file in `./skills` can still end up with a label the sandbox workers cannot read. A skill created
 in the panel (a new skill, or a new file in one) may get the panel container's private label, and a

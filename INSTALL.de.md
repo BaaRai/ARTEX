@@ -179,19 +179,31 @@ WSL2 unter `/mnt/c` verwende das [Desktop-Overlay](#docker-desktop-unter-windows
 prüfe, ob `./data`, `./keys` und `./skills` auf einem Dateisystem liegen, das POSIX-Eigentümer durchsetzt, und nicht auf einem
 Windows- oder 9p-Mount.
 
-### SELinux verweigert den Zugriff auf `./data`, `./keys` oder `./skills`
+### SELinux verweigert den Zugriff auf `./data`, `./keys`, `./skills` oder `/var/run/docker.sock`
 
-Unter Fedora, RHEL, Rocky oder Alma mit SELinux im Enforcing-Modus braucht ein Bind-Mount ein Label. Lege das Opt-in-
-Overlay darüber, das private `:Z`-Labels auf `./data` und `./keys` anwendet, sodass nur der ARTEX-Container
-die Schlüssel lesen kann, und ein gemeinsames `:z`-Label auf `./skills`, das auch die Sandbox-Worker lesen:
+Unter Fedora, RHEL, Rocky oder Alma mit SELinux im Enforcing-Modus brauchen Bind-Mounts Labels und
+`artex-runner` benötigt `label=disable`, um auf `/var/run/docker.sock` zuzugreifen. Das
+SELinux-Overlay ist strikt opt-in und wird von `./install.sh` und `./update.sh` nicht automatisch
+aktiviert.
+
+Beim Upgrade einer bestehenden `./data`-Installation: Stoppe zuerst `artex`
+(`docker compose stop artex`) und verschiebe alle Einträge unter `./data` außer `private`,
+`tasks`, `egress-audit` und `jepa` nach `./data/private/`, bevor du mit dem Overlay startest.
+Details und die vollständigen Hinweise (inklusive `COMPOSE_FILE` und `docker-compose.jepa-selinux.yml`)
+stehen in [`INSTALL.md`](INSTALL.md).
+
+Lege das Opt-in-Overlay ausdrücklich darüber (es setzt private `:Z`-Labels auf `./keys` und
+`./data/private`, gemeinsame `:z`-Labels nur auf `./data/tasks`, `./data/egress-audit` und
+`./skills` sowie `label=disable` mit `no-new-privileges:true` und `CHOWN` nur auf `artex-runner`):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Füge `:z` nicht zu `./data` oder `./keys` hinzu: Ein gemeinsames Label lässt andere Container auf dem Host die
-Verschlüsselungsschlüssel lesen. Halte Geheimnisse aus demselben Grund aus `./skills` heraus. Das gemeinsame Label lässt auch
-Prozesse in anderen Containern in `./skills` schreiben, wo es die Dateiberechtigungen erlauben.
+Füge `:z` nicht zu `./data/private` oder `./keys` hinzu: Ein gemeinsames Label lässt andere Container auf dem Host
+Verschlüsselungsschlüssel, Traffic-Indizes und Transkripte lesen. Halte Geheimnisse aus demselben Grund aus `./skills`,
+`./data/tasks`, `./data/egress-audit` und `./data/jepa` heraus. Das gemeinsame Label lässt auch
+Prozesse in anderen Containern in diese gemeinsamen Unterverzeichnisse schreiben, wo es die Dateiberechtigungen erlauben.
 
 Eine Datei in `./skills` kann trotzdem ein Label erhalten, das die Sandbox-Worker nicht lesen können. Ein im Panel
 erstellter Skill (ein neuer Skill oder eine neue Datei darin) kann das private Label des Panel-Containers bekommen, und eine
