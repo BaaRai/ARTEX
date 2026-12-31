@@ -86,7 +86,7 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-以降のコマンド（`logs`、`up -d artex`、`down`）でも同じ `-f` のペアを使用してください。Windows では、`./install.sh`（Git Bash）が `.env` に `COMPOSE_FILE` を設定してオーバーレイを自動適用し、以降の `docker compose` コマンドおよび `./update.sh` がそれを読み込みます。`./keys` にバインドマウントデプロイメントのキーがすでにある場合、`COMPOSE_FILE` は未設定のままになります。以下の README セクションの説明に従ってボリュームをシードしてから設定してください。WSL2 内の Docker Engine でリポジトリが `/mnt/c` の下にある場合も同じ問題が発生します。オーバーレイを使用するか、チェックアウトを WSL2 のネイティブファイルシステムに移動してください。既存の `keys` および `data` ディレクトリの移行については、README の [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) セクションを参照してください。
+以降のコマンド（`logs`、`up -d artex`、`down`）でも同じ `-f` のペアを使用してください。Windows（Git Bash）と macOS では、`./install.sh` が `.env` に `COMPOSE_FILE` を設定してオーバーレイを自動適用し、以降の `docker compose` コマンドおよび `./update.sh` がそれを読み込みます。`./keys` にバインドマウントデプロイメントのキーがすでにある場合、`COMPOSE_FILE` は未設定のままになります。以下の README セクションの説明に従ってボリュームをシードしてから設定してください。WSL2 内の Docker Engine でリポジトリが `/mnt/c` の下にある場合も同じ問題が発生します。オーバーレイを使用するか、チェックアウトを WSL2 のネイティブファイルシステムに移動してください。既存の `keys` および `data` ディレクトリの移行については、README の [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) セクションを参照してください。
 
 ### 別のマシンからのアクセス
 

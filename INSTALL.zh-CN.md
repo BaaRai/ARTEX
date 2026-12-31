@@ -83,7 +83,7 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-后续运行 `logs`、`up -d artex` 或 `down` 时，请带上相同的两个 `-f` 参数。在 Windows 的 Git Bash 中，`./install.sh` 会在 `.env` 中设置 `COMPOSE_FILE`，后续的 `docker compose` 命令和 `./update.sh` 会自动使用这份配置。如果 `./keys` 已有绑定挂载部署留下的密钥，脚本会保留 `COMPOSE_FILE` 为空。此时请先按 README 的说明把数据迁入命名卷，再设置该变量。
+后续运行 `logs`、`up -d artex` 或 `down` 时，请带上相同的两个 `-f` 参数。在 Windows（Git Bash）和 macOS 上，`./install.sh` 会在 `.env` 中设置 `COMPOSE_FILE`，后续的 `docker compose` 命令和 `./update.sh` 会自动使用这份配置。如果 `./keys` 已有绑定挂载部署留下的密钥，脚本会保留 `COMPOSE_FILE` 为空。此时请先按 README 的说明把数据迁入命名卷，再设置该变量。
 
 如果在 WSL2 中使用 Docker Engine，且仓库位于 `/mnt/c`，也会遇到这个问题。可以叠加上述配置，或将仓库移到 WSL2 原生文件系统。有关如何迁移已有的 `keys` 和 `data` 目录，请参阅 README 中的[在 Windows 和 macOS 上使用 Docker Desktop](README.zh-CN.md#在-windows-和-macos-上使用-docker-desktop)。
 

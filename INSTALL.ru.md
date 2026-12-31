@@ -86,7 +86,7 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Используйте ту же пару `-f` для последующих команд (`logs`, `up -d artex`, `down`). На Windows `./install.sh` (Git Bash) сам подключает оверлей, записывая `COMPOSE_FILE` в `.env`, который затем подхватывают команды `docker compose` и `./update.sh`. Если в `./keys` уже лежат ключи развертывания с bind-монтом, `COMPOSE_FILE` остается незаданным: инициализируйте тома согласно разделу README ниже, а затем задайте переменную. Docker Engine внутри WSL2 с репозиторием под `/mnt/c` имеет ту же проблему: используйте оверлей или перенесите чекаут в нативную файловую систему WSL2. Перенос существующих каталогов `keys` и `data` описан в разделе README [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos).
+Используйте ту же пару `-f` для последующих команд (`logs`, `up -d artex`, `down`). На Windows (Git Bash) и macOS `./install.sh` сам подключает оверлей, записывая `COMPOSE_FILE` в `.env`, который затем подхватывают команды `docker compose` и `./update.sh`. Если в `./keys` уже лежат ключи развертывания с bind-монтом, `COMPOSE_FILE` остается незаданным: инициализируйте тома согласно разделу README ниже, а затем задайте переменную. Docker Engine внутри WSL2 с репозиторием под `/mnt/c` имеет ту же проблему: используйте оверлей или перенесите чекаут в нативную файловую систему WSL2. Перенос существующих каталогов `keys` и `data` описан в разделе README [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos).
 
 ### Доступ с другой машины
 
