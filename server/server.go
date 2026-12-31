@@ -434,6 +434,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		// Vulnerability feed watcher: keeps a local store of public CVE records
+		// (CISA KEV, cvelistV5, NVD) current and matches them against the
+		// fingerprints already collected on assets. Matches are candidates, never
+		// findings.
+		go s.runVulnFeedWatch(s.ctx)
 		s.startSideQuestionRetention()
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only

@@ -75,12 +75,18 @@ func normalizedHostPort(u *url.URL) string {
 // TargetFingerprint captures a lightweight read-only GET/HEAD baseline profile
 // of a task's goal URL at creation time.
 type TargetFingerprint struct {
-	URL           string            `json:"url"`
-	FinalURL      string            `json:"final_url"`
-	Status        int               `json:"status"`
-	ContentType   string            `json:"content_type,omitempty"`
-	Title         string            `json:"title,omitempty"`
-	Server        string            `json:"server,omitempty"`
+	URL         string `json:"url"`
+	FinalURL    string `json:"final_url"`
+	Status      int    `json:"status"`
+	ContentType string `json:"content_type,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Server      string `json:"server,omitempty"`
+	// ServerProduct and ServerVersion split the Server header, so a fingerprint
+	// that said "nginx/1.20.1" can be matched against vulnerability feeds
+	// without a worker re-parsing the header. Empty when the header carried no
+	// version, which is common for CDN and load balancer headers.
+	ServerProduct string            `json:"server_product,omitempty"`
+	ServerVersion string            `json:"server_version,omitempty"`
 	Redirects     []string          `json:"redirects,omitempty"`
 	Links         []string          `json:"links,omitempty"`
 	ProbePaths    map[string]int    `json:"probe_paths"`
@@ -88,6 +94,31 @@ type TargetFingerprint struct {
 	ProbeSkipped  map[string]string `json:"probe_skipped,omitempty"`
 	CanonicalHost string            `json:"canonical_host,omitempty"`
 	Warnings      []string          `json:"warnings,omitempty"`
+}
+
+// serverVersionRE matches the leading version token of a Server header value
+// after the product name: "1.20.1", "10.0", "2.4.49".
+var serverVersionRE = regexp.MustCompile(`^[v]?([0-9]+(?:\.[0-9A-Za-z]+)*)`)
+
+// splitServerHeader splits a Server header into a product name and a version.
+// "nginx/1.20.1" yields nginx and 1.20.1; "Apache/2.4.49 (Unix)" yields Apache
+// and 2.4.49; "cloudflare" yields cloudflare and no version. A header with no
+// slash yields the whole value as the product, the common shape for a CDN or
+// load balancer that reveals nothing about a version.
+func splitServerHeader(header string) (product, version string) {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return "", ""
+	}
+	name, remainder, hasSlash := strings.Cut(header, "/")
+	product = strings.TrimSpace(name)
+	if !hasSlash {
+		return product, ""
+	}
+	if match := serverVersionRE.FindStringSubmatch(strings.TrimSpace(remainder)); match != nil {
+		return product, match[1]
+	}
+	return product, ""
 }
 
 var errFingerprintPolicyBlocked = errors.New("target_fingerprint blocked by policy")
@@ -621,13 +652,18 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		warnings = append(warnings, fmt.Sprintf("page references canonical/alternate host %s (task target host is %s) — verify vhost alignment", canonicalHost, rootHost))
 	}
 
+	serverHeader := resp.Header.Get("Server")
+	serverProduct, serverVersion := splitServerHeader(serverHeader)
+
 	fp := &TargetFingerprint{
 		URL:           sanitizedURL,
 		FinalURL:      finalURL,
 		Status:        resp.StatusCode,
 		ContentType:   ct,
 		Title:         title,
-		Server:        resp.Header.Get("Server"),
+		Server:        serverHeader,
+		ServerProduct: serverProduct,
+		ServerVersion: serverVersion,
 		Redirects:     redirects,
 		Links:         links,
 		ProbePaths:    probePaths,

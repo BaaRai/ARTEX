@@ -81,9 +81,18 @@ type ParamItem struct {
 }
 
 // PortService is one entry in open_ports: {"port":22,"service":"ssh"}.
+//
+// Product, Version and CPE carry the scanner's fingerprint when it supplied
+// one; nmap's service element does, the httpx and enrich paths do not. They
+// live inside the jsonb entry rather than as asset columns, so widening them
+// needed no migration and callers that only know a port and a service keep
+// producing exactly the same JSON as before.
 type PortService struct {
 	Port    int    `json:"port"`
 	Service string `json:"service,omitempty"`
+	Product string `json:"product,omitempty"`
+	Version string `json:"version,omitempty"`
+	CPE     string `json:"cpe,omitempty"`
 }
 
 // AssetStore operates on the assets table.
@@ -346,7 +355,19 @@ func marshalStringArray(items []string) string {
 func marshalPortServices(ps []PortService) (string, error) {
 	items := make([]map[string]any, len(ps))
 	for i, p := range ps {
-		items[i] = map[string]any{"port": p.Port, "service": p.Service}
+		entry := map[string]any{"port": p.Port, "service": p.Service}
+		// Omitted when empty so a fingerprint-free entry serialises exactly as
+		// it did before the version fields existed.
+		if p.Product != "" {
+			entry["product"] = p.Product
+		}
+		if p.Version != "" {
+			entry["version"] = p.Version
+		}
+		if p.CPE != "" {
+			entry["cpe"] = p.CPE
+		}
+		items[i] = entry
 	}
 	return marshalJSONBArray(items)
 }

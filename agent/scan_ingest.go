@@ -415,7 +415,23 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		if scheme == "https" {
 			service = scheme // nmap names HTTP over TLS "http" with an ssl tunnel
 		}
-		open = append(open, db.PortService{Port: port, Service: service})
+		// nmap reports a service element with product, version and one or more
+		// CPEs. Keep the first usable CPE on the port entry so the vuln-feed
+		// watcher can match it against NVD without re-parsing the scan file.
+		var cpe string
+		for _, candidate := range p.Svc.CPE {
+			if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+				cpe = trimmed
+				break
+			}
+		}
+		open = append(open, db.PortService{
+			Port:    port,
+			Service: service,
+			Product: strings.TrimSpace(p.Svc.Product),
+			Version: strings.TrimSpace(p.Svc.Version),
+			CPE:     cpe,
+		})
 		if scheme != "" && p.Proto == "tcp" {
 			u := scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 			s.urls[u] = true
