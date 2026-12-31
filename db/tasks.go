@@ -349,6 +349,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	} else {
 		t.LLMFailoverState = "ready"
 	}
+	// MCP/skill coverage plan: every enabled MCP server + every catalogue
+	// skill starts pending; completion is gated on used-or-skip-recorded.
+	if err := seedMCPSkillCoveragePlan(tx, t.ID, expID); err != nil {
+		return nil, err
+	}
 	return t, tx.Commit()
 }
 

@@ -1150,6 +1150,23 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 		}
 		if err == nil && !open {
+			// MCP/skill coverage gate (operator order 2026-12-31): pending plan
+			// entries keep the task open and send it through the planner instead
+			// of the goalless auto-done branch. Fail closed if the plan cannot be
+			// read, matching prove_goal/goal_met.
+			taskID, perr := strconv.ParseInt(t.ID, 10, 64)
+			if perr != nil {
+				log.Printf("[coverage] task %s id parse failed, task stays open: %v", t.ID, perr)
+				return
+			}
+			if blocker, berr := t.Store.MCPSkillCoverageBlocker(taskID); berr != nil {
+				log.Printf("[coverage] task %s MCP/skill coverage gate check failed, task stays open: %v", t.ID, berr)
+				return
+			} else if blocker != "" {
+				open = true
+			}
+		}
+		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 				// Frontier drained and no running intents → settle. Use the Guarded variant for
@@ -1808,6 +1825,38 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	case reason == harness.ReasonTimeout:
 		state = "exhausted"
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
+	}
+	// MCP/skill coverage gate (operator order 2026-12-31): a worker intent
+	// cannot settle done without at least one real MCP tool call AND one
+	// skill invocation recorded against this intent (tool_usage/skill_usage
+	// ledgers, not agent claims). Missing either -> exhausted, so the
+	// planner re-dispatches with MCP/skill assignment instead of the work
+	// being silently accepted as complete. Kinds with no usable plan entry
+	// (empty catalogue, or every entry skip-recorded) are not required, so
+	// such tasks cannot deadlock on every intent.
+	if state == "done" && e.m != nil && e.m.pg != nil {
+		mcpCalls, skillCalls, uerr := e.m.pg.IntentMCPSkillUsage(intent.ID)
+		blocker := ""
+		if uerr != nil {
+			blocker = "usage ledger check failed: " + uerr.Error()
+		} else if taskID, perr := strconv.ParseInt(t.ID, 10, 64); perr != nil {
+			blocker = "task id unavailable: " + perr.Error()
+		} else if entries, cerr := t.Store.MCPSkillCoverage(taskID); cerr != nil {
+			blocker = "coverage plan check failed: " + cerr.Error()
+		} else {
+			blocker = db.CoverageIntentBlocker(entries, mcpCalls, skillCalls)
+		}
+		if blocker != "" {
+			state = "exhausted"
+			e.emitActivity(t, db.Activity{
+				NodeID:  &intent.ID,
+				Worker:  name,
+				Kind:    "result",
+				IsError: false,
+				Summary: "(MCP/skill coverage gate: intent not marked done — " + blocker + " (recorded MCP tool calls=" + strconv.Itoa(mcpCalls) + ", skill invocations=" + strconv.Itoa(skillCalls) + " for this intent; every worker must use at least one MCP tool and invoke at least one relevant skill while such entries remain usable. Planner: re-dispatch assigning pending MCP servers/skills from coverage_status.)",
+			})
+			log.Printf("[worker %s] task %s intent #%d coverage gate: mcp=%d skill=%d blocker=%q err=%v -> exhausted", name, t.ID, intent.ID, mcpCalls, skillCalls, blocker, uerr)
+		}
 	}
 	var stateErr error
 	if state == "blocked" && isTaskLLMChainExhausted(err) {

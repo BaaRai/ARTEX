@@ -418,7 +418,7 @@ export interface TaskScopeRow {
   domain?: string;
   net?: string;
   value?: string;
-  source: "auto" | "agent" | "manual";
+  source: "auto" | "agent" | "manual" | "declined";
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)

@@ -24,3 +24,7 @@ bench/seed_v2.sh
 wordlists/.cache
 wordlists/upstream
 wordlists/seclists
+# bind-mounted at runtime, not baked into image
+extra-bin
+extra-opt
+extra-src

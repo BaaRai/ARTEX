@@ -12,7 +12,7 @@ func TestPromptSeedsCarryOperatorHandoff(t *testing.T) {
 		case "worker", "pentest":
 			for _, marker := range []string{
 				"Operator handoff on environmental blocks",
-				"one line, copy-pastable",
+				"Never ask the operator to run terminal/curl/pip commands",
 				"never batch",
 			} {
 				if !strings.Contains(tmpl, marker) {

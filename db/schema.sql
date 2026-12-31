@@ -793,7 +793,7 @@ CREATE TABLE IF NOT EXISTS task_scope (
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
     value       TEXT,          -- icp / keyword
-    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
+    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual','declined')),
     reason      TEXT,
     expanded    BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -1005,6 +1005,23 @@ CREATE TABLE IF NOT EXISTS tool_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_tool_usage_tool ON tool_usage(tool_key, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_tool_usage_task ON tool_usage(task_id);
+
+-- MCP/skill coverage enforcement (2026-12-31): per-task plan naming every
+-- enabled MCP server and every catalogue skill; completion requires each
+-- entry used (from tool_usage/skill_usage) or skipped with a reason.
+CREATE TABLE IF NOT EXISTS mcp_skill_coverage (
+    task_id        BIGINT NOT NULL,
+    exploration_id BIGINT,
+    kind           TEXT NOT NULL,
+    name           TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    reason         TEXT NOT NULL DEFAULT '',
+    uses           INTEGER NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, kind, name)
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_skill_coverage_task ON mcp_skill_coverage(task_id, status);
 
 -- =====================================================================
 -- H. Built-in tool catalog

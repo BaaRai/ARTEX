@@ -85,6 +85,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
+		s.toolFindingAdmin(),
 	}
 }
 
@@ -270,7 +271,7 @@ func (s *Server) toolListLLMProfiles() actool.CoreTool {
 
 func (s *Server) toolSpawnTask() actool.CoreTool {
 	return wrTool("spawn_task",
-		"Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
+		"Create a subtask and start its exploration engine; returns task_id. This is the ONLY way to launch a task: never claim a task was launched/created/running unless this tool returned a task_id in the current turn, and always cite that task_id. When the operator gives a target/objective or says proceed/launch/exploit/pentest, call this immediately with seed_first_intent=true instead of describing what could be done. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
 		objSchema(map[string]any{
 			"description":            strParam("task description (short title)"),
 			"goal":                   strParam("task goal (what to achieve)"),
@@ -559,10 +560,28 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
 			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			// Severity gate: high/critical survives only with verified proof
+			// (POE>=3 + verbatim quotes from bound traffic). An unverified
+			// high/critical claim — the SPA-shell-200 pattern — is recorded
+			// at medium until real proof lands; the reporter/verifier route
+			// is what raises it again, never the declaring worker alone.
+			gateNote := ""
+			if status != db.VerificationVerified && (finding.Severity == "high" || finding.Severity == "critical") {
+				if _, err := s.m.pg.SetFindingSeverity(findingID, "medium"); err == nil {
+					gateNote = fmt.Sprintf("severity gate: %s downgraded to medium — not verified (%s); high/critical requires POE>=3 with verbatim evidence quotes from bound proof traffic", finding.Severity, note)
+					if note != "" {
+						note += "; "
+					}
+					note += gateNote
+				}
+			}
 			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
+			if gateNote != "" {
+				msg += "\n" + gateNote
+			}
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
 			} else {
@@ -626,6 +645,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
+	s.unbindAskOperatorNonWorker()    // planner/mainagent/goals/auto cannot run ask_operator (worker-intent only)
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
 	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
@@ -730,7 +750,7 @@ WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, ol
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v8_spawn_task_company_ids"
+	const flag = "tool_schema_refresh_v9_spawn_task_launch_contract"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -775,6 +795,24 @@ func (s *Server) unbindGoalMetDefault() {
 	if err := s.m.pg.RemoveAgentFromTool("planner", "goal_met"); err != nil {
 		log.Printf("[tools] failed to unbind goal_met from planner: %v", err)
 		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// unbindAskOperatorNonWorker removes ask_operator from non-executor agents ONCE.
+// The tool can only run inside a worker intent, but expanded bindings had given it
+// to planner/mainagent/goals/auto, inviting guaranteed-error retries instead of
+// spawning a worker intent. Executor/specialist bindings are untouched.
+func (s *Server) unbindAskOperatorNonWorker() {
+	const flag = "ask_operator_unbind_nonworker_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, agentKey := range []string{"planner", "mainagent", "goals", "auto"} {
+		if err := s.m.pg.RemoveAgentFromTool(agentKey, "ask_operator"); err != nil {
+			log.Printf("[tools] failed to unbind ask_operator from %s: %v", agentKey, err)
+			return
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

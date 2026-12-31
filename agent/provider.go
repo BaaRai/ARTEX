@@ -22,6 +22,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/llmpolicy"
@@ -422,6 +423,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.Contains(strings.ToLower(c.BaseURL), "literouter.com") {
+		qt := client.Transport.(quotaAwareTransport)
+		qt.liteRouter = true
+		client.Transport = qt
+	}
 	if c.HTTPTransport != nil {
 		qt := client.Transport.(quotaAwareTransport)
 		qt.base = c.HTTPTransport
@@ -548,7 +554,12 @@ func IsQuotaExhaustedMessage(message string) bool {
 // 402 lets a task router fail over immediately while retaining the original
 // response body for provider-specific classification and audit logs.
 type quotaAwareTransport struct {
-	base http.RoundTripper
+	// liteRouter marks calls to api.literouter.com: free models allow only
+	// 1 concurrent request per key with a 7s cooldown between messages
+	// (docs.literouter.com/credits). Such calls go through a process-wide
+	// gate (max 1 in flight, >=7.5s between starts, queueing not failing).
+	liteRouter bool
+	base       http.RoundTripper
 	// sessionHeaderKey, when non-empty, is the HTTP header name each request
 	// carries; its value is the session id read from the request context. Empty
 	// disables it. See Config.SessionHeaderKey.
@@ -556,6 +567,71 @@ type quotaAwareTransport struct {
 	// userAgent, when non-empty, is set as the User-Agent header on every request.
 	// Empty leaves the default UA untouched. See Config.UserAgent.
 	userAgent string
+}
+
+// liteRouterGate serializes LiteRouter free-model calls process-wide:
+// 1 concurrent request, at least 7.5s between request starts. Callers queue
+// on the semaphore instead of failing with LiteRouter's 403 cooldown error.
+type liteRouterGate struct {
+	sem       chan struct{}
+	mu        sync.Mutex
+	lastStart time.Time
+}
+
+var globalLiteRouterGate = &liteRouterGate{sem: make(chan struct{}, 1)}
+
+func (g *liteRouterGate) acquire(ctx context.Context) (func(), error) {
+	select {
+	case g.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	g.mu.Lock()
+	wait := time.Until(g.lastStart.Add(7500 * time.Millisecond))
+	g.mu.Unlock()
+	if wait > 0 {
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			<-g.sem
+			return nil, ctx.Err()
+		}
+	}
+	g.mu.Lock()
+	g.lastStart = time.Now()
+	g.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { <-g.sem }) }, nil
+}
+
+// releaseOnCloseBody releases the LiteRouter gate when the (streaming)
+// response body is fully read or closed, so concurrency counts generation,
+// not just response headers.
+type releaseOnCloseBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *releaseOnCloseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.release()
+	}
+	return n, err
+}
+
+func (b *releaseOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.release()
+	return err
+}
+
+func isRateLimitBody(body []byte) bool {
+	b := strings.ToLower(string(body))
+	return strings.Contains(b, "rate limit") || strings.Contains(b, "too many requests") ||
+		strings.Contains(b, "seconds between messages") || strings.Contains(b, "cooldown")
 }
 
 func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -580,30 +656,97 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	capt := llmrec.CaptureFrom(req.Context())
 	capt.SetRequest(requestBodySnapshot(req))
 
-	resp, err := t.base.RoundTrip(req)
-	if err != nil || resp == nil {
-		return resp, err
+	// LiteRouter free models: 1 concurrent request per key, 7s cooldown.
+	// Queue through the global gate instead of failing; hold it until the
+	// response body is consumed (generation finished), via releaseOnCloseBody.
+	var release func()
+	if t.liteRouter {
+		rel, gerr := globalLiteRouterGate.acquire(req.Context())
+		if gerr != nil {
+			return nil, gerr
+		}
+		release = rel
 	}
-	// Tee rather than read: a 200 is an SSE stream that must keep streaming. The
-	// 429 branch below reads through this wrapper, so its body lands in the
-	// capture before being replaced.
-	resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
 
-	if resp.StatusCode != http.StatusTooManyRequests {
+	// Retry rate-limit rejections with cooldown backoff instead of surfacing
+	// a model_error: LiteRouter returns 403 (not 429) for its cooldown, and
+	// gateways in front of it (e.g. llm.sivnsh7.in) relay that verbatim, so
+	// a LiteRouter rate-limit body is retryable on any host. Other 403s
+	// (auth etc.) are never retried.
+	const maxRateLimitRetries = 5
+	for attempt := 0; ; attempt++ {
+		attemptReq := req
+		if attempt > 0 {
+			if req.GetBody == nil {
+				break
+			}
+			bodyRC, berr := req.GetBody()
+			if berr != nil {
+				break
+			}
+			clone := req.Clone(req.Context())
+			clone.Body = bodyRC
+			attemptReq = clone
+		}
+		resp, err := t.base.RoundTrip(attemptReq)
+		if err != nil || resp == nil {
+			if release != nil {
+				release()
+			}
+			return resp, err
+		}
+		resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
+
+		if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusForbidden {
+			if release != nil {
+				resp.Body = &releaseOnCloseBody{ReadCloser: resp.Body, release: release}
+			}
+			return resp, nil
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		resp.ContentLength = int64(len(body))
+		if readErr != nil {
+			if release != nil {
+				release()
+			}
+			return resp, nil
+		}
+		retryable := isRateLimitBody(body) &&
+			(t.liteRouter || strings.Contains(strings.ToLower(string(body)), "literouter") ||
+				resp.StatusCode == http.StatusTooManyRequests)
+		if retryable && attempt < maxRateLimitRetries && req.GetBody != nil &&
+			!IsQuotaExhaustedMessage(string(body)) {
+			backoff := time.Duration(8<<attempt) * time.Second // 8s,16s,32s,64s,128s
+			slog.Warn("[llm] rate limit, retrying after cooldown",
+				"status", resp.StatusCode, "attempt", attempt+1, "backoff", backoff.String())
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+				continue
+			case <-req.Context().Done():
+				timer.Stop()
+				if release != nil {
+					release()
+				}
+				return resp, nil
+			}
+		}
+		if release != nil {
+			release()
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && IsQuotaExhaustedMessage(string(body)) {
+			resp.StatusCode = http.StatusPaymentRequired
+			resp.Status = "402 Payment Required"
+		}
 		return resp, nil
 	}
-	body, readErr := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	resp.ContentLength = int64(len(body))
-	if readErr != nil {
-		return resp, nil
+	// Unreachable: retries only start when GetBody is available.
+	if release != nil {
+		release()
 	}
-	if IsQuotaExhaustedMessage(string(body)) {
-		resp.StatusCode = http.StatusPaymentRequired
-		resp.Status = "402 Payment Required"
-	}
-	return resp, nil
+	return nil, errors.New("llm: rate-limit retry unavailable")
 }
 
 // requestBodySnapshot copies an outgoing request body without consuming it.

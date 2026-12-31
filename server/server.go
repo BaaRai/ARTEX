@@ -920,6 +920,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "POST /api/tasks/{id}/scope/decline", perm.Authenticated, s.taskScopeDecline)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
@@ -2082,6 +2083,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
+	// Operator-entered targets: domains/IPs the operator typed into the task
+	// name/description/goal (plus allow intercept rules and credential domains)
+	// are approved scope from the start, so the operator is never asked to
+	// approve a domain they entered themselves. Agent-discovered targets still
+	// land unapproved and grant nothing until approved in the banner.
+	if as := s.m.Assets(); as != nil {
+		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
+		for _, tgt := range operatorScopeTargets(req.Name, req.Description, req.Goal, interceptRules, req.Credentials) {
+			if _, err := as.AddOperatorScope(taskNum, tgt[0], tgt[1], "operator-entered at task creation"); err != nil {
+				log.Printf("[task] operator scope %s=%s: %v", tgt[0], tgt[1], err)
+			}
+		}
+	}
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
@@ -2467,6 +2481,34 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, ts)
+}
+
+func (s *Server) taskScopeDecline(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	var body struct {
+		Kind  string `json:"kind"`
+		Value string `json:"value"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	ts, err := as.DeclineTaskScope(taskID, body.Kind, body.Value)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // ErrIntentStateConflict marks a failed compare-and-set transition. Callers use
@@ -251,6 +252,96 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 		}
 	}
 	return id, tx.Commit()
+}
+
+// NormalizeFactText canonicalizes fact text for duplicate detection:
+// lowercased, punctuation dropped, whitespace collapsed. Two facts in one
+// exploration (task) whose summary+detail normalize to the same text are the
+// same fact recorded twice (task 9 looped one fact 100+ times).
+func NormalizeFactText(text string) string {
+	var b strings.Builder
+	lastSpace := true
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// AddFactNodeDeduped inserts a fact node unless an identical fact (same
+// normalized summary+detail) already exists in this exploration, in which
+// case it returns the existing id with deduped=true and inserts nothing.
+// A transaction-scoped advisory lock on (exploration, normalized text) makes
+// concurrent identical calls safe: exactly one inserts.
+func (s *ExplorationStore) AddFactNodeDeduped(payload map[string]any, priority int, state, origin string, anchors []int64) (id int64, deduped bool, err error) {
+	summary, _ := payload["summary"].(string)
+	detail, _ := payload["detail"].(string)
+	key := NormalizeFactText(summary + "\n" + detail)
+	if key == "" {
+		id, err = s.AddNode(KindFact, payload, priority, state, origin, anchors)
+		return id, false, err
+	}
+	raw, _ := json.Marshal(payload)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("fact:%d:%s", s.expID, key)); err != nil {
+		return 0, false, err
+	}
+	rows, err := tx.Query(`SELECT id, COALESCE(payload->>'summary',''), COALESCE(payload->>'detail','')
+		FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state<>'origin' ORDER BY id`, s.expID)
+	if err != nil {
+		return 0, false, err
+	}
+	var existing int64
+	for rows.Next() {
+		var rid int64
+		var rsum, rdet string
+		if err := rows.Scan(&rid, &rsum, &rdet); err != nil {
+			rows.Close()
+			return 0, false, err
+		}
+		if NormalizeFactText(rsum+"\n"+rdet) == key {
+			existing = rid
+			break
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	if len(anchors) > 0 {
+		if err := checkAnchorAssets(tx, anchors); err != nil {
+			return 0, false, err
+		}
+	}
+	if existing > 0 {
+		for _, a := range anchors {
+			if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, existing, a); err != nil {
+				return 0, false, err
+			}
+		}
+		return existing, true, tx.Commit()
+	}
+	if err := tx.QueryRow(`
+INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, 'fact', $2, $3, $4, $5) RETURNING id`,
+		s.expID, string(raw), priority, state, origin).Scan(&id); err != nil {
+		return 0, false, err
+	}
+	for _, a := range anchors {
+		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+			return 0, false, err
+		}
+	}
+	return id, false, tx.Commit()
 }
 
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {

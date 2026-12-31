@@ -21,7 +21,7 @@ import (
 // breakpoint entirely (#809: planner/mainagent/chat rebilled the whole prompt
 // every round on instances without global MCP servers).
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
-	sysText += def.FindingGuidance + def.SkillIndex + def.DNSLogGuidance + def.SSRFVerificationGuidance
+	sysText += def.FindingGuidance + def.SkillIndex + mcpSkillCoverageGuidance + def.DNSLogGuidance + def.SSRFVerificationGuidance
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
 		s := []string{sysText}
@@ -35,7 +35,7 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 // skillIndexMax bounds the names-only skill index. Skills are meant to be few and
 // short-named; the bound only exists so an agent with a hundred skills cannot push
 // its own instructions out of the prompt.
-const skillIndexMax = 1200
+const skillIndexMax = 4000
 
 // SkillIndexBlock renders the agent's skills as a system-prompt block.
 //
@@ -98,3 +98,9 @@ func seedUnlockFromHistory(msgs []llm.Message, unlockSkill func(string)) {
 		}
 	}
 }
+
+// mcpSkillCoverageGuidance is the operator's mandatory MCP/skill coverage
+// order (2026-12-31), carried in every agent's system prompt. The code gate
+// (db/mcp_skill_coverage.go) enforces it at completion; this text tells the
+// model how to satisfy it instead of discovering the refusal at the end.
+const mcpSkillCoverageGuidance = "\n\n**MANDATORY MCP + SKILL COVERAGE (code-enforced)**: You are bound to ALL connected MCP tools (mcp__<server>__*) and ALL catalogue skills. Every task has a coverage plan (coverage_status): each enabled MCP server and each skill starts pending and the task CANNOT complete while any entry is pending. Planner: assign pending MCP servers/skills across intents so every server gets at least one safe/read-only or relevant tool call where scope allows, and relevant skills are invoked. Worker: before finishing an intent you MUST have made at least one real MCP tool call and invoked at least one relevant Skill in that intent, or the intent will not be marked done. At least 3 distinct skills must be used per task. The ONLY valid skip is destructive-for-this-target, out of the approved scope, or genuinely not relevant — record it with record_coverage_skip and a concrete reason. Never force a destructive or out-of-scope tool to satisfy coverage; scope gate, severity gate and ask_operator rules still win."

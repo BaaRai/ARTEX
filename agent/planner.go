@@ -657,6 +657,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
 	budgetRound := budgetRoundFrom(ctx)
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
+	// Mandatory MCP/skill coverage gate: surface pending entries each round so the
+	// planner knows the task cannot complete and what still has to be used/skipped.
+	situational += tsx.mcpSkillCoverageBlock()
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
@@ -776,6 +779,11 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 				emit(r)
 			}
 		})
+	// A successful goal_met ends the round via ErrGoalMetTerminal (capture
+	// repeat-loop guard); that is completion, not a planning error.
+	if tsx.GoalMet && (errors.Is(err, ErrGoalMetTerminal) || errors.Is(err, ErrRepeatLoopDetected)) {
+		err = nil
+	}
 	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
 	}

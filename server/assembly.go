@@ -6,7 +6,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -45,60 +44,31 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 		var extra []actool.CoreTool
 
-		// --- skills & MCP: Auto is a pure orchestration agent and never receives
-		// the Skill meta-tool or MCP execution tools (it dispatches via spawn_task
-		// and manages skills/MCP through platform tools instead). ---
+		// --- skills & MCP: operator order 2026-12-31 — EVERY agent (auto
+		// included) is bound to ALL catalogue skills and ALL enabled MCP
+		// servers, unlocked from session start. Per-agent visibility rows no
+		// longer filter binding; scope/severity/ask-operator gates still
+		// govern what may actually be executed against a target. ---
 		var reg *skill.Registry
 		var closers []io.Closer
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
-		if agentKey != "auto" {
-			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
-				nameSet := make(map[string]bool, len(names))
-				for _, n := range names {
-					nameSet[n] = true
-				}
-				if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil {
-					reg = skill.NewRegistry()
-					for _, s := range allReg.List() {
-						// match by directory name (Base of Dir), not by skill display Name
-						if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
-							reg.Add(s)
-						}
-					}
-					if len(reg.List()) == 0 {
-						reg = nil
-					}
-				}
+		{
+			if allReg, err := loadSkillsConfined(skillDir); err == nil && allReg != nil && len(allReg.List()) > 0 {
+				reg = allReg // all catalogue skills bound to every agent
 			}
-			// A server named by any visible skill's `mcps:` is skill-gated: its tools
-			// are deferred + locked (not in the global block) until that skill loads.
-			gated := map[string]bool{}
-			if reg != nil {
-				for _, s := range reg.List() {
-					for _, srv := range s.MCPs {
-						gated[srv] = true
-					}
-				}
-			}
-
-			// --- mcp: connect enabled servers that are directly visible to this agent
-			// OR skill-gated (named in a visible skill's mcps field). Directly-visible
-			// and NOT gated → global (unlocked from session start). Skill-gated →
-			// deferred until that skill is invoked (regardless of direct visibility).
-			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
-			want := idSet(mcpIDs)
+			// --- mcp: connect EVERY enabled server for every agent, all tools
+			// global + unlocked from session start (schemas still deferred).
+			// No skill-gating lock: coverage enforcement requires each server
+			// be usable, with skips recorded instead of access withheld.
 			all, _ := pg.ListMCP()
 			for _, m := range all {
 				if !m.Enabled {
 					continue
 				}
-				directVisible := want[m.ID]
-				skillGated := gated[m.Name]
-				if !directVisible && !skillGated {
-					continue // neither directly visible nor referenced by a visible skill
-				}
+				directVisible := true
+				skillGated := false
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
 				dial, shared := m, false
@@ -146,7 +116,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
-					extra = append(extra, agent.DecorateTool(tool, desc, nil))
+					extra = append(extra, meterTool(agent.DecorateTool(tool, desc, nil), pg, t.Name(), agentKey, agent.RunInfoFrom(ctx))) // metered: coverage gate verifies real MCP use from tool_usage
 					allNames = append(allNames, t.Name())
 					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
 					if directVisible && !skillGated {

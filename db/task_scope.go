@@ -371,6 +371,32 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 	return false
 }
 
+// DeclineTaskScope records an operator decline for one scope target. The row
+// stays (source='declined', approved=false) so an agent re-adding the same
+// target hits ON CONFLICT DO NOTHING and cannot resurrect the prompt. A later
+// operator approve (AddOperatorScope) promotes it normally.
+func (s *AssetStore) DeclineTaskScope(taskID int64, kind, value string) (TaskScope, error) {
+	ts, err := s.addScopeInternal(taskID, kind, value, "declined by operator", "declined", false)
+	if err != nil {
+		return ts, err
+	}
+	// addScopeInternal upserts DO NOTHING on conflict; force the declined state
+	// on the existing unapproved row so the banner clears and stays cleared.
+	_, err = s.db.Exec(`UPDATE task_scope SET source='declined', reason='declined by operator'
+		WHERE task_id=$1 AND approved_by_operator=false AND (
+		  (kind=$2 AND COALESCE(domain,'')=$3 AND COALESCE(net::text,'')=$4
+		   AND COALESCE(company_id,0)=$5 AND COALESCE(value,'')=$6)
+		  OR ($2='root_domain' AND $3<>'' AND (domain=$3 OR right(domain, length($3)+1)='.' || $3))
+		)`,
+		taskID, ts.Kind, ts.Domain, ts.Net, func() int64 {
+			if ts.CompanyID != nil {
+				return *ts.CompanyID
+			}
+			return 0
+		}(), ts.Value)
+	return ts, err
+}
+
 // DeleteTaskScope removes a single scope row by id, scoped to the given task.
 // Returns whether a row was actually deleted. Deleting a company grant also
 // drops its materialized task_scope_egress entries: leaving them would keep the

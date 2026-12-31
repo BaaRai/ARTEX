@@ -218,12 +218,20 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	// Uncovered frontier cells of a coverage-mode task are unfinished work all the
 	// same, so that round is held to the acceptance check below.
 	uncovered := 0
+	pendingCoverage := false
 	if after.OpenGoals == 0 {
 		if uncovered, err = tools.coverageFrontierOpen(); err != nil {
 			return err
 		}
 		if uncovered == 0 {
-			return nil
+			blocker, berr := tools.mcpSkillCoverageBlocker()
+			if berr != nil {
+				return berr
+			}
+			if blocker == "" {
+				return nil
+			}
+			pendingCoverage = true
 		}
 	}
 	if after.Ready > 0 || after.Running > 0 || after.Done > before.Done {
@@ -240,13 +248,16 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if uncovered > 0 {
 		detail = fmt.Sprintf("uncovered_frontier_cells=%d %s", uncovered, detail)
 	}
+	if pendingCoverage {
+		detail = "MCP/skill coverage gate pending (task cannot complete until pending entries are used or skip-recorded). " + detail
+	}
 	if len(toolErrors) > 0 {
 		detail += " Tool failures: " + strings.Join(toolErrors, "; ")
 	}
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || pendingCoverage)}
 }
 
 const planningRoundContract = `
@@ -255,5 +266,6 @@ Large-graph planning contract:
 - planning_continuations and list_planning_continuations search old checkpoints and blocker facts beyond recent windows. Read node_detail and validate current relevance before continuing; a candidate is not permission to repeat work.
 - Round acceptance: when an unmet goal has no ready/running work, dispatch useful authorized non-duplicate work or call report_planning_wait with existing prerequisite IDs. A normal response alone is not progress. Never duplicate paused or scheduled work to satisfy a dispatch count.
 - If all remaining steps depend on a real prerequisite, explain why no independent step is available. Waiting never proves completion. Do not mark an unmet goal done to end a round.
+- goal_met and task_brief are single-shot: call each at most once per round and act on the result. A successful goal_met ends the task; never repeat it. Never re-call task_brief hoping it changed within the same round.
 - Record incomplete work with checkpoint, and externally blocked work with evidence and revisit_condition. Budget exhaustion is incomplete work, not a negative result. The planner dispatches remaining execution through add_intent.
 `

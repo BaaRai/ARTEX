@@ -474,7 +474,7 @@ func TestAskOperatorActivityTag(t *testing.T) {
 // for bypasses. Pattern adapted from bug-bounty-hunting-prompts (MIT).
 func TestAskOperatorEnvHandoffGuidance(t *testing.T) {
 	desc := (&Server{}).toolAskOperator().Description()
-	for _, marker := range []string{"copy-pastable", "do not retry or work around"} {
+	for _, marker := range []string{"Never ask the operator to run terminal/curl/pip commands", "such requests are rejected"} {
 		if !strings.Contains(desc, marker) {
 			t.Errorf("ask_operator description missing env-handoff marker %q", marker)
 		}

@@ -26,11 +26,11 @@ func TestSkillIndexBlock_Empty(t *testing.T) {
 	if got := SkillIndexBlock(nil); got != "" {
 		t.Fatalf("no skills must render nothing, got %q", got)
 	}
-	// An agent without skills keeps its previous prompt byte-for-byte, and the
-	// unchanged prompt is exactly what the cache breakpoint covers (#809).
+	// An agent without skills gets no skill index; the prompt still carries the
+	// shared coverage guidance as a single cacheable segment (#809).
 	sys, boundary := deferredSystem("SYS", DeferredInfo{})
-	if len(sys) != 1 || sys[0] != "SYS" || boundary != 1 {
-		t.Fatalf("expected [SYS],1 — got %v,%d", sys, boundary)
+	if len(sys) != 1 || sys[0] != "SYS"+mcpSkillCoverageGuidance || boundary != 1 {
+		t.Fatalf("expected [SYS+coverage guidance],1 — got %v,%d", sys, boundary)
 	}
 }
 

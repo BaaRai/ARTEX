@@ -347,8 +347,10 @@ function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolea
 export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approved = new Set<string>();
+  const declinedDomains: string[] = [];
   const grants: ScopeNetwork[] = [];
   for (const row of rows) {
+    if (row.source === "declined" && row.domain) declinedDomains.push(row.domain.toLowerCase());
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
@@ -362,11 +364,14 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
   for (const row of rows) {
-    if (row.approved_by_operator === true) continue;
+    if (row.approved_by_operator === true || row.source === "declined") continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
+    const declinedCovered =
+      !!row.domain &&
+      declinedDomains.some((d) => row.domain!.toLowerCase() === d || row.domain!.toLowerCase().endsWith("." + d));
+    if (approved.has(key) || declinedCovered || scopeGrantCovers(grants, row) || seen.has(key)) continue;
     seen.add(key);
     pending.push({
       key,

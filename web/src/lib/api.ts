@@ -599,6 +599,8 @@ export const api = {
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
   // Delete one test scope row of this task.
+  declineTaskScope: (id: string, kind: string, value: string) =>
+    post<TaskScopeRow>(`/tasks/${id}/scope/decline`, { kind, value }),
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),

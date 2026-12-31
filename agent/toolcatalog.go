@@ -112,6 +112,11 @@ func BuiltinToolSeeds() []ToolSeed {
 	for _, k := range keys {
 		a := m[k]
 		agents := a.agents
+		if k == "coverage_status" || k == "record_coverage_skip" {
+			// MCP/skill coverage enforcement: bound to every agent so no role
+			// is unable to inspect the plan or record a reasoned skip.
+			agents = []string{"goals", "planner", "mainagent", "worker", "auto", "pentest", "reporter", "retester", "verifier", "osint_recon", "code_auditor", "api_hunter", "cloud_hunter", "ai_redteamer", "report_mapper", "scope_guard"}
+		}
 		if defaultUnbound[k] {
 			agents = []string{} // enters the catalog, manually bindable, but given to no agent by default (stored as [] rather than null, consistent with other tools)
 		}

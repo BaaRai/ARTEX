@@ -14,8 +14,8 @@ func TestDeferredSystem_NoGlobal(t *testing.T) {
 	// so the whole prompt is cacheable (#809: boundary 0 meant no cache
 	// breakpoint and every planner/mainagent/chat round rebilled ~21-28k tokens).
 	sys, boundary := deferredSystem("SYS", DeferredInfo{})
-	if len(sys) != 1 || sys[0] != "SYS" || boundary != 1 {
-		t.Fatalf("expected [SYS],1 — got %v,%d", sys, boundary)
+	if len(sys) != 1 || sys[0] != "SYS"+mcpSkillCoverageGuidance || boundary != 1 {
+		t.Fatalf("expected [SYS+coverage guidance],1 — got %v,%d", sys, boundary)
 	}
 }
 
@@ -25,8 +25,8 @@ func TestDeferredSystem_WithGlobal(t *testing.T) {
 		GlobalNames: []string{"mcp__browser__navigate", "mcp__browser__click"},
 	}
 	sys, boundary := deferredSystem("SYS", def)
-	if len(sys) != 2 || sys[0] != "SYS" {
-		t.Fatalf("expected [SYS, block], got %v", sys)
+	if len(sys) != 2 || sys[0] != "SYS"+mcpSkillCoverageGuidance {
+		t.Fatalf("expected [SYS+coverage guidance, block], got %v", sys)
 	}
 	if !strings.Contains(sys[1], "<available-deferred-tools>") ||
 		!strings.Contains(sys[1], "mcp__browser__navigate") {
