@@ -70,32 +70,50 @@ func headerToken(h HARHeader) string {
 	return fields[len(fields)-1]
 }
 
+// formerCredential remembers a replaced browser credential and, for cookies, its scope so
+// same-name cookies on distinct paths do not collide during browser-session renewal.
+type formerCredential struct {
+	digest   [sha256.Size]byte
+	domain   string
+	path     string
+	hostOnly bool
+}
+
 // formerCredentials returns what the updates of a browser session replaced so far.
-func formerCredentials(old, now *storedSession) [][sha256.Size]byte {
+func formerCredentials(old, now *storedSession) []formerCredential {
 	if old == nil {
 		return nil
 	}
-	of := func(s *storedSession) (out [][sha256.Size]byte) {
+	of := func(s *storedSession) (out []formerCredential) {
 		for _, c := range s.cookies {
 			if len(c.Value) >= sessionValueMin {
-				out = append(out, SessionCredential{Cookie: c.Name, Value: c.Value}.digest())
+				out = append(out, formerCredential{
+					digest:   SessionCredential{Cookie: c.Name, Value: c.Value}.digest(),
+					domain:   c.Domain,
+					path:     c.Path,
+					hostOnly: c.HostOnly,
+				})
 			}
 		}
 		for _, t := range s.tokens {
 			if token := headerToken(HARHeader{Name: t.Name, Value: t.Value}); len(token) >= sessionValueMin {
-				out = append(out, SessionCredential{Header: strings.ToLower(t.Name), Value: token}.digest())
+				out = append(out, formerCredential{
+					digest: SessionCredential{Header: strings.ToLower(t.Name), Value: token}.digest(),
+				})
 			}
 		}
 		return out
 	}
 	current := of(now)
 	former := slices.Clone(old.former)
-	for _, d := range of(old) {
-		if !slices.Contains(former, d) {
-			former = append(former, d)
+	for _, f := range of(old) {
+		if !slices.Contains(former, f) {
+			former = append(former, f)
 		}
 	}
-	former = slices.DeleteFunc(former, func(d [sha256.Size]byte) bool { return slices.Contains(current, d) })
+	former = slices.DeleteFunc(former, func(f formerCredential) bool {
+		return slices.ContainsFunc(current, func(c formerCredential) bool { return c.digest == f.digest })
+	})
 	return former[max(0, len(former)-sessionFormerMax):]
 }
 
@@ -113,7 +131,7 @@ func (v *SessionVault) successor(host string, c SessionCredential) string {
 	defer v.mu.RUnlock()
 	label, digest := "", c.digest()
 	for _, s := range v.sessions {
-		if HostMatchesSites(host, s.sites) && slices.Contains(s.former, digest) {
+		if HostMatchesSites(host, s.sites) && slices.ContainsFunc(s.former, func(f formerCredential) bool { return f.digest == digest }) {
 			if label != "" {
 				return ""
 			}
@@ -125,10 +143,46 @@ func (v *SessionVault) successor(host string, c SessionCredential) string {
 
 // replaced reports whether an update of the browser session label replaced c.
 func (v *SessionVault) replaced(label string, c SessionCredential) bool {
+	if v == nil {
+		return false
+	}
+	key := strings.ToLower(strings.TrimSpace(label))
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	s := v.sessions[label]
-	return s != nil && slices.Contains(s.former, c.digest())
+	s := v.sessions[key]
+	return s != nil && slices.ContainsFunc(s.former, func(f formerCredential) bool { return f.digest == c.digest() })
+}
+
+// scopedCookieReplacement returns the replacement cookie value for old when multiple
+// same-name cookies apply to the target URL, matching the exact scope recorded when old
+// was replaced. Returns "" when no unique matching scoped replacement exists.
+func (v *SessionVault) scopedCookieReplacement(label string, old SessionCredential, allowed []string) string {
+	if v == nil || old.Cookie == "" {
+		return ""
+	}
+	key := strings.ToLower(strings.TrimSpace(label))
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	s := v.sessions[key]
+	if s == nil {
+		return ""
+	}
+	digest := old.digest()
+	found := ""
+	for _, f := range s.former {
+		if f.digest != digest {
+			continue
+		}
+		for _, c := range s.cookies {
+			if c.Name == old.Cookie && c.Domain == f.domain && c.Path == f.path && c.HostOnly == f.hostOnly && slices.Contains(allowed, c.Value) {
+				if found != "" && found != c.Value {
+					return ""
+				}
+				found = c.Value
+			}
+		}
+	}
+	return found
 }
 
 // SessionHistory says where the session of a request comes from and how it was used.
@@ -414,13 +468,32 @@ func (h SessionHistory) LoginRequest(page AccessAnswer) AccessExchange {
 	return x
 }
 
+// requestCookies returns the first (most-specific per RFC 6265 ordering) value for each
+// cookie name sent in headers.
 func requestCookies(headers []HARHeader) map[string]string {
 	out := map[string]string{}
 	for _, h := range headers {
 		if strings.EqualFold(strings.TrimSpace(h.Name), "Cookie") {
 			for pair := range strings.SplitSeq(h.Value, ";") {
 				if name, value, ok := strings.Cut(strings.TrimSpace(pair), "="); ok {
-					out[name] = value
+					if _, exists := out[name]; !exists {
+						out[name] = value
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// requestCookieValues preserves all values for each cookie name in header order.
+func requestCookieValues(headers []HARHeader) map[string][]string {
+	out := map[string][]string{}
+	for _, h := range headers {
+		if strings.EqualFold(strings.TrimSpace(h.Name), "Cookie") {
+			for pair := range strings.SplitSeq(h.Value, ";") {
+				if name, value, ok := strings.Cut(strings.TrimSpace(pair), "="); ok {
+					out[name] = append(out[name], value)
 				}
 			}
 		}
@@ -448,10 +521,11 @@ func mirroredCookie(h HARHeader, old, now map[string]string) string {
 
 // SessionSwap holds the credentials of the session that takes the place of an ended one.
 type SessionSwap struct {
-	cookies map[string]string
-	headers map[string]string // whole values, by lower-case name
-	token   string            // of the header of the ended session, when headers has none
-	ended   func(SessionCredential) bool
+	cookies   map[string]string
+	cookieFor func(SessionCredential) string // resolves scoped replacements when multiple cookies share a name
+	headers   map[string]string              // whole values, by lower-case name
+	token     string                         // of the header of the ended session, when headers has none
+	ended     func(SessionCredential) bool
 }
 
 // With returns s, which also takes the place of what earlier replaced.
@@ -488,9 +562,26 @@ func (h SessionHistory) AfterLogin(page, answer AccessAnswer) (SessionSwap, bool
 }
 
 // FromBrowser returns the current credentials of the browser session label in v, false
-// when it does not hold a newer credential or its JWT subject differs from the old one.
+// when it does not hold a newer credential, its replacement cookie scope is ambiguous, or
+// its JWT subject differs from the old one.
 func (h SessionHistory) FromBrowser(v *SessionVault, label string, credentials []HARHeader) (SessionSwap, bool) {
-	s := SessionSwap{cookies: requestCookies(credentials), headers: map[string]string{}, ended: func(c SessionCredential) bool { return v.replaced(label, c) }}
+	lists := requestCookieValues(credentials)
+	s := SessionSwap{
+		cookies: requestCookies(credentials),
+		cookieFor: func(old SessionCredential) string {
+			vals := lists[old.Cookie]
+			switch len(vals) {
+			case 0:
+				return ""
+			case 1:
+				return vals[0]
+			default:
+				return v.scopedCookieReplacement(label, old, vals)
+			}
+		},
+		headers: map[string]string{},
+		ended:   func(c SessionCredential) bool { return v.replaced(label, c) },
+	}
 	for _, c := range credentials {
 		if name := strings.ToLower(c.Name); name != "cookie" {
 			s.headers[name] = c.Value
@@ -505,12 +596,19 @@ func (h SessionHistory) sameAccount(s SessionSwap) bool {
 	return next != "" && next != h.Session.Value && (old == "" || now == "" || old == now)
 }
 
+func (s SessionSwap) replacementCookie(old SessionCredential) string {
+	if s.cookieFor != nil {
+		return s.cookieFor(old)
+	}
+	return s.cookies[old.Cookie]
+}
+
 // Session returns the credential that stands in the place of old, without a value when
 // there is none.
 func (s SessionSwap) Session(old SessionCredential) SessionCredential {
 	now := SessionCredential{Cookie: old.Cookie, Header: old.Header, Value: s.token}
 	if old.Cookie != "" {
-		now.Value = s.cookies[old.Cookie]
+		now.Value = s.replacementCookie(old)
 	} else if value := s.headers[old.Header]; value != "" {
 		now.Value = headerToken(HARHeader{Name: old.Header, Value: value})
 	}
@@ -522,26 +620,40 @@ func (s SessionSwap) Session(old SessionCredential) SessionCredential {
 // the request may test it.
 func (s SessionSwap) Apply(headers []HARHeader, old SessionCredential) []HARHeader {
 	ended := func(c SessionCredential) bool { return c == old || s.ended(c) }
-	sent := requestCookies(headers)
-	maps.DeleteFunc(sent, func(name, value string) bool { return !ended(SessionCredential{Cookie: name, Value: value}) })
+	sent := map[string]string{}
+	replaced := map[string]string{}
 	out := slices.Clone(headers)
 	for i, h := range out {
-		switch name := strings.ToLower(strings.TrimSpace(h.Name)); {
-		case name == "cookie":
+		if strings.EqualFold(strings.TrimSpace(h.Name), "cookie") {
 			pairs := strings.Split(h.Value, ";")
 			for j, pair := range pairs {
-				cookie, was, _ := strings.Cut(strings.TrimSpace(pair), "=")
-				if value := s.cookies[cookie]; value != "" && ended(SessionCredential{Cookie: cookie, Value: was}) {
+				cookie, was, ok := strings.Cut(strings.TrimSpace(pair), "=")
+				if !ok {
+					continue
+				}
+				cred := SessionCredential{Cookie: cookie, Value: was}
+				if !ended(cred) {
+					continue
+				}
+				if value := s.replacementCookie(cred); value != "" {
 					pairs[j] = pair[:strings.Index(pair, cookie)] + cookie + "=" + value
+					if _, exists := sent[cookie]; !exists {
+						sent[cookie], replaced[cookie] = was, value
+					}
 				}
 			}
 			out[i].Value = strings.Join(pairs, ";")
+		}
+	}
+	for i, h := range out {
+		switch name := strings.ToLower(strings.TrimSpace(h.Name)); {
+		case name == "cookie":
 		case s.headers[name] != "" && ended(SessionCredential{Header: name, Value: headerToken(h)}):
 			out[i].Value = s.headers[name]
 		case name == old.Header && s.token != "" && headerToken(h) == old.Value:
 			out[i].Value = strings.Replace(h.Value, old.Value, s.token, 1)
 		default:
-			out[i].Value = mirroredCookie(h, sent, s.cookies)
+			out[i].Value = mirroredCookie(h, sent, replaced)
 		}
 	}
 	return out

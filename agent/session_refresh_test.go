@@ -32,6 +32,7 @@ type refreshApp struct {
 	publicUser  bool // /public includes the user name when authenticated
 	seen        []string
 	auth        string // Authorization header of the last request
+	cookie      string // Cookie header of the last request
 }
 
 func newRefreshApp(t *testing.T) *refreshApp {
@@ -53,14 +54,21 @@ func (a *refreshApp) serve(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_ = r.ParseForm()
-	value := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	bearerValue := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	cookieValue := ""
 	for _, name := range []string{"sid", "PHPSESSID"} {
 		if c, err := r.Cookie(name); err == nil {
-			value = c.Value
+			cookieValue = c.Value
 		}
 	}
-	user := a.sessions[value]
+	value := cookieValue
+	user := a.sessions[cookieValue]
+	if user == "" && bearerValue != "" {
+		value = bearerValue
+		user = a.sessions[bearerValue]
+	}
 	a.auth = r.Header.Get("Authorization")
+	a.cookie = r.Header.Get("Cookie")
 	a.seen = append(a.seen, r.Method+" "+r.URL.Path+" "+strings.TrimPrefix(user, "guest"))
 	switch r.URL.Path {
 	case "/login", "/register": // the session comes with the answer
@@ -830,4 +838,75 @@ func TestSessionRefreshBrowserLabelDeletedBeforePut(t *testing.T) {
 		t.Fatalf("label deleted before put: %s", got.text)
 	}
 	r.wantSeen("label deleted before put", "GET /orders ", "GET /account ")
+}
+
+// After a session renewal, subsequent login attempts (by login route or password field)
+// must not have their cookies rewritten before sending.
+func TestSessionRefreshLoginAttemptAfterRenewal(t *testing.T) {
+	t.Parallel()
+	r := newRefreshRun(t)
+	cookie := r.login("alice")
+	r.app.expire()
+	r.get("/orders", cookie)
+	if got := r.get("/orders", cookie); got.Status != 200 || got.Refresh == nil || got.Refresh.Result != "refreshed" {
+		t.Fatalf("initial refresh: %s", got.text)
+	}
+	// Ordinary request uses the renewed session.
+	if got := r.get("/orders", cookie); got.Status != 200 || got.Refresh == nil || got.Refresh.Result != "sent_with_new_session" {
+		t.Fatalf("ordinary request after renewal: %s", got.text)
+	}
+
+	// Login route carrying the old cookie must send the old cookie unchanged.
+	got := r.send("POST", "/login", "username=alice&password=wrong", refreshForm, cookie)
+	if got.Status != 401 || got.Refresh != nil {
+		t.Fatalf("POST /login after renewal: %s", got.text)
+	}
+	r.app.set(func() {
+		if r.app.cookie != cookie.Value {
+			t.Fatalf("POST /login cookie was rewritten to %q, want %q", r.app.cookie, cookie.Value)
+		}
+	})
+
+	// Non-login route carrying a password field and the old cookie must also stay untouched.
+	got = r.send("POST", "/custom-auth", "username=alice&password=wrong", refreshForm, cookie)
+	if got.Status != 401 || got.Refresh != nil {
+		t.Fatalf("password POST after renewal: %s", got.text)
+	}
+	r.app.set(func() {
+		if r.app.cookie != cookie.Value {
+			t.Fatalf("password POST cookie was rewritten to %q, want %q", r.app.cookie, cookie.Value)
+		}
+	})
+
+	// Ordinary requests continue using the renewed session.
+	if got := r.get("/orders", cookie); got.Status != 200 || got.Refresh == nil || got.Refresh.Result != "sent_with_new_session" {
+		t.Fatalf("ordinary request after login attempts: %s", got.text)
+	}
+}
+
+// A control page carrying both an expired cookie and another still-valid credential must
+// not mark the expired cookie valid: renewal isolates the selected credential and falls
+// through to /account.
+func TestSessionRefreshMixedCredentialsControlPage(t *testing.T) {
+	t.Parallel()
+	r := newRefreshRun(t)
+	cookie := r.login("alice")
+	_, oldSID, _ := strings.Cut(cookie.Value, "sid=")
+	bearer := r.opened("alice")
+	auth := wire.Header{Name: "Authorization", Value: "Bearer " + bearer}
+
+	// Record /profile with both the cookie and the bearer token (newer than /account).
+	if got := r.get("/profile", cookie, auth); got.Status != 200 {
+		t.Fatalf("mixed /profile read: %s", got.text)
+	}
+	// Expire only the cookie; keep the bearer token alive.
+	r.app.set(func() { delete(r.app.sessions, oldSID) })
+	r.get("/orders", cookie)
+	r.app.take()
+
+	got := r.get("/orders", cookie)
+	if got.Status != 200 || got.Body != "page /orders of alice" || got.Refresh == nil || got.Refresh.Result != "refreshed" || got.Refresh.Source != "login" {
+		t.Fatalf("refresh with mixed-credential control page: %s", got.text)
+	}
+	r.wantSeen("mixed credentials control", "GET /orders ", "GET /profile alice", "GET /profile alice", "GET /account ", "POST /login ", "GET /orders alice")
 }

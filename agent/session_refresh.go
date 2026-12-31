@@ -144,8 +144,22 @@ func (r *sessionRefresh) find(req wire.RawHTTPRequest) (*runSession, traffic.Ses
 	return nil, traffic.SessionCredential{}
 }
 
+// isLoginAttempt reports whether req is a login request that must be left untouched.
+func isLoginAttempt(req wire.RawHTTPRequest) bool {
+	if traffic.LoginRoute(req.URL) {
+		return true
+	}
+	x := traffic.AccessExchange{
+		Method:  strings.ToUpper(wireRequestMethod(req)),
+		URL:     req.URL,
+		Headers: harHeaders(req.Headers),
+		Body:    req.Body,
+	}
+	return slices.ContainsFunc(traffic.SentValues(x), traffic.SentValue.Password)
+}
+
 // withLiveSession returns the request with the new session when the one it sends was
-// replaced earlier in the run.
+// replaced earlier in the run. Login attempts are left alone.
 func withLiveSession(ctx context.Context, req wire.RawHTTPRequest) sessionSend {
 	send := sessionSend{req: req, release: func() {}}
 	r, store := sessionRefreshFrom(ctx)
@@ -154,16 +168,19 @@ func withLiveSession(ctx context.Context, req wire.RawHTTPRequest) sessionSend {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s, held := r.find(req); s != nil {
+	if s, held := r.find(req); s != nil && !isLoginAttempt(req) {
 		send = s.put(store, req, held)
 	}
 	return send
 }
 
 // put returns the request with the session that took the place of held, unchanged when
-// there is none or held is that session.
+// there is none, held is that session, or req is a login attempt.
 func (s *runSession) put(store sessionStore, req wire.RawHTTPRequest, held traffic.SessionCredential) sessionSend {
 	send := sessionSend{req: req, release: func() {}}
+	if isLoginAttempt(req) {
+		return send
+	}
 	swap, source := s.swap, "login"
 	if s.label != "" {
 		found, release, err := store.ResolveSessionCredentials(s.label, []string{req.URL})
@@ -287,6 +304,38 @@ func refreshSession(ctx context.Context, sent sessionSend, res wire.RawHTTPResul
 	return next, true, note
 }
 
+// withoutSessionCredential returns credentials with only target removed, keeping all
+// other cookies and credential headers fixed.
+func withoutSessionCredential(credentials []traffic.HARHeader, target traffic.SessionCredential) []traffic.HARHeader {
+	var out []traffic.HARHeader
+	for _, h := range credentials {
+		name := strings.ToLower(strings.TrimSpace(h.Name))
+		switch {
+		case target.Cookie != "" && name == "cookie":
+			var kept []string
+			for pair := range strings.SplitSeq(h.Value, ";") {
+				trimmed := strings.TrimSpace(pair)
+				if trimmed == "" {
+					continue
+				}
+				k, v, _ := strings.Cut(trimmed, "=")
+				if k == target.Cookie && v == target.Value {
+					continue
+				}
+				kept = append(kept, trimmed)
+			}
+			if len(kept) > 0 {
+				out = append(out, traffic.HARHeader{Name: h.Name, Value: strings.Join(kept, "; ")})
+			}
+		case target.Header != "" && name == target.Header && slices.Contains(traffic.SessionCredentials([]traffic.HARHeader{h}), target):
+			continue
+		default:
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // renew checks that the session is over and replaces it.
 func (s *runSession) renew(ctx context.Context, store sessionStore, h traffic.SessionHistory, rawURL string) *refreshNote {
 	ctx, cancel := context.WithTimeout(ctx, sessionRefreshTime)
@@ -312,18 +361,19 @@ func (s *runSession) renew(ctx context.Context, store sessionStore, h traffic.Se
 		if ended = sessionRefused(page.URL, control) || traffic.AsksForLogin(control); ended {
 			break
 		}
-		if anonymous, _, ok := send(page); !ok {
+		without := withoutSessionCredential(credentials, h.Session)
+		if baseline, _, ok := send(page, without...); !ok {
 			return note
-		} else if control.Status/100 == 2 && !traffic.NormalAnswer(anonymous, control, "", "") {
-			if sessionRefused(page.URL, anonymous) || traffic.AsksForLogin(anonymous) {
+		} else if control.Status/100 == 2 && !traffic.NormalAnswer(baseline, control, "", "") {
+			if sessionRefused(page.URL, baseline) || traffic.AsksForLogin(baseline) {
 				note.Result, note.Next = "session_still_valid", refreshNextAlive
 				return note
 			}
-			anonymous2, _, ok := send(page)
+			baseline2, _, ok := send(page, without...)
 			if !ok {
 				return note
 			}
-			if traffic.NormalAnswer(anonymous2, anonymous, "", "") {
+			if traffic.NormalAnswer(baseline2, baseline, "", "") {
 				note.Result, note.Next = "session_still_valid", refreshNextAlive
 				return note
 			}

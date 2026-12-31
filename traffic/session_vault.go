@@ -3,7 +3,6 @@ package traffic
 import (
 	"bytes"
 	"container/list"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +94,7 @@ type storedSession struct {
 	tokens         []SessionToken
 	tokenHeaders   []string
 	secretVariants []string
-	former         [][sha256.Size]byte // credentials that an update replaced, newest last
+	former         []formerCredential // credentials that an update replaced, newest last
 	updatedAt      time.Time
 }
 

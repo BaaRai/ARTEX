@@ -53,6 +53,18 @@ func TestScoutIntent(t *testing.T) {
 		"Race the coupon route",
 		"Reproduce the finding from a clean state",
 		"Brute-force the directory listing",
+		"Enumerate routes on https://shop.example/ and sign up",
+		"Enumerate routes on https://shop.example/ and sign-up",
+		"Enumerate routes on https://shop.example/ and signup",
+		"Enumerate routes on https://shop.example/ and log out",
+		"Enumerate routes on https://shop.example/ and log-out",
+		"Enumerate routes on https://shop.example/ and logout",
+		"Enumerate routes on https://shop.example/ and sign out",
+		"Enumerate routes on https://shop.example/ and run exploit.py",
+		"Enumerate routes on https://shop.example/ and run exploit.pl",
+		"Enumerate routes on admin.example.com and run exploit.py",
+		"Enumerate routes and run exploit.py",
+		"Crawl https://shop.example/login.php",
 	} {
 		if ScoutIntent(node("planner", map[string]any{"summary": summary})) {
 			t.Errorf("taken as reconnaissance: %q", summary)
@@ -66,6 +78,15 @@ func TestScoutIntent(t *testing.T) {
 	}
 	if !ScoutIntent(node("planner", map[string]any{"summary": recon, "capability_shadow_warning": "intent declares no capability gains (shadow capability ledger #613)"})) {
 		t.Error("plain reconnaissance with capability_shadow_warning was not taken as reconnaissance")
+	}
+	for _, excluded := range []string{
+		"Enumerate routes on https://shop.example/ and sign up",
+		"Enumerate routes on https://shop.example/ and log out",
+		"Enumerate routes on https://shop.example/ and run exploit.py",
+	} {
+		if ScoutIntent(node("planner", map[string]any{"summary": excluded, "capability_shadow_warning": "intent declares no capability gains (shadow capability ledger #613)"})) {
+			t.Errorf("excluded summary with capability_shadow_warning taken as reconnaissance: %q", excluded)
+		}
 	}
 	for _, key := range scoutPayloadKeys {
 		if ScoutIntent(node("planner", map[string]any{"summary": recon, key: []any{"x"}})) {

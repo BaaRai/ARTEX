@@ -137,3 +137,117 @@ func TestSessionVaultSuccessor(t *testing.T) {
 		t.Errorf("the value in use again has the successor %q", got)
 	}
 }
+
+func TestFromBrowserScopedCookies(t *testing.T) {
+	t.Parallel()
+
+	// requestCookies keeps the first (most-specific path) value per RFC 6265 ordering.
+	if got := requestCookies([]HARHeader{{Name: "Cookie", Value: "sid=app-new-session; sid=root-session-01"}})["sid"]; got != "app-new-session" {
+		t.Fatalf("requestCookies[sid] = %q, want app-new-session", got)
+	}
+
+	upsert := func(t *testing.T, v *SessionVault, appVal, rootVal string) {
+		t.Helper()
+		if _, err := v.Upsert(SessionUpsert{
+			Label: "alice",
+			Jar:   "normal",
+			Sites: []string{"shop.test"},
+			Cookies: []SessionCookie{
+				{Name: "sid", Value: appVal, Domain: "shop.test", Path: "/app", HostOnly: true},
+				{Name: "sid", Value: rootVal, Domain: "shop.test", Path: "/", HostOnly: true},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("longer path cookie updated", func(t *testing.T) {
+		t.Parallel()
+		v := NewSessionVault()
+		upsert(t, v, "app-old-session", "root-session-01")
+		upsert(t, v, "app-new-session", "root-session-01")
+
+		creds, err := v.CredentialsForURL("alice", "http://shop.test/app/orders")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := SessionCredential{Cookie: "sid", Value: "app-old-session"}
+		swap, ok := SessionHistory{Session: old}.FromBrowser(v, "alice", creds)
+		if !ok {
+			t.Fatalf("FromBrowser failed for scoped /app cookie with creds %+v", creds)
+		}
+		if got := swap.Session(old).Value; got != "app-new-session" {
+			t.Fatalf("swap.Session(old) = %q, want app-new-session", got)
+		}
+		gotSingle := swap.Apply([]HARHeader{{Name: "Cookie", Value: "sid=app-old-session"}}, old)
+		if findHeaderValue(gotSingle, "Cookie") != "sid=app-new-session" {
+			t.Fatalf("Apply(single) = %q, want sid=app-new-session", findHeaderValue(gotSingle, "Cookie"))
+		}
+		gotBoth := swap.Apply([]HARHeader{{Name: "Cookie", Value: "sid=app-old-session; sid=root-session-01"}}, old)
+		if findHeaderValue(gotBoth, "Cookie") != "sid=app-new-session; sid=root-session-01" {
+			t.Fatalf("Apply(both) = %q, want sid=app-new-session; sid=root-session-01", findHeaderValue(gotBoth, "Cookie"))
+		}
+	})
+
+	t.Run("root path cookie updated", func(t *testing.T) {
+		t.Parallel()
+		v := NewSessionVault()
+		upsert(t, v, "app-session-01", "root-old-session")
+		upsert(t, v, "app-session-01", "root-new-session")
+
+		creds, err := v.CredentialsForURL("alice", "http://shop.test/app/orders")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := SessionCredential{Cookie: "sid", Value: "root-old-session"}
+		swap, ok := SessionHistory{Session: old}.FromBrowser(v, "alice", creds)
+		if !ok {
+			t.Fatalf("FromBrowser failed for scoped / cookie with creds %+v", creds)
+		}
+		if got := swap.Session(old).Value; got != "root-new-session" {
+			t.Fatalf("swap.Session(old) = %q, want root-new-session", got)
+		}
+		gotBoth := swap.Apply([]HARHeader{{Name: "Cookie", Value: "sid=app-session-01; sid=root-old-session"}}, old)
+		if findHeaderValue(gotBoth, "Cookie") != "sid=app-session-01; sid=root-new-session" {
+			t.Fatalf("Apply(both) = %q, want sid=app-session-01; sid=root-new-session", findHeaderValue(gotBoth, "Cookie"))
+		}
+	})
+
+	t.Run("both scoped cookies updated", func(t *testing.T) {
+		t.Parallel()
+		v := NewSessionVault()
+		upsert(t, v, "app-old-session", "root-old-session")
+		upsert(t, v, "app-new-session", "root-new-session")
+
+		creds, err := v.CredentialsForURL("alice", "http://shop.test/app/orders")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := SessionCredential{Cookie: "sid", Value: "app-old-session"}
+		swap, ok := SessionHistory{Session: old}.FromBrowser(v, "alice", creds)
+		if !ok {
+			t.Fatalf("FromBrowser failed with both scoped cookies rotated: %+v", creds)
+		}
+		got := swap.Apply([]HARHeader{{Name: "Cookie", Value: "sid=app-old-session; sid=root-old-session"}}, old)
+		if findHeaderValue(got, "Cookie") != "sid=app-new-session; sid=root-new-session" {
+			t.Fatalf("Apply(both rotated) = %q, want sid=app-new-session; sid=root-new-session", findHeaderValue(got, "Cookie"))
+		}
+	})
+
+	t.Run("ambiguous same old value on both paths rejected", func(t *testing.T) {
+		t.Parallel()
+		v := NewSessionVault()
+		upsert(t, v, "shared-old-value", "shared-old-value")
+		upsert(t, v, "app-new-session", "root-new-session")
+
+		creds, err := v.CredentialsForURL("alice", "http://shop.test/app/orders")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := SessionCredential{Cookie: "sid", Value: "shared-old-value"}
+		h := SessionHistory{Session: old}
+		if _, ok := h.FromBrowser(v, "alice", creds); ok {
+			t.Fatal("ambiguous scoped replacement should be rejected")
+		}
+	})
+}
