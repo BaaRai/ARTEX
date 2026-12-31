@@ -1657,3 +1657,9 @@ func TestTunnelListOfTheLargestSizeIsRead(t *testing.T) {
 		t.Errorf("%d tunnels, %v", len(got.Tunnels), err)
 	}
 }
+
+func TestTunnelFailedNil(t *testing.T) {
+	if TunnelFailed(nil) {
+		t.Fatal("TunnelFailed(nil) = true, want false")
+	}
+}
