@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/vpnapi"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -254,6 +255,53 @@ func TestBuildBackendUpstreamProxy(t *testing.T) {
 	}
 }
 
+// The runner does not start with a VPN setting it cannot use, and says which one
+// without showing the token.
+func TestBuildBackendVPN(t *testing.T) {
+	const token = "vpn-s3cr3t/with:odd@characters%-0123456789"
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	for _, c := range []struct {
+		backend, token, addr, upstream string
+		supported                      bool
+		refusal                        string
+	}{
+		{"docker", "", "", "", false, ""},
+		{"docker", "", "not used", "", false, ""},
+		{"docker", token, "", "", true, ""},
+		{"docker", token, "10.0.0.5:1081", "", true, ""},
+		{"docker", token, "", "http://proxy.example:3128", false, ""},
+		{"docker", "s3cr3t", "", "", false, vpnapi.EnvToken},
+		{"docker", token, "artex-vpn", "", false, vpnapi.EnvSocksAddr},
+		{"docker", token, "127.0.0.1:1080", "", false, vpnapi.EnvSocksAddr},
+		{"docker", token, "x@artex-vpn:1080", "", false, vpnapi.EnvSocksAddr},
+		{"docker", token, "artex-vpn:1080/x", "", false, vpnapi.EnvSocksAddr},
+	} {
+		t.Setenv(sandbox.EnvRunnerBackend, c.backend)
+		t.Setenv(sandbox.EnvEgressUpstreamProxy, c.upstream)
+		t.Setenv(vpnapi.EnvToken, c.token)
+		t.Setenv(vpnapi.EnvSocksAddr, c.addr)
+		b, err := buildBackend()
+		if c.refusal != "" {
+			if err == nil || !strings.Contains(err.Error(), c.refusal) || strings.Contains(err.Error(), "s3cr3t") {
+				t.Errorf("address %q: error %v, want one naming %s and no token", c.addr, err, c.refusal)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("address %q: %v", c.addr, err)
+			continue
+		}
+		if got := b.(*sandbox.DockerBackend).VPNSupported(); got != c.supported {
+			t.Errorf("address %q, upstream %q: VPNSupported = %v", c.addr, c.upstream, got)
+		}
+	}
+	if strings.Contains(out.String(), "s3cr3t") {
+		t.Errorf("log of the runner:\n%s", out.String())
+	}
+}
+
 // The egress proxy of a task gets the value: without it the task would connect to
 // targets directly.
 func TestRunnerHandsTheUpstreamProxyToTheTaskProxy(t *testing.T) {
@@ -313,17 +361,22 @@ func TestRunnerHandsTheUpstreamProxyToTheTaskProxy(t *testing.T) {
 // could not list or remove. Without one it starts and logs what it always did.
 func TestRunnerStartAndTheOldEgressProxies(t *testing.T) {
 	const upstream = "http://op:s3cr3t@proxy.example:3128"
+	const token = "vpn-s3cr3t/with:odd@characters%-0123456789"
 	for _, c := range []struct {
 		name, value  string
 		list, remove int
 		starts       bool
 		logs         string
+		token        string
 	}{
-		{"removed", upstream, 200, 204, true, "recovered 1 managed task container(s) by label"},
-		{"not removed", upstream, 200, 500, false, "remove container old-proxy: HTTP 500"},
-		{"not listed", upstream, 500, 204, false, "list containers HTTP 500"},
-		{"not removed", "", 200, 500, true, "recovered 1 managed task container(s) by label"},
-		{"not listed", "", 500, 204, true, "startup container recovery warning: "},
+		{"removed", upstream, 200, 204, true, "recovered 1 managed task container(s) by label", ""},
+		{"not removed", upstream, 200, 500, false, "remove container old-proxy: HTTP 500", ""},
+		{"not listed", upstream, 500, 204, false, "list containers HTTP 500", ""},
+		{"not removed", "", 200, 500, true, "recovered 1 managed task container(s) by label", ""},
+		{"not listed", "", 500, 204, true, "startup container recovery warning: ", ""},
+		{"removed", "", 200, 204, true, "recovered 1 managed task container(s) by label", token},
+		{"not removed", "", 200, 500, false, "remove container old-proxy: HTTP 500", token},
+		{"not listed", "", 500, 204, false, "list containers HTTP 500", token},
 	} {
 		sock := serveDocker(t, func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method + " " + r.URL.Path {
@@ -343,7 +396,8 @@ func TestRunnerStartAndTheOldEgressProxies(t *testing.T) {
 		cmd := exec.CommandContext(ctx, os.Args[0])
 		cmd.Env = append(os.Environ(), runMainEnv+"=1", "DOCKER_HOST=", "DOCKER_SOCK="+sock, "ARTEX_RUNNER_ADDR=127.0.0.1:0",
 			sandbox.EnvRunnerToken+"=testtoken", sandbox.EnvRunnerBackend+"=docker", sandbox.EnvWorkspaceRoot+"="+dir,
-			sandbox.EnvAuditRoot+"="+dir, sandbox.EnvEgressUpstreamProxy+"="+c.value)
+			sandbox.EnvAuditRoot+"="+dir, sandbox.EnvEgressUpstreamProxy+"="+c.value,
+			vpnapi.EnvToken+"="+c.token)
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -361,7 +415,11 @@ func TestRunnerStartAndTheOldEgressProxies(t *testing.T) {
 			_ = cmd.Process.Kill()
 		}
 		_ = cmd.Wait()
-		refused := strings.Contains(out.String(), "refusing to start with "+sandbox.EnvEgressUpstreamProxy)
+		setting := sandbox.EnvEgressUpstreamProxy
+		if c.token != "" {
+			setting = vpnapi.EnvToken
+		}
+		refused := strings.Contains(out.String(), "refusing to start with "+setting)
 		if started != c.starts || refused == c.starts || !started && cmd.ProcessState.ExitCode() != 1 ||
 			!strings.Contains(out.String(), c.logs) || strings.Contains(out.String(), "s3cr3t") {
 			t.Errorf("%s, setting %q: started %v, %v, log:\n%s", c.name, c.value, started, cmd.ProcessState, out.String())

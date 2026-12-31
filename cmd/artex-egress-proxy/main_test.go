@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
+
+	"github.com/Autumn-27/artex/internal/vpnapi"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -87,17 +90,7 @@ func TestMissingUpstreamProxyEndsTheProcess(t *testing.T) {
 // The process sends the traffic of the task through the operator's proxy, and
 // sends none once that proxy is gone.
 func TestEgressProxyProcessUsesTheUpstreamProxy(t *testing.T) {
-	// Loopback is refused as the address of an upstream proxy.
-	var own string
-	addrs, _ := net.InterfaceAddrs()
-	for _, a := range addrs {
-		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && !sandbox.IsNeverAllowedIP(p.Addr()) {
-			own = p.Addr().String()
-		}
-	}
-	if own == "" {
-		t.Skip("this host has no address besides loopback")
-	}
+	own := ownAddr(t)
 	upstream, err := net.Listen("tcp", net.JoinHostPort(own, "0"))
 	if err != nil {
 		t.Skipf("no listener on %s: %v", own, err)
@@ -187,6 +180,142 @@ func TestEgressProxyProcessUsesTheUpstreamProxy(t *testing.T) {
 	_ = cmd.Wait()
 	if s := out.String(); !strings.Contains(s, "upstream_proxy=true") || strings.Contains(s, "s3cr3t") || strings.Contains(s, upstream.Addr().String()) {
 		t.Errorf("output of the process:\n%s", s)
+	}
+}
+
+// ownAddr is an address of this host that an upstream proxy may have: loopback is
+// refused.
+func ownAddr(t *testing.T) string {
+	t.Helper()
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && !sandbox.IsNeverAllowedIP(p.Addr()) {
+			return p.Addr().String()
+		}
+	}
+	t.Skip("this host has no address besides loopback")
+	return ""
+}
+
+// The process does not go on without a way to the VPN's DNS: it would look up
+// targets with the DNS server of the host.
+func TestVPNDNSWithoutTheVPNEndsTheProcess(t *testing.T) {
+	const scope = "ARTEX_SCOPE_CIDRS=127.0.0.1/32,"
+	socks := sandbox.EnvEgressUpstreamProxy + "=socks5://artex:s3cr3t@203.0.113.7:1080"
+	for name, env := range map[string][]string{
+		"entry without the setting": {scope + sandbox.EgressNeedsUpstream + "," + sandbox.EgressNeedsVPNDNS, socks},
+		"unknown value":             {scope + sandbox.EgressNeedsVPNDNS, socks, sandbox.EnvEgressVPNDNS + "=yes"},
+		"no upstream proxy":         {sandbox.EnvEgressVPNDNS + "=1"},
+		"an HTTP upstream proxy":    {sandbox.EnvEgressVPNDNS + "=1", sandbox.EnvEgressUpstreamProxy + "=http://artex:s3cr3t@203.0.113.7:1080"},
+	} {
+		cmd, _ := proxyCommand(t, env...)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(string(out), sandbox.EnvEgressVPNDNS) || strings.Contains(string(out), "s3cr3t") {
+			t.Errorf("%s: %v, output %q, want exit status 1 naming %s", name, err, out, sandbox.EnvEgressVPNDNS)
+		}
+	}
+}
+
+// The process looks a target up behind the VPN's SOCKS5 server, and connects to the address it got through that server.
+func TestEgressProxyProcessResolvesThroughVPN(t *testing.T) {
+	const token = "vpn-s3cr3t/with:odd@characters%-0123456789"
+	ln, err := net.Listen("tcp", net.JoinHostPort(ownAddr(t), "0"))
+	if err != nil {
+		t.Skipf("no listener: %v", err)
+	}
+	defer ln.Close()
+	tunnels := make(chan string, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); serveVPN(c, token, tunnels) }()
+		}
+	}()
+	cmd, addr := proxyCommand(t, sandbox.EnvEgressUpstreamProxy+"="+vpnapi.SocksURL(ln.Addr().String(), token).String(),
+		"ARTEX_SCOPE_DOMAINS=only-in-the-vpn.example", sandbox.EnvEgressVPNDNS+"=1",
+		"ARTEX_SCOPE_CIDRS=127.0.0.1/32,"+sandbox.EgressNeedsUpstream+","+sandbox.EgressNeedsVPNDNS)
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var c net.Conn
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if c, err = net.Dial("tcp", addr); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the egress proxy does not listen: %v", err)
+		}
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+	_, _ = io.WriteString(c, "GET http://only-in-the-vpn.example/ HTTP/1.1\r\nHost: only-in-the-vpn.example\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	if resp.StatusCode != 200 || string(body) != "through" {
+		t.Fatalf("%d %q, output:\n%s", resp.StatusCode, body, out.String())
+	}
+	if got := <-tunnels; got != "203.0.113.80:80" {
+		t.Errorf("tunnel to %q", got)
+	}
+	if s := out.String(); !strings.Contains(s, "vpn_dns=true") || strings.Contains(s, "s3cr3t") || strings.Contains(s, ln.Addr().String()) {
+		t.Errorf("output of the process:\n%s", s)
+	}
+}
+
+// serveVPN is one connection to artex-vpn: its DNS relay knows one name, and any
+// other CONNECT ends at a web server.
+func serveVPN(c net.Conn, token string, tunnels chan<- string) {
+	br := bufio.NewReader(c)
+	read := func(n int) []byte {
+		b := make([]byte, n)
+		_, _ = io.ReadFull(br, b)
+		return b
+	}
+	read(int(read(2)[1]))
+	_, _ = c.Write([]byte{5, 2})
+	read(int(read(2)[1]))
+	if string(read(int(read(1)[0]))) != token {
+		return
+	}
+	_, _ = c.Write([]byte{1, 0})
+	if read(4)[3] == 1 {
+		ip, port := net.IP(read(4)), read(2)
+		tunnels <- fmt.Sprintf("%s:%d", ip, int(port[0])<<8|int(port[1]))
+		_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		if _, err := http.ReadRequest(br); err == nil {
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nthrough")
+		}
+		return
+	}
+	if host := string(read(int(read(1)[0]))); host != vpnapi.DNSHost {
+		return
+	}
+	read(2)
+	_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+	conn := &dns.Conn{Conn: c}
+	for {
+		q, err := conn.ReadMsg()
+		if err != nil {
+			return
+		}
+		r := new(dns.Msg).SetReply(q)
+		if q.Question[0].Name == "only-in-the-vpn.example." && q.Question[0].Qtype == dns.TypeA {
+			rr, _ := dns.NewRR("only-in-the-vpn.example. 60 IN A 203.0.113.80")
+			r.Answer = []dns.RR{rr}
+		}
+		if conn.WriteMsg(r) != nil {
+			return
+		}
 	}
 }
 

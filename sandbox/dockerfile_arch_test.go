@@ -20,6 +20,7 @@ func TestSandboxImagesFailClosedOnArchitectureMismatch(t *testing.T) {
 	}{
 		{"Dockerfile.runner", []string{"/usr/local/bin/artex-runner"}},
 		{"Dockerfile.egress-proxy", []string{"/usr/local/bin/artex-egress-proxy"}},
+		{"Dockerfile.vpn", []string{"/usr/local/bin/artex-vpn"}},
 		{"Dockerfile.worker", []string{
 			"/usr/local/bin/artex-exec-wrap",
 			"/usr/local/bin/nmap",
@@ -94,6 +95,7 @@ func TestSandboxImagesFailClosedOnArchitectureMismatch(t *testing.T) {
 		"dockerfile: Dockerfile.runner",
 		"dockerfile: Dockerfile.egress-proxy",
 		"dockerfile: Dockerfile.worker",
+		"dockerfile: Dockerfile.vpn",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("release.yml missing %q", want)

@@ -90,6 +90,8 @@ type MCPRequest struct {
 	Capture *ExecCapture `json:"capture,omitempty"`
 	// WorkerMemoryProfile selects the task's worker memory profile; empty is standard.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
+	// Route is the egress route the panel is on, as in ExecRequest.
+	Route *EgressRoute `json:"route,omitempty"`
 }
 
 type MCPTool struct {
@@ -133,7 +135,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture, Route: req.Route}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
