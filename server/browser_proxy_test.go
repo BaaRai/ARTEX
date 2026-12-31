@@ -45,7 +45,7 @@ func TestBrowserMCPRowWithProxyScopedCopy(t *testing.T) {
 	if scoped == row {
 		t.Fatal("browserMCPRowWithProxy must copy the row")
 	}
-	args := decodeStrSlice(scoped.Args)
+	args := jsonStrSlice(scoped.Args)
 	if len(args) < 2 || args[len(args)-2] != "--proxy-server" || args[len(args)-1] != authURL {
 		t.Fatalf("scoped args = %v", args)
 	}

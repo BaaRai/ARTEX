@@ -1549,15 +1549,7 @@ func (s *Server) seedReporterAgent() {
 // seedAutoReportFindingBinding adds "auto" to report_finding's binding ONCE so
 // conversation-context agents can call it without requiring an intent_id.
 func (s *Server) seedAutoReportFindingBinding() {
-	const flag = "auto_report_finding_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	if err := s.m.pg.AddAgentToToolBinding("auto", []string{"report_finding"}); err != nil {
-		log.Printf("[auto] report_finding default binding failed: %v", err)
-		return
-	}
-	_ = s.m.pg.SetSetting(flag, "true")
+	s.seedToolBindingOnce("auto_report_finding_v1", "auto", "report_finding")
 }
 
 // seedPlannerDefaultBindings adds "planner" to report_finding's binding ONCE
@@ -1565,15 +1557,7 @@ func (s *Server) seedAutoReportFindingBinding() {
 // seeded as worker-only — also let the planner record findings. Fresh DBs already
 // get it via PlannerTools(); this only backfills without overriding a user unbind.
 func (s *Server) seedPlannerDefaultBindings() {
-	const flag = "planner_report_finding_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"report_finding"}); err != nil {
-		log.Printf("[planner] report_finding default binding failed: %v", err)
-		return
-	}
-	_ = s.m.pg.SetSetting(flag, "true")
+	s.seedToolBindingOnce("planner_report_finding_v1", "planner", "report_finding")
 }
 
 // seedPlannerListAssetsBinding adds "planner" to list_assets's binding ONCE
@@ -1582,12 +1566,15 @@ func (s *Server) seedPlannerDefaultBindings() {
 // DBs already get it via PlannerTools(); this only backfills without overriding a
 // user unbind.
 func (s *Server) seedPlannerListAssetsBinding() {
-	const flag = "planner_list_assets_v1"
+	s.seedToolBindingOnce("planner_list_assets_v1", "planner", "list_assets")
+}
+
+func (s *Server) seedToolBindingOnce(flag, agentKey, toolKey string) {
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"list_assets"}); err != nil {
-		log.Printf("[planner] list_assets default binding failed: %v", err)
+	if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{toolKey}); err != nil {
+		log.Printf("[%s] %s default binding failed: %v", agentKey, toolKey, err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")

@@ -140,20 +140,9 @@ func (s *Server) agentFindingTrafficAccess(ctx context.Context, id int64, write 
 	if len(ids) == 0 {
 		return errors.New("the current task cannot read this finding: traffic evidence tools require a task context")
 	}
-	inherited := false
-	for _, id := range ids {
-		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
-		if task == nil {
-			continue
-		}
-		_, in, allowed := findingProvenanceInTask(task, f.TaskID)
-		if !allowed {
-			continue
-		}
-		if !in {
-			return nil // the finding belongs to this caller task
-		}
-		inherited = true
+	owned, inherited := s.findingCallerOwnership(ids, f.TaskID)
+	if owned {
+		return nil
 	}
 	if inherited {
 		if write {
@@ -183,25 +172,32 @@ func (s *Server) findingReportWritableByCaller(ctx context.Context, f *db.DBFind
 	if len(ids) == 0 {
 		return errors.New("update_finding_report requires a task context; manual chats cannot write a finding's report")
 	}
-	inherited := false
-	for _, id := range ids {
-		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
-		if task == nil {
-			continue
-		}
-		_, in, allowed := findingProvenanceInTask(task, f.TaskID)
-		if !allowed {
-			continue
-		}
-		if !in {
-			return nil // the finding belongs to this caller task
-		}
-		inherited = true
+	owned, inherited := s.findingCallerOwnership(ids, f.TaskID)
+	if owned {
+		return nil
 	}
 	if inherited {
 		return errors.New("findings inherited from another task are read-only; update the report in the source task")
 	}
 	return fmt.Errorf("the current task cannot update finding %d: it belongs to another task", f.ID)
+}
+
+func (s *Server) findingCallerOwnership(ids []int64, findingTaskID *int64) (owned, inherited bool) {
+	for _, id := range ids {
+		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
+		if task == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(task, findingTaskID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return true, false // the finding belongs to this caller task
+		}
+		inherited = true
+	}
+	return false, inherited
 }
 
 func (s *Server) toolBindFindingTraffic() actool.CoreTool {

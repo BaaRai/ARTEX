@@ -61,7 +61,7 @@ func browserMCPRowWithProxy(m *db.MCPServer, proxyURL string) *db.MCPServer {
 		return m
 	}
 	cp := *m
-	args := stripProxyArgs(decodeStrSlice(m.Args))
+	args := stripProxyArgs(jsonStrSlice(m.Args))
 	args = append(args, "--proxy-server", proxyURL)
 	cp.Args = encodeJSON(args)
 	return &cp
@@ -465,37 +465,32 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 		return nil, false, nil
 	}
 	if err := b.EnsureTask(ctx, scope, proxy, caCertPath, holder, taskID); err != nil {
-		if b.cfg.Headed {
-			// Explicit headed mode must not silently run the stock private
-			// headless browser when the shared display/browser is unavailable.
-			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
-			return nil, false, nil
-		}
-		if agent.SandboxRequired() {
-			// Required sandbox mode must not fall back to an unguarded browser
-			// when the task-proxied shared browser cannot be prepared.
-			logExecOnce("[browser] shared browser unavailable in sandbox mode, browser tools disabled: %v", err)
-			return nil, false, nil
-		}
-		logSharedBrowserFallback(err)
-		return m, false, nil
+		return sharedBrowserUnavailable(b, m, err)
 	}
 	endpoint, revoke, err := b.IssueMCPEndpoint(holder)
 	if err != nil {
-		if b.cfg.Headed {
-			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
-			return nil, false, nil
-		}
-		if agent.SandboxRequired() {
-			logExecOnce("[browser] shared browser unavailable in sandbox mode, browser tools disabled: %v", err)
-			return nil, false, nil
-		}
-		logSharedBrowserFallback(err)
-		return m, false, nil
+		return sharedBrowserUnavailable(b, m, err)
 	}
 	cp := *m
 	cp.Args = encodeJSON(sharedBrowserMCPArgs(args, endpoint))
 	return &cp, true, revoke
+}
+
+func sharedBrowserUnavailable(b *sharedBrowser, m *db.MCPServer, err error) (*db.MCPServer, bool, func()) {
+	if b.cfg.Headed {
+		// Explicit headed mode must not silently run the stock private
+		// headless browser when the shared display/browser is unavailable.
+		logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
+		return nil, false, nil
+	}
+	if agent.SandboxRequired() {
+		// Required sandbox mode must not fall back to an unguarded browser
+		// when the task-proxied shared browser cannot be prepared.
+		logExecOnce("[browser] shared browser unavailable in sandbox mode, browser tools disabled: %v", err)
+		return nil, false, nil
+	}
+	logSharedBrowserFallback(err)
+	return m, false, nil
 }
 
 // logSharedBrowserFallback logs a failed shared-browser start once per distinct

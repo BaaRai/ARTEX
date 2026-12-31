@@ -1122,7 +1122,7 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	proxy := proxyWithoutCredentials(m.ProxyAddr())
 	cert := m.ProxyCACert() // "" when capture off
 
-	args := stripProxyArgs(decodeStrSlice(srv.Args))
+	args := stripProxyArgs(jsonStrSlice(srv.Args))
 	env := decodeStrMap(srv.Env)
 	delete(env, "NODE_EXTRA_CA_CERTS")
 	if proxy != "" {
@@ -1183,14 +1183,6 @@ func stripProxyArgs(args []string) []string {
 			continue
 		}
 		out = append(out, a)
-	}
-	return out
-}
-
-func decodeStrSlice(raw json.RawMessage) []string {
-	var out []string
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &out)
 	}
 	return out
 }
@@ -2326,18 +2318,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	if err != nil || !won {
 		return won, err
 	}
-	m.mu.Lock()
-	if t := m.tasks[id]; t != nil {
-		t.updateLifecycle(func(state *taskLifecycleState) {
-			state.Status = status
-			if state.CompletedAt == 0 {
-				state.CompletedAt = time.Now().Unix()
-			}
-		})
-	}
-	m.mu.Unlock()
-	m.extractLessons(n)
-	m.notifyTerminal(id)
+	m.reflectTerminalStatus(id, n, status)
 	return true, nil
 }
 
@@ -2393,18 +2374,7 @@ func (m *Manager) CompleteTaskIfGoalsSettled(id string) (bool, error) {
 	if err != nil || !won {
 		return won, err
 	}
-	m.mu.Lock()
-	if t := m.tasks[id]; t != nil {
-		t.updateLifecycle(func(state *taskLifecycleState) {
-			state.Status = "done"
-			if state.CompletedAt == 0 {
-				state.CompletedAt = time.Now().Unix()
-			}
-		})
-	}
-	m.mu.Unlock()
-	m.extractLessons(n)
-	m.notifyTerminal(id)
+	m.reflectTerminalStatus(id, n, "done")
 	return true, nil
 }
 
@@ -2424,6 +2394,11 @@ func (m *Manager) SettleTaskTerminal(id string, met bool, endReason string) (str
 	if err != nil || !won {
 		return status, won, err
 	}
+	m.reflectTerminalStatus(id, n, status)
+	return status, true, nil
+}
+
+func (m *Manager) reflectTerminalStatus(id string, n int64, status string) {
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
@@ -2436,7 +2411,6 @@ func (m *Manager) SettleTaskTerminal(id string, met bool, endReason string) (str
 	m.mu.Unlock()
 	m.extractLessons(n)
 	m.notifyTerminal(id)
-	return status, true, nil
 }
 
 // extractLessons derives RSI candidate lessons from a task that just reached a
