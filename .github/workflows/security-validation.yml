@@ -1,0 +1,27 @@
+name: ARTEX Security Validation
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate build security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Bash syntax
+        run: |
+          bash -n build.hardened.sh
+          bash -n test_build_validation.sh
+
+      - name: Run security validation tests
+        run: bash test_build_validation.sh
