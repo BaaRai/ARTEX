@@ -1,6 +1,8 @@
 package wire
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -255,6 +257,7 @@ func TestBypassCandidateNeedsAnAnswerOfTheApplication(t *testing.T) {
 		{"Vercel body-only checkpoint with 200", answer{200, [2]string{}, `<html><head><title>Vercel Security Checkpoint</title></head><body>verifying</body></html>`}, false, true},
 		{"Vercel challenge script with 200", answer{200, [2]string{}, `<html><script src="/.well-known/vercel/security/request-challenge"></script></html>`}, false, true},
 		{"Vercel body-only checkpoint with 403", answer{403, [2]string{}, `<html><head><title>Vercel Security Checkpoint</title></head></html>`}, false, true},
+		{"Vercel gzip body-only checkpoint with 200", answer{200, [2]string{"Content-Encoding", "gzip"}, mustGzipString(t, `<html><head><title>Vercel Security Checkpoint</title></head><body>`+strings.Repeat("verifying browser ", 40)+`</body></html>`)}, false, true},
 		{"AWS WAF challenge", answer{202, [2]string{"X-Amzn-Waf-Action", "challenge"}, ""}, false, true},
 		{"AWS WAF CAPTCHA", answer{405, [2]string{"X-Amzn-Waf-Action", "captcha"}, aclAdminPage}, false, true},
 	} {
@@ -473,6 +476,14 @@ func TestBypassCandidateNormalizesDynamicBlockPages(t *testing.T) {
 			want:        true,
 		},
 		{
+			name:        "JSON numeric code 403 vs 200 stays distinct as a bypass candidate",
+			contentType: "application/json",
+			blockedBody: `{"code":403}`,
+			variantCode: http.StatusOK,
+			variantBody: `{"code":200}`,
+			want:        true,
+		},
+		{
 			name:        "empty blocked and empty 204 keep separate empty-body handling",
 			contentType: "text/plain",
 			blockedBody: "",
@@ -581,4 +592,17 @@ func TestBypassCandidateComparesRedirectLocationsAgainstBaseline(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mustGzipString(t *testing.T, s string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write([]byte(s)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
 }

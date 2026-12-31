@@ -2,11 +2,15 @@ package wire
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -19,6 +23,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
 )
@@ -1156,12 +1162,16 @@ func wafCrossed(req WAFDifferentialRequest, c WAFCompiledVariant, baseline, bloc
 	return true
 }
 
-var wafNonceValueRE = regexp.MustCompile(`(?i)(?:\bnonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)|"nonce"\s*:\s*"[^"]*")`)
+var (
+	wafNonceValueRE = regexp.MustCompile(`(?i)(?:\bnonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)|"nonce"\s*:\s*"[^"]*")`)
+	wafISO8601RE    = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?\b`)
+)
 
 // wafSameBlockBody reports whether res carries the same non-empty block page as
 // blocked after normalizing per-request dynamic values such as request IDs,
-// timestamps, UUIDs, hex trace tokens, and CSP nonces. Empty bodies stay
-// excluded so status and redirect checks handle them separately.
+// timestamps, UUIDs, hex trace tokens, and CSP nonces, while preserving semantic
+// numeric fields like response status or error codes. Empty bodies stay excluded
+// so status and redirect checks handle them separately.
 func wafSameBlockBody(res, blocked RawHTTPResult) bool {
 	body := bytes.TrimSpace(wireBodyForShape(res))
 	blockedBody := bytes.TrimSpace(wireBodyForShape(blocked))
@@ -1175,11 +1185,23 @@ func wafSameBlockBody(res, blocked RawHTTPResult) bool {
 	return fp != "" && fp == wafBlockedBodyFingerprint(blockedBody)
 }
 
+func wafIsDynamicBlockLabel(lower string) bool {
+	switch lower {
+	case "id", "request", "req", "requestid", "reqid", "trace", "traceid", "ray", "rayid",
+		"incident", "ref", "reference", "correlation", "correlationid", "event", "eventid",
+		"timestamp", "time", "ts", "epoch", "nonce", "token", "serial", "seq", "attempt":
+		return true
+	}
+	return false
+}
+
 func wafBlockedBodyFingerprint(body []byte) string {
-	normalized := wafNonceValueRE.ReplaceAll(body, []byte("nonce=0"))
+	normalized := wafNonceValueRE.ReplaceAll(body, []byte("nonce=00000000"))
+	normalized = wafISO8601RE.ReplaceAll(normalized, []byte("00000000"))
 	var tokens []string
 	hasStatic := false
 	prevWasNonce := false
+	prevDynamicLabel := false
 	push := func(tok string, dynamic bool) {
 		if dynamic {
 			prevWasNonce = false
@@ -1190,6 +1212,7 @@ func wafBlockedBodyFingerprint(body []byte) string {
 		}
 		hasStatic = true
 		prevWasNonce = tok == "nonce"
+		prevDynamicLabel = wafIsDynamicBlockLabel(tok)
 		tokens = append(tokens, tok)
 	}
 	emitWord := func(raw string) {
@@ -1205,7 +1228,7 @@ func wafBlockedBodyFingerprint(body []byte) string {
 			push(lower, false)
 			return
 		}
-		if wafIsDynamicBlockToken(raw) {
+		if wafIsDynamicBlockToken(raw, prevDynamicLabel) {
 			push("", true)
 			return
 		}
@@ -1276,20 +1299,37 @@ func wafIsHexOrDigitDash(s string) bool {
 	return hexCount > 0 && (hasDigit || hexCount >= 16)
 }
 
-func wafIsDynamicBlockToken(s string) bool {
+func wafIsDynamicBlockToken(s string, afterDynamicLabel bool) bool {
 	if len(s) > 24 {
 		return true
 	}
+	allDigits := len(s) > 0
 	allHex := len(s) >= 16
+	hasDigit := false
+	hasLetter := false
 	for _, r := range s {
 		if stdunicode.IsDigit(r) {
-			return true
+			hasDigit = true
+		} else {
+			allDigits = false
+			if stdunicode.IsLetter(r) {
+				hasLetter = true
+			}
 		}
-		if allHex && !((r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+		if allHex && !((r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') || (r >= '0' && r <= '9')) {
 			allHex = false
 		}
 	}
-	return allHex
+	if allHex {
+		return true
+	}
+	if allDigits {
+		return afterDynamicLabel || len(s) >= 6
+	}
+	if hasDigit && hasLetter {
+		return afterDynamicLabel || len(s) >= 6
+	}
+	return false
 }
 
 func wafResolvedLocation(reqURL string, res RawHTTPResult) (string, bool) {
@@ -1327,6 +1367,88 @@ func wafResolvedLocation(reqURL string, res RawHTTPResult) (string, bool) {
 	return to.String(), true
 }
 
+// wafBodyForCheckpoint returns a bounded, content-decoded view of the response
+// body for checkpoint/Turnstile detection without modifying r.Body.
+func wafBodyForCheckpoint(r RawHTTPResult) []byte {
+	body := wireBodyForShape(r)
+	if len(body) == 0 {
+		return body
+	}
+	var encodings []string
+	for _, h := range r.Headers {
+		if !strings.EqualFold(strings.TrimSpace(h.Name), "Content-Encoding") {
+			continue
+		}
+		for _, tok := range strings.Split(h.Value, ",") {
+			if enc := strings.ToLower(strings.TrimSpace(tok)); enc != "" && enc != "identity" {
+				encodings = append(encodings, enc)
+			}
+		}
+	}
+	if len(encodings) == 0 {
+		return body
+	}
+	out := body
+	for i := len(encodings) - 1; i >= 0; i-- {
+		decoded, ok := wafDecodeBounded(out, encodings[i], maxShapeBodyBytes)
+		if !ok {
+			return out
+		}
+		out = decoded
+	}
+	return out
+}
+
+func wafDecodeBounded(data []byte, encoding string, limit int) ([]byte, bool) {
+	switch encoding {
+	case "gzip", "x-gzip":
+		gr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, false
+		}
+		defer gr.Close()
+		out, err := io.ReadAll(io.LimitReader(gr, int64(limit)))
+		if err != nil && len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	case "deflate":
+		if zr, err := zlib.NewReader(bytes.NewReader(data)); err == nil {
+			out, rerr := io.ReadAll(io.LimitReader(zr, int64(limit)))
+			_ = zr.Close()
+			if rerr == nil || len(out) > 0 {
+				return out, true
+			}
+		}
+		fr := flate.NewReader(bytes.NewReader(data))
+		defer fr.Close()
+		out, err := io.ReadAll(io.LimitReader(fr, int64(limit)))
+		if err != nil && len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	case "br":
+		out, err := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(data)), int64(limit)))
+		if err != nil && len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	case "zstd":
+		dec, err := zstd.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, false
+		}
+		defer dec.Close()
+		out, err := io.ReadAll(io.LimitReader(dec, int64(limit)))
+		if err != nil && len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
 // wafBotCheckpoint reports a bot check that answered instead of the application.
 // Both mitigation headers and explicit checkpoint body markers count under any
 // status: AWS WAF sends a challenge with 202 and a CAPTCHA with 405, and a
@@ -1336,7 +1458,7 @@ func wafBotCheckpoint(r RawHTTPResult) (egress.BotCheckpoint, bool) {
 	for _, x := range r.Headers {
 		h.Add(strings.TrimSpace(x.Name), x.Value)
 	}
-	if c, ok := egress.DetectBotCheckpoint(http.StatusForbidden, h, string(wireBodyForShape(r))); ok {
+	if c, ok := egress.DetectBotCheckpoint(http.StatusForbidden, h, string(wafBodyForCheckpoint(r))); ok {
 		return c, true
 	}
 	if strings.EqualFold(strings.TrimSpace(h.Get("X-Amzn-Waf-Action")), "captcha") {
@@ -1347,7 +1469,7 @@ func wafBotCheckpoint(r RawHTTPResult) (egress.BotCheckpoint, bool) {
 
 // wafTurnstile reports a page that holds a Cloudflare Turnstile check.
 func wafTurnstile(r RawHTTPResult) bool {
-	body := wireBodyForShape(r)
+	body := wafBodyForCheckpoint(r)
 	for _, mark := range []string{"challenges.cloudflare.com/turnstile", "cf-turnstile", "_cf_chl_opt"} {
 		if bytes.Contains(body, []byte(mark)) {
 			return true
