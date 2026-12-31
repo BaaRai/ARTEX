@@ -431,3 +431,40 @@ func TestContentTypesFromBlockPrefersLowercase(t *testing.T) {
 		t.Errorf("empty block gave (%q, %q)", exact, folded)
 	}
 }
+
+// A plain body whose header says chunked must keep its text: RecordExternal
+// accepts that combination and stores the body unchanged. Dechunking it would
+// erase everything, which is worse than indexing the framing.
+func TestReindexBodyTextKeepsUnframedBodiesWithChunkedHeader(t *testing.T) {
+	body := `<html><body><p>visibleNeedle importante</p></body></html>`
+	head := "HTTP/1.1 200 OK\nContent-Type: text/html\nTransfer-Encoding: chunked\n"
+	got := reindexBodyText([]byte(body), head)
+	if !strings.Contains(got, "visibleNeedle") {
+		t.Errorf("an unframed body with a chunked header lost its text: %q", got)
+	}
+}
+
+func TestHasChunkFraming(t *testing.T) {
+	framed := []string{
+		"32\r\ncontenido\r\n0\r\n\r\n",
+		"a\ncontenido\n0\n\n",
+		"1f;ext=1\r\nx\r\n0\r\n\r\n",
+	}
+	for _, s := range framed {
+		if !hasChunkFraming([]byte(s)) {
+			t.Errorf("hasChunkFraming(%q) = false, want true", s)
+		}
+	}
+	unframed := []string{
+		`<html><body><p>texto</p></body></html>`,
+		`{"json":"value"}`,
+		"",
+		"0\r\n\r\n",
+		"sin-saltos-de-linea",
+	}
+	for _, s := range unframed {
+		if hasChunkFraming([]byte(s)) {
+			t.Errorf("hasChunkFraming(%q) = true, want false", s)
+		}
+	}
+}

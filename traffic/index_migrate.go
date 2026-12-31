@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -248,7 +249,12 @@ func reindexBodyText(body []byte, head string) string {
 	// before indexing (wireBodyView). Without this, the rebuild would index
 	// chunk-size lines and every response recorded over Transfer-Encoding:
 	// chunked would lose its text.
-	if wireChunked(header) {
+	//
+	// The header alone does not prove the bytes are framed: RecordExternal
+	// accepts a plain body with a chunked header and stores it unchanged.
+	// Dechunking that would erase its text, so only a body whose first line is a
+	// valid chunk size is treated as framed; anything else is left as it is.
+	if wireChunked(header) && hasChunkFraming(body) {
 		body = wireBodyView(header, body)
 	}
 	// A captured body may be gzip, deflate, br or zstd. Decode first: the
@@ -264,6 +270,37 @@ func reindexBodyText(body []byte, head string) string {
 		return ""
 	}
 	return clipToMaxIndexBody(indexTextFor(body, ct))
+}
+
+// hasChunkFraming reports whether body starts with a valid chunk-size line,
+// which is what distinguishes a framed body from a plain one whose header
+// happens to say chunked. A framed body always begins with hex digits and a
+// line break; a plain body begins with its own content.
+func hasChunkFraming(body []byte) bool {
+	nl := bytes.IndexByte(body, '\n')
+	if nl <= 0 {
+		return false
+	}
+	line := body[:nl]
+	if len(line) > 0 && line[len(line)-1] == '\r' {
+		line = line[:len(line)-1]
+	}
+	if semi := bytes.IndexByte(line, ';'); semi >= 0 {
+		line = line[:semi]
+	}
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 || len(line) > 16 {
+		return false
+	}
+	for _, c := range line {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	// "0" is the terminating chunk: a body that starts with it has no content.
+	return string(line) != "0"
 }
 
 // headerFromBlock rebuilds an http.Header from a stored header block. Only the
