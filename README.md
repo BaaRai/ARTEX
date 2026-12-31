@@ -20,7 +20,7 @@ assets and captured HTTP traffic that prove it.
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 
-[Quick start](#quick-start) · [Capabilities](#what-artex-does) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Documentation](#documentation) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [Capabilities](#what-artex-does) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Documentation](#documentation) · [Security](SECURITY.md) · [iOS client](ios/)
 
 [![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
