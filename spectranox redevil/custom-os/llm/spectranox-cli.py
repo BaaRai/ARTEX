@@ -12986,6 +12986,20 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
             log_ok("WEBSCAN", f"Full scan written as JSON to {args.ws_json}")
         except OSError:
             log_warn("WEBSCAN", "That JSON path could not be written.")
+    if getattr(args, "ws_compare", None):
+        try:
+            old_doc = Path(args.ws_compare).read_text(encoding="utf-8", errors="replace")
+            this_doc = ws.export_report_json(profile, report)
+            diff = ws.diff_scans(old_doc, this_doc)
+            (case.case_dir / "comparison.md").write_text(ws.render_diff_md(diff), encoding="utf-8", newline="\n")
+            c = diff["counts"]
+            log_ok("WEBSCAN", f"Compared with the earlier scan: {c['fixed']} fixed, {c['new']} new, "
+                              f"{c['persisting']} still open; endpoints {c['endpoints_added']} added / "
+                              f"{c['endpoints_removed']} removed.")
+        except OSError:
+            log_warn("WEBSCAN", "The earlier scan file could not be read; the comparison was skipped.")
+        except Exception:
+            log_warn("WEBSCAN", "The earlier scan file was not in a form that could be compared; it was skipped.")
 
     mirror = None
     if getattr(args, "ws_mirror", False):
@@ -13110,6 +13124,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                       help="Write every finding to this file as SARIF 2.1.0 (for CI / code scanning)")
     p_ws.add_argument("--json", dest="ws_json", default=None,
                       help="Write the whole scan (profile + findings) to this JSON file")
+    p_ws.add_argument("--compare", dest="ws_compare", default=None,
+                      help="Path to an earlier scan's JSON (from --json); show what is fixed, new and still open")
 
     p_apps = sub.add_parser("apps", help="List installed OS & security applications")
     _add_common_flags(p_apps, is_sub=True)

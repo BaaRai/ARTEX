@@ -971,6 +971,46 @@ def test_collect_all_findings_sorted_most_severe_first():
     assert [f["severity"] for f in allf] == ["critical", "low"]
 
 
+# --- scan diff (patch-and-reverify) ----------------------------------------
+
+def _F(title, sev, tool="t", owasp="A05"):
+    return dict(ws.new_finding(title=title, severity=sev, tool=tool, target="x", owasp=owasp), evidence_id="E")
+
+
+def test_diff_scans_fixed_new_persisting():
+    old = {"target": "site.test", "findings": [
+        _F("Missing HSTS", "low"), _F("Reflected XSS", "high", "nuclei", "A03"),
+        _F("Directory listing is open: /files/", "low", "endpoint-probe")],
+        "categories": {"endpoints": {"data": {"api_paths": ["/api/old.php", "/api/keep.php"]}}}}
+    new = {"target": "site.test", "findings": [
+        _F("Reflected XSS", "high", "nuclei", "A03"), _F("New open redirect", "medium", "nuclei", "A01")],
+        "categories": {"endpoints": {"data": {"api_paths": ["/api/keep.php", "/api/new.php"]}}}}
+    d = ws.diff_scans(json.dumps(old), new)  # mixed JSON text + dict input
+    assert d["counts"] == {"fixed": 2, "new": 1, "persisting": 1,
+                           "fixed_by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 2, "info": 0},
+                           "new_by_severity": {"critical": 0, "high": 0, "medium": 1, "low": 0, "info": 0},
+                           "endpoints_added": 1, "endpoints_removed": 1}
+    assert {f["title"] for f in d["fixed"]} == {"Missing HSTS", "Directory listing is open: /files/"}
+    assert [f["title"] for f in d["new"]] == ["New open redirect"]
+    assert [f["title"] for f in d["persisting"]] == ["Reflected XSS"]
+    assert d["endpoints_added"] == ["GET /api/new.php"]
+    assert d["endpoints_removed"] == ["GET /api/old.php"]
+
+
+def test_diff_scans_identity_ignores_evidence_id():
+    a = {"findings": [dict(_F("Same bug", "high"), evidence_id="EVID-0001")]}
+    b = {"findings": [dict(_F("Same bug", "high"), evidence_id="EVID-9999")]}
+    d = ws.diff_scans(a, b)
+    assert d["counts"]["persisting"] == 1 and d["counts"]["fixed"] == 0 and d["counts"]["new"] == 0
+
+
+def test_render_diff_md_and_bad_input():
+    d = ws.diff_scans("nonsense", {})
+    assert d["counts"]["fixed"] == 0 and d["counts"]["new"] == 0
+    md = ws.render_diff_md(ws.diff_scans({"findings": [_F("X", "high")]}, {"findings": []}))
+    assert "Fixed:" in md and "[high] X" in md
+
+
 def test_summarize_payload_fields_json_and_form():
     j = ws._summarize_payload_fields('{"a":1,"password":"x"}', "application/json")
     assert j["kind"] == "json" and j["field_count"] == 2

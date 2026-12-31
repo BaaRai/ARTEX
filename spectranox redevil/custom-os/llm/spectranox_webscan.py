@@ -2965,6 +2965,82 @@ def export_report_json(profile: dict[str, Any], report: dict[str, Any] | None = 
     return json.dumps(doc, indent=2, ensure_ascii=False, default=str)
 
 
+def _finding_key(f: dict[str, Any]) -> tuple[str, str, str]:
+    """A stable identity for the same finding across two scans: tool, OWASP and title, ignoring
+    the evidence id and volatile observed text (which change every run)."""
+    return (str(f.get("tool", "")), str(f.get("owasp", "")),
+            re.sub(r"\s+", " ", str(f.get("title", ""))).strip().lower())
+
+
+def diff_scans(old: Any, new: Any) -> dict[str, Any]:
+    """Compare two scans (export_report_json documents, as dicts or JSON text) so a patch can be
+    checked: which findings are FIXED (were there, now gone), which are NEW, which PERSIST, and how
+    the endpoint surface changed. Identity ignores evidence ids, so the same weakness matches across
+    runs. Reads only; invents nothing."""
+    od = _as_json(old) if not isinstance(old, dict) else old
+    nd = _as_json(new) if not isinstance(new, dict) else new
+    od = od if isinstance(od, dict) else {}
+    nd = nd if isinstance(nd, dict) else {}
+    old_f = {_finding_key(f): f for f in od.get("findings", []) if isinstance(f, dict)}
+    new_f = {_finding_key(f): f for f in nd.get("findings", []) if isinstance(f, dict)}
+
+    fixed = [old_f[k] for k in old_f if k not in new_f]
+    appeared = [new_f[k] for k in new_f if k not in old_f]
+    persisting = [new_f[k] for k in new_f if k in old_f]
+
+    def _eps(doc: dict[str, Any]) -> set[str]:
+        cats = doc.get("categories", {}) or {}
+        tr = (cats.get("traffic", {}) or {}).get("data", {}) or {}
+        ep = (cats.get("endpoints", {}) or {}).get("data", {}) or {}
+        out = set()
+        for e in tr.get("endpoints", []) or []:
+            out.add(f"{e.get('method', 'GET')} {e.get('path', '')}")
+        for p in (ep.get("api_paths", []) or []):
+            out.add(f"GET {str(p).split('?')[0]}")
+        return out
+
+    old_eps, new_eps = _eps(od), _eps(nd)
+
+    def _by_sev(items: Sequence[dict[str, Any]]) -> dict[str, int]:
+        c = {k: 0 for k in ("critical", "high", "medium", "low", "info")}
+        for f in items:
+            c[f.get("severity", "info")] = c.get(f.get("severity", "info"), 0) + 1
+        return c
+
+    return {
+        "old_target": od.get("target", ""), "new_target": nd.get("target", ""),
+        "fixed": fixed, "new": appeared, "persisting": persisting,
+        "endpoints_added": sorted(new_eps - old_eps),
+        "endpoints_removed": sorted(old_eps - new_eps),
+        "counts": {
+            "fixed": len(fixed), "new": len(appeared), "persisting": len(persisting),
+            "fixed_by_severity": _by_sev(fixed), "new_by_severity": _by_sev(appeared),
+            "endpoints_added": len(new_eps - old_eps), "endpoints_removed": len(old_eps - new_eps),
+        },
+    }
+
+
+def render_diff_md(diff: dict[str, Any]) -> str:
+    """A short plain-words summary of a scan-to-scan diff for the person reading it."""
+    c = diff["counts"]
+    lines = [f"# Scan comparison — {diff.get('new_target', '')}", "",
+             f"- **Fixed:** {c['fixed']} finding(s) are gone since the earlier scan.",
+             f"- **New:** {c['new']} finding(s) appeared.",
+             f"- **Still open:** {c['persisting']} finding(s) remain.",
+             f"- **Endpoints:** {c['endpoints_added']} added, {c['endpoints_removed']} removed.", ""]
+    if diff["new"]:
+        lines.append("## New findings")
+        for f in sorted(diff["new"], key=lambda x: -severity_rank(x.get("severity", ""))):
+            lines.append(f"- [{f.get('severity')}] {f.get('title')}")
+        lines.append("")
+    if diff["fixed"]:
+        lines.append("## Fixed (no longer seen)")
+        for f in sorted(diff["fixed"], key=lambda x: -severity_rank(x.get("severity", ""))):
+            lines.append(f"- [{f.get('severity')}] {f.get('title')}")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def render_report_html(profile: dict[str, Any], report: dict[str, Any] | None = None) -> str:
     """One self-contained HTML page for the whole scan: critical-info categories and every
     finding with its severity and evidence id. No external resources, so it is safe to open."""
