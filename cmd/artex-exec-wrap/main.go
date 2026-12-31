@@ -553,85 +553,113 @@ func collectTrackedExecTargets(
 ) (wrappers []int, descendants []int) {
 	byPID := make(map[int]procInfo, len(procs))
 	children := make(map[int][]int, len(procs))
-	var otherWrappers []int
 	for _, p := range procs {
 		byPID[p.pid] = p
 		children[p.ppid] = append(children[p.ppid], p.pid)
-		if id, ok := execIDFromCmdline(p.cmdline); ok && id != execID {
-			otherWrappers = append(otherWrappers, p.pid)
-		}
 	}
 
-	// Build the set of PIDs and PGIDs belonging to other --exec-id trees so
-	// PGID matching and signaling cannot spill into sibling supervised commands.
-	otherTree := make(map[int]bool, len(otherWrappers))
-	otherQueue := append([]int(nil), otherWrappers...)
-	for _, pid := range otherWrappers {
-		otherTree[pid] = true
-	}
-	for len(otherQueue) > 0 {
-		cur := otherQueue[0]
-		otherQueue = otherQueue[1:]
-		for _, child := range children[cur] {
-			if !otherTree[child] {
-				otherTree[child] = true
-				otherQueue = append(otherQueue, child)
-			}
-		}
-	}
-	for pid := range otherTree {
-		if p, ok := byPID[pid]; ok && p.pgid > 1 {
-			delete(seenPGIDs, p.pgid)
-		}
-	}
-
+	// Step 1: Determine target ancestry first (target wrappers, previously
+	// tracked descendants by pid+startTime, and their transitive children) so
+	// a descendant that carries another --exec-id argument cannot be treated
+	// as a sibling execution root or strip its own tracked process group.
 	seenWrapper := make(map[int]bool)
-	seenDesc := make(map[int]bool)
-	var queue []int
+	targetTree := make(map[int]bool)
+	var targetQueue []int
 
 	for _, p := range procs {
 		if hasExecIDFlag(p.cmdline, execID) {
 			wrappers = append(wrappers, p.pid)
 			seenWrapper[p.pid] = true
+			targetTree[p.pid] = true
 			if p.pgid > 1 {
 				wrapperPGIDs[p.pgid] = true
 			}
-			queue = append(queue, p.pid)
+			targetQueue = append(targetQueue, p.pid)
 		}
 	}
-
-	addDesc := func(p procInfo) {
-		if seenWrapper[p.pid] || seenDesc[p.pid] || otherTree[p.pid] {
-			return
-		}
-		seenDesc[p.pid] = true
-		descendants = append(descendants, p.pid)
-		tracked[procKey{pid: p.pid, startTime: p.startTime}] = true
-		if p.pgid > 1 && p.pgid != selfPGID && !wrapperPGIDs[p.pgid] {
-			seenPGIDs[p.pgid] = true
-		}
-		queue = append(queue, p.pid)
-	}
-
-	// Re-attach surviving descendants that were reparented after their parent
-	// or wrapper exited, plus any live processes still in tracked process groups.
 	for _, p := range procs {
-		if seenWrapper[p.pid] || otherTree[p.pid] {
+		if targetTree[p.pid] {
 			continue
 		}
-		if tracked[procKey{pid: p.pid, startTime: p.startTime}] ||
-			(p.pgid > 1 && seenPGIDs[p.pgid] && !wrapperPGIDs[p.pgid]) {
-			addDesc(p)
+		if tracked[procKey{pid: p.pid, startTime: p.startTime}] {
+			targetTree[p.pid] = true
+			targetQueue = append(targetQueue, p.pid)
+		}
+	}
+	for len(targetQueue) > 0 {
+		cur := targetQueue[0]
+		targetQueue = targetQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] {
+				targetTree[child] = true
+				targetQueue = append(targetQueue, child)
+			}
 		}
 	}
 
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, childPID := range children[cur] {
-			if child, ok := byPID[childPID]; ok {
-				addDesc(child)
+	// Step 2: Build the set of PIDs and PGIDs belonging to true sibling
+	// --exec-id trees outside the target ancestry so PGID matching and
+	// signaling cannot spill into sibling supervised commands.
+	otherTree := make(map[int]bool)
+	var otherQueue []int
+	for _, p := range procs {
+		if targetTree[p.pid] {
+			continue
+		}
+		if id, ok := execIDFromCmdline(p.cmdline); ok && id != execID {
+			otherTree[p.pid] = true
+			otherQueue = append(otherQueue, p.pid)
+		}
+	}
+	for len(otherQueue) > 0 {
+		cur := otherQueue[0]
+		otherQueue = otherQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] && !otherTree[child] {
+				otherTree[child] = true
+				otherQueue = append(otherQueue, child)
 			}
+		}
+	}
+	otherPGIDs := make(map[int]bool)
+	for pid := range otherTree {
+		if p, ok := byPID[pid]; ok && p.pgid > 1 {
+			otherPGIDs[p.pgid] = true
+			delete(seenPGIDs, p.pgid)
+		}
+	}
+
+	// Step 3: Re-attach any remaining live processes in tracked process groups
+	// (outside true sibling trees) and walk their descendants.
+	var pgidQueue []int
+	for _, p := range procs {
+		if targetTree[p.pid] || otherTree[p.pid] {
+			continue
+		}
+		if p.pgid > 1 && seenPGIDs[p.pgid] && !wrapperPGIDs[p.pgid] {
+			targetTree[p.pid] = true
+			pgidQueue = append(pgidQueue, p.pid)
+		}
+	}
+	for len(pgidQueue) > 0 {
+		cur := pgidQueue[0]
+		pgidQueue = pgidQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] && !otherTree[child] {
+				targetTree[child] = true
+				pgidQueue = append(pgidQueue, child)
+			}
+		}
+	}
+
+	for _, p := range procs {
+		if !targetTree[p.pid] || seenWrapper[p.pid] {
+			continue
+		}
+		descendants = append(descendants, p.pid)
+		tracked[procKey{pid: p.pid, startTime: p.startTime}] = true
+		if p.pgid > 1 && p.pgid != selfPGID && !wrapperPGIDs[p.pgid] && !otherPGIDs[p.pgid] {
+			seenPGIDs[p.pgid] = true
 		}
 	}
 	return wrappers, descendants
@@ -652,21 +680,16 @@ func killExec(procDir, execID string, targetUID int) error {
 		if err != nil {
 			return nil, nil, err
 		}
-		// Seed wrapperPGIDs from syscall.Getpgid as fallback when /proc/<pid>/stat
-		// was unavailable.
-		for _, p := range procs {
-			if hasExecIDFlag(p.cmdline, execID) && p.pgid == 0 {
-				if pgid, err := syscall.Getpgid(p.pid); err == nil && pgid > 1 {
-					wrapperPGIDs[pgid] = true
+		// Fill missing PGIDs from syscall.Getpgid as fallback when /proc/<pid>/stat
+		// was unavailable so wrapper, target, and sibling PGIDs stay consistent.
+		for i := range procs {
+			if procs[i].pgid <= 0 {
+				if pgid, err := syscall.Getpgid(procs[i].pid); err == nil && pgid > 1 {
+					procs[i].pgid = pgid
 				}
 			}
 		}
 		w, d := collectTrackedExecTargets(procs, execID, selfPGID, tracked, wrapperPGIDs, seenPGIDs)
-		for _, pid := range d {
-			if pgid, err := syscall.Getpgid(pid); err == nil && pgid > 1 && pgid != selfPGID && !wrapperPGIDs[pgid] {
-				seenPGIDs[pgid] = true
-			}
-		}
 		return w, d, nil
 	}
 
