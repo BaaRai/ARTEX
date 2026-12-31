@@ -832,7 +832,8 @@ class ThePageNeverStartsAProcess(unittest.TestCase):
 # =============================================================================
 class Icons(unittest.TestCase):
     def test_the_icons_the_window_can_draw(self):
-        self.assertEqual(set(app.DRAWN_ICONS), OLD_ICONS | NEW_ICONS | EXCEL_ICONS | CHAT_ICONS)
+        # 'clock' came with the Date and time page (llm/test_settings_time_zone.py)
+        self.assertEqual(set(app.DRAWN_ICONS), OLD_ICONS | NEW_ICONS | EXCEL_ICONS | CHAT_ICONS | {"clock"})
         self.assertEqual(len(NEW_ICONS), 15)
 
     def test_every_icon_of_the_page_is_known_and_has_a_fallback_the_window_always_had(self):

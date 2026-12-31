@@ -3263,6 +3263,10 @@ class Shell:
         return True
 
     def tick(self):
+        try:
+            time.tzset()        # a time zone changed in Settings shows on the clock at once
+        except Exception:
+            pass
         minute = time.localtime().tm_min
         if minute != self._minute:
             self._minute = minute

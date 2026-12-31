@@ -121,6 +121,70 @@ EOF
 chmod 0644 "${ROOT}/usr/share/applications/spectranox-settings.desktop"
 INSTALLED+=("${ROOT}/usr/share/applications/spectranox-settings.desktop")
 
+# --- Date and time page: the person at the screen may change the time zone ---- #
+# (only that one action of the clock service; see the rule file)
+need "$LB_DIR/security/polkit/49-spectranox-timezone.rules"
+# (the folder comes with the system, readable by its permission service: left as it is)
+[[ -d "${ROOT}/etc/polkit-1/rules.d" ]] || install -d -m 0755 "${ROOT}/etc/polkit-1/rules.d"
+strip_cr "$LB_DIR/security/polkit/49-spectranox-timezone.rules" > "${ROOT}/etc/polkit-1/rules.d/49-spectranox-timezone.rules"
+chmod 0644 "${ROOT}/etc/polkit-1/rules.d/49-spectranox-timezone.rules"
+INSTALLED+=("${ROOT}/etc/polkit-1/rules.d/49-spectranox-timezone.rules")
+
+# The clock service changes /etc/localtime only. Some programs read the older name file
+# /etc/timezone instead, and a few stop with an error when the two disagree. So when the
+# clock file changes, and once at every start, the name file (if the system has one) is
+# written again from it.
+cat > "$LIB/timezone-name" <<'EOF'
+#!/bin/sh
+# Spectranox: keep /etc/timezone saying the same as /etc/localtime. Run by root's service.
+[ -f /etc/timezone ] || exit 0
+zone=$(readlink -f /etc/localtime 2>/dev/null) || exit 0
+case "$zone" in
+  /usr/share/zoneinfo/posix/*) zone=${zone#/usr/share/zoneinfo/posix/} ;;
+  /usr/share/zoneinfo/right/*) zone=${zone#/usr/share/zoneinfo/right/} ;;
+  /usr/share/zoneinfo/*)       zone=${zone#/usr/share/zoneinfo/} ;;
+  *) exit 0 ;;
+esac
+[ -n "$zone" ] || exit 0
+if [ "$(cat /etc/timezone 2>/dev/null)" = "$zone" ]; then
+  # every program may read the name (one machine image had it readable by root only)
+  [ "$(stat -c %a /etc/timezone 2>/dev/null)" = 644 ] || chmod 0644 /etc/timezone
+  exit 0
+fi
+tmp=$(mktemp /etc/timezone.XXXXXX) || exit 0
+printf '%s\n' "$zone" > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" /etc/timezone || rm -f "$tmp"
+EOF
+chmod 0755 "$LIB/timezone-name"
+INSTALLED+=("$LIB/timezone-name")
+cat > "$SYSD/spectranox-timezone-name.path" <<'EOF'
+[Unit]
+Description=Spectranox: the time zone was changed
+
+[Path]
+# The folder, not the file: the clock file is a link that is swapped for a new one, and a
+# watch on the link itself does not see that (tried on a real start). The helper does
+# nothing when the two already agree.
+PathChanged=/etc
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > "$SYSD/spectranox-timezone-name.service" <<'EOF'
+[Unit]
+Description=Spectranox: keep the time zone's name file in step with the clock
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/spectranox/timezone-name
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 "$SYSD/spectranox-timezone-name.path" "$SYSD/spectranox-timezone-name.service"
+ln -sf ../spectranox-timezone-name.path "$SYSD/multi-user.target.wants/spectranox-timezone-name.path"
+ln -sf ../spectranox-timezone-name.service "$SYSD/multi-user.target.wants/spectranox-timezone-name.service"
+INSTALLED+=("$SYSD/spectranox-timezone-name.path" "$SYSD/spectranox-timezone-name.service")
+
 cat > "${ROOT}/etc/xdg/autostart/spectranox-notifier.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application

@@ -1,0 +1,8 @@
+// Spectranox: the person sitting at this computer may change the clock's time zone from
+// Settings (Date and time) without a password. Only the time zone: setting the time itself,
+// and every other system change, still asks for the password. Not for remote sessions.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.timedate1.set-timezone" && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

@@ -171,6 +171,12 @@ usr/local/share/spectranox-activation/background.png
 usr/local/share/spectranox-activation/shield.png
 usr/local/share/spectranox-activation/wordmark.png
 usr/share/applications/spectranox-settings.desktop
+etc/polkit-1/rules.d/49-spectranox-timezone.rules
+usr/local/lib/spectranox/timezone-name
+etc/systemd/system/spectranox-timezone-name.path
+etc/systemd/system/spectranox-timezone-name.service
+etc/systemd/system/multi-user.target.wants/spectranox-timezone-name.path
+etc/systemd/system/multi-user.target.wants/spectranox-timezone-name.service
 FILES
   fi
 }

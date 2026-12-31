@@ -1301,11 +1301,12 @@ PAGES = (("ai", "AI", "ai"), ("remote", "Remote control", "globe"),
          ("privacy", "Privacy", "shield"),
          ("feedback", "Feedback", "chat"),
          ("cover", "Cover", "wall"),
-         ("protocols", "Emergency protocols", "warning"), ("about", "About", "info"))
+         ("protocols", "Emergency protocols", "warning"),
+         ("time", "Date and time", "clock"), ("about", "About", "info"))
 PAGE_IDS = tuple(p[0] for p in PAGES)
 PAGE_GROUP = {"ai": 0, "remote": 0, "license": 1, "plans": 1, "credits": 1, "updates": 1, "notices": 1,
               "targets": 2, "privacy": 2, "feedback": 2,
-              "cover": 3, "protocols": 3, "about": 4}
+              "cover": 3, "protocols": 3, "time": 4, "about": 4}
 # Plans is now a page of its own; "--page plans" opens it. No page name stands in for another.
 PAGE_ALIASES = {}
 # The widest a page's column gets, in design px. The Plans page shows the three plans side by
@@ -3692,6 +3693,220 @@ def error_message(exc, op="", snap=None, provider=None, field=""):
 # Backends
 # =============================================================================
 
+# ---------------------------------------------------------------------------- date and time
+# The time zone of the clock. The list comes from the system's own table of time zones, so it
+# grows with every update of that table. The change itself is made by the system's own clock
+# service (timedatectl); a rule installed with this window lets the person at the screen do
+# that without a password. Nothing is asked from the internet: the place is chosen by hand.
+ZONE_DIR = "/usr/share/zoneinfo"
+ZONE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$")
+ZONE_WORLD = "Etc/UTC"
+ZONE_WORLD_LABEL = "World time (UTC)"
+TIME_PAGE_DESC = "The time zone the clock of this computer follows."
+TIME_SEARCH_HINT = "Type a country or a city"
+TIME_BUTTON = "Use this time zone"
+TIME_BUSY = "Changing the time zone"
+TIME_FAILED = "The time zone could not be changed. The clock is as it was."
+TIME_NO_LIST = "The list of time zones could not be read on this computer."
+TIME_LIVE_NOTE = ("This system was started without being installed, so the choice lasts until the "
+                  "computer is switched off.")
+TIME_CHANGE_SECONDS = 20
+
+
+def zone_place(zone):
+    """The place a zone is named after: 'America/Argentina/Buenos_Aires' -> 'Buenos Aires'."""
+    return str(zone or "").rsplit("/", 1)[-1].replace("_", " ")
+
+
+def zone_offset_text(zone, now=None):
+    """'UTC+5:30', 'UTC-3' or 'UTC' for *zone* at *now*; '' when the zone is not known here."""
+    try:
+        from zoneinfo import ZoneInfo
+        moment = now if now is not None else datetime.now(timezone.utc)
+        off = moment.astimezone(ZoneInfo(str(zone))).utcoffset()
+    except Exception:
+        return ""
+    if off is None:
+        return ""
+    minutes = int(off.total_seconds() // 60)
+    if minutes == 0:
+        return "UTC"
+    sign = "+" if minutes > 0 else "-"
+    hours, rest = divmod(abs(minutes), 60)
+    return f"UTC{sign}{hours}" + (f":{rest:02d}" if rest else "")
+
+
+def read_zone_tables(folder=ZONE_DIR):
+    """(the table of zones, the table of country names) as text; '' for one that is not there."""
+    out = []
+    for names in (("zone1970.tab", "zone.tab"), ("iso3166.tab",)):
+        text = ""
+        for name in names:
+            try:
+                with open(os.path.join(folder, name), "r", encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, ValueError):
+                continue
+            if text:
+                break
+        out.append(text)
+    return out[0], out[1]
+
+
+def zone_rows(zone_text, country_text, now=None, offset=zone_offset_text):
+    """The choices of the list, one per country and zone, sorted by country and place:
+    [{"zone", "label", "find", "main"}]. A zone the system cannot use is left out. The first
+    row is world time. A zone's own country (the first the table names) is its main row,
+    'Japan: Tokyo (UTC+9)'; another country that keeps the same clock gets
+    'Angola: Lagos time (UTC+1)'."""
+    countries = {}
+    for line in str(country_text or "").splitlines():
+        if line.startswith("#") or "\t" not in line:
+            continue
+        code, name = line.split("\t", 1)
+        countries[code.strip()] = name.strip()
+    rows, seen = [], set()
+    for line in str(zone_text or "").splitlines():
+        if line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) < 3:
+            continue
+        zone = cols[2].strip()
+        if not ZONE_NAME_RE.match(zone):
+            continue
+        off = offset(zone, now)
+        if not off:
+            continue
+        main = True
+        for code in cols[0].split(","):
+            country = countries.get(code.strip(), "")
+            if not country or (country, zone) in seen:
+                continue
+            seen.add((country, zone))
+            place = zone_place(zone)
+            rows.append({"zone": zone, "main": main,
+                         "label": f"{country}: {place} ({off})" if main else f"{country}: {place} time ({off})",
+                         "find": f"{country} {place} {zone}".replace("_", " ").casefold()})
+            main = False
+    rows.sort(key=lambda r: r["label"].casefold())
+    world = {"zone": ZONE_WORLD, "main": True, "label": ZONE_WORLD_LABEL,
+             "find": "world time utc gmt universal"}
+    return [world] + rows
+
+
+def zone_matches(row, text):
+    """Does a row of the list fit what was typed? Every typed word has to be in it."""
+    words = str(text or "").casefold().split()
+    return all(w in row.get("find", "") for w in words)
+
+
+def zone_rank(row, text):
+    """How well a row fits what was typed: 0 when its name starts with it ('india' -> India
+    before British Indian Ocean Territory), 1 when one of its words does, 2 for the rest."""
+    typed = " ".join(str(text or "").casefold().split())
+    if not typed:
+        return 0
+    find = row.get("find", "")
+    if row.get("label", "").casefold().startswith(typed) or find.startswith(typed):
+        return 0
+    first = typed.split()[0]
+    return 1 if any(w.startswith(first) for w in find.split()) else 2
+
+
+def zone_known(zone, rows):
+    return any(r["zone"] == zone for r in rows)
+
+
+def zone_label(zone, rows, now=None):
+    """The words for *zone*: its row of the list, or its place and its distance from UTC."""
+    if str(zone) in ("", "UTC", "Etc/UTC", "Etc/UCT", "Universal", "Etc/Universal", "Zulu", "Etc/Zulu"):
+        return ZONE_WORLD_LABEL
+    same = [r for r in rows if r["zone"] == zone]
+    if same:
+        return next((r for r in same if r.get("main")), same[0])["label"]
+    off = zone_offset_text(zone, now)
+    return f"{zone_place(zone)} ({off})" if off else zone_place(zone)
+
+
+def current_zone(root="/", folder=ZONE_DIR):
+    """The zone the clock follows now: where /etc/localtime points, else /etc/timezone, else UTC."""
+    try:
+        real = os.path.realpath(os.path.join(root, "etc/localtime"))
+        base = os.path.realpath(folder)
+        if real.startswith(base + os.sep):
+            name = real[len(base) + 1:].replace(os.sep, "/")
+            for lead in ("posix/", "right/"):
+                if name.startswith(lead):
+                    name = name[len(lead):]
+            if ZONE_NAME_RE.match(name):
+                return name
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(root, "etc/timezone"), "r", encoding="utf-8") as fh:
+            name = fh.read().strip()
+        if ZONE_NAME_RE.match(name):
+            return name
+    except (OSError, ValueError):
+        pass
+    return "UTC"
+
+
+def clock_text(zone, now=None):
+    """'09:22, Thursday 31 December 2026' in *zone*; in the computer's own time if it is not known."""
+    moment = now if now is not None else datetime.now(timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        dt = moment.astimezone(ZoneInfo(str(zone)))
+    except Exception:
+        dt = moment.astimezone()
+    return f"{dt:%H:%M}, {dt:%A} {dt.day} {dt:%B} {dt.year}"
+
+
+def time_view(zone, rows, now=None):
+    return {"now": clock_text(zone, now), "zone": zone_label(zone, rows, now)}
+
+
+def started_without_install(cmdline=None):
+    """True on a system started from the image itself with nowhere to keep its changes."""
+    if cmdline is None:
+        try:
+            with open("/proc/cmdline", "r", encoding="utf-8") as fh:
+                cmdline = fh.read()
+        except OSError:
+            return False
+    words = str(cmdline).split()
+    return "boot=live" in words and "persistence" not in words
+
+
+def zone_command(zone):
+    """The command that changes the time zone. Never asks for a password on the terminal."""
+    return ["timedatectl", "--no-ask-password", "set-timezone", str(zone)]
+
+
+def change_zone(zone, rows, run=None, read=current_zone):
+    """Change the time zone to *zone*, one of the list. (True, '') when the clock follows it
+    afterwards; else (False, the detail for root's log). Never raises."""
+    if not ZONE_NAME_RE.match(str(zone or "")) or not zone_known(zone, rows):
+        return False, "not a zone of the list"
+    runner = run or subprocess.run
+    try:
+        done = runner(zone_command(zone), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      stdin=subprocess.DEVNULL, timeout=TIME_CHANGE_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - the detail goes to root's log, the window says its own sentence
+        return False, "timedatectl did not run: " + _exc_text(exc)
+    if getattr(done, "returncode", 1) != 0:
+        err = getattr(done, "stderr", b"") or b""
+        if isinstance(err, bytes):
+            err = err.decode("utf-8", "replace")
+        return False, f"timedatectl ended with {done.returncode}: {str(err).strip()[:300]}"
+    now = read()
+    if now != zone:
+        return False, f"asked for {zone}, the clock follows {now}"
+    return True, ""
+
+
 class BackendError(Exception):
     """A failed request. Only the code decides what the window says (error_message); the
     message is a note for the reader of the code and is never shown."""
@@ -4932,6 +5147,14 @@ def settings_css(s):
 .spx-settings .sidebar list row:selected, .spx-settings .sidebar list row:selected:hover {{
     background-color: {ROW_SELECTED}; color: {TEXT}; }}
 .spx-settings .sidebar list row:focus {{ outline-width: 2px; outline-offset: -2px; }}
+.spx-settings .zone-list {{ background-color: {CARD_BG}; border: 1px solid {LINE}; border-radius: {px(10)}; }}
+.spx-settings .zone-list list {{ background: none; border: none; }}
+.spx-settings .zone-list list row {{ background: none; background-image: none; color: {TEXT}; outline-width: 0;
+    border-radius: {px(6)}; min-height: {px(34)}; padding: 0 {px(12)}; margin: {px(1)} {px(4)};
+    font-size: {px(15)}; }}
+.spx-settings .zone-list list row:hover {{ background-color: {ROW_HOVER}; }}
+.spx-settings .zone-list list row:selected, .spx-settings .zone-list list row:selected:hover {{
+    background-color: {ROW_SELECTED}; color: {TEXT}; }}
 .spx-settings .sidebar .item {{ font-size: {px(15.5)}; font-weight: 500; color: {TEXT}; }}
 .spx-settings .sidebar .brandsub {{ color: {SOFT}; font-size: {px(11.5)}; letter-spacing: {px(3)}; }}
 .spx-settings .sidebar .brandtext {{ font-size: {px(17)}; font-weight: 700; letter-spacing: {px(2)}; }}
@@ -5231,7 +5454,7 @@ DRAWN_ICONS = frozenset((
     "chevron", "dot", "check", "warning",
     "wifi", "netoff", "bluetooth", "mobile", "wired", "wall", "driver", "files", "screen", "terminal",
     "paper", "person", "usb", "copy", "restart", "coin", "globe", "chat",
-    "send", "stop", "wave", "pencil"))
+    "send", "stop", "wave", "pencil", "clock"))
 
 
 def icon_or(name, fallback):
@@ -5327,6 +5550,10 @@ def draw_icon(cr, name, size, rgba):
         lines((10, 9.2, 10, 14.2))
         cr.arc(10, 6.2, 1.05, 0, 2 * math.pi)
         cr.fill()
+    elif name == "clock":                       # Date and time: a clock face with two hands
+        cr.arc(10, 10, 7.6, 0, 2 * math.pi)
+        cr.stroke()
+        poly((10, 5.4), (10, 10), (13.4, 12.0))
     elif name == "download":
         lines((10, 3, 10, 12.2), (6.4, 8.8, 10, 12.4), (13.6, 8.8, 10, 12.4))
         cr.move_to(3.8, 13.4)
@@ -6217,6 +6444,7 @@ class SettingsWindow:
         self._build_feedback(self.columns["feedback"])     # a page of its own (owner changes 2+3)
         self._build_cover(self.columns["cover"])
         self._build_protocols(self.columns["protocols"])
+        self._build_time(self.columns["time"])
         self._build_about(self.columns["about"])
         self.win.add(root)
         self.win.show_all()
@@ -6603,6 +6831,8 @@ class SettingsWindow:
             self._open_cover()
         if pid == "remote":
             self._open_remote()
+        if pid == "time":
+            self._open_time()
 
     def _place_once(self, *_args):
         """Centre the window in the free space, once, after the window manager has mapped it.
@@ -9188,6 +9418,136 @@ class SettingsWindow:
         if self.demo:
             print(f"COPY {command}", flush=True)
         return True
+
+    # ------------------------------------------------------------------ Date and time page
+    def _build_time(self, col):
+        """The clock's time zone. It does not depend on the settings service, so it also works
+        when that service cannot be reached."""
+        s = self.s
+        self.page_head(col, "Date and time", TIME_PAGE_DESC)
+        card = self.card(col)
+        card.set_margin_top(self.px(22))
+        self.time_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.pack_start(self.time_rows, False, False, 0)
+        self.time_slot = Slot(self.time_rows)
+        self.section(col, "Change the time zone")
+        self.zone_entry = Gtk.Entry()
+        self.zone_entry.set_placeholder_text(TIME_SEARCH_HINT)
+        self.zone_entry.connect("changed", self._zone_typed)
+        col.pack_start(self.zone_entry, False, False, 0)
+        sw = _cls(Gtk.ScrolledWindow(), "zone-list")
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_size_request(-1, self.px(250))
+        sw.set_margin_top(self.px(10))
+        self.zone_list = Gtk.ListBox()
+        self.zone_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.zone_list.set_activate_on_single_click(False)
+        self.zone_list.set_filter_func(
+            lambda row: zone_matches(row.zone_row, self.zone_entry.get_text()))
+        self.zone_list.set_sort_func(self._zone_order)
+        self.zone_list.connect("row-selected", lambda *_a: self._zone_button_state())
+        self.zone_list.connect("row-activated", lambda *_a: self._use_zone())
+        sw.add(self.zone_list)
+        col.pack_start(sw, False, False, 0)
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(14))
+        line.set_margin_top(self.px(14))
+        self.zone_button = self.button(TIME_BUTTON, "primary", self._use_zone, write=False)
+        self.zone_button.set_sensitive(False)
+        line.pack_start(self.zone_button, False, False, 0)
+        self.zone_status = StatusLine(s)
+        line.pack_start(self.zone_status.box, True, True, 0)
+        col.pack_start(line, False, False, 0)
+        self.zone_note = mk_label(TIME_LIVE_NOTE, "soft", wrap=True, chars=60)
+        self.zone_note.set_margin_top(self.px(14))
+        self.zone_note.set_no_show_all(True)
+        col.pack_start(self.zone_note, False, False, 0)
+        self._zone_rows = None          # the list, read when the page is first shown
+        self._zone_busy = False
+        self._zone_chosen = ("", "")    # (zone, the words of the row that was chosen in this window)
+        self._zone_demo = "Etc/UTC"     # the stand-in window changes nothing on the computer
+        self._time_timer = None
+
+    def _zone_typed(self, _entry):
+        self.zone_list.invalidate_sort()
+        self.zone_list.invalidate_filter()
+
+    def _zone_order(self, a, b):
+        """The best fit for what was typed comes first; rows that fit equally keep their order."""
+        text = self.zone_entry.get_text()
+        ka, kb = (zone_rank(a.zone_row, text), a.zone_index), (zone_rank(b.zone_row, text), b.zone_index)
+        return (ka > kb) - (ka < kb)
+
+    def _zone_now(self):
+        return self._zone_demo if self.demo else current_zone()
+
+    def _open_time(self):
+        if self._zone_rows is None:
+            self._zone_rows = zone_rows(*read_zone_tables())
+            for i, r in enumerate(self._zone_rows):
+                row = Gtk.ListBoxRow()
+                row.zone_row = r
+                row.zone_index = i
+                row.add(mk_label(r["label"]))
+                self.zone_list.add(row)
+            self.zone_list.show_all()
+            if len(self._zone_rows) < 2:
+                self.zone_status.set("warn", TIME_NO_LIST)
+            self.zone_note.set_visible(bool(self.demo) or started_without_install())
+        if self._time_timer is None:
+            self._time_timer = GLib.timeout_add_seconds(10, self._time_tick)
+        self._render_time()
+
+    def _time_tick(self):
+        if self.page == "time":
+            self._render_time()
+        return True
+
+    def _render_time(self):
+        zone = self._zone_now()
+        tv = time_view(zone, self._zone_rows or [])
+        if self._zone_chosen[0] == zone:
+            tv["zone"] = self._zone_chosen[1]       # the country that was picked here, not another with the same clock
+
+        def build(box):
+            self.kv(box, "Time now", tv["now"], first=True)
+            self.kv(box, "Time zone", tv["zone"])
+        self.time_slot.update(self.sig(tv), build)
+
+    def _zone_button_state(self):
+        row = self.zone_list.get_selected_row()
+        self.zone_button.set_sensitive(row is not None and not self._zone_busy)
+
+    def _use_zone(self):
+        row = self.zone_list.get_selected_row()
+        if row is None or self._zone_busy:
+            return
+        zone, label, rows = row.zone_row["zone"], row.zone_row["label"], self._zone_rows or []
+        self._zone_busy = True
+        self._zone_button_state()
+        self.zone_status.set("busy", TIME_BUSY)
+
+        def work():
+            if self.demo:
+                self._zone_demo = zone
+                return True, ""
+            return change_zone(zone, rows)
+
+        def done(ok, value):
+            self._zone_busy = False
+            self._zone_button_state()
+            good, detail = value if ok else (False, _exc_text(value))
+            if good:
+                try:
+                    time.tzset()            # this window's own clock follows the change at once
+                except Exception:
+                    pass
+                self._zone_chosen = (zone, label)
+                self.zone_status.set("good", f"The clock now follows {label}.")
+            else:
+                self.backend._detail("time_zone", detail)
+                self.zone_status.set("error", TIME_FAILED)
+            self._render_time()
+        self.run_bg(work, done)
 
     def _build_about(self, col):
         self.page_head(col, "About", "This copy of Spectranox Security OS and where to get help.")

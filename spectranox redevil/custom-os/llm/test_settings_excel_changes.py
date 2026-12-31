@@ -341,7 +341,7 @@ class TheRealWindow(unittest.TestCase):
     def test_the_side_list_has_every_page_in_order(self):
         side = self.run_app(page="about")["PROBE"]["side"]
         self.assertEqual(side, ["ai", "remote", "license", "plans", "credits", "updates", "notices",
-                                "targets", "privacy", "feedback", "cover", "protocols", "about"])
+                                "targets", "privacy", "feedback", "cover", "protocols", "time", "about"])
 
     def test_each_new_page_opens_with_its_own_title(self):
         for page, title in (("plans", "Plans"), ("credits", "Credits"), ("remote", "Remote control"),

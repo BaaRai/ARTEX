@@ -65,7 +65,7 @@ class ModuleLoading(unittest.TestCase):
         # The Cover page stands beside the Emergency protocols (llm/test_settings_cover_and_remote.py).
         self.assertEqual(app.PAGE_IDS, ("ai", "remote", "license", "plans", "credits", "updates",
                                         "notices", "targets", "privacy", "feedback",
-                                        "cover", "protocols", "about"))
+                                        "cover", "protocols", "time", "about"))
         self.assertEqual(app.PAGE_GROUP["remote"], app.PAGE_GROUP["ai"])
         self.assertEqual(app.PAGE_GROUP["cover"], app.PAGE_GROUP["protocols"])
         self.assertEqual(app.PAGE_GROUP["plans"], app.PAGE_GROUP["license"])
