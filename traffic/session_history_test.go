@@ -12,26 +12,37 @@ func TestRepeatableLogin(t *testing.T) {
 	form := []HARHeader{{Name: "Content-Type", Value: "application/x-www-form-urlencoded"}}
 	in := NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/account"}}, nil, true)
 	for _, tc := range []struct {
-		name, body string
-		headers    []HARHeader
-		answer     AccessAnswer
-		want       bool
+		name, url, body string
+		headers         []HARHeader
+		answer          AccessAnswer
+		want            bool
 	}{
-		{"form", "username=alice&password=hunter22", form, in, true},
-		{"form with a page token", "username=alice&password=hunter22&csrf_token=0123456789abcdef", form, in, true},
-		{"no password", "username=alice", form, in, false},
-		{"two passwords", "username=alice&password=hunter22&new_password=hunter23", form, in, false},
-		{"payload", "username=alice'--+&password=hunter22", form, in, false},
-		{"one-time code", "username=alice&password=hunter22&otp=123456", form, in, false},
-		{"code", "username=alice&password=hunter22&code=123456", form, in, false},
-		{"captcha", "username=alice&password=hunter22&g-recaptcha-response=abc", form, in, false},
-		{"registration", "action=register&username=alice&password=hunter22", form, in, false},
-		{"other host", "username=alice&password=hunter22", append([]HARHeader{{Name: "Host", Value: "intranet.example"}}, form...), in, false},
-		{"back to the login page", "username=alice&password=hunter22", form, NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/login?failed"}}, nil, true), false},
-		{"error in the redirect", "username=alice&password=hunter22", form, NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/?error=1"}}, nil, true), false},
-		{"form again", "username=alice&password=hunter22", form, NewAccessAnswer(200, nil, []byte(`<form action="/login"><input type="password" name="password"></form>`), true), false},
+		{"form", "", "username=alice&password=hunter22", form, in, true},
+		{"form with a page token", "", "username=alice&password=hunter22&csrf_token=0123456789abcdef", form, in, true},
+		{"benign cookie with id", "", "username=alice&password=hunter22", append([]HARHeader{{Name: "Cookie", Value: "lang=en; id=42"}}, form...), in, true},
+		{"no password", "", "username=alice", form, in, false},
+		{"two passwords", "", "username=alice&password=hunter22&new_password=hunter23", form, in, false},
+		{"payload", "", "username=alice'--+&password=hunter22", form, in, false},
+		{"one-time code", "", "username=alice&password=hunter22&otp=123456", form, in, false},
+		{"one-time header", "", "username=alice&password=hunter22", append([]HARHeader{{Name: "X-OTP", Value: "123456"}}, form...), in, false},
+		{"mfa header", "", "username=alice&password=hunter22", append([]HARHeader{{Name: "X-MFA-Token", Value: "123456"}}, form...), in, false},
+		{"payload header", "", "username=alice&password=hunter22", append([]HARHeader{{Name: "X-Forwarded-For", Value: "' or 1=1"}}, form...), in, false},
+		{"one-time cookie", "", "username=alice&password=hunter22", append([]HARHeader{{Name: "Cookie", Value: "otp=123456"}}, form...), in, false},
+		{"payload cookie", "", "username=alice&password=hunter22", append([]HARHeader{{Name: "Cookie", Value: "theme=dark' or 1=1"}}, form...), in, false},
+		{"payload path", "http://shop.test/login/%27%20or%201=1", "username=alice&password=hunter22", form, in, false},
+		{"code", "", "username=alice&password=hunter22&code=123456", form, in, false},
+		{"captcha", "", "username=alice&password=hunter22&g-recaptcha-response=abc", form, in, false},
+		{"registration", "", "action=register&username=alice&password=hunter22", form, in, false},
+		{"other host", "", "username=alice&password=hunter22", append([]HARHeader{{Name: "Host", Value: "intranet.example"}}, form...), in, false},
+		{"back to the login page", "", "username=alice&password=hunter22", form, NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/login?failed"}}, nil, true), false},
+		{"error in the redirect", "", "username=alice&password=hunter22", form, NewAccessAnswer(302, []HARHeader{{Name: "Location", Value: "/?error=1"}}, nil, true), false},
+		{"form again", "", "username=alice&password=hunter22", form, NewAccessAnswer(200, nil, []byte(`<form action="/login"><input type="password" name="password"></form>`), true), false},
 	} {
-		x := AccessExchange{Method: http.MethodPost, URL: "http://shop.test/login", Headers: tc.headers, Body: []byte(tc.body), Answer: tc.answer}
+		rawURL := tc.url
+		if rawURL == "" {
+			rawURL = "http://shop.test/login"
+		}
+		x := AccessExchange{Method: http.MethodPost, URL: rawURL, Headers: tc.headers, Body: []byte(tc.body), Answer: tc.answer}
 		if got := repeatableLogin(x); got != tc.want {
 			t.Errorf("%s: repeatable = %v, want %v", tc.name, got, tc.want)
 		}

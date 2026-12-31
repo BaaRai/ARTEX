@@ -20,16 +20,18 @@ import (
 // refreshApp is a target with accounts whose sessions the test can end.
 type refreshApp struct {
 	*httptest.Server
-	mu        sync.Mutex
-	n         int
-	sessions  map[string]string // value -> user
-	passwords map[string]string
-	redirect  bool // a dead session goes to the login page instead of a 401
-	csrf      int  // status of a POST whose token is not the one of the session
-	oneUse    bool // a session dies with its first use after the login
-	echo      bool // the account page shows the cookies of the request
-	seen      []string
-	auth      string // Authorization header of the last request
+	mu          sync.Mutex
+	n           int
+	sessions    map[string]string // value -> user
+	passwords   map[string]string
+	redirect    bool // a dead session goes to the login page instead of a 401
+	csrf        int  // status of a POST whose token is not the one of the session
+	oneUse      bool // a session dies with its first use after the login
+	echo        bool // the account page shows the cookies of the request
+	publicNonce bool // /public includes a changing request id in its body
+	publicUser  bool // /public includes the user name when authenticated
+	seen        []string
+	auth        string // Authorization header of the last request
 }
 
 func newRefreshApp(t *testing.T) *refreshApp {
@@ -98,7 +100,15 @@ func (a *refreshApp) serve(w http.ResponseWriter, r *http.Request) {
 	case "/logout":
 		delete(a.sessions, value)
 	case "/public":
-		fmt.Fprint(w, "hello")
+		switch {
+		case a.publicNonce:
+			a.n++
+			fmt.Fprintf(w, "hello req-%d", a.n)
+		case a.publicUser && user != "" && !strings.HasPrefix(user, "guest"):
+			fmt.Fprintf(w, "hello %s", user)
+		default:
+			fmt.Fprint(w, "hello")
+		}
 	default:
 		switch {
 		case a.csrf != 0 && r.Method == http.MethodPost && r.Form.Get("csrf_token") != "token-"+value:
@@ -256,6 +266,7 @@ func TestSessionRefreshAfterRefusals(t *testing.T) {
 			r.wantSeen("refresh", "GET /profile ", "GET /account ", "POST /login ", "GET /profile alice")
 			note := got.Refresh
 			if got.Status != 200 || got.Body != "page /profile of alice" || note == nil || note.Result != "refreshed" || note.Source != "login" ||
+				note.Next != refreshNextSent ||
 				note.OriginalStatus != first.Status || note.OriginalExchangeID == "" || note.OriginalExchangeID == got.ID || note.LoginExchangeID == "" || note.ControlExchangeID == "" {
 				t.Fatalf("after the second refusal: %s", got.text)
 			}
@@ -389,6 +400,61 @@ func TestSessionRefreshPublicPage(t *testing.T) {
 	r.wantSeen("only a public page", "GET /admin alice", "GET /public alice", "GET /public ")
 }
 
+// An unstable public page (such as one with a changing request id or timestamp) must not
+// be mistaken for an authenticated page: renewal continues to /account.
+func TestSessionRefreshUnstablePublicPage(t *testing.T) {
+	t.Parallel()
+	t.Run("expired session continues to account", func(t *testing.T) {
+		t.Parallel()
+		r := newRefreshRun(t)
+		cookie := r.login("alice")
+		r.app.set(func() { r.app.publicNonce = true })
+		r.get("/public", cookie)
+		r.app.expire()
+		r.get("/orders", cookie)
+		r.app.take()
+		got := r.get("/orders", cookie)
+		if got.Status != 200 || got.Body != "page /orders of alice" || got.Refresh == nil || got.Refresh.Result != "refreshed" || got.Refresh.Next != refreshNextSent {
+			t.Fatalf("refresh after unstable public page: %s", got.text)
+		}
+		r.wantSeen("unstable public page", "GET /orders ", "GET /public ", "GET /public ", "GET /public ", "GET /account ", "POST /login ", "GET /orders alice")
+	})
+
+	t.Run("only unstable public page is inconclusive", func(t *testing.T) {
+		t.Parallel()
+		r := newRefreshRun(t)
+		r.app.set(func() { r.app.publicNonce = true })
+		res := r.send("POST", "/login", "username=alice&password=alice-pass-1", refreshForm)
+		i := slices.IndexFunc(res.Headers, func(h wire.Header) bool { return h.Name == "Set-Cookie" })
+		value, _, _ := strings.Cut(res.Headers[i].Value, ";")
+		cookie := wire.Header{Name: "Cookie", Value: value}
+		r.get("/public", cookie)
+		r.get("/admin", cookie)
+		r.app.take()
+		if got := r.get("/admin", cookie); got.Status != 401 || got.Refresh == nil || got.Refresh.Result != "session_check_failed" || got.Refresh.Next != "" {
+			t.Fatalf("only unstable public page: %s", got.text)
+		}
+		r.wantSeen("only unstable public page", "GET /admin alice", "GET /public alice", "GET /public ", "GET /public ")
+	})
+
+	t.Run("stable authenticated diff on 200 page still proves valid", func(t *testing.T) {
+		t.Parallel()
+		r := newRefreshRun(t)
+		r.app.set(func() { r.app.publicUser = true })
+		res := r.send("POST", "/login", "username=alice&password=alice-pass-1", refreshForm)
+		i := slices.IndexFunc(res.Headers, func(h wire.Header) bool { return h.Name == "Set-Cookie" })
+		value, _, _ := strings.Cut(res.Headers[i].Value, ";")
+		cookie := wire.Header{Name: "Cookie", Value: value}
+		r.get("/public", cookie)
+		r.get("/admin", cookie)
+		r.app.take()
+		if got := r.get("/admin", cookie); got.Status != 401 || got.Refresh == nil || got.Refresh.Result != "session_still_valid" || got.Refresh.Next != refreshNextAlive {
+			t.Fatalf("stable 200 auth diff: %s", got.text)
+		}
+		r.wantSeen("stable 200 auth diff", "GET /admin alice", "GET /public alice", "GET /public ", "GET /public ")
+	})
+}
+
 func TestSessionRefreshIgnores(t *testing.T) {
 	t.Parallel()
 	t.Run("no credentials, other values and a login", func(t *testing.T) {
@@ -503,13 +569,17 @@ func TestSessionRefreshLoginRefused(t *testing.T) {
 func TestSessionRefreshOfMutations(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, body string
-		redirect   bool
-		resent     bool
+		name, method, path, body string
+		extra                    []wire.Header
+		redirect                 bool
+		resent                   bool
 	}{
-		{"401", "qty=1", false, true},
-		{"redirect", "qty=1", true, false},
-		{"anti-forgery token", "qty=1&csrf_token=abcdef0123456789", false, false},
+		{"401", "POST", "/orders", "qty=1", []wire.Header{refreshForm}, false, true},
+		{"redirect", "POST", "/orders", "qty=1", []wire.Header{refreshForm}, true, false},
+		{"anti-forgery token", "POST", "/orders", "qty=1&csrf_token=abcdef0123456789", []wire.Header{refreshForm}, false, false},
+		{"state-changing GET redirect", "GET", "/transfer?amount=1", "", nil, true, false},
+		{"state-changing GET 401", "GET", "/transfer?amount=1", "", nil, false, true},
+		{"method override GET redirect", "GET", "/orders", "", []wire.Header{{Name: "X-HTTP-Method-Override", Value: "DELETE"}}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -519,15 +589,22 @@ func TestSessionRefreshOfMutations(t *testing.T) {
 			r.app.expire()
 			r.get("/orders", cookie)
 			r.app.take()
-			got := r.send("POST", "/orders", tc.body, refreshForm, cookie)
-			posts := 0
+			headers := append(slices.Clone(tc.extra), cookie)
+			got := r.send(tc.method, tc.path, tc.body, headers...)
+			pathOnly, _, _ := strings.Cut(tc.path, "?")
+			wantPrefix := tc.method + " " + pathOnly
+			hits := 0
 			for _, s := range r.app.take() {
-				if strings.HasPrefix(s, "POST /orders") {
-					posts++
+				if strings.HasPrefix(s, wantPrefix) {
+					hits++
 				}
 			}
-			if got.Refresh == nil || got.Refresh.Result != "refreshed" || (got.Status == 200) != tc.resent || (posts == 2) != tc.resent {
-				t.Fatalf("%d posts: %s", posts, got.text)
+			wantNext := refreshNextNotSent
+			if tc.resent {
+				wantNext = refreshNextSent
+			}
+			if got.Refresh == nil || got.Refresh.Result != "refreshed" || got.Refresh.Next != wantNext || (got.Status == 200) != tc.resent || (hits == 2) != tc.resent {
+				t.Fatalf("%d hits for %s: %s", hits, wantPrefix, got.text)
 			}
 			if got := r.send("POST", "/orders", "qty=1", refreshForm, cookie); got.Status != 200 {
 				t.Fatalf("next post: %s", got.text)
@@ -628,8 +705,11 @@ func TestSessionRefreshFromBrowser(t *testing.T) {
 	r.get("/orders", cookie)
 	got := r.get("/orders", cookie)
 	r.wantSeen("refresh", "GET /orders ", "GET /orders ", "GET /account ", "GET /orders alice")
-	if got.Status != 200 || !strings.HasPrefix(got.Body, "page /orders of alice") || got.Refresh == nil || got.Refresh.Source != "browser session alice" || got.Refresh.OriginalStatus != 401 {
+	if got.Status != 200 || !strings.HasPrefix(got.Body, "page /orders of alice") || got.Refresh == nil || got.Refresh.Source != "browser session alice" || got.Refresh.OriginalStatus != 401 || got.Refresh.Next != refreshNextBrowserSent {
 		t.Fatalf("refresh: %s", got.text)
+	}
+	if strings.Contains(got.Refresh.Next, "same account") {
+		t.Fatalf("browser renewal note claimed same account: %s", got.Refresh.Next)
 	}
 	// A token of somebody else next to the old cookie is the test of the worker.
 	foreign := wire.Header{Name: "Authorization", Value: "Bearer foreign-token-0001"}
@@ -679,4 +759,75 @@ func TestSessionRefreshBrowserOtherSubject(t *testing.T) {
 	if seen := strings.Join(r.app.take(), ","); strings.Contains(seen, "bob") {
 		t.Fatalf("the session of bob was used: %s", seen)
 	}
+}
+
+// Browser renewal that does not resend also reports the browser-label wording (account not verified).
+func TestSessionRefreshFromBrowserNotSentNote(t *testing.T) {
+	t.Parallel()
+	r := newRefreshRun(t)
+	old := r.opened("alice")
+	r.browser("alice", old)
+	cookie := wire.Header{Name: "Cookie", Value: "sid=" + old}
+	r.get("/account", cookie)
+	r.app.set(func() { r.app.redirect = true })
+	r.app.expire()
+	r.browser("alice", r.opened("alice"))
+	r.get("/orders", cookie)
+	r.app.take()
+	got := r.send("POST", "/orders", "qty=1", refreshForm, cookie)
+	if got.Status != 302 || got.Refresh == nil || got.Refresh.Result != "refreshed" || got.Refresh.Source != "browser session alice" || got.Refresh.Next != refreshNextBrowserNotSent {
+		t.Fatalf("browser not-sent refresh: %s", got.text)
+	}
+	if strings.Contains(got.Refresh.Next, "same account") {
+		t.Fatalf("browser renewal note claimed same account: %s", got.Refresh.Next)
+	}
+	r.wantSeen("browser not-sent", "POST /orders ", "GET /account ")
+}
+
+type disappearingSessionStore struct {
+	*matrixStore
+	mu        sync.Mutex
+	onResolve func(label string)
+}
+
+func (d *disappearingSessionStore) ResolveSessionCredentials(label string, rawURLs []string) (map[string][]traffic.HARHeader, func(), error) {
+	found, release, err := d.matrixStore.ResolveSessionCredentials(label, rawURLs)
+	d.mu.Lock()
+	fn := d.onResolve
+	d.onResolve = nil
+	d.mu.Unlock()
+	if fn != nil {
+		fn(label)
+	}
+	return found, release, err
+}
+
+// If a browser session label disappears between renew and put, RawHTTP must not resend
+// the ended credential and must not report refreshed.
+func TestSessionRefreshBrowserLabelDeletedBeforePut(t *testing.T) {
+	t.Parallel()
+	r := newRefreshRun(t)
+	wrapped := &disappearingSessionStore{matrixStore: r.tr}
+	r.ctx = WithSessionRefresh(WithRunInfo(wireTestContext("7", []string{"127.0.0.1/32"}, wrapped), RunInfo{TaskID: 7, IntentID: 99}))
+
+	old := r.opened("alice")
+	r.browser("alice", old)
+	cookie := wire.Header{Name: "Cookie", Value: "sid=" + old}
+	r.get("/account", cookie)
+	r.app.expire()
+	r.browser("alice", r.opened("alice"))
+	r.get("/orders", cookie)
+	r.app.take()
+
+	wrapped.mu.Lock()
+	wrapped.onResolve = func(label string) {
+		r.tr.Sessions().Delete(label)
+	}
+	wrapped.mu.Unlock()
+
+	got := r.get("/orders", cookie)
+	if got.Status != 401 || got.Refresh == nil || got.Refresh.Result != "session_ended" || got.Refresh.Source != "" || got.Refresh.Next != refreshNextFailed || got.Refresh.OriginalStatus != 401 {
+		t.Fatalf("label deleted before put: %s", got.text)
+	}
+	r.wantSeen("label deleted before put", "GET /orders ", "GET /account ")
 }

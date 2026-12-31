@@ -2599,6 +2599,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
+	if id := pid(it.HypothesisID); id > 0 {
+		payload["hypothesis_id"] = id
+	}
 	if len(it.Gains) > 0 {
 		payload["gains"] = it.Gains
 	}

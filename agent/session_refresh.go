@@ -17,8 +17,8 @@ import (
 // The session of a worker can end in the middle of its run. When the target refuses one
 // that a recorded login or a browser session handed out, twice in a row, RawHTTP first
 // asks for pages that the session could read before. Is one refused as well, the session
-// is over: the browser session of the same label, or else the recorded login sent
-// again, gives a new one of the same account and origin, and the request goes out again
+// is over: the current browser session of the same label, or else the recorded login sent
+// again for the same account and origin, takes its place, and the request goes out again
 // with it. A session that still works, a value that no login handed out, a login attempt
 // and a session that was logged out are left alone, so that a refusal under test stays
 // what it is. The worker is told each time. No model is called.
@@ -70,12 +70,28 @@ type refreshNote struct {
 }
 
 const (
-	refreshNextSent    = "The session of this request had ended. The request was sent again with a new session of the same account, and the answer is that one. RawHTTP puts it in place of the old cookie or token from now on; raw_wire and the other tools send what you give them."
-	refreshNextNotSent = "The session of this request had ended, and RawHTTP puts a new one of the same account in its place from now on. This request was not sent again: it may have been applied, holds an anti-forgery token of the old session, or could not be sent. Repeat it if needed, with the token of a form that you read again."
-	refreshNextFailed  = "The session of this request has ended and could not be renewed, so the refusal says nothing about your test. Log in again."
-	refreshNextAlive   = "The session still reads a page that is not open to everybody, so this refusal is the answer of the target to the request."
-	refreshNextToken   = "The session still works: the target refuses the anti-forgery token of the request. Unless that is your test, read the form again and send its token."
+	refreshNextSent           = "The session of this request had ended. The request was sent again with a new session of the same account, and the answer is that one. RawHTTP puts it in place of the old cookie or token from now on; raw_wire and the other tools send what you give them."
+	refreshNextNotSent        = "The session of this request had ended, and RawHTTP puts a new one of the same account in its place from now on. This request was not sent again: it may have been applied, holds an anti-forgery token of the old session, or could not be sent. Repeat it if needed, with the token of a form that you read again."
+	refreshNextBrowserSent    = "The session of this request had ended. The request was sent again with the browser label's current session (its account is not verified), and the answer is that one. RawHTTP puts it in place of the old cookie or token from now on; raw_wire and the other tools send what you give them."
+	refreshNextBrowserNotSent = "The session of this request had ended, and RawHTTP puts the browser label's current session in its place from now on (its account is not verified). This request was not sent again: it may have been applied, holds an anti-forgery token of the old session, or could not be sent. Repeat it if needed, with the token of a form that you read again."
+	refreshNextFailed         = "The session of this request has ended and could not be renewed, so the refusal says nothing about your test. Log in again."
+	refreshNextAlive          = "The session still reads a page that is not open to everybody, so this refusal is the answer of the target to the request."
+	refreshNextToken          = "The session still works: the target refuses the anti-forgery token of the request. Unless that is your test, read the form again and send its token."
 )
+
+func refreshNextSentFor(browser bool) string {
+	if browser {
+		return refreshNextBrowserSent
+	}
+	return refreshNextSent
+}
+
+func refreshNextNotSentFor(browser bool) string {
+	if browser {
+		return refreshNextBrowserNotSent
+	}
+	return refreshNextNotSent
+}
 
 func sessionRefreshFrom(ctx context.Context) (*sessionRefresh, sessionStore) {
 	r, _ := ctx.Value(sessionRefreshKey{}).(*sessionRefresh)
@@ -162,7 +178,8 @@ func (s *runSession) put(store sessionStore, req wire.RawHTTPRequest, held traff
 		swap, source, send.blind, send.release = &now, "browser session "+s.label, true, release
 	}
 	if swap == nil || swap.Session(held).Value == held.Value {
-		return send
+		send.release()
+		return sessionSend{req: req, release: func() {}}
 	}
 	send.req.Headers = nil
 	for _, h := range swap.Apply(harHeaders(req.Headers), held) {
@@ -247,16 +264,26 @@ func refreshSession(ctx context.Context, sent sessionSend, res wire.RawHTTPResul
 	if s.swap != nil {
 		r.sessions[sessionKey(x.URL, s.swap.Session(held))] = s
 	}
-	reads := x.Method == http.MethodGet || x.Method == http.MethodHead || x.Method == http.MethodOptions
+	refusal, mutates := traffic.AccessReplayRefusal(x, nil)
+	reads := !mutates && refusal != "method_override" && refusal != "logout_route" &&
+		(x.Method == http.MethodGet || x.Method == http.MethodHead || x.Method == http.MethodOptions)
 	if !reads && x.Answer.Status != http.StatusUnauthorized ||
 		slices.ContainsFunc(values, func(v traffic.SentValue) bool {
 			return v.AntiForgery() && v.In != traffic.ProbeInHeader && v.In != traffic.ProbeInCookie
 		}) {
-		note.Next = refreshNextNotSent
+		note.Next = refreshNextNotSentFor(s.label != "")
 		return next, false, note
 	}
 	next = s.put(store, sent.req, held)
-	note.Next = refreshNextSent
+	if next.note == nil {
+		next.release()
+		if s.label != "" {
+			s.label = ""
+		}
+		note.Result, note.Source, note.Next = "session_ended", "", refreshNextFailed
+		return sessionSend{}, false, note
+	}
+	note.Next = refreshNextSentFor(s.label != "")
 	return next, true, note
 }
 
@@ -288,8 +315,18 @@ func (s *runSession) renew(ctx context.Context, store sessionStore, h traffic.Se
 		if anonymous, _, ok := send(page); !ok {
 			return note
 		} else if control.Status/100 == 2 && !traffic.NormalAnswer(anonymous, control, "", "") {
-			note.Result, note.Next = "session_still_valid", refreshNextAlive
-			return note
+			if sessionRefused(page.URL, anonymous) || traffic.AsksForLogin(anonymous) {
+				note.Result, note.Next = "session_still_valid", refreshNextAlive
+				return note
+			}
+			anonymous2, _, ok := send(page)
+			if !ok {
+				return note
+			}
+			if traffic.NormalAnswer(anonymous2, anonymous, "", "") {
+				note.Result, note.Next = "session_still_valid", refreshNextAlive
+				return note
+			}
 		}
 	}
 	if !ended {
@@ -407,7 +444,7 @@ func runRawHTTPSingle(ctx context.Context, req wire.RawHTTPRequest) actool.Resul
 			if again, answer, againErr := sendRawHTTP(ctx, next); again != nil {
 				out, res, err = again, answer, againErr
 			} else {
-				note.Next = refreshNextNotSent
+				note.Next = refreshNextNotSentFor(next.blind)
 			}
 		}
 	}

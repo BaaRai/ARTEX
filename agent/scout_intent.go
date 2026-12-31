@@ -27,7 +27,7 @@ var (
 
 	// scoutPayloadKeys are the fields of an intent that belong to a chain, a hypothesis or
 	// a mutation.
-	scoutPayloadKeys = []string{"gains", "consumes", "hypothesis_id", "wait_for_lease", "capability_shadow_warning", "gate_constant_shadow_warning"}
+	scoutPayloadKeys = []string{"gains", "consumes", "hypothesis_id", "wait_for_lease", "gate_constant_shadow_warning"}
 )
 
 // ScoutIntent reports whether an intent of the planner is plain reconnaissance, so that a

@@ -2,6 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -61,6 +64,9 @@ func TestScoutIntent(t *testing.T) {
 			t.Errorf("origin %q taken as reconnaissance", origin)
 		}
 	}
+	if !ScoutIntent(node("planner", map[string]any{"summary": recon, "capability_shadow_warning": "intent declares no capability gains (shadow capability ledger #613)"})) {
+		t.Error("plain reconnaissance with capability_shadow_warning was not taken as reconnaissance")
+	}
 	for _, key := range scoutPayloadKeys {
 		if ScoutIntent(node("planner", map[string]any{"summary": recon, key: []any{"x"}})) {
 			t.Errorf("an intent with %s taken as reconnaissance", key)
@@ -71,5 +77,83 @@ func TestScoutIntent(t *testing.T) {
 	}
 	if ScoutIntent(nil) || ScoutIntent(&db.Node{Origin: "planner", Payload: []byte("x")}) {
 		t.Error("an unreadable intent taken as reconnaissance")
+	}
+}
+
+func TestScoutIntentViaAddIntent(t *testing.T) {
+	ts := guardTaskStore(t)
+	tsx := NewToolSet(ts, "planner")
+	ResetCapabilityStrictMode()
+	t.Cleanup(ResetCapabilityStrictMode)
+	SetCapabilityStrictMode(false)
+
+	createIntent := func(input string) *db.Node {
+		t.Helper()
+		res := callGuardTool(t, tsx.addIntent(), input)
+		if res.IsError {
+			t.Fatalf("add_intent(%s) failed: %s", input, res.Flatten())
+		}
+		text := strings.TrimSpace(res.Flatten())
+		idStr, ok := strings.CutPrefix(text, "intent created: ")
+		if !ok {
+			t.Fatalf("unexpected add_intent output: %q", text)
+		}
+		id, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
+		if err != nil || id <= 0 {
+			t.Fatalf("parse intent id from %q: %v", text, err)
+		}
+		n, err := ts.GetNode(id)
+		if err != nil || n == nil {
+			t.Fatalf("GetNode(%d): %v", id, err)
+		}
+		return n
+	}
+
+	// Plain recon intent created via add_intent gets capability_shadow_warning in shadow mode
+	// and must still qualify for the scout profile.
+	plainNode := createIntent(`{"summary":"Enumerate the routes of http://shop.example/"}`)
+	var plainPayload map[string]any
+	if err := json.Unmarshal(plainNode.Payload, &plainPayload); err != nil {
+		t.Fatalf("unmarshal plain payload: %v", err)
+	}
+	if warn, _ := plainPayload["capability_shadow_warning"].(string); warn == "" {
+		t.Fatalf("expected capability_shadow_warning in shadow mode payload, got %v", plainPayload)
+	}
+	if !ScoutIntent(plainNode) {
+		t.Fatalf("plain recon intent created via add_intent did not qualify for ScoutIntent: %s", string(plainNode.Payload))
+	}
+
+	// Recon-worded intent tied to a hypothesis must persist hypothesis_id and stay on normal profile.
+	hypRes := callGuardTool(t, tsx.upsertHypothesis(), `{
+		"hypothesis":"Hidden admin endpoints exist under /api",
+		"direction":"Enumerate the routes of http://shop.example/api",
+		"status":"open"
+	}`)
+	if hypRes.IsError {
+		t.Fatalf("upsert_hypothesis failed: %s", hypRes.Flatten())
+	}
+	var hyp struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(hypRes.Flatten()), &hyp); err != nil || hyp.ID <= 0 {
+		t.Fatalf("parse hypothesis id: %v (%s)", err, hypRes.Flatten())
+	}
+
+	hypNode := createIntent(fmt.Sprintf(`{"summary":"Enumerate the routes of http://shop.example/api","hypothesis_id":%d}`, hyp.ID))
+	var hypPayload map[string]any
+	if err := json.Unmarshal(hypNode.Payload, &hypPayload); err != nil {
+		t.Fatalf("unmarshal hypothesis intent payload: %v", err)
+	}
+	if gotID := extractIntentHypothesisID(hypPayload); gotID != hyp.ID {
+		t.Fatalf("persisted hypothesis_id = %d, want %d (payload: %s)", gotID, hyp.ID, string(hypNode.Payload))
+	}
+	if ScoutIntent(hypNode) {
+		t.Fatalf("intent with hypothesis_id created via add_intent must not qualify for ScoutIntent: %s", string(hypNode.Payload))
+	}
+
+	// Recon-worded intent with consumes must remain excluded from ScoutIntent.
+	consumesNode := createIntent(`{"summary":"Enumerate the routes of http://shop.example/internal","consumes":[{"verb":"read","object":"internal"}]}`)
+	if ScoutIntent(consumesNode) {
+		t.Fatalf("intent with consumes created via add_intent must not qualify for ScoutIntent: %s", string(consumesNode.Payload))
 	}
 }

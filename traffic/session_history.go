@@ -281,21 +281,37 @@ func repeatableLogin(x AccessExchange) bool {
 	passwords := map[string]bool{}
 	for _, v := range SentValues(x) {
 		switch v.In {
-		case ProbeInForm, ProbeInJSON, ProbeInQuery:
-		case ProbeInHeader, ProbeInCookie, ProbeInPath:
-			continue
+		case ProbeInForm, ProbeInJSON, ProbeInQuery, ProbeInHeader, ProbeInCookie, ProbeInPath:
 		default:
 			return false // a file or a body that is not read
 		}
-		if LooksLikePayload(v.Value) || sessionOneTimeRe.MatchString(v.Name) || loginArtifactRe.MatchString(v.Name) ||
+		if loginValueHasPayload(v) || sessionOneTimeRe.MatchString(v.Name) || loginArtifactRe.MatchString(v.Name) ||
 			accessActionParamRe.MatchString(v.Name) && hasAccessWord(strings.ToLower(v.Value), loginNextWords) {
 			return false
+		}
+		if v.In == ProbeInHeader || v.In == ProbeInCookie || v.In == ProbeInPath {
+			continue
 		}
 		if v.Password() {
 			passwords[v.Name] = true
 		}
 	}
 	return len(passwords) == 1
+}
+
+// loginValueHasPayload reports whether v carries an attack payload. A composite Cookie
+// header is checked per semicolon-delimited pair so benign cookies such as "lang=en; id=1"
+// do not trigger shell-delimiter payload patterns.
+func loginValueHasPayload(v SentValue) bool {
+	if v.In == ProbeInHeader && strings.EqualFold(v.Name, "Cookie") {
+		for pair := range strings.SplitSeq(v.Value, ";") {
+			if LooksLikePayload(pair) {
+				return true
+			}
+		}
+		return false
+	}
+	return LooksLikePayload(v.Value)
 }
 
 // loginAccepted reports whether an answer to a login lets the client in.
@@ -471,8 +487,8 @@ func (h SessionHistory) AfterLogin(page, answer AccessAnswer) (SessionSwap, bool
 	return s, h.sameAccount(s)
 }
 
-// FromBrowser returns the browser session label of v, which holds credentials now, false
-// when it is not a newer one of the same account.
+// FromBrowser returns the current credentials of the browser session label in v, false
+// when it does not hold a newer credential or its JWT subject differs from the old one.
 func (h SessionHistory) FromBrowser(v *SessionVault, label string, credentials []HARHeader) (SessionSwap, bool) {
 	s := SessionSwap{cookies: requestCookies(credentials), headers: map[string]string{}, ended: func(c SessionCredential) bool { return v.replaced(label, c) }}
 	for _, c := range credentials {
