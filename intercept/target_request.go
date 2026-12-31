@@ -586,10 +586,17 @@ func (i *Interceptor) resolveApprovedNameContext(ctx context.Context, pendingID 
 			return nil, err
 		}
 		if !settled {
+			// Another decision closed the row first: its reason stands, not ours.
 			return nil, ErrAlreadyDecided
 		}
 		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, db.ErrTargetPinEmpty, reason)
 	}
+	// The addresses meet the asset block rules before anything is pinned, as
+	// the gate matches every address it resolves. One blocked address refuses
+	// the whole approval: a pin never holds a blocked address, and a partial
+	// pin would cover a name that still answers it. A block is final in the
+	// gate (it opens no request), so the request is closed as denied by the
+	// system instead of left open for an approval that can never pin.
 	ref, err := detailScope(detail)
 	if err != nil {
 		return nil, err

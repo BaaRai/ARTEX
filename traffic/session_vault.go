@@ -1749,20 +1749,14 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 }
 
 func escapePathTokenPreservingPlaceholder(s string) string {
-	const encodedPlaceholder = "%5Bhidden%5D"
-	if s == vaultRedactedPlaceholder {
-		return encodedPlaceholder
-	}
-	parts := strings.Split(s, vaultRedactedPlaceholder)
-	for i, p := range parts {
-		if p != "" {
-			parts[i] = url.PathEscape(p)
-		}
-	}
-	return strings.Join(parts, encodedPlaceholder)
+	return escapeTokenPreservingPlaceholder(s, url.PathEscape)
 }
 
 func escapeQueryTokenPreservingPlaceholder(s string) string {
+	return escapeTokenPreservingPlaceholder(s, url.QueryEscape)
+}
+
+func escapeTokenPreservingPlaceholder(s string, escape func(string) string) string {
 	const encodedPlaceholder = "%5Bhidden%5D"
 	if s == vaultRedactedPlaceholder {
 		return encodedPlaceholder
@@ -1770,13 +1764,17 @@ func escapeQueryTokenPreservingPlaceholder(s string) string {
 	parts := strings.Split(s, vaultRedactedPlaceholder)
 	for i, p := range parts {
 		if p != "" {
-			parts[i] = url.QueryEscape(p)
+			parts[i] = escape(p)
 		}
 	}
 	return strings.Join(parts, encodedPlaceholder)
 }
 
 func sanitizeURLPath(raw string) string {
+	return percentEncodeUnsafe(raw, isSafePathChar)
+}
+
+func percentEncodeUnsafe(raw string, safe func(byte) bool) string {
 	const upperHex = "0123456789ABCDEF"
 	var b strings.Builder
 	b.Grow(len(raw) + 16)
@@ -1787,7 +1785,7 @@ func sanitizeURLPath(raw string) string {
 			i += 2
 			continue
 		}
-		if isSafePathChar(c) {
+		if safe(c) {
 			b.WriteByte(c)
 			continue
 		}
@@ -1810,25 +1808,7 @@ func isSafePathChar(c byte) bool {
 }
 
 func sanitizeURLQuery(raw string) string {
-	const upperHex = "0123456789ABCDEF"
-	var b strings.Builder
-	b.Grow(len(raw) + 16)
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c == '%' && i+2 < len(raw) && isHexDigit(raw[i+1]) && isHexDigit(raw[i+2]) {
-			b.WriteString(raw[i : i+3])
-			i += 2
-			continue
-		}
-		if isSafeQueryChar(c) {
-			b.WriteByte(c)
-			continue
-		}
-		b.WriteByte('%')
-		b.WriteByte(upperHex[c>>4])
-		b.WriteByte(upperHex[c&0x0f])
-	}
-	return b.String()
+	return percentEncodeUnsafe(raw, isSafeQueryChar)
 }
 
 func isSafeQueryChar(c byte) bool {

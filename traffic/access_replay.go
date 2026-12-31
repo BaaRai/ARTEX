@@ -544,25 +544,17 @@ func accessCookieValueSwaps(cookieName, ownerVal, targetVal string) []AccessCook
 		add(strings.ReplaceAll(oEnc, "+", "%20"), strings.ReplaceAll(tEnc, "+", "%20"))
 	}
 
-	if oDec, err := url.PathUnescape(ownerVal); err == nil && len(strings.TrimSpace(oDec)) >= accessMinCSRFDecodedLen {
-		tDec := ""
-		if targetVal != "" {
-			tDec = targetVal
-			if td, err := url.PathUnescape(targetVal); err == nil && td != "" {
-				tDec = td
+	for _, unescape := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
+		if oDec, err := unescape(ownerVal); err == nil && len(strings.TrimSpace(oDec)) >= accessMinCSRFDecodedLen {
+			tDec := ""
+			if targetVal != "" {
+				tDec = targetVal
+				if td, err := unescape(targetVal); err == nil && td != "" {
+					tDec = td
+				}
 			}
+			add(oDec, tDec)
 		}
-		add(oDec, tDec)
-	}
-	if oDec, err := url.QueryUnescape(ownerVal); err == nil && len(strings.TrimSpace(oDec)) >= accessMinCSRFDecodedLen {
-		tDec := ""
-		if targetVal != "" {
-			tDec = targetVal
-			if td, err := url.QueryUnescape(targetVal); err == nil && td != "" {
-				tDec = td
-			}
-		}
-		add(oDec, tDec)
 	}
 	sortAccessCookieSwaps(out)
 	return out
