@@ -38,6 +38,7 @@ import (
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
+	"golang.org/x/net/idna"
 	"gopkg.in/yaml.v3"
 )
 
@@ -3119,9 +3120,13 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 	if proxyURL != nil {
 		own = http.ProxyURL(proxyURL)
 	}
-	hostPort := func(u *url.URL) string {
+	hostPort := func(u *url.URL) string { // as net/http gives it to DialContext
+		host := u.Hostname()
+		if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+			host = ascii
+		}
 		port, _ := urlEffectivePort(u)
-		return net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
+		return net.JoinHostPort(host, strconv.Itoa(port))
 	}
 	transport.Proxy = func(r *http.Request) (*url.URL, error) {
 		switch {

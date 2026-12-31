@@ -190,3 +190,54 @@ test("mock bulk finding delete rejects 501 distinct ids without mutating", async
     true,
   );
 });
+
+const send = (method, path, body) => http(path, { method, body: JSON.stringify(body) });
+const status = (code) => (error) => error.status === code;
+
+test("mock VPN profiles accept only the DNS that the server accepts", async () => {
+  const config = "[Interface]\n[Peer]\n";
+  const count = async () => (await http("/vpn/profiles")).profiles.length;
+  const before = await count();
+  const bad = [
+    "not-an-ip",
+    "1.1.1",
+    "1.1.1.256",
+    "01.1.1.1",
+    "1.1.1.1.",
+    "fe80::1%eth0",
+    "::1]/x[",
+    "1.1.1.1,",
+    "1.1.1.1,1.1.1.1,1.1.1.1,1.1.1.1,1.1.1.1",
+  ];
+  for (const dns of bad) {
+    await assert.rejects(send("POST", "/vpn/profiles", { label: "a", config, dns }), status(400), dns);
+  }
+  assert.equal(await count(), before);
+  const created = await send("POST", "/vpn/profiles", { label: "a", config, dns: "1.1.1.1,2606:4700::1111" });
+  assert.equal(created.dns, "1.1.1.1, 2606:4700::1111");
+  const path = `/vpn/profiles/${created.id}`;
+  for (const dns of bad) {
+    await assert.rejects(send("PATCH", path, { label: "b", dns }), status(400), dns);
+  }
+  assert.deepEqual((await http("/vpn/profiles")).profiles.at(-1), created);
+  assert.equal((await send("PATCH", path, { dns: "" })).dns, "");
+  await send("DELETE", path, {});
+});
+
+test("mock Lockdown refuses another address for the active proxy", async () => {
+  const add = (label, address) => send("POST", "/proxy-pool", { label, address });
+  const active = await add("active", "http://a.example:3128");
+  const other = await add("other", "http://b.example:3128");
+  const path = `/proxy-pool/${active.id}`;
+  await send("POST", `${path}/activate`, {});
+  await send("PATCH", path, { address: "http://a2.example:3128" }); // allowed without Lockdown
+  await send("PUT", "/vpn/options", { lockdown: true });
+  const stored = async () => (await http("/proxy-pool")).entries.find((e) => e.id === active.id);
+  const before = await stored();
+  await assert.rejects(send("PATCH", path, { label: "moved", address: "http://a3.example:3128" }), status(409));
+  assert.deepEqual(await stored(), before);
+  assert.equal((await send("PATCH", path, { label: "same", address: "http://a2.example:3128" })).label, "same");
+  await send("PATCH", `/proxy-pool/${other.id}`, { address: "http://b2.example:3128" });
+  await assert.rejects(send("POST", `/proxy-pool/${other.id}/activate`, {}), status(409));
+  await send("PUT", "/vpn/options", { lockdown: false });
+});

@@ -3386,9 +3386,10 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
     // The UI leaves the address out to keep it; a blank one is refused, as on the server.
     const address = typed === undefined || typed.startsWith("__masked__") ? "" : mockValidAddress(typed);
     if (address !== "") mockCheckDuplicate(address, e);
+    const moved = address !== "" && address !== mockPoolAddresses.get(e);
+    if (moved && e.active) mockRefuseUnderLockdown();
     if (label !== undefined) e.label = label;
     if (typeof b.enabled === "boolean") e.enabled = b.enabled;
-    const moved = address !== "" && address !== mockPoolAddresses.get(e);
     if (moved) {
       mockPoolAddresses.set(e, address);
       e.egress_ip = null;
@@ -3498,6 +3499,20 @@ function mockVPNStatus(after: number): VPNStatus {
   };
 }
 
+/** The addresses of a DNS field, written like the server does. */
+function mockValidDNS(raw: string): string {
+  if (raw.trim() === "") return "";
+  const parts = raw.split(",").map((part) => part.trim());
+  const isIP = (ip: string) =>
+    ip.includes(":")
+      ? /^[\da-f:.]+$/i.test(ip) && URL.canParse(`http://[${ip}]/`)
+      : /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(ip);
+  if (parts.length > 4 || !parts.every(isIP)) {
+    throw new ApiError("dns must be at most 4 IP addresses separated by commas", 400);
+  }
+  return parts.join(", ");
+}
+
 function mockVPN(m: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   if (seg[1] === "status") return mockVPNStatus(Number(q.get("since") ?? 0));
   if (seg[1] === "options" && m === "PUT") {
@@ -3515,6 +3530,8 @@ function mockVPN(m: string, seg: string[], q: URLSearchParams, b: Record<string,
   const now = new Date().toISOString();
   const label = text(b.label)?.trim();
   if (label === "") throw new ApiError("invalid VPN profile: a label is required", 400);
+  const rawDNS = text(b.dns);
+  const dns = rawDNS === undefined ? undefined : mockValidDNS(rawDNS);
   if (seg.length === 2) {
     const config = text(b.config) ?? "";
     const wireguard = /^\s*\[Interface\]/im.test(config);
@@ -3525,7 +3542,7 @@ function mockVPN(m: string, seg: string[], q: URLSearchParams, b: Record<string,
       id: Math.max(0, ...mockVPNProfiles.map((p) => p.id)) + 1,
       label: label ?? "",
       kind: wireguard ? "wireguard" : "openvpn",
-      dns: text(b.dns) ?? "",
+      dns: dns ?? "",
       needs_login: /^\s*auth-user-pass/m.test(config),
       config_set: true,
       username_set: false,
@@ -3558,7 +3575,7 @@ function mockVPN(m: string, seg: string[], q: URLSearchParams, b: Record<string,
     return { deleted: p.id };
   }
   p.label = label ?? p.label;
-  p.dns = text(b.dns) ?? p.dns;
+  p.dns = dns ?? p.dns;
   if (text(b.username) !== undefined) p.username_set = b.username !== "";
   if (text(b.password) !== undefined) p.password_set = b.password !== "";
   p.updated_at = now;
