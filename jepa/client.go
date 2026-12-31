@@ -108,21 +108,28 @@ type breaker struct {
 	pause       time.Duration
 	openedAt    atomic.Int64 // unix nanoseconds of the failure that opened it, 0 when closed
 	probing     atomic.Bool  // a probe is in flight
+	nextProbeID uint64       // monotonic sequence for half-open probes
+	activeProbe uint64       // id of the active half-open probe (0 if none)
 	failures    atomic.Int64
 	consecutive atomic.Int64
 }
 
-func (b *breaker) allow(now time.Time) bool {
+func (b *breaker) allow(now time.Time) (bool, uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	opened := b.openedAt.Load()
 	if opened == 0 {
-		return true
+		return true, 0
 	}
 	if now.UnixNano()-opened < int64(b.pause) {
-		return false
+		return false, 0
 	}
-	return b.probing.CompareAndSwap(false, true)
+	if !b.probing.CompareAndSwap(false, true) {
+		return false, 0
+	}
+	b.nextProbeID++
+	b.activeProbe = b.nextProbeID
+	return true, b.activeProbe
 }
 
 func (b *breaker) succeed() {
@@ -131,6 +138,7 @@ func (b *breaker) succeed() {
 	b.consecutive.Store(0)
 	b.openedAt.Store(0)
 	b.probing.Store(false)
+	b.activeProbe = 0
 }
 
 func (b *breaker) fail(now time.Time) {
@@ -142,11 +150,15 @@ func (b *breaker) fail(now time.Time) {
 	}
 	b.openedAt.Store(now.UnixNano())
 	b.probing.Store(false)
+	b.activeProbe = 0
 }
 
-func (b *breaker) probeAborted() {
+func (b *breaker) probeAborted(id uint64) {
 	b.mu.Lock()
-	b.probing.Store(false)
+	if id != 0 && id == b.activeProbe {
+		b.probing.Store(false)
+		b.activeProbe = 0
+	}
 	b.mu.Unlock()
 }
 
@@ -349,7 +361,8 @@ func within(x, hi float32) bool {
 }
 
 func (c *client) call(ctx context.Context, method, path string, in, out any) error {
-	if !c.br.allow(c.now()) {
+	ok, probeID := c.br.allow(c.now())
+	if !ok {
 		return errUnavailable
 	}
 	err := c.do(ctx, method, path, in, out)
@@ -364,7 +377,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		// The caller records success once it validates the answer shape.
 	case ctx.Err() != nil:
 		// The caller gave up: that says nothing about the service.
-		c.br.probeAborted()
+		c.br.probeAborted(probeID)
 	default:
 		c.recordFailure(errorCode(err))
 	}
