@@ -57,6 +57,7 @@ import {
   withActiveFromSettings,
   withDeadline,
 } from "./_state/proxy-views";
+import { refreshVPNViews } from "./_state/use-vpn-status";
 
 const stepLabels = {
   recorder: t("recording proxy upstream"),
@@ -156,7 +157,10 @@ export function ProxyPoolCard() {
     mutationKey: globalProxyMutationKey,
     mutationFn: (run: () => Promise<void>) => run(),
     onMutate: () => beginProxyWrite(queryClient),
-    onSettled: () => refreshProxyViews(queryClient),
+    onSettled: () => {
+      refreshVPNViews(queryClient);
+      return refreshProxyViews(queryClient);
+    },
   });
   const mutate = (run: () => Promise<void>, onError: (e: Error) => void = (e) => toast.error(errMsg(e))) => {
     // isMutating is synchronous, so a double click can't start two writes.

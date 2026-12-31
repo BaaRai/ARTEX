@@ -1182,6 +1182,54 @@ export interface Settings {
   egress_upstream_proxy_configured?: boolean | null;
 }
 
+// A profile of the built-in VPN (server/vpn_api.go).
+export type VPNProfile = {
+  id: number;
+  label: string;
+  kind: "wireguard" | "openvpn";
+  dns: string; // IP addresses separated by commas; empty = those of the file
+  needs_login: boolean;
+  config_set: boolean;
+  username_set: boolean;
+  password_set: boolean;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type VPNOptions = {
+  kill_switch: boolean;
+  lockdown: boolean;
+  llm: boolean;
+  services: boolean; // notifications and update checks
+};
+
+// Speed in bits per second at t (unix ms), one sample per second.
+export type VPNSample = { t: number; rx_bps: number; tx_bps: number };
+
+export type VPNStatus = {
+  available: boolean;
+  unavailable_reason: string;
+  unavailable_code: "" | "token_missing"; // "": no code for this reason
+  enforced: boolean; // false: commands run on the host and can go around the VPN
+  route: "direct" | "proxy" | "vpn";
+  runner_synced?: boolean; // the task runner confirmed the route; missing counts as false on the route vpn
+  state: "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
+  blocked: boolean; // the route is vpn and the tunnel is not up
+  profile: Pick<VPNProfile, "id" | "label" | "kind"> | null;
+  // The next six are filled only while connected; exit_ip is "" while it is unknown.
+  since: string | null;
+  exit_ip: string;
+  tunnel_ips: string[];
+  server: string;
+  rx_bytes: number;
+  tx_bytes: number;
+  samples: VPNSample[];
+  options: VPNOptions;
+  error: string; // possible in every state
+  log: { at: string; text: string }[];
+};
+
 // How a change of the global proxy was applied (proxy pool activation, or a new address on the active entry).
 // saved is always true in a 200 answer; the other steps are best effort.
 export type ProxyApplyStep = "ok" | "failed" | "skipped";
