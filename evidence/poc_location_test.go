@@ -44,6 +44,8 @@ func TestPoCLocationWithTokenVerdict(t *testing.T) {
 		{"ftp:/user:pw@evil.example/cb?token=4f9a1c", ""},
 		{"/reset/%67hp_aaaaaaaaaaaaaaaaaaaa?token=4f9a1c", ""},
 		{"/alice@evil.example?token=4f9a1c", "/alice@evil.example"},
+		// Neither are bytes that JSON cannot hold.
+		{"https://evil.example/caf\xe9", ""},
 		{"https://evil.example/@user?token=4f9a1c", "https://evil.example/@user"},
 	} {
 		t.Run(tc.loc, func(t *testing.T) {

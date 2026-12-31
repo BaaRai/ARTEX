@@ -3986,6 +3986,10 @@ func sanitizeLocationAssertion(loc string) string {
 	if reLocationUserInfo.MatchString(loc) {
 		return ""
 	}
+	// JSON cannot hold bytes that are not UTF-8, so a replay could not compare them.
+	if strings.ContainsRune(loc, utf8.RuneError) {
+		return ""
+	}
 	sensitive := looksLikeSecretValue(loc)
 	u, err := url.Parse(loc)
 	if err != nil {
