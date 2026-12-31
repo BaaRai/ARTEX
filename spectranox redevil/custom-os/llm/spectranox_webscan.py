@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -274,6 +275,10 @@ _WAF_SIGNATURES: list[dict[str, Any]] = [
     {"vendor": "Azure Front Door / WAF", "kind": "WAF/CDN",
      "headers": ["x-azure-ref", "x-fd-healthprobe"], "server": [r"microsoft-azure"],
      "cookies": [], "body": [r"the request is blocked", r"x-azure-ref"]},
+    {"vendor": "Hostinger CDN", "kind": "WAF/CDN",
+     "headers": ["x-hcdn-request-id", "x-hcdn-cache-status", "x-hcdn-upstream-rt"],
+     "server": [r"\bhcdn\b", r"hostinger"], "cookies": [],
+     "body": [r"checking your browser before accessing", r"/hcdn-cgi/"]},
 ]
 
 
@@ -1465,6 +1470,7 @@ def build_site_profile(
     well_known: dict[str, Any] | None = None,
     api_docs: dict[str, Any] | None = None,
     exposed_probes: Sequence[dict[str, Any]] | None = None,
+    captured_traffic: Sequence[dict[str, Any]] | None = None,
     logger: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Gather the critical information of a target into one profile in which EVERY category
@@ -1543,6 +1549,13 @@ def build_site_profile(
             sec_findings.append(attach_evidence(f, ev_id))
         techs = fingerprint_technologies(headers, body=body_text,
                                          cookies=reply.get("cookies"), meta_tags=reply.get("meta"))
+        # The site's own CSP lists the third-party services it uses (payments, analytics, auth,
+        # CDNs) that a homepage body alone will miss. Merge them in, without duplicating by name.
+        named = {t.get("name") for t in techs}
+        for t in mine_csp_technologies(headers):
+            if t["name"] not in named:
+                techs.append(t)
+                named.add(t["name"])
         _save("technologies", {"count": len(techs), "engine_can_name": fingerprint_db_size(),
                                "items": techs}, f"{len(techs)} technologies named on {target}")
         contacts = extract_contacts(body_text, base)
@@ -1553,6 +1566,16 @@ def build_site_profile(
         if any(endpoints["counts"].values()):
             _save("endpoints", endpoints,
                   f"{endpoints['counts']['apis']} API paths, {endpoints['counts']['routes']} routes on {target}")
+        # Live traffic: the real requests the site sends and the payloads in them, captured by a
+        # browser. Each endpoint and payload is recorded; findings are drawn from the traffic.
+        if captured_traffic:
+            static_routes = list(endpoints.get("routes", [])) + list(endpoints.get("api_paths", []))
+            traffic = analyze_traffic(captured_traffic, base_host=urllib.parse.urlparse(base).netloc or target,
+                                      static_routes=static_routes, record_evidence=record_evidence, target=target)
+            profile["categories"]["traffic"] = {"evidence_id": traffic["evidence_id"], "data": traffic}
+            log("PROFILE", f"traffic: {traffic['counts']['endpoints']} endpoints, "
+                           f"{traffic['counts']['requests']} requests, saved as {traffic['evidence_id']}")
+            sec_findings.extend(traffic["findings"])
         # Secrets/keys left in the page (and any scripts the caller passes in).
         secret_hits = scan_secrets(body_text, base)
         for label, content in (scripts or []):
@@ -1893,6 +1916,264 @@ def _mask_secret(value: str) -> str:
     if len(v) <= 8:
         return f"{v[:2]}…({len(v)} chars)"
     return f"{v[:4]}…{v[-2:]} ({len(v)} chars)"
+
+
+# Parameter/field names whose VALUES must never be copied whole into a report.
+_SENSITIVE_FIELD_RE = re.compile(
+    r"pass(?:word|wd)?|pwd|secret|token|auth|bearer|session|sess|cookie|otp|pin|"
+    r"card|cvv|cvc|cardnum|pan\b|ssn|aadha|api[_-]?key|apikey|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|refresh|id[_-]?token|signature", re.I)
+_SENSITIVE_HEADER_RE = re.compile(r"authorization|cookie|x-api-key|x-auth|x-token|proxy-authorization", re.I)
+
+
+def _summarize_payload_fields(body: str, content_type: str = "") -> dict[str, Any]:
+    """Pull the field names (and safe, masked values) out of a request body so the payload can be
+    analysed without copying passwords, tokens or card numbers whole into a report."""
+    body = body or ""
+    ct = (content_type or "").lower()
+    fields: list[dict[str, str]] = []
+    kind = "raw"
+    parsed: Any = None
+    if "json" in ct or body.strip()[:1] in ("{", "["):
+        try:
+            parsed = json.loads(body)
+            kind = "json"
+        except Exception:
+            parsed = None
+    if parsed is not None and isinstance(parsed, dict):
+        for k, v in parsed.items():
+            fields.append({"name": str(k), "value": _safe_field_value(str(k), _short(v))})
+    elif kind != "json" and ("=" in body and ("&" in body or "application/x-www-form-urlencoded" in ct)):
+        kind = "form"
+        for pair in body.split("&"):
+            if "=" not in pair:
+                continue
+            k, _, v = pair.partition("=")
+            k = urllib.parse.unquote_plus(k.strip())
+            if k:
+                fields.append({"name": k, "value": _safe_field_value(k, urllib.parse.unquote_plus(v))})
+    return {"kind": kind, "fields": fields[:60], "field_count": len(fields),
+            "size_bytes": len(body.encode("utf-8", "replace"))}
+
+
+def _short(v: Any, limit: int = 80) -> str:
+    s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def _safe_field_value(name: str, value: str) -> str:
+    """Redact a value whose field name says it is sensitive; otherwise keep it (shortened)."""
+    if _SENSITIVE_FIELD_RE.search(name or ""):
+        return f"[redacted · {len(value)} chars]"
+    return _short(value)
+
+
+def analyze_traffic(
+    captured: Sequence[dict[str, Any]] | None,
+    *,
+    base_host: str = "",
+    static_routes: Iterable[str] | None = None,
+    record_evidence: Callable[..., dict[str, Any]] | None = None,
+    target: str = "",
+) -> dict[str, Any]:
+    """Turn a list of observed request/response pairs (the real traffic the site sends) into a
+    structured, analysable record: every endpoint hit, every payload's field names (sensitive
+    values masked), and security findings drawn from the traffic. Nothing is invented — it only
+    reads what was captured. Each endpoint and finding can be tied to an evidence id.
+
+    Each `captured` item may carry: method, url, request_headers{}, request_body, status,
+    response_headers{}, response_body, resource_type. All fields are optional and tolerated.
+    """
+    items = list(captured or [])
+    known_routes = {str(r).split("?")[0].rstrip("/").lower() for r in (static_routes or [])}
+    endpoints: dict[tuple[str, str, str], dict[str, Any]] = {}
+    payloads: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+
+    def _ev(source_type: str, payload: Any, summary: str) -> str:
+        if record_evidence is None:
+            return ""
+        return record_evidence(source_type, target or base_host, payload, summary=summary).get("evidence_id", "")
+
+    for it in items:
+        method = str(it.get("method") or "GET").upper()
+        url = str(it.get("url") or "")
+        if not url:
+            continue
+        pu = urllib.parse.urlparse(url)
+        host = pu.netloc or base_host
+        path = pu.path or "/"
+        same_origin = (not base_host) or (host.split(":")[0].lower() == base_host.split(":")[0].lower())
+        qs = urllib.parse.parse_qsl(pu.query, keep_blank_values=True)
+        query_fields = [{"name": k, "value": _safe_field_value(k, v)} for k, v in qs]
+        req_headers = {str(k): str(v) for k, v in (it.get("request_headers") or {}).items()}
+        ct = ""
+        for k, v in req_headers.items():
+            if k.lower() == "content-type":
+                ct = v
+        body = str(it.get("request_body") or "")
+        body_summary = _summarize_payload_fields(body, ct)
+        status = it.get("status")
+        key = (method, host.lower(), path.lower())
+        rec = endpoints.get(key)
+        if rec is None:
+            rec = {"method": method, "host": host, "path": path, "same_origin": same_origin,
+                   "query_param_names": [], "body_field_names": [], "content_type": ct,
+                   "statuses": [], "hits": 0, "resource_type": it.get("resource_type", "")}
+            endpoints[key] = rec
+        rec["hits"] += 1
+        if status is not None and status not in rec["statuses"]:
+            rec["statuses"].append(status)
+        for f in query_fields:
+            if f["name"] not in rec["query_param_names"]:
+                rec["query_param_names"].append(f["name"])
+        for f in body_summary["fields"]:
+            if f["name"] not in rec["body_field_names"]:
+                rec["body_field_names"].append(f["name"])
+
+        payloads.append({
+            "method": method, "url": _redact_url_query(url), "host": host, "path": path,
+            "same_origin": same_origin, "status": status, "content_type": ct,
+            "query": query_fields, "body": body_summary,
+            "request_header_names": sorted(req_headers.keys()),
+        })
+
+        # --- findings drawn from this single request/response ---
+        full_url_scheme = pu.scheme or "https"
+        # 1) plaintext transport
+        if full_url_scheme == "http":
+            findings.append(new_finding(
+                title=f"Request sent over plain HTTP: {method} {path}", severity="medium",
+                tool="traffic", target=target or host, owasp="A02",
+                description="A request travels unencrypted, so anyone on the path can read or change it.",
+                observed=f"{method} {_redact_url_query(url)}",
+                remediation="Send every request over HTTPS; redirect HTTP to HTTPS and set HSTS."))
+        # 2) sensitive field carried in the URL query (logged everywhere)
+        for f in query_fields:
+            if _SENSITIVE_FIELD_RE.search(f["name"]):
+                findings.append(new_finding(
+                    title=f"Sensitive value in URL query: '{f['name']}'", severity="medium",
+                    tool="traffic", target=target or host, owasp="A09",
+                    description="A password, token or similar is put in the URL. URLs are saved in browser "
+                                "history, server logs and referrer headers, so the secret leaks.",
+                    observed=f"{method} {path}?…{f['name']}=…",
+                    remediation="Move the value into a header or request body; never place secrets in the URL."))
+        # 3) auth/token header sent to a third-party host
+        if not same_origin:
+            for k in req_headers:
+                if _SENSITIVE_HEADER_RE.search(k):
+                    findings.append(new_finding(
+                        title=f"Auth header '{k}' sent to third-party host {host}", severity="high",
+                        tool="traffic", target=target or host, owasp="A01",
+                        description="An authorization or session header is sent to a host other than the site. "
+                                    "If that third party is not trusted, the credential is exposed to it.",
+                        observed=f"{method} {host}{path} carries '{k}'",
+                        remediation="Only send credentials to hosts that must receive them; scope tokens per audience."))
+        # 4) secrets inside request or response bodies
+        for label, text in (("request body", body), ("response body", str(it.get("response_body") or ""))):
+            for hit in scan_secrets(text, f"{method} {path} {label}"):
+                findings.append(hit)
+        # 5) shadow endpoint: a same-origin API path not seen in the static route list
+        if same_origin and re.search(r"/(?:api|rest|graphql|v\d+|wp-json|rpc|ajax)(?:/|$)", path, re.I):
+            if path.rstrip("/").lower() not in known_routes:
+                findings.append(new_finding(
+                    title=f"Live API endpoint not listed on the page: {method} {path}", severity="info",
+                    tool="traffic", target=target or host, owasp="A05",
+                    description="The site calls this API at runtime though it is not linked in the page source. "
+                                "Such endpoints are easy to miss when securing an app.",
+                    observed=f"{method} {path} (seen in live traffic)"))
+
+    endpoint_list = sorted(endpoints.values(), key=lambda r: (r["host"], r["path"], r["method"]))
+    ev_id = _ev("traffic_capture", {
+        "endpoint_count": len(endpoint_list), "request_count": len(payloads),
+        "endpoints": endpoint_list, "payloads": payloads},
+        f"{len(endpoint_list)} endpoints from {len(payloads)} captured requests on {target or base_host}")
+    if ev_id:
+        for f in findings:
+            attach_evidence(f, ev_id)
+    return {
+        "endpoints": endpoint_list, "payloads": payloads, "findings": findings,
+        "evidence_id": ev_id,
+        "counts": {"endpoints": len(endpoint_list), "requests": len(payloads),
+                   "third_party": sum(1 for r in endpoint_list if not r["same_origin"]),
+                   "findings": len(findings)},
+    }
+
+
+def _redact_url_query(url: str) -> str:
+    """Keep the URL readable but redact the VALUE of any sensitive query parameter."""
+    try:
+        pu = urllib.parse.urlparse(url)
+    except Exception:
+        return url
+    if not pu.query:
+        return url
+    out = []
+    for k, v in urllib.parse.parse_qsl(pu.query, keep_blank_values=True):
+        out.append(f"{k}=[redacted]" if _SENSITIVE_FIELD_RE.search(k) else f"{k}={v}")
+    return urllib.parse.urlunparse(pu._replace(query="&".join(out)))
+
+
+# Third-party services advertised in a site's own Content-Security-Policy. host-substring -> (name, category).
+_CSP_SERVICE_MAP: list[tuple[str, str, str]] = [
+    ("firebaseio.com", "Google Firebase", "Backend / Realtime DB"),
+    ("firebaseapp.com", "Google Firebase", "Backend"),
+    ("firebasestorage.app", "Google Firebase Storage", "Storage"),
+    ("firebasestorage.googleapis.com", "Google Firebase Storage", "Storage"),
+    ("identitytoolkit.googleapis.com", "Google Firebase Auth", "Authentication"),
+    ("razorpay.com", "Razorpay", "Payments"),
+    ("checkout.razorpay.com", "Razorpay Checkout", "Payments"),
+    ("google-analytics.com", "Google Analytics", "Analytics"),
+    ("analytics.google.com", "Google Analytics", "Analytics"),
+    ("googletagmanager.com", "Google Tag Manager", "Tag management"),
+    ("accounts.google.com", "Google Sign-In", "Authentication"),
+    ("apis.google.com", "Google APIs", "Platform"),
+    ("b-cdn.net", "Bunny.net CDN", "CDN / Media"),
+    ("bunnycdn.com", "Bunny.net CDN", "CDN / Media"),
+    ("mediadelivery.net", "Bunny Stream", "Video delivery"),
+    ("fonts.googleapis.com", "Google Fonts", "Fonts"),
+    ("fonts.gstatic.com", "Google Fonts", "Fonts"),
+    ("gstatic.com", "Google Static", "Static assets"),
+    ("cloudflare.com", "Cloudflare", "CDN / WAF"),
+    ("cloudflareinsights.com", "Cloudflare Insights", "Analytics"),
+    ("jsdelivr.net", "jsDelivr", "CDN"),
+    ("unpkg.com", "unpkg", "CDN"),
+    ("cdnjs.cloudflare.com", "cdnjs", "CDN"),
+    ("stripe.com", "Stripe", "Payments"),
+    ("js.stripe.com", "Stripe.js", "Payments"),
+    ("paypal.com", "PayPal", "Payments"),
+    ("recaptcha.net", "Google reCAPTCHA", "Bot protection"),
+    ("google.com/recaptcha", "Google reCAPTCHA", "Bot protection"),
+    ("hotjar.com", "Hotjar", "Analytics"),
+    ("sentry.io", "Sentry", "Error tracking"),
+    ("segment.com", "Segment", "Analytics"),
+    ("intercom.io", "Intercom", "Support chat"),
+    ("mixpanel.com", "Mixpanel", "Analytics"),
+    ("amazonaws.com", "Amazon AWS", "Cloud"),
+]
+
+
+def mine_csp_technologies(headers: dict[str, str] | None) -> list[dict[str, Any]]:
+    """Read the site's own Content-Security-Policy (and Report-Only) and name the third-party
+    services it allows. A CSP lists the hosts a page may talk to, so it is a reliable, evidence-
+    backed view of the stack (payments, analytics, auth, CDNs) that a homepage body alone misses."""
+    low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    blob = " ".join(low.get(h, "") for h in ("content-security-policy", "content-security-policy-report-only"))
+    if not blob:
+        return []
+    blob_low = blob.lower()
+    seen: dict[str, dict[str, Any]] = {}
+    for host_sub, name, category in _CSP_SERVICE_MAP:
+        if host_sub in blob_low:
+            rec = seen.get(name)
+            if rec is None:
+                seen[name] = {"name": name, "category": category, "source": "csp", "confidence": "firm",
+                              "signals": [f"allowed in CSP: {host_sub}"]}
+            else:
+                sig = f"allowed in CSP: {host_sub}"
+                if sig not in rec["signals"]:
+                    rec["signals"].append(sig)
+    return list(seen.values())
 
 
 # (name, severity, regex, owasp, cwe). Patterns are anchored so a normal page stays quiet.
@@ -2395,6 +2676,10 @@ th,td{border:1px solid #e0e8ed;padding:7px 9px;text-align:left;vertical-align:to
 .badge{font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 8px;border-radius:10px;color:#fff}
 .b-critical{background:#b00020}.b-high{background:#e8590c}.b-medium{background:#f08c00}.b-low{background:#1D8FFF}.b-info{background:#868e96}
 .ev{color:#5a7083;font-size:12px}code{background:#eef3f6;padding:1px 5px;border-radius:4px}
+.mono{font-family:'Cascadia Code',Consolas,monospace;font-size:12px;word-break:break-all}
+.dl{display:inline-block;background:#1D8FFF;color:#fff;text-decoration:none;font-weight:600;
+font-size:13px;padding:8px 14px;border-radius:7px;margin:2px 4px 2px 0}
+.dl.alt{background:#fff;color:#1D8FFF;border:1px solid #1D8FFF}
 footer{color:#5a7083;font-size:12px;margin-top:24px}
 """
 
@@ -2438,6 +2723,57 @@ def render_report_html(profile: dict[str, Any], report: dict[str, Any] | None = 
         extra.append(f"<p><b>GSTIN:</b> <code>{e(g['gstin'])}</code> ({e(g['state'])}) — "
                      f"checksum {'valid' if g['checksum_valid'] else 'INVALID'}</p>")
 
+    # --- endpoints & payloads: visible table + one-click downloads (data: URIs, no script) ---
+    import base64
+    ep_cat = cats.get("endpoints", {}).get("data", {}) or {}
+    tr_cat = cats.get("traffic", {}).get("data", {}) or {}
+    live_eps = tr_cat.get("endpoints", []) or []
+    static_apis = ep_cat.get("api_paths", []) or []
+    static_routes = ep_cat.get("routes", []) or []
+    forms = ep_cat.get("forms", []) or []
+
+    export = {
+        "target": profile.get("target", ""), "built_at": profile.get("built_at", ""),
+        "discovered_from_page": {"api_paths": static_apis, "routes": static_routes,
+                                 "forms": forms, "js_files": ep_cat.get("js_files", [])},
+        "live_traffic": {"endpoints": live_eps, "payloads": tr_cat.get("payloads", [])},
+    }
+    total_eps = len(live_eps) + len(static_apis) + len(static_routes)
+    blob = json.dumps(export, indent=2, ensure_ascii=False)
+    b64_json = base64.b64encode(blob.encode("utf-8")).decode("ascii")
+    # CSV: one row per endpoint (live first, then page-discovered).
+    csv_rows = ["source,method,host,path,query_params,body_fields,status"]
+    for ep in live_eps:
+        csv_rows.append(",".join('"' + str(x).replace('"', '""') + '"' for x in (
+            "live", ep.get("method", ""), ep.get("host", ""), ep.get("path", ""),
+            " ".join(ep.get("query_param_names", [])), " ".join(ep.get("body_field_names", [])),
+            " ".join(str(s) for s in ep.get("statuses", [])))))
+    for u in static_apis:
+        csv_rows.append('"page-api","","","' + str(u).replace('"', '""') + '","","",""')
+    for u in static_routes:
+        csv_rows.append('"page-route","","","' + str(u).replace('"', '""') + '","","",""')
+    b64_csv = base64.b64encode(("\n".join(csv_rows)).encode("utf-8")).decode("ascii")
+    tgt_slug = re.sub(r"[^a-z0-9.\-]+", "_", profile.get("target", "site").lower())
+
+    ep_rows = ""
+    for ep in live_eps:
+        ep_rows += (f'<tr><td>live</td><td>{e(ep.get("method",""))}</td>'
+                    f'<td class="mono">{e(ep.get("host",""))}{e(ep.get("path",""))}</td>'
+                    f'<td>{e(", ".join(ep.get("query_param_names", [])) or "—")}</td>'
+                    f'<td>{e(", ".join(ep.get("body_field_names", [])) or "—")}</td>'
+                    f'<td>{e(" ".join(str(s) for s in ep.get("statuses", [])) or "—")}</td></tr>')
+    for u in static_apis[:60]:
+        ep_rows += f'<tr><td>page</td><td>—</td><td class="mono">{e(str(u))}</td><td>—</td><td>—</td><td>—</td></tr>'
+    btn = (f'<a class="dl" download="endpoints-{e(tgt_slug)}.json" '
+           f'href="data:application/json;base64,{b64_json}">⬇ Download all endpoints (JSON)</a> '
+           f'<a class="dl alt" download="endpoints-{e(tgt_slug)}.csv" '
+           f'href="data:text/csv;base64,{b64_csv}">Download as CSV</a>')
+    endpoints_section = (f'<h2>Endpoints &amp; payloads ({total_eps})</h2>'
+                         f'<p>{btn}</p>'
+                         + (f'<table><tr><th>Source</th><th>Method</th><th>Host / path</th>'
+                            f'<th>Query params</th><th>Body fields</th><th>Status</th></tr>{ep_rows}</table>'
+                            if ep_rows else '<p>No endpoints captured yet. Run with live traffic capture to populate this.</p>'))
+
     fcards = ""
     for f in findings:
         sev = f.get("severity", "info")
@@ -2459,6 +2795,7 @@ def render_report_html(profile: dict[str, Any], report: dict[str, Any] | None = 
 <div class="tiles">{tiles}</div>
 {''.join(extra)}
 <h2>Information gathered</h2><table><tr><th>Category</th><th>Evidence</th></tr>{cat_rows}</table>
+{endpoints_section}
 <h2>Findings ({len(findings)})</h2>{fcards or '<p>No findings.</p>'}
 <footer>Every finding above is tied to an evidence record in the case ledger (chain-of-custody, SHA-256).
 No live testing is implied beyond what the tools actually ran.</footer></div></body></html>"""

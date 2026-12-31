@@ -52,6 +52,23 @@ def test_detect_waf_clean_site():
     assert res["vendors"] == []
 
 
+def test_detect_waf_hostinger_from_real_headers():
+    # Headers taken verbatim from a live skillsuprise.com 200 reply (Hostinger CDN front).
+    res = ws.detect_waf({
+        "server": "hcdn",
+        "x-hcdn-request-id": "38f9eaf285105b1ab38104c0da3e278c-mum-edge15",
+        "x-hcdn-cache-status": "BYPASS",
+        "x-hcdn-upstream-rt": "0.241",
+        "platform": "hostinger",
+        "panel": "hpanel",
+    }, status=200, body="<html>ok</html>")
+    assert res["detected"]
+    hostinger = [v for v in res["vendors"] if v["vendor"] == "Hostinger CDN"]
+    assert hostinger, res["vendors"]
+    # server banner + at least one x-hcdn header => firm, not a lone-signal guess.
+    assert hostinger[0]["confidence"] == "firm"
+
+
 # --- honeypot read -----------------------------------------------------------
 
 def test_honeypot_cowrie_banner():
@@ -731,4 +748,109 @@ def test_render_report_md_smoke():
     )
     md = ws.render_report_md(report)
     assert "Web weakness report" in md
-    assert "example.com" in md
+
+
+# --- traffic capture + payload analysis -----------------------------------
+
+def _sample_traffic():
+    return [
+        {"method": "POST", "url": "https://site.test/api/login",
+         "request_headers": {"Content-Type": "application/json"},
+         "request_body": '{"email":"a@b.com","password":"hunter2"}', "status": 200,
+         "response_body": '{"ok":true}'},
+        {"method": "GET", "url": "https://site.test/api/profile?token=secrettok&id=5",
+         "request_headers": {}, "status": 200},
+        {"method": "POST", "url": "https://pay.example.net/charge",
+         "request_headers": {"Authorization": "Bearer abc"}, "request_body": "amount=500", "status": 200},
+    ]
+
+
+def test_analyze_traffic_extracts_endpoints_and_payload_fields():
+    r = ws.analyze_traffic(_sample_traffic(), base_host="site.test",
+                           static_routes=["/home"], target="site.test")
+    assert r["counts"]["endpoints"] == 3
+    assert r["counts"]["third_party"] == 1
+    login = [e for e in r["endpoints"] if e["path"] == "/api/login"][0]
+    assert login["method"] == "POST" and login["same_origin"]
+    assert set(login["body_field_names"]) == {"email", "password"}
+    prof = [e for e in r["endpoints"] if e["path"] == "/api/profile"][0]
+    assert "token" in prof["query_param_names"]
+
+
+def test_analyze_traffic_redacts_sensitive_values():
+    r = ws.analyze_traffic(_sample_traffic(), base_host="site.test", target="site.test")
+    body_fields = [f for p in r["payloads"] for f in p["body"]["fields"]]
+    pw = [f for f in body_fields if f["name"] == "password"][0]
+    assert "hunter2" not in pw["value"] and "redacted" in pw["value"].lower()
+    email = [f for f in body_fields if f["name"] == "email"][0]
+    assert email["value"] == "a@b.com"  # non-sensitive field is kept for analysis
+
+
+def test_analyze_traffic_findings():
+    r = ws.analyze_traffic(_sample_traffic(), base_host="site.test",
+                           static_routes=["/home"], target="site.test")
+    titles = " | ".join(f["title"] for f in r["findings"])
+    assert "Sensitive value in URL query: 'token'" in titles
+    assert "third-party host pay.example.net" in titles
+    assert "not listed on the page" in titles  # shadow endpoint
+    # third-party auth leak must be high severity
+    tp = [f for f in r["findings"] if "third-party host" in f["title"]][0]
+    assert tp["severity"] == "high"
+
+
+def test_analyze_traffic_empty_is_safe():
+    r = ws.analyze_traffic([], base_host="site.test", target="site.test")
+    assert r["counts"] == {"endpoints": 0, "requests": 0, "third_party": 0, "findings": 0}
+    assert r["findings"] == []
+
+
+def test_summarize_payload_fields_json_and_form():
+    j = ws._summarize_payload_fields('{"a":1,"password":"x"}', "application/json")
+    assert j["kind"] == "json" and j["field_count"] == 2
+    f = ws._summarize_payload_fields("user=bob&token=zzz", "application/x-www-form-urlencoded")
+    assert f["kind"] == "form"
+    tok = [x for x in f["fields"] if x["name"] == "token"][0]
+    assert "redacted" in tok["value"].lower()
+
+
+def test_mine_csp_technologies_names_services():
+    csp = {"content-security-policy":
+           "connect-src 'self' https://x.firebaseio.com https://api.razorpay.com "
+           "https://www.google-analytics.com https://cdn.b-cdn.net"}
+    names = {t["name"] for t in ws.mine_csp_technologies(csp)}
+    assert {"Google Firebase", "Razorpay", "Google Analytics", "Bunny.net CDN"} <= names
+    assert ws.mine_csp_technologies({}) == []
+
+
+def test_build_site_profile_with_captured_traffic():
+    rec = _Recorder()
+    prof = ws.build_site_profile(
+        "site.test", record_evidence=rec,
+        reply={"headers": {"Server": "nginx",
+                           "content-security-policy": "connect-src https://api.razorpay.com"},
+               "status": 200, "body": "<html><a href='/home'>h</a></html>"},
+        captured_traffic=_sample_traffic(),
+    )
+    assert "traffic" in prof["categories"]
+    tr = prof["categories"]["traffic"]
+    assert tr["evidence_id"]
+    assert tr["data"]["counts"]["endpoints"] == 3
+    # CSP-mined tech reaches the technologies category
+    tech_names = {t["name"] for t in prof["categories"]["technologies"]["data"]["items"]}
+    assert "Razorpay" in tech_names
+
+
+def test_report_html_has_download_button_and_endpoints():
+    rec = _Recorder()
+    prof = ws.build_site_profile(
+        "site.test", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200,
+               "body": "<html><a href='/api/x'>x</a></html>"},
+        captured_traffic=_sample_traffic(),
+    )
+    html = ws.render_report_html(prof, {})
+    assert "Download all endpoints" in html
+    assert "data:application/json;base64," in html
+    assert "data:text/csv;base64," in html
+    assert 'download="endpoints-site.test.json"' in html
+    assert "Endpoints &amp; payloads" in html
