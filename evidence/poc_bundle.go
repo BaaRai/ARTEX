@@ -1542,7 +1542,8 @@ def main():
                     watchdog.cancel()
                 ct = resp.getheader("Content-Type", "")
                 ce = resp.getheader("Content-Encoding", "")
-                loc = resp.getheader("Location", "")
+                # http.client reads header bytes as latin-1
+                loc = resp.getheader("Location", "").encode("latin-1").decode("utf-8", "replace")
                 decoded = decode_body(raw, ce)
                 latency_ms = int((time.monotonic() - t0) * 1000)
                 results.append(evaluate_step(step, resp.status, ct, loc, decoded, latency_ms, "", orig_origin, override_origin))
@@ -3974,37 +3975,36 @@ func buildAssertion(status int, ct string, respHeaders []rawHeader, respBody []b
 	return a
 }
 
+// reLocationUserInfo finds user info where a browser reads it but url.Parse does
+// not: /\user:pass@host, https:/user:pass@host, https:user:pass@host.
+var reLocationUserInfo = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*:)?[/\\]*[^/\\]*@`)
+
 func sanitizeLocationAssertion(loc string) string {
 	// Never emit raw secrets inside Location assertions.
-	if looksLikeSecretValue(loc) {
-		if u, err := url.Parse(loc); err == nil && u.Scheme != "" && u.Hostname() != "" {
-			u.User = nil
-			u.RawQuery = ""
-			u.Fragment = ""
-			cand := u.String()
-			if !looksLikeSecretValue(cand) {
-				return cand
-			}
-		}
-		return ""
-	}
-	if u, err := url.Parse(loc); err == nil {
-		if u.User != nil {
+	sensitive := looksLikeSecretValue(loc)
+	u, err := url.Parse(loc)
+	if err != nil {
+		if sensitive {
 			return ""
 		}
-		for k, vals := range u.Query() {
-			if isSensitiveFieldName(k) {
-				u.RawQuery = ""
-				u.Fragment = ""
-				return u.String()
-			}
-			for _, v := range vals {
-				if looksLikeSecretValue(v) {
-					u.RawQuery = ""
-					u.Fragment = ""
-					return u.String()
-				}
-			}
+		return truncateRunes(loc, 160)
+	}
+	if u.User != nil {
+		return ""
+	}
+	for k, vals := range u.Query() {
+		if sensitive = sensitive || isSensitiveFieldName(k) || slices.ContainsFunc(vals, looksLikeSecretValue); sensitive {
+			break
+		}
+	}
+	if sensitive {
+		// Cut the header as sent: u.String() may spell the same address differently,
+		// and a replay compares this prefix with the raw header.
+		if i := strings.IndexAny(loc, "?#"); i >= 0 {
+			loc = loc[:i]
+		}
+		if looksLikeSecretValue(loc) || reLocationUserInfo.MatchString(loc) {
+			return ""
 		}
 	}
 	return truncateRunes(loc, 160)
