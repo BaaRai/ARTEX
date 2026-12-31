@@ -1971,6 +1971,62 @@ def _safe_field_value(name: str, value: str) -> str:
     return _short(value)
 
 
+def parse_har(raw: Any, *, same_origin_only: bool = False, base_host: str = "") -> list[dict[str, Any]]:
+    """Turn a browser-exported HAR capture into the record shape `analyze_traffic` reads, so a
+    real recorded session (with its POST bodies and headers) can be analysed. Accepts a HAR dict
+    or its JSON text. Reads only; invents nothing. Entries that are not HTTP, or (with
+    `same_origin_only`) not on `base_host`, are skipped. A HAR can hold credentials, so values are
+    left for `analyze_traffic` to redact by field name."""
+    data = _as_json(raw)
+    if not isinstance(data, dict):
+        return []
+    entries = (((data.get("log") or {}).get("entries")) or []) if isinstance(data.get("log"), dict) else []
+    out: list[dict[str, Any]] = []
+
+    def _headers(items: Any) -> dict[str, str]:
+        h: dict[str, str] = {}
+        for it in items or []:
+            if isinstance(it, dict) and it.get("name"):
+                name = str(it["name"])
+                if name.startswith(":"):  # HTTP/2 pseudo-headers (:method, :path) are not real headers
+                    continue
+                h[name] = str(it.get("value", ""))
+        return h
+
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        req = e.get("request") if isinstance(e.get("request"), dict) else {}
+        resp = e.get("response") if isinstance(e.get("response"), dict) else {}
+        url = str(req.get("url") or "")
+        if not url or not url.lower().startswith(("http://", "https://")):
+            continue
+        host = urllib.parse.urlparse(url).netloc
+        if same_origin_only and base_host and host.split(":")[0].lower() != base_host.split(":")[0].lower():
+            continue
+        post = req.get("postData") if isinstance(req.get("postData"), dict) else {}
+        body = str(post.get("text") or "")
+        # Some HARs give postData.params instead of a raw text body; rebuild a form body from them.
+        if not body and isinstance(post.get("params"), list):
+            parts = []
+            for p in post["params"]:
+                if isinstance(p, dict) and p.get("name"):
+                    parts.append(f"{p['name']}={p.get('value', '')}")
+            body = "&".join(parts)
+        resp_content = resp.get("content") if isinstance(resp.get("content"), dict) else {}
+        out.append({
+            "method": str(req.get("method") or "GET").upper(),
+            "url": url,
+            "request_headers": _headers(req.get("headers")),
+            "request_body": body,
+            "status": resp.get("status"),
+            "response_headers": _headers(resp.get("headers")),
+            "response_body": str(resp_content.get("text") or "")[:20000],
+            "resource_type": str(e.get("_resourceType") or ""),
+        })
+    return out
+
+
 def analyze_traffic(
     captured: Sequence[dict[str, Any]] | None,
     *,
@@ -2177,6 +2233,149 @@ def mine_csp_technologies(headers: dict[str, str] | None) -> list[dict[str, Any]
                 if sig not in rec["signals"]:
                     rec["signals"].append(sig)
     return list(seen.values())
+
+
+# Verbose-error / stack-trace fingerprints: a reply that shows these is leaking server internals.
+# (label, regex). Kept specific so an ordinary page or a word like "warning" does not trip them.
+_ERROR_LEAK_PATTERNS: list[tuple[str, str]] = [
+    ("PHP error", r"<b>(?:Fatal error|Warning|Notice|Parse error|Deprecated)</b>:|"
+                  r"(?:Fatal error|Parse error):.*in .*on line \d+"),
+    ("PHP stack trace", r"Stack trace:\s*#0\s"),
+    ("Python traceback", r"Traceback \(most recent call last\):"),
+    ("Java stack trace", r"(?:Exception in thread|\bat [a-z][\w.]+\([\w.]+\.java:\d+\))"),
+    ("ASP.NET error", r"(?:System\.[A-Za-z.]+Exception|at System\.[\w.]+\(| \[[A-Za-z]+Exception:)"),
+    ("Ruby error", r"\.rb:\d+:in `"),
+    ("Node/JS stack", r"\bat [\w.]+ \(.*?:\d+:\d+\)"),
+    ("SQL error", r"SQLSTATE\[|SQL syntax.*?MySQL|mysql_fetch|ORA-\d{5}|PG::\w+Error|"
+                  r"Microsoft OLE DB Provider for SQL Server|Unclosed quotation mark after the character"),
+    ("Framework debug page", r"Whoops, looks like something went wrong|Werkzeug Debugger|"
+                             r"DEBUG = True|django\.(?:core|db)\.|Rails\.application"),
+]
+
+
+def detect_error_leak(body: str) -> list[dict[str, str]]:
+    """Name any verbose-error / stack-trace fingerprints in a reply body. A match means the server
+    is showing its internals (file paths, SQL, framework), which both leaks information and often
+    reveals the stack. Returns the kinds seen with a short snippet, never the whole body."""
+    text = body or ""
+    hits: list[dict[str, str]] = []
+    for label, pat in _ERROR_LEAK_PATTERNS:
+        m = re.search(pat, text, re.I)
+        if m:
+            start = max(0, m.start() - 20)
+            snippet = re.sub(r"\s+", " ", text[start:m.end() + 60]).strip()
+            hits.append({"kind": label, "snippet": snippet[:160]})
+    return hits
+
+
+def _allow_methods(headers: dict[str, Any] | None) -> list[str]:
+    low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    raw = low.get("allow") or low.get("access-control-allow-methods") or ""
+    return [m.strip().upper() for m in raw.split(",") if m.strip()]
+
+
+def probe_endpoints(
+    urls: Sequence[str],
+    *,
+    fetch: Callable[..., dict[str, Any]],
+    record_evidence: Callable[..., dict[str, Any]] | None = None,
+    target: str = "",
+    max_urls: int = 40,
+) -> dict[str, Any]:
+    """Safely probe discovered endpoints for real weaknesses, READ-ONLY (GET + OPTIONS only; never
+    a state-changing request). `fetch(url, method=...)` must return {status, headers, body}. Checks,
+    each tied to evidence: verbose server errors / stack traces, directory listing, an API path that
+    returns data with no credential sent (possible unauthenticated exposure), a server error, and
+    dangerous HTTP methods (PUT/DELETE/TRACE/PATCH/CONNECT) left enabled. Nothing is mutated and
+    nothing is invented — a check with no backing produces no finding."""
+    seen: set[str] = set()
+    findings: list[dict[str, Any]] = []
+    probed: list[dict[str, Any]] = []
+
+    for url in urls:
+        u = str(url or "")
+        if not u.lower().startswith(("http://", "https://")) or u in seen:
+            continue
+        seen.add(u)
+        if len(probed) >= max_urls:
+            break
+        path = urllib.parse.urlparse(u).path or "/"
+        try:
+            r = fetch(u, method="GET")
+        except Exception:
+            continue
+        status = r.get("status")
+        headers = r.get("headers") or {}
+        body = str(r.get("body") or "")
+        rec: dict[str, Any] = {"url": u, "status": status, "methods_allowed": [], "checks": []}
+
+        for leak in detect_error_leak(body):
+            rec["checks"].append(f"error-leak:{leak['kind']}")
+            findings.append(new_finding(
+                title=f"Server error details exposed ({leak['kind']}): {path}", severity="medium",
+                tool="endpoint-probe", target=target or u, owasp="A05", cwe="CWE-209",
+                description="The endpoint returns a verbose error or stack trace. This leaks file paths, "
+                            "framework and often SQL, which helps an attacker and can reveal the code path.",
+                observed=f"{path} → {leak['snippet']}",
+                remediation="Turn off detailed errors in production; show a generic error page and log the detail server-side."))
+
+        if re.search(r"<title>\s*Index of /|Directory listing for |<h1>Index of /", body, re.I):
+            rec["checks"].append("directory-listing")
+            findings.append(new_finding(
+                title=f"Directory listing is open: {path}", severity="low",
+                tool="endpoint-probe", target=target or u, owasp="A05", cwe="CWE-548",
+                description="The server lists the files in this folder, which exposes files that were not meant to be found.",
+                observed=f"{path} returned an index listing",
+                remediation="Turn off autoindex / directory browsing for this path."))
+
+        is_api = bool(re.search(r"/(?:api|rest|graphql|v\d+|wp-json|rpc|ajax)(?:/|$)", path, re.I))
+        looks_like_data = bool(re.search(r'^\s*[\[{]', body)) and len(body) > 40
+        if is_api and status == 200 and looks_like_data:
+            rec["checks"].append("unauth-data")
+            findings.append(new_finding(
+                title=f"API returns data with no credential sent: {path}", severity="info",
+                tool="endpoint-probe", target=target or u, owasp="A01", cwe="CWE-306",
+                description="This API answered with data when the probe sent no cookie or token. If the data is "
+                            "meant to be private, this is a broken-access-control exposure; confirm by hand.",
+                observed=f"GET {path} → HTTP 200, {len(body)} bytes of structured data, no auth sent"))
+
+        if isinstance(status, int) and 500 <= status < 600:
+            rec["checks"].append(f"server-error:{status}")
+            findings.append(new_finding(
+                title=f"Server error on a normal request: {path}", severity="info",
+                tool="endpoint-probe", target=target or u, owasp="A05",
+                description="A plain GET returned a 5xx server error, which can point to an unstable or mis-set endpoint.",
+                observed=f"GET {path} → HTTP {status}"))
+
+        try:
+            o = fetch(u, method="OPTIONS")
+            methods = _allow_methods(o.get("headers"))
+        except Exception:
+            methods = []
+        rec["methods_allowed"] = methods
+        dangerous = [m for m in methods if m in ("PUT", "DELETE", "TRACE", "PATCH", "CONNECT")]
+        if dangerous:
+            sev = "medium" if ("PUT" in dangerous or "DELETE" in dangerous) else "low"
+            rec["checks"].append("dangerous-methods")
+            findings.append(new_finding(
+                title=f"Risky HTTP methods enabled ({', '.join(dangerous)}): {path}", severity=sev,
+                tool="endpoint-probe", target=target or u, owasp="A05", cwe="CWE-650",
+                description="The server says it allows methods that can change or probe server state. If they are not "
+                            "needed, they widen the attack surface (TRACE can enable cross-site tracing).",
+                observed=f"OPTIONS {path} → Allow: {', '.join(methods)}",
+                remediation="Disable any method the endpoint does not need; restrict write methods to authenticated callers."))
+        probed.append(rec)
+
+    ev_id = ""
+    if record_evidence is not None:
+        ev = record_evidence("endpoint_probe", target or (probed[0]["url"] if probed else ""),
+                             {"probed_count": len(probed), "finding_count": len(findings), "probed": probed},
+                             summary=f"Read-only probe of {len(probed)} endpoints on {target}")
+        ev_id = ev.get("evidence_id", "")
+        for f in findings:
+            attach_evidence(f, ev_id)
+    return {"findings": findings, "probed": probed, "evidence_id": ev_id,
+            "counts": {"probed": len(probed), "findings": len(findings)}}
 
 
 # (name, severity, regex, owasp, cwe). Patterns are anchored so a normal page stays quiet.
@@ -2687,6 +2886,85 @@ footer{color:#5a7083;font-size:12px;margin-top:24px}
 """
 
 
+def collect_all_findings(profile: dict[str, Any], report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Every finding from the scan and the profile, most severe first. One place, so the HTML, the
+    SARIF and the JSON export all show exactly the same set."""
+    report = report or {}
+    findings = list(report.get("findings", [])) + list(profile.get("security_gaps", []))
+    findings.sort(key=lambda f: (-int(f.get("severity_rank", severity_rank(f.get("severity", "")))),
+                                 f.get("tool", "")))
+    return findings
+
+
+# Severity -> SARIF level. SARIF has three levels; map the five onto them.
+_SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning", "low": "note", "info": "note"}
+
+
+def render_sarif(profile: dict[str, Any], report: dict[str, Any] | None = None) -> str:
+    """Export every finding as SARIF 2.1.0 — the format GitHub code scanning and most CI tools read,
+    so the weaknesses can be tracked and 'find and patch' can run in a pipeline. Each result keeps
+    its severity, OWASP, CWE and evidence id."""
+    findings = collect_all_findings(profile, report)
+    target = profile.get("target", "")
+    rules: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    for f in findings:
+        tool = f.get("tool", "scan")
+        owasp = f.get("owasp", "") or "NA"
+        rule_id = f"spectranox/{tool}/{owasp}"
+        if rule_id not in rules:
+            rule = {"id": rule_id, "name": f"{tool}-{owasp}",
+                    "shortDescription": {"text": f"{tool} finding ({owasp})"}}
+            props = {}
+            if f.get("owasp"):
+                props["owasp"] = f["owasp"]
+            if f.get("cwe"):
+                rule["properties"] = {"cwe": [f["cwe"]]}
+            rules[rule_id] = rule
+        loc = f.get("target") or f.get("observed") or target
+        results.append({
+            "ruleId": rule_id,
+            "level": _SARIF_LEVEL.get(f.get("severity", "info"), "note"),
+            "message": {"text": (f.get("title", "") + ((" — " + f["description"]) if f.get("description") else "")).strip()},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": str(loc)}}}],
+            "properties": {k: v for k, v in (
+                ("severity", f.get("severity", "")), ("owasp", f.get("owasp", "")),
+                ("cwe", f.get("cwe", "")), ("evidence_id", f.get("evidence_id", "")),
+                ("remediation", f.get("remediation", "")), ("observed", f.get("observed", ""))) if v},
+        })
+    sarif = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "Spectranox WebScan", "informationUri": "https://spectranox.in",
+                "version": "1.0", "rules": list(rules.values())}},
+            "results": results,
+            "properties": {"target": target, "built_at": profile.get("built_at", ""),
+                           "evidence": "every result carries an evidence_id into the SHA-256 case ledger"},
+        }],
+    }
+    return json.dumps(sarif, indent=2, ensure_ascii=False)
+
+
+def export_report_json(profile: dict[str, Any], report: dict[str, Any] | None = None) -> str:
+    """The whole scan as one JSON document: the profile (every evidence-backed category), the
+    firewall/decoy reads, and every finding. For archiving, diffing scans, or feeding another tool."""
+    report = report or {}
+    doc = {
+        "target": profile.get("target", ""),
+        "built_at": profile.get("built_at", ""),
+        "categories": profile.get("categories", {}),
+        "waf": report.get("waf"),
+        "honeypot": report.get("honeypot"),
+        "tools_run": report.get("tools_run", []),
+        "tools_missing": report.get("tools_missing", []),
+        "findings": collect_all_findings(profile, report),
+        "summary": report.get("summary", {}),
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False, default=str)
+
+
 def render_report_html(profile: dict[str, Any], report: dict[str, Any] | None = None) -> str:
     """One self-contained HTML page for the whole scan: critical-info categories and every
     finding with its severity and evidence id. No external resources, so it is safe to open."""
@@ -2758,6 +3036,15 @@ def render_report_html(profile: dict[str, Any], report: dict[str, Any] | None = 
     b64_csv = base64.b64encode(("\n".join(csv_rows)).encode("utf-8")).decode("ascii")
     tgt_slug = re.sub(r"[^a-z0-9.\-]+", "_", profile.get("target", "site").lower())
 
+    # Report-level exports: SARIF (for CI / code scanning) and the whole scan as JSON.
+    sarif_b64 = base64.b64encode(render_sarif(profile, report).encode("utf-8")).decode("ascii")
+    fulljson_b64 = base64.b64encode(export_report_json(profile, report).encode("utf-8")).decode("ascii")
+    report_downloads = (
+        f'<p><a class="dl" download="scan-{e(tgt_slug)}.sarif.json" '
+        f'href="data:application/json;base64,{sarif_b64}">⬇ Download findings (SARIF)</a> '
+        f'<a class="dl alt" download="scan-{e(tgt_slug)}.json" '
+        f'href="data:application/json;base64,{fulljson_b64}">Download full report (JSON)</a></p>')
+
     ep_rows = ""
     for ep in live_eps:
         ep_rows += (f'<tr><td>live</td><td>{e(ep.get("method",""))}</td>'
@@ -2796,6 +3083,7 @@ def render_report_html(profile: dict[str, Any], report: dict[str, Any] | None = 
 <h1>{e(profile.get('target', ''))}</h1>
 <div class="sub">Built {e(profile.get('built_at', ''))} UTC · {profile.get('category_count', 0)} categories, every one evidence-backed: {profile.get('all_categories_have_evidence')}</div></header>
 <div class="tiles">{tiles}</div>
+{report_downloads}
 {''.join(extra)}
 <h2>Information gathered</h2><table><tr><th>Category</th><th>Evidence</th></tr>{cat_rows}</table>
 {endpoints_section}

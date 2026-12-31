@@ -816,6 +816,161 @@ def test_analyze_traffic_empty_is_safe():
     assert r["findings"] == []
 
 
+def _sample_har():
+    return {"log": {"version": "1.2", "entries": [
+        {"_resourceType": "xhr", "request": {
+            "method": "POST", "url": "https://site.test/api/login",
+            "headers": [{"name": "Content-Type", "value": "application/json"},
+                        {"name": ":authority", "value": "site.test"}],
+            "postData": {"mimeType": "application/json", "text": '{"email":"a@b.com","password":"p"}'}},
+         "response": {"status": 200, "headers": [{"name": "Server", "value": "nginx"}],
+                      "content": {"text": '{"ok":true}'}}},
+        {"request": {"method": "GET", "url": "https://cdn.other.net/x.js",
+                     "headers": [], "queryString": []},
+         "response": {"status": 200, "content": {"text": ""}}},
+        {"request": {"method": "GET", "url": "data:text/plain,hi"}, "response": {"status": 200}},
+    ]}}
+
+
+def test_parse_har_basic_and_pseudo_headers():
+    recs = ws.parse_har(json.dumps(_sample_har()))
+    assert len(recs) == 2  # the data: URL is dropped
+    login = [r for r in recs if r["url"].endswith("/api/login")][0]
+    assert login["method"] == "POST" and login["status"] == 200
+    assert "Content-Type" in login["request_headers"]
+    assert ":authority" not in login["request_headers"]  # HTTP/2 pseudo-header filtered
+    assert "password" in login["request_body"]
+    assert login["response_body"] == '{"ok":true}'
+
+
+def test_parse_har_same_origin_filter_and_params_body():
+    recs = ws.parse_har(_sample_har(), same_origin_only=True, base_host="site.test")
+    assert [r["url"] for r in recs] == ["https://site.test/api/login"]
+    # postData.params (no raw text) is rebuilt into a form body
+    har = {"log": {"entries": [{"request": {"method": "POST", "url": "https://site.test/x",
+            "headers": [], "postData": {"params": [{"name": "a", "value": "1"},
+                                                    {"name": "b", "value": "2"}]}},
+            "response": {"status": 200}}]}}
+    r = ws.parse_har(har)[0]
+    assert r["request_body"] == "a=1&b=2"
+
+
+def test_parse_har_bad_input_is_safe():
+    assert ws.parse_har("not json") == []
+    assert ws.parse_har({}) == []
+    assert ws.parse_har({"log": {}}) == []
+
+
+# --- active endpoint probing (read-only) -----------------------------------
+
+def test_detect_error_leak_kinds():
+    assert ws.detect_error_leak("Traceback (most recent call last):\n  File x")[0]["kind"] == "Python traceback"
+    assert any(h["kind"] == "PHP error" for h in ws.detect_error_leak(
+        "<b>Fatal error</b>: boom in /var/www/x.php on line 9"))
+    assert any(h["kind"] == "SQL error" for h in ws.detect_error_leak(
+        "You have an error in your SQL syntax near ... MySQL server version"))
+    assert ws.detect_error_leak("a normal page with the word warning in it") == []
+
+
+def _probe_fetcher(replies):
+    def fetch(url, method="GET"):
+        return replies.get((method, url), {"status": 404, "headers": {}, "body": ""})
+    return fetch
+
+
+def test_probe_endpoints_finds_each_weakness():
+    rec = _Recorder()
+    big_json = "[" + ",".join('{"id":%d,"email":"u%d@x.com"}' % (i, i) for i in range(5)) + "]"
+    replies = {
+        ("GET", "https://site.test/api/users"): {"status": 200, "headers": {}, "body": big_json},
+        ("OPTIONS", "https://site.test/api/users"): {"status": 204, "headers": {"Allow": "GET, PUT, DELETE"}, "body": ""},
+        ("GET", "https://site.test/err.php"): {"status": 200, "headers": {},
+            "body": "<b>Fatal error</b>: Uncaught in /var/www/html/err.php on line 42 Stack trace: #0 {main}"},
+        ("GET", "https://site.test/files/"): {"status": 200, "headers": {},
+            "body": "<html><title>Index of /files</title><h1>Index of /files</h1>"},
+        ("GET", "https://site.test/boom"): {"status": 503, "headers": {}, "body": "nope"},
+    }
+    urls = ["https://site.test/api/users", "https://site.test/err.php",
+            "https://site.test/files/", "https://site.test/boom", "data:x",
+            "https://site.test/api/users"]  # duplicate + data: dropped
+    r = ws.probe_endpoints(urls, fetch=_probe_fetcher(replies), record_evidence=rec, target="site.test")
+    assert r["counts"]["probed"] == 4
+    titles = " | ".join(f["title"] for f in r["findings"])
+    assert "Risky HTTP methods enabled (PUT, DELETE)" in titles
+    assert "Server error details exposed" in titles
+    assert "Directory listing is open" in titles
+    assert "API returns data with no credential sent" in titles
+    assert "Server error on a normal request" in titles
+    # every finding is evidence-linked
+    assert all(f["evidence_id"] for f in r["findings"])
+
+
+def test_probe_endpoints_quiet_on_clean_site():
+    replies = {
+        ("GET", "https://site.test/api/ok"): {"status": 200, "headers": {}, "body": "[]"},
+        ("OPTIONS", "https://site.test/api/ok"): {"status": 204, "headers": {"Allow": "GET, POST, OPTIONS"}, "body": ""},
+    }
+    r = ws.probe_endpoints(["https://site.test/api/ok"], fetch=_probe_fetcher(replies), target="site.test")
+    assert r["findings"] == []  # short body, safe methods, 200 -> nothing to report
+
+
+def test_probe_endpoints_respects_max_urls():
+    replies = {}
+    urls = [f"https://site.test/p{i}" for i in range(10)]
+    r = ws.probe_endpoints(urls, fetch=_probe_fetcher(replies), target="site.test", max_urls=3)
+    assert r["counts"]["probed"] == 3
+
+
+# --- SARIF + JSON export ----------------------------------------------------
+
+def _profile_with_one_finding():
+    rec = _Recorder()
+    prof = ws.build_site_profile("site.test", record_evidence=rec,
+                                 reply={"headers": {"Server": "nginx"}, "status": 200, "body": "<html>ok</html>"})
+    f = ws.attach_evidence(ws.new_finding(title="Reflected XSS", severity="high", tool="nuclei",
+                                          target="site.test/s", owasp="A03", cwe="CWE-79"), "EVID-9")
+    return prof, {"findings": [f], "waf": {"note": "none"}}
+
+
+def test_render_sarif_shape_and_levels():
+    prof, rep = _profile_with_one_finding()
+    sarif = json.loads(ws.render_sarif(prof, rep))
+    assert sarif["version"] == "2.1.0"
+    run = sarif["runs"][0]
+    assert run["tool"]["driver"]["name"] == "Spectranox WebScan"
+    xss = [r for r in run["results"] if r["ruleId"] == "spectranox/nuclei/A03"][0]
+    assert xss["level"] == "error"  # high -> error
+    assert xss["properties"]["cwe"] == "CWE-79"
+    assert xss["properties"]["evidence_id"] == "EVID-9"
+    # the rule is declared once in driver.rules
+    assert any(rule["id"] == "spectranox/nuclei/A03" for rule in run["tool"]["driver"]["rules"])
+
+
+def test_sarif_level_mapping():
+    prof = {"target": "t", "categories": {}}
+    mk = lambda sev: {"findings": [dict(ws.new_finding(title="x", severity=sev, tool="z", target="t"),
+                                        evidence_id="E")]}
+    lvl = lambda sev: json.loads(ws.render_sarif(prof, mk(sev)))["runs"][0]["results"][0]["level"]
+    assert lvl("critical") == "error" and lvl("high") == "error"
+    assert lvl("medium") == "warning"
+    assert lvl("low") == "note" and lvl("info") == "note"
+
+
+def test_export_report_json_roundtrips():
+    prof, rep = _profile_with_one_finding()
+    doc = json.loads(ws.export_report_json(prof, rep))
+    assert doc["target"] == "site.test"
+    assert "categories" in doc and "findings" in doc
+    assert doc["findings"][0]["title"] == "Reflected XSS"
+
+
+def test_collect_all_findings_sorted_most_severe_first():
+    prof = {"security_gaps": [dict(ws.new_finding(title="low one", severity="low", tool="a", target="t"), evidence_id="E")]}
+    rep = {"findings": [dict(ws.new_finding(title="crit one", severity="critical", tool="b", target="t"), evidence_id="E")]}
+    allf = ws.collect_all_findings(prof, rep)
+    assert [f["severity"] for f in allf] == ["critical", "low"]
+
+
 def test_summarize_payload_fields_json_and_form():
     j = ws._summarize_payload_fields('{"a":1,"password":"x"}', "application/json")
     assert j["kind"] == "json" and j["field_count"] == 2
