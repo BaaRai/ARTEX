@@ -67,15 +67,35 @@ func NewAccessAnswer(status int, headers []HARHeader, body []byte, complete bool
 
 // accessDechunk removes the chunked framing that a raw recording keeps. A body
 // that was stored without it is returned as it is.
+func hasChunkedTransferEncoding(headers []HARHeader) bool {
+	for _, h := range headers {
+		if !strings.EqualFold(strings.TrimSpace(h.Name), "Transfer-Encoding") {
+			continue
+		}
+		for part := range strings.SplitSeq(h.Value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), "chunked") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func accessDechunk(headers []HARHeader, body []byte) []byte {
-	if !strings.Contains(strings.ToLower(findHeaderValue(headers, "Transfer-Encoding")), "chunked") {
+	if !hasChunkedTransferEncoding(headers) {
 		return body
 	}
 	if plain := dechunkBodyPrefix(body, identityBodyLimit+1); len(plain) > 0 {
 		return plain
 	}
-	if line, _, ok := bytes.Cut(body, []byte("\n")); ok && len(line) > 0 && len(bytes.Trim(line, "0\r")) == 0 {
-		return nil // only the last chunk
+	if line, _, ok := bytes.Cut(body, []byte("\n")); ok {
+		if semi := bytes.IndexByte(line, ';'); semi >= 0 {
+			line = line[:semi]
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) > 0 && len(bytes.Trim(line, "0")) == 0 {
+			return nil // only the last chunk
+		}
 	}
 	return body
 }
