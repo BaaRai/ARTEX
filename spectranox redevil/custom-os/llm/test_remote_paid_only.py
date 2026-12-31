@@ -715,7 +715,10 @@ class ThePageOfAPlanWithoutIt(PageCase):
             info = self.gate(answer).info()
             self.assertIs(info["upgrade"], True, answer)
             self.assertTrue(info["plans"], answer)
-        self.assertNotIn(" hidden", page._page_html("t", locked=True).split("<script>", 1)[0].split("</style>", 1)[1])
+        # nothing of the locked page is hidden in its markup; the one hidden part is the line that says
+        # where the AI runs, which the page shows by itself once it knows (it is not the upgrade panel)
+        body = page._page_html("t", locked=True).split("<script>", 1)[0].split("</style>", 1)[1]
+        self.assertNotIn(" hidden", body.replace('<div id="routeBar" hidden>', '<div id="routeBar">'))
 
     def test_a_page_that_finds_the_plan_gone_asks_for_the_state_so_it_is_saved_as_off(self):
         asked = []

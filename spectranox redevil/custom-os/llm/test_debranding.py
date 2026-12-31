@@ -1476,7 +1476,7 @@ def settled(text):
     """TEXT as debrand_iso.py leaves an answer file that needed nothing else: no network set-up
     in the installer, and the disk size check before its disk step (2026-12-31)."""
     mod = load_module(ISO, "debrand_iso_settled")
-    return mod.with_disk_check(mod.with_no_network_setup(text))
+    return mod.with_boot_loader_answers(mod.with_disk_check(mod.with_no_network_setup(text)))
 
 def initrd_member(path, name):
     """One file of an installer start file (a gzip-compressed cpio archive), or None."""
@@ -1845,6 +1845,21 @@ class DebrandIsoTests(unittest.TestCase):
         self.assertTrue(iso.with_no_network_setup("d-i a/b string c").endswith("d-i netcfg/enable boolean false\n"))
         for line in out.splitlines():
             self.assertNotRegex(line, r"(?i)kali|debian")
+
+    def test_a_bios_installation_is_not_asked_where_the_boot_loader_goes(self):
+        """Seen on a real installation (2026-12-31): the question comes with "Enter device manually"
+        chosen; Continue then asks for a device name."""
+        iso = load_module(ISO, "debrand_iso_boot_loader")
+        plain = "d-i passwd/root-login boolean false\n"
+        out = iso.with_boot_loader_answers(plain)
+        self.assertTrue(out.startswith(plain))
+        self.assertIn("d-i grub-installer/only_debian boolean true\n", out)
+        self.assertTrue(out.endswith("d-i grub-installer/bootdev string default\n"))
+        self.assertNotIn("with_other_os", out, "a computer with another system on it is still asked")
+        self.assertEqual(iso.with_boot_loader_answers(out), out, "a second run adds nothing")
+        for own in ("d-i grub-installer/bootdev string /dev/vda\n", "d-i grub-installer/only_debian boolean false\n"):
+            self.assertEqual(iso.with_boot_loader_answers(plain + own), plain + own, "an answer that is there is left alone")
+        self.assertEqual(iso.last_answer(out, "grub-installer/bootdev")[1], "default")
 
     def test_the_installer_says_before_the_disk_step_that_the_disk_is_too_small(self):
         """Seen on a real installation (2026-12-31): on a 25 GB disk the installer copies for 13 minutes

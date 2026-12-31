@@ -217,6 +217,24 @@ def with_disk_check(text):
             + f"d-i {DISK_CHECK_ASKED} string /{DISK_CHECK}" + end)
 
 
+BOOT_LOADER_ASKED = ("grub-installer/only_debian", "grub-installer/bootdev")
+BOOT_LOADER_ANSWERS = ("d-i grub-installer/only_debian boolean true", "d-i grub-installer/bootdev string default")
+
+
+def with_boot_loader_answers(text):
+    """TEXT with the two boot loader questions of a BIOS installation answered: yes, on the disk
+    the system is on. Seen on a real installation (2026-12-31): the second question comes with
+    "Enter device manually" chosen, so pressing Continue leads to a box that asks for a device
+    name. A computer with another system on it is still asked (that is a third question, left
+    alone). Nothing is added when the file answers either question itself, or on a second run."""
+    if any(last_answer(text, q) is not None for q in BOOT_LOADER_ASKED) or BOOT_LOADER_ANSWERS[1] in text:
+        return text
+    end = "\r\n" if "\r\n" in text else "\n"
+    body = text if text.endswith(("\n", "\r")) or not text else text + end
+    return (body + end + "# The boot loader goes onto the disk the system is on, without two questions about it." + end
+            + end.join(BOOT_LOADER_ANSWERS) + end)
+
+
 def network_setup_faults(text, templates=None):
     """The installer would set up the network and ask for a domain name: it has the network
     program (it knows NETWORK_SETUP; TEMPLATES as in hostname_faults, None: do not look) and its
@@ -1215,7 +1233,8 @@ def debrand(src, out, assets, version):
             if os.path.isfile(preseed) and not os.path.islink(preseed):
                 with open(preseed, encoding="utf-8", errors="surrogateescape", newline="") as fh:
                     old = fh.read()
-                new = with_disk_check(with_no_network_setup(with_forced_hostname(without_account(old).replace(OLD_HEADER, NEW_HEADER))))
+                new = with_boot_loader_answers(with_disk_check(with_no_network_setup(
+                    with_forced_hostname(without_account(old).replace(OLD_HEADER, NEW_HEADER)))))
                 if new != old:
                     with open(preseed, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
                         fh.write(new)

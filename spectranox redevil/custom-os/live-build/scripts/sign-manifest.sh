@@ -34,6 +34,7 @@ covered_files() {
     cd "${ROOT:-/}"
     list() { find "$@" 2>/dev/null || true; }
     list usr/local/bin -maxdepth 1 -type f \( -name 'spectranox*' -o -name 'deepseek-ctl' -o -name 'protocol' -o -name 'astrarex*' \)
+    list usr/local/sbin -maxdepth 1 -type f -name 'spectranox'      # the command's quick starter
     list usr/local/lib/spectranox -maxdepth 1 -type f
     list usr/local/share/spectranox-shell -type f -name '*.py'
     list usr/local/share/spectranox-activation -maxdepth 1 -type f

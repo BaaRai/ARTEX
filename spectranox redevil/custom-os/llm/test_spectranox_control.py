@@ -734,7 +734,8 @@ class StreamEvents(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 STATE_KEYS = {"schema", "built", "sync", "docs", "config", "catalog", "releases", "links", "policy", "guardrails",
-              "license", "notices", "banners", "actions", "entitlements", "prices", "tools"}
+              "license", "notices", "banners", "actions", "entitlements", "prices", "tools",
+              "redteam"}          # the admin-granted red-team layer (per device or account, never for all)
 LICENSE_KEYS = {"present", "key_hash", "status", "reason", "edition", "expires", "credits", "plan", "max_devices",
                 "device_blocked", "features", "max_tier", "config", "group", "feature_sources", "config_sources",
                 "cloud_linked", "checked", "reachable"}

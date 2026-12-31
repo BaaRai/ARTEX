@@ -1223,8 +1223,30 @@ def main(argv: list[str] | None = None) -> int:
     store, runner, link, remote, carries = build_page_parts()
     # Always with the plan: a license that does not include the page gets it locked, with the
     # upgrade panel, and the server refuses everything else.
-    httpd, url = make_chat_server(store, runner, host=args.host, port=args.port, link=link,
-                                  plan=PlanGate(remote))
+    try:
+        httpd, url = make_chat_server(store, runner, host=args.host, port=args.port, link=link,
+                                      plan=PlanGate(remote))
+    except OSError as exc:
+        # The page is already running for this person (a second click on its menu entry, seen on a
+        # real start 2026-12-31: it ended with an error text and opened nothing). The running one
+        # is shown again; its address was noted in this person's own run folder when it started.
+        import errno
+        if exc.errno != errno.EADDRINUSE:
+            print(MSG_PAGE_NOT_STARTED, file=sys.stderr)
+            return 1
+        url = _noted_page_address()
+        if not url:
+            print(MSG_PAGE_BUSY, file=sys.stderr)
+            return 1
+        print(MSG_PAGE_ALREADY_OPEN)
+        if args.open:
+            try:
+                import webbrowser
+                webbrowser.open(url)
+            except Exception:
+                pass
+        return 0
+    _note_page_address(url)
     print(f"Spectranox AI page: {url}")
     if args.open:
         try:
@@ -1242,9 +1264,51 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         done.set()
+        _note_page_address("")
         if carries:
             hand_back(link, remote)
     return 0
+
+
+MSG_PAGE_ALREADY_OPEN = "The Spectranox AI page is already running. It is shown again."
+MSG_PAGE_BUSY = "The Spectranox AI page could not be started: another program is using its place. Restart the computer and try again."
+MSG_PAGE_NOT_STARTED = "The Spectranox AI page could not be started. Restart the computer and try again."
+
+
+def _page_address_note() -> str:
+    """Where the running page notes its address: this person's own run folder (nobody else reads it)."""
+    folder = os.environ.get("XDG_RUNTIME_DIR") or ""
+    return os.path.join(folder, "spectranox-chat.url") if folder and os.path.isdir(folder) else ""
+
+
+def _note_page_address(url: str) -> None:
+    """Note the running page's address (it carries the page's key), or take the note away ("")."""
+    path = _page_address_note()
+    if not path:
+        return
+    try:
+        if not url:
+            os.unlink(path)
+            return
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(url + "\n")
+    except OSError:
+        pass
+
+
+def _noted_page_address() -> str:
+    """The address the running page noted, when the note is this person's own and private."""
+    path = _page_address_note()
+    try:
+        st = os.stat(path)
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            url = fh.read().strip()
+    except (OSError, AttributeError):
+        return ""
+    return url if url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:") else ""
 
 
 def build_page_parts(remote: Any = None, call: Callable[..., Any] | None = None) -> tuple:

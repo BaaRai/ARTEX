@@ -62,6 +62,22 @@ cd "d:\artex\spectranox redevil\custom-os"
 - **Login Credentials**: the live session: Username **`spectranox`** / Password **`spectranox`**; an installed system: the account made during installation.
 - **Built-in AI & RAG Inside Booted OS**: `deepseek-ctl`, `spectranox`, and `spectranox-rag` automatically detect and bridge to your Windows host RTX 3050 GPU (`http://10.0.2.2:11434`) when running in VirtualBox NAT, and seamlessly fall back to local `ollama.service` (`http://127.0.0.1:11434`) on bare metal.
 
+### What a computer or virtual machine needs (measured on real starts, 2026-12-31)
+
+| | Least | Comfortable |
+|---|---|---|
+| Memory | **1 GB** (light mode switches on by itself; the desktop, terminal, browser and command-line tools work; online AI only) | 4 GB, or 8 GB for the AI on the device |
+| Graphics | none needed (runs on a plain display without acceleration) | any |
+| Disk to **install** on | **40 GB** (the installed system takes 30 GB; the installer says so when the disk is smaller) | 50 GB or more |
+| Live from USB | 16 GB stick | 32 GB with saved changes |
+
+In **VirtualBox**, set Display > Graphics Controller to **VMSVGA** and Video Memory to **128 MB**
+(the machine image comes with these). With the old "VBoxVGA" setting and little video memory a
+large window cannot be shown; the OS then lowers the screen size by itself and says so.
+
+The installer needs no internet. It asks for the language, the keyboard, a name, a user name
+and a password, the time zone and the disk, and nothing about the network or the boot loader.
+
 ### VirtualBox on a Windows PC with Hyper-V: give the VM 1 processor, or 3 or more, never 2
 
 On a Windows host where Hyper-V is active (Hyper-V, WSL 2, Docker Desktop, Windows Sandbox or **Memory integrity** switch it on), VirtualBox runs on the Windows Hypervisor Platform. You can tell: the CPU icon in the VM window's status bar shows a green turtle, and the VM's `Logs\VBox.log` contains `Attempting fall back to NEM` and `Snail execution mode is active`. In that mode a VirtualBox bug ([VirtualBox/virtualbox#1003](https://github.com/VirtualBox/virtualbox/issues/1003), not fixed in VirtualBox 7.2.24) can stop the whole VM when it has 2 or more processors: a black screen after the boot animation, or a desktop and clock that stand still, until you press a key or move the mouse. Spectranox OS is not at fault. Measured on such a PC with 2 processors: about 1 start-up in 4 froze, and every start-up with CPU-heavy work running froze (7 of 7).

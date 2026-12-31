@@ -156,7 +156,7 @@ DEV_FILES=(changes.img boot.iso manifest.txt)
 DEV_USED_SCRIPTS=(make-dev-disk.sh patch-iso-packages.sh image-checks.sh build-params.sh hw-thresholds.env light-initrd-trim.sh
                   apply-os-optimizations.sh build-light-initrd.sh apply-boot-animation.sh install-plymouth-boot-sync.sh
                   apply-on-demand-services.sh apply-image-rules.sh apply-home-ui.sh apply-doomsday.sh
-                  apply-redevil.sh apply-astrarex.sh
+                  apply-redevil.sh apply-astrarex.sh apply-fast-start.sh
                   debrand_image.py package_settings.py apply-guard.sh apply-control.sh sign-manifest.sh debrand_iso.py)
 DEV_USED_SECURITY=(space-guard.sh guard.json control.json)
 DEV_STEPS=9

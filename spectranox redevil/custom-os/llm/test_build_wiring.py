@@ -2058,7 +2058,7 @@ class PackagePatchRunTests(unittest.TestCase):
         for folder in (self.scripts, self.security, self.bin, self.state, self.out, self.keys):
             folder.mkdir()
         for name in ("patch-iso-packages.sh", "image-checks.sh", "apply-image-rules.sh", "apply-os-optimizations.sh",
-                     "apply-home-ui.sh", "apply-doomsday.sh", "apply-redevil.sh", "apply-astrarex.sh", "apply-boot-animation.sh",
+                     "apply-home-ui.sh", "apply-doomsday.sh", "apply-redevil.sh", "apply-astrarex.sh", "apply-fast-start.sh", "apply-boot-animation.sh",
                      "install-plymouth-boot-sync.sh",
                      "apply-on-demand-services.sh",
                      "package_settings.py", "debrand_image.py", "debrand_iso.py"):

@@ -670,7 +670,7 @@ class TestExtraToolCollection(Case):
 
     def test_an_error_inside_the_collection_is_not_passed_on(self):
         broken = self.tmp / "spectranox_blackarch.py"
-        broken.write_text("def handle(action, package=''):\n    raise KeyError('tools')\n", encoding="utf-8")
+        broken.write_text("def handle(action, package='', **more):\n    raise KeyError('tools')\n", encoding="utf-8")
         real_isfile = os.path.isfile
         with mock.patch.object(osa.os.path, "isfile", side_effect=lambda p: False if "/usr/local/lib" in str(p) else real_isfile(p)), \
                 mock.patch("pathlib.Path.with_name", return_value=broken):

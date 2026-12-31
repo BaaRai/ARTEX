@@ -153,6 +153,14 @@ class InstallerTextTests(unittest.TestCase):
         self.assertTrue(raw.endswith(b"\n"))
         iso = load_module(SCRIPTS / "debrand_iso.py", "debrand_iso_leftovers")
         fields = iso.template_fields(raw.decode("utf-8"))
+        # One text is a message, not the name of a step: what the installer says before its disk
+        # step when the largest disk is too small (2026-12-31). It carries the size it found.
+        message = fields.pop("spectranox/disk-too-small")
+        self.assertEqual(message["Type"], "error")
+        self.assertTrue(message["Description"].startswith("This disk is too small"))
+        self.assertIn("${HAVE} GB", message["Description"])
+        self.assertIn("at least 40 GB", message["Description"])
+        self.assertNotRegex(message["Description"], BASE)
         self.assertEqual({name: f.get("Description") for name, f in fields.items()}, {
             "finish-install/progress/kali-finish-install": "Setting up the software sources and the new account...",
             "finish-install/progress/spectranox-free-user-name": "Checking the user name...",
