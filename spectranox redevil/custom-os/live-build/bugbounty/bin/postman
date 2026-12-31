@@ -1,0 +1,108 @@
+#!/bin/bash
+# postman: starts Postman; the first time, it offers to download and install it.
+# Postman is a separate program by Postman, Inc. under its own terms, so it is
+# not part of the system: it is fetched from Postman's own download address.
+set -u
+
+SOURCE="https://dl.pstmn.io/download/latest/linux_64"
+HOME_DIR="${HOME:?}"
+PLACE="${HOME_DIR}/.local/share/Postman"
+ENTRY="${HOME_DIR}/.local/share/applications/postman.desktop"
+
+usage() {
+  cat <<'TEXT'
+postman: start Postman, the program for testing APIs.
+
+  postman            start it (the first time: offers to download it, about 200 MB)
+  postman --yes      download without asking, then start
+  postman --status   say whether it is installed
+  postman --remove   take it off this computer again
+
+examples:
+  postman
+  postman --status
+TEXT
+}
+
+program() {
+  local p
+  for p in "${PLACE}/Postman" "${PLACE}/app/Postman" /opt/Postman/Postman /opt/Postman/app/Postman; do
+    [[ -x "$p" ]] && { printf '%s\n' "$p"; return 0; }
+  done
+  return 1
+}
+
+install_it() {
+  local tmp
+  command -v curl >/dev/null || { echo "The download program (curl) is missing on this system." >&2; return 1; }
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/postman.XXXXXX")" || { echo "No room for the download. Free some space and try again." >&2; return 1; }
+  echo "Downloading Postman from Postman's own site ..."
+  if ! curl --fail --location --proto '=https' --progress-bar -o "${tmp}/postman.tar.gz" "$SOURCE"; then
+    rm -rf "$tmp"
+    echo "The download did not work. Check your internet connection and try again." >&2
+    return 1
+  fi
+  echo "Unpacking ..."
+  mkdir -p "${tmp}/out"
+  if ! tar -xzf "${tmp}/postman.tar.gz" -C "${tmp}/out" --no-same-owner || [[ ! -d "${tmp}/out/Postman" ]]; then
+    rm -rf "$tmp"
+    echo "The downloaded file could not be unpacked. Try again; if it keeps failing, the download may have been cut off." >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$PLACE")" "$(dirname "$ENTRY")"
+  rm -rf "$PLACE"
+  if ! mv "${tmp}/out/Postman" "$PLACE"; then
+    rm -rf "$tmp"
+    echo "Postman could not be put in your home folder. Check there is free space." >&2
+    return 1
+  fi
+  rm -rf "$tmp"
+  local icon="${PLACE}/app/resources/app/assets/icon.png"
+  cat > "$ENTRY" <<TEXT
+[Desktop Entry]
+Type=Application
+Name=Postman
+Comment=Test APIs
+Exec=${PLACE}/Postman %U
+Icon=${icon}
+Terminal=false
+Categories=Development;Network;
+TEXT
+  echo "Postman is installed."
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --status)
+    if p="$(program)"; then echo "Postman is installed."; exit 0; fi
+    echo "Postman is not installed yet. Run: postman"; exit 1 ;;
+  --remove)
+    if [[ -d "$PLACE" ]]; then rm -rf "$PLACE" "$ENTRY"; echo "Postman was removed."; else echo "Postman is not installed in your home folder."; fi
+    exit 0 ;;
+  --yes) agreed=1; shift ;;
+  -*) echo "Unknown option. See: postman --help" >&2; exit 2 ;;
+  *) agreed=0 ;;
+esac
+
+if ! p="$(program)"; then
+  echo "Postman is a separate program by Postman, Inc., under Postman's own terms of use."
+  echo "It is not part of this system. The download is about 200 MB and goes into your home folder."
+  if [[ "$agreed" != 1 ]]; then
+    if [[ ! -t 0 ]]; then
+      echo "Nothing was downloaded. To install it, run 'postman' in a terminal, or 'postman --yes'." >&2
+      exit 1
+    fi
+    read -r -p "Download and install it now? [y/N] " answer
+    case "$answer" in y|Y|yes|YES|Yes) ;; *) echo "Nothing was downloaded."; exit 0 ;; esac
+  fi
+  install_it || exit 1
+  p="$(program)" || { echo "Postman was unpacked but its program was not found. Run 'postman --remove' and try again." >&2; exit 1; }
+fi
+
+if [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+  echo "Postman needs the desktop. Open it from the desktop's terminal or the applications menu." >&2
+  exit 1
+fi
+echo "Starting Postman ..."
+nohup "$p" "$@" >/dev/null 2>&1 &
+exit 0

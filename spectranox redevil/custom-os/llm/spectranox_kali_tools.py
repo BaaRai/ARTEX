@@ -807,7 +807,7 @@ KALI_TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "summary": "Explain a tool for students: what it is, every option, and example commands to run on a "
                    "target (e.g. every nmap command against skillsuprise.com, each one explained)",
         "keywords": ["explain", "teach me", "teach", "how do i use", "how to use", "how do i do",
-                     "how to do", "what is", "what are the options", "options for", "flags for",
+                     "how to do", "what are the options", "options for", "flags for",
                      "cheat sheet", "tutorial", "show me how", "learn", "usage of", "examples of",
                      "walk me through", "every command", "every option", "all the commands"],
     },
@@ -879,6 +879,192 @@ KALI_TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "default_cmd": "syft",
         "summary": "Generate Software Bill of Materials (SBOM) for directories and container images",
         "keywords": ["syft", "sbom", "software bill of materials"],
+    },
+    # ---- Bug bounty set (top 50) ------------------------------------------------
+    # Finding targets (subdomains, live hosts, ports)
+    "assetfinder": {
+        "category": "subdomain_enum", "mode": "cli", "default_cmd": "assetfinder --subs-only",
+        "summary": "Quickly list a domain's subdomains from many public sources",
+        "keywords": ["assetfinder", "find subdomains", "subdomain discovery", "subdomains of"],
+    },
+    "findomain": {
+        "category": "subdomain_enum", "mode": "cli", "default_cmd": "findomain -t",
+        "summary": "Fast subdomain finder that gathers host names for a domain",
+        "keywords": ["findomain", "find subdomains", "subdomain finder"],
+    },
+    "chaos": {
+        "category": "subdomain_enum", "mode": "cli", "default_cmd": "chaos -d",
+        "summary": "Get a domain's known subdomains from ProjectDiscovery's Chaos data set (needs a free key)",
+        "keywords": ["chaos", "subdomain dataset", "bug bounty subdomains"],
+    },
+    "crtsh": {
+        "category": "subdomain_enum", "mode": "cli", "default_cmd": "crtsh",
+        "summary": "Find a domain's host names from the public certificate records at crt.sh",
+        "keywords": ["crtsh", "crt.sh", "certificate subdomains", "find subdomains free"],
+    },
+    "dnsx": {
+        "category": "subdomain_enum", "mode": "cli", "default_cmd": "dnsx -silent",
+        "summary": "Fast DNS checker: resolve a list of host names and keep the live ones",
+        "keywords": ["dnsx", "resolve subdomains", "dns lookup bulk", "live hosts dns"],
+    },
+    "puredns": {
+        "category": "subdomain_enum", "mode": "cli", "default_cmd": "puredns bruteforce",
+        "summary": "Brute-force subdomains at speed and clean out wildcard false hits",
+        "keywords": ["puredns", "subdomain brute force", "dns brute force"],
+    },
+    "massdns": {
+        "category": "subdomain_enum", "mode": "cli", "default_cmd": "massdns -r /etc/resolv.conf -t A -o S",
+        "summary": "Very fast DNS resolver for huge host name lists",
+        "keywords": ["massdns", "bulk dns", "mass resolve"],
+    },
+    "httpx-toolkit": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "httpx-toolkit -silent -title -tech-detect -status-code",
+        "summary": "Check which hosts are live over HTTP and show their title, technology and status",
+        "keywords": ["httpx", "live web hosts", "probe http", "which hosts are up", "web probe"],
+    },
+    "naabu": {
+        "category": "network_discovery", "mode": "cli", "default_cmd": "naabu -silent -host",
+        "summary": "Fast port scanner that finds open ports on a host or list",
+        "keywords": ["naabu", "fast port scan", "open ports bug bounty"],
+    },
+    "censys": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "censys search",
+        "summary": "Search Censys for internet-facing hosts and certificates (needs a free key)",
+        "keywords": ["censys", "internet search hosts", "certificate search"],
+    },
+    "dorks": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "dorks",
+        "summary": "Make ready search-engine and GitHub queries that find what a domain exposes by mistake",
+        "keywords": ["dorks", "google dorks", "github dorks", "search queries", "exposed files search"],
+    },
+    # Seeing what a site is
+    "wappalyzer": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "wappalyzer",
+        "summary": "Show what technology a website is built with (server, framework, CMS, libraries, CDN)",
+        "keywords": ["wappalyzer", "what technology", "tech stack", "website built with"],
+    },
+    "gowitness": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "gowitness scan single --url",
+        "summary": "Take screenshots of web pages so many sites can be looked over quickly",
+        "keywords": ["gowitness", "screenshot websites", "web screenshots", "eyewitness alternative"],
+    },
+    # Finding pages and inputs
+    "katana": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "katana -silent -u",
+        "summary": "Crawl a website and list its pages, links and endpoints",
+        "keywords": ["katana", "crawl website", "web crawler", "spider site"],
+    },
+    "hakrawler": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "hakrawler",
+        "summary": "Simple fast crawler that pulls links and endpoints from a site",
+        "keywords": ["hakrawler", "crawl links", "fast crawler"],
+    },
+    "waybackurls": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "waybackurls",
+        "summary": "List a domain's old URLs recorded by the web archive",
+        "keywords": ["waybackurls", "wayback urls", "archived urls", "old urls"],
+    },
+    "gau": {
+        "category": "web_recon", "mode": "cli", "default_cmd": "gau",
+        "summary": "Get all known URLs for a domain from public archives",
+        "keywords": ["gau", "get all urls", "known urls", "archived urls"],
+    },
+    "arjun": {
+        "category": "web_security", "mode": "cli", "default_cmd": "arjun -u",
+        "summary": "Find hidden request parameters a web page accepts",
+        "keywords": ["arjun", "hidden parameters", "find parameters", "param discovery"],
+    },
+    "paramspider": {
+        "category": "web_security", "mode": "cli", "default_cmd": "paramspider -d",
+        "summary": "Collect a domain's URL parameters from archived URLs",
+        "keywords": ["paramspider", "parameters from archive", "collect parameters"],
+    },
+    "linkfinder": {
+        "category": "web_security", "mode": "cli", "default_cmd": "linkfinder -o cli -i",
+        "summary": "Pull endpoints and paths out of a site's JavaScript files",
+        "keywords": ["linkfinder", "endpoints in javascript", "js endpoints", "find endpoints"],
+    },
+    "gf": {
+        "category": "web_security", "mode": "cli", "default_cmd": "gf",
+        "summary": "Filter a list of URLs for patterns worth testing (xss, sqli, ssrf, redirect, lfi ...)",
+        "keywords": ["gf", "grep patterns urls", "filter urls", "find likely bugs"],
+    },
+    "kiterunner": {
+        "category": "web_security", "mode": "cli", "default_cmd": "kr scan",
+        "summary": "Find hidden API routes and endpoints on a web service",
+        "keywords": ["kiterunner", "kr", "api routes", "find api endpoints"],
+    },
+    # Testing by hand
+    "caido": {
+        "category": "web_security", "mode": "gui", "default_cmd": "caido",
+        "summary": "Light proxy for intercepting, changing and replaying web requests (a Burp alternative)",
+        "keywords": ["caido", "web proxy", "intercept requests", "burp alternative"],
+    },
+    "postman": {
+        "category": "api_testing", "mode": "gui", "default_cmd": "postman",
+        "summary": "Build and send API requests to test an API by hand",
+        "keywords": ["postman", "test api", "api client", "send api requests"],
+    },
+    "interactsh-client": {
+        "category": "web_security", "mode": "cli", "default_cmd": "interactsh-client",
+        "summary": "Catch callbacks for blind bugs (out-of-band testing), a free Collaborator stand-in",
+        "keywords": ["interactsh", "out of band", "blind ssrf callback", "oob testing", "collaborator"],
+    },
+    # Finding specific bugs
+    "dalfox": {
+        "category": "web_security", "mode": "cli", "default_cmd": "dalfox url",
+        "summary": "Find and check cross-site scripting (XSS) on a web page",
+        "keywords": ["dalfox", "xss scan", "cross site scripting", "find xss"],
+    },
+    "xsstrike": {
+        "category": "web_security", "mode": "cli", "default_cmd": "xsstrike -u",
+        "summary": "Test for cross-site scripting (XSS) with filter-bypass checks",
+        "keywords": ["xsstrike", "xss", "cross site scripting", "xss bypass"],
+    },
+    "commix": {
+        "category": "web_security", "mode": "cli", "default_cmd": "commix -u",
+        "summary": "Find and check command injection on a web page",
+        "keywords": ["commix", "command injection", "os command injection"],
+    },
+    "ssrfmap": {
+        "category": "web_security", "mode": "cli", "default_cmd": "ssrfmap -r",
+        "summary": "Test a request for server-side request forgery (SSRF)",
+        "keywords": ["ssrfmap", "ssrf", "server side request forgery"],
+    },
+    "sstimap": {
+        "category": "web_security", "mode": "cli", "default_cmd": "sstimap -u",
+        "summary": "Find server-side template injection (SSTI) and what it can do",
+        "keywords": ["sstimap", "ssti", "template injection"],
+    },
+    "jwt_tool": {
+        "category": "web_security", "mode": "cli", "default_cmd": "jwt_tool",
+        "summary": "Read and test login tokens (JWT) for weak signing and common flaws",
+        "keywords": ["jwt_tool", "jwt", "json web token", "token testing", "decode jwt"],
+    },
+    "subjack": {
+        "category": "web_security", "mode": "cli", "default_cmd": "subjack -w",
+        "summary": "Check a list of subdomains for subdomain takeover",
+        "keywords": ["subjack", "subdomain takeover", "dangling dns"],
+    },
+    "subzy": {
+        "category": "web_security", "mode": "cli", "default_cmd": "subzy run --targets",
+        "summary": "Check subdomains for takeover against a fingerprint set",
+        "keywords": ["subzy", "subdomain takeover", "takeover check"],
+    },
+    "corsy": {
+        "category": "web_security", "mode": "cli", "default_cmd": "corsy -u",
+        "summary": "Check a site for wrong cross-origin (CORS) settings",
+        "keywords": ["corsy", "cors misconfiguration", "cross origin"],
+    },
+    "gitleaks": {
+        "category": "secret_scanning", "mode": "cli", "default_cmd": "gitleaks detect --source",
+        "summary": "Scan a code repository or folder for leaked keys and passwords",
+        "keywords": ["gitleaks", "leaked secrets", "secrets in git", "find api keys"],
+    },
+    "mobsf": {
+        "category": "mobile_security", "mode": "gui", "default_cmd": "mobsf start",
+        "summary": "Check Android and iOS apps with MobSF (runs its official container, reachable from this computer only)",
+        "keywords": ["mobsf", "android app security", "ios app security", "apk scan", "mobile app"],
     },
 }
 

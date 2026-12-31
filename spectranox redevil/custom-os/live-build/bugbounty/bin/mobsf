@@ -1,0 +1,107 @@
+#!/bin/bash
+# mobsf: runs MobSF (Mobile Security Framework), the checker for Android and
+# iOS apps. MobSF is large, so it is not part of the system: this command runs
+# the MobSF project's own container image, reachable from this computer only.
+set -u
+
+IMAGE="docker.io/opensecurity/mobile-security-framework-mobsf:latest"
+NAME="spectranox-mobsf"
+VOLUME="spectranox-mobsf-data"
+ADDRESS="http://127.0.0.1:8000"
+NEED_KB=$((4 * 1024 * 1024))
+
+usage() {
+  cat <<'TEXT'
+mobsf: check Android and iOS apps with MobSF (Mobile Security Framework).
+
+  mobsf start [--yes] [--no-browser]   start it (the first time: downloads about 2 GB)
+  mobsf stop                           stop it (your scans are kept)
+  mobsf status                         say whether it is running
+  mobsf remove [--yes]                 take MobSF and its saved scans off this computer
+
+examples:
+  mobsf start
+  mobsf status
+  mobsf stop
+After "mobsf start", open http://127.0.0.1:8000 and drop an .apk or .ipa file on the page.
+TEXT
+}
+
+fail() { echo "$1" >&2; exit 1; }
+quiet() { "$@" >/dev/null 2>&1; }
+
+command_ok() { command -v podman >/dev/null || fail "The container program (podman) is missing on this system, and MobSF needs it."; }
+
+confirm() {  # confirm QUESTION AGREED
+  [[ "$2" == 1 ]] && return 0
+  [[ -t 0 ]] || { echo "Nothing was done. Run this in a terminal, or add --yes." >&2; return 1; }
+  local answer; read -r -p "$1 [y/N] " answer
+  case "$answer" in y|Y|yes|YES|Yes) return 0 ;; *) echo "Nothing was done."; return 1 ;; esac
+}
+
+running() { [[ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" == "true" ]]; }
+answers() { curl -s -o /dev/null --max-time 3 "$ADDRESS/" 2>/dev/null; }
+
+start() {
+  local agreed=0 browser=1 arg
+  for arg in "$@"; do
+    case "$arg" in --yes) agreed=1 ;; --no-browser) browser=0 ;; *) fail "Unknown option. See: mobsf --help" ;; esac
+  done
+  command_ok
+  if running; then
+    echo "MobSF is already running: $ADDRESS"
+  else
+    if ! quiet podman image exists "$IMAGE"; then
+      echo "MobSF is not on this computer yet. The download is about 2 GB and needs about 4 GB of free space."
+      local store free
+      store="$(podman info --format '{{.Store.GraphRoot}}' 2>/dev/null)"
+      [[ -d "$store" ]] || store="${HOME:-/}"
+      free="$(df -Pk "$store" 2>/dev/null | awk 'NR==2 {print $4}')"
+      if [[ "$free" =~ ^[0-9]+$ ]] && (( free < NEED_KB )); then
+        fail "There is not enough free space for MobSF (about 4 GB is needed). Free some space and try again."
+      fi
+      confirm "Download it now?" "$agreed" || exit 1
+      echo "Downloading MobSF (this takes a while) ..."
+      podman pull "$IMAGE" || fail "The download did not work. Check your internet connection and try again."
+    fi
+    quiet podman rm -f "$NAME"
+    echo "Starting MobSF ..."
+    quiet podman run -d --name "$NAME" -p 127.0.0.1:8000:8000 -v "${VOLUME}:/home/mobsf/.MobSF" "$IMAGE" \
+      || fail "MobSF could not be started. If another program uses port 8000, close it and try again."
+    local i
+    for i in $(seq 1 60); do
+      answers && break
+      running || fail "MobSF stopped right after starting. Try 'mobsf remove' and then 'mobsf start' again."
+      printf '\r  getting ready ... %d%%' $(( i * 100 / 60 ))
+      sleep 3
+    done
+    printf '\r                              \r'
+    answers || fail "MobSF did not become ready in 3 minutes. It may still be starting: try $ADDRESS in a minute."
+    echo "MobSF is running: $ADDRESS"
+  fi
+  echo "Sign in with MobSF's default sign-in: user name 'mobsf', password 'mobsf'."
+  echo "Only this computer can reach it. Stop it with: mobsf stop"
+  if [[ "$browser" == 1 && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null; then
+    quiet xdg-open "$ADDRESS"
+  fi
+}
+
+case "${1:-}" in
+  -h|--help|"") usage; exit 0 ;;
+  start) shift; start "$@" ;;
+  stop)
+    command_ok
+    if running; then quiet podman stop "$NAME" && echo "MobSF was stopped. Your scans are kept."; else echo "MobSF is not running."; fi ;;
+  status)
+    command_ok
+    if running; then echo "MobSF is running: $ADDRESS"
+    elif quiet podman image exists "$IMAGE"; then echo "MobSF is downloaded but not running. Start it with: mobsf start"; exit 1
+    else echo "MobSF is not downloaded yet. Start it with: mobsf start"; exit 1; fi ;;
+  remove)
+    command_ok
+    agreed=0; [[ "${2:-}" == "--yes" ]] && agreed=1
+    confirm "Remove MobSF and all scans saved in it?" "$agreed" || exit 1
+    quiet podman rm -f "$NAME"; quiet podman volume rm "$VOLUME"; quiet podman rmi "$IMAGE"
+    echo "MobSF was removed." ;;
+  *) echo "Unknown command. See: mobsf --help" >&2; exit 2 ;;
+esac

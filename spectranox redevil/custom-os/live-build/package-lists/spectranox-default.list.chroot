@@ -172,3 +172,18 @@ wmctrl
 wordlists
 wpscan
 xdotool
+
+# --- Bug bounty set (top 50), the part the package source carries ---
+assetfinder
+dalfox
+dnsx
+findomain
+getallurls
+gitleaks
+gowitness
+katana
+massdns
+naabu
+sstimap
+subjack
+xsstrike

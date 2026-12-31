@@ -1583,6 +1583,9 @@ CONCEPT_TO_TOOL = {
     "subdomain takeover": "subfinder",
 }
 
+# Catalog entries that are mechanisms, not tools a student is taught about. resolve_tool skips them.
+_META_HANDLERS = {"teach_tool", "setup_lab", "run_macro", "define_macro", "study_app"}
+
 _TEACH_VERBS = re.compile(
     r"\b(explain|teach|learn|tutorial|walk\s+me\s+through|how\s+(?:do|can|would)\s+i|how\s+to|"
     r"what\s+(?:is|are|does)|ways?\s+to|show\s+me\s+how|guide\s+to|usage\s+of|examples?\s+of|"
@@ -1643,12 +1646,19 @@ def _known_tool_names(catalog: dict[str, dict[str, Any]] | None = None) -> set[s
 
 
 def resolve_tool(text: str, catalog: dict[str, dict[str, Any]] | None = None) -> str | None:
-    """Which tool the student is asking about: a named tool, a catalog tool, or a plain concept."""
+    """Which tool the student is asking about: a named tool, a catalog tool, or a plain concept.
+
+    The meta-handlers in the catalog (teach_tool, setup_lab, run_macro, define_macro) are not
+    themselves tools a student is taught about, and their keywords are generic verbs ("explain",
+    "teach") or lab/macro phrases handled elsewhere. Matching them here would make any teaching-verb
+    sentence with no real tool named (e.g. "explain what HSTS protects against") resolve to a tool,
+    which would wrongly claim it as a tool lesson, so they are left out."""
     low = (text or "").lower()
     cat = catalog if catalog is not None else _load_catalog()
+    real = {n for n in cat if n.lower() not in _META_HANDLERS}
 
     # 1. A tool named outright (word boundary), hand-written lessons first (longest name wins).
-    for name in sorted(set(TEACH) | {n.lower() for n in cat}, key=len, reverse=True):
+    for name in sorted(set(TEACH) | {n.lower() for n in real}, key=len, reverse=True):
         if re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", low):
             return name
     # 2. An alias of a hand-written lesson.
@@ -1660,9 +1670,11 @@ def resolve_tool(text: str, catalog: dict[str, dict[str, Any]] | None = None) ->
     for phrase, name in sorted(CONCEPT_TO_TOOL.items(), key=lambda kv: len(kv[0]), reverse=True):
         if phrase in low:
             return name
-    # 4. A catalog keyword.
+    # 4. A catalog keyword (real tools only, not the meta-handlers).
     best: tuple[int, str | None] = (0, None)
     for name, meta in cat.items():
+        if name.lower() in _META_HANDLERS:
+            continue
         score = sum(1 for kw in (meta.get("keywords") or []) if kw and kw in low)
         if score > best[0]:
             best = (score, name.lower())

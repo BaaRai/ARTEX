@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""wappalyzer: show what technology a website is built with."""
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+
+
+def note(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def read_targets(args):
+    targets = list(args.urls)
+    if args.list:
+        try:
+            with open(args.list, encoding="utf-8", errors="replace") as handle:
+                targets += [line.strip() for line in handle]
+        except OSError:
+            note("That list file could not be read. Check the name and try again.")
+            return None
+    if not targets and not sys.stdin.isatty():
+        targets += [line.strip() for line in sys.stdin]
+    clean = []
+    for target in targets:
+        if target and not target.startswith("#") and not any(c.isspace() for c in target) and not target.startswith("-"):
+            clean.append(target)
+    return clean
+
+
+def with_httpx(tool, targets, timeout, raw):
+    command = [tool, "-silent", "-tech-detect", "-title", "-web-server", "-status-code",
+               "-follow-redirects", "-json", "-timeout", str(timeout)]
+    try:
+        done = subprocess.run(command, input="\n".join(targets) + "\n", capture_output=True, text=True,
+                              timeout=60 + timeout * len(targets) * 2)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    shown = 0
+    for line in done.stdout.splitlines():
+        try:
+            site = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(site, dict):
+            continue
+        shown += 1
+        if raw:
+            print(line)
+            continue
+        print(site.get("url") or site.get("input") or "?")
+        if site.get("status_code"):
+            print(f"  answer     : {site['status_code']}")
+        if site.get("title"):
+            print(f"  page title : {site['title']}")
+        if site.get("webserver"):
+            print(f"  web server : {site['webserver']}")
+        tech = site.get("tech") or []
+        if tech:
+            print("  built with :")
+            for name in sorted(set(map(str, tech)), key=str.lower):
+                print(f"    - {name}")
+        else:
+            print("  built with : nothing recognised")
+        print()
+    return shown
+
+
+def with_whatweb(tool, targets, raw):
+    shown = 0
+    for target in targets:
+        try:
+            done = subprocess.run([tool, "--color=never", "--no-errors", target], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        for line in done.stdout.splitlines():
+            if not line.strip():
+                continue
+            shown += 1
+            if raw:
+                print(json.dumps({"url": target, "whatweb": line}))
+                continue
+            address, _, rest = line.partition(" ")
+            print(address)
+            print("  built with :")
+            for part in rest.split(", "):
+                if part.strip():
+                    print(f"    - {part.strip()}")
+            print()
+    return shown
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="wappalyzer",
+        description="Show what technology a website is built with: web server, framework, CMS, JavaScript libraries, CDN. "
+                    "It uses the open Wappalyzer fingerprint set.",
+        epilog="examples:\n  wappalyzer https://example.com\n  wappalyzer -l sites.txt\n  crtsh example.com | wappalyzer",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("urls", nargs="*", help="one or more website addresses")
+    parser.add_argument("-l", "--list", metavar="FILE", help="a file with one address per line")
+    parser.add_argument("--json", action="store_true", help="print the full result as JSON lines")
+    parser.add_argument("--timeout", type=int, default=15, metavar="N", help="seconds to wait for each site (default 15)")
+    args = parser.parse_args()
+
+    targets = read_targets(args)
+    if targets is None:
+        return 2
+    if not targets:
+        note("Give at least one website address, for example: wappalyzer https://example.com")
+        return 2
+
+    note(f"Looking at {len(targets)} site(s) ...")
+    httpx, whatweb = shutil.which("httpx-toolkit"), shutil.which("whatweb")
+    shown = None
+    if httpx:
+        shown = with_httpx(httpx, targets, max(1, args.timeout), args.json)
+    if not shown and whatweb:
+        shown = with_whatweb(whatweb, targets, args.json)
+    if shown is None and not httpx and not whatweb:
+        note("The programs this command needs (httpx-toolkit or whatweb) are not installed on this system.")
+        return 1
+    if not shown:
+        note("No site answered. Check the address and your internet connection, then try again.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        note("Stopped.")
+        sys.exit(130)
+    except BrokenPipeError:
+        sys.exit(0)

@@ -60,6 +60,10 @@
       "mode": "allow",
       "ai_initiated_mode": "allow"
     },
+    "teach_tool": {
+      "mode": "allow",
+      "ai_initiated_mode": "allow"
+    },
     "read_path": {
       "mode": "ask",
       "ai_initiated_mode": "ask"

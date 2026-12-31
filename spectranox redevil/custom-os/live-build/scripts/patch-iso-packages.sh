@@ -905,6 +905,26 @@ install_browser_and_astrarex() {
     || { cat "${WORK}/apps.txt" >&2; echo "ERROR: the quick starter of the spectranox command could not be installed" >&2; return 1; }
   APP_FILES+=(usr/local/sbin/spectranox etc/systemd/system/spectranox-fast-start.timer
               etc/systemd/system/timers.target.wants/spectranox-fast-start.timer)
+
+  # The bug bounty set that the package lists do not carry (own commands + staged
+  # Go/Python tools). The staged tools are built once into BUGBOUNTY_STAGE; without
+  # it only the own commands go in (and that is said). apply-bugbounty-tools.sh
+  # prints "file <path>" for every file, so APP_FILES is read from its output.
+  local BUGBOUNTY_DIR="${BUGBOUNTY_DIR:-${LB_DIR}/bugbounty}"
+  local BUGBOUNTY_STAGE="${BUGBOUNTY_STAGE:-/build/artifacts/bugbounty}"
+  if [[ -f "${BUGBOUNTY_DIR}/stage-go.sh" && "${BUGBOUNTY_SKIP_STAGE:-0}" != 1 ]]; then
+    mkdir -p "$BUGBOUNTY_STAGE"
+    bash <(sed 's/\r$//' "${BUGBOUNTY_DIR}/stage-go.sh") "$BUGBOUNTY_STAGE" >> "${WORK}/apps.txt" 2>&1 \
+      || { cat "${WORK}/apps.txt" >&2; echo "ERROR: the Go bug bounty tools could not be built" >&2; return 1; }
+    bash <(sed 's/\r$//' "${BUGBOUNTY_DIR}/stage-python.sh") "$BUGBOUNTY_STAGE" >> "${WORK}/apps.txt" 2>&1 \
+      || { cat "${WORK}/apps.txt" >&2; echo "ERROR: the Python bug bounty tools could not be prepared" >&2; return 1; }
+  fi
+  local bb="${WORK}/bugbounty.txt"
+  BUGBOUNTY_DIR="$BUGBOUNTY_DIR" bash <(sed 's/\r$//' "${SCRIPTS}/apply-bugbounty-tools.sh") "$SQ" "$BUGBOUNTY_STAGE" > "$bb" 2>&1 \
+    || { cat "$bb" >&2; echo "ERROR: the bug bounty tools could not be installed" >&2; return 1; }
+  cat "$bb" >> "${WORK}/apps.txt"
+  while read -r path; do APP_FILES+=("$path"); done < <(sed -n 's/^file //p' "$bb")
+
   sed 's/^/  /' "${WORK}/apps.txt"
 }
 
@@ -1459,7 +1479,7 @@ if [[ "$MODE" == "run" ]]; then
     [[ -f "${SECURITY}/${f}" ]] || { echo "ERROR: missing ${SECURITY}/${f}" >&2; exit 1; }
   done
   [[ -f "${SCRIPTS}/apply-image-rules.sh" ]] || { echo "ERROR: missing ${SCRIPTS}/apply-image-rules.sh" >&2; exit 1; }
-  for f in apply-home-ui.sh apply-doomsday.sh apply-redevil.sh apply-astrarex.sh apply-fast-start.sh apply-boot-animation.sh install-plymouth-boot-sync.sh apply-on-demand-services.sh package_settings.py debrand_image.py debrand_iso.py; do
+  for f in apply-home-ui.sh apply-doomsday.sh apply-redevil.sh apply-astrarex.sh apply-fast-start.sh apply-bugbounty-tools.sh apply-boot-animation.sh install-plymouth-boot-sync.sh apply-on-demand-services.sh package_settings.py debrand_image.py debrand_iso.py; do
     [[ -f "${SCRIPTS}/${f}" ]] || { echo "ERROR: missing ${SCRIPTS}/${f}" >&2; exit 1; }
   done
   for f in spectranox-shell.py spectranox-shell astrarex/astrarex-launcher astrarex/astrarex-audit astrarex/astrarex.desktop \

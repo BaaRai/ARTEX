@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""dorks: ready-made search queries for finding what a domain exposes by mistake."""
+import argparse
+import shutil
+import subprocess
+import sys
+import urllib.parse
+
+GOOGLE = "https://www.google.com/search?q="
+GITHUB = "https://github.com/search?type=code&q="
+
+# {d} = the domain, {n} = its name without the ending (example.com -> example)
+GOOGLE_DORKS = {
+    "subdomains": ("Other hosts of the domain", [
+        "site:*.{d} -www",
+        "site:*.*.{d}",
+        "site:{d} -site:www.{d}",
+        "site:{d} inurl:dev OR inurl:test OR inurl:staging OR inurl:uat",
+        "site:{d} inurl:beta OR inurl:demo OR inurl:sandbox OR inurl:preprod",
+        "site:{d} inurl:internal OR inurl:intranet OR inurl:corp",
+    ]),
+    "logins": ("Sign-in and admin pages", [
+        "site:{d} inurl:login",
+        "site:{d} inurl:signin OR inurl:sign-in",
+        "site:{d} inurl:admin",
+        "site:{d} inurl:dashboard OR inurl:panel OR inurl:console",
+        "site:{d} intitle:\"login\" OR intitle:\"sign in\"",
+        "site:{d} inurl:register OR inurl:signup",
+        "site:{d} inurl:\"forgot\" OR inurl:\"reset\" password",
+        "site:{d} inurl:wp-login.php OR inurl:wp-admin",
+        "site:{d} inurl:phpmyadmin OR intitle:phpMyAdmin",
+        "site:{d} intitle:\"Jenkins\" OR intitle:\"Grafana\" OR intitle:\"Kibana\"",
+    ]),
+    "files": ("Documents left in public", [
+        "site:{d} filetype:pdf",
+        "site:{d} filetype:doc OR filetype:docx",
+        "site:{d} filetype:xls OR filetype:xlsx OR filetype:csv",
+        "site:{d} filetype:ppt OR filetype:pptx",
+        "site:{d} filetype:txt",
+        "site:{d} filetype:xml",
+        "site:{d} filetype:json",
+        "site:{d} \"confidential\" OR \"internal use only\" filetype:pdf",
+        "site:{d} \"not for distribution\" OR \"do not share\"",
+    ]),
+    "config": ("Settings and setup files", [
+        "site:{d} ext:env OR ext:ini OR ext:conf OR ext:cnf",
+        "site:{d} ext:yml OR ext:yaml OR ext:toml",
+        "site:{d} ext:properties OR ext:config",
+        "site:{d} inurl:.env \"DB_PASSWORD\"",
+        "site:{d} inurl:web.config OR inurl:appsettings.json",
+        "site:{d} inurl:wp-config",
+        "site:{d} inurl:.git OR inurl:.svn",
+        "site:{d} inurl:.htaccess OR inurl:.htpasswd",
+        "site:{d} inurl:composer.json OR inurl:package.json",
+        "site:{d} inurl:docker-compose OR inurl:Dockerfile",
+    ]),
+    "backups": ("Backups and database copies", [
+        "site:{d} ext:bak OR ext:backup OR ext:old OR ext:orig",
+        "site:{d} ext:sql OR ext:dump OR ext:db OR ext:sqlite",
+        "site:{d} ext:zip OR ext:tar OR ext:gz OR ext:rar OR ext:7z",
+        "site:{d} inurl:backup OR inurl:backups",
+        "site:{d} ext:log",
+        "site:{d} ext:swp OR ext:save OR inurl:\"~\"",
+        "site:{d} \"-- MySQL dump\" OR \"-- PostgreSQL database dump\"",
+    ]),
+    "listings": ("Open folders", [
+        "site:{d} intitle:\"index of\"",
+        "site:{d} intitle:\"index of\" \"parent directory\"",
+        "site:{d} intitle:\"index of\" backup OR uploads OR private",
+        "site:{d} intitle:\"index of\" \".git\"",
+        "site:{d} intitle:\"index of\" \"config\" OR \"logs\"",
+        "site:{d} intitle:\"directory listing for\"",
+    ]),
+    "errors": ("Error messages that tell too much", [
+        "site:{d} \"sql syntax near\" OR \"syntax error has occurred\"",
+        "site:{d} \"Warning: mysqli\" OR \"Warning: pg_\" OR \"Warning: include(\"",
+        "site:{d} \"Fatal error\" \"on line\"",
+        "site:{d} \"Stack trace\" OR \"Traceback (most recent call last)\"",
+        "site:{d} \"Whitelabel Error Page\"",
+        "site:{d} intext:\"DEBUG = True\" OR intitle:\"DisallowedHost\"",
+        "site:{d} \"ORA-\" OR \"Microsoft OLE DB\" OR \"ODBC\" error",
+        "site:{d} intitle:\"phpinfo()\" \"PHP Version\"",
+    ]),
+    "api": ("API pages and descriptions", [
+        "site:{d} inurl:api",
+        "site:{d} inurl:swagger OR inurl:api-docs OR inurl:openapi",
+        "site:{d} intitle:\"Swagger UI\"",
+        "site:{d} inurl:graphql OR inurl:graphiql",
+        "site:{d} inurl:v1 OR inurl:v2 OR inurl:v3 inurl:api",
+        "site:{d} inurl:wsdl OR ext:wsdl OR inurl:\"?wsdl\"",
+        "site:{d} inurl:\"/rest/\" OR inurl:\"/jsonrpc\"",
+        "site:{d} ext:postman_collection OR inurl:postman",
+    ]),
+    "params": ("Addresses with inputs worth testing", [
+        "site:{d} inurl:\"?id=\" OR inurl:\"?page=\" OR inurl:\"?cat=\"",
+        "site:{d} inurl:\"redirect=\" OR inurl:\"url=\" OR inurl:\"next=\" OR inurl:\"return=\"",
+        "site:{d} inurl:\"file=\" OR inurl:\"path=\" OR inurl:\"doc=\" OR inurl:\"download=\"",
+        "site:{d} inurl:\"q=\" OR inurl:\"search=\" OR inurl:\"query=\"",
+        "site:{d} inurl:\"callback=\" OR inurl:\"jsonp=\"",
+        "site:{d} inurl:upload OR intitle:upload",
+        "site:{d} ext:php OR ext:asp OR ext:aspx OR ext:jsp inurl:\"?\"",
+    ]),
+    "cloud": ("Cloud storage and other sites that mention it", [
+        "site:s3.amazonaws.com \"{n}\"",
+        "site:blob.core.windows.net \"{n}\"",
+        "site:storage.googleapis.com \"{n}\"",
+        "site:digitaloceanspaces.com \"{n}\"",
+        "site:firebaseio.com \"{n}\"",
+        "site:pastebin.com \"{d}\"",
+        "site:trello.com \"{d}\"",
+        "site:docs.google.com \"{d}\"",
+        "site:atlassian.net \"{n}\"",
+        "site:gitlab.com \"{d}\"",
+        "site:stackoverflow.com \"{d}\"",
+    ]),
+    "program": ("The security policy and bounty page", [
+        "site:{d} inurl:security.txt",
+        "site:{d} \"responsible disclosure\" OR \"vulnerability disclosure\"",
+        "site:{d} \"bug bounty\" OR \"security researchers\"",
+        "site:hackerone.com OR site:bugcrowd.com OR site:intigriti.com \"{n}\"",
+    ]),
+}
+
+GITHUB_DORKS = ("Leaked keys and passwords in public code (GitHub code search)", [
+    "\"{d}\" password",
+    "\"{d}\" passwd",
+    "\"{d}\" secret",
+    "\"{d}\" api_key",
+    "\"{d}\" apikey",
+    "\"{d}\" access_token",
+    "\"{d}\" client_secret",
+    "\"{d}\" private_key",
+    "\"{d}\" Authorization Bearer",
+    "\"{d}\" BEGIN RSA PRIVATE KEY",
+    "\"{d}\" AWS_SECRET_ACCESS_KEY",
+    "\"{d}\" AKIA",
+    "\"{d}\" DB_PASSWORD",
+    "\"{d}\" DATABASE_URL",
+    "\"{d}\" jdbc:",
+    "\"{d}\" mongodb+srv",
+    "\"{d}\" smtp password",
+    "\"{d}\" ftp password",
+    "\"{d}\" ssh",
+    "\"{d}\" internal",
+    "\"{d}\" staging",
+    "\"{d}\" filename:.env",
+    "\"{d}\" filename:.npmrc _auth",
+    "\"{d}\" filename:.dockercfg auth",
+    "\"{d}\" filename:config.json auths",
+    "\"{d}\" filename:credentials",
+    "\"{d}\" filename:settings.py SECRET_KEY",
+    "\"{d}\" filename:wp-config.php",
+    "\"{d}\" filename:id_rsa",
+    "\"{d}\" filename:.htpasswd",
+    "\"{d}\" filename:.git-credentials",
+    "\"{d}\" filename:application.properties password",
+    "\"{d}\" extension:sql password",
+    "\"{d}\" extension:pem private",
+    "\"{d}\" slack webhook",
+    "\"{d}\" jenkins token",
+    "org:{n} password",
+    "org:{n} secret OR token",
+])
+
+
+def note(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def clean_domain(text):
+    domain = text.strip().lower().rstrip(".")
+    for prefix in ("https://", "http://"):
+        if domain.startswith(prefix):
+            domain = domain[len(prefix):]
+    domain = domain.split("/")[0]
+    if domain.startswith("www."):
+        domain = domain[4:]
+    allowed = set("abcdefghijklmnopqrstuvwxyz0123456789.-")
+    if not domain or "." not in domain or set(domain) - allowed or domain.startswith(("-", ".")) or ".." in domain:
+        return None
+    return domain
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="dorks",
+        description="Print ready-made search queries (dorks) that find what a domain exposes by mistake: "
+                    "sign-in pages, forgotten files, backups, open folders, error pages, API pages, leaked keys. "
+                    "It only writes the queries; it sends nothing by itself.",
+        epilog="examples:\n  dorks example.com\n  dorks example.com --category backups --urls\n  dorks example.com --github\n"
+               "  dorks example.com --category logins --open 3\n\nUse them only on domains you are allowed to test.",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("domain", nargs="?", help="the domain, for example example.com")
+    parser.add_argument("--category", metavar="NAME", help="only this group (see --list-categories)")
+    parser.add_argument("--list-categories", action="store_true", help="show the group names and stop")
+    parser.add_argument("--github", action="store_true", help="only the GitHub code-search queries")
+    parser.add_argument("--all", action="store_true", help="the search-engine queries and the GitHub ones")
+    parser.add_argument("--urls", action="store_true", help="print full search addresses you can click")
+    parser.add_argument("--open", type=int, metavar="N", help="open the first N of the chosen group in the browser (10 at most)")
+    parser.add_argument("-o", "--output", metavar="FILE", help="also save what is printed to this file")
+    args = parser.parse_args()
+
+    if args.list_categories:
+        for key, (title, items) in GOOGLE_DORKS.items():
+            print(f"{key:<11} {title} ({len(items)})")
+        print(f"{'github':<11} {GITHUB_DORKS[0]} ({len(GITHUB_DORKS[1])})")
+        return 0
+    if not args.domain:
+        note("Give a domain, for example: dorks example.com")
+        return 2
+    domain = clean_domain(args.domain)
+    if not domain:
+        note("That does not look like a domain name. Give it like this: dorks example.com")
+        return 2
+    name = domain.split(".")[0]
+
+    groups = []
+    category = (args.category or "").lower()
+    if category and category != "github" and category not in GOOGLE_DORKS:
+        note("There is no group with that name. See them with: dorks --list-categories")
+        return 2
+    if not (args.github or category == "github"):
+        for key, (title, items) in GOOGLE_DORKS.items():
+            if not category or category == key:
+                groups.append((title, GOOGLE, items))
+    if args.github or args.all or category == "github":
+        groups.append((GITHUB_DORKS[0], GITHUB, GITHUB_DORKS[1]))
+
+    lines, addresses = [], []
+    for title, base, items in groups:
+        lines.append(f"# {title}")
+        for item in items:
+            query = item.replace("{d}", domain).replace("{n}", name)
+            address = base + urllib.parse.quote_plus(query)
+            addresses.append(address)
+            lines.append(address if args.urls else query)
+        lines.append("")
+    text = "\n".join(lines).rstrip("\n")
+    print(text)
+
+    if args.output:
+        try:
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+        except OSError:
+            note("The queries could not be saved to that file. Check the folder exists and you may write there.")
+            return 1
+
+    if args.open is not None:
+        if args.open < 1 or args.open > 10:
+            note("Opening is limited to between 1 and 10 searches at a time, so the search site does not block you.")
+            return 2
+        opener = shutil.which("xdg-open")
+        if not opener:
+            note("No browser could be opened from here. Use --urls and open the addresses yourself.")
+            return 1
+        for address in addresses[:args.open]:
+            try:
+                subprocess.Popen([opener, address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                note("The browser could not be opened. Use --urls and open the addresses yourself.")
+                return 1
+        note(f"Opened {min(args.open, len(addresses))} search(es) in the browser.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        note("Stopped.")
+        sys.exit(130)
+    except BrokenPipeError:
+        sys.exit(0)

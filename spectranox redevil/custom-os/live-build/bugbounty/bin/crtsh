@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""crtsh: find the host names of a domain in the public certificate records (crt.sh)."""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+# CRTSH_URL is for testing only: another address to ask instead of crt.sh.
+BASE = os.environ.get("CRTSH_URL", "https://crt.sh/")
+
+
+def note(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def ask(domain, timeout, retries, expired):
+    query = {"q": "%." + domain, "output": "json"}
+    if not expired:
+        query["exclude"] = "expired"
+    url = BASE + "?" + urllib.parse.urlencode(query)
+    request = urllib.request.Request(url, headers={"User-Agent": "crtsh-lookup/1.0"})
+    for attempt in range(1, retries + 1):
+        note(f"Asking crt.sh about {domain} (try {attempt} of {retries}, up to {timeout} s) ...")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as reply:
+                return json.loads(reply.read().decode("utf-8", "replace"))
+        except (urllib.error.URLError, OSError, ValueError):
+            if attempt < retries:
+                note("  no usable answer, waiting a moment and trying again")
+                time.sleep(min(5 * attempt, 15))
+    return None
+
+
+def names(records, domain):
+    found = set()
+    for record in records if isinstance(records, list) else []:
+        if not isinstance(record, dict):
+            continue
+        for field in ("name_value", "common_name"):
+            for name in str(record.get(field) or "").splitlines():
+                name = name.strip().lower().rstrip(".")
+                while name.startswith("*."):
+                    name = name[2:]
+                if (name == domain or name.endswith("." + domain)) and DOMAIN.match(name):
+                    found.add(name)
+    return sorted(found)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="crtsh",
+        description="Find the host names (subdomains) of a domain in the public certificate records at crt.sh.",
+        epilog="examples:\n  crtsh example.com\n  crtsh example.com -o hosts.txt\n  crtsh example.com | httpx-toolkit -silent",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("domain", help="the domain to look up, for example example.com")
+    parser.add_argument("-o", "--output", metavar="FILE", help="also save the names to this file")
+    parser.add_argument("--json", action="store_true", help="print the names as a JSON list")
+    parser.add_argument("--timeout", type=int, default=30, metavar="N", help="seconds to wait for an answer (default 30)")
+    parser.add_argument("--retries", type=int, default=3, metavar="N", help="how many times to try (default 3)")
+    parser.add_argument("--expired", action="store_true", help="include names from expired certificates")
+    args = parser.parse_args()
+
+    domain = args.domain.strip().lower().rstrip(".")
+    for prefix in ("https://", "http://"):
+        if domain.startswith(prefix):
+            domain = domain[len(prefix):]
+    domain = domain.split("/")[0]
+    if not DOMAIN.match(domain):
+        note("That does not look like a domain name. Give it like this: crtsh example.com")
+        return 2
+    if args.timeout < 1 or args.retries < 1:
+        note("The timeout and the number of tries must be 1 or more.")
+        return 2
+
+    records = ask(domain, args.timeout, args.retries, args.expired)
+    if records is None:
+        note("crt.sh did not answer. It is often busy: wait a minute and try again, or give it more time with --timeout 90.")
+        return 1
+    result = names(records, domain)
+    text = json.dumps(result, indent=2) if args.json else "\n".join(result)
+    if text:
+        print(text)
+    if args.output:
+        try:
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(text + ("\n" if text else ""))
+        except OSError:
+            note("The names could not be saved to that file. Check the folder exists and you may write there.")
+            return 1
+    note(f"{len(result)} host name(s) found for {domain}." if result else f"No host names found for {domain}.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        note("Stopped.")
+        sys.exit(130)
+    except BrokenPipeError:
+        sys.exit(0)

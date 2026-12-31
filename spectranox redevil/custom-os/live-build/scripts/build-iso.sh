@@ -317,6 +317,23 @@ bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-astrarex.sh) "$VARIANT_
 # The quick starter of the spectranox command (its prepared copy is made by its timer at the first start).
 bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-fast-start.sh) "$VARIANT_DIR/includes.chroot"
 
+# The bug bounty set (top 50). Most tools come from the package lists; the rest
+# (Go tools, Python tools) are built once into the artifacts folder and, with the
+# project's own commands, laid into the system. Staging needs a network and Go;
+# without them the own commands still go in and the apt tools still carry the set.
+BUGBOUNTY_DIR="/workspace/live-build/bugbounty"
+BUGBOUNTY_STAGE="${ARTIFACTS_DIR}/bugbounty"
+if [[ -f "${BUGBOUNTY_DIR}/stage-go.sh" ]]; then
+  echo "  -> Staging the bug bounty tools (Go, Python) into ${BUGBOUNTY_STAGE}..."
+  mkdir -p "$BUGBOUNTY_STAGE"
+  bash <(sed 's/\r$//' "${BUGBOUNTY_DIR}/stage-go.sh") "$BUGBOUNTY_STAGE" \
+    || { echo "ERROR: the Go bug bounty tools could not be built" >&2; exit 1; }
+  bash <(sed 's/\r$//' "${BUGBOUNTY_DIR}/stage-python.sh") "$BUGBOUNTY_STAGE" \
+    || { echo "ERROR: the Python bug bounty tools could not be prepared" >&2; exit 1; }
+fi
+BUGBOUNTY_DIR="$BUGBOUNTY_DIR" bash <(sed 's/\r$//' /workspace/live-build/scripts/apply-bugbounty-tools.sh) \
+  "$VARIANT_DIR/includes.chroot" "$BUGBOUNTY_STAGE"
+
 # Optional: Stage local Ollama models into ISO if explicitly enabled
 if [[ "$BUNDLE_OLLAMA_MODELS" == "true" && -d /models/models ]]; then
   mkdir -p "$VARIANT_DIR/includes.chroot/var/lib/ollama/.ollama"

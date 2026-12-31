@@ -681,6 +681,7 @@ def default_guardrails_policy_dict() -> dict[str, Any]:
             "list_apps": {"mode": "allow", "ai_initiated_mode": "allow"},
             "open_app": {"mode": "ask", "ai_initiated_mode": "ask"},
             "study_app": {"mode": "allow", "ai_initiated_mode": "allow"},
+            "teach_tool": {"mode": "allow", "ai_initiated_mode": "allow"},
             "read_path": {"mode": "ask", "ai_initiated_mode": "ask"},
             "inspect_system": {"mode": "allow", "ai_initiated_mode": "ask"},
             "query_rag": {"mode": "allow", "ai_initiated_mode": "allow"},
