@@ -382,7 +382,7 @@ func (s *ExplorationStore) AddFactNodeDeduped(payload map[string]any, priority i
 	if err := lockExplorationGraphMutation(context.Background(), tx, s.expID); err != nil {
 		return 0, false, err
 	}
-	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("fact:%d:%s\x00%s", s.expID, key, proofKey)); err != nil {
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("fact:%d:%d:%s:%s", s.expID, len(key), key, proofKey)); err != nil {
 		return 0, false, err
 	}
 	rows, err := tx.Query(`SELECT id, payload

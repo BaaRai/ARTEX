@@ -3696,9 +3696,11 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if err != nil {
 		return 0, false, factNegationAudit{}, err
 	}
-	if !deduped {
-		t.countWrite(&t.writes.Facts)
-	}
+	// A deduped fact still counts as this run's persisted output: the
+	// intent->yields edge to the existing fact was written above, so the
+	// intent completed with a recorded result (not exhausted). The
+	// repeat-loop detector, not the write count, stops fact loops.
+	t.countWrite(&t.writes.Facts)
 	return id, deduped, negAudit, nil
 }
 
