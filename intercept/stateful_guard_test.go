@@ -2565,3 +2565,46 @@ func TestStatefulGuardEvalMixedOuterAndBodyVarUseKeepsHost(t *testing.T) {
 		t.Fatalf("expected pre-mutation baseline block for 10.250.3.41 on %q, got %v", cmd, err)
 	}
 }
+
+// A variable that is only printed, or sent in a header or a body, names no host
+// that the command changes. The same value in a URL, or on its way to another
+// program, still needs a baseline.
+func TestStatefulGuardIgnoresPrintedAndSentVariables(t *testing.T) {
+	t.Setenv(StatefulGuardEnv, "on")
+	const post = ` -X POST http://10.250.3.13:41300/login`
+	for _, c := range []struct {
+		cmd  string
+		want string // the host whose baseline is missing; empty when the call passes
+	}{
+		{`for h in "10.250.3.13:41300" "localhost:41300" "localhost" "127.0.0.1:41300"; do echo "=== Host: $h"; curl -s -m 10 -H "Host: $h" -o /tmp/r1` + post + `; done`, ""},
+		{`H=localhost:41300; echo "=== Host: $H"; curl -s -m 10 -H "Host: $H"` + post, ""},
+		{`for h in localhost:41300 http://localhost; do printf '%s\n' "$h"; curl -s --header "Host: $h" --data-urlencode "next=$h" -F "u=$h"` + post + `; done`, ""},
+
+		{`for h in localhost:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; curl -s -X POST "http://$h/login"; done`, "localhost"},
+		{`for h in http://localhost:41300; do echo "$h" | xargs curl -X POST; curl -s -H "Host: $h"` + post + `; done`, "localhost"},
+		{`for h in http://localhost:41300; do echo "url=$h" > c; curl -s -H "Host: $h" -K c` + post + `; done`, "localhost"},
+		{`for h in http://localhost:41300; do u=$(echo "$h"); curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "localhost"},
+		{`for h in http://localhost:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; done | xargs curl -X POST`, "localhost"},
+		{`for h in http://localhost:41300; do echo "$h"; curl -s -x "$h" -H "Host: $h"` + post + `; done`, "localhost"},
+		{`echo() { curl -X POST "$1"; }; for h in http://localhost:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; done`, "localhost"},
+		{`for h in http://localhost:41300; do printf -v u %s "$h"; curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "localhost"},
+		{`o=-vu; for h in http://localhost:41300; do printf "$o" %s "$h"; curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "localhost"},
+		{`command exec > c; for h in http://localhost:41300; do echo "url=$h"; done; curl -s -K c` + post, "localhost"},
+		{`export H=http://localhost:41300; echo "$H"; ./post.sh; curl -s` + post, "localhost"},
+		{`curl -s --request-target http://localhost/login` + post, "localhost"},
+		{`curl -s --resolve internal:80:10.250.3.13 -X POST http://internal/login`, "internal"},
+	} {
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		read, _ := json.Marshal(map[string]string{"command": "curl -s http://10.250.3.13:41300/login"})
+		RecordStatefulReadOnly(ctx, "Bash", read, "", "")
+		input, _ := json.Marshal(map[string]string{"command": c.cmd})
+		err := CheckStatefulTool(ctx, "Bash", input, "", "")
+		if c.want == "" && err != nil {
+			t.Errorf("%s: %v, want it to pass", c.cmd, err)
+		}
+		if c.want != "" && (err == nil || !strings.Contains(err.Error(), "baseline required for host "+c.want)) {
+			t.Errorf("%s: %v, want the missing baseline of %s", c.cmd, err, c.want)
+		}
+	}
+}
