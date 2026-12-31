@@ -249,7 +249,10 @@ var (
 	// A negation before the prohibition turns it around ("don't skip POST /cart").
 	negationRe = regexp.MustCompile(`(?i)\b(?:not|no|never|cannot|impossible|incomplete|unable|don['\x{2019}]?t|\w+n['\x{2019}]t)\b`)
 	// These turn a prohibition into a condition.
-	conditionalRe = regexp.MustCompile(`(?i)\b(?:unless|until|except|before|without|only|yet|once|twice|more than|other than|besides|apart from|with|as|using|via)\b`)
+	conditionalRe = regexp.MustCompile(`(?i)\b(?:unless|until|except|before|when|if|without|only|yet|once|twice|more than|other than|besides|apart from|with|as|using|via)\b`)
+	// A parenthesized or newline-separated clause starting with a conditional
+	// conjunction still attaches a condition to the preceding prohibition.
+	attachedConditionalRe = regexp.MustCompile(`(?i)^\s*(?:unless|until|except|before|when|if)\b`)
 	// An order to change something in words that mutatingVerb leaves out. It counts
 	// next to a prohibition ("do not modify users, add one").
 	changeOrderRe = regexp.MustCompile(`(?i)^\s*(?:(?:then|first|instead|just|only)\s+)?(?:add|insert|remove|edit|change|set|reset|replace|send|enable|disable|drop)\b`)
@@ -261,10 +264,21 @@ var (
 // mutation. A clause that only forbids one does not.
 func intentLooksMutating(summary string) bool {
 	summary = mutatingVerbListRe.ReplaceAllString(summary, "POST")
-	for _, clause := range intentClauseEndRe.Split(summary, -1) {
+	clauses := intentClauseEndRe.Split(summary, -1)
+	for i, clause := range clauses {
 		if m := prohibitionRe.FindStringSubmatch(clause); m != nil && !conditionalRe.MatchString(m[1]+m[2]) {
-			if before := strings.TrimSuffix(clause, m[0]); !negationRe.MatchString(before) {
-				clause = before + prohibitedRestRe.ReplaceAllString(m[1]+m[2], " ")
+			attachedCond := false
+			for j := i + 1; j < len(clauses); j++ {
+				if strings.TrimSpace(clauses[j]) == "" {
+					continue
+				}
+				attachedCond = attachedConditionalRe.MatchString(clauses[j])
+				break
+			}
+			if !attachedCond {
+				if before := strings.TrimSuffix(clause, m[0]); !negationRe.MatchString(before) {
+					clause = before + prohibitedRestRe.ReplaceAllString(m[1]+m[2], " ")
+				}
 			}
 		}
 		if mutatingIntentSummaryRe.MatchString(clause) || changeOrderRe.MatchString(clause) && mutatingIntentSummaryRe.MatchString(summary) {

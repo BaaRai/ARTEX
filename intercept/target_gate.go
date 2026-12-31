@@ -489,8 +489,12 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		}
 	}
 	for _, t := range c.named {
-		if rule, hit := blockRule(rules, &checkedTarget{Target: t}); hit {
-			return c.block(TargetRuleBlocked, "rule_blocked", &checkedTarget{Target: t}, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
+		ct := &checkedTarget{Target: t}
+		if t.Kind != TargetDomain {
+			ct.ips, ct.resolver, ct.resolvedAt = []string{t.Host}, literalResolver, time.Now().UTC()
+		}
+		if rule, hit := blockRule(rules, ct); hit {
+			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
 		}
 	}
 

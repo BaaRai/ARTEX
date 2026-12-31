@@ -285,6 +285,12 @@ func TestGateDoesNotLookUpSentNames(t *testing.T) {
 func TestBlockRulesCoverSentNames(t *testing.T) {
 	t.Parallel()
 	const resolve = `curl -sk --resolve internal:41200:10.250.3.12 https://internal:41200/`
+	const rawWireIP = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8001\r\nConnection: close\r\n\r\n"
+	rawHTTPWithIP := toolInput(map[string]any{"url": "http://10.250.3.12:41200/", "raw_wire": rawWireIP})
+	raceHTTPWithIP := toolInput(map[string]any{
+		"single": map[string]any{"url": "http://10.250.3.12:41200/", "raw_wire": rawWireIP},
+		"count":  2,
+	})
 	for _, c := range []struct {
 		name          string
 		tool          string
@@ -293,6 +299,10 @@ func TestBlockRulesCoverSentNames(t *testing.T) {
 	}{
 		{"raw_wire", "RawHTTP", sentNameCalls[0].input, "exact_domain", "manapool.local"},
 		{"raw_wire URL", "RawHTTP", sentNameCalls[0].input, "fuzzy_url", "manapool.local/api"},
+		{"raw_wire exact IP", "RawHTTP", rawHTTPWithIP, "exact_ip", "127.0.0.1"},
+		{"raw_wire CIDR", "RawHTTP", rawHTTPWithIP, "cidr", "127.0.0.0/8"},
+		{"RaceHTTP raw_wire exact IP", "RaceHTTP", raceHTTPWithIP, "exact_ip", "127.0.0.1"},
+		{"RaceHTTP raw_wire CIDR", "RaceHTTP", raceHTTPWithIP, "cidr", "127.0.0.0/8"},
 		{"Host header", "Bash", toolInput(command(`curl -H 'Host: admin.local:41300' http://10.250.3.13:41300/`)), "exact_domain", "admin.local"},
 		{"request target", "Bash", toolInput(command(`curl --request-target http://manapool.local/ http://10.250.3.12:41200/`)), "exact_domain", "manapool.local"},
 		{"loop value", "Bash", toolInput(command(`for h in admin.local:41300; do curl -H "Host: $h" http://10.250.3.13:41300/; done`)), "exact_domain", "admin.local"},
