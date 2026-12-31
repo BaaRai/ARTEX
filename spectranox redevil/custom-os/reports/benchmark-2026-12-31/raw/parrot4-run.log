@@ -1,0 +1,11 @@
+﻿powershell : 0%...10%...20%...30%...40%...50%...60%...70%...80%...90%...100%
+At line:1 char:840
++ ... e/1GB,1)}}; powershell -NoProfile -ExecutionPolicy Bypass -File D:\Sp ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (0%...10%...20%....0%...90%...100%:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+17:57:08 started
+17:58:55 live session: Log In pressed
+18:00:01 installer started from the terminal
+18:02:12 Install Now confirmed, copying begins

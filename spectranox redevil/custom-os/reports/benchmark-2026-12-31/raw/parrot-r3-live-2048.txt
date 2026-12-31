@@ -1,0 +1,141 @@
+﻿host_login_pressed_epoch=1798707244
+host_login_pressed_after_s=110
+host_seconds_for_measurements=340 done=True
+clock_start=1798707376
+os=Parrot Security 7.5 (echo)
+kernel=7.2.11+parrot7.1-amd64
+cmdline=BOOT_IMAGE=/live/vmlinuz boot=live components quiet splash noeject initrd=/live/initrd.img
+cpus=1
+mem_total_mb=1968
+virt=oracle
+video_driver=vmwgfx
+renderer= llvmpipe (LLVM 19.1.7, 256 bits)
+uptime_at_measure_s=240
+systemd_analyze=Startup finished in 5.583s (kernel) + 50.740s (userspace) = 56.324s 
+graphical_target=graphical.target reached after 50.737s in userspace.
+desktop_panel=plasmashell
+desktop_panel_started_at_s=113
+session_type=wayland
+login_manager=lightdm started_at_s=48
+desktop_panel_started_epoch=1798707250
+display_server_started_at_s=109
+desktop=KDE plasmashell
+screen=1280x800
+mem_used_mb=1222
+mem_free_mb=99
+mem_buffcache_mb=906
+mem_available_mb=745
+swap_total_mb=0
+swap_used_mb=0
+zram=
+processes=145
+threads=322
+services_running=24
+failed_units=3 cpupower-gui.service hostapd-wpe.service sslh.service
+boot_errors=14
+idle_cpu_percent=98
+packages=3579
+commands_on_path=3894
+root_used=73M of 985M (overlay)
+top_memory=plasmashell:462MB kwin_wayland:358MB kded6:171MB xwaylandvideobr:149MB polkit-kde-auth:130MB xdg-desktop-por:129MB 
+terminal_program=konsole
+terminal_first_start=773 ms
+terminal_second_start=814 ms
+firefox_first_start=25865 ms
+mem_used_with_firefox_mb=1697
+mem_available_with_firefox_mb=270
+firefox_second_start=32652 ms
+file_manager_start=11411 ms
+tool_nmap=213 ms
+tool_msfconsole=not installed
+tool_sqlmap=4100 ms
+tool_python3=36 ms
+tool_wireshark=7853 ms
+tool_hydra=4786 ms
+tool_john=734 ms
+tool_aircrack-ng=74 ms
+tool_nikto=745 ms
+cpu_hash_300mb=281 ms
+mem_used_end_mb=1555
+t25_start_epoch=1798707526
+t25|nmap|start-first|135|107|12|0
+t25|metasploit|start-first|-|-|-|not installed
+t25|sqlmap|start-first|1753|1530|64|0
+t25|john|start-first|19|17|-1|0
+t25|hashcat|start-first|31|26|-1|0
+t25|hydra|start-first|555|467|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-first|12|10|-1|0
+t25|nikto|start-first|85|82|-1|0
+t25|gobuster|start-first|255|212|-1|0
+t25|dirb|start-first|74|59|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-first|2067|1780|-1|0
+t25|wireshark|start-first|2913|2385|151|0
+t25|burpsuite|start-first|8756|4099|-1|0
+t25|searchsploit|start-first|-|-|-|not installed
+t25|whatweb|start-first|1360|613|-1|0
+t25|ffuf|start-first|275|229|-1|0
+t25|enum4linux|start-first|124|100|-1|0
+t25|netexec|start-first|2483|1947|-1|1|said: 1.5.1 - Yippie-Ki-Yay - 1.5.1-0parrot3 -
+t25|tcpdump|start-first|140|119|-1|0
+t25|masscan|start-first|19|14|-1|1|said: GIT version: unknown
+t25|amass|start-first|-|-|-|not installed
+t25|theharvester|start-first|-|-|-|not installed
+t25|recon-ng|start-first|1057|897|-1|0
+t25|binwalk|start-first|1408|1199|-1|0
+t25|radare2|start-first|-|-|-|not installed
+t25|nmap|start-again|98|80|-1|0
+t25|metasploit|start-again|-|-|-|not installed
+t25|sqlmap|start-again|1518|1388|-1|0
+t25|john|start-again|749|616|-1|0
+t25|hashcat|start-again|34|28|-1|0
+t25|hydra|start-again|3678|2927|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-again|57|47|-1|0
+t25|nikto|start-again|341|278|-1|0
+t25|gobuster|start-again|266|215|-1|0
+t25|dirb|start-again|298|239|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-again|1819|1548|-1|0
+t25|wireshark|start-again|2486|2105|151|0
+t25|burpsuite|start-again|4017|2902|-1|0
+t25|searchsploit|start-again|-|-|-|not installed
+t25|whatweb|start-again|603|491|-1|0
+t25|ffuf|start-again|264|219|-1|0
+t25|enum4linux|start-again|102|83|-1|0
+t25|netexec|start-again|3609|2093|-1|1|said: 1.5.1 - Yippie-Ki-Yay - 1.5.1-0parrot3 -
+t25|tcpdump|start-again|248|75|-1|0
+t25|masscan|start-again|48|14|-1|1|said: GIT version: unknown
+t25|amass|start-again|-|-|-|not installed
+t25|theharvester|start-again|-|-|-|not installed
+t25|recon-ng|start-again|2530|1145|-1|0
+t25|binwalk|start-again|1312|1135|-1|0
+t25|radare2|start-again|-|-|-|not installed
+t25|nmap|peak-memory-alone|-|-|11|-
+t25|sqlmap|peak-memory-alone|-|-|64|-
+t25|john|peak-memory-alone|-|-|11|-
+t25|hashcat|peak-memory-alone|-|-|11|-
+t25|hydra|peak-memory-alone|-|-|30|-
+t25|aircrack-ng|peak-memory-alone|-|-|11|-
+t25|nikto|peak-memory-alone|-|-|24|-
+t25|gobuster|peak-memory-alone|-|-|12|-
+t25|dirb|peak-memory-alone|-|-|11|-
+t25|wpscan|peak-memory-alone|-|-|61|-
+t25|wireshark|peak-memory-alone|-|-|149|-
+t25|burpsuite|peak-memory-alone|-|-|86|-
+t25|whatweb|peak-memory-alone|-|-|36|-
+t25|ffuf|peak-memory-alone|-|-|12|-
+t25|enum4linux|peak-memory-alone|-|-|11|-
+t25|netexec|peak-memory-alone|-|-|60|-
+t25|tcpdump|peak-memory-alone|-|-|11|-
+t25|masscan|peak-memory-alone|-|-|11|-
+t25|recon-ng|peak-memory-alone|-|-|42|-
+t25|binwalk|peak-memory-alone|-|-|48|-
+t25|nmap|scan-own-machine-1000-ports|444|169|-1|0
+t25|john|john-selftest|7046|2076|168|0|Raw: 4777K c/s real, 18774K c/s virtual
+t25|aircrack-ng|aircrack-selftest|8870|7908|-1|0|2973.300 k/s
+t25|radare2|analyse-own-file|-|-|-|not installed
+t25|binwalk|look-into-own-file|2706|2627|-1|0
+t25|hashcat|self-benchmark|9147|3375|465|-9
+t25|tshark|list-interfaces|4477|2362|-1|0
+t25_end_epoch=1798707634
+clock_end=1798707634
+uptime_end_s=498
+bench_done=1

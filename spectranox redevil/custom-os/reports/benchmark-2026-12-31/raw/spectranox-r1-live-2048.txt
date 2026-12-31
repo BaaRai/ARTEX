@@ -1,0 +1,145 @@
+﻿host_seconds_until_commands_run=28
+host_seconds_for_measurements=393 done=True
+clock_start=1798703601
+os=Spectranox Security OS 1.0 (Redevil)
+kernel=7.2.15+kali-amd64
+cmdline=BOOT_IMAGE=/live/vmlinuz boot=live components username=spectranox hostname=spectranox quie
+cpus=1
+mem_total_mb=1969
+virt=oracle
+video_driver=vmwgfx
+renderer= llvmpipe (LLVM 22.1.8, 256 bits)
+uptime_at_measure_s=241
+systemd_analyze=Startup finished in 5.069s (kernel) + 15.976s (userspace) = 21.046s 
+graphical_target=graphical.target reached after 15.968s in userspace.
+desktop_panel=spectranox-shell/shell.py
+desktop_panel_started_at_s=26
+session_type=x11
+login_manager=lightdm started_at_s=14
+desktop_panel_started_epoch=1798703386
+display_server_started_at_s=18
+desktop= xfce4-session
+screen=1280x800
+mem_used_mb=546
+mem_free_mb=649
+mem_buffcache_mb=924
+mem_available_mb=1423
+swap_total_mb=1968
+swap_used_mb=0
+zram=1969 MB
+processes=141
+threads=294
+services_running=17
+failed_units=0 
+boot_errors=16
+idle_cpu_percent=100
+packages=4223
+commands_on_path=5656
+root_used=30M of 985M (overlay)
+top_memory=spectranox-shel:95MB xfce4-session:91MB Xorg:88MB spectranox-noti:58MB spectranox-cont:52MB xfwm4:43MB 
+terminal_program=qterminal
+terminal_first_start=837 ms
+terminal_second_start=329 ms
+firefox_first_start=5788 ms
+mem_used_with_firefox_mb=963
+mem_available_with_firefox_mb=1005
+firefox_second_start=1895 ms
+file_manager_start=457 ms
+tool_nmap=81 ms
+tool_msfconsole=2316 ms
+tool_sqlmap=1794 ms
+tool_python3=24 ms
+tool_wireshark=422 ms
+tool_hydra=368 ms
+tool_john=147 ms
+tool_aircrack-ng=16 ms
+tool_nikto=171 ms
+cpu_hash_300mb=235 ms
+mem_used_end_mb=694
+t25_start_epoch=1798703673
+t25|nmap|start-first|41|39|14|0
+t25|metasploit|start-first|19890|18779|386|0
+t25|sqlmap|start-first|1693|1543|-1|0
+t25|john|start-first|18|15|-1|0
+t25|hashcat|start-first|643|562|-1|0
+t25|hydra|start-first|882|495|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-first|21|17|-1|0
+t25|nikto|start-first|260|226|-1|0
+t25|gobuster|start-first|123|97|-1|0
+t25|dirb|start-first|76|63|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-first|1236|1123|-1|0
+t25|wireshark|start-first|366|253|-1|0
+t25|burpsuite|start-first|1650|1316|-1|0
+t25|searchsploit|start-first|24|18|-1|2|said: * When updating or displaying help, search terms will be ignored
+t25|whatweb|start-first|340|318|-1|0
+t25|ffuf|start-first|80|62|-1|0
+t25|enum4linux|start-first|74|61|-1|0
+t25|netexec|start-first|1789|1614|-1|1|said: 1.5.1 - Yippie-Ki-Yay - Kali Linux -
+t25|tcpdump|start-first|15|8|-1|0
+t25|masscan|start-first|40|34|-1|1|said: GIT version: unknown
+t25|amass|start-first|582|280|-1|0
+t25|theharvester|start-first|1985|1747|-1|0
+t25|recon-ng|start-first|589|566|-1|0
+t25|binwalk|start-first|1873|1585|-1|0
+t25|radare2|start-first|138|90|-1|0
+t25|nmap|start-again|75|53|-1|0
+t25|metasploit|start-again|2752|2452|-1|0
+t25|sqlmap|start-again|1863|1724|-1|0
+t25|john|start-again|218|141|-1|0
+t25|hashcat|start-again|29|26|-1|0
+t25|hydra|start-again|682|423|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-again|24|17|-1|0
+t25|nikto|start-again|305|240|-1|0
+t25|gobuster|start-again|82|68|-1|0
+t25|dirb|start-again|55|48|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-again|983|912|-1|0
+t25|wireshark|start-again|600|456|-1|0
+t25|burpsuite|start-again|1243|1024|-1|0
+t25|searchsploit|start-again|32|22|-1|2|said: * When updating or displaying help, search terms will be ignored
+t25|whatweb|start-again|341|326|-1|0
+t25|ffuf|start-again|40|36|-1|0
+t25|enum4linux|start-again|65|58|-1|0
+t25|netexec|start-again|1477|1401|-1|1|said: 1.5.1 - Yippie-Ki-Yay - Kali Linux -
+t25|tcpdump|start-again|6|4|-1|0
+t25|masscan|start-again|39|34|-1|1|said: GIT version: unknown
+t25|amass|start-again|141|122|-1|0
+t25|theharvester|start-again|1847|1722|-1|0
+t25|recon-ng|start-again|641|614|-1|0
+t25|binwalk|start-again|1427|1337|-1|0
+t25|radare2|start-again|57|38|-1|0
+t25|nmap|peak-memory-alone|-|-|13|-
+t25|metasploit|peak-memory-alone|-|-|164|-
+t25|sqlmap|peak-memory-alone|-|-|73|-
+t25|john|peak-memory-alone|-|-|12|-
+t25|hashcat|peak-memory-alone|-|-|20|-
+t25|hydra|peak-memory-alone|-|-|47|-
+t25|aircrack-ng|peak-memory-alone|-|-|12|-
+t25|nikto|peak-memory-alone|-|-|25|-
+t25|gobuster|peak-memory-alone|-|-|13|-
+t25|dirb|peak-memory-alone|-|-|12|-
+t25|wpscan|peak-memory-alone|-|-|58|-
+t25|wireshark|peak-memory-alone|-|-|170|-
+t25|burpsuite|peak-memory-alone|-|-|81|-
+t25|searchsploit|peak-memory-alone|-|-|12|-
+t25|whatweb|peak-memory-alone|-|-|38|-
+t25|ffuf|peak-memory-alone|-|-|12|-
+t25|enum4linux|peak-memory-alone|-|-|12|-
+t25|netexec|peak-memory-alone|-|-|66|-
+t25|tcpdump|peak-memory-alone|-|-|12|-
+t25|masscan|peak-memory-alone|-|-|12|-
+t25|amass|peak-memory-alone|-|-|67|-
+t25|theharvester|peak-memory-alone|-|-|95|-
+t25|recon-ng|peak-memory-alone|-|-|45|-
+t25|binwalk|peak-memory-alone|-|-|111|-
+t25|radare2|peak-memory-alone|-|-|27|-
+t25|nmap|scan-own-machine-1000-ports|101|92|-1|0
+t25|john|john-selftest|5335|5034|-1|0|Raw: 21891K c/s real, 22660K c/s virtual
+t25|aircrack-ng|aircrack-selftest|8049|7525|-1|0|2797.928 k/s
+t25|radare2|analyse-own-file|100|94|-1|0
+t25|binwalk|look-into-own-file|3405|3284|-1|0
+t25|hashcat|self-benchmark|10346|9289|410|0
+t25|tshark|list-interfaces|771|493|-1|0
+t25_end_epoch=1798703765
+clock_end=1798703765
+uptime_end_s=405
+bench_done=1

@@ -1,0 +1,146 @@
+﻿host_seconds_until_commands_run=40
+host_login_typed_epoch=1798718856
+host_seconds_for_measurements=308 done=True
+clock_start=1798719016
+os=Kali GNU/Linux Rolling
+kernel=7.2.15+kali-amd64
+cmdline=BOOT_IMAGE=/boot/vmlinuz-7.2.15+kali-amd64 root=UUID=fdd18594-3911-4986-bd5c-4078633c72dc 
+cpus=1
+mem_total_mb=1969
+virt=oracle
+video_driver=vmwgfx
+renderer=
+uptime_at_measure_s=241
+systemd_analyze=Startup finished in 4.596s (kernel) + 7.642s (userspace) = 12.238s 
+graphical_target=graphical.target reached after 7.639s in userspace.
+desktop_panel=xfce4-panel
+desktop_panel_started_at_s=84
+session_type=x11
+login_manager=lightdm started_at_s=12
+desktop_panel_started_epoch=1798718859
+display_server_started_at_s=12
+desktop= xfce4-session
+screen=1280x800
+mem_used_mb=618
+mem_free_mb=568
+mem_buffcache_mb=929
+mem_available_mb=1351
+swap_total_mb=2045
+swap_used_mb=0
+zram=
+processes=157
+threads=428
+services_running=19
+failed_units=0 
+boot_errors=22
+idle_cpu_percent=96
+packages=2859
+commands_on_path=4220
+root_used=15G of 47G (/dev/sda1)
+top_memory=Xorg:101MB blueman-applet:63MB xfdesktop:49MB wrapper-2.0:45MB nm-applet:43MB wrapper-2.0:42MB 
+terminal_program=qterminal
+terminal_first_start=1198 ms
+terminal_second_start=485 ms
+firefox_first_start=7257 ms
+mem_used_with_firefox_mb=1023
+mem_available_with_firefox_mb=946
+firefox_second_start=3181 ms
+file_manager_start=994 ms
+tool_nmap=46 ms
+tool_msfconsole=5069 ms
+tool_sqlmap=1262 ms
+tool_python3=46 ms
+tool_wireshark=380 ms
+tool_hydra=366 ms
+tool_john=99 ms
+tool_aircrack-ng=23 ms
+tool_nikto=319 ms
+cpu_hash_300mb=372 ms
+mem_used_end_mb=759
+t25_start_epoch=1798719094
+t25|nmap|start-first|17|16|14|0
+t25|metasploit|start-first|1587|1432|76|1|said: from /usr/bin/msfconsole:21:in `<main>'
+t25|sqlmap|start-first|609|561|-1|0
+t25|john|start-first|21|19|-1|0
+t25|hashcat|start-first|1270|530|-1|0
+t25|hydra|start-first|227|189|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-first|13|11|-1|0
+t25|nikto|start-first|187|175|-1|0
+t25|gobuster|start-first|34|18|-1|0
+t25|dirb|start-first|16|12|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-first|2888|1796|-1|0
+t25|wireshark|start-first|378|250|170|0
+t25|burpsuite|start-first|2226|1819|-1|0
+t25|searchsploit|start-first|37|29|-1|2|said: * When updating or displaying help, search terms will be ignored
+t25|whatweb|start-first|483|409|-1|0
+t25|ffuf|start-first|23|17|-1|0
+t25|enum4linux|start-first|65|48|-1|0
+t25|netexec|start-first|1523|963|-1|1|said: 1.5.1 - Yippie-Ki-Yay - Kali Linux -
+t25|tcpdump|start-first|21|7|-1|0
+t25|masscan|start-first|8|4|-1|1|said: GIT version: unknown
+t25|amass|start-first|89|69|-1|1|said: sudo: a password is required
+t25|theharvester|start-first|1556|996|-1|0
+t25|recon-ng|start-first|361|286|-1|0
+t25|binwalk|start-first|1304|816|-1|0
+t25|radare2|start-first|122|69|-1|0
+t25|nmap|start-again|24|20|-1|0
+t25|metasploit|start-again|1832|1567|-1|1|said: from /usr/bin/msfconsole:21:in `<main>'
+t25|sqlmap|start-again|733|600|-1|0
+t25|john|start-again|33|23|-1|0
+t25|hashcat|start-again|26|14|-1|0
+t25|hydra|start-again|362|235|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-again|12|9|-1|0
+t25|nikto|start-again|182|162|-1|0
+t25|gobuster|start-again|11|8|-1|0
+t25|dirb|start-again|17|13|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-again|1189|976|-1|0
+t25|wireshark|start-again|262|219|-1|0
+t25|burpsuite|start-again|1359|1268|-1|0
+t25|searchsploit|start-again|34|23|-1|2|said: * When updating or displaying help, search terms will be ignored
+t25|whatweb|start-again|394|356|-1|0
+t25|ffuf|start-again|14|9|-1|0
+t25|enum4linux|start-again|37|35|-1|0
+t25|netexec|start-again|908|813|-1|1|said: 1.5.1 - Yippie-Ki-Yay - Kali Linux -
+t25|tcpdump|start-again|7|6|-1|0
+t25|masscan|start-again|4|3|-1|1|said: GIT version: unknown
+t25|amass|start-again|107|86|-1|1|said: sudo: a password is required
+t25|theharvester|start-again|983|866|-1|0
+t25|recon-ng|start-again|373|344|-1|0
+t25|binwalk|start-again|720|647|-1|0
+t25|radare2|start-again|52|48|-1|0
+t25|nmap|peak-memory-alone|-|-|12|-
+t25|metasploit|peak-memory-alone|-|-|73|-
+t25|sqlmap|peak-memory-alone|-|-|69|-
+t25|john|peak-memory-alone|-|-|12|-
+t25|hashcat|peak-memory-alone|-|-|19|-
+t25|hydra|peak-memory-alone|-|-|51|-
+t25|aircrack-ng|peak-memory-alone|-|-|12|-
+t25|nikto|peak-memory-alone|-|-|26|-
+t25|gobuster|peak-memory-alone|-|-|12|-
+t25|dirb|peak-memory-alone|-|-|12|-
+t25|wpscan|peak-memory-alone|-|-|58|-
+t25|wireshark|peak-memory-alone|-|-|169|-
+t25|burpsuite|peak-memory-alone|-|-|79|-
+t25|searchsploit|peak-memory-alone|-|-|12|-
+t25|whatweb|peak-memory-alone|-|-|39|-
+t25|ffuf|peak-memory-alone|-|-|12|-
+t25|enum4linux|peak-memory-alone|-|-|12|-
+t25|netexec|peak-memory-alone|-|-|59|-
+t25|tcpdump|peak-memory-alone|-|-|12|-
+t25|masscan|peak-memory-alone|-|-|12|-
+t25|amass|peak-memory-alone|-|-|18|-
+t25|theharvester|peak-memory-alone|-|-|77|-
+t25|recon-ng|peak-memory-alone|-|-|40|-
+t25|binwalk|peak-memory-alone|-|-|98|-
+t25|radare2|peak-memory-alone|-|-|28|-
+t25|nmap|scan-own-machine-1000-ports|108|83|-1|0
+t25|john|john-selftest|5315|4704|177|0|Raw: 12319K c/s real, 13811K c/s virtual
+t25|aircrack-ng|aircrack-selftest|8083|7160|-1|0|1677.070 k/s
+t25|radare2|analyse-own-file|167|146|-1|0
+t25|binwalk|look-into-own-file|2593|2288|-1|0
+t25|hashcat|self-benchmark|14812|12649|411|0
+t25|tshark|list-interfaces|891|605|-1|0
+t25_end_epoch=1798719161
+clock_end=1798719161
+uptime_end_s=386
+bench_done=1

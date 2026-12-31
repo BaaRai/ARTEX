@@ -1,0 +1,145 @@
+﻿host_seconds_until_commands_run=51
+host_seconds_for_measurements=400 done=True
+clock_start=1798704040
+os=Kali GNU/Linux Rolling
+kernel=7.2.15+kali-amd64
+cmdline=BOOT_IMAGE=/live/vmlinuz boot=live components quiet splash noeject initrd=/live/initrd.img
+cpus=1
+mem_total_mb=1969
+virt=oracle
+video_driver=vmwgfx
+renderer=
+uptime_at_measure_s=241
+systemd_analyze=Startup finished in 4.563s (kernel) + 1min 4.516s (userspace) = 1min 9.080s 
+graphical_target=graphical.target reached after 34.194s in userspace.
+desktop_panel=xfce4-panel
+desktop_panel_started_at_s=50
+session_type=x11
+login_manager=lightdm started_at_s=39
+desktop_panel_started_epoch=1798703849
+display_server_started_at_s=39
+desktop= xfce4-session
+screen=1280x800
+mem_used_mb=751
+mem_free_mb=64
+mem_buffcache_mb=1341
+mem_available_mb=1217
+swap_total_mb=0
+swap_used_mb=0
+zram=
+processes=161
+threads=437
+services_running=20
+failed_units=0 
+boot_errors=21
+idle_cpu_percent=0
+packages=2933
+commands_on_path=4351
+root_used=34M of 985M (overlay)
+top_memory=Xorg:120MB xfce4-session:92MB blueman-applet:70MB xfdesktop:59MB python3:49MB nm-applet:48MB 
+terminal_program=qterminal
+terminal_first_start=4198 ms
+terminal_second_start=1087 ms
+firefox_first_start=11585 ms
+mem_used_with_firefox_mb=1237
+mem_available_with_firefox_mb=732
+firefox_second_start=2943 ms
+file_manager_start=865 ms
+tool_nmap=131 ms
+tool_msfconsole=3817 ms
+tool_sqlmap=2712 ms
+tool_python3=24 ms
+tool_wireshark=1804 ms
+tool_hydra=1594 ms
+tool_john=1075 ms
+tool_aircrack-ng=39 ms
+tool_nikto=284 ms
+cpu_hash_300mb=280 ms
+mem_used_end_mb=955
+t25_start_epoch=1798704130
+t25|nmap|start-first|12|10|14|0
+t25|metasploit|start-first|1354|1149|73|1|said: from /usr/bin/msfconsole:21:in `<main>'
+t25|sqlmap|start-first|1869|1741|-1|0
+t25|john|start-first|14|12|-1|0
+t25|hashcat|start-first|1411|1188|-1|0
+t25|hydra|start-first|488|373|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-first|10|8|-1|0
+t25|nikto|start-first|192|164|-1|0
+t25|gobuster|start-first|223|186|-1|0
+t25|dirb|start-first|46|38|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-first|1710|1477|-1|0
+t25|wireshark|start-first|1210|952|171|0
+t25|burpsuite|start-first|3766|3114|-1|0
+t25|searchsploit|start-first|69|58|-1|2|said: * When updating or displaying help, search terms will be ignored
+t25|whatweb|start-first|482|427|-1|0
+t25|ffuf|start-first|259|213|-1|0
+t25|enum4linux|start-first|92|75|-1|0
+t25|netexec|start-first|3015|2593|-1|1|said: 1.5.1 - Yippie-Ki-Yay - Kali Linux -
+t25|tcpdump|start-first|40|33|-1|0
+t25|masscan|start-first|20|14|-1|1|said: GIT version: unknown
+t25|amass|start-first|6175|121|-1|6|said: curl: (6) Could not resolve host: github.com
+t25|theharvester|start-first|3344|2313|-1|0
+t25|recon-ng|start-first|740|702|-1|0
+t25|binwalk|start-first|4493|3666|-1|0
+t25|radare2|start-first|821|612|-1|0
+t25|nmap|start-again|48|36|-1|0
+t25|metasploit|start-again|3080|2605|-1|1|said: from /usr/bin/msfconsole:21:in `<main>'
+t25|sqlmap|start-again|1964|1776|-1|0
+t25|john|start-again|49|38|-1|0
+t25|hashcat|start-again|22|18|-1|0
+t25|hydra|start-again|2129|1675|-1|255|said: hydra -L logins.txt -P pws.txt -M targets.txt ssh
+t25|aircrack-ng|start-again|21|17|-1|0
+t25|nikto|start-again|223|184|-1|0
+t25|gobuster|start-again|13|9|-1|0
+t25|dirb|start-again|24|19|-1|255|said: dirb https://secure_url/ (Simple Test with SSL)
+t25|wpscan|start-again|1336|1207|-1|0
+t25|wireshark|start-again|1508|1230|173|0
+t25|burpsuite|start-again|2515|2161|-1|0
+t25|searchsploit|start-again|65|27|-1|2|said: * When updating or displaying help, search terms will be ignored
+t25|whatweb|start-again|336|308|-1|0
+t25|ffuf|start-again|10|8|-1|0
+t25|enum4linux|start-again|50|44|-1|0
+t25|netexec|start-again|1716|1558|-1|1|said: 1.5.1 - Yippie-Ki-Yay - Kali Linux -
+t25|tcpdump|start-again|22|17|-1|0
+t25|masscan|start-again|7|5|-1|1|said: GIT version: unknown
+t25|amass|start-again|6114|87|-1|6|said: curl: (6) Could not resolve host: github.com
+t25|theharvester|start-again|1938|1764|-1|0
+t25|recon-ng|start-again|864|620|-1|0
+t25|binwalk|start-again|1463|1253|-1|0
+t25|radare2|start-again|27|24|-1|0
+t25|nmap|peak-memory-alone|-|-|11|-
+t25|metasploit|peak-memory-alone|-|-|73|-
+t25|sqlmap|peak-memory-alone|-|-|73|-
+t25|john|peak-memory-alone|-|-|11|-
+t25|hashcat|peak-memory-alone|-|-|19|-
+t25|hydra|peak-memory-alone|-|-|46|-
+t25|aircrack-ng|peak-memory-alone|-|-|11|-
+t25|nikto|peak-memory-alone|-|-|25|-
+t25|gobuster|peak-memory-alone|-|-|11|-
+t25|dirb|peak-memory-alone|-|-|11|-
+t25|wpscan|peak-memory-alone|-|-|58|-
+t25|wireshark|peak-memory-alone|-|-|169|-
+t25|burpsuite|peak-memory-alone|-|-|80|-
+t25|searchsploit|peak-memory-alone|-|-|11|-
+t25|whatweb|peak-memory-alone|-|-|38|-
+t25|ffuf|peak-memory-alone|-|-|11|-
+t25|enum4linux|peak-memory-alone|-|-|11|-
+t25|netexec|peak-memory-alone|-|-|66|-
+t25|tcpdump|peak-memory-alone|-|-|11|-
+t25|masscan|peak-memory-alone|-|-|11|-
+t25|amass|peak-memory-alone|-|-|11|-
+t25|theharvester|peak-memory-alone|-|-|94|-
+t25|recon-ng|peak-memory-alone|-|-|44|-
+t25|binwalk|peak-memory-alone|-|-|109|-
+t25|radare2|peak-memory-alone|-|-|27|-
+t25|nmap|scan-own-machine-1000-ports|146|121|-1|0
+t25|john|john-selftest|5844|5200|179|0|Raw: 19937K c/s real, 21718K c/s virtual
+t25|aircrack-ng|aircrack-selftest|8106|7579|-1|0|2963.422 k/s
+t25|radare2|analyse-own-file|178|161|-1|0
+t25|binwalk|look-into-own-file|4896|4559|-1|0
+t25|hashcat|self-benchmark|8216|7171|402|252|said: * Device #1: Not enough allocatable device memory or free host memory for mapping.
+t25|tshark|list-interfaces|1994|1523|-1|0
+t25_end_epoch=1798704241
+clock_end=1798704241
+uptime_end_s=442
+bench_done=1

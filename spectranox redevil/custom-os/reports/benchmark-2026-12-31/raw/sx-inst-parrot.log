@@ -1,0 +1,7 @@
+16:32:35 started
+16:34:23 live session: Log In pressed
+16:39:41 Install Now confirmed, copying begins
+16:49:51 11-copy : last change on screen at 16:44:49
+17:06:01 11-copy : disk stopped growing at 17:02:01, 14 GB on the host
+17:06:13 DONE (machine left running)
+17:32 (about) installer killed: kernel out of memory at uptime 3547 s killed kwin_wayland; no calamares process afterwards; see out/parrot-install-out-of-memory-at-2gb.png

@@ -1,0 +1,11 @@
+15:20:59 started
+15:21:07 menu: Install chosen
+15:26:10 disk: write confirmed, base system copy begins
+15:27:30 17-phase1 : screen still after about 15 s
+15:31:34 17-phase1 : last change on screen at 15:28:33, 45 s after this wait began
+15:31:46 software: defaults confirmed (Xfce, top10, default), second copy begins
+15:44:55 18-phase2 : last change on screen at 15:41:54, 588 s after this wait began
+15:56:59 18-phase2 : last change on screen at 15:51:57
+15:57:07 boot loader: Yes
+15:57:21 boot loader device: /dev/sda chosen, finishing begins
+16:02:23 20-finish : last change on screen at 16:00:22
