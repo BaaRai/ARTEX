@@ -501,9 +501,9 @@ func TestEmailSMTPErrorClassification(t *testing.T) {
 
 func TestRegistryCoversAllKinds(t *testing.T) {
 	t.Parallel()
-	// All nine channels are required — a missing one would silently vanish from
+	// All ten channels are required — a missing one would silently vanish from
 	// the UI dropdown.
-	want := []string{KindDingTalk, KindEmail, KindFeishu, KindLine, KindSlack, KindTeams, KindTelegram, KindWebhook, KindWeCom}
+	want := []string{KindDingTalk, KindEmail, KindFeishu, KindLine, KindNtfy, KindSlack, KindTeams, KindTelegram, KindWebhook, KindWeCom}
 	got := Kinds()
 	if len(got) != len(want) {
 		t.Fatalf("channel count should be %d, got %d: %v", len(want), len(got), got)

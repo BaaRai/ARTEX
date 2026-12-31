@@ -439,6 +439,7 @@ type Manager struct {
 	// bounded: a slow PostgreSQL call under it stalls every other task's Pause
 	// and admission commits.
 	taskStateMu sync.Mutex
+	progress    taskProgress // ntfy task-progress pushes (task_progress.go)
 	// sandboxLockMu guards sandboxLocks, a per-task lock registry shared by the
 	// sandbox reaper, chat/engine admission, and task lifecycle operations. Keyed
 	// by task id (not Task pointer) so DB-only/orphan tasks use the same lock as
@@ -485,6 +486,7 @@ func (m *Manager) SetTerminalHook(fn func(taskID string)) {
 }
 
 func (m *Manager) notifyTerminal(taskID string) {
+	m.onTaskTerminal(taskID) // ntfy task-progress push (task_progress.go)
 	m.mu.Lock()
 	fn := m.onTerminal
 	m.mu.Unlock()
