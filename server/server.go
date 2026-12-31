@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -222,6 +221,13 @@ type Server struct {
 	provCacheMu   sync.Mutex
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
+	llmLimits     llmpool.ProfileLimits // shared by old and new clients across profile reloads
+
+	// promptBudget is the warn-once record for llmrec prompt-budget warnings.
+	// It lives on the Server, outside the provider caches, so rebuilding a
+	// provider after a profile edit does not make a session warn again.
+	promptBudgetMu sync.Mutex
+	promptBudget   *llmrec.PromptBudgetDedup
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
@@ -245,6 +251,7 @@ type Server struct {
 	archiveStoreErr  error
 	archiveMutations archiveMutations // nil uses the manager DB
 	side             *sideQuestionState
+	sideRetentionWG  sync.WaitGroup
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -301,6 +308,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	rawMaxInFlight := os.Getenv("ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE")
+	maxInFlight, ok := parseProfileMaxInFlight(rawMaxInFlight)
+	if !ok {
+		log.Printf("[llm] ignoring invalid ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE=%q (expected 0/off or 1-%d); defaulting to unlimited",
+			strings.TrimSpace(rawMaxInFlight), llmpool.MaxProfileInFlight)
+	}
+	s.llmLimits = llmpool.NewProfileLimits(maxInFlight)
 	for _, o := range opts {
 		o(s)
 	}
@@ -339,6 +353,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
 	s.engine.stallEscalation = s.withStallEscalation
 	s.engine.plannerEscalation = s.withPlannerEscalation
+	s.engine.scoutProfile = s.withScoutProfile
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -398,6 +413,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 				TaskProxy:           s.browserProxyForTask,
+				Harvest:             s.cdpHarvestHooks(),
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
@@ -409,8 +425,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}
 		if m.oob != nil && m.oob.store != nil {
-			if err := s.seedOOBProbe(); err != nil {
-				log.Printf("[tools] seed oob_probe failed: %v", err)
+			if err := s.seedOOBTools(); err != nil {
+				log.Printf("[tools] seed oob tools failed: %v", err)
 			}
 		}
 		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
@@ -419,6 +435,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		s.startSideQuestionRetention()
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -688,7 +705,7 @@ func (s *Server) restoreTaskRuntimes() {
 }
 
 // Wait blocks until task and conversation runs (including sandbox cleanup),
-// and the archive worker, have finished, or until ctx ends.
+// and the archive and side-question retention workers, have finished, or until ctx ends.
 func (s *Server) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -702,6 +719,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	go func() {
 		s.conversationWG.Wait()
 		s.archiveWG.Wait()
+		s.sideRetentionWG.Wait()
 		if s.dreamer != nil {
 			s.dreamer.wg.Wait()
 		}
@@ -710,7 +728,8 @@ func (s *Server) Wait(ctx context.Context) error {
 	}()
 	select {
 	case <-done:
-		return nil
+		// Producers may have published after the side-question ticker stopped.
+		return s.flushSideSnapshotsAt(ctx, time.Time{}, 0)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -782,6 +801,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	cfg.Options = p.Options
+	agent.ApplyOpenAIDefaults(&cfg)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -789,57 +809,31 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	return cfg, true
 }
 
-// prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
-func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, error) {
-	// cfg.Provider() already returns one of the three valid format strings
-	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
-	format := cfg.Provider()
-	var id int64
-	// This legacy endpoint's request body carries no failover/streaming/output-cap params, so the values already stored in the DB are passed back untouched —
-	// otherwise every save would silently reset the profile's priority, pool_exclude, streaming and output caps
-	// (max_tokens / max_tokens_field) to zero values.
-	var priority int
-	var poolExclude bool
-	streaming := true // legacy DBs / new saves default to streaming
-	var maxTokens int
-	var maxTokensField string
-	var extraBody string
-	var sessionHeaderKey string
-	var userAgent string
-	var affinityOptions llmpolicy.Options
-	var retry db.RetryOverride
-	clearCustomHeaders := format != "bedrock-gateway"
-	profs, err := s.m.pg.ListProfiles()
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range profs {
-		if p.Name == "default" {
-			// A header saved for one gateway must not follow the legacy
-			// endpoint's default profile to another destination or egress
-			// proxy.
-			if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
-				clearCustomHeaders = true
-			} else {
-				extraBody = p.ExtraBody
-			}
-			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
-			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
-			sessionHeaderKey = p.SessionHeaderKey
-			userAgent = p.UserAgent
-			affinityOptions = p.Options
-			retry = p.Retry
-			break
-		}
-	}
-	return &db.LLMProfile{
-		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
+// prepareLegacyLLMProfile preserves settings the legacy form cannot express.
+// Leave omitted secrets blank so SaveProfile keeps only the current row's
+// credentials, even when another save has rotated them during validation.
+func prepareLegacyLLMProfile(cfg agent.Config, stored *db.LLMProfile, sameRoute bool) *db.LLMProfile {
+	p := &db.LLMProfile{
+		Name: "default", Format: cfg.Provider(), Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
 		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
-		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, KeepRequestTimeout: true, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
-		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
-	}, nil
+		Streaming: true, KeepRequestTimeout: true, RequireKeyOnRouteChange: true, MaxTokensField: cfg.MaxTokensField,
+		CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: cfg.Format != agent.FormatBedrockGateway || !sameRoute,
+	}
+	if stored != nil {
+		p.ID, p.Priority, p.PoolExclude, p.Streaming = stored.ID, stored.Priority, stored.PoolExclude, stored.Streaming
+		p.MaxTokens = stored.MaxTokens
+		if p.MaxTokensField == "" {
+			p.MaxTokensField = stored.MaxTokensField
+		}
+		p.SessionHeaderKey, p.UserAgent, p.Options, p.Retry = stored.SessionHeaderKey, stored.UserAgent, stored.Options, stored.Retry
+		if sameRoute {
+			// SQL compares the stored URL exactly. Preserve its spelling when
+			// ConfigFrom normalizes equivalent endpoints (e.g. Ollama's /v1).
+			p.BaseURL, p.ExtraBody = stored.BaseURL, stored.ExtraBody
+		}
+	}
+	return p
 }
 
 func (s *Server) currentLLMConfig() (agent.Config, bool) {
@@ -913,6 +907,17 @@ func maxTokensResolver(cfg agent.Config) func() int {
 	return func() int { return maxTokens }
 }
 
+// sharedPromptBudgetDedup returns the Server's warn-once record for
+// prompt-budget warnings, creating it on first use.
+func (s *Server) sharedPromptBudgetDedup() *llmrec.PromptBudgetDedup {
+	s.promptBudgetMu.Lock()
+	defer s.promptBudgetMu.Unlock()
+	if s.promptBudget == nil {
+		s.promptBudget = llmrec.NewPromptBudgetDedup()
+	}
+	return s.promptBudget
+}
+
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
@@ -961,8 +966,10 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		if err != nil {
 			return err
 		}
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK).WithPromptBudgetDedup(s.sharedPromptBudgetDedup())
 		prov = bindSideProvider(prov, cfg, 0, profName)
+		// Wait outside both recorders so a cancelled waiter never starts a call.
+		prov = s.llmLimits.Wrap(0, prov)
 		direct = prov
 	}
 	// No global planner/worker pair: every task runs on its own task-routed pair
@@ -1167,9 +1174,28 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", p.ID, err)
 		return nil
 	}
-	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
+	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK).WithPromptBudgetDedup(s.sharedPromptBudgetDedup())
 	prov = bindSideProvider(prov, cfg, p.ID, p.Name)
+	// Wait outside both recorders so a cancelled waiter never starts a call.
+	prov = s.llmLimits.Wrap(p.ID, prov)
 	return &provEntry{name: p.Name, prov: prov, cfg: cfg}
+}
+
+// parseProfileMaxInFlight parses ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE.
+// Empty, "0", "off", "false", "none", or "unlimited" disables the cap (0, true).
+// Integers 1..MaxProfileInFlight enable a per-process ceiling. Anything else
+// returns (0, false) so startup logs one warning and falls back to unlimited.
+func parseProfileMaxInFlight(raw string) (int, bool) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
+	case "", "0", "off", "false", "none", "unlimited":
+		return 0, true
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 || n > llmpool.MaxProfileInFlight {
+		return 0, false
+	}
+	return n, true
 }
 
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
@@ -1251,6 +1277,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
+	s.handle(mux, "GET /api/me/sessions", perm.Authenticated, s.deviceSessions)
+	s.handle(mux, "DELETE /api/me/sessions/{ref}", perm.Authenticated, s.deviceSessions)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1382,9 +1410,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
 	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
 	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
+	s.handle(mux, "GET /api/exploration/findings/{id}/poc-bundle", perm.Authenticated, s.getFindingPoCBundle)
+	s.handle(mux, "POST /api/exploration/findings/{id}/verify-replay", perm.Authenticated, s.verifyFindingReplay)
 	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.patchFinding)
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
+	s.handle(mux, "POST /api/exploration/findings/bulk-delete", perm.Authenticated, s.bulkDeleteFindings)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
 	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
 	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
@@ -1421,6 +1452,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/traffic/export/har", perm.Authenticated, s.exportTrafficHAR)
 	s.handle(mux, "GET /api/commands", perm.Authenticated, s.pgListCommands)
 	s.handle(mux, "GET /api/commands/stats", perm.Authenticated, s.pgToolStats) // aggregate call counts per tool
+	s.handle(mux, "GET /api/llm/telemetry", perm.Authenticated, s.llmTelemetry)
 	s.handle(mux, "GET /api/llm/records", perm.Authenticated, s.pgListLLMRecords)
 	s.handle(mux, "GET /api/llm/context/summary", perm.Authenticated, s.pgLLMContextSummary)
 	s.handle(mux, "DELETE /api/llm/records", perm.Authenticated, s.pgDeleteLLMRecords)
@@ -1633,9 +1665,14 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// no-embed build the webui handler just 404s (run `next dev` separately).
 	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Posture is a live security snapshot. Set no-store before auth so counts
-		// and 401/503 responses cannot be reused from a browser or proxy cache.
-		if r.URL.Path == "/api/target-gate/posture" {
+		// Set no-store before auth so live security data and 401/503 responses
+		// cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" || r.URL.Path == "/api/me/sessions" ||
+			strings.HasPrefix(r.URL.Path, "/api/me/sessions/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		// Model timings and capabilities also vary with the caller's login.
+		if r.URL.Path == "/api/llm/telemetry" || r.URL.Path == "/api/health" {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		securedAPI.ServeHTTP(w, r)
@@ -1662,6 +1699,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"ok": true, "service": "artex", "version": BuildVersion, "build": currentBuildInfo(BuildVersion, BuildCommit)}
+	out["capabilities"] = map[string]bool{"model_telemetry_v1": true}
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation
@@ -1852,7 +1890,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	// A task can be visible before bootstrap creates its goals. Viewing it
 	// may wake admitted loops, but must never start them ahead of admission.
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued && s.engine.Started(t.ID) {
-		t.Notify()
+		t.nudge()
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
@@ -2060,7 +2098,7 @@ func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// setLLM configures the LLM at runtime. A blank api_key keeps the existing key.
+// setLLM configures the LLM at runtime. A blank api_key keeps the existing key on its saved route.
 func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider        string  `json:"provider"`
@@ -2089,24 +2127,48 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
 	cfg.CustomHeaders = req.CustomHeaders
+	agent.ApplyOpenAIDefaults(&cfg)
 	if k := req.ContextWindowK; k > 0 { // 0 = keep default (200K); cap at 1M
 		if k > 1000 {
 			k = 1000
 		}
 		cfg.ContextWindowK = k
 	}
-	// A rotated token at the same gateway still uses that gateway's saved
-	// headers. Neither secret follows a changed endpoint or egress proxy.
-	s.cfgMu.Lock()
-	if sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, s.llmCfg.Provider(), s.llmCfg.BaseURL, s.llmCfg.Proxy) {
-		if cfg.APIKey == "" && cfg.NeedsAPIKey() {
-			cfg.APIKey = s.llmCfg.APIKey
-		}
-		if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
-			cfg.CustomHeaders = s.llmCfg.CustomHeaders
+	// This endpoint always edits the profile named "default", which can
+	// differ from the active provider. Check the submitted key before any
+	// fallback, including for formats where a key is optional.
+	stored, err := s.m.pg.ProfileByName("default")
+	if err != nil {
+		writeErr(w, 500, "load provider settings failed: "+err.Error())
+		return
+	}
+	sameRoute := stored != nil && sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	if stored != nil && !sameRoute && stored.APIKey != "" && cfg.APIKey == "" {
+		writeErr(w, 400, db.ErrLLMProfileRouteKeyRequired.Error())
+		return
+	}
+	if stored == nil {
+		// First save can still import the current configuration on its own route.
+		current, _ := s.currentLLMConfig()
+		if sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, current.Provider(), current.BaseURL, current.Proxy) {
+			if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+				cfg.APIKey = current.APIKey
+			}
+			if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
+				cfg.CustomHeaders = current.CustomHeaders
+			}
 		}
 	}
-	s.cfgMu.Unlock()
+	profile := prepareLegacyLLMProfile(cfg, stored, sameRoute)
+	if sameRoute {
+		// Validate with the saved credentials without passing them back as replacements.
+		if cfg.APIKey == "" {
+			cfg.APIKey = strings.TrimSpace(stored.APIKey)
+		}
+		if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
+			cfg.CustomHeaders = stored.CustomHeaders
+		}
+	}
 	// Keyless formats (Ollama) need no key; the others keep/require one.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		writeErr(w, 400, "api_key required")
@@ -2119,17 +2181,16 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// Validate the settings that will actually be saved, including affinity
 	// overrides that this legacy request cannot express.
-	profile, err := s.prepareLegacyLLMProfile(cfg)
-	if err != nil {
-		writeErr(w, 500, "load provider settings failed: "+err.Error())
-		return
-	}
 	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
 	if _, err := cfg.NewProvider(); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
 	id, err := s.m.pg.SaveProfile(profile)
+	if errors.Is(err, db.ErrLLMProfileRouteKeyRequired) {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if err == nil {
 		err = s.m.pg.SetActiveProfile(id)
 	}
@@ -2255,6 +2316,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
 	}
+	agent.ApplyOpenAIDefaults(&cfg)
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
@@ -2454,6 +2516,27 @@ type taskCredentialReq struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Note     string `json:"note"`
+
+	// Optional: password holds another kind of secret (db.TaskSecretKinds).
+	SecretKind string `json:"secret_kind,omitempty"`
+	SPN        string `json:"spn,omitempty"`
+	ExpiresAt  string `json:"expires_at,omitempty"` // RFC 3339
+}
+
+func (c taskCredentialReq) input() (db.TaskCredentialInput, error) {
+	in := db.TaskCredentialInput{
+		Domain: c.Domain, Username: c.Username, Password: c.Password,
+		Source: "user", Note: c.Note,
+		SecretKind: c.SecretKind, SPN: c.SPN,
+	}
+	if end := strings.TrimSpace(c.ExpiresAt); end != "" {
+		at, err := time.Parse(time.RFC3339, end)
+		if err != nil { // without the text: a secret may stand in its place
+			return in, errors.New("expires_at must be RFC 3339, e.g. 2026-12-29T18:00:00Z")
+		}
+		in.ExpiresAt = &at
+	}
+	return in, nil
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -2538,10 +2621,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
 	for _, c := range req.Credentials {
-		credentials = append(credentials, db.TaskCredentialInput{
-			Domain: c.Domain, Username: c.Username, Password: c.Password,
-			Source: "user", Note: c.Note,
-		})
+		in, err := c.input()
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		credentials = append(credentials, in)
 	}
 	ctx := r.Context()
 	if len(credentials) > 0 && len(req.CompanyIDs) > 0 {
@@ -2588,7 +2673,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskSecretInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}
@@ -3170,14 +3255,23 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind   string `json:"kind"`
 		Value  string `json:"value"`
+		Port   *int   `json:"port,omitempty"`
 		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
+	explicitPort := 0
+	if body.Port != nil {
+		if *body.Port < 0 || *body.Port > 65535 {
+			writeErr(w, 400, fmt.Sprintf("invalid port %d: must be between 0 and 65535", *body.Port))
+			return
+		}
+		explicitPort = *body.Port
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	ts, err := as.AddOperatorScopeWithPort(taskID, body.Kind, body.Value, explicitPort, body.Reason)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -3207,7 +3301,13 @@ func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
 
 // scopeApprovalTarget names a task scope row in an approval trigger.
 func scopeApprovalTarget(ts db.TaskScope) string {
-	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+	if ts.Domain != "" {
+		return db.FormatScopeDomainWire(ts.Domain, false, ts.Port)
+	}
+	if ts.Net != "" {
+		return db.FormatScopeCIDRWire(ts.Net, ts.Port)
+	}
+	for _, label := range []string{ts.Value, ts.CompanyName} {
 		if label != "" {
 			return label
 		}
@@ -3826,7 +3926,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, findingFromDB(f, s.resolveAssetIDs(f.AssetIDs)))
 }
 
-// maxBulkFindingStatus caps one bulk status request. The UI acts on a page at a
+// maxBulkFindingStatus caps one bulk findings request. The UI acts on a page at a
 // time, so this is far above a normal selection and still bounds the work.
 const maxBulkFindingStatus = 500
 
@@ -3887,6 +3987,14 @@ func normalizeFindingIDs(ids []int64, capN int) []int64 {
 	return out
 }
 
+func bulkDeleteFindingIDs(raw []int64) ([]int64, error) {
+	ids := normalizeFindingIDs(raw, 0)
+	if len(ids) > maxBulkFindingStatus {
+		return nil, errors.New(fmt.Sprintf("too many finding ids: max %d", maxBulkFindingStatus))
+	}
+	return ids, nil
+}
+
 // bulkPatchFindingReportState sets the same report stage on a batch of findings
 // in one transaction. Same cap/dedupe/per-id result as bulk status, without
 // status-change notifications: report_state is a workflow stage, not a verdict.
@@ -3923,6 +4031,43 @@ func (s *Server) bulkPatchFindingReportState(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	writeJSON(w, 200, map[string]any{"updated": updated, "missing": missing, "results": results})
+}
+
+// bulkDeleteFindings permanently removes a batch of findings in one
+// transaction. Like the single-delete endpoint, deletion does not emit a
+// notification; missing ids are reported per id so they do not hide successful
+// deletions in the same request.
+func (s *Server) bulkDeleteFindings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	ids, err := bulkDeleteFindingIDs(body.IDs)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(ids) == 0 {
+		writeErr(w, 400, "no finding ids")
+		return
+	}
+	results, err := s.m.pg.DeleteFindings(r.Context(), ids)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	deleted, missing := 0, 0
+	for _, res := range results {
+		if res.Found {
+			deleted++
+		} else {
+			missing++
+		}
+	}
+	writeJSON(w, 200, map[string]any{"deleted": deleted, "missing": missing, "results": results})
 }
 
 // deleteFinding removes a finding (findings row + originating exploration node).
@@ -5149,6 +5294,7 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 	return map[string]any{
 		"traffic_capture":                  s.m.TrafficEnabled(),
 		"traffic_retention_days":           trafficRetentionDays(s.m.pg),
+		"side_question_retention_days":     s.m.pg.SideQuestionRetentionDays(),
 		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"triage_profile_id":                s.triageProfileID(),
 		"triage_min_confidence":            s.triageMinConfidence(),
@@ -5236,8 +5382,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
-		TrafficRetentionDays *int  `json:"traffic_retention_days"`
-		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		TrafficRetentionDays      *int  `json:"traffic_retention_days"`
+		SideQuestionRetentionDays *int  `json:"side_question_retention_days"`
+		LLMRecord                 *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -5285,7 +5432,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "the request body is not valid UTF-8")
 		return
 	}
-	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&req); err != nil {
+	if err := json.Unmarshal(raw, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -5365,6 +5512,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
 		return
 	}
+	if days := req.SideQuestionRetentionDays; days != nil && (*days < 0 || *days > db.MaxSideQuestionRetentionDays) {
+		writeErr(w, 400, fmt.Sprintf("side_question_retention_days must be between 0 and %d", db.MaxSideQuestionRetentionDays))
+		return
+	}
 	if req.Workers != nil && *req.Workers <= 0 {
 		writeErr(w, 400, "workers must be >0")
 		return
@@ -5386,6 +5537,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TrafficRetentionDays != nil {
 		values[settingTrafficRetentionDays] = strconv.Itoa(*req.TrafficRetentionDays)
+	}
+	if req.SideQuestionRetentionDays != nil {
+		values[db.SettingSideQuestionRetentionDays] = strconv.Itoa(*req.SideQuestionRetentionDays)
 	}
 	if req.TriageMinConfidence != nil {
 		values[settingTriageMinConfidence] = strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)
@@ -5924,7 +6078,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			// Splice the list of [absolute paths] of uploaded attachments into the message sent to the agent; it uses them to open files via Read/Bash.
 			// mainDir = the main agent's run directory (its CWD, tasks/<id>/main), the same call as chatUpload's target dir and the agent itself.
 			mainDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
-			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, mainDir)
+			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, taskChatAttachmentBase(mainDir))
 			// Tag the turn for the target gate: the task, the "mainagent" lane and the approval scope.
 			gctx := intercept.WithTaskContext(ctx, t.ID, "mainagent", func(a db.Activity) {
 				a.Worker = "mainagent"

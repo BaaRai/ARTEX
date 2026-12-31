@@ -142,6 +142,7 @@ type Engine struct {
 	// while it is unchanged and work is still in flight.
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
 	planSeen     sync.Map // taskID -> int64, newest node when the last completed round started
+	planMarks    sync.Map // taskID -> db.PlanMark at the same moment, missing after a failed round
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
@@ -222,6 +223,8 @@ type Engine struct {
 	stallEscalation func(ctx context.Context, t *Task, intent *db.Node) context.Context
 	// plannerEscalation does the same for a planning round of planner.
 	plannerEscalation func(ctx context.Context, t *Task, planner *agent.Planner) context.Context
+	// scoutProfile does the same for a worker run whose intent is plain reconnaissance.
+	scoutProfile func(ctx context.Context, t *Task, intent *db.Node) context.Context
 }
 
 type taskRuntime struct {
@@ -530,6 +533,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.planSeen.Delete(taskID)
+	e.planMarks.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.deadline.Delete(taskID)
 	e.stamped.Delete(taskID)
@@ -987,21 +991,23 @@ func isWritebackTool(name string) bool {
 }
 
 // warningAppliesToTool reports whether an automatic stagnation or target-health
-// warning should intercept the tool call (name, input). Write-back, inspection,
-// and coordination tools are never blocked so workers can always persist
-// conclusions or inspect traffic. Stagnation warnings also exempt the file tools,
-// which send no request, and compiled protocol/concurrency tools (RaceHTTP,
-// AuthMatrix, verify_sqli, verify_timing, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
-// them is itself an angle pivot. An exempted call leaves the warning queued.
+// warning should intercept the tool call (name, input). Write-back and core
+// inspection tools are never blocked so workers can always persist conclusions
+// or inspect traffic. Target-health warnings intercept all other tool calls,
+// while stagnation warnings use a positive allowlist of target-probing tools
+// (excluding compiled protocol/concurrency pivots such as RaceHTTP, AuthMatrix,
+// verify_*, and RawHTTP desync_probe / waf_differential) so local, file,
+// coordination, and reporting tools are never blocked. An exempted call leaves
+// the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
-	if inner, _, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
-		name = inner
+	if inner, innerInput, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
+		name, input = inner, innerInput
 	}
 	if isWritebackTool(name) {
 		return false
 	}
 	switch name {
-	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools":
+	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools", "oob_check":
 		return false
 	}
 	if strings.HasPrefix(name, "traffic_") || strings.HasPrefix(name, "list_") ||
@@ -1011,15 +1017,30 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 	if strings.HasPrefix(msg, "[Target health]") {
 		return true
 	}
-	switch name {
-	case "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
+	return stagnationAppliesToTool(name, input)
+}
+
+// stagnationAppliesToTool reports whether a stagnation warning should intercept
+// the tool call (name, input). It allowlists target-probing tools (and deferred
+// non-builtin tools run via ExecuteExtraTool) so non-network local, file,
+// coordination, reporting, inspection, and compiled pivot tools are never
+// blocked.
+func stagnationAppliesToTool(name string, input []byte) bool {
+	if intercept.IsNoTargetTool(name) {
 		return false
-	case "RawHTTP":
-		if rawHTTPUsesStructuredCompiler(input) {
-			return false
-		}
 	}
-	return true
+	switch name {
+	case "Bash", "WebFetch", "py_exec", "batch_probe", "probe_body_contract", "param_mine",
+		"shell_open", "shell_send", "Monitor", "ExecuteExtraTool":
+		return true
+	case "RawHTTP":
+		return !rawHTTPUsesStructuredCompiler(input)
+	case "browser_sessions":
+		return false
+	}
+	return strings.HasPrefix(name, "mcp__") ||
+		strings.HasPrefix(name, "browser_") ||
+		strings.HasPrefix(name, "SharedBrowser")
 }
 
 // rawHTTPUsesStructuredCompiler reports whether a RawHTTP tool input invokes
@@ -1503,6 +1524,29 @@ func (e *Engine) quietSkips(t *Task) bool {
 	return e.quietSkipEdge(t) && !e.finishedWorkNeedsPlan(t, finished) && t.drainTriggersIfNoOOB(len(finished))
 }
 
+// nothingNew reports whether an edge round of a task without quiet mode has nothing to
+// decide on: only nudges woke it, no result, asset or proof came in since the last round,
+// and an intent still waits for a worker. It then drops the triggers of findings that
+// matched a known one. A store error counts as news.
+func (e *Engine) nothingNew(t *Task) bool {
+	node, planned := e.planSeen.Load(t.ID)
+	mark, marked := e.planMarks.Load(t.ID)
+	if !planned || !marked || t.mustPlan.Load() {
+		return false
+	}
+	events := t.pendingEvents() // before the graph is read: a finding is stored before its trigger
+	if _, ready, err := t.Store.WorkerLoad(); err != nil || ready == 0 {
+		return false
+	}
+	if news, err := t.Store.NewResultSince(node.(int64)); err != nil || news {
+		return false
+	}
+	if now, err := t.Store.PlanMark(); err != nil || now != mark {
+		return false
+	}
+	return t.dropDuplicateFindings(events)
+}
+
 // plannerGateContext tags a planning round's context for the target gate: the
 // task, the "planner" lane (so an approval request raised from the round shows
 // inline in the planner transcript) and the approval scope. wait bounds how long
@@ -1892,6 +1936,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
 			return
 		}
+		if src == "edge" && !t.planQuietMode() && e.nothingNew(t) {
+			log.Printf("[planner] task %s: nothing new since the last round, edge round skipped", t.ID)
+			return
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -1917,9 +1965,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			Summary: fmt.Sprintf("Planning round %d", e.nextPlannerRound(t.ID))})
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
+		t.mustPlan.Store(false) // before the drain: what comes later has its own round
 		triggers := t.drainTriggers()
 		triggers = e.filterStaleTransientHints(triggers)
 		seenNode, seenErr := t.Store.LastNodeID()
+		mark, markErr := t.Store.PlanMark()
 		if src == "recovery" {
 			if state, err := t.Store.PlanningProgress(ectx); err == nil && state.State == "stalled" {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
@@ -1993,6 +2043,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		if seenErr == nil {
 			e.planSeen.Store(t.ID, seenNode)
+		}
+		if err == nil && seenErr == nil && markErr == nil {
+			e.planMarks.Store(t.ID, mark)
+		} else {
+			e.planMarks.Delete(t.ID) // the next edge plans whatever woke it
 		}
 		if completionRetry {
 			e.queueCompletionRetry(t)
@@ -2364,6 +2419,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if e.stallEscalation != nil {
 		workCtx = e.stallEscalation(workCtx, t, intent)
 	}
+	if e.scoutProfile != nil && !hasChatMessage {
+		workCtx = e.scoutProfile(workCtx, t, intent)
+	}
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -2376,7 +2434,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
-	workCtx = e.withPocRepairs(workCtx, iid)
+	workCtx = agent.WithSessionRefresh(e.withPocRepairs(workCtx, iid))
 	workCtx = agent.WithTaskLifetime(e.withTaskSandbox(workCtx, t.ID), ectx)
 	if t.ctf() {
 		workCtx = agent.WithCTFMode(workCtx)
@@ -2390,11 +2448,18 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// min(intent budget, task remaining above the wrap-up reserve).
 	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	workCtx, chargeHosts := e.meterHosts(workCtx, t.ID, intent.ID, meter)
-	notifyFinding := t.NotifyFinding
+	notifyFinding := func(intentID int64, summary string, duplicate bool) {
+		if duplicate {
+			t.NotifyDuplicateFinding(intentID, summary)
+			return
+		}
+		t.NotifyFinding(intentID, summary)
+	}
 	if intent.Origin == db.OriginTournament {
-		notifyFinding = func(intentID int64, summary string) {
+		base := notifyFinding
+		notifyFinding = func(intentID int64, summary string, duplicate bool) {
 			e.settleTournaments(t)
-			t.NotifyFinding(intentID, summary)
+			base(intentID, summary, duplicate)
 		}
 	}
 	if intent.Origin == "seed" {
@@ -2411,8 +2476,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
 			seedOnce.Do(grace.notify)
 		})
-		notifyFinding = func(intentID int64, summary string) {
-			t.queueFinding(intentID, summary)
+		notifyFinding = func(intentID int64, summary string, duplicate bool) {
+			t.queueFinding(intentID, summary, duplicate)
 			grace.notify()
 		}
 		if capDur := agent.SeedIntentBudget(t.lifecycleSnapshot().TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
@@ -2678,7 +2743,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		log.Printf("[worker %s] task %s intent #%d killed (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
-		t.Notify()
+		t.nudge() // the planner stopped it: that alone is no news to it
 		return true
 	}
 	if err != nil {

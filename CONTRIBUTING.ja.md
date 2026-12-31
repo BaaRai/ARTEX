@@ -1,6 +1,6 @@
 # ARTEX へのコントリビューション
 
-[English](CONTRIBUTING.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [Русский](CONTRIBUTING.ru.md)
+[English](CONTRIBUTING.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [Русский](CONTRIBUTING.ru.md) · [简体中文](CONTRIBUTING.zh-CN.md)
 
 > このドキュメントは [CONTRIBUTING.md](CONTRIBUTING.md) の日本語訳です。内容に相違がある場合は英語版が公式の参照元となります。
 
@@ -26,11 +26,15 @@
 
 ## Web アプリの確認
 
-Node 22 を使用し、リポジトリルートから `bash scripts/verify.sh --web-only --keep-going` を実行してください。これにより TypeScript がチェックされ、`web/package.json` 内のすべての `test:*` スクリプトが実行されます。失敗時のサマリーに、各失敗チェックを再実行するためのコマンドが表示されます。最初の失敗で停止するには `--keep-going` を省略してください。
+Node 22 を使用し、リポジトリルートから `bash scripts/verify.sh --web-only --keep-going` を実行してください。TypeScript の型チェックと Web テストが実行されます。サマリーには失敗したステップごとに再実行用のコマンドが表示されます。`--keep-going` を省略すると、いずれかのステップまたはテストの事前検証が失敗した時点で停止します。
+
+CI と `scripts/verify.sh` はどちらも `web/scripts/run-tests.mjs` を使用し、`web/package.json` 内のすべての `test:*` スクリプトを自動検出します。Web テストだけを並列実行するには、`web/` で `node scripts/run-tests.mjs` を実行してください。特定のテストスイートだけを再実行するには、同じディレクトリで例えば `npm run test:i18n` を実行します。
 
 Biome と静的ビルドを実行するには `--full` を追加してください。Biome には LF 改行のチェックアウトを、静的ビルドには POSIX シェルを使用してください。クリーンな CI インストールを再現するには、最初に `(cd web && npm ci)` を実行してください。ロックファイルの方が新しくない限り、検証スクリプトは既存の `web/node_modules` を再利用します。
 
-新しい `test:*` スクリプトを追加するたびに、`.github/workflows/ci.yml` の `web` ジョブに対応する `npm run test:…` ステップを追加してください。依存関係をインストールせずにローカルと CI のコマンドが一致していることを確認するには、`bash scripts/test-verify.sh` を実行してください。
+メモリが 4 GiB 未満の環境では、`web/` で `NEXT_BUILD_CPUS=1 npm run build:static` を実行して、ビルド時の並列プロセス数を制限してください。
+
+リポジトリルートで `bash scripts/test-verify.sh` を実行すると、検証スクリプトと CI のコマンドが一致するか確認できます。依存関係のインストールや Web テストの実行は行いません。
 
 ## Go 依存関係の確認
 
