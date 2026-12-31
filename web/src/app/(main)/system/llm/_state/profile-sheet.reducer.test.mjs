@@ -135,6 +135,12 @@ test("switching to the CLI drops a custom session header mode", () => {
   assert.equal(switched.form.sessionHeaderMode, "auto");
 });
 
+test("reopening a CLI profile drops a saved custom session header mode", () => {
+  const saved = { ...form, format: "claude-code-cli", sessionHeaderMode: "custom", sessionHeaderKey: "x-session-id" };
+  const opened = reduce([{ type: "opened", form: saved, keyHint: "" }]);
+  assert.equal(opened.form.sessionHeaderMode, "auto");
+});
+
 test("local and Bedrock deployments only use a public context when explicitly accepted", () => {
   for (const format of ["ollama", "bedrock-gateway", "claude-code-cli"]) {
     const change = { type: "formFieldChanged", patch: { format } };

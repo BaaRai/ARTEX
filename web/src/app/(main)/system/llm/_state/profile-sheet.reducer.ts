@@ -125,18 +125,27 @@ export function createProfileSheetState(form: ProfileForm, keyHint: string): Pro
   return { form, keyHint, models: CLOSED_PICKER };
 }
 
+/** Drops affinity modes the CLI cannot take; a saved profile may still hold them. */
+function normalizeCLI(form: ProfileForm) {
+  if (form.format !== "claude-code-cli") return;
+  // The server rejects a session prompt cache key for the CLI.
+  if (form.promptCacheKeyMode === "session") form.promptCacheKeyMode = "off";
+  // The CLI sends no header name, and "custom" without one is rejected.
+  if (form.sessionHeaderMode === "custom") form.sessionHeaderMode = "auto";
+}
+
 export function profileSheetReducer(state: ProfileSheetState, action: ProfileSheetAction): ProfileSheetState {
   switch (action.type) {
-    case "opened":
-      return { ...state, form: action.form, keyHint: action.keyHint, models: CLOSED_PICKER };
+    case "opened": {
+      const form = { ...action.form };
+      normalizeCLI(form);
+      return { ...state, form, keyHint: action.keyHint, models: CLOSED_PICKER };
+    }
     case "formFieldChanged": {
       const { patch } = action;
       const form = { ...state.form, ...patch };
       if (patch.cw !== undefined) form.contextMode = "manual";
-      // The server rejects a session prompt cache key for the CLI.
-      if (form.format === "claude-code-cli" && form.promptCacheKeyMode === "session") form.promptCacheKeyMode = "off";
-      // The CLI hides this control, and "custom" without a header name is rejected.
-      if (form.format === "claude-code-cli" && form.sessionHeaderMode === "custom") form.sessionHeaderMode = "auto";
+      normalizeCLI(form);
       if (form.model !== state.form.model) form.catalogFormat = undefined;
       if (form.contextMode === "catalog" && (form.model !== state.form.model || form.format !== state.form.format)) {
         form.contextMode = "detect";
