@@ -12874,12 +12874,23 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
             except Exception:
                 pass
 
+    captured_traffic = None
+    if getattr(args, "ws_har", None):
+        try:
+            har_raw = Path(args.ws_har).read_text(encoding="utf-8", errors="replace")
+            captured_traffic = ws.parse_har(har_raw, base_host=host)
+            log_ok("WEBSCAN", f"Read {len(captured_traffic)} recorded request(s) from the capture file.")
+        except OSError:
+            log_warn("WEBSCAN", "The capture file could not be read; recorded-traffic analysis was skipped.")
+        except Exception:
+            log_warn("WEBSCAN", "The capture file was not in a form that could be read; it was skipped.")
+
     try:
         profile = ws.build_site_profile(
             host, record_evidence=rec, reply=reply, tls=tls, dns=dns, whois=whois,
             subdomains=subs, open_ports=ports, ip_rdap=ip_rdap, legal=legal,
             scripts=scripts, well_known=well_known, api_docs=api_docs,
-            exposed_probes=exposed_probes, logger=logger,
+            exposed_probes=exposed_probes, captured_traffic=captured_traffic, logger=logger,
         )
     except ValueError as exc:
         log_err("WEBSCAN", _said(exc, "The information profile could not be put together.", "profile_failed", source))
@@ -12896,6 +12907,51 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
     except ValueError as exc:
         log_err("WEBSCAN", _said(exc, "The weakness scan could not finish.", "scan_failed", source))
         return 1
+
+    # Optional read-only probe of the discovered endpoints (GET/OPTIONS only).
+    if getattr(args, "ws_probe", False):
+        import urllib.parse as _upe
+        import urllib.request as _urq
+        import urllib.error as _ure
+        ep_cat = profile.get("categories", {}).get("endpoints", {}).get("data", {}) or {}
+        tr_cat = profile.get("categories", {}).get("traffic", {}).get("data", {}) or {}
+        probe_urls: list[str] = []
+        seen_u: set[str] = set()
+        for p in list(ep_cat.get("api_paths", [])) + list(ep_cat.get("routes", [])):
+            full = _upe.urljoin(url, str(p))
+            if full not in seen_u:
+                seen_u.add(full); probe_urls.append(full)
+        for epr in tr_cat.get("endpoints", []):
+            if epr.get("same_origin"):
+                full = _upe.urljoin(url, str(epr.get("path", "/")))
+                if full not in seen_u:
+                    seen_u.add(full); probe_urls.append(full)
+
+        def _probe_fetch(u: str, method: str = "GET") -> dict[str, Any]:
+            req = _urq.Request(u, method=method,
+                               headers={"User-Agent": "SpectranoxWebScan/1.0", "Accept": "*/*"})
+            try:
+                with _urq.urlopen(req, timeout=10.0) as resp:  # noqa: S310
+                    body = resp.read(200000).decode("utf-8", "replace") if method == "GET" else ""
+                    return {"status": resp.status, "headers": {k: v for k, v in resp.headers.items()}, "body": body}
+            except _ure.HTTPError as ex:
+                body = ""
+                try:
+                    body = ex.read(100000).decode("utf-8", "replace") if method == "GET" else ""
+                except Exception:
+                    pass
+                return {"status": ex.code, "headers": {k: v for k, v in (ex.headers or {}).items()}, "body": body}
+            except Exception:
+                return {"status": None, "headers": {}, "body": ""}
+
+        try:
+            probe = ws.probe_endpoints(probe_urls, fetch=_probe_fetch, record_evidence=rec,
+                                       target=host, max_urls=40)
+            report.setdefault("findings", []).extend(probe["findings"])
+            log_ok("WEBSCAN", f"Probed {probe['counts']['probed']} endpoint(s); "
+                              f"found {probe['counts']['findings']} issue(s).")
+        except Exception:
+            log_warn("WEBSCAN", "The endpoint probe did not finish; the rest of the scan is unaffected.")
 
     # Save the plain-words reports next to the evidence and (optionally) where asked.
     prof_md = ws.render_profile_md(profile)
@@ -12918,6 +12974,18 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
             log_ok("WEBSCAN", f"Report written to {args.ws_report}")
         except OSError:
             log_warn("WEBSCAN", "That report path could not be written.")
+    if getattr(args, "ws_sarif", None):
+        try:
+            Path(args.ws_sarif).write_text(ws.render_sarif(profile, report), encoding="utf-8", newline="\n")
+            log_ok("WEBSCAN", f"Findings written as SARIF to {args.ws_sarif}")
+        except OSError:
+            log_warn("WEBSCAN", "That SARIF path could not be written.")
+    if getattr(args, "ws_json", None):
+        try:
+            Path(args.ws_json).write_text(ws.export_report_json(profile, report), encoding="utf-8", newline="\n")
+            log_ok("WEBSCAN", f"Full scan written as JSON to {args.ws_json}")
+        except OSError:
+            log_warn("WEBSCAN", "That JSON path could not be written.")
 
     mirror = None
     if getattr(args, "ws_mirror", False):
@@ -13034,6 +13102,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                       help="Also write the plain-words report (Markdown) to this file")
     p_ws.add_argument("--mirror", dest="ws_mirror", action="store_true",
                       help="Also make an offline copy (mirror) of the site with wget/httrack, saved as evidence")
+    p_ws.add_argument("--har", dest="ws_har", default=None,
+                      help="Path to a browser-exported HAR file; its recorded requests and payloads are analysed as live traffic")
+    p_ws.add_argument("--probe", dest="ws_probe", action="store_true",
+                      help="Safely probe discovered endpoints (GET/OPTIONS only) for error leaks, directory listing and risky methods")
+    p_ws.add_argument("--sarif", dest="ws_sarif", default=None,
+                      help="Write every finding to this file as SARIF 2.1.0 (for CI / code scanning)")
+    p_ws.add_argument("--json", dest="ws_json", default=None,
+                      help="Write the whole scan (profile + findings) to this JSON file")
 
     p_apps = sub.add_parser("apps", help="List installed OS & security applications")
     _add_common_flags(p_apps, is_sub=True)
