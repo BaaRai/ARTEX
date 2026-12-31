@@ -1542,7 +1542,7 @@ func (e *Engine) nothingNew(t *Task) bool {
 	if now, err := t.Store.PlanMark(); err != nil || now != mark {
 		return false
 	}
-	return t.dropFindings(events)
+	return t.dropDuplicateFindings(events)
 }
 
 // plannerGateContext tags a planning round's context for the target gate: the
@@ -2446,11 +2446,18 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// min(intent budget, task remaining above the wrap-up reserve).
 	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	workCtx, chargeHosts := e.meterHosts(workCtx, t.ID, intent.ID, meter)
-	notifyFinding := t.NotifyFinding
+	notifyFinding := func(intentID int64, summary string, duplicate bool) {
+		if duplicate {
+			t.NotifyDuplicateFinding(intentID, summary)
+			return
+		}
+		t.NotifyFinding(intentID, summary)
+	}
 	if intent.Origin == db.OriginTournament {
-		notifyFinding = func(intentID int64, summary string) {
+		base := notifyFinding
+		notifyFinding = func(intentID int64, summary string, duplicate bool) {
 			e.settleTournaments(t)
-			t.NotifyFinding(intentID, summary)
+			base(intentID, summary, duplicate)
 		}
 	}
 	if intent.Origin == "seed" {
@@ -2467,8 +2474,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
 			seedOnce.Do(grace.notify)
 		})
-		notifyFinding = func(intentID int64, summary string) {
-			t.queueFinding(intentID, summary)
+		notifyFinding = func(intentID int64, summary string, duplicate bool) {
+			t.queueFinding(intentID, summary, duplicate)
 			grace.notify()
 		}
 		if capDur := agent.SeedIntentBudget(t.lifecycleSnapshot().TimeoutSeconds, worker.RunTimeout()); capDur > 0 {

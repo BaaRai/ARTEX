@@ -94,7 +94,7 @@ func (t *ToolSet) upsertHypothesis() actool.CoreTool {
 					}
 					p.NewEvidence = strings.TrimSpace(a.NewEvidence)
 					p.ReopenReason = strings.TrimSpace(a.ReopenReason)
-					p.ReopenedAt = time.Now().UTC().Format(time.RFC3339)
+					p.ReopenedAt = time.Now().UTC().Format(time.RFC3339Nano)
 				}
 				if h := strings.TrimSpace(a.Hypothesis); h != "" {
 					p.Hypothesis = h
@@ -146,13 +146,13 @@ func (t *ToolSet) updateHypothesisNode(id int64, p hypothesisPayload, status str
 	return t.ts.UpdateNodePayload(id, raw)
 }
 
-func (t *ToolSet) checkClosedHypothesis(it intentItem) (func(), error) {
+func (t *ToolSet) checkClosedHypothesis(it intentItem) (int64, func(), error) {
 	if t.ts == nil {
-		return nil, nil
+		return 0, nil, nil
 	}
 	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeHypothesis)
 	if err != nil || len(nodes) == 0 {
-		return nil, nil
+		return 0, nil, nil
 	}
 	hypID := pid(it.HypothesisID)
 	intentDir := normalizeDirection(it.Summary)
@@ -181,16 +181,16 @@ func (t *ToolSet) checkClosedHypothesis(it intentItem) (func(), error) {
 		}
 	}
 	if matched == nil {
-		return nil, nil
+		return 0, nil, nil
 	}
 	if strings.TrimSpace(it.NewEvidence) == "" || strings.TrimSpace(it.ReopenReason) == "" {
-		return nil, fmt.Errorf("hypothesis #%d is closed (%s): variants of a closed hypothesis are blocked unless both new_evidence and reopen_reason are provided", matched.ID, matchedPayload.CloseReason)
+		return 0, nil, fmt.Errorf("hypothesis #%d is closed (%s): variants of a closed hypothesis are blocked unless both new_evidence and reopen_reason are provided", matched.ID, matchedPayload.CloseReason)
 	}
 	matchedPayload.NewEvidence = strings.TrimSpace(it.NewEvidence)
 	matchedPayload.ReopenReason = strings.TrimSpace(it.ReopenReason)
-	matchedPayload.ReopenedAt = time.Now().UTC().Format(time.RFC3339)
+	matchedPayload.ReopenedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	matchedID := matched.ID
-	return func() {
+	return matchedID, func() {
 		_ = t.updateHypothesisNode(matchedID, matchedPayload, "open")
 	}, nil
 }

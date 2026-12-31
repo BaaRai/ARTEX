@@ -2934,18 +2934,30 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 	t.Notify()
 }
 
-// NotifyFinding records that a worker reported a finding on intentID (summary),
-// then wakes the planner — so the round spells out which intent found what.
+// NotifyFinding records that a worker created a new finding on intentID (summary),
+// then wakes the planner so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
-	t.queueFinding(intentID, summary)
-	t.nudge() // a finding that only matched a known one needs no round
+	t.queueFinding(intentID, summary, false)
+	t.Notify()
+}
+
+// NotifyDuplicateFinding records that a worker's report matched an existing finding,
+// then nudges the planner so a round runs only if the report changed the task.
+func (t *Task) NotifyDuplicateFinding(intentID int64, summary string) {
+	t.queueFinding(intentID, summary, true)
+	t.nudge()
 }
 
 // queueFinding is NotifyFinding without the wake: the next round, whatever wakes it,
 // is told about the finding.
-func (t *Task) queueFinding(intentID int64, summary string) {
+func (t *Task) queueFinding(intentID int64, summary string, duplicate bool) {
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+		Kind:      "finding",
+		IntentID:  intentID,
+		Detail:    summary,
+		Duplicate: duplicate,
+	})
 	t.trigMu.Unlock()
 }
 
@@ -2996,12 +3008,15 @@ func (t *Task) pendingEvents() int {
 	return len(t.pendingTriggers)
 }
 
-// dropFindings clears the queued triggers and returns true when they are the n ones the
-// caller looked at and each of them is a finding. Else it keeps all and returns false.
-func (t *Task) dropFindings(n int) bool {
+// dropDuplicateFindings clears the queued triggers and returns true when they are the n
+// ones the caller looked at and each of them is a duplicate finding report. Else it keeps
+// all and returns false.
+func (t *Task) dropDuplicateFindings(n int) bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
-	if len(t.pendingTriggers) != n || slices.ContainsFunc(t.pendingTriggers, func(ev agent.TriggerEvent) bool { return ev.Kind != "finding" }) {
+	if len(t.pendingTriggers) != n || slices.ContainsFunc(t.pendingTriggers, func(ev agent.TriggerEvent) bool {
+		return ev.Kind != "finding" || !ev.Duplicate
+	}) {
 		return false
 	}
 	t.pendingTriggers = nil

@@ -52,9 +52,10 @@ type SpentBranch struct {
 	Intents []int64 // that made them, newest first
 }
 
-// SpentBranches returns the branches with more than budget turns since their last gain, the
+// SpentBranches returns the branches with more than budget turns after their shared cutoff
+// (the later of the hypothesis reopen time and the latest gain across the branch), the
 // largest first. runs come newest first and paths are their places. A closed hypothesis is
-// settled, and the turns before one was reopened no longer count.
+// settled, and turns at or before the branch cutoff no longer count.
 func SpentBranches(runs []db.IntentTurns, paths []db.PuctPath, hypotheses []*db.Node, budget int) []SpentBranch {
 	if budget <= 0 {
 		return nil
@@ -65,28 +66,57 @@ func SpentBranches(runs []db.IntentTurns, paths []db.PuctPath, hypotheses []*db.
 			known[n.ID] = p
 		}
 	}
-	var all []*SpentBranch
-	index := map[Branch]*SpentBranch{}
-	settled := map[Branch]bool{} // what is older no longer counts
+	keys := make([]Branch, len(runs))
+	valid := make([]bool, len(runs))
+	cutoff := map[Branch]time.Time{}
 	for i, r := range runs {
 		key, ok := intentBranch(r.Intent, paths[i])
 		h := known[key.Hypothesis]
-		if !ok || settled[key] || h.Status == "closed" {
+		if !ok || h.Status == "closed" {
 			continue
 		}
-		if at, err := time.Parse(time.RFC3339, h.ReopenedAt); err == nil && r.Intent.CreatedAt.Before(at) {
+		keys[i], valid[i] = key, true
+		c := cutoff[key]
+		if c.IsZero() {
+			if at, err := time.Parse(time.RFC3339Nano, h.ReopenedAt); err == nil {
+				c = at
+			}
+		}
+		if r.GainedAt.After(c) {
+			c = r.GainedAt
+		}
+		if !c.IsZero() {
+			cutoff[key] = c
+		}
+	}
+	var all []*SpentBranch
+	index := map[Branch]*SpentBranch{}
+	for i, r := range runs {
+		if !valid[i] {
+			continue
+		}
+		key := keys[i]
+		c := cutoff[key]
+		turns := 0
+		if c.IsZero() {
+			turns = len(r.UsageAt)
+		} else {
+			for _, at := range r.UsageAt {
+				if at.After(c) {
+					turns++
+				}
+			}
+		}
+		if turns == 0 {
 			continue
 		}
 		b := index[key]
 		if b == nil {
-			b = &SpentBranch{Branch: key, Text: h.Hypothesis}
+			b = &SpentBranch{Branch: key, Text: known[key.Hypothesis].Hypothesis}
 			index[key], all = b, append(all, b)
 		}
-		if r.Turns > 0 {
-			b.Turns += r.Turns
-			b.Intents = append(b.Intents, r.Intent.ID)
-		}
-		settled[key] = r.Gained
+		b.Turns += turns
+		b.Intents = append(b.Intents, r.Intent.ID)
 	}
 	var out []SpentBranch
 	for _, b := range all {

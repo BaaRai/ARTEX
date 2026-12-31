@@ -15,8 +15,9 @@ import (
 )
 
 // The claim of the intent that promises most (db.PuctOrder), in place of the plain order
-// by priority and age, once a task has recorded outcomes or signals. In every other case
-// claimPuct claims nothing and claimNext goes on as without it.
+// by priority and age, once a task has recorded outcomes, signals or a branch over its
+// turn budget. In every other case claimPuct claims nothing and claimNext goes on as
+// without it.
 
 const (
 	puctReady      = 200              // ready intents ranked
@@ -37,21 +38,6 @@ func (e *Engine) claimPuct(t *Task, name string, hold *banHold, high []string) (
 	if err != nil || len(ready) < 2 {
 		return nil, "", time.Time{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), puctQueryTime)
-	defer cancel()
-	state := db.PuctState{Signals: e.puctSignalsOf(t.ID), Pressure: map[string]bool{}}
-	var running []*db.Node
-	var finished int
-	if state.Outcomes, finished, err = t.Store.PuctOutcomes(ctx); err == nil && len(state.Outcomes)+len(state.Signals) > 0 {
-		running, err = t.Store.RunningIntents(ctx)
-	}
-	if err != nil {
-		log.Printf("[worker %s] task %s: intents are not ranked: %v", name, t.ID, err)
-		return nil, "", time.Time{}
-	}
-	if len(state.Outcomes)+len(state.Signals) == 0 || finished%puctPlainTurn == puctPlainTurn-1 {
-		return nil, "", time.Time{}
-	}
 	if hold != nil {
 		ready = slices.DeleteFunc(ready, func(in *db.Node) bool { return e.intentHeld(hold, in) })
 	}
@@ -62,13 +48,32 @@ func (e *Engine) claimPuct(t *Task, name string, hold *banHold, high []string) (
 	if len(ready) < 2 {
 		return nil, "", time.Time{}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), puctQueryTime)
+	defer cancel()
+	state := db.PuctState{Signals: e.puctSignalsOf(t.ID), Pressure: map[string]bool{}}
+	var finished int
+	if state.Outcomes, finished, err = t.Store.PuctOutcomes(ctx); err != nil {
+		log.Printf("[worker %s] task %s: intents are not ranked: %v", name, t.ID, err)
+		return nil, "", time.Time{}
+	}
+	if finished%puctPlainTurn == puctPlainTurn-1 {
+		return nil, "", time.Time{}
+	}
+	spent, budget := e.spentBranches(ctx, t), agent.VerifyBudgetTurns()
+	if len(state.Outcomes)+len(state.Signals)+len(spent) == 0 {
+		return nil, "", time.Time{}
+	}
+	running, err := t.Store.RunningIntents(ctx)
+	if err != nil {
+		log.Printf("[worker %s] task %s: intents are not ranked: %v", name, t.ID, err)
+		return nil, "", time.Time{}
+	}
 	for _, h := range high {
 		state.Pressure[db.PuctHost(h)] = true
 	}
 	paths := e.puctPaths(t, slices.Concat(ready, running))
 	state.Running = paths[len(ready):]
 	items := make([]db.PuctItem, len(ready))
-	spent, budget := e.spentBranches(ctx, t), agent.VerifyBudgetTurns()
 	for i, in := range ready {
 		items[i] = db.PuctItem{Path: paths[i], Priority: in.Priority, Cuts: agent.BranchCuts(spent, in, paths[i], budget)}
 	}
@@ -104,7 +109,7 @@ func (e *Engine) spentBranches(ctx context.Context, t *Task) []agent.SpentBranch
 	runs, err := t.Store.RecentIntentTurns(ctx)
 	turns, intents := 0, make([]*db.Node, len(runs))
 	for i, r := range runs {
-		turns += r.Turns
+		turns += len(r.UsageAt)
 		intents[i] = r.Intent
 	}
 	var hypotheses []*db.Node

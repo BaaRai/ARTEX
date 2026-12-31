@@ -1,7 +1,9 @@
 package db
 
 import (
+	"database/sql/driver"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -216,4 +218,53 @@ INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,position) SELEC
 	bind(task.ID, s, "proof")
 	bind(task.ID, s, "verification")
 	mark(PlanMark{Assets: 1, Proofs: 2})
+
+	// Replacing one proof binding with another keeps Proofs unchanged while bumping
+	// evidence_version, so PlanMark must change; edits on a neighbour task do not.
+	if _, err := d.Exec(`UPDATE findings SET evidence_version=1 WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	beforeReplace, err := s.PlanMark()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforeReplace.Assets != 1 || beforeReplace.Proofs != 2 || beforeReplace.Evidence == "" {
+		t.Fatalf("mark with evidence_version=1: %+v", beforeReplace)
+	}
+	if _, err := d.Exec(`UPDATE findings SET evidence_version=9 WHERE task_id=$1`, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	mark(beforeReplace)
+	if _, err := d.Exec(`UPDATE findings SET evidence_version=3 WHERE id=(SELECT max(id) FROM findings WHERE task_id=$1)`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	afterReplace, err := s.PlanMark()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterReplace.Proofs != beforeReplace.Proofs || afterReplace.Evidence == beforeReplace.Evidence {
+		t.Fatalf("replacement proof did not change mark: before=%+v after=%+v", beforeReplace, afterReplace)
+	}
+}
+
+func TestPlanMarkScanAndQuery(t *testing.T) {
+	t.Parallel()
+	s, st := openBranchBudgetStubDB(t, []string{"assets", "proofs", "evidence"}, [][]driver.Value{{int64(2), int64(1), "abc123"}})
+	got, err := s.PlanMark()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := PlanMark{Assets: 2, Proofs: 1, Evidence: "abc123"}
+	if got != want {
+		t.Fatalf("PlanMark = %+v, want %+v", got, want)
+	}
+	q := st.queries[0]
+	for _, needle := range []string{"f.id::text", "f.evidence_version::text", "sha256("} {
+		if !strings.Contains(q, needle) {
+			t.Errorf("PlanMark query missing %q:\n%s", needle, q)
+		}
+	}
+	if strings.Contains(strings.ToLower(q), "md5(") {
+		t.Errorf("PlanMark query must not use md5():\n%s", q)
+	}
 }
