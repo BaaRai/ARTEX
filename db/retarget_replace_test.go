@@ -62,6 +62,7 @@ func TestRetargetGoalFollowsThePort(t *testing.T) {
 		{"scan old.test:80, 443", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:80, 443 [Target: http://new.test:81]"},
 		{"scan old.test.:80/a", "old.test", "new.test", "81", "http://new.test:81", "scan new.test.:81/a"},
 		{"scan old.test:80, then report", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:81, then report"},
+		{"scan old.test:80, 10.0.0.7:80, old.test:80", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:81, 10.0.0.7:80, new.test:81"},
 		{"scan old.test:31001 [Target: http://old.test:31001]", "old.test", "old.test", "5", "http://old.test:5", "scan old.test:5"},
 	}
 	for _, c := range cases {
@@ -73,7 +74,27 @@ func TestRetargetGoalFollowsThePort(t *testing.T) {
 	if got, _ := retargetText("not old.test:22, only old.test:80", "old.test", "new.test", "80", "81"); got != "not new.test:22, only new.test:81" {
 		t.Errorf("constraint = %q", got)
 	}
-	if got, _ := retargetText("only old.test:80,443", "old.test", "new.test", "80", "81"); got != "only new.test:80,443" {
-		t.Errorf("port list = %q", got)
+	// A number after the port continues a port list, an address does not.
+	for _, c := range []struct{ rest, port string }{
+		{",443", "80"},
+		{", 443.", "80"},
+		{",443,8080", "80"},
+		{", 443-450)", "80"},
+		{",443/tcp", "80"},
+		{"-90", "80"},
+		{" - 90", "80"},
+		{", 443: both", "80"},
+		{", 10.0.0.7:80", "81"},
+		{",10.0.0.7", "81"},
+		{", 10.0.0.0/8", "81"},
+		{", 2001:db8::1", "81"},
+		{", 3com.test:80", "81"},
+		{", 10-20.test", "81"},
+		{" - 10.0.0.7:80", "81"},
+		{", http://10.0.0.7:80", "81"},
+	} {
+		if got, _ := retargetText("only old.test:80"+c.rest, "old.test", "new.test", "80", "81"); got != "only new.test:"+c.port+c.rest {
+			t.Errorf("%q after the port: got %q", c.rest, got)
+		}
 	}
 }

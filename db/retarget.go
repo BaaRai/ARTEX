@@ -47,8 +47,9 @@ func replaceHostCaseInsensitive(text, oldHost, newHost string) (string, bool) {
 
 // hostPortAfter matches the port that follows a host in a URL or host:port pair.
 // The host can end in a DNS dot. The second group is set when the port starts a
-// list or range, such as 80,443 or 80-90.
-var hostPortAfter = regexp.MustCompile(`^\.?\]?:([0-9]{1,5})(?:(\s*[,-]\s*[0-9])|[^0-9]|$)`)
+// list or range, such as 80,443 or 80-90. An address after the comma, such as
+// 80, 10.0.0.7:80, does not make a list.
+var hostPortAfter = regexp.MustCompile(`^\.?\]?:([0-9]{1,5})(?:(\s*[,-]\s*[0-9]{1,5}(?:-[0-9]{1,5})?[.:-]*(?:[^0-9A-Za-z.:_-]|$))|[^0-9]|$)`)
 
 // goalPort returns the port text gives host, or "" when it names none or more
 // than one: then there is no telling which one the new URL replaces.

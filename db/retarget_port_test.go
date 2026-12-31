@@ -20,7 +20,7 @@ func TestRetargetTaskFollowsThePort(t *testing.T) {
 		if err := d.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, task.ID).Scan(&exp); err != nil {
 			t.Fatal(err)
 		}
-		text := "stay on " + c.oldHost + ":31001"
+		text := "stay on " + c.oldHost + ":31001, 10.0.0.7:31001, " + c.oldHost + ":31001"
 		if _, err := d.Exec(`INSERT INTO task_constraints(exploration_id, kind, text) VALUES($1,'allow',$2)`, exp, text); err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +41,8 @@ func TestRetargetTaskFollowsThePort(t *testing.T) {
 		if err := d.QueryRow(`SELECT payload->>'text', payload->>'ref' FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id DESC LIMIT 1`, exp).Scan(&node, &ref); err != nil {
 			t.Fatal(err)
 		}
-		if want := "stay on " + strings.TrimPrefix(c.want, "http://"); constraint != want || node != want {
+		target := strings.TrimPrefix(c.want, "http://")
+		if want := "stay on " + target + ", 10.0.0.7:31001, " + target; constraint != want || node != want {
 			t.Errorf("retarget to %s: constraint = %q, goal node = %q, want %q", c.newURL, constraint, node, want)
 		}
 		// 2^53+1: a float64 cannot hold it.
