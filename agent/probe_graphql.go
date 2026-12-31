@@ -211,13 +211,13 @@ func stripGraphQLURLParams(rawQuery string) string {
 		return ""
 	}
 	var kept []string
-	for _, pair := range strings.Split(rawQuery, "&") {
+	for pair := range strings.SplitSeq(rawQuery, "&") {
 		if pair == "" {
 			continue
 		}
 		if strings.ContainsRune(pair, ';') {
 			var sub []string
-			for _, part := range strings.Split(pair, ";") {
+			for part := range strings.SplitSeq(pair, ";") {
 				if part == "" {
 					continue
 				}

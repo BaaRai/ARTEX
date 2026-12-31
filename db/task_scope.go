@@ -157,12 +157,12 @@ func splitCIDRPort(raw string) (cidrStr string, port int, ok bool, err error) {
 			if strings.Contains(afterSlash, "/") {
 				return "", 0, false, nil
 			}
-			if colon := strings.IndexByte(afterSlash, ':'); colon >= 0 {
-				cidrStr = inside + "/" + afterSlash[:colon]
+			if before, after, ok := strings.Cut(afterSlash, ":"); ok {
+				cidrStr = inside + "/" + before
 				if _, perr := netip.ParsePrefix(cidrStr); perr != nil {
 					return "", 0, false, nil
 				}
-				p, perr := parseScopePort(afterSlash[colon+1:])
+				p, perr := parseScopePort(after)
 				if perr != nil {
 					return "", 0, true, perr
 				}
@@ -196,12 +196,12 @@ func splitCIDRPort(raw string) (cidrStr string, port int, ok bool, err error) {
 	if strings.Contains(after, "/") {
 		return "", 0, false, nil
 	}
-	if colon := strings.IndexByte(after, ':'); colon >= 0 {
-		cidrStr = before + "/" + after[:colon]
+	if before0, after0, ok := strings.Cut(after, ":"); ok {
+		cidrStr = before + "/" + before0
 		if _, perr := netip.ParsePrefix(cidrStr); perr != nil {
 			return "", 0, false, nil
 		}
-		p, perr := parseScopePort(after[colon+1:])
+		p, perr := parseScopePort(after0)
 		if perr != nil {
 			return "", 0, true, perr
 		}

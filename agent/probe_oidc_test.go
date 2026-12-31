@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -173,9 +174,7 @@ func TestOIDCKeySet(t *testing.T) {
 	key := func(set map[string]any) map[string]any {
 		var doc struct{ Keys []map[string]any }
 		_ = json.Unmarshal([]byte(good), &doc)
-		for k, v := range set {
-			doc.Keys[0][k] = v
-		}
+		maps.Copy(doc.Keys[0], set)
 		return doc.Keys[0]
 	}
 	small := b64(append([]byte{0x80}, make([]byte, 127)...))

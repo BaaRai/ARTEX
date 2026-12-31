@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -302,9 +303,7 @@ func (s *jwtShop) publish(extra map[string]any) {
 	key := jwk(s.alg)
 	key["kid"] = jwtTestKid
 	doc := map[string]any{"issuer": "{origin}", "jwks_uri": "{origin}/keys", "authorization_endpoint": "{origin}/authorize", "token_endpoint": "{origin}/token"}
-	for k, v := range extra {
-		doc[k] = v
-	}
+	maps.Copy(doc, extra)
 	db, _ := json.Marshal(doc)
 	kb, _ := json.Marshal(map[string]any{"keys": []any{key}})
 	s.documents["/.well-known/openid-configuration"], s.documents["/keys"] = string(db), string(kb)

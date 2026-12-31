@@ -254,22 +254,20 @@ func kubeSame(t testing.TB, what string, got, want any) {
 	}
 }
 
-func kubePtr[T any](v T) *T { return &v }
-
 func TestKubeReadPods(t *testing.T) {
 	c := collect(t, export{data: kubePodsJSON})
 	kubeSame(t, "account", kept[kubeAccount](t, c, kindKubeAccount, "cluster shop reporter"), kubeAccount{
-		Automount: kubePtr(false), UID: "00000000-0000-0000-0000-000000000001",
+		Automount: new(false), UID: "00000000-0000-0000-0000-000000000001",
 		Identity: map[string]string{"eks.amazonaws.com/role-arn": "arn:aws:iam::111122223333:role/shop-reporter"},
 	})
 	kubeSame(t, "pod", kept[kubeWorkload](t, c, kindKubeWorkload, "cluster shop Pod agent-x1"), kubeWorkload{
-		Kind: "Pod", Name: "agent-x1", Owner: "DaemonSet/agent", Account: "reporter", Automount: kubePtr(true), Live: true, Node: "node-a",
+		Kind: "Pod", Name: "agent-x1", Owner: "DaemonSet/agent", Account: "reporter", Automount: new(true), Live: true, Node: "node-a",
 		Labels: map[string]string{"app": "agent"}, HostNetwork: true, HostPID: true, HostIPC: true, UserSpace: true,
-		RunAsUser: kubePtr(1000), NonRoot: kubePtr(true), HostProcess: true,
+		RunAsUser: new(1000), NonRoot: new(true), HostProcess: true,
 		Tokens: []string{"", "sts.amazonaws.com"}, Secrets: []string{"db", "debugging", "extra", "mail", "tls"},
 		Containers: []kubeContainer{
-			{Name: "main", Privileged: true, Escalation: kubePtr(false), Add: []string{"SYS_PTRACE"}, Drop: []string{"ALL"},
-				RunAsUser: kubePtr(0), NonRoot: kubePtr(false), HostProcess: true, Devices: []string{""},
+			{Name: "main", Privileged: true, Escalation: new(false), Add: []string{"SYS_PTRACE"}, Drop: []string{"ALL"},
+				RunAsUser: new(0), NonRoot: new(false), HostProcess: true, Devices: []string{""},
 				Mounts: []kubeMount{{Path: "/var/log", ReadOnly: true}, {Path: "/etc", Type: "Directory", ReadOnly: true}, {Claim: "data"}}},
 			{Name: "prepare", Init: true, Mounts: []kubeMount{{Path: "/etc/app/$(POD_NAME)", Type: "Directory"}, {Claim: "data", Path: "mysql"}, {Claim: "archive", ReadOnly: true}}},
 			{Name: "debug"},
@@ -351,7 +349,7 @@ func TestKubeReadMounted(t *testing.T) {
 func TestKubeReadWorkloads(t *testing.T) {
 	c := collect(t, export{data: kubeWorkloadsYAML})
 	kubeSame(t, "cron job", kept[kubeWorkload](t, c, kindKubeWorkload, "cluster ops CronJob nightly"), kubeWorkload{
-		Kind: "CronJob", Name: "nightly", Account: "default", Automount: kubePtr(false), Labels: map[string]string{"azure.workload.identity/use": "true"},
+		Kind: "CronJob", Name: "nightly", Account: "default", Automount: new(false), Labels: map[string]string{"azure.workload.identity/use": "true"},
 		Tokens:     []string{"api://AzureADTokenExchange"},
 		Containers: []kubeContainer{{Name: "main"}, {Name: "prepare", Privileged: true, Init: true}},
 	})

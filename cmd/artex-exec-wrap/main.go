@@ -732,7 +732,7 @@ func killExec(procDir, execID string, targetUID int) error {
 	// Escalate to SIGKILL on descendants and tracked process groups first so
 	// wrappers can exit cleanly with 143 once their children are gone; escalate
 	// wrappers to SIGKILL in later rounds if they do not exit.
-	for round := 0; round < 20; round++ {
+	for round := range 20 {
 		w, d, err := scanTargets()
 		if err != nil {
 			return err

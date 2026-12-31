@@ -146,7 +146,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		return false, "", err
 	}
 	var reason string
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		role.newSession()
 		var met bool
 		met, reason, err = p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)

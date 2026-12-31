@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -85,9 +86,7 @@ func mineRequest(s *probeShop, path, contentType, body string, more map[string]a
 		request["headers"] = []wire.Header{{Name: "Content-Type", Value: contentType}}
 		in["allow_mutations"] = true
 	}
-	for k, v := range more {
-		in[k] = v
-	}
+	maps.Copy(in, more)
 	return in
 }
 

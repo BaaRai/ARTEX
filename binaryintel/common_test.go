@@ -482,7 +482,7 @@ func TestCanaryNeedsTheWholeFile(t *testing.T) {
 
 func fixtures() map[string][]byte {
 	text := []byte("https://user:pass@api.vendor.test/v1/items\x00/bin/sh -c id\x00_MEIPASS2\x00")
-	full := elfSpec{interp: testInterp, needed: []string{"libc.so.6"}, runpath: ref("$ORIGIN"), imports: []string{"system", "__stack_chk_fail"},
+	full := elfSpec{interp: testInterp, needed: []string{"libc.so.6"}, runpath: new("$ORIGIN"), imports: []string{"system", "__stack_chk_fail"},
 		exports: []string{"f"}, versions: []string{"GLIBC_2.34"}, features: 3, buildID: []byte{1, 2}, relro: true, flags1: 1, symtab: []string{"main"},
 		comment: "GCC: (x) 13.2.0\x00", gnuHash: true, data: append(goInfo(true, "go1.20.3", testModules), text...)}
 	narrow := full

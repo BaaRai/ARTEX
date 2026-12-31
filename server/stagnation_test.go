@@ -447,7 +447,7 @@ func TestStagnationObserverIgnoresStaticAssets(t *testing.T) {
 	l := newStagnationLink(m, traffic.NewStagnationTracker(25))
 	t.Cleanup(l.stop)
 
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		l.observed(traffic.Observed{
 			ID: fmt.Sprintf("1700000000-%04d", i+1), TaskID: "7", IntentID: 42, Method: "GET",
 			URL: "http://app.example.test/assets/app.js", Host: "app.example.test", Template: "/assets/app.js", Status: 200,

@@ -464,7 +464,7 @@ func oidcReadAuthorize(ctx context.Context, id string) (*oidcAuthorizeRequest, e
 // others stay as they are, byte for byte.
 func oidcWithQuery(u *url.URL, set map[string]string) *url.URL {
 	var pairs []string
-	for _, pair := range strings.Split(u.RawQuery, "&") {
+	for pair := range strings.SplitSeq(u.RawQuery, "&") {
 		key, _, _ := strings.Cut(pair, "=")
 		name, err := url.QueryUnescape(key)
 		if value, changed := set[name]; err == nil && changed {

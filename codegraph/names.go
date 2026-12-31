@@ -747,7 +747,7 @@ func (r *reader) typedVariable(i int, w string, prev byte) {
 	expr := "{" + r.typeText(i, n) + "}"
 	base := strings.TrimRight(strings.Trim(expr, "{}"), "*& ")
 	inferred := expr == "{var}" || expr == "{auto}"
-	for steps := 0; steps < 20; steps++ {
+	for range 20 {
 		name := n
 		switch next := r.kind(n + 1); {
 		case next == '=' || next == ';' || next == ',' || next == ')' || next == '[' || next == ':' || next == '{' && r.c || next == tokOther && r.text(n+1, n+2) == "&&":

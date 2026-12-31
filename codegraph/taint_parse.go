@@ -117,7 +117,7 @@ func (u *taintUnit) parse(n int32) *taintStmt {
 	u.readParts(s)
 	u.readUses(s)
 	u.readCalls(s, n)
-	for p := int32(0); p < end; p++ {
+	for p := range end {
 		u.readAssign(s, p)
 	}
 	u.readDeclared(s)

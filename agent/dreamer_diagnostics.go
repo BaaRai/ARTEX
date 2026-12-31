@@ -139,12 +139,10 @@ func dreamerErrorCategory(err error) string {
 	if err == nil {
 		return ""
 	}
-	var failure *dreamerFailureError
-	if errors.As(err, &failure) {
+	if failure, ok := errors.AsType[*dreamerFailureError](err); ok {
 		return failure.category
 	}
-	var validation *dreamerValidationError
-	if errors.As(err, &validation) {
+	if validation, ok := errors.AsType[*dreamerValidationError](err); ok {
 		return validation.category
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

@@ -108,7 +108,7 @@ func extractCallbackToken(r *http.Request) string {
 	if r == nil || r.URL == nil {
 		return ""
 	}
-	for _, seg := range strings.Split(strings.Trim(r.URL.Path, "/"), "/") {
+	for seg := range strings.SplitSeq(strings.Trim(r.URL.Path, "/"), "/") {
 		if canon, ok := CanonicalToken(seg); ok {
 			return canon
 		}

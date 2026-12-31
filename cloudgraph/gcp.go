@@ -497,7 +497,7 @@ func (b *builder) gcpRole(name string) *gcpRights {
 			r.add(gcpPlain(perm))
 		}
 	case shipped:
-		for _, perm := range strings.Fields(rights) {
+		for perm := range strings.FieldsSeq(rights) {
 			r.add(perm)
 		}
 	case strings.HasPrefix(name, "roles/"):
@@ -539,7 +539,7 @@ func (b *builder) gcpCondition(expression string) *gcpLimit {
 	}
 	if m := gcpOnly.FindStringSubmatch(expression); m != nil {
 		limit := &gcpLimit{state: no, grants: true, text: ", limited to grants of roles that reach no identity"}
-		for _, name := range strings.Split(m[1], ",") {
+		for name := range strings.SplitSeq(m[1], ",") {
 			if name = strings.Trim(name, " \t\r\n'\""); name == "" {
 				continue
 			}
@@ -874,7 +874,7 @@ func (b *builder) gcpAnd(r, s gcpRight) gcpRight {
 		guard = s.guard
 	} else if r.state == unknown && s.state == unknown {
 		text := b.grounds[guard].text
-		for _, more := range strings.Split(b.grounds[s.guard].text, "; ") {
+		for more := range strings.SplitSeq(b.grounds[s.guard].text, "; ") {
 			if !strings.Contains(text, more) {
 				text += "; " + more
 			}

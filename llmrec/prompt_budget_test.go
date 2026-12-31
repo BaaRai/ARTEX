@@ -169,7 +169,7 @@ func TestMaybeWarnPromptBudgetDisabledAndUnsetWindow(t *testing.T) {
 
 func TestMarkBudgetWarnedBounded(t *testing.T) {
 	r := &Recorder{}
-	for i := 0; i < promptBudgetSeenCap+10; i++ {
+	for i := range promptBudgetSeenCap + 10 {
 		if !r.markBudgetWarned(string(rune(i))+"-session", false) {
 			t.Fatalf("key %d reported as already seen", i)
 		}
@@ -192,7 +192,7 @@ func TestPlannerBudgetKeySurvivesWorkerEviction(t *testing.T) {
 	if !r.markBudgetWarned(plannerKey, true) {
 		t.Fatal("first planner key reported as already seen")
 	}
-	for i := 0; i < promptBudgetSeenCap+10; i++ {
+	for i := range promptBudgetSeenCap + 10 {
 		r.markBudgetWarned(string(rune(i))+"-worker-session", false)
 	}
 	if r.markBudgetWarned(plannerKey, true) {

@@ -110,7 +110,7 @@ var gkeRights = slices.Concat([]gkeRight{
 // gkeMakes has a way for each permission of gcpMakeRights.
 func gkeMakes() []gkeRight {
 	var ways []gkeRight
-	for _, perm := range strings.Fields(gcpMakeRights) {
+	for perm := range strings.FieldsSeq(gcpMakeRights) {
 		w := gkeRight{perm: perm, to: kubeStart, kind: kind{
 			name: perm + " in the cluster", provider: Cross, weight: 3, allows: "Runs pods in every namespace of the cluster, with any service account there.",
 			needs: "The control plane can be reached over the network. An Autopilot cluster keeps the namespaces of Google closed.", fix: gkeFixSpace,

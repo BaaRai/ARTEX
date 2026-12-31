@@ -904,7 +904,7 @@ func TestLocalPanelAuditLoggerWritesAllowDenyRedactsSecretsAndBoundsCache(t *tes
 
 	// 3. Bounded cache holds <= panelAuditCacheMax entries across > panelAuditCacheMax tasks.
 	totalTasks := panelAuditCacheMax + 20
-	for i := 0; i < totalTasks; i++ {
+	for i := range totalTasks {
 		tid := fmt.Sprintf("cache-task-%03d", i)
 		tctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: tid})
 		pol := SandboxEgressPolicy(tctx)
@@ -919,7 +919,7 @@ func TestLocalPanelAuditLoggerWritesAllowDenyRedactsSecretsAndBoundsCache(t *tes
 	if cacheLen > panelAuditCacheMax {
 		t.Fatalf("panelAuditCache grew to %d, want <= %d", cacheLen, panelAuditCacheMax)
 	}
-	for i := 0; i < totalTasks; i++ {
+	for i := range totalTasks {
 		tid := fmt.Sprintf("cache-task-%03d", i)
 		p := filepath.Join(auditRoot, tid, "egress.jsonl")
 		if got := readAgentAuditEntries(t, p); len(got) != 1 || got[0].Decision != "deny" {

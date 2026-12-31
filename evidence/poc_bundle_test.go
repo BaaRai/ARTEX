@@ -515,8 +515,7 @@ func TestRenderReproPythonExecuteEndToEnd(t *testing.T) {
 		if err == nil {
 			return 0, out
 		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return exitErr.ExitCode(), out
 		}
 		t.Fatalf("exec failed: %v\n%s", err, out)
@@ -1861,16 +1860,16 @@ func TestR4Major47AndMinors45_46(t *testing.T) {
 	py := RenderReproPython(bun46)
 	const watchdogDef = "def _abort_on_deadline(sock=active_sock, flag=step_timed_out):"
 	const watchdogNext = "watchdog = threading.Timer("
-	startIdx := strings.Index(py, watchdogDef)
-	if startIdx < 0 {
+	_, after, ok := strings.Cut(py, watchdogDef)
+	if !ok {
 		t.Fatal("#45 repro.py watchdog callback must bind per-step sock and flag defaults")
 	}
-	afterDef := py[startIdx+len(watchdogDef):]
-	endIdx := strings.Index(afterDef, watchdogNext)
-	if endIdx < 0 {
+	afterDef := after
+	before0, _, ok0 := strings.Cut(afterDef, watchdogNext)
+	if !ok0 {
 		t.Fatal("#49 missing watchdog Timer setup after _abort_on_deadline definition")
 	}
-	watchdogBody := afterDef[:endIdx]
+	watchdogBody := before0
 	if !strings.Contains(watchdogBody, "flag[0] = True") ||
 		!strings.Contains(watchdogBody, "sock.shutdown(socket.SHUT_RDWR)") ||
 		!strings.Contains(watchdogBody, "sock.close()") {
@@ -2349,11 +2348,11 @@ func assertNoSecretInBundleArtifacts(t *testing.T, label string, bun *PoCBundle,
 			docs[fmt.Sprintf("poc.json/step[%d]/body_base64", i)] = string(dec)
 		}
 	}
-	if start := strings.Index(py, "_BUNDLE_B64 = (\n"); start >= 0 {
-		rest := py[start+len("_BUNDLE_B64 = (\n"):]
-		if end := strings.Index(rest, ")\n"); end >= 0 {
+	if _, after, ok := strings.Cut(py, "_BUNDLE_B64 = (\n"); ok {
+		rest := after
+		if before, _, ok := strings.Cut(rest, ")\n"); ok {
 			var b64 strings.Builder
-			for line := range strings.SplitSeq(rest[:end], "\n") {
+			for line := range strings.SplitSeq(before, "\n") {
 				line = strings.TrimSpace(line)
 				line = strings.Trim(line, `"`)
 				b64.WriteString(line)

@@ -228,7 +228,7 @@ func jwtFind(headers []traffic.HARHeader, name string) (token string, places []s
 			look(h.Name, h.Value)
 			continue
 		}
-		for _, pair := range strings.Split(h.Value, ";") {
+		for pair := range strings.SplitSeq(h.Value, ";") {
 			cookie, value, _ := strings.Cut(strings.TrimSpace(pair), "=")
 			look(cookie, value)
 		}

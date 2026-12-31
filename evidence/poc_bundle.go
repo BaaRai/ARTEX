@@ -3998,12 +3998,10 @@ func sanitizeLocationAssertion(loc string) string {
 				u.Fragment = ""
 				return u.String()
 			}
-			for _, v := range vals {
-				if looksLikeSecretValue(v) {
-					u.RawQuery = ""
-					u.Fragment = ""
-					return u.String()
-				}
+			if slices.ContainsFunc(vals, looksLikeSecretValue) {
+				u.RawQuery = ""
+				u.Fragment = ""
+				return u.String()
 			}
 		}
 	}
@@ -4206,12 +4204,7 @@ func isSafeAssertionMarker(s string) bool {
 		reCardLike.MatchString(s) || reSSNLike.MatchString(s) || reVolatileField.MatchString(s) {
 		return false
 	}
-	for _, tok := range reLongOpaqueTok.FindAllString(s, -1) {
-		if hasMixedAlphaNum(tok) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(reLongOpaqueTok.FindAllString(s, -1), hasMixedAlphaNum)
 }
 
 func hasMixedAlphaNum(s string) bool {

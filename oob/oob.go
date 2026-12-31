@@ -228,8 +228,8 @@ func parseDNSAnswerIPs(raw string) (v4, v6 netip.Addr, err error) {
 	if raw == "" {
 		return defaultDNSAnswerIPv4, defaultDNSAnswerIPv6, nil
 	}
-	parts := strings.Split(raw, ",")
-	for _, part := range parts {
+	parts := strings.SplitSeq(raw, ",")
+	for part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			return netip.Addr{}, netip.Addr{}, errors.New("ARTEX_OOB_DNS_ANSWER_IP contains an empty entry")

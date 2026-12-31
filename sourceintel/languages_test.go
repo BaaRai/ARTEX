@@ -412,7 +412,7 @@ func TestKindsOfSecrets(t *testing.T) {
 		"aws_access_key": "AKIA ASIA", "github_token": "ghp_ gho_ ghu_ ghs_ ghr_ github_pat_", "stripe_key": "sk_live_ rk_live_ sk_test_ rk_test_",
 		"slack_token": "xoxb- xoxp-", "google_api_key": "AIza",
 	} {
-		for _, start := range strings.Fields(starts) {
+		for start := range strings.FieldsSeq(starts) {
 			text := long[:35]
 			if kind == "aws_access_key" {
 				text = strings.ToUpper(long[:16])
@@ -420,7 +420,7 @@ func TestKindsOfSecrets(t *testing.T) {
 			want["a("+start+text+")"] = kind
 		}
 	}
-	for _, key := range strings.Fields("secret PASSWORD passwd pwd api_key APIKEY accessToken auth-token private_key clientSecret signing_key jwt_secret db_pass pa\u017f\u017fword api_\u212aey") {
+	for key := range strings.FieldsSeq("secret PASSWORD passwd pwd api_key APIKEY accessToken auth-token private_key clientSecret signing_key jwt_secret db_pass pa\u017f\u017fword api_\u212aey") {
 		want[key+" = 'abcdefgh1'"] = strings.ToLower(key)
 	}
 	for line, kind := range want {

@@ -164,7 +164,7 @@ var gcpRoles = map[string]string{
 var gcpAsked = func() map[string]bool {
 	out := map[string]bool{}
 	for _, rights := range gcpRoles {
-		for _, perm := range strings.Fields(rights) {
+		for perm := range strings.FieldsSeq(rights) {
 			out[perm] = true
 		}
 	}
@@ -321,7 +321,7 @@ var gcpReached = func() []string {
 // gcpMakes has a rule for each permission of gcpMakeRights.
 func gcpMakes() []gcpRule {
 	var rules []gcpRule
-	for _, perm := range strings.Fields(gcpMakeRights) {
+	for perm := range strings.FieldsSeq(gcpMakeRights) {
 		r := gcpRule{perm: perm, to: gcpPods, instead: []string{"container.pods.create"}, kind: gcpKind(perm, 3, "Run pods in the clusters of the project with any of their service accounts.",
 			"A cluster of the project uses its workload identity pool.", "Give rights in single namespaces with Kubernetes roles instead of a role on the project.")}
 		if made, ok := strings.CutSuffix(perm, ".update"); ok {

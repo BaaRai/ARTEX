@@ -20,7 +20,7 @@ func buildTestDNSQuery(id uint16, qname string, qtype, qclass uint16) []byte {
 	binary.BigEndian.PutUint16(pkt[4:6], 1)         // QDCOUNT=1
 	trimmed := strings.Trim(qname, ".")
 	if trimmed != "" {
-		for _, label := range strings.Split(trimmed, ".") {
+		for label := range strings.SplitSeq(trimmed, ".") {
 			pkt = append(pkt, byte(len(label)))
 			pkt = append(pkt, label...)
 		}

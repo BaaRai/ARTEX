@@ -109,13 +109,11 @@ func TestRateLimitBurstDoesNotTripBreakerAndUsesShortLadder(t *testing.T) {
 		// A burst of 9 concurrent 429s must not trip the breaker or touch Fails.
 		var wg sync.WaitGroup
 		for range rateLimitTripAfter - 1 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				if tripped, _ := reg.RecordCall(ctx, 1, false, false, rlErr); tripped {
 					t.Error("burst of <10 429s tripped the breaker")
 				}
-			}()
+			})
 		}
 		wg.Wait()
 

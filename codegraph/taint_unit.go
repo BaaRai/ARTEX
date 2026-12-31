@@ -807,8 +807,8 @@ func (u *taintUnit) markTail(b int32, depth int) {
 	if depth > maxDepth {
 		return
 	}
-	for n := len(stmts) - 1; n >= 0; n-- {
-		s := &u.stmts[stmts[n]]
+	for _, stmt := range slices.Backward(stmts) {
+		s := &u.stmts[stmt]
 		if s.semi && u.file.f.Lang == "rust" {
 			return
 		}

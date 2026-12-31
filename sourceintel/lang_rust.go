@@ -463,7 +463,7 @@ func (r *rustRouter) call(c call) {
 		if list := reRustRoutes.FindStringSubmatch(args[1].plain); list != nil {
 			m := r.place(c.at)
 			m.prefix += strings.TrimSuffix(routePath, "/")
-			for _, name := range strings.Split(list[1], ",") {
+			for name := range strings.SplitSeq(list[1], ",") {
 				if ref := reQualified.FindStringSubmatch(strings.TrimSpace(name)); ref != nil {
 					mount(r.handlers, ref[2], m)
 				}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2547,13 +2548,7 @@ func TestStatefulGuardEvalMixedOuterAndBodyVarUseKeepsHost(t *testing.T) {
 	if !ok || !mut {
 		t.Fatalf("expected ok=true mutating=true for %q, got ok=%v mut=%v", cmd, ok, mut)
 	}
-	found := false
-	for _, h := range hosts {
-		if h == "10.250.3.41" {
-			found = true
-			break
-		}
-	}
+	found := slices.Contains(hosts, "10.250.3.41")
 	if !found {
 		t.Fatalf("expected 10.250.3.41 in hosts for %q, got %v", cmd, hosts)
 	}

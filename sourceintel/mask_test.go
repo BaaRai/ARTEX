@@ -75,7 +75,7 @@ func TestMask(t *testing.T) {
 		if tc.comments == same {
 			tc.comments = tc.src
 		}
-		for _, lang := range strings.Fields(tc.langs) {
+		for lang := range strings.FieldsSeq(tc.langs) {
 			if got := Mask(lang, tc.src, true); got != tc.text {
 				t.Errorf("%s without text:\n%q\nof\n%q, want\n%q", lang, got, tc.src, tc.text)
 			}

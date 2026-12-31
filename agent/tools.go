@@ -927,8 +927,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		// (id-DESC) pass instead of issuing 13+ redundant SQL queries.
 		var allOpen []*db.Node
 		var totalVulns, totalFacts int
-		for i := len(og.coldNodes) - 1; i >= 0; i-- {
-			n := og.coldNodes[i]
+		for _, n := range slices.Backward(og.coldNodes) {
 			switch n.Kind {
 			case db.KindIntent:
 				if len(all) < allIntentsCap {
@@ -1566,8 +1565,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		)
 		if og.coldNodes != nil {
 			stats = make(map[string]int)
-			for i := len(og.coldNodes) - 1; i >= 0; i-- {
-				n := og.coldNodes[i]
+			for _, n := range slices.Backward(og.coldNodes) {
 				stats[n.Kind]++
 				switch n.Kind {
 				case db.KindGoal:
@@ -2065,8 +2063,7 @@ func isIntentAssetAnchorError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var missing *db.MissingAnchorAssetsError
-	if errors.As(err, &missing) {
+	if _, ok := errors.AsType[*db.MissingAnchorAssetsError](err); ok {
 		return true
 	}
 	var invalid *invalidIntentAssetIDsError
