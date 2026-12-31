@@ -3333,6 +3333,7 @@ function mockSettings(patch?: Record<string, unknown>): unknown {
   if (patch && "global_proxy" in patch && !masked(patch.global_proxy)) {
     mockGlobalProxySet = String(patch.global_proxy ?? "").trim() !== "";
     for (const x of mockPool) x.active = false;
+    if (mockGlobalProxySet) mockEndVPN();
   }
   if (patch && "proxy_check_url" in patch && !masked(patch.proxy_check_url)) {
     mockCheckURLSet = String(patch.proxy_check_url ?? "").trim() !== "";
@@ -3404,6 +3405,7 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
     if (!e.enabled) throw new Error("a disabled proxy pool entry cannot be activated");
     for (const x of mockPool) x.active = x === e;
     mockGlobalProxySet = true;
+    mockEndVPN();
     return structuredClone({ ...e, applied });
   }
   if (seg[2] === "check" && m === "POST") {
@@ -3439,6 +3441,10 @@ const mockVPNProfiles: VPNProfile[] = [
 }));
 const mockVPNOptions: VPNOptions = { kill_switch: true, lockdown: false, llm: false, services: false };
 let mockVPNSince: number | null = null; // when the tunnel is or will be up, null before the first request
+
+function mockEndVPN() {
+  for (const p of mockVPNProfiles) p.active = false;
+}
 
 function mockVPNSample(t: number): VPNSample {
   const wave = (period: number) => 1 + Math.sin((t / 1000 / period) * 2 * Math.PI);
@@ -3492,7 +3498,7 @@ function mockVPN(m: string, seg: string[], q: URLSearchParams, b: Record<string,
     return mockVPNStatus(0);
   }
   if (seg[1] === "disconnect") {
-    for (const p of mockVPNProfiles) p.active = false;
+    mockEndVPN();
     return mockVPNStatus(0);
   }
   if (seg[1] !== "profiles") throw new ApiError("mock: unsupported VPN route", 404);

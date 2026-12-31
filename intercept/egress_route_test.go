@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/Autumn-27/artex/internal/egressroute"
@@ -66,5 +67,62 @@ func TestUDPIsRefusedOnTheVPN(t *testing.T) {
 	}
 	if local.Load() != 0 {
 		t.Error("the local DNS was asked")
+	}
+}
+
+type resolverFunc func(host string) []netip.Addr
+
+func (resolverFunc) Name() string { return "test" }
+
+func (f resolverFunc) LookupIPs(_ context.Context, host string) ([]netip.Addr, error) {
+	return f(host), nil
+}
+
+// A name can have other addresses in the DNS of the VPN.
+func TestAnswersOfAnotherRouteAreNotUsed(t *testing.T) {
+	vpn := routetest.Start(t)
+	egressroute.Set(egressroute.Route{})
+	direct, inTunnel := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("10.0.0.1")
+	started, release := make(chan struct{}), make(chan struct{})
+	cache := newResolveCache(resolverFunc(func(host string) []netip.Addr {
+		if egressroute.Current().VPN {
+			return []netip.Addr{inTunnel}
+		}
+		if host == "slow.example" {
+			close(started)
+			<-release
+		}
+		return []netip.Addr{direct}
+	}))
+	expect := func(host string, fresh bool, want netip.Addr) {
+		t.Helper()
+		res, err := cache.lookup(context.Background(), host, fresh)
+		if err != nil || len(res.ips) != 1 || res.ips[0] != want.String() {
+			t.Errorf("%s: got %+v, %v, want %s", host, res, err, want)
+		}
+	}
+	expect("cached.example", false, direct)
+	old := make(chan resolution)
+	go func() {
+		res, _ := cache.lookup(context.Background(), "slow.example", true)
+		old <- res
+	}()
+	<-started
+	vpn.Use(false, false)
+	expect("cached.example", false, inTunnel)
+	expect("slow.example", true, inTunnel)
+	close(release)
+	if res := <-old; len(res.ips) != 1 || res.ips[0] != direct.String() {
+		t.Errorf("the lookup of before got %+v", res)
+	}
+	expect("slow.example", false, inTunnel) // the late answer is not kept
+	before := egressroute.TargetEpoch()
+	vpn.Use(true, true)
+	if egressroute.TargetEpoch() != before {
+		t.Error("a change of the LLM switch counts as another way to targets")
+	}
+	egressroute.CloseTargets() // another tunnel
+	if egressroute.TargetEpoch() == before {
+		t.Error("another tunnel has the same epoch")
 	}
 }

@@ -99,19 +99,22 @@ export function vpnVerdict(status: VPNStatus | undefined, read: StatusRead): VPN
 }
 
 /**
- * Tells whether changes overlapped. Their answers can then arrive in any order, so
- * none of them shows the last state: read the status again instead.
+ * Tells whether the answer to a change may be old. The answers of changes that
+ * overlapped can arrive in any order, and a poll that ended meanwhile may be newer:
+ * read the status again instead. readAt is when the status was last read.
  */
 export function overlapTracker() {
   let running = 0;
   let overlapped = false;
+  let startedAt = 0;
   return {
-    start() {
+    start(readAt: number) {
       if (running++ > 0) overlapped = true;
+      else startedAt = readAt;
     },
-    /** Whether the change that ends now overlapped with another one. */
-    end(): boolean {
-      const result = overlapped;
+    /** Whether the change that ends now overlapped with another one or with a read. */
+    end(readAt: number): boolean {
+      const result = overlapped || readAt !== startedAt;
       if (--running === 0) overlapped = false;
       return result;
     },

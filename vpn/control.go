@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	maxControlBody = vpnconf.MaxConfigBytes + 64<<10
+	// JSON can write one byte of the file as six, such as "<".
+	maxControlBody = 6*vpnconf.MaxConfigBytes + 64<<10
 	// disconnectTimeout is below the time that vpnapi.Client waits. Traffic is
 	// blocked at once; only the removal of the tunnel may take longer.
 	disconnectTimeout = 8 * time.Second

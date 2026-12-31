@@ -142,9 +142,9 @@ func (t *wireguardTunnel) watchHandshakes(events eventFunc) {
 func (t *wireguardTunnel) Down() error {
 	if t.stop != nil {
 		close(t.stop)
-		t.stop = nil
 	}
 	t.watch.Wait()
+	t.stop = nil // only now: watchHandshakes reads it
 	if t.device != nil {
 		t.device.Close() // removes tun0
 		t.device = nil

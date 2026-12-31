@@ -382,6 +382,7 @@ func (m *Manager) current() *link {
 // Status describes the tunnel. It holds no secrets.
 func (m *Manager) Status() vpnapi.Status {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	st := vpnapi.Status{
 		Instance:  m.instance,
 		State:     m.state,
@@ -389,18 +390,14 @@ func (m *Manager) Status() vpnapi.Status {
 		Error:     m.errText,
 		Log:       slices.Clone(m.book.lines),
 	}
-	var tunnel Tunnel
 	if m.link != nil {
 		since := m.since
 		st.Since = &since
 		st.TunnelIPs = slices.Clone(m.link.info.IPs)
 		st.Server = m.link.info.Server
 		st.DNS = slices.Clone(m.link.dns)
-		tunnel = m.attempt.tunnel
-	}
-	m.mu.Unlock()
-	if tunnel != nil {
-		st.RxBytes, st.TxBytes = tunnel.Counters()
+		// Under the lock, so that they are not those of the next tunnel.
+		st.RxBytes, st.TxBytes = m.attempt.tunnel.Counters()
 	}
 	return st
 }

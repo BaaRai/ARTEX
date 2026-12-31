@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 
 	"github.com/Autumn-27/artex/internal/vpnapi"
+	"github.com/Autumn-27/artex/internal/vpnconf"
 )
 
 func call(l *lab, method, path, auth, body string) *httptest.ResponseRecorder {
@@ -82,6 +83,20 @@ func TestControlConnectStatusDisconnect(t *testing.T) {
 				t.Errorf("disconnect: HTTP %d", w.Code)
 			}
 			l.wantState(vpnapi.StateDisconnected)
+		}
+	})
+}
+
+// The limit is on the file, not on how JSON writes it.
+func TestControlTakesEscapedConfig(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLab(t)
+		defer l.finish()
+		req := wgRequest()
+		req.Config += "# " + strings.Repeat("<", vpnconf.MaxConfigBytes-len(req.Config)-2)
+		body, _ := json.Marshal(req)
+		if w := call(l, "POST", "/v1/connect", "Bearer "+testToken, string(body)); w.Code != 202 {
+			t.Errorf("HTTP %d: %s", w.Code, w.Body)
 		}
 	})
 }

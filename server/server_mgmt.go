@@ -2909,8 +2909,17 @@ func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr,
 	return egressroute.LookupLLM(ctx, "ip", host)
 }
 
+// lookupTargetIPs is lookupModelIPs for a host that is reached like a target.
+func (s *Server) lookupTargetIPs(ctx context.Context, host string) ([]netip.Addr, error) {
+	if s != nil && s.modelLookupIP != nil {
+		return s.modelLookupIP(ctx, host)
+	}
+	return egressroute.LookupNetIP(ctx, "ip", host)
+}
+
 type modelURLGuard struct {
 	s                *Server
+	targetRoute      bool // the URLs are reached like targets, not like the LLM
 	privateEndpoints map[string]bool
 	mu               sync.Mutex
 	allowedDialAddrs map[string]bool
@@ -2945,9 +2954,6 @@ func (g *modelURLGuard) isAllowedDialAddr(addr netip.Addr, port string) bool {
 }
 
 func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {
-	if egressroute.IsSocksAddr(address) {
-		return nil // validateURL has checked the addresses of the endpoint
-	}
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return &modelURLRefusalError{msg: "target address is not allowed"}
@@ -3012,7 +3018,11 @@ func (g *modelURLGuard) validateModelURL(ctx context.Context, rawURL, role strin
 	if !allowPrivate && !(g.s != nil && g.s.allowLoopbackModels) && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("%s URL host is not allowed", role)}
 	}
-	addrs, err := g.s.lookupModelIPs(ctx, normHost)
+	lookup := g.s.lookupModelIPs
+	if g.targetRoute {
+		lookup = g.s.lookupTargetIPs
+	}
+	addrs, err := lookup(ctx, normHost)
 	if err != nil || len(addrs) == 0 {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("failed to resolve %s host", role)}
 	}
@@ -3072,7 +3082,8 @@ func (g *modelURLGuard) CheckRedirect(req *http.Request, via []*http.Request) er
 // connection, to the target or to the proxy, is checked on the address it
 // connects to), never reads the *_PROXY environment, and uses proxyURL when
 // non-nil. While LLM traffic goes through the VPN, that takes the place of
-// proxyURL (egressroute.LLMProxy). Shared by POST /api/llm/models and POST /api/llm/test.
+// proxyURL, and the guard sees the addresses that the DNS of the VPN gives.
+// Shared by POST /api/llm/models and POST /api/llm/test.
 func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.Transport {
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -3084,7 +3095,12 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 	if proxyURL != nil {
 		own = http.ProxyURL(proxyURL)
 	}
-	transport.Proxy = egressroute.LLMProxy(own)
+	transport.Proxy = func(r *http.Request) (*url.URL, error) {
+		if own == nil || egressroute.LLMThroughVPN(r.URL.Hostname()) {
+			return nil, nil // DialLLM below uses the VPN itself
+		}
+		return own(r)
+	}
 	if s.modelRootCAs != nil {
 		if transport.TLSClientConfig == nil {
 			transport.TLSClientConfig = &tls.Config{}
@@ -3093,11 +3109,17 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		}
 		transport.TLSClientConfig.RootCAs = s.modelRootCAs
 	}
-	dialCtx := (&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}).DialContext
-	if s.modelDialContext != nil {
-		dialCtx = s.modelDialContext
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}
+	transport.DialContext = egressroute.DialLLM(dialer)
+	if s.modelDialContext != nil { // the test hook stands for the network, not for the VPN
+		viaVPN, around := transport.DialContext, egressroute.TrackLLM(s.modelDialContext)
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if host, _, err := net.SplitHostPort(addr); err == nil && egressroute.LLMThroughVPN(host) {
+				return viaVPN(ctx, network, addr)
+			}
+			return around(ctx, network, addr)
+		}
 	}
-	transport.DialContext = egressroute.TrackLLM(dialCtx)
 	agent.ApplyLLMTransportTimeouts(transport)
 	return transport
 }

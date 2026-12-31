@@ -160,6 +160,8 @@ func TestUDPAssociateIsRefusedOnTheVPN(t *testing.T) {
 		t.Fatalf("direct route: reply 0x%02x", rep)
 	}
 	routetest.Start(t).Use(false, false)
+	// Well below the idle timeout, which also ends the association.
+	_ = control.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.ReadAll(control); err != nil {
 		t.Errorf("the association survived the change to the VPN: %v", err)
 	}

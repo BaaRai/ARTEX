@@ -5754,7 +5754,11 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
+	// A test under way must not go on directly once the VPN is on.
+	ctx, done := egressroute.Pin(ctx)
+	defer done()
 	guard := newModelURLGuard(s)
+	guard.targetRoute = true
 	vpn, err := egressroute.TargetProxy(nil)
 	if err != nil {
 		fail("the VPN is not available")

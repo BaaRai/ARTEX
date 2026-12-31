@@ -50,6 +50,7 @@ import { VPNGraph } from "./vpn-graph";
 const cardPollMs = 1_000;
 /** The running changes of the VPN that answer with a status. */
 const changes = overlapTracker();
+const tokenCommand = "openssl rand -hex 32";
 const setupCommand = "docker compose --profile vpn up -d";
 
 const kindLabels = { wireguard: "WireGuard", openvpn: "OpenVPN" } as const;
@@ -91,6 +92,15 @@ function routeText(status: VPNStatus, verdict: VPNVerdict): string {
     );
   }
   return t("Traffic uses your real IP.");
+}
+
+/** What turning the kill switch off means now. */
+function killSwitchText(status: VPNStatus | undefined): string {
+  if (status && exposes(status, { kill_switch: false })) {
+    return t("The VPN is down now. Traffic will use your real IP.");
+  }
+  if (status?.options.lockdown) return t("Lockdown stays on: traffic is still blocked when the VPN drops.");
+  return t("When the VPN drops, traffic goes out directly and shows your real IP.");
 }
 
 /** Whether the element is on the screen. */
@@ -242,19 +252,34 @@ export function VPNCard() {
   const { status, read } = useVPNStatus(useInView(card) && cardPollMs);
   const current = read === "current";
   const profilesQuery = useQuery({ queryKey: queryKeys.vpnProfiles(), queryFn: api.vpnProfiles, ...POLL });
-  const [open, setOpen] = React.useState<Open>(null);
+  const [open, setOpenState] = React.useState<Open>(null);
   const [confirm, setConfirm] = React.useState<Confirm>(null);
+
+  // The dialogs have no trigger that could take the focus back. One dialog can open
+  // the next: the focus returns to the button that opened the first.
+  const opener = React.useRef<Element | null>(null);
+  const dialogOpen = React.useRef(false);
+  const setOpen = (next: Open) => {
+    if (next && !dialogOpen.current) opener.current = document.activeElement;
+    dialogOpen.current = !!next;
+    setOpenState(next);
+  };
+  const returnFocus = () => {
+    if (!dialogOpen.current && opener.current instanceof HTMLElement) opener.current.focus();
+  };
 
   const showStatus = (s: VPNStatus) => writeQueryData<VPNStatus>(queryClient, queryKeys.vpnStatus(), s);
   const reloadProfiles = () => refreshQueries(queryClient, { queryKey: queryKeys.vpnProfiles() });
   const reload = () => refreshVPNViews(queryClient);
-  const answered = (s: VPNStatus) => (changes.end() ? reload() : showStatus(s));
+  const readAt = () => queryClient.getQueryState(queryKeys.vpnStatus())?.dataUpdatedAt ?? 0;
+  const startChange = () => changes.start(readAt());
+  const answered = (s: VPNStatus) => (changes.end(readAt()) ? reload() : showStatus(s));
   const failedWith = (message: (error: string) => string) => (e: Error) => {
     toast.error(message(errMsg(e)));
     reload();
   };
   const changeFailed = (message: (error: string) => string) => (e: Error) => {
-    changes.end();
+    changes.end(readAt());
     failedWith(message)(e);
   };
 
@@ -264,7 +289,7 @@ export function VPNCard() {
     mutationKey: globalProxyMutationKey,
     mutationFn: (id: number) => api.vpnConnect(id),
     onMutate: () => {
-      changes.start();
+      startChange();
       beginProxyWrite(queryClient);
     },
     onSuccess: answered,
@@ -283,14 +308,14 @@ export function VPNCard() {
   // Not held up by a Connect that still runs: it is the way out.
   const disconnect = useMutation({
     mutationFn: api.vpnDisconnect,
-    onMutate: changes.start,
+    onMutate: startChange,
     onSuccess: answered,
     onError: changeFailed((error) => t("Disconnect failed: {error}", { error })),
   });
 
   const options = useMutation({
     mutationFn: (change: Partial<VPNOptions>) => api.vpnSetOptions(change),
-    onMutate: changes.start,
+    onMutate: startChange,
     onSuccess: answered,
     onError: changeFailed((error) => t("Save failed: {error}", { error })),
   });
@@ -398,7 +423,15 @@ export function VPNCard() {
             <Notice tone="warning">{status.unavailable_reason}</Notice>
             {status.unavailable_code === "token_missing" && (
               <>
-                <p className="text-muted-foreground">{t("To set up the VPN, start its container on the server:")}</p>
+                <p className="text-muted-foreground">
+                  {t(
+                    "To set up the VPN, save a token as ARTEX_VPN_TOKEN in the .env file on the server. This command prints one:",
+                  )}
+                </p>
+                <code className="select-all rounded-md bg-muted px-3 py-2 font-mono text-xs [overflow-wrap:anywhere]">
+                  {tokenCommand}
+                </code>
+                <p className="text-muted-foreground">{t("Then start the containers:")}</p>
                 <code className="select-all rounded-md bg-muted px-3 py-2 font-mono text-xs [overflow-wrap:anywhere]">
                   {setupCommand}
                 </code>
@@ -546,13 +579,14 @@ export function VPNCard() {
       </CardContent>
 
       {open?.kind === "upload" && (
-        <VPNUploadDialog onClose={() => setOpen(null)} onSaved={uploaded} onFailed={reload} />
+        <VPNUploadDialog onClose={() => setOpen(null)} onClosed={returnFocus} onSaved={uploaded} onFailed={reload} />
       )}
       {open?.kind === "edit" && (
         <VPNEditDialog
           profile={open.profile}
           active={open.profile.id === activeId}
           onClose={() => setOpen(null)}
+          onClosed={returnFocus}
           onSaved={saved}
           onFailed={reload}
         />
@@ -562,6 +596,7 @@ export function VPNCard() {
           profile={open.profile}
           submit={open.connect ? t("Save and connect") : t("Save")}
           onClose={() => setOpen(null)}
+          onClosed={returnFocus}
           onSaved={saved}
           onFailed={reload}
         />
@@ -580,11 +615,7 @@ export function VPNCard() {
           {confirm?.kind === "kill_switch" && (
             <ConfirmBody
               title={t("Turn off the kill switch?")}
-              text={
-                status && exposes(status, { kill_switch: false })
-                  ? t("The VPN is down now. Traffic will use your real IP.")
-                  : t("When the VPN drops, traffic goes out directly and shows your real IP.")
-              }
+              text={killSwitchText(status)}
               action={t("Turn off")}
               onConfirm={() => options.mutate({ kill_switch: false })}
             />

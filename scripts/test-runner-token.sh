@@ -161,11 +161,13 @@ for script in install.sh update.sh; do
   unset -f vpn_service
   eval "$(sed -n '/^vpn_service(){/,/^}/p' "$script")"
   problems=""
-  for line in '' '# ARTEX_VPN_TOKEN=' 'ARTEX_VPN_TOKEN=' 'ARTEX_VPN_TOKEN=""' 'ARTEX_VPN_TOKEN= # off'; do
+  for line in '' '# ARTEX_VPN_TOKEN=' 'ARTEX_VPN_TOKEN=' 'ARTEX_VPN_TOKEN=""' 'ARTEX_VPN_TOKEN= # off' \
+    'export ARTEX_VPN_TOKEN=' 'ARTEX_VPN_TOKEN = ' 'ARTEX_VPN_TOKEN = # off' 'MY_ARTEX_VPN_TOKEN=0123456789abcdef'; do
     printf '%s\n' "$line" > "$work/.env"
     [ -z "$(cd "$work" && vpn_service)" ] || problems="$problems, on for '$line'"
   done
-  for line in ARTEX_VPN_TOKEN=0123456789abcdef 'ARTEX_VPN_TOKEN="0123456789abcdef"'; do
+  for line in ARTEX_VPN_TOKEN=0123456789abcdef 'ARTEX_VPN_TOKEN="0123456789abcdef"' 'ARTEX_VPN_TOKEN = 0123456789abcdef' \
+    'export ARTEX_VPN_TOKEN=0123456789abcdef' "  export  ARTEX_VPN_TOKEN = '0123456789abcdef'" 'ARTEX_VPN_TOKEN: 0123456789abcdef'; do
     printf '%s\n' "$line" > "$work/.env"
     [ "$(cd "$work" && vpn_service)" = artex-vpn ] || problems="$problems, off for '$line'"
   done

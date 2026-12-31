@@ -81,7 +81,8 @@ ensure_runner_token(){
 # in the vpn profile: only when it is named does Compose build or start it, and
 # an old one next to a new panel may not understand it.
 vpn_service(){
-  if grep -Eq "^ARTEX_VPN_TOKEN=[\"']?[^[:space:]\"'#]" .env 2>/dev/null; then echo artex-vpn; fi
+  # Every form of an assignment that Compose's .env parser accepts.
+  if grep -Eq "^[[:space:]]*(export[[:space:]]+)?ARTEX_VPN_TOKEN[[:space:]]*[=:][[:space:]]*[\"']?[^[:space:]\"'#]" .env 2>/dev/null; then echo artex-vpn; fi
 }
 
 # ── Optional: sync the repo to the latest code (compose/scripts/local build sources all update through it) ───────

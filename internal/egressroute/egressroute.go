@@ -106,6 +106,8 @@ var (
 	current atomic.Pointer[state]
 	conns   [kinds]connSet
 
+	targetEpoch atomic.Uint64
+
 	// enabled outlives the removal of the secret from the environment.
 	enabled atomic.Bool
 )
@@ -135,6 +137,9 @@ func Set(r Route) {
 		next.resolver = vpnapi.Resolver(&socks)
 	}
 	prev := current.Swap(next)
+	if prev.path(kindTarget) != next.path(kindTarget) {
+		targetEpoch.Add(1)
+	}
 	for k := range kinds {
 		if prev.path(k) != next.path(k) {
 			conns[k].closeAll()
@@ -144,6 +149,10 @@ func Set(r Route) {
 
 // Current returns the route that was Set last.
 func Current() Route { return current.Load().Route }
+
+// TargetEpoch changes when connections to targets take another way, and with
+// CloseTargets. An address that was looked up in another epoch may be wrong now.
+func TargetEpoch() uint64 { return targetEpoch.Load() }
 
 // TargetProxy is an http.Transport.Proxy for connections to targets.
 func TargetProxy(*http.Request) (*url.URL, error) { return current.Load().proxy(kindTarget) }
@@ -195,6 +204,9 @@ func TrackLLM(dial DialFunc) DialFunc {
 		s, ok := ctx.Value(routeKey{}).(*state)
 		if !ok {
 			s = current.Load()
+		}
+		if current.Load().path(kindLLM) != s.path(kindLLM) {
+			return nil, errChanged // before dial asks the local DNS
 		}
 		c, err := dial(ctx, network, addr)
 		if err != nil {
@@ -482,9 +494,7 @@ func (s *state) lookup(ctx context.Context, network, host string) ([]netip.Addr,
 	return nil, out
 }
 
-// IsSocksAddr reports whether addr, host:port, is the SOCKS server of the VPN. The
-// checks that keep a client away from internal addresses accept it, because that
-// is where a client on the route "vpn" connects.
+// IsSocksAddr reports whether addr, host:port, is the SOCKS server of the VPN.
 func IsSocksAddr(addr string) bool { return current.Load().isSocks(addr) }
 
 func (s *state) isSocks(addr string) bool {
@@ -546,7 +556,10 @@ func isListedLLM(host string) bool {
 
 // CloseTargets closes every connection to a target that DialTarget opened, and
 // what TrackTarget holds.
-func CloseTargets() { conns[kindTarget].closeAll() }
+func CloseTargets() {
+	targetEpoch.Add(1)
+	conns[kindTarget].closeAll()
+}
 
 // TrackTarget makes CloseTargets, and Set when targets take another way, close c.
 // The caller calls forget when it has closed c itself.

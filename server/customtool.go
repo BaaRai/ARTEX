@@ -1210,7 +1210,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// the tool's own proxy with a check or a pinned dialer that was skipped
 	// because another read saw the recording or global proxy.
 	toolProxy := s.chooseHTTPToolProxy(spec)
-	if strings.TrimSpace(spec.Proxy) != "" && toolProxy.url == "" {
+	if strings.TrimSpace(spec.Proxy) != "" && toolProxy.url == "" && !toolProxy.vpn {
 		return actool.Errorf("invalid custom HTTP tool proxy URL"), nil
 	}
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
@@ -1782,7 +1782,7 @@ func (g *customToolProxyGuard) validateProxyURL(ctx context.Context, rawProxy st
 	if !allowPrivate && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
 		return nil, errors.New("proxy URL host is not allowed")
 	}
-	addrs, err := g.lookupServer.lookupModelIPs(ctx, normHost)
+	addrs, err := g.lookupServer.lookupTargetIPs(ctx, normHost)
 	if err != nil || len(addrs) == 0 {
 		return nil, errors.New("failed to resolve proxy host")
 	}
@@ -2070,6 +2070,7 @@ type httpToolProxy struct {
 	rawURL string // bare recording proxy URL when url carries internal loopback credentials
 	caFile string // the recording proxy's CA certificate, when url is that proxy
 	own    string // url when it is the tool's own exec.proxy, else ""
+	vpn    bool   // the VPN takes the place of the recording, global and own proxy
 }
 
 // customToolRecordingTaskID extracts the owning capture task id for a custom
@@ -2117,7 +2118,7 @@ func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
 			}
 		}
 		if egressroute.Current().VPN {
-			return httpToolProxy{} // direct: every dialer below uses the VPN itself
+			return httpToolProxy{vpn: true} // no proxy: every dialer below uses the VPN itself
 		}
 		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
 			return httpToolProxy{url: addr}

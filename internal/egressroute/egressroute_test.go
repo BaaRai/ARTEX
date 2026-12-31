@@ -392,9 +392,16 @@ func TestDialThatStraddlesAChangeFails(t *testing.T) {
 	Set(Route{})
 	ctx := WithRoute(testContext(t))
 	vpn.Use(true, true)
-	fast := TrackLLM((&net.Dialer{}).DialContext)
+	dialed := false
+	fast := TrackLLM(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = true
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	})
 	if _, err := fast(ctx, "tcp", addr); err == nil {
 		t.Error("a request that chose its proxy on the old route got a connection")
+	}
+	if dialed {
+		t.Error("it was dialled, which asks the local DNS for the name")
 	}
 }
 

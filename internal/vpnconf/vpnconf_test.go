@@ -387,6 +387,7 @@ func TestParseOpenVPNInlineMarkers(t *testing.T) {
 	for _, in := range []string{
 		head + "key-direction 0\ntls-auth [inline] 0\n" + auth,
 		head + "tls-auth [inline] 0\nkey-direction 0\n" + auth,
+		head + "tls-auth [inline]\nkey-direction 0\n" + auth,
 	} {
 		got, err := Parse([]byte(in))
 		if err != nil || got.OpenVPN != head+"key-direction 0\n"+auth {
@@ -405,7 +406,8 @@ func TestParseOpenVPNInlineMarkers(t *testing.T) {
 		head + "tls-crypt [inline]\n":                              "line 3: tls-crypt: the inline block is missing",
 		head + "tls-crypt-v2 [inline]\n":                           "line 3: tls-crypt-v2: the inline block is missing",
 		head + "tls-auth [inline] 2\n" + auth:                      "line 3: tls-auth: embed it in the file",
-		head + "tls-auth [inline]\n" + auth:                        "line 3: tls-auth: embed it in the file",
+		head + "tls-auth [inline]\n":                               "line 3: tls-auth: the inline block is missing",
+		head + "tls-auth\n" + auth:                                 "line 3: tls-auth: embed it in the file",
 		head + "ca [inline] x\n<ca>\n</ca>\n":                      "line 3: ca: embed it in the file",
 		head + "port 0\n":                                          "line 3: port: invalid value",
 		head + "port 70000\n":                                      "line 3: port: invalid value",

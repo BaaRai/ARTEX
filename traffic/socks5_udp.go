@@ -231,6 +231,9 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 	defer closeAssoc()
 	// The association ends when the VPN takes over the targets.
 	defer egressroute.TrackTarget(&udpAssociation{closeAssoc})()
+	if egressroute.Current().VPN {
+		return // it did so before TrackTarget
+	}
 
 	// Close association when server stops.
 	stopWatchDone := make(chan struct{})

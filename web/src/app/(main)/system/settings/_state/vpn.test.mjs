@@ -261,12 +261,20 @@ test("a first poll that failed stays failed while the retry runs", async (t) => 
 
 test("overlapTracker: every change of an overlapping group is told", () => {
   const changes = overlapTracker();
-  changes.start();
-  assert.equal(changes.end(), false);
-  changes.start();
-  changes.start();
-  assert.equal(changes.end(), true);
-  assert.equal(changes.end(), true);
-  changes.start();
-  assert.equal(changes.end(), false);
+  changes.start(1);
+  assert.equal(changes.end(1), false);
+  changes.start(1);
+  changes.start(1);
+  assert.equal(changes.end(1), true);
+  assert.equal(changes.end(1), true);
+  changes.start(1);
+  assert.equal(changes.end(1), false);
+});
+
+test("overlapTracker: a read that ended during the change is told", () => {
+  const changes = overlapTracker();
+  changes.start(1);
+  assert.equal(changes.end(2), true);
+  changes.start(2);
+  assert.equal(changes.end(2), false);
 });

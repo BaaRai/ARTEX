@@ -109,14 +109,12 @@ type ovpnMarker struct {
 // inlineMarker records a "[inline]" line that stands for an inline block. It
 // reports false if args are not such a marker.
 func (st *ovpnState) inlineMarker(n int, name string, args []string) (reason string, ok bool) {
-	want := 1
-	if name == "tls-auth" {
-		want = 2
-	}
-	if len(args) != want || args[0] != "[inline]" {
+	// The direction of tls-auth is optional: key-direction can give it.
+	direction := name == "tls-auth" && len(args) == 2
+	if len(args) != 1 && !direction || args[0] != "[inline]" {
 		return "", false
 	}
-	if name == "tls-auth" {
+	if direction {
 		if args[1] != "0" && args[1] != "1" {
 			return "", false
 		}
@@ -214,9 +212,9 @@ func parseOpenVPN(lines []string) (*Config, error) {
 				a = `"` + a + `"`
 			}
 			emitted += " " + a
-		}
-		if len(emitted) > maxOpenVPNLine {
-			return nil, invalidLine(n, name, "line is too long")
+			if len(emitted) > maxOpenVPNLine {
+				return nil, invalidLine(n, name, "line is too long")
+			}
 		}
 		out.WriteString(emitted + "\n")
 	}

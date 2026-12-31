@@ -28,6 +28,7 @@ import { fileProblem, labelFromFile, maxVPNFileBytes, maxVPNLabelLength } from "
 
 type DialogCalls = {
   onClose: () => void;
+  onClosed: () => void; // the dialog is gone: put the focus back
   onSaved: (p: VPNProfile) => void;
   onFailed: () => void; // the change may have taken effect all the same
 };
@@ -56,6 +57,7 @@ function FormDialog({
   valid,
   onSubmit,
   onClose,
+  onClosed,
   children,
 }: {
   title: string;
@@ -65,11 +67,17 @@ function FormDialog({
   valid: boolean;
   onSubmit: () => void;
   onClose: () => void;
+  onClosed: () => void;
   children: React.ReactNode;
 }) {
   return (
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
-      <DialogContent>
+      <DialogContent
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          onClosed();
+        }}
+      >
         <form
           autoComplete="off"
           className="grid gap-4"
@@ -180,7 +188,7 @@ const problemText = (problem: NonNullable<ReturnType<typeof fileProblem>>) =>
   })[problem];
 
 /** Uploads a WireGuard or OpenVPN file as a new profile. */
-export function VPNUploadDialog({ onClose, onSaved, onFailed }: DialogCalls) {
+export function VPNUploadDialog({ onClose, onClosed, onSaved, onFailed }: DialogCalls) {
   const [file, setFile] = React.useState<File | null>(null);
   const [label, setLabel] = React.useState("");
   const [dns, setDNS] = React.useState("");
@@ -201,6 +209,7 @@ export function VPNUploadDialog({ onClose, onSaved, onFailed }: DialogCalls) {
       saving={saving}
       valid={!!file && !problem && !!label.trim()}
       onClose={onClose}
+      onClosed={onClosed}
       onSubmit={() =>
         void save(async () => {
           if (!file) return;
@@ -251,6 +260,7 @@ export function VPNEditDialog({
   profile,
   active,
   onClose,
+  onClosed,
   onSaved,
   onFailed,
 }: DialogCalls & {
@@ -274,6 +284,7 @@ export function VPNEditDialog({
       saving={saving}
       valid={!!label.trim()}
       onClose={onClose}
+      onClosed={onClosed}
       onSubmit={() =>
         void save(async () => {
           const rest = active ? {} : { ...(dns === profile.dns ? {} : { dns: dns.trim() }), ...loginPatch(login) };
@@ -311,6 +322,7 @@ export function VPNLoginDialog({
   profile,
   submit,
   onClose,
+  onClosed,
   onSaved,
   onFailed,
 }: DialogCalls & {
@@ -330,6 +342,7 @@ export function VPNLoginDialog({
       saving={saving}
       valid={(profile.username_set || !!login.username) && (profile.password_set || !!login.password)}
       onClose={onClose}
+      onClosed={onClosed}
       onSubmit={() => void save(async () => onSaved(await api.vpnUpdateProfile(profile.id, loginPatch(login))))}
     >
       <LoginFields profile={profile} login={login} disabled={saving} onChange={setLogin} />

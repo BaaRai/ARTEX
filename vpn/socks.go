@@ -138,6 +138,8 @@ func (s *socksServer) serve(ctx context.Context, conn net.Conn, handshakeDone fu
 		return
 	}
 	defer remote.Close()
+	// A client that has closed its half no longer ends the relay.
+	defer context.AfterFunc(ctx, func() { remote.Close() })()
 	if writeReply(conn, replyOK) != nil {
 		return
 	}

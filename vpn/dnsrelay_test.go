@@ -344,3 +344,48 @@ func TestValidName(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSRelayAsksTheNextServerAfterARefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLab(t)
+		defer l.finish()
+		var second atomic.Int32
+		var rcode atomic.Int32
+		first := dnsServer(t, func(q *dns.Msg) *dns.Msg { return new(dns.Msg).SetRcode(q, int(rcode.Load())) })
+		answer := answerA("198.51.100.1")
+		l.onDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == "10.2.0.5:53" {
+				return first(ctx, network, addr)
+			}
+			return dnsServer(t, func(q *dns.Msg) *dns.Msg {
+				second.Add(1)
+				if q.Question[0].Name == "bad.example." {
+					return new(dns.Msg).SetRcode(q, dns.RcodeRefused)
+				}
+				return answer(q)
+			})(ctx, network, addr)
+		})
+		req := wgRequest()
+		req.DNS = []netip.Addr{netip.MustParseAddr("10.2.0.5"), netip.MustParseAddr("10.2.0.6")}
+		l.connect(req)
+		l.tunnel().result <- upResult{info: upInfo()}
+		l.wantState(vpnapi.StateConnected)
+		conn := l.relayConn()
+		defer conn.Close()
+		for _, code := range []int32{dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeNotImplemented} {
+			rcode.Store(code)
+			if got := askRelay(t, conn, "a.example."); len(got.Answer) != 1 {
+				t.Errorf("rcode %d: answer = %v", code, got)
+			}
+		}
+		if got := askRelay(t, conn, "bad.example."); got.Rcode != dns.RcodeRefused {
+			t.Errorf("every server refused: answer = %v", got)
+		}
+		// NXDOMAIN is an answer.
+		second.Store(0)
+		rcode.Store(dns.RcodeNameError)
+		if got := askRelay(t, conn, "none.example."); got.Rcode != dns.RcodeNameError || second.Load() != 0 {
+			t.Errorf("answer = %v, the next server was asked %d times", got, second.Load())
+		}
+	})
+}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -104,7 +105,12 @@ func TestModelClientsThroughVPN(t *testing.T) {
 	} else if _, err := triage.Get("https://api.llm.example/v1"); err == nil {
 		t.Error("triage: connected")
 	}
-	expectVPN(t, vpn, "api.llm.example:443", publicIP+":443")
+	// The name can have another address when the connection is opened.
+	direct := &http.Client{Transport: s.modelTransport(guard, own)}
+	if _, err := direct.Get("https://rebound.example/v1"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Errorf("private address at the dial: %v, want the refusal of the guard", err)
+	}
+	expectVPN(t, vpn, publicIP+":443")
 	if local.Load() != 0 {
 		t.Error("switch on: the local DNS was asked")
 	}
@@ -131,6 +137,14 @@ func TestHTTPToolUsesVPN(t *testing.T) {
 	if got := s.chooseHTTPToolProxy(httpExec{UseRecordingProxy: true}); got.url != "" {
 		t.Errorf("proxy = %q, want none in place of the global proxy", got.url)
 	}
+	res, err := s.runHTTPTool(context.Background(), "t", json.RawMessage(`{"url":"http://own.example/","use_recording_proxy":true,"proxy":"http://proxy.example:3128"}`), nil, nil)
+	if err != nil || !res.IsError || strings.Contains(res.Flatten(), "invalid") {
+		t.Errorf("a tool with a proxy of its own: got %+v, %v", res, err)
+	}
+	vpn.Host("proxy.example", publicIP)
+	if _, err := newCustomToolProxyGuard(s, false).validateProxyURL(context.Background(), "http://proxy.example:3128"); err != nil {
+		t.Errorf("the proxy was not looked up through the VPN: %v", err)
+	}
 	if _, err := (&http.Client{Transport: routedToolTransport}).Get("http://target.example/"); err == nil {
 		t.Error("connected")
 	}
@@ -141,9 +155,41 @@ func TestHTTPToolUsesVPN(t *testing.T) {
 	if _, err := dialProxy(context.Background(), proxy); err == nil {
 		t.Error("proxy check: connected")
 	}
-	expectVPN(t, vpn, "target.example:80", publicIP+":443", "proxy.example:3128")
+	expectVPN(t, vpn, "own.example:80", "target.example:80", publicIP+":443", "proxy.example:3128")
 	if local.Load() != 0 {
 		t.Error("the local DNS was asked")
+	}
+}
+
+func TestWebSearchTestUsesTheTargetRoute(t *testing.T) {
+	t.Setenv(vpnapi.EnvToken, routetest.Token)
+	vpn := routetest.Start(t)
+	vpn.Host("api.deepseek.com", publicIP)
+	s := &Server{m: &Manager{webSearchBackend: "brave-free", braveKey: "fixture"}}
+
+	// The VPN connects while a test is under way directly.
+	prev := net.DefaultResolver
+	connect := sync.OnceFunc(func() { vpn.Use(false, false) }) // a late lookup must not repeat it
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		connect()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	start := time.Now()
+	resp := postJSON(t, s.testWebSearch, "/api/settings/web-search/test", map[string]any{})
+	net.DefaultResolver = prev // before LocalDNS, which puts back what it finds
+	if took := time.Since(start); resp["ok"] != false || took > 4*time.Second {
+		t.Errorf("got %v after %s, want the end of the test with the change", resp, took)
+	}
+
+	local := routetest.LocalDNS(t)
+	guard := newModelURLGuard(s)
+	guard.targetRoute = true
+	if _, err := guard.validateURL(context.Background(), "https://api.deepseek.com/anthropic", "endpoint"); err != nil {
+		t.Error(err)
+	}
+	if local.Load() != 0 {
+		t.Error("the local DNS was asked for the search endpoint")
 	}
 }
 

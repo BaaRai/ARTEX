@@ -66,25 +66,34 @@ func (l *link) serveDNS(ctx context.Context, conn net.Conn) {
 	}
 }
 
-// exchange asks the DNS servers of the VPN in turn.
+// exchange asks the DNS servers of the VPN in turn, until one can answer. If none
+// can, it returns the last refusal of a server, if there was one.
 func (l *link) exchange(ctx context.Context, query []byte) ([]byte, error) {
 	err := error(ErrBlocked)
+	var refusal []byte
 	for _, server := range l.dns {
 		if !l.carries(server) {
 			continue
 		}
 		var answer []byte
-		if answer, err = l.askUDP(ctx, server, query); err == nil && !dnsTruncated(answer) {
-			return answer, nil
+		answer, err = l.askUDP(ctx, server, query)
+		if err != nil || dnsTruncated(answer) {
+			answer, err = l.askTCP(ctx, server, query)
 		}
-		if answer, err = l.askTCP(ctx, server, query); err == nil {
-			return answer, nil
+		if err == nil {
+			if !dnsRefusal(answer) {
+				return answer, nil
+			}
+			refusal = answer
 		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	if errors.Is(err, ErrBlocked) {
+	switch {
+	case refusal != nil:
+		return refusal, nil
+	case errors.Is(err, ErrBlocked):
 		return nil, ErrBlocked
 	}
 	return nil, errDNSFailed
@@ -288,6 +297,16 @@ func dnsAnswers(query, answer []byte) bool {
 }
 
 func dnsTruncated(answer []byte) bool { return answer[2]&0x02 != 0 }
+
+// dnsRefusal reports whether the server could not or did not want to answer, so
+// that another one may know more.
+func dnsRefusal(answer []byte) bool {
+	switch answer[3] & 0x0f {
+	case dns.RcodeServerFailure, dns.RcodeNotImplemented, dns.RcodeRefused:
+		return true
+	}
+	return false
+}
 
 // dnsServerFailure is the answer SERVFAIL to query.
 func dnsServerFailure(query, question []byte) []byte {
