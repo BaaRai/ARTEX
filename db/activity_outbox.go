@@ -63,20 +63,8 @@ func (s *ExplorationStore) FlushActivityOutboxContext(ctx context.Context) (int,
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("activity outbox: no store")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM activity_outbox WHERE exploration_id=$1 ORDER BY id`, s.expID)
+	ids, err := queryListContext(ctx, s.db, scanInt64, `SELECT id FROM activity_outbox WHERE exploration_id=$1 ORDER BY id`, s.expID)
 	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	stored := 0

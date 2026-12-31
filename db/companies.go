@@ -298,25 +298,16 @@ ORDER BY c.name`)
 
 // GetScope returns all scope rules for a company.
 func (s *CompanyStore) GetScope(companyID int64) ([]ScopeRule, error) {
-	rows, err := s.db.Query(`
+	return queryList(s.db, func(rows *sql.Rows) (ScopeRule, error) {
+		var r ScopeRule
+		err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason)
+		return r, err
+	}, `
 SELECT id, company_id, kind,
        COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,'')
 FROM company_scope
 WHERE company_id = $1
 ORDER BY id`, companyID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]ScopeRule, 0)
-	for rows.Next() {
-		var r ScopeRule
-		if err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 // AddScope parses and inserts scope lines for a company, then reattributes assets.

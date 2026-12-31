@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -966,27 +967,10 @@ func (d *DB) CompleteTaskIfGoalsSettled(ctx context.Context, id int64) (bool, er
 	if err != nil {
 		return false, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT state FROM exploration_nodes
-		WHERE exploration_id=$1 AND kind=$2 ORDER BY id FOR UPDATE`, expID, KindGoal)
+	open, err := lockGoalsAnyOpen(ctx, tx, expID)
 	if err != nil {
 		return false, err
 	}
-	open := false
-	for rows.Next() {
-		var state string
-		if err := rows.Scan(&state); err != nil {
-			rows.Close()
-			return false, err
-		}
-		if state == "open" {
-			open = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return false, err
-	}
-	rows.Close()
 	if open {
 		return false, nil
 	}
@@ -1037,27 +1021,10 @@ func (d *DB) SettleTaskTerminal(ctx context.Context, id int64, met bool, endReas
 	}
 	status = "timeout"
 	if met {
-		rows, err := tx.QueryContext(ctx, `SELECT state FROM exploration_nodes
-			WHERE exploration_id=$1 AND kind=$2 ORDER BY id FOR UPDATE`, expID, KindGoal)
+		open, err := lockGoalsAnyOpen(ctx, tx, expID)
 		if err != nil {
 			return "", false, err
 		}
-		open := false
-		for rows.Next() {
-			var state string
-			if err := rows.Scan(&state); err != nil {
-				rows.Close()
-				return "", false, err
-			}
-			if state == "open" {
-				open = true
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return "", false, err
-		}
-		rows.Close()
 		if !open {
 			status = "done"
 		}
@@ -1074,6 +1041,15 @@ UPDATE tasks
 		return "", false, err
 	}
 	return status, true, nil
+}
+
+func lockGoalsAnyOpen(ctx context.Context, tx *sql.Tx, expID int64) (bool, error) {
+	states, err := queryListContext(ctx, tx, scanString, `SELECT state FROM exploration_nodes
+		WHERE exploration_id=$1 AND kind=$2 ORDER BY id FOR UPDATE`, expID, KindGoal)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(states, "open"), nil
 }
 
 // ClearRunEndReason drops the end_reason of a task that is running again (a

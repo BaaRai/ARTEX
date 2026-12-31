@@ -101,21 +101,10 @@ func scanNotificationChannel(sc interface{ Scan(...any) error }) (*NotificationC
 // ListNotificationChannels returns all channel instances, enabled ones first,
 // then by id. Sorting in SQL keeps the UI and the dispatcher on the same stable order.
 func (d *DB) ListNotificationChannels(ctx context.Context) ([]*NotificationChannel, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+notificationChannelCols+` FROM notification_channels
+	return queryListContext(ctx, d, func(rows *sql.Rows) (*NotificationChannel, error) {
+		return scanNotificationChannel(rows)
+	}, `SELECT `+notificationChannelCols+` FROM notification_channels
 ORDER BY enabled DESC, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*NotificationChannel{}
-	for rows.Next() {
-		c, err := scanNotificationChannel(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
 }
 
 // NotificationChannelByID fetches a single channel.
@@ -395,14 +384,7 @@ WHERE NOT fanned_out ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 // There are very few, so no pagination and no cache — a cache would introduce the
 // extra timing question of "when does a config change take effect".
 func listEnabledNotificationChannelsTx(ctx context.Context, tx *sql.Tx) ([]*NotificationChannel, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, name, kind, config, mode, filter, rate_per_min
-FROM notification_channels WHERE enabled ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*NotificationChannel{}
-	for rows.Next() {
+	return queryListContext(ctx, tx, func(rows *sql.Rows) (*NotificationChannel, error) {
 		var c NotificationChannel
 		if err := rows.Scan(&c.ID, &c.Name, &c.Kind, &c.Config, &c.Mode, &c.Filter, &c.RatePerMin); err != nil {
 			return nil, err
@@ -412,9 +394,9 @@ FROM notification_channels WHERE enabled ORDER BY id`)
 			return nil, err
 		}
 		c.Config = json.RawMessage(cfg)
-		out = append(out, &c)
-	}
-	return out, rows.Err()
+		return &c, nil
+	}, `SELECT id, name, kind, config, mode, filter, rate_per_min
+FROM notification_channels WHERE enabled ORDER BY id`)
 }
 
 // NotificationAssetNames resolves asset ids into short display names for push messages.
@@ -642,7 +624,7 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64, de
 	// Lock the candidate goals in ascending id order first, the same order
 	// CompleteTaskIfGoalsSettled locks goal rows, so a finding proving two
 	// goals cannot deadlock completion against this reopen.
-	rows, err := tx.QueryContext(ctx, `
+	candidateIDs, err := queryListContext(ctx, tx, scanInt64, `
 		SELECT g.id
 		FROM exploration_nodes g
 		WHERE g.id IN (
@@ -666,20 +648,6 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64, de
 	if err != nil {
 		return err
 	}
-	var candidateIDs []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		candidateIDs = append(candidateIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
 	if len(candidateIDs) == 0 {
 		return nil
 	}

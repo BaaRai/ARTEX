@@ -65,21 +65,12 @@ type ActiveFindingRetest struct {
 }
 
 func (d *DB) ListActiveFindingRetests(ctx context.Context) ([]ActiveFindingRetest, error) {
-	rows, err := d.QueryContext(ctx, `SELECT id, finding_id, conversation_id, status FROM finding_retests
-	WHERE status IN ('pending','running') AND conversation_id IS NOT NULL ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ActiveFindingRetest{}
-	for rows.Next() {
+	return queryListContext(ctx, d, func(rows *sql.Rows) (ActiveFindingRetest, error) {
 		var item ActiveFindingRetest
-		if err := rows.Scan(&item.ID, &item.FindingID, &item.ConversationID, &item.Status); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
+		err := rows.Scan(&item.ID, &item.FindingID, &item.ConversationID, &item.Status)
+		return item, err
+	}, `SELECT id, finding_id, conversation_id, status FROM finding_retests
+	WHERE status IN ('pending','running') AND conversation_id IS NOT NULL ORDER BY id`)
 }
 
 func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
@@ -181,20 +172,9 @@ func (r *FindingRetest) InitialMessage() string {
 }
 
 func (d *DB) ListFindingRetests(findingID int64) ([]*FindingRetest, error) {
-	rows, err := d.Query(`SELECT `+retestCols+` FROM finding_retests WHERE finding_id=$1 ORDER BY id DESC`, findingID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*FindingRetest{}
-	for rows.Next() {
-		r, err := scanRetest(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return queryList(d, func(rows *sql.Rows) (*FindingRetest, error) {
+		return scanRetest(rows)
+	}, `SELECT `+retestCols+` FROM finding_retests WHERE finding_id=$1 ORDER BY id DESC`, findingID)
 }
 
 func (d *DB) FindingRetestForConversation(ctx context.Context, conversationID int64) (*FindingRetest, error) {

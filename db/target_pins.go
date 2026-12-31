@@ -105,20 +105,9 @@ func queryTargetPinsContext(ctx context.Context, q interface {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*TargetPin{}
-	for rows.Next() {
-		p, err := scanTargetPin(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return queryListContext(ctx, q, func(rows *sql.Rows) (*TargetPin, error) {
+		return scanTargetPin(rows)
+	}, query, args...)
 }
 
 // ActiveTargetPins returns the active pins that may cover the target
@@ -808,23 +797,16 @@ type TargetExemptionChange struct {
 // ListTargetExemptionLog returns the most recent changes of the exemption
 // list, newest first.
 func (d *DB) ListTargetExemptionLog(limit int) ([]TargetExemptionChange, error) {
-	rows, err := d.Query(`SELECT id, changed_at, changed_by, before, after, digest
-FROM target_gate_exemption_log ORDER BY id DESC LIMIT $1`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TargetExemptionChange{}
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (TargetExemptionChange, error) {
 		var c TargetExemptionChange
 		var before, after []byte
 		if err := rows.Scan(&c.ID, &c.ChangedAt, &c.ChangedBy, &before, &after, &c.Digest); err != nil {
-			return nil, err
+			return c, err
 		}
 		c.Before, c.After = before, after
-		out = append(out, c)
-	}
-	return out, rows.Err()
+		return c, nil
+	}, `SELECT id, changed_at, changed_by, before, after, digest
+FROM target_gate_exemption_log ORDER BY id DESC LIMIT $1`, limit)
 }
 
 // seedTargetGateExemptions stores the initial exemption list once: the package

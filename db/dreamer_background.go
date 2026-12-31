@@ -152,7 +152,7 @@ AND ($3 IS NULL OR task_dreamer_state.revision=$3)`, taskID, enabled, expected)
 // or running (ordinary tasks keep created while active). ClaimDreamerPass
 // rechecks the same conditions under a row lock before charging an attempt.
 func (d *DB) DreamerDueTaskIDs(ctx context.Context) ([]int64, error) {
-	rows, err := d.QueryContext(ctx, `SELECT s.task_id FROM task_dreamer_state s JOIN tasks t ON t.id=s.task_id
+	return queryListContext(ctx, d, scanInt64, `SELECT s.task_id FROM task_dreamer_state s JOIN tasks t ON t.id=s.task_id
 WHERE s.enabled AND t.status IN ('created','running','done') AND NOT t.paused AND NOT t.queued
 AND t.deleted_at IS NULL AND t.archived_at IS NULL
 AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
@@ -162,19 +162,6 @@ AND EXISTS(SELECT 1 FROM activity a WHERE a.exploration_id=t.exploration_id
 AND `+DreamerEligibleActivitySQL("a")+`
 AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=t.id AND seen.activity_id=a.id))
 ORDER BY s.task_id`, DreamerDailyPassLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := make([]int64, 0)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // lockDreamerTask returns a transaction holding the eligible task, or nil

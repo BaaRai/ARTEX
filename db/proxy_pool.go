@@ -254,20 +254,9 @@ func sealProxyAddress(normalized string) (sealed, hash string, err error) {
 
 // ListProxyPool returns every entry, oldest first.
 func (d *DB) ListProxyPool() ([]ProxyPoolEntry, error) {
-	rows, err := d.Query(`SELECT ` + proxyPoolCols + ` FROM proxy_pool ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ProxyPoolEntry{}
-	for rows.Next() {
-		e, err := scanProxyPoolEntry(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return queryList(d, func(rows *sql.Rows) (ProxyPoolEntry, error) {
+		return scanProxyPoolEntry(rows)
+	}, `SELECT `+proxyPoolCols+` FROM proxy_pool ORDER BY id`)
 }
 
 // GetProxyPoolEntry returns one entry, sql.ErrNoRows when it does not exist.

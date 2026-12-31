@@ -181,20 +181,9 @@ func (d *DB) ListEnabledTriggers() ([]*AgentTrigger, error) {
 }
 
 func (d *DB) queryTriggers(q string, args ...any) ([]*AgentTrigger, error) {
-	rows, err := d.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*AgentTrigger{}
-	for rows.Next() {
-		t, err := scanTrigger(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	return queryList(d, func(rows *sql.Rows) (*AgentTrigger, error) {
+		return scanTrigger(rows)
+	}, q, args...)
 }
 
 // TouchTriggerFire records an interval trigger's fire time (now).

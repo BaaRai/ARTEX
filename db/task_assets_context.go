@@ -1,6 +1,9 @@
 package db
 
-import "strconv"
+import (
+	"database/sql"
+	"strconv"
+)
 
 // directTaskContextCTE is the current task plus exactly its explicitly related
 // source tasks. It is deliberately non-recursive.
@@ -248,7 +251,17 @@ target AS (
 // ListTaskScopeWithSources returns the current task's scope followed by the
 // scopes of its direct source tasks. TaskScope.TaskID preserves provenance.
 func (s *AssetStore) ListTaskScopeWithSources(taskID int64) ([]TaskScope, error) {
-	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`
+	return queryList(s.db, func(rows *sql.Rows) (TaskScope, error) {
+		var scope TaskScope
+		var companyID int64
+		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &scope.Domain, &scope.Net, &scope.Value, &scope.Port, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator); err != nil {
+			return scope, err
+		}
+		if companyID > 0 {
+			scope.CompanyID = &companyID
+		}
+		return scope, nil
+	}, `WITH `+directTaskContextCTE+`
 SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), COALESCE(ts.port,0), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
        COALESCE(ts.approved_by_operator,false)
@@ -256,23 +269,6 @@ FROM task_scope ts
 JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 LEFT JOIN companies c ON c.id=ts.company_id
 ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TaskScope{}
-	for rows.Next() {
-		var scope TaskScope
-		var companyID int64
-		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &scope.Domain, &scope.Net, &scope.Value, &scope.Port, &scope.Source, &scope.Reason, &scope.Expanded, &scope.ApprovedByOperator); err != nil {
-			return nil, err
-		}
-		if companyID > 0 {
-			scope.CompanyID = &companyID
-		}
-		out = append(out, scope)
-	}
-	return out, rows.Err()
 }
 
 // TaskCoverageWithSources computes one coverage view over the union of the

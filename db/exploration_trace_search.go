@@ -83,15 +83,10 @@ func (s traceScope) search(ctx context.Context, db contextQuerier, keyword strin
 	}
 	query := `SELECT a.id,a.node_id,COALESCE(a.worker,''),COALESCE(a.kind,''),COALESCE(a.tool,''),a.is_error,COALESCE(a.summary,'')` +
 		from + " AND " + traceSearchWhere("a.", detail, "$2") + fmt.Sprintf(" ORDER BY a.id LIMIT $%d", len(args)+1)
-	rows, err := db.QueryContext(ctx, query, append(args, limit-len(hits))...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	tail, err := queryListContext(ctx, db, scanTraceRow, query, append(args, limit-len(hits))...)
 	if len(hits) == 0 {
-		return scanTrace(rows)
+		return tail, err
 	}
-	tail, err := scanTrace(rows)
 	if err != nil {
 		return nil, err
 	}

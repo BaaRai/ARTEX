@@ -41,24 +41,15 @@ func (d *DB) DeviceCallerActive(ctx context.Context, userID int64, current strin
 // DeviceSessions uses an immutable ordering so a touch or sign-out between
 // pages cannot move the next device behind the cursor.
 func (d *DB) DeviceSessions(ctx context.Context, userID int64, current, after string, limit int) ([]DeviceSession, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+sessionRefSQL+` AS ref, s.id=$2,
+	return queryListContext(ctx, d, func(rows *sql.Rows) (DeviceSession, error) {
+		var item DeviceSession
+		err := rows.Scan(&item.Ref, &item.Current, &item.UserAgent, &item.CreatedAt, &item.LastSeenAt, &item.ExpiresAt)
+		return item, err
+	}, `SELECT `+sessionRefSQL+` AS ref, s.id=$2,
         s.user_agent, s.created_at, s.last_seen_at, s.expires_at
 FROM user_sessions s
 WHERE `+deviceSessionsWhere+` AND `+sessionRefSQL+`>$3
 ORDER BY ref LIMIT $4`, userID, current, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []DeviceSession{}
-	for rows.Next() {
-		var item DeviceSession
-		if err := rows.Scan(&item.Ref, &item.Current, &item.UserAgent, &item.CreatedAt, &item.LastSeenAt, &item.ExpiresAt); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
 }
 
 // RevokeOtherSession returns the internal ID solely for cache invalidation.

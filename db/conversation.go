@@ -22,31 +22,24 @@ type ConvTokenSummary struct {
 // ConversationTokenSummaries returns one row per conversation with its summed
 // result-row token usage (0 for conversations with no completed run yet).
 func (d *DB) ConversationTokenSummaries() ([]ConvTokenSummary, error) {
-	rows, err := d.Query(`
+	return queryList(d, func(rows *sql.Rows) (ConvTokenSummary, error) {
+		var s ConvTokenSummary
+		var pid sql.NullInt64
+		if err := rows.Scan(&pid, &s.CreatedAt, &s.InputTokens, &s.OutputTokens, &s.CacheReadTokens, &s.CacheWriteTokens); err != nil {
+			return s, err
+		}
+		if pid.Valid {
+			v := pid.Int64
+			s.LLMProfileID = &v
+		}
+		return s, nil
+	}, `
 SELECT c.llm_profile_id, c.created_at::text,
        COALESCE(sum(ca.input_tokens),0), COALESCE(sum(ca.output_tokens),0),
        COALESCE(sum(ca.cache_read_tokens),0), COALESCE(sum(ca.cache_write_tokens),0)
 FROM conversations c
 LEFT JOIN conversation_activities ca ON ca.conversation_id = c.id AND ca.kind = 'result'
 GROUP BY c.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ConvTokenSummary{}
-	for rows.Next() {
-		var s ConvTokenSummary
-		var pid sql.NullInt64
-		if err := rows.Scan(&pid, &s.CreatedAt, &s.InputTokens, &s.OutputTokens, &s.CacheReadTokens, &s.CacheWriteTokens); err != nil {
-			return nil, err
-		}
-		if pid.Valid {
-			v := pid.Int64
-			s.LLMProfileID = &v
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
 }
 
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
@@ -163,21 +156,11 @@ func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 
 // ListConversations returns all threads, most-recently-updated first.
 func (d *DB) ListConversations() ([]*Conversation, error) {
-	rows, err := d.Query(`SELECT ` + convCols + ` FROM conversations
-ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*Conversation{}
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (*Conversation, error) {
 		c, err := scanConv(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, &c)
-	}
-	return out, rows.Err()
+		return &c, err
+	}, `SELECT `+convCols+` FROM conversations
+ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC`)
 }
 
 // GetConversation returns one thread (nil, nil if absent).
@@ -289,23 +272,10 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id`, ids)
+	deleted, err := queryList(tx, scanInt64, `DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id`, ids)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	deleted := make([]int64, 0, len(ids))
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		deleted = append(deleted, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
 	if err := revokeConversationPins(tx, deleted); err != nil {
 		return nil, err
 	}
@@ -341,26 +311,22 @@ func (d *DB) ConvActivityList(convID, sinceID int64, limit int) ([]Activity, int
 		limit = 500
 	}
 	const cols = `id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens`
-	rows, err := d.Query(`SELECT `+cols+`
+	out, err := queryList(d, scanConvActivity, `SELECT `+cols+`
 FROM conversation_activities WHERE conversation_id=$1 AND id>$2 ORDER BY id LIMIT $3`, convID, sinceID, limit)
-	if err != nil {
-		return nil, sinceID, err
-	}
-	defer rows.Close()
-	out := []Activity{}
 	cursor := sinceID
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens); err != nil {
-			return nil, sinceID, err
-		}
+	for _, a := range out {
 		if a.ID > cursor {
 			cursor = a.ID
 		}
-		out = append(out, a)
 	}
-	return out, cursor, rows.Err()
+	return out, cursor, err
+}
+
+func scanConvActivity(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt,
+		&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens)
+	return a, err
 }
 
 // ConvActivityPage returns one page for reverse (newest-first) pagination: up to
@@ -374,24 +340,11 @@ func (d *DB) ConvActivityPage(convID, before int64, limit int) ([]Activity, bool
 	}
 	const cols = `id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens`
 	// fetch one extra row to detect whether older history remains before this window.
-	rows, err := d.Query(`SELECT `+cols+`
+	desc, err := queryList(d, scanConvActivity, `SELECT `+cols+`
 FROM conversation_activities
 WHERE conversation_id=$1 AND ($2 <= 0 OR id < $2)
 ORDER BY id DESC LIMIT $3`, convID, before, limit+1)
 	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-	desc := []Activity{}
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens); err != nil {
-			return nil, false, err
-		}
-		desc = append(desc, a)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
 	hasMore := len(desc) > limit
