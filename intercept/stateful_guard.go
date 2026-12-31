@@ -846,6 +846,29 @@ func httpieDataItem(tok string) bool {
 	return false
 }
 
+// httpieWordUnknown reports whether a word's value is only settled
+// when it runs, so HTTPie receives something the classifier cannot
+// read as fixed text: a parsed expansion, an env -S reference, a
+// decoded word carrying a live expansion (a brace-expanded $ITEM
+// keeps Literal set, with expands recording the live part), or the
+// remainder of a truncated brace expansion. A quoted spelling
+// ('$ITEM') carries none of these and stays literal.
+func httpieWordUnknown(w callWord) bool {
+	return !w.Literal || w.envExpands || w.expands || w.braceTruncated
+}
+
+// httpieLocalOnly reports whether an HTTPie invocation only builds
+// its request locally, reading the argv after brace expansion so a
+// group that builds --offline ({--offline,q==1}) counts the same as
+// the plain flag.
+func httpieLocalOnly(prog string, rest []callWord) bool {
+	if expanded, changed := expandBraceCallWords(rest); changed {
+		rest = expanded
+	}
+	mutating, localOnly := httpieArgsMutating(prog, rest)
+	return localOnly && !mutating
+}
+
 // httpieArgsMutating reports whether an HTTPie or xh invocation sends a
 // mutating request. The syntax is http [options] [METHOD] URL [items]: an
 // explicit mutating method mutates, and so do body items or --raw when the
@@ -859,7 +882,14 @@ func httpieDataItem(tok string) bool {
 // while HTTPie applies --no-offline after parsing all arguments, so
 // the reset wins there even when --offline comes later. The second
 // result reports a local-only mode, so the caller can skip the shallow
-// body-flag patterns (--form, --json) for it as well.
+// body-flag patterns (--form, --json) for it as well. A truncated
+// brace expansion marker stands for every omitted word, not one: an
+// option that consumes it as its value still leaves the words after
+// that value unenumerated, and a local-only mode is only proven when
+// the omitted suffix cannot hold a reset option. After -- the omitted
+// words are items and cannot reset anything; for xh a reset before a
+// later --offline does not cancel it either, while HTTPie applies
+// --no-offline wherever it sits.
 func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyMode bool) {
 	var positionals []callWord
 	hasBody := false
@@ -867,14 +897,43 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	noOffline := false
 	curlMode := false
 	curlLongMode := false
+	offlineAt, curlAt, curlLongAt := -1, -1, -1
+	var markerAt []int
+	markerConsumed := false
 	isXH := prog == "xh"
 	localOnly := func() bool {
 		return (offline && (isXH || !noOffline)) || curlMode || curlLongMode
 	}
+	provenLocalOnly := func() bool {
+		markerAfter := func(at int) bool {
+			for _, m := range markerAt {
+				if m > at {
+					return true
+				}
+			}
+			return false
+		}
+		if offline {
+			if isXH {
+				if !markerAfter(offlineAt) {
+					return true
+				}
+			} else if !noOffline && len(markerAt) == 0 {
+				return true
+			}
+		}
+		if curlMode && !markerAfter(curlAt) {
+			return true
+		}
+		return curlLongMode && !markerAfter(curlLongAt)
+	}
 	endOfOptions := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
-		if endOfOptions || !w.Literal || w.envExpands {
+		if w.braceTruncated && !endOfOptions {
+			markerAt = append(markerAt, i)
+		}
+		if endOfOptions || httpieWordUnknown(w) {
 			// A word built at run time still occupies a positional slot, so
 			// a literal item after it is not read as the method or URL.
 			positionals = append(positionals, w)
@@ -892,19 +951,26 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 			switch name {
 			case "offline":
 				offline = true
+				offlineAt = i
 			case "no-offline":
 				offline = false
 				noOffline = true
 			case "curl":
 				curlMode = true
+				curlAt = i
 			case "no-curl":
 				curlMode = false
 			case "curl-long":
 				curlLongMode = true
+				curlLongAt = i
 			case "no-curl-long":
 				curlLongMode = false
 			}
 			if httpieLongValueOptions[name] && !hasValue && i+1 < len(rest) {
+				if rest[i+1].braceTruncated {
+					markerAt = append(markerAt, i+1)
+					markerConsumed = true
+				}
 				i++
 			}
 		case len(tok) > 1 && tok[0] == '-':
@@ -916,6 +982,10 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 					continue
 				}
 				if j == len(tok)-1 && i+1 < len(rest) {
+					if rest[i+1].braceTruncated {
+						markerAt = append(markerAt, i+1)
+						markerConsumed = true
+					}
 					i++
 				}
 				break
@@ -925,20 +995,20 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 		}
 	}
 
-	if len(positionals) >= 2 && (!positionals[0].Literal || positionals[0].envExpands) && httpieURLLike(positionals[1]) {
+	if len(positionals) >= 2 && httpieWordUnknown(positionals[0]) && httpieURLLike(positionals[1]) {
 		// The URL comes second, so the expanded word before it is the
 		// method, and it may be a mutating one.
-		return !localOnly(), localOnly()
+		return !provenLocalOnly(), provenLocalOnly()
 	}
 
 	items := positionals
-	if len(positionals) >= 2 && positionals[0].Literal && !positionals[0].envExpands {
+	if len(positionals) >= 2 && !httpieWordUnknown(positionals[0]) {
 		if isMutatingHTTPMethod(positionals[0].Value) {
-			return true, localOnly()
+			return true, provenLocalOnly()
 		}
 		switch strings.ToUpper(strings.TrimSpace(positionals[0].Value)) {
 		case "GET", "HEAD", "OPTIONS", "TRACE":
-			return false, localOnly()
+			return false, provenLocalOnly()
 		}
 		if httpieMethodLike(positionals[0].Value) {
 			// A custom explicit method: the URL follows it, then the items.
@@ -951,14 +1021,21 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	} else if len(positionals) >= 1 {
 		items = positionals[1:]
 	}
-	if localOnly() {
+	if provenLocalOnly() {
 		return false, true
+	}
+	if markerConsumed || localOnly() {
+		// The marker was consumed as one option value, so the
+		// omitted words after that value may hold a body item,
+		// or the local-only mode above is unproven because the
+		// omitted suffix may reset it and then send a body.
+		return true, false
 	}
 	if hasBody {
 		return true, false
 	}
 	for _, item := range items {
-		if item.Literal && !item.envExpands {
+		if !httpieWordUnknown(item) {
 			if httpieDataItem(item.Value) {
 				return true, false
 			}
@@ -985,10 +1062,25 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 // quotes removed, because the shell removes them before HTTPie sees the
 // item: count:"$VALUE" is count:$VALUE and can still expand to the raw
 // JSON body item count:=3, while Authorization:"Bearer $TOKEN" keeps
-// its fixed header prefix.
+// its fixed header prefix. An unquoted expansion word-splits, so
+// Authorization:Bearer$TOKEN with a space in the token adds a
+// further item the header prefix does not fix, and that item can be
+// a body field: no prefix exempts a splitting word. A quoted $@
+// or ${a[@]} splits the same way, one word per positional
+// parameter or element. A quoted scalar expansion and a quoted $*
+// stay one word behind their prefix, and a glob match keeps the
+// prefix too, so both stay exempt.
 func httpieExpandedItemClearlyNonBody(item callWord) bool {
+	if item.splits || (item.word != nil && syntaxWordSplits(item.word.Parts)) {
+		return false
+	}
+	if item.braceTruncated {
+		// The remainder of a truncated brace expansion may
+		// hold a body item; no prefix fixes its kind.
+		return false
+	}
 	tok := item.Value
-	if !item.envExpands {
+	if !item.envExpands && !item.expands {
 		if item.word == nil {
 			return false
 		}
@@ -1459,6 +1551,19 @@ func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []b
 // programs; script interpreters are checked for mutating HTTP API calls and
 // embedded HTTP client invocations inside script payload arguments only.
 func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
+	return commandMatchesMutatingHTTPTexts(prog, rest, shallow, shallow, shallow, stmt, depth, budget)
+}
+
+// commandMatchesMutatingHTTPTexts is commandMatchesMutatingHTTP with
+// the three texts its checks read kept apart. shallow is the effective
+// command text for the script and exec-wrapper branches. flagText is
+// built from the unwrapped client's own words, so a wrapper option
+// value that merely looks like a client flag (the loader's
+// --argv0 --data=foo) is not read as one. rawText is the whole
+// statement, which the method-override and raw-request-line checks
+// still read: neither is a client flag, and both mutate whatever
+// program carries them.
+func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flagText, rawText string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	p := strings.ToLower(strings.TrimSpace(prog))
 	if p == "" {
 		return textMatchesMutatingHTTP(shallow)
@@ -1469,11 +1574,11 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	// rendering that keeps command substitutions as an unknown-value
 	// placeholder: the shallow rendering removes them, which would
 	// leave an empty, read-only-looking override value behind.
-	overrideText := shallow
+	overrideText := rawText
 	if stmt != nil {
 		overrideText = renderStmtSubst(stmt, substPlaceholder)
 	}
-	if methodOverrideMutating(overrideText) || mutatingRawRequestLineRe.MatchString(shallow) {
+	if methodOverrideMutating(overrideText) || mutatingRawRequestLineRe.MatchString(rawText) {
 		return true
 	}
 	// libwww-perl's POST/PUT/DELETE programs send a mutating method by name, and
@@ -1482,6 +1587,16 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		return true
 	}
 	if httpClientProgs[p] {
+		// A brace group builds its words before the client runs:
+		// {-d,x=1} arrives as -d and x=1, {{a},-d=1} as {a} and
+		// -d=1. Expand it in the argv the checks read, and in a
+		// rendering of that argv for the flag patterns, so each
+		// expanded word is seen as the word it is. A group bash
+		// does not expand ({a},-d=1, {}) stays one literal word.
+		if expanded, changed := expandBraceCallWords(rest); changed {
+			rest = expanded
+			flagText += "\n" + renderReadingText(p, rest)
+		}
 		if httpieClientProgs[p] {
 			if mutating, localOnly := httpieArgsMutating(p, rest); mutating {
 				return true
@@ -1493,22 +1608,29 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 				return false
 			}
 		}
-		if mutatingMethodFlagRe.MatchString(shallow) ||
-			mutatingLongBodyFlagRe.MatchString(shallow) ||
-			httpieMutatingRe.MatchString(shallow) {
+		// A truncated brace expansion leaves the rest of the argv
+		// unenumerated: the retained prefix is not a complete
+		// read-only argv, because the remainder may hold the body
+		// flag or body item.
+		if braceTruncatedMutating(p, rest) {
 			return true
 		}
-		if dashDBodyClients[p] && mutatingDashDBodyRe.MatchString(shallow) {
+		if mutatingMethodFlagRe.MatchString(flagText) ||
+			mutatingLongBodyFlagRe.MatchString(flagText) ||
+			httpieMutatingRe.MatchString(flagText) {
 			return true
 		}
-		if dashFBodyClients[p] && mutatingDashFBodyRe.MatchString(shallow) {
+		if dashDBodyClients[p] && mutatingDashDBodyRe.MatchString(flagText) {
+			return true
+		}
+		if dashFBodyClients[p] && mutatingDashFBodyRe.MatchString(flagText) {
 			return true
 		}
 		// Attached values (-dfoo=1) and clustered body flags (-sd) are curl
 		// syntax; only apply them when the parsed program is curl or its
 		// wrapper, not when the word curl merely appears in another
 		// client's arguments.
-		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(shallow) {
+		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(flagText) {
 			return true
 		}
 		// A config file, an abbreviated long option and a curl --expand-
@@ -1560,9 +1682,13 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 // leave the mutation with no host to baseline. Hosts the statement
 // text already names are collected from its segment as before.
 func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool) {
+	rawText := shallow
 	if r.text != "" {
-		// A launcher supplied this command: its own option values
-		// in the statement text are not the child's flags.
+		// A wrapper or launcher supplied this command: its own
+		// option values in the statement text are not the
+		// child's flags, so the flag checks read the rendered
+		// reading. The override and raw-request checks keep
+		// the whole statement.
 		shallow = r.text
 	}
 	if r.prog == "adb" {
@@ -1631,7 +1757,7 @@ func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, dept
 		hosts, mutating, _ := execWrapperHTTPAction(shallow, budget)
 		return hosts, mutating
 	}
-	return nil, commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget)
+	return nil, commandMatchesMutatingHTTPTexts(r.prog, r.rest, shallow, shallow, rawText, stmt, depth, budget)
 }
 
 // argvBodyOptionMutating reports whether the argv of an HTTP client
@@ -1823,11 +1949,33 @@ func tableBodyOptionMutating(opts commandOptionSet, bodyShorts string, rest []ca
 func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
-		if r.text != "" {
-			text = r.text
-		}
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth, budget)
+		// The flag checks read the unwrapped client's own words,
+		// joined without quoting: a wrapper option value in the
+		// group text is not a client flag, while a concatenated
+		// fragment ("curl " + "-X POST ") still spells its flags
+		// out across the join. The override and raw-request
+		// checks keep the whole group text.
+		flagText := joinClientFlagWords(r.prog, r.rest)
+		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
 	})
+}
+
+// joinClientFlagWords renders a script-found client's argv for the
+// flag patterns: the program and its words joined with spaces, each
+// word as written. A word built at run time contributes its fixed
+// literal prefix, so an attached option (--data="$BODY" in shell
+// text, a fragment here) keeps the option the patterns look for.
+func joinClientFlagWords(prog string, rest []callWord) string {
+	parts := make([]string, 0, len(rest)+1)
+	parts = append(parts, prog)
+	for _, w := range rest {
+		v := w.Value
+		if !w.Literal {
+			v = wordPrefix(w)
+		}
+		parts = append(parts, v)
+	}
+	return strings.Join(parts, " ")
 }
 
 func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []string {
@@ -2095,7 +2243,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		if first == "" {
 			continue
 		}
-		firstTok := strings.ToLower(path.Base(first))
+		firstTok := canonicalWrapperProg(strings.ToLower(path.Base(first)))
 		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) {
 			continue
 		}
@@ -2855,10 +3003,11 @@ type wrappedCommand struct {
 	// and the payload was left unclassified.
 	runnerShell bool
 	// text is the reading rendered as a command line, set when a
-	// launcher supplied the command: the statement text still holds
-	// the launcher's own options, whose values (a setenv note, a
-	// session name) are not the child's flags, so flag checks read
-	// this instead. Host attribution keeps the statement text.
+	// wrapper or launcher supplied the command: the statement text
+	// still holds their own options, whose values (a setenv note, a
+	// session name, the loader's --argv0 value) are not the child's
+	// flags, so flag checks read this instead. Host attribution
+	// keeps the statement text.
 	text string
 	// progExpands reports that the program word holds a live
 	// expansion, as opposed to quoted text that merely spells one.
@@ -2934,6 +3083,33 @@ func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete boo
 	return readings, incomplete
 }
 
+// braceTruncatedCount counts the truncated-expansion markers in words.
+func braceTruncatedCount(words []callWord) int {
+	n := 0
+	for _, w := range words {
+		if w.braceTruncated {
+			n++
+		}
+	}
+	return n
+}
+
+// braceTruncatedDropped reports whether a step that turned before
+// into the after readings consumed a truncation marker along the
+// way, as an option operand or as the command text itself. The
+// omitted words the marker stands for were never read, so no
+// reading built from the visible suffix is complete. A marker
+// that survives into a reading is not dropped: that reading's
+// own checks judge it, so an explicit read-only method or a
+// proven offline mode behind a launcher keeps its verdict.
+func braceTruncatedDropped(before []callWord, after ...[]callWord) bool {
+	kept := 0
+	for _, words := range after {
+		kept += braceTruncatedCount(words)
+	}
+	return braceTruncatedCount(before) > kept
+}
+
 // unwrapWrapperWords returns the first reading of words, and the command lines
 // the other readings start from. truncated reports that more were left out.
 func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queuedReading, truncated bool) {
@@ -2955,11 +3131,39 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		cmd.wrappers = prefix
 		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
 		cmd.progExpands = len(words) > 0 && (words[0].expands || words[0].envExpands)
-		if launcher {
+		if launcher || len(prefix) > 0 {
 			cmd.text = renderReadingText(cmd.prog, cmd.rest)
 		}
 	}()
 	for len(words) > 0 {
+		if words[0].braceTruncated {
+			// The program itself is among the omitted words,
+			// so no reading of the retained suffix is complete.
+			return wrappedCommand{rest: words}, others, true
+		}
+		if words[0].word != nil {
+			// A brace group in command position expands before
+			// the program runs: {curl,-d} URL runs curl with
+			// -d, {echo,curl} -d URL only prints. Expand it
+			// when the first word it produces is fixed text,
+			// so the reading names the program that runs and
+			// a truncated remainder stays marked in the rest.
+			// A first word built at run time ({$CMD,curl},
+			// {P*,curl}) keeps the unknown-program reading.
+			// A group of implicit empty alternatives only
+			// ({,}) produces no word, so the next word is
+			// the program.
+			if expanded, ok, braceTruncated := braceExpandedWords(words[0].word); ok {
+				if len(expanded) == 0 {
+					words = slices.Concat(appendBraceWords(nil, expanded, braceTruncated), words[1:])
+					continue
+				}
+				if expanded[0].Value != "" && !expanded[0].expands {
+					words = slices.Concat(appendBraceWords(nil, expanded, braceTruncated), words[1:])
+					continue
+				}
+			}
+		}
 		if !words[0].Literal {
 			if words[0].word != nil && len(words[0].word.Parts) == 1 {
 				if lit, ok := words[0].word.Parts[0].(*syntax.Lit); ok && path.Base(lit.Value) == "[" {
@@ -2972,18 +3176,30 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			}
 			return wrappedCommand{prog: base, rest: words[1:]}, others, truncated
 		}
-		prog := path.Base(words[0].Value)
+		prog := canonicalWrapperProg(path.Base(words[0].Value))
 		rest := words[1:]
 		if next, more, ok := runnerCommandReadings(prog, rest); ok {
 			// The runner takes its command as text, or watch joins its
 			// arguments into one, so the reading is the shell command
 			// line it runs, in the shape the sh -c handling expects.
-			truncated = truncated || more
+			// A truncation marker the runner consumed as an option
+			// operand or as the command text itself leaves the
+			// omitted words unread, so the visible suffix is not a
+			// complete reading.
+			truncated = truncated || more || braceTruncatedDropped(rest, next...)
 			words = next[0]
 			for _, other := range next[1:] {
 				others = append(others, queuedReading{words: other})
 			}
 			continue
+		} else if braceTruncatedCount(rest) > 0 {
+			switch prog {
+			case "su", "runuser", "script", "sg", "watch":
+				// No fixed command was read, and the omitted
+				// words may hold the command option and its
+				// payload.
+				truncated = true
+			}
 		}
 		if next, ok := launcherCommandReadings(prog, rest); ok {
 			// tmux and bwrap run a command of their own shape:
@@ -2991,7 +3207,19 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			// sequence contributes one reading per subcommand.
 			// The launcher's own words leave the prefix, except
 			// its environment assignments, which the child
-			// reads and host filtering must see by name.
+			// reads and host filtering must see by name. A
+			// truncation marker consumed as a launcher option
+			// operand (bwrap --chdir, a tmux session name)
+			// leaves the omitted words, which hold the rest
+			// of the options and the real child, unread: the
+			// visible suffix is not a complete reading. A
+			// marker that survives into a reading is that
+			// child's to judge.
+			var readings [][]callWord
+			for _, reading := range next {
+				readings = append(readings, reading.words, reading.env)
+			}
+			truncated = truncated || braceTruncatedDropped(rest, readings...)
 			launcher = true
 			prefix = append(prefix, next[0].env...)
 			words = next[0].words
@@ -3008,8 +3236,24 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			}
 			continue
 		}
+		if (prog == "bwrap" || prog == "tmux") && braceTruncatedCount(rest) > 0 {
+			// No fixed command was read, and the omitted words
+			// may hold the rest of the launcher options and
+			// the command it runs.
+			truncated = true
+		}
 		if !isCommandWrapperName(prog) {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
+		}
+		// A brace group in the wrapper's arguments expands
+		// before the wrapper runs: sudo {-u,root,curl} passes
+		// -u, root and curl, so the expanded words are wrapper
+		// options and the wrapped command. Selecting the group
+		// itself as the command candidate would expand it only
+		// after stripping and read -u as the program.
+		if expanded, changed := expandBraceCallWords(rest); changed {
+			rest = expanded
+			words = slices.Concat(words[:1], expanded)
 		}
 		switch prog {
 		case "time":
@@ -3033,12 +3277,26 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			continue
 		case "env":
 			if split, ok := envSplitStringWords(rest); ok {
+				// A marker consumed as the split string
+				// itself leaves the command it held among
+				// the omitted words.
+				truncated = truncated || braceTruncatedDropped(rest, split)
 				words = split
 				continue
 			}
 		}
 		candidates, more := wrappedCandidates(prog, rest)
 		truncated = truncated || more
+		for _, candidate := range candidates {
+			// Stripping that consumes the truncation marker
+			// as an option value leaves the wrapped command
+			// itself among the omitted words, so the reading
+			// is incomplete even when a candidate remains.
+			if len(candidate) <= len(rest) && slices.ContainsFunc(rest[:len(rest)-len(candidate)], func(w callWord) bool { return w.braceTruncated }) {
+				truncated = true
+				break
+			}
+		}
 		if len(candidates) == 0 {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
@@ -3349,21 +3607,48 @@ func sgCommandPayload(args []callWord) (string, bool) {
 // checks: the program and its arguments, each quoted when it holds
 // anything a shell would split or expand, so a payload word with spaces
 // stays one word and a flag spelled inside a value stays a value. A
-// word built at run time renders as its fixed literal prefix, so an
-// attached option (-d"$BODY", --data="$BODY") keeps the option the
-// flag checks look for instead of collapsing to an empty word; the
-// expanded remainder is not fixed text and stays out.
+// word built at run time keeps an expansion marker (see
+// renderReadingWord), so a value only the shell knows, such as the
+// method in a wrapped find or parallel child (curl -X "$METHOD"),
+// still reads as unknown when the rendered child is classified,
+// instead of as the literal text the quoting would make of it.
 func renderReadingText(prog string, rest []callWord) string {
 	parts := make([]string, 0, len(rest)+1)
 	parts = append(parts, shellQuoteReadingWord(prog))
 	for _, w := range rest {
-		v := w.Value
-		if !w.Literal {
-			v = wordPrefix(w)
-		}
-		parts = append(parts, shellQuoteReadingWord(v))
+		parts = append(parts, renderReadingWord(w, httpieClientProgs[strings.ToLower(wrapperProgramBase(prog))]))
 	}
 	return strings.Join(parts, " ")
+}
+
+// renderReadingWord renders one argument of a reading. A fixed word
+// is quoted as written, so quoted text that merely spells an
+// expansion ('$METHOD', 'P*') stays literal. A word with a live
+// expansion, or one the parser left non-literal, renders as its
+// fixed text (the whole decoded word, or the literal prefix of a
+// parsed word, which keeps an attached option such as -d"$BODY" or
+// --data="$BODY" visible to the flag checks) followed by an opaque
+// expansion in the same word. The placeholder carries the unknown
+// remainder without spelling the original expansion back into a
+// command line the classifier reparses, and it keeps the word one
+// argument, so a flag inside a value stays a value. The exception is
+// an HTTPie word whose expansion reaches the program as several
+// words (unquoted, or a quoted $@ or ${a[@]}): its placeholder
+// stays unquoted, so the reparsed child keeps the split
+// and the fixed query or header prefix does not exempt the extra
+// items the split can add.
+func renderReadingWord(w callWord, httpie bool) string {
+	if w.Literal && !w.expands && !w.envExpands {
+		return shellQuoteReadingWord(w.Value)
+	}
+	v := w.Value
+	if !w.Literal {
+		v = wordPrefix(w)
+	}
+	if httpie && (w.splits || (w.word != nil && syntaxWordSplits(w.word.Parts))) {
+		return shellQuoteReadingWord(v) + `$__opaque`
+	}
+	return shellQuoteReadingWord(v) + `"$__opaque"`
 }
 
 func shellQuoteReadingWord(v string) string {
@@ -3897,15 +4182,17 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				continue
 			}
 			if adbRemoteHTTPClients[prog] {
-				if httpieClientProgs[strings.ToLower(prog)] {
-					if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
-						continue
-					}
+				if httpieClientProgs[strings.ToLower(prog)] && httpieLocalOnly(strings.ToLower(prog), rest) {
+					continue
 				}
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
 				extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
-				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth, budget) {
+				flagText := rendered
+				if r.text != "" {
+					flagText = r.text
+				}
+				if commandMatchesMutatingHTTPTexts(prog, rest, rendered, flagText, rendered, stmt, depth, budget) {
 					mutating = true
 				}
 			}
@@ -4539,10 +4826,11 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 
 		shallow := renderStmtShallow(stmt)
-		// Flag checks read the selected reading when a launcher
-		// supplied it: launcher option values in the statement text
-		// are not the child's flags. The statement text stays the
-		// host segment below.
+		// Flag checks read the selected reading when a wrapper or
+		// launcher supplied it: their option values in the
+		// statement text are not the child's flags. The statement
+		// text stays the host segment below, and the override and
+		// raw-request checks still read it whole.
 		mutationText := shallow
 		if readings[0].text != "" {
 			mutationText = readings[0].text
@@ -4577,7 +4865,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		// Bash call; that assignment is filtered by its uses below.
 		if (strings.EqualFold(prog, "sqlmap") || strings.EqualFold(prog, "sqlmap.py")) &&
 			sqlmapDirectMode(rest) &&
-			!commandMatchesMutatingHTTP(prog, rest, mutationText, stmt, depth, budget) {
+			!commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, shallow, stmt, depth, budget) {
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true
@@ -4588,12 +4876,10 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		// completing it is not evidence of an HTTP read and records no
 		// baseline. An explicit mutating method keeps its result and
 		// is not skipped.
-		if httpieClientProgs[strings.ToLower(prog)] {
-			if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
-				skippedNonHTTP = true
-				addUses(refs, true, -1)
-				return true
-			}
+		if httpieClientProgs[strings.ToLower(prog)] && httpieLocalOnly(strings.ToLower(prog), rest) {
+			skippedNonHTTP = true
+			addUses(refs, true, -1)
+			return true
 		}
 		if isAssignmentBuiltin(words) {
 			addAssignmentSegments(call, words, stmt)
@@ -4603,7 +4889,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
 		}
-		if commandMatchesMutatingHTTP(prog, rest, mutationText, stmt, depth, budget) {
+		if commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, shallow, stmt, depth, budget) {
 			mutating = true
 		}
 		return true

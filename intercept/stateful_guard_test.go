@@ -1238,10 +1238,12 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 			noBaseline: true,
 		},
 		{
-			// A query or header item stays read-only when only its value
-			// comes from an expansion: the separator is already fixed.
-			name:      "httpie_query_item_expanded_value",
-			command:   `http -F https://target.lab.local/api q==$QUERY`,
+			// A query or header item stays read-only when only its
+			// quoted value comes from an expansion: the separator is
+			// already fixed and the value stays one word. The
+			// unquoted form word-splits, so it is mutating below.
+			name:      "httpie_query_item_quoted_expanded_value",
+			command:   `http -F https://target.lab.local/api q=="$QUERY"`,
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
@@ -1348,6 +1350,12 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		{"httpie_implicit_post_expanded_file_item", `http https://target.lab.local/upload avatar@$FILE`},
 		{"httpie_implicit_post_expanded_item", `http -F https://target.lab.local/api $ITEM`},
 		{"xh_implicit_post_expanded_value", `xh https://target.lab.local/api name=$VALUE`},
+		// An unquoted expansion behind a fixed query or header
+		// prefix still word-splits: QUERY or TOKEN holding a
+		// space adds a further item the prefix does not fix,
+		// and that item can be a body field inferring a POST.
+		{"httpie_query_item_unquoted_expanded_value", `http -F https://target.lab.local/api q==$QUERY`},
+		{"httpie_header_item_unquoted_expanded_value", `http https://target.lab.local/api Authorization:Bearer$TOKEN`},
 		// Local-only modes keep the explicit method result.
 		{"httpie_offline_explicit_post", `http --offline POST https://target.lab.local/api name=test`},
 		{"xh_curl_explicit_post", `xh --curl POST https://target.lab.local/api name=test`},
