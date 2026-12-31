@@ -265,6 +265,9 @@ func (c Config) CachePolicy() (llmpolicy.Policy, error) {
 	if format == FormatBedrockGateway {
 		format = llm.FormatAnthropic
 	}
+	if format == FormatClaudeCodeCLI { // no HTTP request to put a header or key on
+		format, c.Options, c.SessionHeaderKey = llm.FormatAnthropic, llmpolicy.Options{}, ""
+	}
 	effective := affinityBaseURL(format, base)
 	options := c.Options
 	if options == (llmpolicy.Options{}) {

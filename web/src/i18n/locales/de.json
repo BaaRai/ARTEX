@@ -1626,6 +1626,7 @@
   "Oldest backlog": "Ältester Backlog",
   "Oldest first": "Älteste zuerst",
   "Ollama (local, no key needed)": "Ollama (lokal, kein Schlüssel erforderlich)",
+  "Uses the Claude Code CLI installed and logged in on the ARTEX server. ARTEX stores no key for it.": "Verwendet die auf dem ARTEX-Server installierte und angemeldete Claude Code CLI. ARTEX speichert dafür keinen Schlüssel.",
   "On": "Ein",
   "On · increases token consumption": "Ein · erhöht den Token-Verbrauch",
   "On · recording traffic and injecting proxy": "Ein · zeichnet Datenverkehr auf und injiziert Proxy",
