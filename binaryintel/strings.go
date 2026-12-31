@@ -1235,32 +1235,23 @@ func scanGapSpans(text []byte, gapStart, gapEnd int, more bool, cut int, carrySe
 	if gapStart >= gapEnd {
 		return gapStart
 	}
-	for p := gapStart; p < gapEnd; {
-		loc := authHeaderValRe.FindSubmatchIndex(text[p:gapEnd])
-		if loc == nil {
-			break
+	scanValues := func(re *regexp.Regexp, kind redactKind) {
+		for p := gapStart; p < gapEnd; {
+			loc := re.FindSubmatchIndex(text[p:gapEnd])
+			if loc == nil {
+				break
+			}
+			valStart, valEnd := p+loc[2], p+loc[3]
+			*spans = append(*spans, textSpan{valStart, valEnd})
+			if more && !*carrySet && p+loc[0] < cut && valEnd >= cut {
+				*next = redactState{kind: kind, start: max(0, valStart-cut)}
+				*carrySet = true
+			}
+			p = valEnd
 		}
-		valStart, valEnd := p+loc[2], p+loc[3]
-		*spans = append(*spans, textSpan{valStart, valEnd})
-		if more && !*carrySet && p+loc[0] < cut && valEnd >= cut {
-			*next = redactState{kind: redactAuthToken, start: max(0, valStart-cut)}
-			*carrySet = true
-		}
-		p = valEnd
 	}
-	for p := gapStart; p < gapEnd; {
-		loc := querySignatureRe.FindSubmatchIndex(text[p:gapEnd])
-		if loc == nil {
-			break
-		}
-		valStart, valEnd := p+loc[2], p+loc[3]
-		*spans = append(*spans, textSpan{valStart, valEnd})
-		if more && !*carrySet && p+loc[0] < cut && valEnd >= cut {
-			*next = redactState{kind: redactQuerySig, start: max(0, valStart-cut)}
-			*carrySet = true
-		}
-		p = valEnd
-	}
+	scanValues(authHeaderValRe, redactAuthToken)
+	scanValues(querySignatureRe, redactQuerySig)
 	consumed := gapEnd
 	for p := gapStart; p < gapEnd; {
 		loc := amzSignatureRe.FindSubmatchIndex(text[p:gapEnd])

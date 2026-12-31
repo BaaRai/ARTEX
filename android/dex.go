@@ -1030,26 +1030,34 @@ func (st *codeAnchorScan) result() *CodeAnchors {
 			CallersTruncated:    a.truncated,
 			StringArgsTruncated: a.argsCut,
 		}
-		for v, n := range a.args {
-			anchor.StringArgs = append(anchor.StringArgs, StringCount{Value: v, Count: n})
-		}
-		sort.Slice(anchor.StringArgs, func(x, y int) bool {
-			if anchor.StringArgs[x].Count != anchor.StringArgs[y].Count {
-				return anchor.StringArgs[x].Count > anchor.StringArgs[y].Count
-			}
-			return anchor.StringArgs[x].Value < anchor.StringArgs[y].Value
-		})
-		if len(anchor.StringArgs) > maxAnchorStringArgs {
-			anchor.StringArgs = anchor.StringArgs[:maxAnchorStringArgs]
-			anchor.StringArgsTruncated = true
-		}
+		anchor.setStringArgs(a.args)
 		res.Anchors = append(res.Anchors, anchor)
 	}
-	sort.Slice(res.Anchors, func(x, y int) bool {
-		if res.Anchors[x].RiskArea != res.Anchors[y].RiskArea {
-			return res.Anchors[x].RiskArea < res.Anchors[y].RiskArea
-		}
-		return res.Anchors[x].API < res.Anchors[y].API
-	})
+	sortCodeAnchors(res.Anchors)
 	return &res
+}
+
+func (a *CodeAnchor) setStringArgs(args map[string]int) {
+	for v, n := range args {
+		a.StringArgs = append(a.StringArgs, StringCount{Value: v, Count: n})
+	}
+	sort.Slice(a.StringArgs, func(x, y int) bool {
+		if a.StringArgs[x].Count != a.StringArgs[y].Count {
+			return a.StringArgs[x].Count > a.StringArgs[y].Count
+		}
+		return a.StringArgs[x].Value < a.StringArgs[y].Value
+	})
+	if len(a.StringArgs) > maxAnchorStringArgs {
+		a.StringArgs = a.StringArgs[:maxAnchorStringArgs]
+		a.StringArgsTruncated = true
+	}
+}
+
+func sortCodeAnchors(list []CodeAnchor) {
+	sort.Slice(list, func(x, y int) bool {
+		if list[x].RiskArea != list[y].RiskArea {
+			return list[x].RiskArea < list[y].RiskArea
+		}
+		return list[x].API < list[y].API
+	})
 }

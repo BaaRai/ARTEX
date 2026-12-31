@@ -4289,37 +4289,16 @@ func shellSingleQuote(s string) string {
 // shellSingleQuote while expanding only known {{ARTEX_POC_*}} parameter tokens
 // as "${VAR:?set VAR}".
 func shellQuoteWithPlaceholders(s string, knownParams map[string]bool) string {
-	s = strings.ReplaceAll(s, "\x00", "")
-	locs := rePlaceholderTok.FindAllStringSubmatchIndex(s, -1)
-	if len(locs) == 0 {
-		return shellSingleQuote(s)
-	}
-	var b strings.Builder
-	pos := 0
-	for _, loc := range locs {
-		if loc[0] > pos {
-			b.WriteString(shellSingleQuote(s[pos:loc[0]]))
-		}
-		varName := s[loc[2]:loc[3]]
-		if knownParams[varName] && isValidParamEnvName(varName) {
-			fmt.Fprintf(&b, `"${%s:?set %s}"`, varName, varName)
-		} else {
-			b.WriteString(shellSingleQuote(s[loc[0]:loc[1]]))
-		}
-		pos = loc[1]
-	}
-	if pos < len(s) {
-		b.WriteString(shellSingleQuote(s[pos:]))
-	}
-	if b.Len() == 0 {
-		return "''"
-	}
-	return b.String()
+	return shellQuotePlaceholders(s, knownParams, `"${%s:?set %s}"`)
 }
 
 // shellQuotePathWithPlaceholders quotes a URL path+query with shellSingleQuote
 // while encoding any known {{ARTEX_POC_*}} placeholder via artex_urlencode.
 func shellQuotePathWithPlaceholders(s string, knownParams map[string]bool) string {
+	return shellQuotePlaceholders(s, knownParams, `"$(_ARTEX_V="${%s:?set %s}" artex_urlencode)"`)
+}
+
+func shellQuotePlaceholders(s string, knownParams map[string]bool, expansionFormat string) string {
 	s = strings.ReplaceAll(s, "\x00", "")
 	locs := rePlaceholderTok.FindAllStringSubmatchIndex(s, -1)
 	if len(locs) == 0 {
@@ -4333,7 +4312,7 @@ func shellQuotePathWithPlaceholders(s string, knownParams map[string]bool) strin
 		}
 		varName := s[loc[2]:loc[3]]
 		if knownParams[varName] && isValidParamEnvName(varName) {
-			fmt.Fprintf(&b, `"$(_ARTEX_V="${%s:?set %s}" artex_urlencode)"`, varName, varName)
+			fmt.Fprintf(&b, expansionFormat, varName, varName)
 		} else {
 			b.WriteString(shellSingleQuote(s[loc[0]:loc[1]]))
 		}
