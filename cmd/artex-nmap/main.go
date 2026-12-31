@@ -164,8 +164,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		}
 	}
 	if opts.xmlPath == "-" {
+		byTarget := resultsByTarget(results)
 		for _, t := range opts.targets {
-			_, _ = io.WriteString(stderr, unscannedNote(opts.cutOff, t, results))
+			_, _ = io.WriteString(stderr, unscannedNote(opts.cutOff, t, byTarget[t]))
 		}
 	}
 	if !reachedProxy {
@@ -607,12 +608,23 @@ func serviceName(services map[int]string, port int) string {
 	return "unknown"
 }
 
-// unscannedNote names the ports of target that were cut off when the run ended,
-// as a -p list for the next run. It is "" when every port was probed.
+// resultsByTarget groups the run's results once so rendering and the cut-off
+// notes do not rescan the whole result set per target.
+func resultsByTarget(results []result) map[string][]result {
+	by := make(map[string][]result, len(results))
+	for _, r := range results {
+		by[r.target] = append(by[r.target], r)
+	}
+	return by
+}
+
+// unscannedNote names the ports of target in its results that were cut off
+// when the run ended, as a -p list for the next run. It is "" when every port
+// was probed.
 func unscannedNote(cutOff, target string, results []result) string {
 	var ports []int
 	for _, r := range results {
-		if r.target == target && (r.reason == reasonNotScanned || r.reason == reasonTimeLimit) {
+		if r.reason == reasonNotScanned || r.reason == reasonTimeLimit {
 			ports = append(ports, r.port)
 		}
 	}
@@ -647,13 +659,12 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 	var b strings.Builder
 	fmt.Fprintf(&b, "Starting nmap (ARTEX task-proxy TCP connect scan) through the task proxy %s\n", proxy)
 	hostsOpen, unscanned := 0, false
+	byTarget := resultsByTarget(results)
 	for _, t := range o.targets {
+		tr := byTarget[t]
 		var open, closed, unknown []result
 		probedUnknown := 0
-		for _, r := range results {
-			if r.target != t {
-				continue
-			}
+		for _, r := range tr {
 			switch r.state {
 			case stateOpen:
 				open = append(open, r)
@@ -667,14 +678,16 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 			}
 		}
 		fmt.Fprintf(&b, "Nmap scan report for %s\n", t)
+		// The cut-off note goes before the port rows: the output of a large
+		// open-port list can hit the call's stdout limit, and the retry list
+		// must survive that truncation.
+		if note := unscannedNote(o.cutOff, t, tr); note != "" {
+			unscanned = true
+			b.WriteString(note)
+		}
 		listed := open
 		if !o.openOnly && len(closed)+len(unknown) <= listThreshold {
-			listed = results[:0:0]
-			for _, r := range results {
-				if r.target == t {
-					listed = append(listed, r)
-				}
-			}
+			listed = tr
 		}
 		if len(listed) < len(open)+len(closed)+len(unknown) {
 			for _, group := range []struct {
@@ -704,10 +717,6 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 		}
 		if probedUnknown > 0 {
 			fmt.Fprintf(&b, "%d port(s) %s\n", probedUnknown, inconclusiveNote)
-		}
-		if note := unscannedNote(o.cutOff, t, results); note != "" {
-			unscanned = true
-			b.WriteString(note)
 		}
 		switch {
 		case len(open) > 0:

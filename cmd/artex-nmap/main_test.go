@@ -590,6 +590,9 @@ func TestTaskProxyScanNamesPortsCutOffByTheTimeLimit(t *testing.T) {
 	if strings.Contains(out, "38 port(s) INCONCLUSIVE") || strings.Contains(out, "Scan done") {
 		t.Fatalf("a scan that was cut off reads as a complete one:\n%s", out)
 	}
+	if strings.Index(out, "NOT SCANNED") > strings.Index(out, "Not shown:") {
+		t.Fatalf("a cut-off note must precede the port rows so it survives truncation:\n%s", out)
+	}
 	if !strings.Contains(out, "refused 4 scanned port(s)") {
 		t.Fatalf("the ports with an answer are missing:\n%s", out)
 	}

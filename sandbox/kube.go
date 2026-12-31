@@ -1019,7 +1019,7 @@ func workerBaseEnvWithCallToken(proxyIP, callToken string) [][2]string {
 func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]any {
 	_, ctrSec := b.podSecurity()
 	env := []any{}
-	for _, kv := range append(workerBaseEnv(kt.proxyIP), NmapWorkerEnv(b.cfg.NmapMaxProbes, b.cfg.NmapScanBudgetSeconds)...) {
+	for _, kv := range workerBaseEnv(kt.proxyIP) {
 		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
 	}
 	spec := b.basePodSpec()

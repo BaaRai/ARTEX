@@ -57,3 +57,20 @@ func NmapWorkerEnv(maxProbes, budgetSeconds int) [][2]string {
 	}
 	return out
 }
+
+// NmapWorkerEnvOverride returns both variables for a Docker exec on a reused
+// worker: a set limit carries its current value, an unset limit carries an
+// empty value so the exec overrides the value the container was created with
+// and the wrapper falls back to its default.
+func NmapWorkerEnvOverride(maxProbes, budgetSeconds int) [][2]string {
+	value := func(n int) string {
+		if n > 0 {
+			return strconv.Itoa(n)
+		}
+		return ""
+	}
+	return [][2]string{
+		{EnvNmapMaxProbes, value(maxProbes)},
+		{EnvNmapScanBudgetSeconds, value(budgetSeconds)},
+	}
+}

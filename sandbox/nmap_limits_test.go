@@ -44,6 +44,36 @@ func TestNmapWorkerEnv(t *testing.T) {
 	}
 }
 
+func TestNmapWorkerEnvOverride(t *testing.T) {
+	got := map[string]string{}
+	for _, kv := range NmapWorkerEnvOverride(0, 0) {
+		got[kv[0]] = kv[1]
+	}
+	if v, ok := got[EnvNmapMaxProbes]; !ok || v != "" {
+		t.Fatalf("NmapWorkerEnvOverride(0, 0) max probes = %q, %v; want present empty", v, ok)
+	}
+	if v, ok := got[EnvNmapScanBudgetSeconds]; !ok || v != "" {
+		t.Fatalf("NmapWorkerEnvOverride(0, 0) budget = %q, %v; want present empty", v, ok)
+	}
+	got = map[string]string{}
+	for _, kv := range NmapWorkerEnvOverride(2048, 900) {
+		got[kv[0]] = kv[1]
+	}
+	if got[EnvNmapMaxProbes] != "2048" || got[EnvNmapScanBudgetSeconds] != "900" {
+		t.Fatalf("NmapWorkerEnvOverride(2048, 900) = %v", got)
+	}
+}
+
+func envMap(list []string) map[string]string {
+	m := map[string]string{}
+	for _, kv := range list {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
 func TestDockerWorkerGetsNmapLimits(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
@@ -54,22 +84,39 @@ func TestDockerWorkerGetsNmapLimits(t *testing.T) {
 		t.Fatalf("Exec: %v", err)
 	}
 	f.mu.Lock()
-	env := append([]string(nil), f.workerEnv...)
+	workerEnv, execEnv := envMap(f.workerEnv), envMap(f.execEnv)
 	f.mu.Unlock()
-	for _, want := range []string{EnvNmapMaxProbes + "=2048", EnvNmapScanBudgetSeconds + "=900"} {
-		found := false
-		for _, kv := range env {
-			if kv == want {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("worker container env lacks %q: %v", want, env)
+	if workerEnv[EnvNmapMaxProbes] != "2048" || workerEnv[EnvNmapScanBudgetSeconds] != "900" {
+		t.Fatalf("worker container env = %v; want nmap limits", workerEnv)
+	}
+	if execEnv[EnvNmapMaxProbes] != "2048" || execEnv[EnvNmapScanBudgetSeconds] != "900" {
+		t.Fatalf("worker exec env = %v; want the current nmap limits", execEnv)
+	}
+}
+
+func TestDockerExecSendsUnsetNmapLimits(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	kf, ksrv := newFakeKubeAPI(t)
+	_ = ParseCSV(newTestKubeBackend(t, kf, ksrv).neverList())
+	b, f := newFakeProxyDockerConfig(t, DockerConfig{})
+	if _, err := b.Exec(ctx, "n1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	f.mu.Lock()
+	execEnv := envMap(f.execEnv)
+	f.mu.Unlock()
+	for _, key := range []string{EnvNmapMaxProbes, EnvNmapScanBudgetSeconds} {
+		if v, ok := execEnv[key]; !ok || v != "" {
+			t.Fatalf("worker exec env %s = %q, %v; want present empty to clear a reused worker", key, v, ok)
 		}
 	}
 }
 
-func TestKubeWorkerAndExecGetNmapLimits(t *testing.T) {
+// Kubernetes clears the environment with env -i and passes the base env plus
+// the configured limits from kubeExecArgv, so the pod env must stay the base
+// list: the chart's admission policy accepts only that exact list.
+func TestKubeExecGetsNmapLimitsPodDoesNot(t *testing.T) {
 	kf, ksrv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, kf, ksrv, func(c *KubeConfig) {
 		c.NmapMaxProbes = 2048
@@ -78,13 +125,12 @@ func TestKubeWorkerAndExecGetNmapLimits(t *testing.T) {
 	pod := b.workerPodObj("artex-w-test", &kubeTask{taskID: "t1", hash: "h", proxyIP: "10.96.0.10"})
 	containers := pod["spec"].(map[string]any)["containers"].([]any)
 	env := containers[0].(map[string]any)["env"].([]any)
-	got := map[string]string{}
 	for _, e := range env {
 		m := e.(map[string]any)
-		got[m["name"].(string)] = m["value"].(string)
-	}
-	if got[EnvNmapMaxProbes] != "2048" || got[EnvNmapScanBudgetSeconds] != "900" {
-		t.Fatalf("worker pod env = %v; want nmap limits", got)
+		name := m["name"].(string)
+		if name == EnvNmapMaxProbes || name == EnvNmapScanBudgetSeconds {
+			t.Fatalf("worker pod env must not carry %s: the admission policy accepts only the base env", name)
+		}
 	}
 
 	argv := kubeExecArgv(ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}, "10.96.0.10", LandlockEnforce, NmapWorkerEnv(2048, 900))

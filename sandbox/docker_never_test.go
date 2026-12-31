@@ -28,6 +28,7 @@ type fakeProxyDocker struct {
 	nets             string // GET /networks body; "" answers 500
 	env              []string
 	workerEnv        []string
+	execEnv          []string
 	creates, removes int
 }
 
@@ -71,6 +72,9 @@ func newFakeProxyDockerConfig(t *testing.T, cfg DockerConfig) (*DockerBackend, *
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(r.URL.Query().Get("name"), "artex-")})
 		case "POST /containers/worker-n1/exec":
+			var spec struct{ Env []string }
+			_ = json.NewDecoder(r.Body).Decode(&spec)
+			f.execEnv = spec.Env
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":
 		case "GET /exec/exec-1/json":

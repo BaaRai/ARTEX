@@ -259,7 +259,7 @@ alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
 UDP, ICMP and other raw-packet modes, and is bounded to 65535 connections per
 run (a full TCP 1-65535 range on one target), 16 in flight (1 at `-T0` to
 `-T2`), 10 seconds per connection and 5 minutes per run. The runner can change
-those bounds for a deployment with `ARTEX_NMAP_MAX_PROBES` (1–65535) and
+the connection cap and the run budget for a deployment with `ARTEX_NMAP_MAX_PROBES` (1–65535) and
 `ARTEX_NMAP_SCAN_BUDGET_S` (1–86400) in its own environment; they reach the
 worker as the same variables, and an invalid value stops the runner at startup.
 A run that reaches its time budget names the ports it has no answer for as
