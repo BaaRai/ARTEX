@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
@@ -176,9 +177,13 @@ type ToolSet struct {
 	strictGateConstant *bool
 	ctfMode            bool // task in ctf mode: no reporter agent runs
 	worker             string
-	proxyAddr          string
-	proxyCACert        string
-	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	// resolvedTools is the set of tool names left after this run's tool
+	// resolution (AugmentTools). nil means availability is unknown (cross-task
+	// delegation or direct test calls), so hint text omits tool names.
+	resolvedTools map[string]struct{}
+	proxyAddr     string
+	proxyCACert   string
+	taskID        int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -1932,17 +1937,17 @@ func clampToolPage(n int) int {
 }
 
 func (t *ToolSet) listFacts() actool.CoreTool {
-	return t.readExpTool("list_facts", "Page through the [exploration facts/conclusions] of this task and directly related tasks, newest first (compact: id+summary+state+origin+source; origin is the writer, source the declared source of the content; overlong summaries are truncated — full text via node_detail(id)). All parameters optional: limit (default 20, max 100), before (cursor; pass the previous page's next_before for an older page; omit/0 = the newest page), q (filter by summary keyword). Returns {facts, total, has_more, next_before}: total is the filtered count; when has_more=true, keep paging with next_before. Related-task entries carry source_task_id/inherited=true and are read-only. For findings see list_findings.",
+	return t.readExpTool("list_facts", "Page through the [exploration facts/conclusions] of this task and directly related tasks, newest first (compact: id+summary+state+origin+source; full text via node_detail(id)). All parameters optional: limit (default 20, max 100), before (cursor; pass previous next_before for an older page; omit/0 = newest), q (keyword filter over full stored summaries). Returns {facts, total, has_more, next_before}. Once an unfiltered call returns has_more=false, all facts are listed; only use q to search beyond truncated summaries (use traffic_search for raw HTTP text). Related-task entries carry source_task_id/inherited=true and are read-only. For findings see list_findings.",
 		obj(map[string]any{
 			"limit":  intp("number of entries to return, default 20, max 100"),
-			"before": intp("pagination cursor: return only older facts with id below this value; omit or 0 = the newest page"),
+			"before": idp("pagination cursor: return only older facts with id below this value; omit or 0 = the newest page"),
 			"q":      str("filter facts by summary keyword (case-insensitive); omit = no filter"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Limit  int    `json:"limit"`
-				Before int64  `json:"before"`
-				Q      string `json:"q"`
+				Limit  int             `json:"limit"`
+				Before json.RawMessage `json:"before"`
+				Q      string          `json:"q"`
 			}
 			_ = json.Unmarshal(in, &a)
 			limit := a.Limit
@@ -1952,7 +1957,7 @@ func (t *ToolSet) listFacts() actool.CoreTool {
 			if limit > 100 {
 				limit = 100
 			}
-			f, hasMore, total, err := t.ts.ListByKindPageWithSources(db.KindFact, a.Before, limit, strings.TrimSpace(a.Q))
+			f, hasMore, total, err := t.ts.ListByKindPageWithSources(db.KindFact, pid(a.Before), limit, strings.TrimSpace(a.Q))
 			if err != nil {
 				return actool.Result{}, err
 			}
@@ -2472,9 +2477,52 @@ func containsPrivateIntentWorkspace(summary string) bool {
 // parent_ids empty for a top-level brand-new direction; it falls back to the origin
 // fact. This enforces at the creation path that "every intent links to a fact node and
 // is finding-driven rather than planned out of thin air".
+const defaultMaxIntentSummaryRunes = 1200
+
+// validateIntentSummary enforces the concise summary cap and refuses explicit
+// references to tools that are removed when asset coverage is disabled.
+func validateIntentSummary(summary string, coverageEnabled bool) error {
+	trimmed := strings.TrimSpace(summary)
+	if trimmed == "" {
+		return fmt.Errorf("summary must not be empty")
+	}
+	if n := utf8.RuneCountInString(summary); n > defaultMaxIntentSummaryRunes {
+		return fmt.Errorf("intent summary is too long (%d chars, max %d); condense it to one concise direction sentence or split it into separate intents", n, defaultMaxIntentSummaryRunes)
+	}
+	if !coverageEnabled {
+		for tool := range coverageOnlyTools {
+			if containsStandaloneIdent(trimmed, tool) {
+				return fmt.Errorf("intent summary references %s, which is disabled for this task (coverage is off); rewrite the direction without that tool", tool)
+			}
+		}
+	}
+	return nil
+}
+
+func containsStandaloneIdent(s, ident string) bool {
+	isIdent := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	for start := 0; start < len(s); {
+		idx := strings.Index(s[start:], ident)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(ident)
+		leftOK := pos == 0 || !isIdent(s[pos-1])
+		rightOK := end == len(s) || !isIdent(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
-	if strings.TrimSpace(it.Summary) == "" {
-		return 0, fmt.Errorf("summary must not be empty")
+	if err := validateIntentSummary(it.Summary, !t.coverageDisabled); err != nil {
+		return 0, err
 	}
 	if containsPrivateIntentWorkspace(it.Summary) {
 		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use /workspace/main/uploads/<file> for uploaded task files, ../shared/<file> for shared task files, or remove the private path from the worker instructions")
@@ -4256,6 +4304,59 @@ func (t *ToolSet) steerWorkTool() actool.CoreTool {
 		})
 }
 
+// setResolvedTools records the tool names left after this run's catalog and
+// resolver filtering. Leaving it unset marks availability as unknown, so the
+// lookup error stays neutral instead of naming tools the caller may not have.
+func (t *ToolSet) setResolvedTools(tools []actool.CoreTool) {
+	names := make(map[string]struct{}, len(tools))
+	for _, tool := range tools {
+		if tool == nil {
+			continue
+		}
+		names[tool.Name()] = struct{}{}
+	}
+	t.resolvedTools = names
+}
+
+// workerIntentLookupError explains why a get_worker_trace/get_worker_output node
+// cannot be used as an intent. Unknown ids keep the historical not-found message;
+// an existing node of another kind names its kind. Tool hints are added only when
+// the run's resolved toolset contains them; if availability is unknown (e.g.
+// cross-task delegation) the neutral message names no tools.
+func (t *ToolSet) workerIntentLookupError(id int64, node *db.Node) string {
+	if node == nil {
+		return "intent_id does not belong to this task or its directly related tasks"
+	}
+	if node.Kind == db.KindIntent {
+		return ""
+	}
+	kind := strings.TrimSpace(node.Kind)
+	msg := fmt.Sprintf("node %d is not an intent; pass an intent node id", id)
+	if kind != "" {
+		msg = fmt.Sprintf("node %d is a %s, not an intent; pass an intent node id", id, kind)
+	}
+	if t == nil || t.resolvedTools == nil {
+		return msg
+	}
+	_, hasTaskBrief := t.resolvedTools["task_brief"]
+	_, hasNodeDetail := t.resolvedTools["node_detail"]
+	_, hasListFindings := t.resolvedTools["list_findings"]
+	if hasTaskBrief {
+		msg += " from task_brief"
+	}
+	var hints []string
+	if hasNodeDetail {
+		hints = append(hints, fmt.Sprintf("node_detail(%d) reads this node", id))
+	}
+	if hasListFindings && kind == db.KindFinding {
+		hints = append(hints, "list_findings lists findings")
+	}
+	if len(hints) > 0 {
+		msg += " (" + strings.Join(hints, "; ") + ")"
+	}
+	return msg
+}
+
 // getWorkerOutput returns a work's final (or as-of-abort) conclusion text by intent id.
 func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 	return t.readExpTool("get_worker_output", "Fetch the final output conclusion of an intent (work) in this task or a directly related task. Related-task results carry source_task_id/inherited=true and are read-only. A normally finished work returns its summary; a terminated (stopped)/failed work returns its last output as of abort.",
@@ -4273,8 +4374,8 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			if intentNode == nil || intentNode.Kind != db.KindIntent {
-				return actool.Errorf("intent_id does not belong to this task or its directly related tasks"), nil
+			if msg := t.workerIntentLookupError(id, intentNode); msg != "" {
+				return actool.Errorf(msg), nil
 			}
 			resultAct, fallback, err := latestWorkerOutputActivity(t.ts, id, true)
 			if err != nil {
@@ -4380,8 +4481,8 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 			}
-			if intentNode == nil || intentNode.Kind != db.KindIntent {
-				return actool.Errorf("intent_id does not belong to this task or its directly related tasks"), nil
+			if msg := t.workerIntentLookupError(id, intentNode); msg != "" {
+				return actool.Errorf(msg), nil
 			}
 			// ③ detail drill-down by step ids, thinking excluded by the store.
 			if len(a.StepIDs) > 0 {

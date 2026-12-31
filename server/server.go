@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -223,6 +222,12 @@ type Server struct {
 	provCacheGen  uint64
 	llmLimits     llmpool.ProfileLimits // shared by old and new clients across profile reloads
 
+	// promptBudget is the warn-once record for llmrec prompt-budget warnings.
+	// It lives on the Server, outside the provider caches, so rebuilding a
+	// provider after a profile edit does not make a session warn again.
+	promptBudgetMu sync.Mutex
+	promptBudget   *llmrec.PromptBudgetDedup
+
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
 	// (saving an unrelated profile, flipping a setting) must not erase what we
@@ -245,6 +250,7 @@ type Server struct {
 	archiveStoreErr  error
 	archiveMutations archiveMutations // nil uses the manager DB
 	side             *sideQuestionState
+	sideRetentionWG  sync.WaitGroup
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -433,6 +439,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		s.startSideQuestionRetention()
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -705,7 +712,7 @@ func (s *Server) restoreTaskRuntimes() {
 }
 
 // Wait blocks until task and conversation runs (including sandbox cleanup),
-// and the archive worker, have finished, or until ctx ends.
+// and the archive and side-question retention workers, have finished, or until ctx ends.
 func (s *Server) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -719,6 +726,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	go func() {
 		s.conversationWG.Wait()
 		s.archiveWG.Wait()
+		s.sideRetentionWG.Wait()
 		if s.dreamer != nil {
 			s.dreamer.wg.Wait()
 		}
@@ -906,6 +914,17 @@ func maxTokensResolver(cfg agent.Config) func() int {
 	return func() int { return maxTokens }
 }
 
+// sharedPromptBudgetDedup returns the Server's warn-once record for
+// prompt-budget warnings, creating it on first use.
+func (s *Server) sharedPromptBudgetDedup() *llmrec.PromptBudgetDedup {
+	s.promptBudgetMu.Lock()
+	defer s.promptBudgetMu.Unlock()
+	if s.promptBudget == nil {
+		s.promptBudget = llmrec.NewPromptBudgetDedup()
+	}
+	return s.promptBudget
+}
+
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
@@ -954,7 +973,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		if err != nil {
 			return err
 		}
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK).WithPromptBudgetDedup(s.sharedPromptBudgetDedup())
 		prov = bindSideProvider(prov, cfg, 0, profName)
 		// Wait outside both recorders so a cancelled waiter never starts a call.
 		prov = s.llmLimits.Wrap(0, prov)
@@ -1162,7 +1181,7 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", p.ID, err)
 		return nil
 	}
-	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
+	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK).WithPromptBudgetDedup(s.sharedPromptBudgetDedup())
 	prov = bindSideProvider(prov, cfg, p.ID, p.Name)
 	// Wait outside both recorders so a cancelled waiter never starts a call.
 	prov = s.llmLimits.Wrap(p.ID, prov)
@@ -1265,6 +1284,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
+	s.handle(mux, "GET /api/me/sessions", perm.Authenticated, s.deviceSessions)
+	s.handle(mux, "DELETE /api/me/sessions/{ref}", perm.Authenticated, s.deviceSessions)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1438,6 +1459,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/traffic/export/har", perm.Authenticated, s.exportTrafficHAR)
 	s.handle(mux, "GET /api/commands", perm.Authenticated, s.pgListCommands)
 	s.handle(mux, "GET /api/commands/stats", perm.Authenticated, s.pgToolStats) // aggregate call counts per tool
+	s.handle(mux, "GET /api/llm/telemetry", perm.Authenticated, s.llmTelemetry)
 	s.handle(mux, "GET /api/llm/records", perm.Authenticated, s.pgListLLMRecords)
 	s.handle(mux, "GET /api/llm/context/summary", perm.Authenticated, s.pgLLMContextSummary)
 	s.handle(mux, "DELETE /api/llm/records", perm.Authenticated, s.pgDeleteLLMRecords)
@@ -1650,9 +1672,14 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// no-embed build the webui handler just 404s (run `next dev` separately).
 	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Posture is a live security snapshot. Set no-store before auth so counts
-		// and 401/503 responses cannot be reused from a browser or proxy cache.
-		if r.URL.Path == "/api/target-gate/posture" {
+		// Set no-store before auth so live security data and 401/503 responses
+		// cannot be reused from a browser or proxy cache.
+		if r.URL.Path == "/api/target-gate/posture" || r.URL.Path == "/api/me/sessions" ||
+			strings.HasPrefix(r.URL.Path, "/api/me/sessions/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		// Model timings and capabilities also vary with the caller's login.
+		if r.URL.Path == "/api/llm/telemetry" || r.URL.Path == "/api/health" {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		securedAPI.ServeHTTP(w, r)
@@ -1679,6 +1706,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"ok": true, "service": "artex", "version": BuildVersion, "build": currentBuildInfo(BuildVersion, BuildCommit)}
+	out["capabilities"] = map[string]bool{"model_telemetry_v1": true}
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation
@@ -5274,6 +5302,7 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 	return map[string]any{
 		"traffic_capture":                  s.m.TrafficEnabled(),
 		"traffic_retention_days":           trafficRetentionDays(s.m.pg),
+		"side_question_retention_days":     s.m.pg.SideQuestionRetentionDays(),
 		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"triage_profile_id":                s.triageProfileID(),
 		"triage_min_confidence":            s.triageMinConfidence(),
@@ -5361,8 +5390,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
-		TrafficRetentionDays *int  `json:"traffic_retention_days"`
-		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		TrafficRetentionDays      *int  `json:"traffic_retention_days"`
+		SideQuestionRetentionDays *int  `json:"side_question_retention_days"`
+		LLMRecord                 *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -5410,7 +5440,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "the request body is not valid UTF-8")
 		return
 	}
-	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&req); err != nil {
+	if err := json.Unmarshal(raw, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -5490,6 +5520,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
 		return
 	}
+	if days := req.SideQuestionRetentionDays; days != nil && (*days < 0 || *days > db.MaxSideQuestionRetentionDays) {
+		writeErr(w, 400, fmt.Sprintf("side_question_retention_days must be between 0 and %d", db.MaxSideQuestionRetentionDays))
+		return
+	}
 	if req.Workers != nil && *req.Workers <= 0 {
 		writeErr(w, 400, "workers must be >0")
 		return
@@ -5511,6 +5545,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TrafficRetentionDays != nil {
 		values[settingTrafficRetentionDays] = strconv.Itoa(*req.TrafficRetentionDays)
+	}
+	if req.SideQuestionRetentionDays != nil {
+		values[db.SettingSideQuestionRetentionDays] = strconv.Itoa(*req.SideQuestionRetentionDays)
 	}
 	if req.TriageMinConfidence != nil {
 		values[settingTriageMinConfidence] = strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)

@@ -201,7 +201,7 @@ docker compose logs artex | grep -i "setup token"
 
 ### 无法拉取 GHCR 镜像
 
-拉取 `ghcr.io/baarai/artex:0.7.2` 无须 GHCR 凭据。如果出现 `denied`，请检查标签是否拼错或早于首次发布的版本。将 `ARTEX_IMAGE_TAG` 设为已发布的标签（如 `0.7.2` 或 `latest`），也可以按[方式二](#方式二手动使用-docker-compose)从仓库构建。
+拉取 `ghcr.io/baarai/artex:0.7.3` 无须 GHCR 凭据。如果出现 `denied`，请检查标签是否拼错或早于首次发布的版本。将 `ARTEX_IMAGE_TAG` 设为已发布的标签（如 `0.7.3` 或 `latest`），也可以按[方式二](#方式二手动使用-docker-compose)从仓库构建。
 
 ## 更新与备份
 
