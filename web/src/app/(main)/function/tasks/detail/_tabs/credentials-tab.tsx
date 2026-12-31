@@ -100,9 +100,9 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                 <Badge variant={c.source === "agent" ? "secondary" : "outline"}>
                   {c.source === "agent" ? t("agent-recorded") : t("declared")}
                 </Badge>
-                <div className="ml-auto flex items-center gap-1">
+                <div className="ms-auto flex items-center gap-1">
                   <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
-                    {c.password === "" ? t("— agent generates —") : t("stored, hidden")}
+                    {c.password === "" && !c.secrets?.length ? t("— agent generates —") : t("stored, hidden")}
                   </code>
                   <Button
                     size="icon"
@@ -132,7 +132,8 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
           />
           <Input
             placeholder={t("password (empty = agent generates)")}
-            type="text"
+            type="password"
+            autoComplete="new-password"
             value={password}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { password: e.target.value } })}
           />
@@ -146,6 +147,11 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
           />
         </div>
+        <p className="text-muted-foreground text-sm">
+          {t(
+            "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
+          )}
+        </p>
       </CardContent>
     </Card>
   );

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 )
 
 func TestValidSkillName(t *testing.T) {
+	t.Parallel()
 	ok := []string{"web-recon", "a", "nuclei2", "chinese-skill", "port-scan-x", "japanese-skill"}
 	bad := []string{
 		"", "Web-Recon", "-lead", "trail-", "dou--ble", "has space", "chinese skill",
@@ -37,6 +39,7 @@ func TestValidSkillName(t *testing.T) {
 }
 
 func TestSkillRelPath(t *testing.T) {
+	t.Parallel()
 	ok := map[string]string{
 		"SKILL.md":              "SKILL.md",
 		"scripts/run.py":        "scripts/run.py",
@@ -132,6 +135,7 @@ const zhSkillMD = "---\nname: chinese-skill\ndescription: test\n---\nbody\n"
 // A zstd-compressed archive (an optional WinZip compression method) used to blow up with
 // "zip: unsupported compression"; it now installs like any Deflate archive.
 func TestUploadSkillZstdAndChineseNames(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := buildZip(t,
 		zipFile{name: "chinese-skill/SKILL.md", body: zhSkillMD, method: zipMethodZstd},
@@ -155,6 +159,7 @@ func TestUploadSkillZstdAndChineseNames(t *testing.T) {
 // GBK-named entries (7-Zip / Explorer on Chinese Windows) must be decoded rather
 // than rejected as invalid UTF-8 paths.
 func TestUploadSkillGBKNames(t *testing.T) {
+	t.Parallel()
 	gbk := func(s string) string {
 		b, err := simplifiedchinese.GBK.NewEncoder().String(s)
 		if err != nil {
@@ -182,6 +187,7 @@ func TestUploadSkillGBKNames(t *testing.T) {
 // An archive we genuinely cannot decode should name the method in the error instead of
 // surfacing "zip: unsupported compression algorithm".
 func TestUploadSkillUnsupportedMethod(t *testing.T) {
+	t.Parallel()
 	data := buildZip(t,
 		zipFile{name: "demo/SKILL.md", body: "---\nname: demo\n---\n", method: zipMethodDeflate64},
 	)
@@ -196,6 +202,7 @@ func TestUploadSkillUnsupportedMethod(t *testing.T) {
 }
 
 func TestUploadSkillEncrypted(t *testing.T) {
+	t.Parallel()
 	data := buildZip(t, zipFile{name: "demo/SKILL.md", body: "---\nname: demo\n---\n", method: zip.Deflate})
 	// flip the "encrypted" general-purpose flag bit in the local file header
 	// (offset 6) and in the central directory copy (offset 8).
@@ -218,6 +225,7 @@ func TestUploadSkillEncrypted(t *testing.T) {
 
 // Zip-slip must still be refused now that the path check accepts Unicode.
 func TestUploadSkillRejectsTraversal(t *testing.T) {
+	t.Parallel()
 	data := buildZip(t,
 		zipFile{name: "demo/SKILL.md", body: "---\nname: demo\n---\n", method: zip.Deflate},
 		zipFile{name: "demo/../../evil.sh", body: "rm -rf /", method: zip.Deflate},
@@ -236,8 +244,47 @@ func TestUploadSkillRejectsTraversal(t *testing.T) {
 }
 
 func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
-	got := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
-	if got != "chinese-skill" {
+	t.Parallel()
+	got, err := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
+	if err != nil || got != "chinese-skill" {
 		t.Fatalf("name = %q, want chinese-skill", got)
+	}
+}
+
+// Uploaded skills must be readable and traversable by the unprivileged executor
+// (0755 directories, 0644 files), matching skills created via the panel.
+func TestUploadSkillPermissions(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "demo/SKILL.md", body: "---\nname: demo\ndescription: test\n---\nbody\n", method: zip.Deflate},
+		zipFile{name: "demo/scripts/hello.py", body: "print('hi')\n", method: zip.Deflate},
+		zipFile{name: "demo/references/nested/guide.md", body: "notes\n", method: zip.Deflate},
+	)
+	rr, _ := uploadZip(t, dir, "demo.zip", data)
+	if rr.Code != 201 {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+	}
+
+	for _, rel := range []string{"demo", "demo/scripts", "demo/references", "demo/references/nested"} {
+		fi, err := os.Stat(filepath.Join(dir, rel))
+		if err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		}
+		if got := fi.Mode().Perm(); got != 0o755 {
+			t.Errorf("%s mode = %04o, want 0755", rel, got)
+		}
+	}
+	for _, rel := range []string{"demo/SKILL.md", "demo/scripts/hello.py", "demo/references/nested/guide.md"} {
+		fi, err := os.Stat(filepath.Join(dir, rel))
+		if err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		}
+		if got := fi.Mode().Perm(); got != 0o644 {
+			t.Errorf("%s mode = %04o, want 0644", rel, got)
+		}
 	}
 }

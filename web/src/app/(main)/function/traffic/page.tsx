@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownWideNarrowIcon,
   ArrowUpNarrowWideIcon,
@@ -22,6 +23,7 @@ import { toast } from "sonner";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -47,19 +49,22 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { loadWithDeadline } from "@/lib/polling";
+import { OPENED_RECORD, POLL, refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useLastData } from "@/lib/query/use-last-data";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
-import type { TrafficExchange } from "@/lib/types";
+import type { TrafficDetail, TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
-import { createTrafficPageState, trafficPageReducer } from "./_state/traffic-page.reducer";
+import { createTrafficPageState, normalizeTrafficTaskId, trafficPageReducer } from "./_state/traffic-page.reducer";
 
 function MethodBadge({ method }: { method: string }) {
   return <Badge className="shrink-0 font-mono">{method}</Badge>;
@@ -86,6 +91,7 @@ function requestWithHost(raw: string, exchange: TrafficExchange): string {
 // single page, which would only ever list the methods on that page.
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const PAGE_SIZES = [25, 50, 100, 200];
+const TRAFFIC_READ_TIMEOUT_MS = 30_000;
 
 // Server-sortable columns. The list is sent to the backend verbatim as `sort`,
 // which whitelists these same names, so keep them in sync with traffic.Page.
@@ -99,38 +105,102 @@ const STATUS_BUCKETS = ["2xx", "3xx", "4xx", "5xx"];
 
 export default function TrafficPage() {
   const [state, dispatch] = React.useReducer(trafficPageReducer, undefined, createTrafficPageState);
-  const { viewTab, filters, pagination, list, hostPicker, inspector, linking, deleteMode, harSummary, requests } =
-    state;
+  const { viewTab, filters, pagination, hostPicker, inspector, linking, deleteMode } = state;
   const { page, size } = pagination;
-  const { traffic } = list;
-  const { hosts, selected: selectedHosts } = hostPicker;
-  const { detail } = inspector;
+  const { selected: selectedHosts } = hostPicker;
   const selectedFlows = state.selection;
-  const deleting = requests.delete.pending;
-  const harImporting = requests.harImport.pending;
-  const harExporting = requests.harExport.pending;
-  const harError = requests.harImport.error;
   // The sidebar's company switcher narrows the list to that company's hosts.
   const companyId = useActiveCompanyID();
 
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "ts", "desc");
 
-  const [urlSelected, setUrlSelected] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? []);
-  React.useEffect(() => {
-    dispatch({ type: "inspectorChanged", patch: { selected: urlSelected } });
-  }, [urlSelected]);
-  const selected = urlSelected;
-  const selectExchange = React.useCallback(
-    (exchange: TrafficExchange | null) => {
-      setUrlSelected(exchange);
-      dispatch({ type: "inspectorChanged", patch: { selected: exchange } });
+  const queryClient = useQueryClient();
+  const { applied } = filters;
+  // datetime-local uses the operator's timezone; the API always receives an explicit UTC offset.
+  const since = applied.since ? new Date(applied.since).toISOString() : "";
+  const until = applied.until ? new Date(applied.until).toISOString() : "";
+  const listQuery = {
+    taskId: applied.taskId,
+    host: applied.host,
+    method: filters.method,
+    q: applied.query,
+    body: applied.body,
+    path: applied.path,
+    status: filters.status,
+    rewritten: filters.rewritten,
+    respMin: applied.respMin,
+    respMax: applied.respMax,
+    since,
+    until,
+    sort: sort.field,
+    order: sort.direction,
+    company: companyId,
+  };
+  // Auto-refresh only on page 0 (newest) so paging back through history isn't yanked out from under the user.
+  const poll = page === 0 ? { refetchInterval: 5000, ...POLL } : {};
+  const trafficQuery = useQuery({
+    queryKey: queryKeys.traffic(page, size, listQuery),
+    queryFn: ({ signal }) => {
+      const { host, method, q, ...opts } = listQuery;
+      return loadWithDeadline(
+        (deadline) => api.traffic(page, size, host, method, q, { ...opts, signal: deadline }),
+        TRAFFIC_READ_TIMEOUT_MS,
+        signal,
+      );
     },
-    [setUrlSelected],
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[3]?.company === companyId && previousQuery.queryKey[3]?.taskId === applied.taskId
+        ? previous
+        : undefined,
+    ...poll,
+  });
+  const traffic = useLastData(trafficQuery.data, `${companyId}:${applied.taskId}`) ?? null;
+  const loadFailed = trafficQuery.isError && !traffic;
+  const listMessage = loadFailed ? t("Failed to load") : t("Loading…");
+  const hostsQuery = useQuery({
+    queryKey: queryKeys.trafficHosts(),
+    queryFn: ({ signal }) =>
+      loadWithDeadline((deadline) => api.trafficHosts(deadline), TRAFFIC_READ_TIMEOUT_MS, signal),
+    select: (r) => r.hosts ?? [],
+    ...poll,
+  });
+  const hosts = hostsQuery.data ?? [];
+  const reload = () => {
+    void refreshQueries(queryClient, { queryKey: ["traffic"] });
+    void refreshQueries(queryClient, { queryKey: queryKeys.trafficHosts() });
+  };
+
+  const [selected, selectExchange, evictExchanges] = useRecordHistory<TrafficExchange>(
+    "exchange",
+    traffic?.exchanges ?? [],
+    {
+      keepUrlSelection: true,
+    },
+  );
+  const detailQuery = useQuery({
+    queryKey: queryKeys.trafficExchange(selected?.id ?? ""),
+    queryFn: () => api.trafficExchange(selected?.id ?? ""),
+    enabled: selected !== null,
+    gcTime: 0,
+    ...OPENED_RECORD,
+  });
+  const detail: TrafficDetail | null = detailQuery.data ?? null;
+  const detailLoading = selected !== null && detailQuery.isPending;
+  const detailFailed = detailQuery.isError && !detailQuery.data;
+  const exchangeGone = detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
+  React.useEffect(() => {
+    if (!exchangeGone || !selected) return;
+    evictExchanges((row) => row.id === selected.id);
+    if (!traffic?.exchanges?.some((row) => row.id === selected.id)) selectExchange(null);
+  }, [exchangeGone, selected, traffic, evictExchanges, selectExchange]);
+  const detailError = (
+    <div className="p-5">
+      <ReadErrorNotice error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />
+    </div>
   );
   const streamKind = detail?.stream_kind === "websocket" || detail?.stream_kind === "sse" ? detail.stream_kind : null;
   const hasStream = streamKind !== null;
 
-  // HAR 1.2 import/export state
   const harInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Debounce the text filters so we don't refetch on every keystroke. One shared
@@ -143,6 +213,7 @@ export default function TrafficPage() {
   }, [
     filters.input.host,
     filters.input.query,
+    filters.input.taskId,
     filters.input.body,
     filters.input.path,
     filters.input.respMin,
@@ -151,12 +222,20 @@ export default function TrafficPage() {
     filters.input.until,
   ]);
 
-  const { applied } = filters;
-  // datetime-local uses the operator's timezone; the API always receives an explicit UTC offset.
-  const since = applied.since ? new Date(applied.since).toISOString() : "";
-  const until = applied.until ? new Date(applied.until).toISOString() : "";
+  const taskIdInput = normalizeTrafficTaskId(filters.input.taskId);
+  const taskIdInvalid = taskIdInput === null;
+  const taskFilterReady = taskIdInput === applied.taskId;
   const hasAdvancedFilter =
-    Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
+    Boolean(
+      filters.input.taskId ||
+        applied.taskId ||
+        applied.body ||
+        applied.path ||
+        applied.respMin ||
+        applied.respMax ||
+        applied.since ||
+        applied.until,
+    ) ||
     filters.status !== "all" ||
     filters.rewritten !== "all";
 
@@ -166,69 +245,6 @@ export default function TrafficPage() {
   React.useEffect(() => {
     dispatch({ type: "pagination/pageChanged", page: 0 });
   }, [sort, companyId]);
-
-  // Load the current page. Auto-refresh only on page 0 (newest) so paging back
-  // through history isn't yanked out from under the user.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
-  React.useEffect(() => {
-    let alive = true;
-    const load = () => {
-      api
-        .traffic(page, size, applied.host, filters.method, applied.query, {
-          body: applied.body,
-          path: applied.path,
-          status: filters.status,
-          rewritten: filters.rewritten,
-          respMin: applied.respMin,
-          respMax: applied.respMax,
-          since,
-          until,
-          sort: sort.field,
-          order: sort.direction,
-          company: companyId,
-        })
-        .then((r) => {
-          if (alive) dispatch({ type: "trafficLoaded", traffic: r });
-        })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
-        });
-      api
-        .trafficHosts()
-        .then((r) => {
-          if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
-        })
-        .catch(() => {
-          // Keep the last successful host list during transient refresh failures.
-        });
-    };
-    load();
-    const stopPolling = setVisibleInterval(() => {
-      if (page !== 0) return; // only auto-refresh the newest page
-      load();
-    }, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [
-    page,
-    size,
-    applied.host,
-    filters.method,
-    applied.query,
-    applied.body,
-    applied.path,
-    filters.status,
-    filters.rewritten,
-    applied.respMin,
-    applied.respMax,
-    since,
-    until,
-    sort,
-    list.reloadTick,
-    companyId,
-  ]);
 
   // Delete traffic for the current host filter (substring) or the checked
   // hosts (exact batch), then refetch.
@@ -261,60 +277,51 @@ export default function TrafficPage() {
     return api.trafficDeleteHost(applied.host);
   };
 
+  const deleteTraffic = useMutation({
+    mutationFn: requestDelete,
+    onSuccess: (r, mode) => {
+      selectExchange(null);
+      evictExchanges();
+      dispatch({ type: "deleteSucceeded", mode });
+      queryClient.removeQueries({ queryKey: ["traffic"] });
+      reload();
+      if (mode === "all") {
+        // Reclaimed space is the whole point of compacting an emptied index, so say so.
+        const reclaimed = r.reclaimed ?? 0;
+        toast.success(
+          reclaimed > 0
+            ? t("Purged {count} traffic records, freeing {size} of storage", {
+                count: r.deleted,
+                size: formatBytes(reclaimed),
+              })
+            : t("Purged {count} traffic records", { count: r.deleted }),
+        );
+      }
+    },
+    onError: (e, mode) => {
+      // Keep the confirmation open so the user can retry a failed deletion.
+      if (mode === "all") toast.error(t("Purge failed: {error}", { error: e.message }));
+    },
+  });
+  const deleting = deleteTraffic.isPending;
+
   const confirmDelete = () => {
-    if (!deleteMode) return;
-    dispatch({ type: "request/started", key: "delete" });
-    const mode = deleteMode;
-    requestDelete(mode)
-      .then((r) => {
-        // Also clears the selection, resets to the first page and refetches.
-        setUrlSelected(null);
-        dispatch({ type: "deleteSucceeded", mode });
-        if (mode === "all") {
-          // Reclaimed space is the whole point of compacting an emptied index, so say so.
-          const reclaimed = r.reclaimed ?? 0;
-          toast.success(
-            reclaimed > 0
-              ? t("Purged {count} traffic records, freeing {size} of storage", {
-                  count: r.deleted,
-                  size: formatBytes(reclaimed),
-                })
-              : t("Purged {count} traffic records", { count: r.deleted }),
-          );
-        }
-      })
-      .catch((e) => {
-        // Keep the confirmation open so the user can retry a failed deletion.
-        if (mode === "all") toast.error(t("Purge failed: {error}", { error: (e as Error).message }));
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "delete" }));
+    if (deleteMode) deleteTraffic.mutate(deleteMode);
   };
 
-  // Lazy-load the raw request/response for the selected exchange. A new
-  // selection opens on Request; a WebSocket/SSE exchange then opens on Stream.
+  const autoTabFor = React.useRef<string | null>(null);
+  // A new selection opens on Request; a WebSocket/SSE exchange then opens on Stream.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection resets the tab.
   React.useEffect(() => {
-    if (!selected) {
-      dispatch({ type: "detailCleared" });
-      return;
-    }
-    let alive = true;
-    dispatch({ type: "detailLoadStarted" });
-    api
-      .trafficExchange(selected.id)
-      .then((d) => {
-        if (!alive) return;
-        dispatch({ type: "detailLoaded", detail: d });
-      })
-      .catch(() => {
-        if (alive) dispatch({ type: "detailLoaded", detail: { req: t("(failed to load the messages)"), resp: "" } });
-      })
-      .finally(() => {
-        if (alive) dispatch({ type: "detailLoadFinished" });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selected]);
+    autoTabFor.current = null;
+    dispatch({ type: "inspectorChanged", patch: { tab: "request" } });
+  }, [selected?.id]);
+  React.useEffect(() => {
+    const id = selected?.id ?? null;
+    if (!id || !detailQuery.data || autoTabFor.current === id) return;
+    autoTabFor.current = id;
+    dispatch({ type: "detailLoaded", streamKind: detailQuery.data.stream_kind });
+  }, [selected?.id, detailQuery.data]);
 
   // Toggle direction when re-clicking the active column, else sort the new column
   // newest/largest-first.
@@ -325,23 +332,24 @@ export default function TrafficPage() {
         : { field, direction: "desc" },
     );
 
-  const handleHarFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    dispatch({ type: "harImportCleared" });
-    if (file.size > 32 * 1024 * 1024) {
-      const msg = t("HAR file exceeds the 32 MiB limit");
-      dispatch({ type: "request/failed", key: "harImport", error: msg });
-      toast.error(msg);
-      return;
-    }
-    dispatch({ type: "request/started", key: "harImport" });
-    try {
-      const raw = await file.text();
-      const res = await api.trafficImportHAR(raw);
-      // Also resets to the first page and refetches.
-      dispatch({ type: "harImported", summary: res });
+  const [harResult, setHarResult] = React.useState<{
+    summary: Awaited<ReturnType<typeof api.trafficImportHAR>> | null;
+    error: string | null;
+  }>({ summary: null, error: null });
+  const harImport = useMutation({
+    mutationFn: async (file: File) => {
+      if (file.size > 32 * 1024 * 1024) throw new Error(t("HAR file exceeds the 32 MiB limit"));
+      try {
+        const raw = await file.text();
+        return await api.trafficImportHAR(raw);
+      } catch (e) {
+        throw new Error(t("HAR import failed: {error}", { error: (e as Error).message }));
+      }
+    },
+    onSuccess: (res) => {
+      setHarResult({ summary: res, error: null });
+      dispatch({ type: "pagination/pageChanged", page: 0 });
+      reload();
       const summary = t("HAR import complete: {imported} imported, {skipped} skipped, {failed} failed", {
         imported: res.imported,
         skipped: res.skipped,
@@ -352,23 +360,37 @@ export default function TrafficPage() {
       } else {
         toast.success(summary);
       }
-    } catch (e) {
-      const msg = t("HAR import failed: {error}", { error: (e as Error).message });
-      dispatch({ type: "request/failed", key: "harImport", error: msg });
-      toast.error(msg);
-    } finally {
-      dispatch({ type: "request/finished", key: "harImport" });
-    }
+    },
+    onError: (e) => {
+      setHarResult({ summary: null, error: e.message });
+      toast.error(e.message);
+    },
+    onSettled: () => {
+      harImport.reset();
+    },
+    gcTime: 0,
+  });
+  const harImporting = harImport.isPending;
+  const { summary: harSummary, error: harError } = harResult;
+
+  const dismissHarResult = () => setHarResult({ summary: null, error: null });
+
+  const handleHarFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    dismissHarResult();
+    harImport.mutate(file);
   };
 
-  const handleHarExport = async () => {
-    dispatch({ type: "request/started", key: "harExport" });
-    try {
-      const meta = await api.trafficExportHAR({
+  const harExport = useMutation({
+    mutationFn: () =>
+      api.trafficExportHAR({
         company: companyId,
         host: applied.host,
         method: filters.method,
         q: applied.query,
+        taskId: applied.taskId,
         body: applied.body,
         path: applied.path,
         status: filters.status,
@@ -377,7 +399,8 @@ export default function TrafficPage() {
         respMax: applied.respMax,
         since,
         until,
-      });
+      }),
+    onSuccess: (meta) => {
       if (meta.truncated) {
         toast.warning(
           t("Exported {exported} of {matched} matching exchanges (truncated: {reason})", {
@@ -389,12 +412,10 @@ export default function TrafficPage() {
       } else {
         toast.success(t("Exported {count} exchanges to HAR", { count: meta.exported }));
       }
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "harExport" });
-    }
-  };
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const harExporting = harExport.isPending;
 
   const exchanges = React.useMemo(() => traffic?.exchanges ?? [], [traffic]);
   const total = traffic?.total ?? exchanges.length;
@@ -411,6 +432,7 @@ export default function TrafficPage() {
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
           <span
+            role="status"
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
               traffic?.enabled
@@ -418,23 +440,34 @@ export default function TrafficPage() {
                 : "border-transparent bg-muted text-muted-foreground",
             )}
           >
-            <RadioTowerIcon className="size-3.5" />
-            {traffic?.enabled ? t("Recording") : t("Disabled")}
+            {traffic !== null ? (
+              <>
+                <RadioTowerIcon className="size-3.5" />
+                {traffic.enabled ? t("Recording") : t("Disabled")}
+              </>
+            ) : (
+              <>
+                {!loadFailed && <Loader2Icon className="size-3.5 animate-spin" />}
+                {listMessage}
+              </>
+            )}
           </span>
           {traffic?.proxy && (
             <span title={traffic.proxy} className="max-w-full truncate font-mono text-xs text-muted-foreground">
               {traffic.proxy}
             </span>
           )}
-          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-            {t("{count} records", { count: traffic?.count ?? 0 })}
-          </span>
+          {traffic?.count !== undefined && (
+            <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+              {t("{count} records", { count: traffic.count })}
+            </span>
+          )}
           <input
             ref={harInputRef}
             type="file"
             accept=".har,application/json"
             className="hidden"
-            onChange={(e) => void handleHarFileChange(e)}
+            onChange={handleHarFileChange}
           />
           <Button
             variant="outline"
@@ -450,8 +483,8 @@ export default function TrafficPage() {
             variant="outline"
             size="sm"
             className="h-8"
-            disabled={harExporting || !traffic?.count}
-            onClick={() => void handleHarExport()}
+            disabled={harExporting || !traffic?.count || !taskFilterReady}
+            onClick={() => harExport.mutate()}
           >
             {harExporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
             {harExporting ? t("Exporting HAR…") : t("Export HAR")}
@@ -477,12 +510,7 @@ export default function TrafficPage() {
           {harError ? (
             <Alert variant="destructive" className="flex items-center justify-between gap-2 py-2">
               <AlertDescription className="text-xs">{harError}</AlertDescription>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("Dismiss")}
-                onClick={() => dispatch({ type: "request/errorCleared", key: "harImport" })}
-              >
+              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={dismissHarResult}>
                 <XIcon className="size-3.5" />
               </Button>
             </Alert>
@@ -504,7 +532,7 @@ export default function TrafficPage() {
                   </p>
                 ) : null}
                 {harSummary.errors && harSummary.errors.length > 0 ? (
-                  <ul className="list-disc pl-4 text-muted-foreground">
+                  <ul className="list-disc ps-4 text-muted-foreground">
                     {harSummary.errors.slice(0, 5).map((item) => (
                       <li key={`${item.index}-${item.reason}`} className="font-mono">
                         #{item.index}: {item.reason}
@@ -513,12 +541,7 @@ export default function TrafficPage() {
                   </ul>
                 ) : null}
               </AlertDescription>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("Dismiss")}
-                onClick={() => dispatch({ type: "harSummaryDismissed" })}
-              >
+              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={dismissHarResult}>
                 <XIcon className="size-3.5" />
               </Button>
             </Alert>
@@ -591,25 +614,31 @@ export default function TrafficPage() {
                   </div>
                 </div>
                 <div className="max-h-64 overflow-y-auto">
-                  {hosts.length === 0 ? (
-                    <div className="px-3 py-6 text-center text-xs text-muted-foreground">{t("No traffic records")}</div>
-                  ) : (
-                    sortedHosts.map((h, index) => (
-                      <label
-                        key={h.host}
-                        htmlFor={`traffic-host-${index}`}
-                        className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
-                      >
-                        <Checkbox
-                          id={`traffic-host-${index}`}
-                          checked={selectedHosts.includes(h.host)}
-                          onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
-                        />
-                        <span className="truncate font-mono">{h.host}</span>
-                        <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
-                      </label>
-                    ))
+                  {hostsQuery.isError && (
+                    <div className="px-3 py-2">
+                      <ReadErrorNotice error={hostsQuery.error} onRetry={() => void hostsQuery.refetch()} />
+                    </div>
                   )}
+                  {hosts.length === 0 && !hostsQuery.isError && (
+                    <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                      {hostsQuery.isPending ? t("Loading…") : t("No traffic records")}
+                    </div>
+                  )}
+                  {sortedHosts.map((h, index) => (
+                    <label
+                      key={h.host}
+                      htmlFor={`traffic-host-${index}`}
+                      className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
+                    >
+                      <Checkbox
+                        id={`traffic-host-${index}`}
+                        checked={selectedHosts.includes(h.host)}
+                        onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
+                      />
+                      <span className="truncate font-mono">{h.host}</span>
+                      <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
+                    </label>
+                  ))}
                 </div>
                 <div className="border-t p-2">
                   <Button
@@ -630,6 +659,7 @@ export default function TrafficPage() {
             <div className="relative w-48">
               <Input
                 placeholder="host…"
+                aria-label={t("Host")}
                 value={filters.input.host}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "host", value: e.target.value })}
                 className="h-8"
@@ -660,16 +690,17 @@ export default function TrafficPage() {
               {t("Purge all")}
             </Button>
             <div className="relative max-w-sm flex-1">
-              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 placeholder={t("Search everything (URL / method / type / status…)")}
+                aria-label={t("Search everything (URL / method / type / status…)")}
                 value={filters.input.query}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "query", value: e.target.value })}
-                className="h-8 pl-8"
+                className="h-8 ps-8"
               />
             </div>
             <Select value={filters.method} onValueChange={(method) => dispatch({ type: "methodChanged", method })}>
-              <SelectTrigger size="sm" className="w-32">
+              <SelectTrigger size="sm" className="w-32" aria-label={t("Method")}>
                 <SelectValue placeholder={t("Method")} />
               </SelectTrigger>
               <SelectContent>
@@ -685,7 +716,7 @@ export default function TrafficPage() {
               value={String(size)}
               onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
             >
-              <SelectTrigger size="sm" className="w-28">
+              <SelectTrigger size="sm" className="w-28" aria-label={t("Rows per page")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -697,28 +728,34 @@ export default function TrafficPage() {
               </SelectContent>
             </Select>
 
-            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                {rangeStart}–{rangeEnd} / {total}
-              </span>
+            <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {rangeStart}–{rangeEnd} / {total}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page <= 0}
+                disabled={traffic === null || page <= 0}
                 onClick={() => dispatch({ type: "previousPageRequested" })}
+                aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
-              <span className="tabular-nums">
-                {page + 1} / {pageCount}
-              </span>
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {page + 1} / {pageCount}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page + 1 >= pageCount}
+                disabled={traffic === null || page + 1 >= pageCount}
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
+                aria-label={t("Next page")}
               >
                 <ChevronRightIcon />
               </Button>
@@ -727,10 +764,28 @@ export default function TrafficPage() {
 
           {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
-            <span className="pl-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <span className="ps-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                inputMode="numeric"
+                placeholder={t("Task ID")}
+                aria-label={t("Task ID")}
+                aria-invalid={taskIdInvalid}
+                aria-describedby={taskIdInvalid ? "traffic-task-filter-error" : undefined}
+                value={filters.input.taskId}
+                onChange={(e) => dispatch({ type: "filterInputChanged", field: "taskId", value: e.target.value })}
+                className="h-8 w-36"
+              />
+              {taskIdInvalid && (
+                <span id="traffic-task-filter-error" role="alert" className="text-xs text-destructive">
+                  {t("Invalid task ID")}
+                </span>
+              )}
+            </div>
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
+                aria-label={t("Response content (body keyword, ≥3 chars)")}
                 value={filters.input.body}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "body", value: e.target.value })}
                 className="h-8"
@@ -739,6 +794,7 @@ export default function TrafficPage() {
             <div className="relative w-52">
               <Input
                 placeholder={t("Path (e.g. /api/user/…)")}
+                aria-label={t("Path (e.g. /api/user/…)")}
                 value={filters.input.path}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "path", value: e.target.value })}
                 className="h-8"
@@ -748,7 +804,7 @@ export default function TrafficPage() {
               value={filters.status}
               onValueChange={(status) => dispatch({ type: "statusFilterChanged", status })}
             >
-              <SelectTrigger size="sm" className="w-28">
+              <SelectTrigger size="sm" className="w-28" aria-label={t("Status")}>
                 <SelectValue placeholder={t("Status")} />
               </SelectTrigger>
               <SelectContent>
@@ -764,7 +820,7 @@ export default function TrafficPage() {
               value={filters.rewritten}
               onValueChange={(rewritten) => dispatch({ type: "rewrittenFilterChanged", rewritten })}
             >
-              <SelectTrigger size="sm" className="w-32">
+              <SelectTrigger size="sm" className="w-32" aria-label={t("Rewritten")}>
                 <SelectValue placeholder={t("Rewritten")} />
               </SelectTrigger>
               <SelectContent>
@@ -779,6 +835,7 @@ export default function TrafficPage() {
                 type="number"
                 min={0}
                 placeholder={t("Min (B)")}
+                aria-label={t("Min (B)")}
                 value={filters.input.respMin}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "respMin", value: e.target.value })}
                 className="h-8 w-24"
@@ -788,6 +845,7 @@ export default function TrafficPage() {
                 type="number"
                 min={0}
                 placeholder={t("Max (B)")}
+                aria-label={t("Max (B)")}
                 value={filters.input.respMax}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "respMax", value: e.target.value })}
                 className="h-8 w-24"
@@ -857,6 +915,11 @@ export default function TrafficPage() {
           {/* History table */}
           <div className="flex h-[calc(100vh-15rem)] min-h-0 flex-col">
             <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+              {trafficQuery.isError && (
+                <div className="border-b px-4 py-2">
+                  <ReadErrorNotice error={trafficQuery.error} onRetry={() => void trafficQuery.refetch()} />
+                </div>
+              )}
               <div className="min-h-0 flex-1 overflow-auto">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-card">
@@ -883,6 +946,7 @@ export default function TrafficPage() {
                         className="w-36"
                       />
                       <TableHead className="w-44">host</TableHead>
+                      <TableHead className="w-24">{t("Task ID")}</TableHead>
                       <TableHead className="w-20">{t("Method")}</TableHead>
                       <TableHead>URL</TableHead>
                       <SortableHead
@@ -901,7 +965,7 @@ export default function TrafficPage() {
                         direction={sort.direction}
                         onSort={toggleSort}
                         align="right"
-                        className="w-24 text-right"
+                        className="w-24 text-end"
                       />
                     </TableRow>
                   </TableHeader>
@@ -926,6 +990,7 @@ export default function TrafficPage() {
                           {formatShortDateTime(e.ts)}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{e.host}</TableCell>
+                        <TableCell className="font-mono text-xs tabular-nums">{e.task_id || "—"}</TableCell>
                         <TableCell>
                           <MethodBadge method={e.method} />
                         </TableCell>
@@ -950,13 +1015,13 @@ export default function TrafficPage() {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
+                        <TableCell className="text-end text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
                       </TableRow>
                     ))}
-                    {exchanges.length === 0 && (
+                    {exchanges.length === 0 && !trafficQuery.isError && (
                       <TableRow>
-                        <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                          {traffic === null ? t("Loading…") : t("No matching traffic.")}
+                        <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
+                          {traffic === null ? listMessage : t("No matching traffic.")}
                         </TableCell>
                       </TableRow>
                     )}
@@ -978,7 +1043,7 @@ export default function TrafficPage() {
               {selected && (
                 <>
                   <SheetHeader className="border-b px-5 py-4">
-                    <div className="flex items-center gap-2 pr-8">
+                    <div className="flex items-center gap-2 pe-8">
                       <MethodBadge method={selected.method} />
                       <Badge
                         variant="secondary"
@@ -994,7 +1059,7 @@ export default function TrafficPage() {
                           {t("Rewritten")}
                         </Badge>
                       ) : null}
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                      <span className="ms-auto text-xs text-muted-foreground tabular-nums">
                         {formatShortDateTime(selected.ts)}
                       </span>
                     </div>
@@ -1028,7 +1093,9 @@ export default function TrafficPage() {
                       )}
                     </TabsList>
                     <TabsContent value="request" className="min-h-0 overflow-auto">
-                      {inspector.loading ? (
+                      {detailFailed ? (
+                        detailError
+                      ) : detailLoading ? (
                         <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
@@ -1038,7 +1105,9 @@ export default function TrafficPage() {
                       )}
                     </TabsContent>
                     <TabsContent value="response" className="min-h-0 overflow-auto">
-                      {inspector.loading ? (
+                      {detailFailed ? (
+                        detailError
+                      ) : detailLoading ? (
                         <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
@@ -1059,7 +1128,9 @@ export default function TrafficPage() {
                         forceMount
                         className="min-h-0 overflow-auto data-[state=inactive]:hidden"
                       >
-                        {inspector.loading || !detail ? (
+                        {detailFailed ? (
+                          detailError
+                        ) : detailLoading || !detail ? (
                           <div className="flex items-center gap-2 p-5 text-muted-foreground text-xs">
                             <Loader2Icon className="size-3.5 animate-spin" />
                             {t("Loading…")}
@@ -1069,7 +1140,7 @@ export default function TrafficPage() {
                             exchange={selected}
                             raw={requestWithHost(detail.req, selected)}
                             methods={METHODS}
-                            onRecorded={() => dispatch({ type: "reloadRequested" })}
+                            onRecorded={reload}
                           />
                         )}
                       </TabsContent>
@@ -1123,6 +1194,15 @@ export default function TrafficPage() {
                       )}
                     </>
                   )}
+                  {(deleteMode === "filter" || deleteMode === "selected") &&
+                    (filters.input.taskId || applied.taskId) && (
+                      <>
+                        <br />
+                        {t(
+                          "Deletion includes matching traffic from every task and unassigned traffic, regardless of the task filter.",
+                        )}
+                      </>
+                    )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

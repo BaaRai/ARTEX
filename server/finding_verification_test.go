@@ -19,6 +19,7 @@ import (
 const verificationBody = "HTTP/1.1 200 OK\nuser   admin:\tx7\nend of dump"
 
 func TestNormalizeEvidenceText(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"  a\t\tb\r\n c  ": "a b c",
 		"Admin  User":      "Admin User", // case is kept
@@ -32,6 +33,7 @@ func TestNormalizeEvidenceText(t *testing.T) {
 }
 
 func TestShortQuoteCapsAtSixtyRunes(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("é", 100)
 	if got := []rune(shortQuote(long)); len(got) != verificationNoteQuoteLen {
 		t.Fatalf("shortQuote kept %d runes, want %d", len(got), verificationNoteQuoteLen)
@@ -43,7 +45,7 @@ func TestShortQuoteCapsAtSixtyRunes(t *testing.T) {
 func verificationFixture(t *testing.T, role string) (*Server, *db.RecordedFinding, func(string, string, string) *httptest.ResponseRecorder) {
 	t.Helper()
 	s, f, req := trafficEvidenceServer(t)
-	seedServerEvidenceFlow(t, s, "a", []byte(verificationBody))
+	seedServerEvidenceFlow(t, s, findingTaskID(t, s, f.FindingID), "a", []byte(verificationBody))
 	if role != "" {
 		base := fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID)
 		w := req("POST", base, fmt.Sprintf(`{"traffic_refs":[{"traffic_id":"a","role":%q}]}`, role))
@@ -295,8 +297,8 @@ func TestVerificationProofPOE3BrotliQuoteVerified(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	compressed := brotliBody(t, []byte(verificationBody))
 	if _, err := s.m.traffic.DB().Exec(
-		`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES('br1',1,'evidence.local','GET','/','http://evidence.local/',200,'text/plain',0,?,'')`,
-		len(compressed),
+		`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES('br1',1,'evidence.local','GET','/','http://evidence.local/',200,'text/plain',0,?,'',?)`,
+		len(compressed), strconv.FormatInt(findingTaskID(t, s, f.FindingID), 10),
 	); err != nil {
 		t.Fatal(err)
 	}

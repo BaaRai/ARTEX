@@ -9,6 +9,9 @@ import {
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
+import { isValidPoCParamName, pocDownloadFilename, summarizePoCBundle } from "../finding-poc";
+import { normalizeScopePort, scopeKindSupportsPort, splitScopeValuePort } from "../scope-approval";
+import { foldText } from "../task-list";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -22,7 +25,13 @@ import type {
   FindingTraffic,
   FindingTrafficBinding,
   IntentAsset,
+  NotificationFilter,
+  PoCBundle,
+  PoCBundleResponse,
+  PoCParam,
+  PoCStep,
   ScopeRow,
+  StepEvalResult,
   Task,
   TaskArchive,
   TaskAssetMutation,
@@ -33,6 +42,7 @@ import type {
   TaskTemplate,
   TrafficEvidenceRole,
   TrafficEvidenceSnapshot,
+  VerifyReplayResponse,
 } from "../types";
 import * as D from "./data";
 
@@ -72,6 +82,7 @@ export function getMockTargetGatePosture(
 }
 const mockFindings = structuredClone(D.findings);
 const mockLLMRecords = structuredClone(D.llmRecords);
+const mockProfileTimeouts = new Map(D.llmProfiles.map((p) => [Number(p.id), p.request_timeout_seconds ?? 0]));
 const mockTaskTemplates = structuredClone(D.taskTemplates);
 const mockTaskCategories = structuredClone(D.taskCategories);
 const mockConversations = structuredClone(D.conversations);
@@ -201,6 +212,281 @@ function mockEvidencePreview(text: string): EvidenceBodyPreview {
   return { content: text, offset: 0, total: text.length, next_offset: text.length, truncated: false, binary: false };
 }
 
+function mockNumericFindingID(findingID: string): number {
+  const idx = D.findings.findIndex((item) => item.id === findingID);
+  if (idx >= 0) return idx + 1;
+  const parsed = Number.parseInt(findingID.replace(/\D/g, ""), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
+const POC_PARAM_PLACEHOLDER_RE = /\$\{(ARTEX_POC_[A-Z0-9_]+)\}|\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}/g;
+
+function mockPyStringWithEnv(value: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const match of value.matchAll(POC_PARAM_PLACEHOLDER_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) parts.push(JSON.stringify(value.slice(cursor, start)));
+    const paramName = match[1] ?? match[2];
+    parts.push(`os.environ.get(${JSON.stringify(paramName)}, "")`);
+    cursor = start + match[0].length;
+  }
+  if (cursor < value.length || parts.length === 0) {
+    parts.push(JSON.stringify(value.slice(cursor)));
+  }
+  return parts.join(" + ");
+}
+
+function mockShellDoubleQuoteWithEnv(value: string): string {
+  const escapeLiteral = (text: string) =>
+    text.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("$", "\\$").replaceAll("`", "\\`");
+  let out = '"';
+  let cursor = 0;
+  for (const match of value.matchAll(POC_PARAM_PLACEHOLDER_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) out += escapeLiteral(value.slice(cursor, start));
+    const paramName = match[1] ?? match[2];
+    out += `\${${paramName}}`;
+    cursor = start + match[0].length;
+  }
+  if (cursor < value.length) out += escapeLiteral(value.slice(cursor));
+  return `${out}"`;
+}
+
+function mockShellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function crc32Bytes(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+// Build a valid uncompressed (store, method 0) ZIP archive for demo downloads.
+function mockBuildStoredZip(entries: Array<{ name: string; content: string }>): Uint8Array<ArrayBuffer> {
+  const encoder = new TextEncoder();
+  const prepared = entries.map((entry) => {
+    const nameBytes = encoder.encode(entry.name);
+    const dataBytes = encoder.encode(entry.content);
+    return { nameBytes, dataBytes, crc: crc32Bytes(dataBytes), offset: 0 };
+  });
+
+  let localTotal = 0;
+  let centralTotal = 0;
+  for (const item of prepared) {
+    item.offset = localTotal;
+    localTotal += 30 + item.nameBytes.length + item.dataBytes.length;
+    centralTotal += 46 + item.nameBytes.length;
+  }
+
+  const buffer = new ArrayBuffer(localTotal + centralTotal + 22);
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let pos = 0;
+
+  for (const item of prepared) {
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 0x0800, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0x0021, true);
+    view.setUint32(pos + 14, item.crc, true);
+    view.setUint32(pos + 18, item.dataBytes.length, true);
+    view.setUint32(pos + 22, item.dataBytes.length, true);
+    view.setUint16(pos + 26, item.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    bytes.set(item.nameBytes, pos + 30);
+    bytes.set(item.dataBytes, pos + 30 + item.nameBytes.length);
+    pos += 30 + item.nameBytes.length + item.dataBytes.length;
+  }
+
+  const centralOffset = pos;
+  for (const item of prepared) {
+    view.setUint32(pos, 0x02014b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 0x0800, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0, true);
+    view.setUint16(pos + 14, 0x0021, true);
+    view.setUint32(pos + 16, item.crc, true);
+    view.setUint32(pos + 20, item.dataBytes.length, true);
+    view.setUint32(pos + 24, item.dataBytes.length, true);
+    view.setUint16(pos + 28, item.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, item.offset, true);
+    bytes.set(item.nameBytes, pos + 46);
+    pos += 46 + item.nameBytes.length;
+  }
+
+  view.setUint32(pos, 0x06054b50, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, prepared.length, true);
+  view.setUint16(pos + 10, prepared.length, true);
+  view.setUint32(pos + 12, centralTotal, true);
+  view.setUint32(pos + 16, centralOffset, true);
+  view.setUint16(pos + 20, 0, true);
+  return bytes;
+}
+
+function mockBuildPoCBundleResponse(finding: (typeof mockFindings)[number]): PoCBundleResponse {
+  const bindings = mockTrafficBindings(finding.id);
+  const numericFindingID = mockNumericFindingID(finding.id);
+  const params: PoCParam[] = [];
+  const steps: PoCStep[] = bindings.map((binding, index) => {
+    const snap = binding.snapshot;
+    const rawUrl = snap.url || "https://example.com/";
+    let scheme = "https";
+    let host = "example.com";
+    let port: number | undefined;
+    let path = "/";
+    try {
+      const parsed = new URL(rawUrl);
+      scheme = parsed.protocol.replace(":", "") || "https";
+      host = parsed.hostname || "example.com";
+      port = parsed.port ? Number(parsed.port) : undefined;
+      path = `${parsed.pathname}${parsed.search}` || "/";
+    } catch {
+      // Keep defaults for non-URL mock entries.
+    }
+    const method = (snap.method || "GET").toUpperCase();
+    const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
+    const body = mockEvidenceBodies[snap.source_traffic_id] ?? { req: "", resp: "" };
+    const headers: PoCStep["headers"] = [{ name: "Host", value: port ? `${host}:${port}` : host }];
+    if (body.req && snap.content_type) {
+      headers.push({ name: "Content-Type", value: snap.content_type });
+    }
+    if (finding.vulnclass.toLowerCase().includes("idor")) {
+      const paramName = "ARTEX_POC_AUTH_HEADER";
+      headers.push({
+        name: "Authorization",
+        value: `Bearer \${${paramName}}`,
+        parameterized: true,
+        param_name: paramName,
+      });
+      if (!params.some((p) => p.name === paramName)) {
+        params.push({
+          name: paramName,
+          kind: "header",
+          header_name: "Authorization",
+          scheme: "Bearer",
+          required: true,
+          description: "Bearer token or session header for an authenticated test account.",
+          step_indices: [index],
+        });
+      }
+    }
+    const marker = body.resp.slice(0, Math.min(32, body.resp.length)).trim();
+    return {
+      index,
+      binding_id: Number(binding.id) || index + 1,
+      source_traffic_id: snap.source_traffic_id,
+      role: binding.role,
+      note: binding.note || undefined,
+      method,
+      scheme,
+      host,
+      port,
+      path,
+      raw_target: rawUrl,
+      headers,
+      body_text: body.req || undefined,
+      content_type: snap.content_type || undefined,
+      mutating,
+      expected: {
+        status_code: snap.status || 200,
+        content_type_prefix: snap.content_type || undefined,
+        body_contains: marker ? [marker] : undefined,
+        min_response_bytes: snap.resp_len > 0 ? Math.max(1, Math.floor(snap.resp_len / 2)) : undefined,
+      },
+    };
+  });
+
+  const first = steps[0];
+  const targetOrigin = first ? `${first.scheme}://${first.host}${first.port ? `:${first.port}` : ""}` : undefined;
+  const completeness: PoCBundle["completeness"] = steps.length === 0 ? "narrative_only" : "executable";
+  const warnings: string[] = [];
+  if (steps.length === 0) {
+    warnings.push("No HTTP traffic evidence is linked to this finding; export is narrative-only.");
+  }
+  if (steps.some((step) => step.mutating)) {
+    warnings.push("Bundle contains mutating HTTP step(s); replay requires explicit opt-in.");
+  }
+
+  const bundle: PoCBundle = {
+    schema: "artex.poc_bundle.v1",
+    finding_id: numericFindingID,
+    title: finding.name || finding.vulnclass,
+    vuln_class: finding.vulnclass,
+    severity: finding.severity,
+    proof_basis: steps.length > 0 ? "linked_traffic" : "narrative",
+    generated_at: new Date().toISOString(),
+    completeness,
+    target_origin: targetOrigin,
+    warnings: warnings.length > 0 ? warnings : undefined,
+    parameters: params.length > 0 ? params : undefined,
+    steps,
+  };
+
+  const reproPy =
+    steps.length > 0
+      ? [
+          "#!/usr/bin/env python3",
+          `"""ARTEX PoC bundle for finding #${numericFindingID}: ${bundle.title}."""`,
+          "import os, urllib.request",
+          "",
+          ...params.map((p) => `${p.name} = os.environ["${p.name}"]`),
+          ...steps.map((s) => {
+            const extraHeaders = (s.headers ?? []).filter((h) => h.name.toLowerCase() !== "host");
+            const args = [JSON.stringify(s.raw_target)];
+            if (s.body_text) args.push(`data=${JSON.stringify(s.body_text)}.encode("utf-8")`);
+            if (extraHeaders.length > 0) {
+              const entries = extraHeaders.map((h) => `${JSON.stringify(h.name)}: ${mockPyStringWithEnv(h.value)}`);
+              args.push(`headers={${entries.join(", ")}}`);
+            }
+            args.push(`method=${JSON.stringify(s.method)}`);
+            return `# Step ${s.index + 1} (${s.role}): ${s.method} ${s.raw_target}\nreq = urllib.request.Request(${args.join(", ")})\nwith urllib.request.urlopen(req, timeout=15) as resp:\n    assert resp.status == ${s.expected.status_code ?? 200}`;
+          }),
+          'print("PoC steps completed")',
+        ].join("\n")
+      : "";
+
+  const reproSh =
+    steps.length > 0
+      ? [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          `# ARTEX PoC bundle for finding #${numericFindingID}: ${bundle.title}`,
+          ...params.map((p) => `: "\${${p.name}:?Set ${p.name} before running}"`),
+          ...steps.map((s) => {
+            const parts = ["curl", "-fsS", "-X", s.method];
+            for (const h of (s.headers ?? []).filter((item) => item.name.toLowerCase() !== "host")) {
+              parts.push("-H", mockShellDoubleQuoteWithEnv(`${h.name}: ${h.value}`));
+            }
+            if (s.body_text) {
+              parts.push("-d", mockShellSingleQuote(s.body_text));
+            }
+            parts.push(JSON.stringify(s.raw_target), ">/dev/null");
+            return parts.join(" ");
+          }),
+        ].join("\n")
+      : "";
+
+  return { bundle, repro_py: reproPy, repro_sh: reproSh };
+}
+
 function advanceMockRetests() {
   for (const retest of mockRetests) {
     if (retest.status !== "running" || retest.conversation_id == null) continue;
@@ -252,6 +538,87 @@ const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
 let mockActiveTask = D.ACTIVE_TASK;
 
+// The files of each demo skill with their content. A folder is an entry of its own
+// and ends in "/", as in the file list of the server.
+const mockSkillFiles = new Map<string, Map<string, string>>();
+for (const skill of D.skills) {
+  const files = new Map<string, string>();
+  for (const file of skill.files) {
+    mockMakeSkillFolder(files, file.split("/").slice(0, -1));
+    files.set(file, "# SKILL.md\n\n(demo) This is a sample description file for this skill.");
+  }
+  mockSkillFiles.set(skill.name, files);
+}
+
+// Makes a folder and the folders above it, unless a file has one of these names.
+function mockMakeSkillFolder(files: Map<string, string>, segments: string[]): void {
+  const folders = segments.map((_, i) => segments.slice(0, i + 1).join("/"));
+  if (folders.some((folder) => files.has(folder))) throw new ApiError("a file exists where a folder is needed", 409);
+  for (const folder of folders) files.set(`${folder}/`, "");
+}
+
+// A folder, then everything in it, then the next name, as the server walks them.
+function mockSkillFileList(skill: string): string[] {
+  const key = (path: string) => path.replaceAll("/", "\0");
+  return [...(mockSkillFiles.get(skill)?.keys() ?? [])].sort((a, b) => (key(a) < key(b) ? -1 : 1));
+}
+
+// Splits a path by the rules of skillRelPath on the server, so that "./a" is "a". The
+// server refuses some visible characters, and all that look like nothing or a space.
+function mockSkillSegments(path: string): string[] {
+  const invalid = (reason: string) => new ApiError(`invalid path${reason}`, 400);
+  if (!path || new TextEncoder().encode(path).length > 512) throw invalid(": empty or too long");
+  const illegal = [...path].find(
+    (char) => /[\\%#?*:"<>|\ufffd\p{Cf}\p{Co}\p{Cs}]|(?! )\p{White_Space}/u.test(char) || char < " " || char === "\x7f",
+  );
+  if (illegal) throw invalid(`: illegal character ${mockQuoteChar(illegal)}`);
+  if (path.includes("..")) throw invalid(": '..' not allowed");
+  if (path.startsWith("/") || path.includes("//")) throw invalid(": must be relative with no empty segments");
+  const segments = path.split("/").filter((segment) => segment && segment !== ".");
+  if (segments.length === 0) throw invalid("");
+  return segments;
+}
+
+// An invisible character is shown by its number, as in Go.
+function mockQuoteChar(char: string): string {
+  if (char === "\\") return "'\\\\'";
+  if (/[!-~\ufffd]/.test(char)) return `'${char}'`;
+  const code = char.codePointAt(0) ?? 0;
+  if (code < 0x80) return `'\\x${code.toString(16).padStart(2, "0")}'`;
+  if (code > 0xffff) return `'\\U${code.toString(16).padStart(8, "0")}'`;
+  return `'\\u${code.toString(16).padStart(4, "0")}'`;
+}
+
+// /skills/{name}/files, /skills/{name}/files/{file...} and /skills/{name}/dirs
+function mockSkillPath(m: string, seg: string[], b: Record<string, unknown>): unknown {
+  const files = mockSkillFiles.get(seg[1]);
+  if (!files) throw new ApiError("skill not found", 404);
+  if (seg[2] === "dirs") {
+    const folder = mockSkillSegments(String(b.path ?? ""));
+    mockMakeSkillFolder(files, folder);
+    return { dir: folder.join("/") };
+  }
+  if (seg.length === 3) return { files: mockSkillFileList(seg[1]) };
+  const segments = mockSkillSegments(seg.slice(3).map(decodeURIComponent).join("/"));
+  const file = segments.join("/");
+  if (m === "PUT") {
+    if (b.create && b.content) throw new ApiError("create makes an empty file, save the content afterwards", 400);
+    if (files.has(`${file}/`) || (b.create && files.has(file))) throw new ApiError("file already exists", 409);
+    mockMakeSkillFolder(files, segments.slice(0, -1));
+    files.set(file, String(b.content ?? ""));
+    return { ok: true };
+  }
+  if (m === "DELETE") {
+    const deleted = [...files.keys()].filter((path) => path === file || path.startsWith(`${file}/`));
+    if (deleted.length === 0) throw new ApiError("not found", 404);
+    for (const path of deleted) files.delete(path);
+    return { deleted: file };
+  }
+  const content = files.get(file);
+  if (content === undefined) throw new ApiError("file not found", 404);
+  return { content, file };
+}
+
 function mockTaskAssetSourceKey(taskID: string, assetID: number): string {
   return JSON.stringify([taskID, assetID]);
 }
@@ -286,6 +653,17 @@ function publicMockTask(task: Task): Task {
   if (blocker) item.archive_blocked_by_task_id = blocker;
   else delete item.archive_blocked_by_task_id;
   return item;
+}
+
+// GET /tasks?goal=excerpt: a long goal is an excerpt.
+function listedMockTask(task: Task): Task {
+  const item = publicMockTask(task);
+  const goal = [...item.goal];
+  if (goal.length <= 300) return item;
+  // Any value that follows the full goal will do here; the server sends a hash too.
+  let hash = 0;
+  for (const char of item.goal) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 0x1_0000_0000;
+  return { ...item, goal: `${goal.slice(0, 300).join("")}…`, goal_truncated: true, goal_hash: hash.toString(16) };
 }
 
 function mockArchiveTask(taskID: string): MockTaskArchive {
@@ -1206,7 +1584,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── tasks ──
   if (path === "/tasks" && m === "GET") {
     sortMockTasks();
-    return { tasks: mockTasks.map(publicMockTask), active: mockActiveTask };
+    const listed = q.get("goal") === "excerpt" ? listedMockTask : publicMockTask;
+    return { tasks: mockTasks.map(listed), active: mockActiveTask };
+  }
+  if (path === "/tasks/search" && m === "GET") {
+    const text = foldText((q.get("q") ?? "").trim());
+    return {
+      ids: text ? mockTasks.filter((task) => foldText(task.goal).includes(text)).map((task) => task.id) : [],
+    };
   }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
@@ -1613,20 +1998,40 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── Task test scope (add/remove/query) ──
   if (seg[0] === "tasks" && seg[2] === "scope" && seg.length === 3 && m === "GET") {
-    return { scope: mockTaskScopes.get(seg[1]) ?? [] };
+    return { scope: mockTaskScopes.get(seg[1]) ?? [], egress: [] };
   }
   if (seg[0] === "tasks" && seg[2] === "scope" && seg.length === 3 && m === "POST") {
     const current = mockTaskScopes.get(seg[1]) ?? [];
     const kind = String(b.kind ?? "") as TaskScopeRow["kind"];
-    const value = String(b.value ?? "").trim();
+    const rawValue = String(b.value ?? "").trim();
+    const rawPort = typeof b.port === "number" ? b.port : 0;
+    if (!Number.isInteger(rawPort) || rawPort < 0 || rawPort > 65535) {
+      throw new ApiError(`invalid port ${rawPort}: must be between 0 and 65535`, 400);
+    }
+    if (!scopeKindSupportsPort(kind) && rawPort > 0) {
+      throw new ApiError("port is only supported for host, IP, and CIDR scope entries", 400);
+    }
+    const split = splitScopeValuePort(kind, rawValue);
+    if (!split.ok) {
+      throw new ApiError(`invalid scope value: ${rawValue}`, 400);
+    }
+    if (split.port > 0 && rawPort > 0 && split.port !== rawPort) {
+      throw new ApiError(
+        `conflicting port: value specifies port ${split.port} but port field specifies ${rawPort}`,
+        400,
+      );
+    }
+    const port = normalizeScopePort(split.port || rawPort);
+    const value = split.value;
     const row: TaskScopeRow = {
       id: Date.now(),
       task_id: mockTaskAssetID(seg[1]) ?? Number(seg[1]),
       kind,
       source: "manual",
       approved_by_operator: true,
+      ...(port > 0 ? { port } : {}),
     };
-    if (kind === "root_domain" || kind === "subdomain") row.domain = value;
+    if (kind === "root_domain" || kind === "subdomain" || kind === "exact_host") row.domain = value;
     else if (kind === "ip" || kind === "cidr") row.net = value;
     else row.value = value;
     mockTaskScopes.set(seg[1], [...current, row]);
@@ -1714,6 +2119,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       defaults: { digest_interval_min: 10 },
       stats: { channels: 0, channels_on: 0, pending: 0, failed: 0, sent_today: 0, backlog_age_ms: 0 },
     };
+  if (seg[0] === "notify" && seg[1] === "channels" && (m === "POST" || m === "PATCH")) {
+    const filter = b.filter as Partial<NotificationFilter> | undefined;
+    for (const key of ["task_ids", "asset_ids"] as const) {
+      const bad = filter?.[key]?.find((id) => id <= 0);
+      if (bad !== undefined) throw new ApiError(`invalid ${key} entry ${bad}; IDs must be positive integers`, 400);
+    }
+  }
   if (path === "/notify/channels") return { channels: [] };
   if (path === "/notify/deliveries") return { deliveries: [], total: 0, page: 1, page_size: 50 };
   if (path === "/workspace/list") return D.workspaceList(q.get("path") ?? "");
@@ -2011,6 +2423,38 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     });
     return { updated, missing, results };
   }
+  if (path === "/exploration/findings/bulk-delete" && m === "POST") {
+    const ids: { numeric: number; requestId: string }[] = [];
+    const seen = new Set<number>();
+    if (Array.isArray(b.ids)) {
+      for (const raw of b.ids) {
+        const requestId = String(raw).trim();
+        const fixtureMatch = /^f-(\d+)$/.exec(requestId);
+        const numeric = Number(fixtureMatch?.[1] ?? requestId);
+        if (!Number.isSafeInteger(numeric) || numeric <= 0 || seen.has(numeric)) continue;
+        seen.add(numeric);
+        ids.push({ numeric, requestId });
+      }
+    }
+    if (ids.length === 0) throw new ApiError("no finding ids", 400);
+    if (ids.length > 500) throw new ApiError("too many finding ids: max 500", 400);
+    let deleted = 0;
+    let missing = 0;
+    const results = ids.map(({ numeric, requestId }) => {
+      const index = mockFindings.findIndex((item) => {
+        const fixtureMatch = /^f-(\d+)$/.exec(String(item.id));
+        return Number(fixtureMatch?.[1] ?? item.id) === numeric;
+      });
+      if (index < 0) {
+        missing++;
+        return { id: requestId, found: false };
+      }
+      const [finding] = mockFindings.splice(index, 1);
+      deleted++;
+      return { id: finding.id, found: true };
+    });
+    return { deleted, missing, results };
+  }
   if (path === "/exploration/findings/asset-tree") {
     const list = mockApplyAssetScope(mockFilterFindings(q), null);
     return { nodes: mockBuildAssetTree(list), finding_total: list.length, truncated: false };
@@ -2068,6 +2512,90 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
           status: item.status,
         })),
     };
+  }
+  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "poc-bundle" && seg.length === 4 && m === "GET") {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new ApiError("finding not found", 404);
+    const resp = mockBuildPoCBundleResponse(finding);
+    const format = (q.get("format") ?? "json").toLowerCase();
+    if (format === "python") {
+      return { content: resp.repro_py, mime: "text/x-python", filename: pocDownloadFilename(finding.id, "python") };
+    }
+    if (format === "shell") {
+      return { content: resp.repro_sh, mime: "text/x-shellscript", filename: pocDownloadFilename(finding.id, "shell") };
+    }
+    if (format === "zip") {
+      const zipEntries: Array<{ name: string; content: string }> = [
+        { name: "poc.json", content: JSON.stringify(resp.bundle, null, 2) },
+      ];
+      if (resp.repro_py) zipEntries.push({ name: "repro.py", content: resp.repro_py });
+      if (resp.repro_sh) zipEntries.push({ name: "repro.sh", content: resp.repro_sh });
+      return {
+        content: mockBuildStoredZip(zipEntries),
+        mime: "application/zip",
+        filename: pocDownloadFilename(finding.id, "zip"),
+      };
+    }
+    return resp;
+  }
+  if (
+    seg[0] === "exploration" &&
+    seg[1] === "findings" &&
+    seg[3] === "verify-replay" &&
+    seg.length === 4 &&
+    m === "POST"
+  ) {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new ApiError("finding not found", 404);
+    const { bundle } = mockBuildPoCBundleResponse(finding);
+    const summary = summarizePoCBundle(bundle);
+    if (!summary.canVerifyReplay) {
+      throw new ApiError("bundle has no replayable HTTP steps", 400);
+    }
+    if (summary.hasMutating && b.allow_mutating !== true) {
+      throw new ApiError("bundle contains mutating HTTP steps; set allow_mutating=true to proceed", 400);
+    }
+    const rawParams =
+      b.params && typeof b.params === "object" && !Array.isArray(b.params) ? (b.params as Record<string, unknown>) : {};
+    for (const key of Object.keys(rawParams)) {
+      if (!isValidPoCParamName(key)) {
+        throw new ApiError(`invalid parameter name: ${key}`, 400);
+      }
+    }
+    for (const param of summary.requiredParams) {
+      const value = rawParams[param.name];
+      if (typeof value !== "string" || !value.trim()) {
+        throw new ApiError(`missing required parameter: ${param.name}`, 400);
+      }
+    }
+    const steps: StepEvalResult[] = bundle.steps.map((step) => ({
+      index: step.index,
+      binding_id: step.binding_id,
+      role: step.role,
+      method: step.method,
+      path: step.path,
+      passed: false,
+      weak_assertion: step.weak_assertion,
+      latency_ms: 18,
+      expected_status: step.expected.status_code,
+      observed_status: step.expected.status_code,
+      expected_content_type: step.expected.content_type_prefix,
+      observed_content_type: step.expected.content_type_prefix,
+      matched_markers: step.expected.body_contains,
+      expected_min_bytes: step.expected.min_response_bytes,
+      observed_bytes: Math.max(64, step.expected.min_response_bytes ?? 64),
+      failure_reasons: ["Demo mode does not transmit real HTTP requests to external targets."],
+    }));
+    const result: VerifyReplayResponse = {
+      finding_id: bundle.finding_id,
+      verdict: "inconclusive",
+      summary: "Demo mode did not send real traffic to the target; run verification against a live backend.",
+      partial_traffic_sent: false,
+      verified_at: new Date().toISOString(),
+      duration_ms: steps.reduce((acc, s) => acc + s.latency_ms, 0),
+      steps,
+    };
+    return result;
   }
   if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "retests") {
     const finding = mockFindings.find((item) => item.id === seg[2]);
@@ -2341,7 +2869,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/exploration/activity" && seg.length === 2) {
     const since = Number(q.get("since") ?? 0);
     const limit = Math.max(1, Number(q.get("limit") ?? 300));
-    const items = mockActivity.filter((item) => item.seq > since).slice(0, limit);
+    const items =
+      q.get("latest") === "1"
+        ? [...mockActivity].sort((a, b) => a.seq - b.seq).slice(-limit)
+        : mockActivity.filter((item) => item.seq > since).slice(0, limit);
     return { items, cursor: items.length ? items[items.length - 1].seq : since };
   }
   if (seg[0] === "exploration" && seg[1] === "activity" && seg.length === 3) {
@@ -2356,7 +2887,20 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/traffic" && m === "DELETE") return { deleted: 0 };
   if (path === "/traffic/hosts" && m === "DELETE") return { deleted: (b.hosts as unknown[])?.length ?? 0 };
   if (path === "/traffic/hosts") return { hosts: D.trafficHosts };
-  if (path === "/traffic") return D.traffic;
+  if (path === "/traffic") {
+    const taskId = q.get("task_id");
+    if (!taskId) return D.traffic;
+    const exchanges = (D.traffic.exchanges ?? []).filter((exchange) => exchange.task_id === taskId);
+    const page = Math.max(0, Number(q.get("page")) || 0);
+    const size = Math.max(1, Number(q.get("size")) || 100);
+    return {
+      ...D.traffic,
+      total: exchanges.length,
+      page,
+      size,
+      exchanges: exchanges.slice(page * size, (page + 1) * size),
+    };
+  }
   if (path === "/traffic/exchange") return D.trafficStreamDetails[q.get("id") ?? ""] ?? D.trafficDetail;
   if (path === "/traffic/stream") {
     const direction = (q.get("direction") ?? "").trim().toLowerCase();
@@ -2382,10 +2926,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     ssrfVerificationURL = String(b.url ?? "");
     return { url: ssrfVerificationURL };
   }
-  if (path === "/settings" && m === "GET") return D.settings;
-  if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
+  if (path === "/settings" && m === "GET") return mockSettings();
+  if (path === "/settings" && m === "PUT") return mockSettings(b);
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
   if (path === "/settings/global-proxy/test") return { ok: true, latency_ms: 120, ip: "203.0.113.7" };
+  if (seg[0] === "proxy-pool") return mockProxyPool(m, seg, b);
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
     return {
@@ -2424,11 +2969,29 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/llm" && m === "GET") return D.llmConfig;
   if (path === "/llm" && m === "POST") return { ok: true };
-  if (path === "/llm/test")
-    return { ok: true, latency_ms: 128, model: String(b.model ?? "claude-opus-4-8"), reply: "OK" };
-  if (path === "/llm/profiles" && m === "GET") return { profiles: D.llmProfiles };
-  if (path === "/llm/profiles" && m === "POST") return { id: Number(b.id) || 3 };
-  if (path === "/llm/profiles/active") return { ok: true };
+  if (path === "/llm/profiles" && m === "GET") {
+    const profiles = D.llmProfiles.map((p) => ({
+      ...p,
+      request_timeout_seconds: mockProfileTimeouts.get(Number(p.id)),
+    }));
+    return { profiles };
+  }
+  if (m === "POST" && (path === "/llm/test" || path === "/llm/profiles")) {
+    const testing = path === "/llm/test";
+    const profileId = Number(testing ? b.profile_id : b.id);
+    const seconds = b.request_timeout_seconds ?? mockProfileTimeouts.get(profileId) ?? 0;
+    const request_timeout_seconds = Math.min(86400, Math.max(-1, Math.trunc(Number(seconds))));
+    if (testing) {
+      const stored = D.llmProfiles.find((p) => Number(p.id) === profileId);
+      const model = String(b.model ?? stored?.model ?? "claude-opus-4-8");
+      return { ok: true, latency_ms: 128, model, reply: "OK", request_timeout_seconds };
+    }
+    const id = profileId || Math.max(0, ...mockProfileTimeouts.keys()) + 1;
+    mockProfileTimeouts.set(id, request_timeout_seconds);
+    return { id, request_timeout_seconds, active_profile_reload: "applied" };
+  }
+  if (path === "/llm/profiles/active") return { ok: true, active_profile_reload: "applied" };
+  if (path === "/llm/profiles/reload" && m === "POST") return { active_profile_reload: "applied" };
   if (path === "/llm/pool" && m === "GET") return D.llmPool;
   if (path === "/llm/pool/reset")
     return { ...D.llmPool, chain: D.llmPool.chain.map((c) => ({ ...c, state: "ok", fails: 0, cooldown_secs: 0 })) };
@@ -2555,16 +3118,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/sync/scopesentry/sync") return { synced: {}, companies: null, warnings: null, errors: null };
 
   // ── skills ──
-  if (path === "/skills" && m === "GET") return { skills: D.skills };
+  if (path === "/skills" && m === "GET")
+    return { skills: D.skills.map((skill) => ({ ...skill, files: mockSkillFileList(skill.name) })) };
   if (path === "/skills/missing") return { missing: D.missingSkills };
   if (seg[0] === "skills" && seg[2] === "usage") return { calls: D.skillCalls };
   if (path === "/skills" && m === "POST") return { name: String(b.name ?? "new-skill") };
-  if (seg[0] === "skills" && seg[2] === "files" && seg.length === 3) return { files: ["SKILL.md"] };
-  if (seg[0] === "skills" && seg[2] === "files" && seg.length >= 4)
-    return {
-      content: "# SKILL.md\n\n(demo) This is a sample description file for this skill.",
-      file: seg.slice(3).join("/"),
-    };
+  if (seg[0] === "skills" && (seg[2] === "files" || seg[2] === "dirs")) return mockSkillPath(m, seg, b);
 
   // ── visibility ──
   if (seg[0] === "visibility" && m === "GET") return { agents: [] };
@@ -2573,6 +3132,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/intercept/rules" && m === "GET") return { rules: D.interceptRules };
   if (seg[0] === "intercept" && seg[1] === "rules" && seg[3] === "toggle")
     return { ok: true, enabled: b.enabled ?? true };
+  if (path === "/intercept/pending/count" && m === "GET")
+    return { count: mockInterceptHistory.filter((r) => r.status === "pending").length };
   if (path === "/intercept/pending" && m === "GET")
     return { pending: mockInterceptHistory.filter((r) => r.status === "pending") };
   if (seg[0] === "intercept" && seg[1] === "pending" && seg[3] === "decide") {
@@ -2589,6 +3150,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       detail.execution_status = b.decision === "allowed" ? "unknown" : "not_executed";
       detail.output = b.decision === "allowed" ? "Demo mode did not execute the tool." : "";
     }
+    if (b.allow_egress && b.decision === "allowed") {
+      if (row.decision_source === "target" && row.task_id) return { ok: true, egress_granted: ["app.example.com"] };
+      return { ok: true, egress_granted: [] };
+    }
     return { ok: true };
   }
   if (seg[0] === "intercept" && seg[1] === "history" && seg.length === 3) {
@@ -2603,7 +3168,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const decisionSource = q.get("decision_source") || "";
     if (status && !["pending", "allowed", "denied", "timeout"].includes(status))
       throw new Error("invalid approval status");
-    if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
+    if (decisionSource && !["model", "rule", "target", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
     if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))
@@ -2671,3 +3236,180 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 }
 
 let ssrfVerificationURL = "";
+
+// Proxy pool (#545), in memory. Like the server, it never returns an address.
+type MockPoolEntry = import("@/lib/types").ProxyPoolEntry;
+const mockPool: MockPoolEntry[] = [];
+const mockPoolAddresses = new WeakMap<MockPoolEntry, string>();
+
+// Close to the server's NormalizeProxyAddress: scheme and host in lower case
+// and the default port made explicit, so "http://h" and "http://h:80" are the
+// same address. Known difference, demo only: URL canonicalizes shorthand and
+// integer IPv4 hosts (127.1, 2130706433) that the server keeps as typed.
+// Anything that does not parse is kept as typed.
+function mockNormalizeProxyAddress(raw: string): string {
+  const trimmed = raw.trim();
+  try {
+    const u = new URL(trimmed);
+    const scheme = u.protocol.slice(0, -1).toLowerCase();
+    const defaults: Record<string, string> = { http: "80", https: "443", socks5: "1080" };
+    if (!(scheme in defaults)) return trimmed;
+    const user = u.username ? `${u.username}${u.password ? `:${u.password}` : ""}@` : "";
+    const port = String(Number(u.port || defaults[scheme]));
+    return `${scheme}://${user}${u.hostname.toLowerCase()}:${port}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+// The handshake a reachability check reports, by scheme, as the server does.
+function mockHandshake(address: string): "tcp" | "tls" | "socks5" | "socks5_auth" {
+  if (address.startsWith("http://")) return "tcp";
+  if (address.startsWith("https://")) return "tls";
+  return address.includes("@") ? "socks5_auth" : "socks5";
+}
+// The server's checks on a new or edited entry, with its messages.
+function mockInvalid(reason: string): Error {
+  return new Error(`invalid proxy pool entry: ${reason}`);
+}
+function mockValidAddress(raw: string): string {
+  const trimmed = raw.trim();
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    // The server checks the scheme first: "http:host" is then an opaque URL
+    // (no path allowed), and "host:port" or a bare host has no usable scheme.
+    if (/^(https?|socks5):/i.test(trimmed)) throw mockInvalid("a proxy address has no path, query or fragment");
+    throw mockInvalid("use an http://, https:// or socks5:// address");
+  }
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    throw mockInvalid("the address does not parse as a URL");
+  }
+  if (!["http:", "https:", "socks5:"].includes(u.protocol.toLowerCase())) {
+    throw mockInvalid("use an http://, https:// or socks5:// address");
+  }
+  // Read from the text as typed: URL resolves "/a/.." and drops a bare "?".
+  const typed = raw.trim();
+  const afterScheme = typed.slice(typed.indexOf("//") + 2);
+  const authorityEnd = afterScheme.search(/[/?#\\]/);
+  const rest = authorityEnd < 0 ? "" : afterScheme.slice(authorityEnd);
+  if (rest !== "" && rest !== "/") throw mockInvalid("a proxy address has no path, query or fragment");
+  if (!u.hostname) throw mockInvalid("the address has no host");
+  const authority = authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (authority.endsWith(":")) throw mockInvalid("the port is empty");
+  if (u.port === "0") throw mockInvalid("the port must be between 1 and 65535");
+  return mockNormalizeProxyAddress(raw);
+}
+function mockValidLabel(raw: unknown): string {
+  const label = String(raw ?? "").trim();
+  if (!label) throw mockInvalid("a label is required");
+  if ([...label].length > 100) throw mockInvalid("the label exceeds 100 characters");
+  return label;
+}
+function mockCheckDuplicate(address: string, self?: MockPoolEntry) {
+  for (const x of mockPool) {
+    if (x !== self && mockPoolAddresses.get(x) === address) {
+      throw new Error("a proxy pool entry with this address already exists");
+    }
+  }
+}
+let mockPoolNextID = 1;
+let mockGlobalProxySet = false;
+let mockCheckURLSet = false;
+
+// Settings with the pool's view, masked like the server's: a global proxy saved
+// here deactivates the pool, and a masked value sent back keeps the stored one.
+function mockSettings(patch?: Record<string, unknown>): unknown {
+  const masked = (v: unknown) =>
+    String(v ?? "")
+      .trim()
+      .startsWith("__masked__");
+  if (patch && "global_proxy" in patch && !masked(patch.global_proxy)) {
+    mockGlobalProxySet = String(patch.global_proxy ?? "").trim() !== "";
+    for (const x of mockPool) x.active = false;
+  }
+  if (patch && "proxy_check_url" in patch && !masked(patch.proxy_check_url)) {
+    mockCheckURLSet = String(patch.proxy_check_url ?? "").trim() !== "";
+  }
+  const active = mockPool.find((x) => x.active);
+  const { global_proxy: _gp, proxy_check_url: _cu, ...rest } = patch ?? {};
+  return {
+    ...D.settings,
+    ...rest,
+    global_proxy: mockGlobalProxySet || active ? "__masked__" : "",
+    global_proxy_pool_entry: active ? { id: active.id, label: active.label } : null,
+    proxy_check_url: mockCheckURLSet ? "__masked__" : "",
+    proxy_check_url_set: mockCheckURLSet,
+  };
+}
+
+function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): unknown {
+  const now = new Date().toISOString();
+  if (seg.length === 1 && m === "GET") return structuredClone({ entries: mockPool });
+  if (seg.length === 1 && m === "POST") {
+    const label = mockValidLabel(b.label);
+    const address = mockValidAddress(String(b.address ?? ""));
+    mockCheckDuplicate(address);
+    const e: MockPoolEntry = {
+      id: mockPoolNextID++,
+      label,
+      address: "__masked__",
+      address_set: true,
+      enabled: b.enabled !== false,
+      active: false,
+      egress_ip: null,
+      last_check_at: null,
+      last_check_ok: null,
+      created_at: now,
+      updated_at: now,
+    };
+    mockPoolAddresses.set(e, address);
+    mockPool.push(e);
+    return structuredClone(e);
+  }
+  const e = mockPool.find((x) => x.id === Number(seg[1]));
+  if (!e) throw new Error("proxy pool entry not found");
+  const applied = { saved: true, recorder: "ok", browser_sync: "skipped", agents: "ok" } as const;
+  if (seg.length === 2 && m === "PATCH") {
+    if (b.enabled === false && e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
+    const label = typeof b.label === "string" ? mockValidLabel(b.label) : undefined;
+    const typed = typeof b.address === "string" ? b.address.trim() : undefined;
+    // The UI leaves the address out to keep it; a blank one is refused, as on the server.
+    const address = typed === undefined || typed.startsWith("__masked__") ? "" : mockValidAddress(typed);
+    if (address !== "") mockCheckDuplicate(address, e);
+    if (label !== undefined) e.label = label;
+    if (typeof b.enabled === "boolean") e.enabled = b.enabled;
+    const moved = address !== "" && address !== mockPoolAddresses.get(e);
+    if (moved) {
+      mockPoolAddresses.set(e, address);
+      e.egress_ip = null;
+      e.last_check_at = null;
+      e.last_check_ok = null;
+    }
+    e.updated_at = now;
+    return structuredClone(moved && e.active ? { ...e, applied } : e);
+  }
+  if (seg.length === 2 && m === "DELETE") {
+    if (e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
+    mockPool.splice(mockPool.indexOf(e), 1);
+    return { deleted: e.id };
+  }
+  if (seg[2] === "activate" && m === "POST") {
+    if (!e.enabled) throw new Error("a disabled proxy pool entry cannot be activated");
+    for (const x of mockPool) x.active = x === e;
+    mockGlobalProxySet = true;
+    return structuredClone({ ...e, applied });
+  }
+  if (seg[2] === "check" && m === "POST") {
+    const egressIP = mockCheckURLSet ? "203.0.113.7" : null;
+    const check: NonNullable<MockPoolEntry["check"]> = egressIP
+      ? { ok: true, mode: "echo", egress_ip: egressIP, latency_ms: 85 }
+      : { ok: true, mode: "reachability", handshake: mockHandshake(mockPoolAddresses.get(e) ?? ""), latency_ms: 85 };
+    e.egress_ip = egressIP;
+    e.last_check_at = now;
+    e.last_check_ok = check.ok;
+    return structuredClone({ ...e, check });
+  }
+  throw new Error("mock: unsupported proxy pool route");
+}

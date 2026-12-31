@@ -5,13 +5,18 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon, ArrowUpRightIcon, BookOpenIcon, CodeIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
+import { FindingEvidenceView } from "@/components/finding-evidence-view";
+import { FindingPoCPanel } from "@/components/finding-poc-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
+import { FindingSummary } from "@/components/finding-summary";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -22,29 +27,31 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { findingReportMarkdown } from "@/lib/finding-report";
 import { findingReturnHref } from "@/lib/navigation";
+import { OPENED_RECORD, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { usePendingVariables } from "@/lib/query/use-pending";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
 
 import {
+  FINDING_PATCH_KEY,
   FINDING_REPORT_STATES,
   FINDING_STATUSES,
+  type FindingPatch,
   REPORT_STATE_META,
   ReportStateBadge,
   SEVERITIES,
   VerificationBadge,
+  withPendingPatches,
 } from "../_components/findings-table";
 import { FindingLineageView } from "./lineage";
 
 function fmtTime(ts: string) {
   const date = new Date(ts);
   return Number.isNaN(date.getTime()) ? t("Not recorded") : date.toLocaleString(intlLocale);
-}
-
-function hasText(value?: string) {
-  return Boolean(value?.trim());
 }
 
 function ReviewField<T extends string>({
@@ -61,7 +68,7 @@ function ReviewField<T extends string>({
   options: readonly T[];
   optionLabel: (value: T) => string;
   readOnly?: boolean;
-  onChange: (value: T) => Promise<void>;
+  onChange: (value: T) => void;
   children: React.ReactNode;
 }) {
   return (
@@ -71,11 +78,11 @@ function ReviewField<T extends string>({
         {readOnly ? (
           children
         ) : (
-          <Select value={value} onValueChange={(next) => void onChange(next as T)}>
+          <Select value={value} onValueChange={(next) => onChange(next as T)}>
             <SelectTrigger
               size="sm"
               aria-label={`${label} · ${optionLabel(value)}`}
-              className="-ml-1 w-max max-w-full gap-1 border-transparent px-1 py-1 hover:border-border hover:bg-muted data-[size=sm]:h-auto [&>span]:whitespace-normal"
+              className="-ms-1 w-max max-w-full gap-1 border-transparent px-1 py-1 hover:border-border hover:bg-muted data-[size=sm]:h-auto [&>span]:whitespace-normal"
             >
               {children}
             </SelectTrigger>
@@ -95,109 +102,12 @@ function ReviewField<T extends string>({
   );
 }
 
-function FindingSummary({ finding }: { finding: Finding }) {
-  const assets = finding.assets ?? [];
-  const hasSummary = hasText(finding.summary);
-  return (
-    <Card className="gap-0 py-0">
-      <div className="grid @3xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] @3xl:divide-x divide-y @3xl:divide-y-0">
-        <section className="min-w-0 p-4">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">{t("Summary")}</h2>
-            {hasSummary && (
-              <CopyButton
-                text={finding.summary}
-                size="xs"
-                variant="ghost"
-                label={
-                  <>
-                    {t("Copy")}
-                    <span className="sr-only"> {t("Summary")}</span>
-                  </>
-                }
-              />
-            )}
-          </div>
-          {hasSummary ? (
-            <p className="whitespace-pre-wrap leading-6">{finding.summary}</p>
-          ) : (
-            <p className="text-muted-foreground">{t("(no digest)")}</p>
-          )}
-        </section>
-        <section className="min-w-0 p-4">
-          <h2 className="mb-2 font-semibold">{t("Assets involved · {count}", { count: assets.length })}</h2>
-          {assets.length ? (
-            <ul className="max-h-48 divide-y overflow-auto">
-              {assets.map((asset) => (
-                <li key={asset.id} className="flex items-baseline gap-2 py-1.5 text-xs">
-                  <span className="max-w-1/3 text-muted-foreground">{asset.type}</span>
-                  <code className="min-w-0">{asset.label}</code>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-muted-foreground">{t("Not recorded")}</p>
-          )}
-        </section>
-      </div>
-    </Card>
-  );
-}
-
-function FindingEvidence({ finding }: { finding: Finding }) {
-  const hasEvidence = hasText(finding.evidence);
-  return (
-    <Card className="gap-3">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{t("Evidence / PoC")}</h2>
-        {hasEvidence && (
-          <CopyButton
-            text={finding.evidence}
-            size="xs"
-            variant="ghost"
-            label={
-              <>
-                {t("Copy")}
-                <span className="sr-only"> {t("Evidence")}</span>
-              </>
-            }
-          />
-        )}
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {hasEvidence ? (
-          <ScrollToEndArea
-            contentKey={finding.evidence}
-            viewportClassName="max-h-[46vh] rounded-lg border bg-muted/50 p-3"
-          >
-            <pre className="whitespace-pre-wrap font-mono text-xs leading-5">{finding.evidence}</pre>
-          </ScrollToEndArea>
-        ) : (
-          <p className="text-muted-foreground">{t("(no evidence)")}</p>
-        )}
-        {finding.counterevidence?.trim() && (
-          <section className="border-amber-500/60 border-l-2 pl-3">
-            <h3 className="mb-1 font-medium">{t("Counterevidence")}</h3>
-            <p className="whitespace-pre-wrap leading-relaxed">{finding.counterevidence}</p>
-          </section>
-        )}
-        {finding.confidence_rationale?.trim() && (
-          <section className="border-l-2 pl-3">
-            <h3 className="mb-1 font-medium">{t("Confidence rationale")}</h3>
-            <p className="whitespace-pre-wrap leading-relaxed">{finding.confidence_rationale}</p>
-          </section>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
 function DetailedReport({ report }: { report: string }) {
   const [raw, setRaw] = React.useState(false);
   return (
     <Card className="mx-auto max-w-5xl">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{t("Detailed report")}</h2>
+        <h2 className="font-semibold text-base">{t("Detailed report")}</h2>
         {report && (
           <Button size="sm" variant="outline" onClick={() => setRaw(!raw)}>
             {raw ? <BookOpenIcon /> : <CodeIcon />}
@@ -242,80 +152,76 @@ function FindingDetailRoute() {
 }
 
 function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; contextTaskId: string; backHref: string }) {
-  const [finding, setFinding] = React.useState<Finding | null>(null);
-  const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "report", "lineage"]);
 
+  const queryClient = useQueryClient();
+  const findingKey = React.useMemo(() => queryKeys.getFinding(id, contextTaskId || undefined), [contextTaskId, id]);
+  const findingQuery = useQuery({
+    queryKey: findingKey,
+    queryFn: () => api.getFinding(id, contextTaskId || undefined),
+    enabled: !!id,
+    ...OPENED_RECORD,
+  });
+  const missing = findingQuery.error instanceof ApiError && findingQuery.error.status === 404;
+  const pendingPatches = usePendingVariables<{ finding: Finding; patch: FindingPatch }>(FINDING_PATCH_KEY);
+  const finding = missing || !findingQuery.data ? null : withPendingPatches(findingQuery.data, pendingPatches);
+  const loaded = !id || !findingQuery.isPending;
+  const resolvedPoCId = finding?.finding_id ?? id;
   const load = React.useCallback(() => {
-    if (!id) {
-      setLoaded(true);
-      return;
-    }
-    api
-      .getFinding(id, contextTaskId || undefined)
-      .then((f) => setFinding(f))
-      .catch(() => setFinding(null))
-      .finally(() => setLoaded(true));
-  }, [contextTaskId, id]);
-  React.useEffect(() => {
-    load();
-  }, [load]);
+    void refreshQueries(queryClient, { queryKey: findingKey });
+    void refreshQueries(queryClient, {
+      queryKey: queryKeys.findingPoCBundle(resolvedPoCId, contextTaskId || undefined),
+    });
+  }, [contextTaskId, findingKey, queryClient, resolvedPoCId]);
 
-  const changeSeverity = React.useCallback(
-    async (next: Severity) => {
-      if (!finding || finding.inherited || next === finding.severity) return;
-      const prev = finding.severity;
-      setFinding({ ...finding, severity: next });
-      try {
-        const updated = await api.setFindingSeverity(id, next);
-        setFinding(updated);
-        toast.success(t('Severity changed to "{label}"', { label: statusMeta("severity", next).label }));
-      } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, severity: prev } : cur));
-        toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-      }
+  const patchFinding = useMutation({
+    mutationKey: FINDING_PATCH_KEY,
+    scope: { id: "patch-finding" },
+    mutationFn: ({ finding: f, patch }: { finding: Finding; patch: FindingPatch; key: typeof findingKey }) => {
+      const findingId = f.finding_id as string;
+      if ("severity" in patch) return api.setFindingSeverity(findingId, patch.severity);
+      if ("status" in patch) return api.setFindingStatus(findingId, patch.status);
+      return api.setFindingReportState(findingId, patch.report_state);
     },
-    [finding, id],
-  );
+    onSuccess: async (updated, { patch, key }) => {
+      await writeQueryData<Finding>(queryClient, key, (current) => current && updated);
+      for (const queryKey of [
+        queryKeys.findingsPageAll(),
+        queryKeys.findingGroupsAll(),
+        queryKeys.findingAssetTreeAll(),
+      ])
+        queryClient.removeQueries({ queryKey, type: "inactive" });
+      if ("severity" in patch)
+        toast.success(t('Severity changed to "{label}"', { label: statusMeta("severity", patch.severity).label }));
+      else if ("status" in patch)
+        toast.success(t('Status changed to "{label}"', { label: statusMeta("finding", patch.status).label }));
+      else
+        toast.success(t('Report stage changed to "{label}"', { label: REPORT_STATE_META[patch.report_state].label }));
+    },
+    onError: (e, { key }) => {
+      toast.error(t("Update failed: {error}", { error: e.message }));
+      void refreshQueries(queryClient, { queryKey: key });
+    },
+  });
+  const change = (patch: FindingPatch) => {
+    if (finding && !finding.inherited)
+      patchFinding.mutate({ finding: { ...finding, finding_id: finding.finding_id ?? id }, patch, key: findingKey });
+  };
+  const changeSeverity = (next: Severity) => next !== finding?.severity && change({ severity: next });
+  const changeStatus = (next: FindingStatus) => next !== finding?.status && change({ status: next });
+  const changeReportState = (next: FindingReportState) =>
+    next !== (finding?.report_state ?? "none") && change({ report_state: next });
 
-  const changeStatus = React.useCallback(
-    async (next: FindingStatus) => {
-      if (!finding || finding.inherited || next === finding.status) return;
-      const prev = finding.status;
-      setFinding({ ...finding, status: next });
-      try {
-        const updated = await api.setFindingStatus(id, next);
-        setFinding(updated);
-        toast.success(t('Status changed to "{label}"', { label: statusMeta("finding", next).label }));
-      } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, status: prev } : cur));
-        toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-      }
-    },
-    [finding, id],
-  );
-
-  const changeReportState = React.useCallback(
-    async (next: FindingReportState) => {
-      if (!finding || finding.inherited || next === (finding.report_state ?? "none")) return;
-      const prev = finding.report_state ?? "none";
-      setFinding({ ...finding, report_state: next });
-      try {
-        const updated = await api.setFindingReportState(id, next);
-        setFinding(updated);
-        toast.success(t('Report stage changed to "{label}"', { label: REPORT_STATE_META[next].label }));
-      } catch (e) {
-        setFinding((cur) => (cur ? { ...cur, report_state: prev } : cur));
-        toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-      }
-    },
-    [finding, id],
+  const readError = findingQuery.isError && (
+    <ReadErrorNotice error={findingQuery.error} onRetry={() => void findingQuery.refetch()} />
   );
 
   if (!finding) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? t("Finding {id} not found", { id }) : t("Loading…")}</p>
+        {(!missing && readError) || (
+          <p className="text-muted-foreground">{loaded ? t("Finding {id} not found", { id }) : t("Loading…")}</p>
+        )}
         {loaded && (
           <Button asChild variant="outline">
             <Link href={backHref}>
@@ -440,6 +346,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             </AlertDescription>
           </Alert>
         )}
+        {readError}
       </header>
 
       <TabsList variant="line" className="w-full justify-start border-b p-0 group-data-horizontal/tabs:h-auto">
@@ -459,12 +366,17 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
 
       <TabsContent value="overview" className="wrap-anywhere min-w-0 space-y-4">
         <FindingSummary finding={finding} />
-        <FindingEvidence finding={finding} />
+        <FindingEvidenceView finding={finding} />
         <FindingTrafficPanel
           findingId={id}
           contextTask={contextTaskId || undefined}
           readOnly={finding.inherited}
           onChanged={load}
+        />
+        <FindingPoCPanel
+          findingId={finding.finding_id ?? id}
+          contextTaskId={contextTaskId || undefined}
+          readOnly={finding.inherited}
         />
         <FindingRetestPanel findingId={id} readOnly={finding.inherited} onCompleted={load} />
       </TabsContent>

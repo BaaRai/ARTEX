@@ -91,6 +91,7 @@ func TestDockerRecoveryReconcilesWorkerExtraHosts(t *testing.T) {
 							LabelManagedBy: ManagedByRunner,
 							LabelTask:      "recovery-test",
 							LabelComponent: ComponentWorker,
+							LabelLandlock:  LandlockEnforce,
 						},
 					}})
 				case "GET /containers/old-worker/json":
@@ -119,6 +120,9 @@ func TestDockerRecoveryReconcilesWorkerExtraHosts(t *testing.T) {
 				if len(workers) != 1 || !reflect.DeepEqual(workers[0].ExtraHosts, tt.configured) {
 					t.Fatalf("replacement workers = %+v, want one with %v", workers, tt.configured)
 				}
+				if got := workers[0].Labels[LabelLandlock]; got != LandlockEnforce {
+					t.Fatalf("replacement worker Landlock mode = %q, want enforce", got)
+				}
 			} else if len(workers) != 0 || task.workerID != "old-worker" {
 				t.Fatalf("matching worker was replaced: workers=%+v workerID=%q", workers, task.workerID)
 			}
@@ -140,6 +144,7 @@ func TestDockerRecoveryExtraHostsInspectFailureKeepsWorker(t *testing.T) {
 					LabelManagedBy: ManagedByRunner,
 					LabelTask:      "recovery-test",
 					LabelComponent: ComponentWorker,
+					LabelLandlock:  LandlockEnforce,
 				},
 			}})
 		case "GET /containers/old-worker/json":

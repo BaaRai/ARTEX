@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -125,6 +127,9 @@ func TestTruncateUTF16(t *testing.T) {
 		// An emoji is two UTF-16 units and is never split.
 		{"ab😀cd", 5, "ab😀…"},
 		{"ab😀cd", 4, "ab…"},
+		{"hello", 0, ""},
+		{"hello", 1, "…"},
+		{"😀", 1, "…"},
 	}
 	for _, c := range cases {
 		if got := truncateUTF16(c.in, c.n); got != c.want {
@@ -366,5 +371,106 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 	}
 	if au, _ := f.body(t, "getUpdates")["allowed_updates"].([]any); len(au) != 2 || au[1] != "callback_query" {
 		t.Fatalf("allowed_updates = %v", f.body(t, "getUpdates")["allowed_updates"])
+	}
+}
+
+func TestPrepareConfigUpdateBlankDestinationUnchanged(t *testing.T) {
+	masked := MaskConfig(KindTelegram, map[string]any{"bot_token": testToken})["bot_token"]
+	cases := []struct {
+		name     string
+		stored   map[string]any
+		incoming map[string]any
+	}{
+		{
+			name:     "empty stored vs nil incoming",
+			stored:   map[string]any{"bot_token": testToken, "base_url": ""},
+			incoming: map[string]any{"bot_token": masked, "base_url": nil},
+		},
+		{
+			name:     "absent stored vs whitespace incoming",
+			stored:   map[string]any{"bot_token": testToken},
+			incoming: map[string]any{"bot_token": masked, "base_url": "   "},
+		},
+		{
+			name:     "whitespace stored vs empty incoming",
+			stored:   map[string]any{"bot_token": testToken, "base_url": "   "},
+			incoming: map[string]any{"bot_token": masked, "base_url": ""},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := PrepareConfigUpdate(KindTelegram, tc.stored, tc.incoming); err != nil {
+				t.Fatalf("unexpected error for equivalent blank base_url: %v", err)
+			}
+		})
+	}
+}
+
+// telegramBacklog answers getUpdates like the Bot API: it returns up to "limit"
+// of the pending updates from "offset" on, with every non-ASCII character
+// escaped as \uXXXX. It records the limits it was asked for.
+func telegramBacklog(t *testing.T, f *fakeTelegram, pending int, text string) *[]int {
+	t.Helper()
+	escaped := strings.Trim(strconv.QuoteToASCII(text), `"`)
+	limits := &[]int{}
+	f.handle("getUpdates", func(w http.ResponseWriter) {
+		body := f.body(t, "getUpdates")
+		limit, _ := body["limit"].(float64)
+		offset, _ := body["offset"].(float64)
+		*limits = append(*limits, int(limit))
+		var updates []string
+		for id := max(int(offset), 1); id <= pending && len(updates) < int(limit); id++ {
+			updates = append(updates, fmt.Sprintf(
+				`{"update_id":%d,"message":{"date":1763726400,"chat":{"id":7,"type":"private"},"from":{"id":7},"text":"%s"}}`, id, escaped))
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"result":[`+strings.Join(updates, ",")+`]}`)
+	})
+	return limits
+}
+
+// A backlog of long non-Latin messages does not fit the response cap. The poll
+// must then ask for fewer updates: failing would leave the cursor where it is, and
+// the next poll would get the same batch again.
+func TestTelegramPollShrinksABatchOverTheBodyLimit(t *testing.T) {
+	f, cfg := newFakeTelegram(t)
+	text := strings.Repeat("ж", 4096) // the longest message, 6 bytes per character on the wire
+	limits := telegramBacklog(t, f, telegramPollLimit, text)
+
+	offset, seen := int64(0), 0
+	for range telegramPollLimit {
+		got, err := telegramTransport{}.Poll(context.Background(), cfg, offset)
+		if err != nil {
+			t.Fatalf("poll from offset %d: %v", offset, err)
+		}
+		if len(got) == 0 {
+			break
+		}
+		for _, u := range got {
+			seen++
+			if u.ID != int64(seen) || u.Text != text {
+				t.Fatalf("update %d has id %d and %d bytes of text, want the pending updates in order", seen, u.ID, len(u.Text))
+			}
+		}
+		offset = got[len(got)-1].ID + 1
+	}
+	if seen != telegramPollLimit {
+		t.Fatalf("received %d updates, want all %d", seen, telegramPollLimit)
+	}
+	if (*limits)[0] != telegramPollLimit || (*limits)[1] >= telegramPollLimit {
+		t.Fatalf("limits = %v, want the full batch first and a smaller one after it", *limits)
+	}
+}
+
+// A single update over the cap cannot be split further, so the poll reports it
+// instead of asking forever.
+func TestTelegramPollReportsAnUpdateOverTheBodyLimit(t *testing.T) {
+	f, cfg := newFakeTelegram(t)
+	limits := telegramBacklog(t, f, 1, strings.Repeat("a", telegramBodyLimit))
+	_, err := telegramTransport{}.Poll(context.Background(), cfg, 0)
+	if !errors.Is(err, errTelegramBodyTooLarge) {
+		t.Fatalf("err = %v, want errTelegramBodyTooLarge", err)
+	}
+	if n := len(*limits); (*limits)[n-1] != 1 || n > 10 {
+		t.Fatalf("limits = %v, want a short series that ends at 1", *limits)
 	}
 }

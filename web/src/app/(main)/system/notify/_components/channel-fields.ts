@@ -15,6 +15,7 @@ export const KIND_LABEL: Record<string, string> = {
   email: t("Email"),
   slack: "Slack",
   teams: "Microsoft Teams",
+  line: "LINE",
 };
 
 // Config field definitions per channel.
@@ -134,6 +135,29 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       help: t("Leave empty for the official URL; fill in when proxying a self-hosted Bot API"),
     },
   ],
+  line: [
+    {
+      key: "channel_access_token",
+      label: "Channel Access Token",
+      kind: "password",
+      placeholder: "long-lived channel access token",
+      help: "In the LINE Developers console, open your Messaging API channel and issue a long-lived channel access token. Treat it as a secret.",
+    },
+    {
+      key: "to",
+      label: "Recipient ID",
+      kind: "text",
+      placeholder: "Uxxxxxxxx / Cxxxxxxxx / Rxxxxxxxx",
+      help: "The push target: a LINE userId, groupId, or roomId. Read it from a webhook event's source, or use your own userId shown in the LINE Developers console.",
+    },
+    {
+      key: "base_url",
+      label: "API URL",
+      kind: "text",
+      placeholder: "https://api.line.me",
+      help: "Leave empty for the official URL; fill in when proxying a self-hosted endpoint.",
+    },
+  ],
   email: [
     { key: "host", label: t("SMTP server"), kind: "text", placeholder: "smtp.example.com" },
     {
@@ -194,25 +218,25 @@ export const emptyForm = (kind: string): ChannelForm => ({
   onStatusChange: false,
 });
 
-// parseKV parses a "KEY=VALUE per line" textarea.
-export function parseKV(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of text.split("\n")) {
+// Report only the line number because webhook headers can contain credentials.
+export function parseKV(text: string): { headers: Record<string, string> } | { invalidLine: number } {
+  const headers: Record<string, string> = Object.create(null);
+  for (const [index, line] of text.split("\n").entries()) {
     const ln = line.trim();
     if (!ln) continue;
     const i = ln.indexOf("=");
-    if (i > 0) out[ln.slice(0, i).trim()] = ln.slice(i + 1).trim();
+    const name = ln.slice(0, i).trim();
+    if (i <= 0 || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) return { invalidLine: index + 1 };
+    headers[name] = ln.slice(i + 1).trim();
   }
-  return out;
+  return { headers };
 }
-// parseIDs parses a comma/whitespace-separated id list.
-export function parseIDs(text: string): number[] {
-  return text
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => Number(s))
-    .filter((n) => Number.isFinite(n) && n > 0);
+// parseIDs parses a comma/whitespace-separated id list, or returns null when an entry is not an id.
+// Dropping that entry instead could leave the list empty, which the backend reads as "no restriction".
+export function parseIDs(text: string): number[] | null {
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  const ids = parts.map(Number);
+  return parts.every((s, i) => /^\d+$/.test(s) && ids[i] > 0 && Number.isSafeInteger(ids[i])) ? ids : null;
 }
 // parseKeywords parses a line/comma-separated keyword list (vulnerability type names may contain spaces, hence splitting on lines or commas).
 export function parseKeywords(text: string): string[] {

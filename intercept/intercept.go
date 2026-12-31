@@ -12,7 +12,9 @@
 package intercept
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/text/unicode/norm"
 	shsyntax "mvdan.cc/sh/v3/syntax"
 )
 
@@ -409,6 +412,45 @@ type Interceptor struct {
 	// dial is the base dialer of PinnedDialer: every connection it lets through
 	// is opened here. See SetBaseDialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// targetDecided is told about human decisions on a task's target requests
+	// (nil = nobody). See SetTargetDecided.
+	targetDecided func(TargetDecision)
+}
+
+// TargetDecision is a human decision on a target request of a task.
+type TargetDecision struct {
+	TaskID    string
+	PendingID int64
+	Target    string
+	Allowed   bool
+}
+
+// SetTargetDecided installs the function told about each human decision on a
+// task's target request, after it is stored. A call that returned approval_pending no longer waits on the row, so
+// this is how the task learns that the request was decided (#1690). Passing
+// nil disables it.
+func (i *Interceptor) SetTargetDecided(f func(TargetDecision)) {
+	i.mu.Lock()
+	i.targetDecided = f
+	i.mu.Unlock()
+}
+
+// reportTargetDecision passes a stored human decision on a target request to
+// the function SetTargetDecided installed. A row that belongs to no task, or
+// that cannot be read, is not reported.
+func (i *Interceptor) reportTargetDecision(pendingID int64, allowed bool) {
+	i.mu.RLock()
+	f := i.targetDecided
+	i.mu.RUnlock()
+	if f == nil {
+		return
+	}
+	detail, err := i.db.GetInterceptDetail(pendingID)
+	if err != nil || detail == nil || detail.TaskID == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
+		return
+	}
+	t := detail.Audit.Targets[0]
+	f(TargetDecision{TaskID: *detail.TaskID, PendingID: pendingID, Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}.String(), Allowed: allowed})
 }
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream
@@ -448,13 +490,14 @@ func (i *Interceptor) SetCompleter(c Completer) {
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
 // rule system when no intercept_enabled_tools setting has been saved.
 var defaultEnabledTools = []string{
-	"Bash", "WebFetch", "web_search",
+	"Bash", "py_exec", "WebFetch", "web_search",
 	"shell_open", "shell_send",
 	"Write", "Edit", "MultiEdit",
 	// ExecuteExtraTool dispatches MCP and deferred tools, and Monitor starts a
 	// background command; both execute third-party or shell commands, so they
 	// belong in the default gate with the rest.
 	"ExecuteExtraTool", "Monitor",
+	"set_finding_status",
 }
 
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
@@ -537,11 +580,21 @@ func enabledToolsFromSetting(val string, ok bool) map[string]bool {
 	if json.Unmarshal([]byte(val), &names) != nil {
 		return m
 	}
+	names = withPyExec(names)
 	m = make(map[string]bool, len(names))
 	for _, n := range names {
 		m[n] = true
 	}
 	return m
+}
+
+// withPyExec adds py_exec to a saved list that gates Bash. The list may predate
+// py_exec, which runs programs as Bash does.
+func withPyExec(names []string) []string {
+	if slices.Contains(names, "Bash") && !slices.Contains(names, "py_exec") {
+		return append(names, "py_exec")
+	}
+	return names
 }
 
 func (i *Interceptor) rules() ([]compiledRule, error) {
@@ -604,7 +657,7 @@ func (i *Interceptor) GetEnabledTools() ([]string, error) {
 	if err := json.Unmarshal([]byte(val), &names); err != nil {
 		return nil, fmt.Errorf("intercept_enabled_tools is not valid JSON: %w", err)
 	}
-	return names, nil
+	return withPyExec(names), nil
 }
 
 // SetEnabledTools persists the list of tool names that should enter the intercept
@@ -686,21 +739,150 @@ type JudgeConfig struct {
 	AskTimeoutAction  string `json:"ask_timeout_action"` // allow|deny
 }
 
-// judgeConfig reads the judge configuration from settings, applying defaults for
-// missing/invalid keys. Read fresh on each fallback judgement — the LLM call that
-// follows dwarfs a few KV reads, and freshness avoids a cache-invalidation path.
-func (i *Interceptor) judgeConfig() JudgeConfig {
-	c := JudgeConfig{
-		Enabled:           i.db.GetBool(settingJudgeEnabled, false),
-		Mode:              i.getSettingChoice(settingJudgeMode, JudgeModeClosed, JudgeModeClosed, JudgeModeFreeform),
-		ProfileID:         int64(i.getSettingInt(settingJudgeProfileID, 0)),
-		TimeoutSeconds:    i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
-		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds: i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:  i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+// GetJudgeConfig returns the resolved judge configuration for the API/UI.
+func (i *Interceptor) GetJudgeConfig() JudgeConfig {
+	cfg, err := i.readJudgeConfig(context.Background(), nil)
+	if err != nil {
+		return judgeConfigFromValues(nil)
 	}
-	// Prompt: stored value if non-empty, else the built-in template.
-	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
+	return cfg
+}
+
+// SetJudgeConfig persists the judge configuration atomically in one statement
+// so concurrent reviews/settlements never observe a partially saved mix. An
+// empty Prompt clears the override (the built-in template is used again).
+func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
+	// Store the prompt only when it differs from the built-in template, so version
+	// updates to DefaultJudgePrompt flow through for users who never customized it.
+	promptToStore := ""
+	if strings.TrimSpace(c.Prompt) != "" && strings.TrimSpace(c.Prompt) != strings.TrimSpace(DefaultJudgePrompt) {
+		promptToStore = c.Prompt
+	}
+	return i.db.SetSettingsAtomic(context.Background(), map[string]string{
+		settingJudgeEnabled:          strconv.FormatBool(c.Enabled),
+		settingJudgeMode:             c.Mode,
+		settingJudgeProfileID:        strconv.FormatInt(c.ProfileID, 10),
+		settingJudgePrompt:           promptToStore,
+		settingJudgeTimeoutSecs:      strconv.Itoa(c.TimeoutSeconds),
+		settingJudgeFailAction:       c.FailAction,
+		settingJudgeAskTimeoutSecs:   strconv.Itoa(c.AskTimeoutSeconds),
+		settingJudgeAskTimeoutAction: c.AskTimeoutAction,
+	})
+}
+
+// toolOwnsFallbackJudge lists platform tools whose implementation runs its own
+// LLM review for a permission request. The generic guard still applies explicit
+// rules to them, but must not call its fallback judge before the tool: the
+// tool's review owns that decision, and protected/invalid requests are refused
+// before any model call.
+var toolOwnsFallbackJudge = map[string]bool{
+	"path_access": true,
+}
+
+// ToolOwnsFallbackJudge reports whether the tool settles its own fallback LLM
+// review, so the generic guard must not call Judge for an unmatched call.
+func ToolOwnsFallbackJudge(toolName string) bool { return toolOwnsFallbackJudge[toolName] }
+
+// Judge runs the LLM fallback judge for a tool call that matched no rule. It
+// returns (Decision, true) when the judge produced a terminal verdict, or
+// (Decision{}, false) when the fallback is disabled or not wired (caller then
+// keeps the current behavior: allow). In closed mode (the default) the decision
+// is code-owned and every failure is ask (see judgeClosed). In freeform mode a
+// model error or an unparseable reply falls back to the configured FailAction.
+// Ask verdicts carry the human-approval timeout so the existing HandleAsk
+// consumes them unchanged.
+func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
+	cfg, err := i.readJudgeConfig(ctx, nil)
+	if err != nil {
+		// An unreadable configuration must not look like a disabled judge.
+		return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "review settings unavailable")}, true
+	}
+	// Resolve the active profile before the model call so the result can be
+	// bound to the profile that was actually used, not one changed mid-call.
+	if cfg.Enabled && cfg.ProfileID == 0 && i.db != nil {
+		if p, err := i.db.ActiveProfile(); err == nil && p != nil {
+			cfg.ProfileID = p.ID
+		}
+	}
+	i.mu.RLock()
+	rv, cp := i.reviewer, i.completer
+	i.mu.RUnlock()
+	profileDigest, profileOK := i.judgeProfileDigest(cfg.ProfileID)
+	dec, ok := judgeWith(ctx, cfg, rv, cp, tool, arguments)
+	if ok && dec.ProfileID > 0 && profileOK && dec.ProfileID == cfg.ProfileID {
+		dec.ConfigDigest = digestBytes([]byte(dec.ConfigDigest + "\x00" + profileDigest))
+	}
+	return dec, ok
+}
+
+// judgeProfileDigestFromProfile binds a judge verdict to the model profile
+// configuration actually used, so changing a profile's model or endpoint under
+// the same ID invalidates an in-flight automatic approval. Secret values are
+// hashed, never stored in the digest input or output.
+func judgeProfileDigestFromProfile(p *db.LLMProfile) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	copyProfile := *p
+	headers := copyProfile.CustomHeaders
+	apiKey := copyProfile.APIKey
+	copyProfile.CustomHeaders = ""
+	copyProfile.APIKey = ""
+	raw, err := json.Marshal(copyProfile)
+	if err != nil {
+		return "", false
+	}
+	// Credentials are hashed only; rotating an API key or header also invalidates
+	// a verdict from the previous profile revision.
+	return digestBytes([]byte(string(raw) + "\x00" + digestInput([]byte(headers)) + "\x00" + digestInput([]byte(apiKey)))), true
+}
+
+func (i *Interceptor) judgeProfileDigest(profileID int64) (string, bool) {
+	if profileID <= 0 || i.db == nil {
+		return "", false
+	}
+	p, err := i.db.ProfileByID(profileID)
+	if err != nil || p == nil {
+		return "", false
+	}
+	return judgeProfileDigestFromProfile(p)
+}
+
+// Use the same defaults for the initial snapshot and the final check.
+func judgeConfigFromValues(vals map[string]string) JudgeConfig {
+	c := JudgeConfig{
+		Enabled: vals[settingJudgeEnabled] == "true" || vals[settingJudgeEnabled] == "1",
+		Mode:    JudgeModeClosed,
+	}
+	if v := strings.TrimSpace(vals[settingJudgeMode]); slices.Contains([]string{JudgeModeClosed, JudgeModeFreeform}, v) {
+		c.Mode = v
+	}
+	if v := strings.TrimSpace(vals[settingJudgeProfileID]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.ProfileID = int64(n)
+		}
+	}
+	c.TimeoutSeconds = defaultJudgeTimeoutSecs
+	if v := strings.TrimSpace(vals[settingJudgeTimeoutSecs]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.TimeoutSeconds = n
+		}
+	}
+	c.FailAction = defaultJudgeFailAction
+	if v := strings.TrimSpace(vals[settingJudgeFailAction]); slices.Contains([]string{"allow", "ask", "deny"}, v) {
+		c.FailAction = v
+	}
+	c.AskTimeoutSeconds = defaultJudgeAskTimeoutSecs
+	if v := strings.TrimSpace(vals[settingJudgeAskTimeoutSecs]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.AskTimeoutSeconds = n
+		}
+	}
+	c.AskTimeoutAction = defaultJudgeAskTimeoutAction
+	if v := strings.TrimSpace(vals[settingJudgeAskTimeoutAction]); slices.Contains([]string{"allow", "deny"}, v) {
+		c.AskTimeoutAction = v
+	}
+	if v := vals[settingJudgePrompt]; strings.TrimSpace(v) != "" {
 		c.Prompt = v
 	} else {
 		c.Prompt = DefaultJudgePrompt
@@ -714,85 +896,126 @@ func (i *Interceptor) judgeConfig() JudgeConfig {
 	return c
 }
 
-func (i *Interceptor) getSettingInt(key string, def int) int {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
+// One statement reads one revision. Only settlement needs to hold row locks.
+func (i *Interceptor) readJudgeConfig(ctx context.Context, tx *sql.Tx) (JudgeConfig, error) {
+	query := i.db.QueryContext
+	stmt := `SELECT key, value FROM settings WHERE key IN ($1,$2,$3,$4,$5,$6,$7,$8)`
+	if tx != nil {
+		query = tx.QueryContext
+		// Match SetSettingsAtomic's bytewise lock order across database locales.
+		stmt += ` ORDER BY key COLLATE "C" FOR SHARE`
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
+	rows, err := query(ctx, stmt,
+		settingJudgeEnabled, settingJudgeMode, settingJudgeProfileID, settingJudgePrompt,
+		settingJudgeTimeoutSecs, settingJudgeFailAction, settingJudgeAskTimeoutSecs, settingJudgeAskTimeoutAction)
 	if err != nil {
-		return def
+		return JudgeConfig{}, err
 	}
-	return n
+	defer rows.Close()
+	vals := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return JudgeConfig{}, err
+		}
+		vals[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		return JudgeConfig{}, err
+	}
+	return judgeConfigFromValues(vals), nil
 }
 
-func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) string {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
+// JudgeConfigCurrent reports whether the judge configuration and the model
+// profile that produced dec are still enabled and identical now. It recomputes
+// the same config+profile digest Judge stored on the decision.
+func (i *Interceptor) JudgeConfigCurrent(dec Decision) bool {
+	if dec.ConfigDigest == "" || i.db == nil {
+		return false
 	}
-	v = strings.TrimSpace(v)
-	if slices.Contains(allowed, v) {
-		return v
+	cfg := i.GetJudgeConfig()
+	if !cfg.Enabled {
+		return false
 	}
-	return def
-}
-
-// GetJudgeConfig returns the resolved judge configuration for the API/UI. Prompt
-// is the effective prompt (built-in template when unset), so the UI can prefill.
-func (i *Interceptor) GetJudgeConfig() JudgeConfig { return i.judgeConfig() }
-
-// SetJudgeConfig persists the judge configuration. An empty Prompt clears the
-// override (the built-in template is used again).
-func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
-	if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
-		return err
-	}
-	// An empty or unknown mode reads back as the default, closed.
-	if err := i.db.SetSetting(settingJudgeMode, c.Mode); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
-		return err
-	}
-	// Store the prompt only when it differs from the built-in template, so version
-	// updates to DefaultJudgePrompt flow through for users who never customized it.
-	promptToStore := ""
-	if strings.TrimSpace(c.Prompt) != "" && strings.TrimSpace(c.Prompt) != strings.TrimSpace(DefaultJudgePrompt) {
-		promptToStore = c.Prompt
-	}
-	if err := i.db.SetSetting(settingJudgePrompt, promptToStore); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeTimeoutSecs, strconv.Itoa(c.TimeoutSeconds)); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeFailAction, c.FailAction); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutSecs, strconv.Itoa(c.AskTimeoutSeconds)); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Judge runs the LLM fallback judge for a tool call that matched no rule. It
-// returns (Decision, true) when the judge produced a terminal verdict, or
-// (Decision{}, false) when the fallback is disabled or not wired (caller then
-// keeps the current behavior: allow). In closed mode (the default) the decision
-// is code-owned and every failure is ask (see judgeClosed). In freeform mode a
-// model error or an unparseable reply falls back to the configured FailAction.
-// Ask verdicts carry the human-approval timeout so the existing HandleAsk
-// consumes them unchanged.
-func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
-	cfg := i.judgeConfig()
+	closed := cfg.Mode != JudgeModeFreeform
 	i.mu.RLock()
 	rv, cp := i.reviewer, i.completer
 	i.mu.RUnlock()
-	return judgeWith(ctx, cfg, rv, cp, tool, arguments)
+	if closed {
+		if cp == nil {
+			return false
+		}
+	} else if rv == nil {
+		return false
+	}
+	var p *db.LLMProfile
+	var err error
+	if cfg.ProfileID == 0 {
+		p, err = i.db.ActiveProfile()
+	} else {
+		p, err = i.db.ProfileByID(cfg.ProfileID)
+	}
+	if err != nil || p == nil {
+		return false
+	}
+	profileDigest, ok := judgeProfileDigestFromProfile(p)
+	if !ok {
+		return false
+	}
+	cfg.ProfileID = p.ID
+	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+	configJSON, _ := json.Marshal(cfg)
+	current := digestBytes([]byte(digestInput(configJSON) + "\x00" + profileDigest))
+	return current == dec.ConfigDigest
+}
+
+// JudgeConfigCurrentTx verifies the same revision inside tx: it locks the judge
+// settings rows and the resolved profile row FOR SHARE, so a concurrent config
+// or profile change either commits before the check and is rejected, or waits
+// until the settlement transaction commits. It never opens a second connection.
+func (i *Interceptor) JudgeConfigCurrentTx(ctx context.Context, tx *sql.Tx, dec Decision) (bool, error) {
+	if dec.ConfigDigest == "" || i == nil || i.db == nil || tx == nil {
+		return false, nil
+	}
+	cfg, err := i.readJudgeConfig(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if !cfg.Enabled {
+		return false, nil
+	}
+	closed := cfg.Mode != JudgeModeFreeform
+	i.mu.RLock()
+	rv, cp := i.reviewer, i.completer
+	i.mu.RUnlock()
+	if closed {
+		if cp == nil {
+			return false, nil
+		}
+	} else if rv == nil {
+		return false, nil
+	}
+	var p *db.LLMProfile
+	if cfg.ProfileID == 0 {
+		p, err = i.db.ActiveProfileForShareTx(ctx, tx)
+	} else {
+		p, err = i.db.ProfileByIDForShareTx(ctx, tx, cfg.ProfileID)
+	}
+	if err != nil {
+		return false, err
+	}
+	if p == nil {
+		return false, nil
+	}
+	profileDigest, ok := judgeProfileDigestFromProfile(p)
+	if !ok {
+		return false, nil
+	}
+	cfg.ProfileID = p.ID
+	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+	configJSON, _ := json.Marshal(cfg)
+	current := digestBytes([]byte(digestInput(configJSON) + "\x00" + profileDigest))
+	return current == dec.ConfigDigest, nil
 }
 
 // judgeWith is Judge on a resolved configuration, without the database.
@@ -833,7 +1056,19 @@ func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, 
 		modelInput, _ = json.Marshal(input)
 		out, err = rv(cctx, cfg.ProfileID, cfg.Prompt, input)
 	}
-	if err != nil {
+	switch {
+	case cctx.Err() != nil && ctx.Err() == nil:
+		action := cfg.FailAction
+		if closed {
+			action = "ask"
+		}
+		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: action, Message: "model review timed out; applying failure policy: " + cctx.Err().Error()}
+	case ctx.Err() != nil:
+		// Parent cancellation must never turn a denial into a failure-policy allow.
+		if err != nil || out.Action != "deny" {
+			out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: "ask", Message: "review cancelled"}
+		}
+	case err != nil:
 		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: cfg.FailAction, Message: "model review failed, applying failure policy: " + err.Error()}
 	}
 	switch out.Action {
@@ -889,31 +1124,46 @@ func judgeActionLabel(action string) string {
 	}
 }
 
+type textSubject struct {
+	raw     string
+	lower   string
+	lowerOK bool
+}
+
+func makeTextSubject(raw string) textSubject {
+	lower, lowerOK := asciiLower(raw)
+	return textSubject{raw: raw, lower: lower, lowerOK: lowerOK}
+}
+
+type parsedShellCmd struct {
+	raw      string
+	file     *shsyntax.File
+	parseErr bool
+}
+
 // matchState caches per-call derived views of a tool invocation (raw string
-// subject, parsed Bash AST, decoded Bash JSON input, and argv allow prefix) so
-// evaluating N rules parses and decodes the call at most once.
+// subject, parsed shell ASTs, decoded Bash/Monitor/shell_open/shell_send/
+// py_exec JSON inputs, and argv allow prefix) so evaluating N rules parses and
+// decodes the call at most once.
 type matchState struct {
-	toolName    string
-	input       []byte
-	rawReady    bool
-	rawInput    string
-	rawLowerOK  bool
-	rawLower    string
-	toolLowerOK bool
-	toolLower   string
-	toolReady   bool
-	bashReady   bool
-	bashFile    *shsyntax.File
-	bashCmd     string
-	bashOK      bool
-	decReady    bool
-	decInput    string
-	decLowerOK  bool
-	decLower    string
-	decOK       bool
-	prefixReady bool
-	prefix      []string
-	prefixOK    bool
+	toolName     string
+	input        []byte
+	rawReady     bool
+	rawInput     string
+	rawLowerOK   bool
+	rawLower     string
+	toolLowerOK  bool
+	toolLower    string
+	toolReady    bool
+	shellReady   bool
+	shellCmds    []parsedShellCmd
+	shellOpaque  bool
+	decReady     bool
+	decInputs    []textSubject
+	decTruncated bool
+	prefixReady  bool
+	prefix       []string
+	prefixOK     bool
 }
 
 func (m *matchState) rawSubject() (string, string, bool) {
@@ -933,35 +1183,369 @@ func (m *matchState) toolSubject() (string, string, bool) {
 	return m.toolName, m.toolLower, m.toolLowerOK
 }
 
-func (m *matchState) bashAST() (*shsyntax.File, bool) {
-	if !m.bashReady {
-		m.bashReady = true
-		if m.toolName == "Bash" {
-			m.bashFile, m.bashCmd, m.bashOK = parseBashCommand(m.input)
+// shellCommandSubjects extracts the shell command text(s) executed or typed by
+// Bash, Monitor, shell_open, and shell_send. For shell_send, text, submit,
+// printable keys, hex bytes, and paste are decoded and emitted both
+// individually and concatenated in send order (with an additional terminal
+// backspace/DEL-edited view while retaining all raw views); opaque is true
+// when text, paste, or hex contains terminal control/escape bytes (including
+// raw tab, which can trigger Readline command completion) or invalid hex
+// tokens, or keys contains line-editing or navigation keys that can assemble a
+// restricted command incrementally.
+func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque bool) {
+	switch toolName {
+	case "Bash", "Monitor", "shell_open":
+		f := declaredFields(input)
+		if strings.TrimSpace(f.Command) != "" {
+			return []string{f.Command}, false
 		}
+		return nil, false
+	case "shell_send":
+		f := declaredFields(input)
+		var pieces []string
+		var combined strings.Builder
+		addPiece := func(s string) {
+			if strings.TrimSpace(s) != "" && !slices.Contains(pieces, s) {
+				pieces = append(pieces, s)
+			}
+		}
+		if f.Text != "" {
+			if hasTerminalControlBytes(f.Text) {
+				opaque = true
+			}
+			addPiece(f.Text)
+			if edited, changed := applyTerminalEdits(f.Text); changed && edited != f.Text {
+				addPiece(edited)
+			}
+			combined.WriteString(f.Text)
+		}
+		if f.Submit {
+			combined.WriteByte('\n')
+		}
+		if len(f.Keys) > 0 {
+			for _, k := range f.Keys {
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "space":
+					combined.WriteByte(' ')
+				case "enter", "return":
+					combined.WriteByte('\n')
+				case "ctrl+c", "ctrl+z":
+					if combined.Len() > 0 && combined.String()[combined.Len()-1] != '\n' {
+						combined.WriteByte('\n')
+					}
+				case "ctrl+l", "pageup", "pagedown":
+					// Screen redraw/scroll keys do not edit command text.
+				case "backspace", "bspace":
+					combined.WriteByte(0x08)
+					opaque = true
+				default:
+					// Line-editing, navigation, and EOF/delete keys (including
+					// ctrl+d, which leaves a nonempty Readline buffer intact
+					// instead of separating commands) are opaque.
+					opaque = true
+				}
+			}
+		}
+		if len(f.Hex) > 0 {
+			decodedHex, editedHex, hexOpaque := decodeShellHexInspect(f.Hex)
+			if hexOpaque {
+				opaque = true
+			}
+			if decodedHex != "" {
+				addPiece(decodedHex)
+				combined.WriteString(decodedHex)
+			}
+			if editedHex != "" && editedHex != decodedHex {
+				addPiece(editedHex)
+			}
+		}
+		if f.Paste != "" {
+			if hasTerminalControlBytes(f.Paste) {
+				opaque = true
+			}
+			addPiece(f.Paste)
+			if edited, changed := applyTerminalEdits(f.Paste); changed && edited != f.Paste {
+				addPiece(edited)
+			}
+			combined.WriteString(f.Paste)
+		}
+		if joined := combined.String(); strings.TrimSpace(joined) != "" {
+			addPiece(joined)
+			if edited, changed := applyTerminalEdits(joined); changed && edited != joined {
+				addPiece(edited)
+			}
+		}
+		return pieces, opaque
+	default:
+		return nil, false
 	}
-	return m.bashFile, m.bashOK
 }
 
-func (m *matchState) decodedInput() (string, string, bool, bool) {
-	if !m.decReady {
-		m.decReady = true
-		if f, ok := m.bashAST(); ok {
-			m.decInput, m.decOK = bashDecodedInputFromAST(m.input, f)
-			if m.decOK {
-				m.decLower, m.decLowerOK = asciiLower(m.decInput)
+func hasTerminalControlBytes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		// Exclude only LF and CR; raw tabs (0x09) trigger Readline completion
+		// in interactive shells and must be treated as opaque like keys:["tab"].
+		if (b < 0x20 && b != '\n' && b != '\r') || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeTerminalCR maps PTY carriage-return line submissions (\r\n and bare
+// \r) to \n so Bash AST parsing sees the same statement boundaries an
+// interactive terminal executes under ICRNL.
+func normalizeTerminalCR(s string) string {
+	if strings.IndexByte(s, '\r') < 0 {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// applyTerminalEdits resolves ASCII backspace (0x08) and DEL (0x7f) edits on
+// the current line without deleting across CR/LF line breaks, matching
+// interactive terminal line editing.
+func applyTerminalEdits(s string) (string, bool) {
+	if strings.IndexByte(s, 0x08) < 0 && strings.IndexByte(s, 0x7f) < 0 {
+		return s, false
+	}
+	editBuf := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == 0x08 || b == 0x7f {
+			if len(editBuf) > 0 && editBuf[len(editBuf)-1] != '\n' && editBuf[len(editBuf)-1] != '\r' {
+				editBuf = editBuf[:len(editBuf)-1]
+			}
+			continue
+		}
+		editBuf = append(editBuf, b)
+	}
+	return string(editBuf), true
+}
+
+// decodeShellHexInspect decodes shell_send hex tokens, also returning a
+// backspace-applied view (for 0x08/0x7f) so built-in regex and argv deny rules
+// catch simple backspace obfuscation directly, and reports opaque=true when
+// any token is invalid, truncated, or encodes a non-printable ASCII terminal
+// control/escape byte (TAB, BS, DEL, ESC, etc.).
+func decodeShellHexInspect(hexArgs []string) (decoded, edited string, opaque bool) {
+	if len(hexArgs) == 0 {
+		return "", "", false
+	}
+	limit := len(hexArgs)
+	if limit > 4096 {
+		limit = 4096
+		opaque = true
+	}
+	buf := make([]byte, 0, limit)
+	for _, raw := range hexArgs[:limit] {
+		s := strings.TrimSpace(raw)
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if len(s) == 0 || len(s) > 2 {
+			opaque = true
+			continue
+		}
+		v, err := strconv.ParseUint(s, 16, 8)
+		if err != nil {
+			opaque = true
+			continue
+		}
+		b := byte(v)
+		if (b < 0x20 && b != '\n' && b != '\r') || b == 0x7f {
+			opaque = true
+		}
+		buf = append(buf, b)
+	}
+	decoded = string(buf)
+	if ed, changed := applyTerminalEdits(decoded); changed {
+		return decoded, ed, opaque
+	}
+	return decoded, "", opaque
+}
+
+func (m *matchState) shellASTs() ([]parsedShellCmd, bool) {
+	if !m.shellReady {
+		m.shellReady = true
+		cmds, opaque := shellCommandSubjects(m.toolName, m.input)
+		m.shellOpaque = opaque
+		for _, cmd := range cmds {
+			parseSrc := cmd
+			if m.toolName == "shell_send" {
+				parseSrc = normalizeTerminalCR(parseSrc)
+			}
+			f, hasCmd, parseErr := parseBashString(parseSrc)
+			if hasCmd {
+				m.shellCmds = append(m.shellCmds, parsedShellCmd{raw: cmd, file: f, parseErr: parseErr})
 			}
 		}
 	}
-	return m.decInput, m.decLower, m.decLowerOK, m.decOK
+	return m.shellCmds, m.shellOpaque
+}
+
+func (m *matchState) matchShellArgv(tokens []string) argvMatch {
+	cmds, opaque := m.shellASTs()
+	if len(cmds) == 0 && !opaque {
+		return argvNoMatch
+	}
+	possible := opaque
+	for _, sc := range cmds {
+		if sc.file != nil {
+			switch argvCompoundMatchFile(tokens, sc.file) {
+			case argvMatched:
+				return argvMatched
+			case argvPossible:
+				possible = true
+			}
+		}
+		if sc.parseErr {
+			possible = true
+		}
+	}
+	if possible {
+		return argvPossible
+	}
+	return argvNoMatch
+}
+
+func (m *matchState) decodedInputs() ([]textSubject, bool) {
+	if !m.decReady {
+		m.decReady = true
+		if m.toolName == "py_exec" {
+			for _, s := range pyExecCommandInputs(m.input) {
+				m.decInputs = append(m.decInputs, makeTextSubject(s))
+			}
+			return m.decInputs, false
+		}
+		cmds, _ := m.shellASTs()
+		var seen []string
+		add := func(s string) {
+			if s != "" && !slices.Contains(seen, s) {
+				seen = append(seen, s)
+				m.decInputs = append(m.decInputs, makeTextSubject(s))
+			}
+		}
+		for _, sc := range cmds {
+			if m.toolName == "shell_send" {
+				// Wrap decoded shell_send text/hex/paste as {"command": ...} so
+				// raw command-keyed rules (e.g. pipe-into-shell, redirects) see it too.
+				if wrapped, ok := wrapDecodedCommandJSON(m.input, sc.raw); ok {
+					add(wrapped)
+				}
+			}
+			if sc.file != nil {
+				decs, truncated := bashDecodedInputsFromAST(m.input, sc.file)
+				if truncated {
+					m.decTruncated = true
+				}
+				for _, dec := range decs {
+					add(dec)
+				}
+			}
+		}
+	}
+	return m.decInputs, m.decTruncated
+}
+
+// pyExecCommandInputs returns the code of a py_exec call as the input of a Bash
+// call. Some built-in rules (unsafe deserialization, pipe into a shell) read the
+// value of a "command" key only; this way they read Python code too.
+//
+// For each code view (raw code, and its NFKC-normalized form when different
+// because Python normalizes identifiers with NFKC per PEP 3131), the first form
+// is standard JSON ({"command":...}), matching rules written for JSON-escaped
+// command text (such as \\[nrt] in pipe-into-shell patterns). When the code
+// contains \n, \r, \t or \f, a second form keeps those whitespace bytes raw
+// while still escaping quotes and backslashes so JSON-string scans
+// (?:[^"\\]|\\.)* cross embedded quotes and \b sees real line boundaries.
+//
+// The lines are read as Python reads them. An empty comment follows each comment, so
+// that \s in a rule does not join its last word to the next line, and a line that a
+// backslash continues is one line. A # with a quote after it can be inside a string and
+// counts as no comment. The rule for Python HTTP clients knows session but not http, the
+// session that the tool preloads, so http.delete is read as session.delete too.
+func pyExecCommandInputs(input []byte) []string {
+	code := declaredFields(input).Code
+	if code == "" {
+		return nil
+	}
+	code = pyExecComment.ReplaceAllString(pyExecLineEnds.Replace(code), "$0 #")
+	code = strings.ReplaceAll(code, "\\\n", " ")
+	var out []string
+	for _, view := range []string{code, norm.NFKC.String(code)} {
+		out = appendPyExecCommandSubjects(out, view)
+		out = appendPyExecCommandSubjects(out, pyExecDelete.ReplaceAllString(view, "${1}session.delete"))
+	}
+	return out
+}
+
+var (
+	pyExecLineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	pyExecComment  = regexp.MustCompile(`(?m)(?:^|\s)#[^'"\n]*$`)
+	pyExecDelete   = regexp.MustCompile(`(^|[^\w.$])http\.delete\b`)
+)
+
+func appendPyExecCommandSubjects(out []string, code string) []string {
+	// No HTML escaping, so < > & read as they do in the input as written.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(map[string]string{"command": code}) != nil {
+		return out
+	}
+	escaped := strings.TrimSpace(buf.String())
+	if !slices.Contains(out, escaped) {
+		out = append(out, escaped)
+	}
+	if strings.ContainsAny(code, "\n\r\t\f") {
+		lineForm := pyExecCommandLineInput(code)
+		if !slices.Contains(out, lineForm) {
+			out = append(out, lineForm)
+		}
+	}
+	return out
+}
+
+// pyExecCommandLineInput wraps code in {"command":"..."} while preserving
+// literal \n, \r, \t and \f boundaries so word-boundary and line-bounded
+// patterns match newline-, tab-, or form-feed-separated Python statements,
+// while escaping quotes, backslashes, and other control characters so
+// JSON-string scans stay within the value.
+func pyExecCommandLineInput(code string) string {
+	var sb strings.Builder
+	sb.Grow(len(code) + 16)
+	sb.WriteString(`{"command":"`)
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		switch c {
+		case '\\', '"':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case '\n', '\r', '\t', '\f':
+			sb.WriteByte(c)
+		default:
+			if c < 0x20 {
+				fmt.Fprintf(&sb, `\u%04x`, c)
+			} else {
+				sb.WriteByte(c)
+			}
+		}
+	}
+	sb.WriteString(`"}`)
+	return sb.String()
 }
 
 func (m *matchState) argvAllowPrefix() ([]string, bool) {
 	if !m.prefixReady {
 		m.prefixReady = true
-		if _, ok := m.bashAST(); ok {
-			if p, err := ArgvPrefix(m.bashCmd); err == nil {
-				m.prefix, m.prefixOK = p, true
+		// Allow rules stay strictly Bash-only and require a clean full parse.
+		if m.toolName == "Bash" {
+			cmds, _ := m.shellASTs()
+			if len(cmds) == 1 && !cmds[0].parseErr && cmds[0].file != nil {
+				if p, err := ArgvPrefix(cmds[0].raw); err == nil {
+					m.prefix, m.prefixOK = p, true
+				}
 			}
 		}
 	}
@@ -1043,21 +1627,61 @@ func possibleArgvDecision(r compiledRule) Decision {
 	return d
 }
 
-// ruleMatchState is ruleMatchesState, keeping apart a deny or ask argv rule
-// that may match from one that matches.
+// ruleMatchState is ruleMatchesState, keeping apart a deny or ask rule that
+// may match (argv runtime unknowns or truncated nested shell decoding) from
+// one that matches definitively.
 func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
-	if !r.bad && r.MatchType == "argv" && (r.Action == "deny" || r.Action == "ask") {
-		if r.MatchTarget != "tool_input" {
-			return argvNoMatch
-		}
-		f, ok := ms.bashAST()
-		if !ok {
-			return argvNoMatch
-		}
-		return argvCompoundMatchFile(r.argv, f)
-	}
-	if ruleMatchesState(r, ms) {
+	if r.bad {
 		return argvMatched
+	}
+	if r.MatchType == "argv" {
+		if r.Action == "allow" {
+			if !r.allowOK || r.MatchTarget != "tool_input" {
+				return argvNoMatch
+			}
+			prefix, ok := ms.argvAllowPrefix()
+			if ok && slices.Equal(prefix, r.argv) {
+				return argvMatched
+			}
+			return argvNoMatch
+		}
+		if r.Action == "deny" || r.Action == "ask" {
+			if r.MatchTarget != "tool_input" {
+				return argvNoMatch
+			}
+			return ms.matchShellArgv(r.argv)
+		}
+		return argvNoMatch
+	}
+	var subject, lower string
+	var lowerOK bool
+	switch r.MatchTarget {
+	case "tool_name":
+		subject, lower, lowerOK = ms.toolSubject()
+	case "tool_input":
+		subject, lower, lowerOK = ms.rawSubject()
+	default:
+		return argvNoMatch
+	}
+	if textRuleMatchesFast(r, subject, lower, lowerOK) {
+		return argvMatched
+	}
+	// Bash runs a command only after it removes quotes and backslashes and
+	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
+	// the command decoded that way, and the code of py_exec as a command; an
+	// allow rule meets the text as written only, so decoding never widens what
+	// it allows.
+	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
+		return argvNoMatch
+	}
+	decs, truncated := ms.decodedInputs()
+	for _, dec := range decs {
+		if textRuleMatchesFast(r, dec.raw, dec.lower, dec.lowerOK) {
+			return argvMatched
+		}
+	}
+	if truncated {
+		return argvPossible
 	}
 	return argvNoMatch
 }
@@ -1068,24 +1692,47 @@ const builtinRulePrefix = "[built-in]"
 
 // MatchBuiltin is Match restricted to the built-in deny rules: the enabled rules
 // whose name starts with "[built-in]" and whose action is deny, on the tools that
-// enter the rule system. It returns the first match in priority order. User rules,
-// allow and ask rules, and the judge are not consulted. The planner and the main
-// agent use it (#124, F11). An interceptor without a database and without loaded
-// rules matches nothing. When the rules cannot be loaded it returns a deny.
+// enter the rule system. When toolName is ExecuteExtraTool it unwraps the inner
+// tool and checks built-in deny rules on both the inner call and the wrapper.
 func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, bool) {
+	dec, _, _, ok := i.MatchBuiltinCall(toolName, input)
+	return dec, ok
+}
+
+// MatchBuiltinCall is MatchBuiltin returning the matched tool name and input
+// (the inner tool when an ExecuteExtraTool call matched on its unwrapped call)
+// so callers can log the concrete denied call.
+func (i *Interceptor) MatchBuiltinCall(toolName string, input []byte) (Decision, string, []byte, bool) {
 	i.mu.RLock()
 	loaded := i.cached != nil
 	i.mu.RUnlock()
 	if !loaded && i.db == nil {
-		return Decision{}, false
+		return Decision{}, "", nil, false
 	}
-	if !i.IsToolEnabled(toolName) {
-		return Decision{}, false
+	innerTool, innerInput, wrapped := UnwrapExtraTool(toolName, input)
+	outerEnabled := i.IsToolEnabled(toolName)
+	innerEnabled := wrapped && (outerEnabled || i.IsToolEnabled(innerTool))
+	if !outerEnabled && !innerEnabled {
+		return Decision{}, "", nil, false
 	}
 	rules, err := i.rules()
 	if err != nil {
-		return storeUnreadableDecision(), true
+		return storeUnreadableDecision(), toolName, input, true
 	}
+	if innerEnabled {
+		if dec, ok := matchBuiltinRules(rules, innerTool, innerInput); ok {
+			return dec, innerTool, innerInput, true
+		}
+	}
+	if outerEnabled {
+		if dec, ok := matchBuiltinRules(rules, toolName, input); ok {
+			return dec, toolName, input, true
+		}
+	}
+	return Decision{}, "", nil, false
+}
+
+func matchBuiltinRules(rules []compiledRule, toolName string, input []byte) (Decision, bool) {
 	ms := matchState{toolName: toolName, input: input}
 	for idx := range rules {
 		r := rules[idx]
@@ -1099,11 +1746,12 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	return Decision{}, false
 }
 
-// SetRulesForTest installs rules (in priority order) as the loaded rule set, with
-// the default intercept-enabled tools, on an interceptor that may have no
-// database. It is a test seam for the guard package, which cannot reach the
-// unexported cache; production code loads the rules from the database.
-func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
+// SetRulesForTest installs rules (in priority order) as the loaded rule set on
+// an interceptor that may have no database. With no enabledTools arguments it
+// uses the defaults; arguments model a saved explicit list. It is a test seam
+// for the guard package, which cannot reach the unexported cache; production
+// code loads rules and enabled tools from the database.
+func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule, enabledTools ...string) {
 	out := []compiledRule{}
 	for _, r := range rules {
 		if !r.Enabled {
@@ -1115,8 +1763,12 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
 		}
 		out = append(out, cr)
 	}
-	tools := make(map[string]bool, len(defaultEnabledTools))
-	for _, n := range defaultEnabledTools {
+	names := defaultEnabledTools
+	if enabledTools != nil {
+		names = enabledTools
+	}
+	tools := make(map[string]bool, len(names))
+	for _, n := range names {
 		tools[n] = true
 	}
 	i.mu.Lock()
@@ -1125,54 +1777,7 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
 }
 
 func ruleMatchesState(r compiledRule, ms *matchState) bool {
-	if r.bad {
-		return true
-	}
-	if r.MatchType == "argv" {
-		// Bash only, on the parsed command; match_target is always tool_input.
-		// Allow rules stay strictly limited to a single simple command with
-		// exact derived prefix and denylist enforcement. Deny and ask rules
-		// walk every call in a compound Bash command, stripping known wrappers
-		// and recursing into eval / shell -c payloads. One that may match
-		// counts as a match here; Match asks for it instead (ruleMatchState).
-		if r.Action == "allow" {
-			if !r.allowOK || r.MatchTarget != "tool_input" {
-				return false
-			}
-			prefix, ok := ms.argvAllowPrefix()
-			return ok && slices.Equal(prefix, r.argv)
-		}
-		if r.Action == "deny" || r.Action == "ask" {
-			if r.MatchTarget != "tool_input" {
-				return false
-			}
-			f, ok := ms.bashAST()
-			return ok && argvCompoundMatchFile(r.argv, f) != argvNoMatch
-		}
-		return false
-	}
-	var subject, lower string
-	var lowerOK bool
-	switch r.MatchTarget {
-	case "tool_name":
-		subject, lower, lowerOK = ms.toolSubject()
-	case "tool_input":
-		subject, lower, lowerOK = ms.rawSubject()
-	default:
-		return false
-	}
-	if textRuleMatchesFast(r, subject, lower, lowerOK) {
-		return true
-	}
-	// Bash runs a command only after it removes quotes and backslashes and
-	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
-	// the command decoded that way; an allow rule meets the text as written
-	// only, so decoding never widens what it allows.
-	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
-		return false
-	}
-	decoded, decLower, decLowerOK, ok := ms.decodedInput()
-	return ok && textRuleMatchesFast(r, decoded, decLower, decLowerOK)
+	return ruleMatchState(r, ms) != argvNoMatch
 }
 
 // textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.
@@ -1347,7 +1952,15 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // both values go to the pin: a decision is the only thing that creates a pin,
 // a human one here, an automatic one in turboAccept.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
-	return i.decide(pendingID, allowed, false, approver, remoteAddr)
+	return i.decide(pendingID, allowed, false, approver, remoteAddr, nil)
+}
+
+// DecideBeforeRelease is Decide, and runs grant inside the decision transaction
+// after the pin is written and before the request leaves pending. A polling
+// worker then observes the approval only once the egress rows are committed
+// with it. An error from grant rolls the decision back.
+func (i *Interceptor) DecideBeforeRelease(pendingID int64, allowed bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
+	return i.decide(pendingID, allowed, false, approver, remoteAddr, grant)
 }
 
 // turboAccept accepts one pending request of a task in Turbo mode. It takes
@@ -1370,12 +1983,12 @@ func (i *Interceptor) turboAccept(pendingID int64) error {
 	if !covers {
 		return db.ErrTurboNotApplied
 	}
-	return i.decide(pendingID, true, true, "", "")
+	return i.decide(pendingID, true, true, "", "", nil)
 }
 
 // decide is Decide and turboAccept: one decision on one pending request, by a
 // human (approver, remoteAddr) or, with turbo set, by Turbo, which only allows.
-func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string) error {
+func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1393,13 +2006,18 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		var addrs *db.TargetAddresses
 		if allowed {
 			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+				// The name does not exist or resolves to a blocked address: the
+				// system closed the row as denied, and that is what the task hears.
+				if !turbo && errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {
+					i.reportTargetDecision(pendingID, false)
+				}
 				return err
 			}
 		}
 		if turbo {
 			_, resolved, err = i.db.ResolveTargetRequestTurbo(pendingID, addrs)
 		} else {
-			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs, grant)
 		}
 	} else if turbo {
 		resolved, err = i.db.ResolveInterceptTurbo(pendingID)
@@ -1419,6 +2037,11 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		return ErrAlreadyDecided
 	}
 	i.pending.resolve(pendingID, allowed)
+	// Turbo decides only for a call that is running; a human decision may
+	// answer a call that returned approval_pending long ago.
+	if targetKey != "" && !turbo {
+		i.reportTargetDecision(pendingID, allowed)
+	}
 	return nil
 }
 

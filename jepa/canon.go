@@ -9,7 +9,7 @@
 //
 // The package depends on nothing else in the repository, so every layer can
 // call it. A dead or slow service never holds a caller: every call has a
-// short deadline and a failure opens a circuit breaker.
+// short deadline and consecutive failures open a circuit breaker.
 package jepa
 
 import (

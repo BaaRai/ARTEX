@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -33,10 +34,20 @@ const factASCIISpace = "\t "
 // pattern), hence the [+]? class form below.
 const factHSpace = "\t \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
 
+// factAssetIDSchema publishes the asset ID union as an anyOf-only schema
+// object, with each keyword inside the branch it applies to. A multi-type
+// `type` array beside minimum/pattern is valid JSON Schema, but
+// OpenAI-compatible gateways rewrite it into `any_of` plus those sibling
+// keywords, and Gemini function calling rejects any_of unless it is the only
+// field of its schema object (Vertex AI HTTP 400 on every worker turn that
+// sends record_fact). The handler's parseFactAssetIDs still normalizes
+// numeric strings.
 func factAssetIDSchema() map[string]any {
 	return map[string]any{
-		"type": []string{"integer", "string"}, "minimum": 1,
-		"pattern": "^[" + factHSpace + "]*[+]?0*[1-9][0-9]*[" + factHSpace + "]*$",
+		"anyOf": []any{
+			map[string]any{"type": "integer", "minimum": 1},
+			map[string]any{"type": "string", "pattern": "^[" + factHSpace + "]*[+]?0*[1-9][0-9]*[" + factHSpace + "]*$"},
+		},
 	}
 }
 
@@ -46,18 +57,21 @@ func factAssetIDSchema() map[string]any {
 func factItemSchema() map[string]any {
 	schema := obj(map[string]any{
 		"outcome":           str("Optional: verified, negative, blocked or incomplete. A checkpoint or blocker is not goal completion."),
-		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work."),
+		"checkpoint":        str("Remaining steps and observed progress of incomplete work. Never include literal secrets (passwords, tokens, cookies, Authorization headers)."),
 		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work."),
 		"test_dimension":    str("Specific dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),
-		"summary":           str("Required: a non-empty one-sentence summary of this conclusion."),
-		"intent_id":         idp("The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item."),
+		"grants":            capabilityGrantsSchema(),
+		"project_invariant": projectInvariantSchema(),
+		"functional_gadget": functionalGadgetSchema(),
+		"summary":           str("One-sentence summary of this conclusion."),
+		"intent_id":         idp("The intent that produced this fact. Omit it for the intent you are running."),
 		"detail":            str("Details of this fact, including all related observations."),
-		"evidence":          str("One line of key evidence: the most proving output lines, copied verbatim from one tool output. Put the command and longer output in detail."),
-		"confidence":        str("observed (seen directly in output) | inferred (inferred from phenomena). Label negative conclusions honestly."),
-		"source":            map[string]any{"type": "string", "enum": factSources, "description": "where the content came from: target_response | tool_output | third_party_intel | operator_input | inference (default when omitted)"},
-		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs explicitly involved in this fact. Use asset_ids as the canonical field; tested_asset_ids is accepted as an alias. If both are provided, they must name the same set. Do not infer IDs from the intent."},
-		"tested_asset_ids":  map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Compatibility alias for asset_ids, not an additional list. When both are provided their sets must match. Only include assets actually involved in this conclusion."},
+		"evidence":          str("One line of key evidence, copied verbatim from one tool output. The command and longer output go in detail."),
+		"confidence":        str("observed (seen directly in output) | inferred. Label negative conclusions honestly."),
+		"source":            map[string]any{"type": "string", "enum": factSources, "description": "where the content came from (inference when omitted)"},
+		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs explicitly involved in this fact. Do not infer them from the intent."},
+		"tested_asset_ids":  map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Alias of asset_ids: omit it, or give the same set."},
 	}, "summary")
 	summary := schema["properties"].(map[string]any)["summary"].(map[string]any)
 	summary["minLength"] = 1
@@ -72,14 +86,11 @@ func factItemSchema() map[string]any {
 // recordFactFactsDescription documents the only top-level property of
 // record_fact. The wording tells a model that tends to fill every declared
 // property that there is nothing else to fill.
-const recordFactFactsDescription = "The facts to record, usually exactly one. Every item is a complete fact with its own summary. This is the only top-level property: never send summary, detail, evidence, confidence, source, intent_id or asset ids beside facts. Returned ids match item order; retry only failed indices."
+const recordFactFactsDescription = "The facts to record, usually exactly one, each complete with its own summary. The only top-level property: never send summary or any other fact field beside facts. Returned ids match item order; retry only failed indices."
 
 // recordFactContractNote is appended to the record_fact description: the one
 // call shape the model is given.
 const recordFactContractNote = "\n★Call shape: exactly {\"facts\":[{...}]} with one item per distinct conclusion (usually one item). Each item carries its own summary, detail, evidence, confidence, source, asset_ids and, when it differs from the intent you are running, intent_id. Nothing else at the top level; a top-level fact field beside facts is refused and nothing is written."
-
-// RecordFactContractNote exposes the text to the server's one-time refresh.
-func RecordFactContractNote() string { return recordFactContractNote }
 
 // recordFactSchema is the published input contract: facts[] and nothing else.
 // Providers reject root-level anyOf, and the earlier contract (fact fields at
@@ -99,7 +110,8 @@ func recordFactSchema() map[string]any {
 // RepairRecordFactSchema brings a stored or cached record_fact schema to the
 // facts-only contract. The structure always comes from the code; of the stored
 // schema only the annotations (description, default) of facts and of its known
-// item fields survive. Top-level fact fields of the earlier contract are
+// item fields survive, except a description that is a longer earlier default
+// (recordFactLongDescriptions). Top-level fact fields of the earlier contract are
 // dropped: the handler still accepts them, but the model must not see them.
 func RepairRecordFactSchema(stored map[string]any) map[string]any {
 	out := recordFactSchema()
@@ -109,7 +121,7 @@ func RepairRecordFactSchema(stored map[string]any) map[string]any {
 	if storedFacts == nil {
 		return out
 	}
-	if d, ok := storedFacts["description"].(string); ok && strings.TrimSpace(d) != "" {
+	if d, ok := storedFacts["description"].(string); ok && strings.TrimSpace(d) != "" && !slices.Contains(recordFactLongDescriptions, d) {
 		facts["description"] = d
 	}
 	storedItems, _ := storedFacts["items"].(map[string]any)
@@ -123,6 +135,9 @@ func RepairRecordFactSchema(stored map[string]any) map[string]any {
 		prop := p.(map[string]any)
 		for _, key := range []string{"description", "default"} {
 			if v, ok := sp[key]; ok && v != nil {
+				if d, _ := v.(string); key == "description" && slices.Contains(recordFactLongDescriptions, d) {
+					continue
+				}
 				prop[key] = v
 			}
 		}
@@ -207,7 +222,7 @@ func exactFactFields(in json.RawMessage, topLevel bool) (map[string]json.RawMess
 	}
 	for name, raw := range fields {
 		switch name {
-		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension":
+		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "grants", "project_invariant", "functional_gadget":
 		case "observation_scope":
 			if err := exactObservationScopeFields(raw); err != nil {
 				return nil, err

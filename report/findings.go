@@ -12,7 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -23,7 +25,7 @@ import (
 // sortFindingsForExport sorts by severity descending, then by time descending, consistent with the summary report's grouping.
 func sortFindingsForExport(fs []*db.DBFinding) {
 	sort.SliceStable(fs, func(i, j int) bool {
-		ri, rj := severityRank(fs[i].Severity), severityRank(fs[j].Severity)
+		ri, rj := severityRank(db.NormalizeSeverity(fs[i].Severity)), severityRank(db.NormalizeSeverity(fs[j].Severity))
 		if ri != rj {
 			return ri < rj // smaller rank means more severe
 		}
@@ -48,7 +50,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	fmt.Fprintf(&b, "- **Total findings**: %d\n\n", len(items))
 	var counts findingCounts
 	for _, f := range items {
-		counts.add(f.Severity, qualityFromDBFinding(f))
+		counts.add(db.NormalizeSeverity(f.Severity), qualityFromDBFinding(f))
 	}
 	counts.writeSummary(&b)
 
@@ -62,7 +64,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		if i > 0 {
 			b.WriteString("---\n\n")
 		}
-		fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(f.Severity, findingTitle(f)))
+		fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), findingTitle(f)))
 		writeExportDetails(&b, f, nil)
 	}
 	return b.String()
@@ -71,7 +73,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 // SingleFindingMarkdown renders one Markdown document for a ZIP archive.
 func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", findingHeading(f.Severity, findingTitle(f)))
+	fmt.Fprintf(&b, "# %s\n\n", findingHeading(db.NormalizeSeverity(f.Severity), findingTitle(f)))
 	writeExportDetails(&b, f, &generatedAt)
 	return b.String()
 }
@@ -90,6 +92,10 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 		fmt.Fprintf(b, "- **Class**: %s\n", f.VulnClass)
 	}
 	fmt.Fprintf(b, "- **Status**: %s\n", nz(f.Status, "pending"))
+	if cwe := knowledge.CanonicalCWE(f.VulnClass); cwe != "" {
+		fmt.Fprintf(b, "- **CWE**: %s\n", cwe)
+	}
+	writeCVSSLine(b, f.CVSSVector, f.Severity)
 	fmt.Fprintf(b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 		fmt.Fprintf(b, "- **Task**: %s\n", desc)
@@ -104,7 +110,14 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	writeAssessment(b, q, f.Evidence, level, len(f.TrafficBindings) == 0)
 	b.WriteString(findingTrafficMarkdown(f, single))
 	b.WriteString(staleReportNotice(q.ReportStale()))
-	b.WriteString(detailedReportFull(reportBody(f.Report, name, f.Severity), detailHeading))
+	rawBody := reportBody(f.Report, name, db.NormalizeSeverity(f.Severity), f.Severity)
+	if single {
+		b.WriteString(detailedReportFull(reindentMarkdownHeadings(rawBody, 2), detailHeading))
+	} else {
+		b.WriteString(detailedReportShaped(rawBody, detailHeading, 0, func(s string) string {
+			return reindentMarkdownHeadings(s, 4)
+		}))
+	}
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
@@ -152,7 +165,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 // `critical_SQL_injection_123.md`. Strips path separators, combining diacritics, and
 // control characters to avoid illegal paths inside the zip while preserving the ID suffix.
 func FindingFilename(f *db.DBFinding) string {
-	sev := unsafeFilenameChars.ReplaceAllString(stripCombiningAndFormat(nz(f.Severity, "info")), "_")
+	sev := unsafeFilenameChars.ReplaceAllString(stripCombiningAndFormat(db.NormalizeSeverity(f.Severity)), "_")
 	sev = strings.Trim(sev, "._")
 	if sev == "" {
 		sev = "info"
@@ -182,6 +195,22 @@ func FindingFilename(f *db.DBFinding) string {
 	return name + ".md"
 }
 
+// writeCVSSLine renders the derived CVSS score/rating next to the stored
+// vector. Nothing is written for a finding without a (valid) vector, so
+// unscored findings export exactly as before. Severity is authoritative:
+// when the rating disagrees with it, the line says so instead of hiding it.
+func writeCVSSLine(b *strings.Builder, vector, severity string) {
+	v, err := cvss.Parse(vector)
+	if vector == "" || err != nil {
+		return
+	}
+	fmt.Fprintf(b, "- **CVSS**: %.1f (%s) — %s", v.Score(), v.Rating(), v.String())
+	if normalized := db.NormalizeSeverity(severity); normalized != v.Rating() {
+		fmt.Fprintf(b, " (rating differs from severity: %s)", nz(normalized, "unrated"))
+	}
+	b.WriteString("\n")
+}
+
 // FindingsCSV renders a batch of findings as CSV (with a UTF-8 BOM so Excel detects the encoding correctly).
 // It omits the long report/evidence full text and keeps only summary-level fields; use Markdown/JSON export for full text.
 func FindingsCSV(fs []*db.DBFinding) []byte {
@@ -191,13 +220,19 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "CWE", "CVSS Vector", "CVSS Score", "CVSS Rating"})
 	for _, f := range items {
+		cvssVector, cvssScore, cvssRating := "", "", ""
+		if v, err := cvss.Parse(f.CVSSVector); f.CVSSVector != "" && err == nil {
+			cvssVector = v.String()
+			cvssScore = fmt.Sprintf("%.1f", v.Score())
+			cvssRating = v.Rating()
+		}
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
 			csvCell(findingTitle(f)),
 			csvCell(f.VulnClass),
-			csvCell(nz(f.Severity, "info")),
+			csvCell(db.NormalizeSeverity(f.Severity)),
 			csvCell(nz(f.Status, "pending")),
 			csvCell(nz(f.ReportState, "none")),
 			csvCell(f.TaskDescription),
@@ -205,6 +240,10 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			csvCell(strings.TrimSpace(f.Summary)),
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
+			csvCell(knowledge.CanonicalCWE(f.VulnClass)),
+			csvCell(cvssVector),
+			csvCell(cvssScore),
+			csvCell(cvssRating),
 		})
 	}
 	w.Flush()

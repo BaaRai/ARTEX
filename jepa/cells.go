@@ -16,6 +16,36 @@ const (
 	CodeNewRoute        = "new_route"
 )
 
+// Reasons hold gives for a surprise that raised no signal. Status exposes
+// the count of each in memory.
+const (
+	suppressNoAsset       = "no_asset"
+	suppressNewRouteNoise = "new_route_noise"
+	suppressNoShift       = "no_shift"
+	suppressUnstructured  = "unstructured"
+	suppressChurn         = "churn"
+	suppressCellLimit     = "cell_limit"
+	suppressCellCooldown  = "cell_cooldown"
+	suppressCellBudget    = "cell_budget"
+	suppressScopeCooldown = "scope_cooldown"
+	suppressScopeBudget   = "scope_budget"
+	suppressTaskBudget    = "task_budget"
+)
+
+var suppressReasons = []string{
+	suppressNoAsset,
+	suppressNewRouteNoise,
+	suppressNoShift,
+	suppressUnstructured,
+	suppressChurn,
+	suppressCellLimit,
+	suppressCellCooldown,
+	suppressCellBudget,
+	suppressScopeCooldown,
+	suppressScopeBudget,
+	suppressTaskBudget,
+}
+
 const (
 	maxTasks           = 32               // tasks followed at once
 	maxCellsPerTask    = 2048             // cells followed for one task
@@ -144,9 +174,11 @@ func newTaskState() *taskState {
 
 // gateInput is what the gate knows of an answer besides the model's numbers.
 type gateInput struct {
-	code       string // what changed, "" when nothing did
-	structured bool   // the answer has a structure to compare
-	churning   bool   // the cell answers with another structure every time
+	code        string // what changed, "" when nothing did
+	structured  bool   // the answer has a structure to compare
+	churning    bool   // the cell answers with another structure every time
+	status      int    // HTTP status of the answer
+	stateSignal bool   // a Set-Cookie, Location or WWW-Authenticate header is present
 }
 
 // blank is what a cell shows before its first answer.
@@ -188,6 +220,8 @@ func (st *taskState) step(key cellKey, sh Shape, status, tier int, block string)
 	}
 
 	in.structured = sh.Kind != BodyBinary && sh.Entropy < 3
+	in.status = status
+	in.stateSignal = sh.StateSignal
 	switch {
 	case visits == 0:
 		if sc != nil && next.Diff >= newRouteShift {
@@ -229,25 +263,27 @@ func (st *taskState) hold(key cellKey, c *cell, in gateInput, now time.Time) str
 	sc := st.scopes[scopeKey{key.asset, key.actor}]
 	switch {
 	case key.asset == 0:
-		return "no_asset"
+		return suppressNoAsset
 	case in.code == "":
-		return "no_shift"
+		return suppressNoShift
+	case in.code == CodeNewRoute && (in.status == 400 || in.status == 404) && !in.stateSignal:
+		return suppressNewRouteNoise
 	case !in.structured:
-		return "unstructured"
+		return suppressUnstructured
 	case in.churning:
-		return "churn"
+		return suppressChurn
 	case c == nil || sc == nil:
-		return "cell_limit"
+		return suppressCellLimit
 	case !c.lastSignal.IsZero() && now.Sub(c.lastSignal) < cellCooldown:
-		return "cell_cooldown"
+		return suppressCellCooldown
 	case c.signals >= maxSignalsPerCell:
-		return "cell_budget"
+		return suppressCellBudget
 	case !sc.lastSignal.IsZero() && now.Sub(sc.lastSignal) < scopeCooldown:
-		return "scope_cooldown"
+		return suppressScopeCooldown
 	case sc.signals >= maxSignalsPerScope:
-		return "scope_budget"
+		return suppressScopeBudget
 	case st.signals >= maxSignalsPerTask:
-		return "task_budget"
+		return suppressTaskBudget
 	}
 	return ""
 }

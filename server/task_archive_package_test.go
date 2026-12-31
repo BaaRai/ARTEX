@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +15,7 @@ import (
 )
 
 func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	taskID := "42"
 	explorationID := int64(73)
@@ -114,7 +116,87 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTaskArchivePackageRestoreLimits(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	note := filepath.Join(dataDir, "tasks", "42", "note.txt")
+	if err := os.MkdirAll(filepath.Dir(note), archiveDirMode); err != nil {
+		t.Fatal(err)
+	}
+	const body = "keep this note"
+	if err := os.WriteFile(note, []byte(body), archiveFileMode); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := stageTaskArchiveFiles(dataDir, 1, "42", 73)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42}
+	manifest, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// files/, tasks/, 42/, note.txt and manifest.json (including Encoder's newline).
+	const entries = 5
+	size := int64(len(body) + len(manifest) + 1)
+	path := taskArchivePath(dataDir, 1, "42")
+	for _, tc := range []struct {
+		name   string
+		budget taskArchiveBudget
+	}{
+		{"one entry over", taskArchiveBudget{entriesLeft: entries - 1, bytesLeft: size}},
+		{"one byte over", taskArchiveBudget{entriesLeft: entries, bytesLeft: size - 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, err := writeTaskArchivePackageWithBudget(path, stage.payload, snapshot, tc.budget)
+			if err == nil || err.Error() != "task archive exceeds extraction safety limits" {
+				t.Fatalf("expected archive limit error, got %v", err)
+			}
+			for _, output := range []string{path, path + ".partial"} {
+				if _, err := os.Stat(output); !os.IsNotExist(err) {
+					t.Fatalf("expected no package at %s, got %v", output, err)
+				}
+			}
+		})
+	}
+	// The same staged payload must still be usable at both exact limits.
+	exact := taskArchiveBudget{entriesLeft: entries, bytesLeft: size}
+	original, _, checksum, err := writeTaskArchivePackageWithBudget(path, stage.payload, snapshot, exact)
+	if err != nil || original != size {
+		t.Fatalf("packing at exact limits: size=%d, want %d, err=%v", original, size, err)
+	}
+	if err := extractTaskArchivePackage(path, checksum, filepath.Join(dataDir, "restore")); err != nil {
+		t.Fatalf("restore at exact limits: %v", err)
+	}
+	if err := stage.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(note); err != nil || string(got) != body {
+		t.Fatalf("note after rollback = %q, %v", got, err)
+	}
+}
+
+func TestTaskArchiveBudget(t *testing.T) {
+	t.Parallel()
+	budget := newTaskArchiveBudget()
+	if err := budget.consume(1); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int64{-1, math.MaxInt64, maxArchiveBytes} {
+		if err := budget.consume(size); err == nil {
+			t.Fatalf("accepted size %d after one byte", size)
+		}
+	}
+	if err := budget.consume(maxArchiveBytes - 1); err != nil {
+		t.Fatalf("exact byte limit: %v", err)
+	}
+	if err := budget.consume(0); err != nil {
+		t.Fatalf("empty entry at byte limit: %v", err)
+	}
+}
+
 func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	payload := filepath.Join(dataDir, "payload")
 	if err := os.MkdirAll(payload, archiveDirMode); err != nil {
@@ -148,6 +230,7 @@ func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
 }
 
 func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	taskFile := filepath.Join(dataDir, "tasks", "42", "main", "evidence.txt")
 	transcriptFile := filepath.Join(dataDir, "transcripts", "exp73-worker.jsonl")
@@ -186,6 +269,7 @@ func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
 }
 
 func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	extracted := filepath.Join(dataDir, "archives", "tasks", ".restore", "11-test")
 	source := filepath.Join(extracted, "files", "tasks", "42", "main", "evidence.txt")
@@ -227,6 +311,7 @@ func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 }
 
 func TestTaskArchiveDeletePackageCanResumeFromStagedPath(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	archivePath := taskArchivePath(dataDir, 21, "42")
 	if err := os.MkdirAll(filepath.Dir(archivePath), archiveDirMode); err != nil {
@@ -243,6 +328,7 @@ func TestTaskArchiveDeletePackageCanResumeFromStagedPath(t *testing.T) {
 }
 
 func TestTaskArchivePackageRejectsTraversal(t *testing.T) {
+	t.Parallel()
 	var compressed bytes.Buffer
 	encoder, err := zstd.NewWriter(&compressed)
 	if err != nil {

@@ -137,7 +137,7 @@ func (t *Traffic) DiffBlind(ctx context.Context, req BlindDiffRequest) (BlindDif
 	var limitations []string
 	err := t.ReadEvidence(ctx, allIDs, func(e EvidenceExchange) error {
 		_, _, respHeaders := parseStoredResponseHead(e.RespHead)
-		body, berr := identityResponseBody(e.Response, findHeaderValue(respHeaders, "Content-Encoding"))
+		body, berr := identityResponseBody(e.Response, contentEncodingHeader(respHeaders))
 		st := BlindSampleStats{
 			ID:         e.ID,
 			Status:     e.Status,
@@ -255,7 +255,7 @@ func responseStructureHash(body []byte, contentType string) string {
 	ct := strings.ToLower(contentType)
 	text := string(body)
 	if strings.Contains(ct, "html") || strings.Contains(strings.ToLower(text), "<html") || strings.Contains(strings.ToLower(text), "<body") {
-		tags := htmlTagRe.FindAllString(text, 256)
+		tags := htmlTagRe.FindAllString(text, -1)
 		var norm []string
 		for _, tag := range tags {
 			fields := strings.Fields(strings.Trim(tag, "<>"))
@@ -294,12 +294,11 @@ func collectJSONShape(v any, prefix string, depth int, out *[]string) {
 	}
 }
 
+// bodyTokenSet covers the whole body, which is limited when it is read: a long
+// menu can come before the part that a condition changes.
 func bodyTokenSet(s string) map[string]struct{} {
-	fields := strings.Fields(strings.ToLower(s))
-	lim := min(len(fields), 1500)
-	set := make(map[string]struct{}, lim)
-	for i := range lim {
-		tok := fields[i]
+	set := map[string]struct{}{}
+	for tok := range strings.FieldsSeq(strings.ToLower(s)) {
 		if len(tok) > 64 {
 			tok = tok[:64]
 		}
@@ -620,7 +619,7 @@ func clipSnippet(s string, pos, n int) string {
 	return strings.TrimSpace(snip)
 }
 
-func (t *Traffic) blindDiffTool() actool.CoreTool {
+func (t *Traffic) blindDiffTool(scope TaskScope) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "traffic_blind_diff",
 		Description: "Run deterministic boolean-blind, time-based blind, and XSS reflection context oracles across already-recorded " +
@@ -651,6 +650,21 @@ func (t *Traffic) blindDiffTool() actool.CoreTool {
 			var args BlindDiffRequest
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
+			}
+			baseIDs, probeIDs, falseIDs := cleanIDs(args.BaselineIDs), cleanIDs(args.ProbeIDs), cleanIDs(args.FalseIDs)
+			if len(baseIDs) == 0 || len(probeIDs) == 0 {
+				return actool.Errorf("baseline_ids and probe_ids must each contain at least one exchange ID"), nil
+			}
+			if len(baseIDs) > blindMaxIDsPerGroup || len(probeIDs) > blindMaxIDsPerGroup || len(falseIDs) > blindMaxIDsPerGroup {
+				return actool.Errorf(fmt.Sprintf("each ID group may contain at most %d exchanges", blindMaxIDsPerGroup)), nil
+			}
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			allIDs := append(append(append([]string{}, baseIDs...), probeIDs...), falseIDs...)
+			if err := t.checkExchangeIDsTasks(ctx, allIDs, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			res, err := t.DiffBlind(ctx, args)
 			if err != nil {

@@ -118,7 +118,7 @@ func TestPauseShiftsTaskDeadlineOnResume(t *testing.T) {
 	time.Sleep(paused)
 
 	// Admission out of the paused state (a paused task keeps its lifecycle status).
-	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false); err != nil {
+	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -149,11 +149,7 @@ func pausedPastDeadlineTask(t *testing.T, s *Server) (*Task, int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pg.DeleteTask(id) })
+	id := mustTaskID(t, task.ID)
 	if _, err := m.StampTaskFirstRun(task.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -172,17 +168,6 @@ func pausedPastDeadlineTask(t *testing.T, s *Server) (*Task, int64) {
 	return task, id
 }
 
-// countPlannerResolves makes the engine resolve no planner and counts the
-// lookups: the settle sequence resolves the planner for its final round.
-func countPlannerResolves(s *Server) *atomic.Int32 {
-	var n atomic.Int32
-	s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
-		n.Add(1)
-		return nil, nil
-	})
-	return &n
-}
-
 func taskDBStatus(t *testing.T, s *Server, id int64) string {
 	t.Helper()
 	var status string
@@ -192,12 +177,39 @@ func taskDBStatus(t *testing.T, s *Server, id int64) string {
 	return status
 }
 
+// Use a live admission engine without starting unrelated services (such as
+// MCP discovery) or replacing a running server's context. Restore must only
+// see the task created by this test.
+func newDeadlineTestServer(t *testing.T) (*Server, *atomic.Int32) {
+	t.Helper()
+	isolateTimeoutTestDB(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	// The final round resolves a planner. Keep it unavailable so settlement
+	// stays observable and count attempts for the paused case.
+	var resolves atomic.Int32
+	s := newAdmissionTestServer(m, func(*Task) bool {
+		resolves.Add(1)
+		return false
+	})
+	s.ctx = t.Context()
+	t.Cleanup(func() {
+		s.startupWG.Wait()
+		if err := s.engine.Wait(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	return s, &resolves
+}
+
 // A user-paused task whose deadline has passed must not be settled by a running
 // deadline coordinator: no final planner round, no timeout terminal state.
 func TestDeadlineCoordinatorDoesNotSettlePausedTask(t *testing.T) {
-	s, _, _ := trafficEvidenceServer(t)
+	s, resolves := newDeadlineTestServer(t)
 	task, id := pausedPastDeadlineTask(t, s)
-	resolves := countPlannerResolves(s)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
@@ -217,33 +229,21 @@ func TestDeadlineCoordinatorDoesNotSettlePausedTask(t *testing.T) {
 // Restart path (#1's original repro): a task paused past its deadline is
 // restored paused and must stay so until the user resumes it.
 func TestRestoredPausedTaskPastDeadlineIsNotSettled(t *testing.T) {
-	s, _, _ := trafficEvidenceServer(t)
+	s, _ := newDeadlineTestServer(t)
 	task, id := pausedPastDeadlineTask(t, s)
-	// The restored loops resolve agents for readiness checks; only the settle
-	// state and the persisted status tell whether a final round ran.
-	countPlannerResolves(s)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.ctx = ctx
-	s.restoreTaskRuntimes()
-	stopAll := func() {
-		cancel()
-		for _, task := range s.m.List() {
-			s.engine.StopTask(task.ID)
-		}
-	}
-	t.Cleanup(stopAll)
+	reloadMemoryTasks(s, []*Task{task})
 
 	restored, ok := s.m.Task(task.ID)
-	if !ok || !restored.lifecycleSnapshot().Paused {
+	if !ok || restored == task || !restored.lifecycleSnapshot().Paused {
 		t.Fatal("task was not restored paused")
 	}
 	time.Sleep(2500 * time.Millisecond)
+	if _, ok := s.engine.coordStarted.Load(task.ID); !ok {
+		t.Fatal("restored paused task has no live deadline coordinator")
+	}
 	if s.engine.isSettling(task.ID) {
 		t.Fatal("restored paused task entered the settle sequence")
 	}
-	stopAll()
 	if status := taskDBStatus(t, s, id); isTerminalStatus(status) {
 		t.Fatalf("restored paused task settled to %q", status)
 	}
@@ -253,14 +253,13 @@ func TestRestoredPausedTaskPastDeadlineIsNotSettled(t *testing.T) {
 // deadline follows deadline_at, and the coordinator settles at the new
 // deadline, not the original one.
 func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
-	s, _, _ := trafficEvidenceServer(t)
+	s, _ := newDeadlineTestServer(t)
 	m, pg := s.m, s.m.pg
 	task, err := m.CreateTask("resume deadline", "verify the credited deadline is used", nil, 600, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _ := strconv.ParseInt(task.ID, 10, 64)
-	t.Cleanup(func() { _ = pg.DeleteTask(id) })
+	id := mustTaskID(t, task.ID)
 	if _, err := m.StampTaskFirstRun(task.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -283,8 +282,8 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(3 * time.Second) // the original deadline passes while paused
-	if _, err := s.applyTaskControl(task, "resume"); err != nil {
-		t.Fatal(err)
+	if result, err := s.applyTaskControl(task, "resume"); err != nil || result.Queued {
+		t.Fatalf("resume: result=%+v err=%v", result, err)
 	}
 
 	var credited time.Time
@@ -298,19 +297,6 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 		t.Fatalf("engine deadline after resume = %d, want the credited %d (original %d)", got, credited.Unix(), orig.Unix())
 	}
 
-	countPlannerResolves(s)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.engine.deadlineCoordinator(ctx, task)
-	}()
-	defer func() { cancel(); <-done }()
-
-	time.Sleep(500 * time.Millisecond)
-	if s.engine.isSettling(task.ID) {
-		t.Fatal("coordinator settled at the original deadline")
-	}
 	for !s.engine.isSettling(task.ID) {
 		if time.Until(credited) < -3*time.Second {
 			t.Fatal("coordinator did not settle at the credited deadline")
@@ -319,5 +305,144 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	}
 	if now := time.Now().Unix(); now < credited.Unix() {
 		t.Fatalf("settled at %d, before the credited deadline %d", now, credited.Unix())
+	}
+}
+
+// A finite-timeout task that stays done until its coordinator observes the
+// terminal status must still get deadline coordination when an operator
+// revives it: the exited coordinator clears its own marker, revival reset
+// invalidates any predecessor token, and a stale exit cannot clear the
+// replacement marker.
+func TestDeadlineCoordinatorRearmedAfterDoneRevival(t *testing.T) {
+	t.Parallel()
+	task := newTestTaskHandle("41", "done")
+	task.updateLifecycle(func(s *taskLifecycleState) {
+		s.TimeoutSeconds = 600
+		s.DeadlineAt = time.Now().Add(10 * time.Minute).Unix()
+	})
+	m := &Manager{tasks: map[string]*Task{"41": task}}
+	e := NewEngine(m)
+
+	// The coordinator observes done and exits, clearing its marker.
+	e.deadlineCoordinator(context.Background(), task)
+	if _, ok := e.coordStarted.Load(task.ID); ok {
+		t.Fatal("exited coordinator left its marker behind")
+	}
+
+	// A predecessor token still recorded at revival time is invalidated by
+	// the settled-run reset, so the restart is not a no-op.
+	stale := new(int)
+	e.coordStarted.Store(task.ID, stale)
+	task.updateLifecycle(func(s *taskLifecycleState) { s.Status = "running" })
+	e.resetSettledRun(task.ID)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.startDeadlineCoordinator(ctx, task)
+	owner, ok := e.coordStarted.Load(task.ID)
+	if !ok || owner == stale {
+		t.Fatal("revival did not re-arm deadline coordination under a new owner")
+	}
+	e.clearCoordStarted(task.ID, stale)
+	if current, ok := e.coordStarted.Load(task.ID); !ok || current != owner {
+		t.Fatal("stale coordinator exit cleared the replacement marker")
+	}
+
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, ok := e.coordStarted.Load(task.ID); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("replacement coordinator did not clear its marker on exit")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A done task revived into the concurrency queue never reaches
+// startAdmittedTask, so admission itself must re-arm deadline coordination:
+// the queue barrier does not freeze the budget, and a deadline that expires
+// before dequeue must still trigger settlement. Needs PostgreSQL
+// (ARTEX_PG_DSN); skipped without it.
+func TestQueuedDoneRevivalSettlesAtDeadlineBeforeDequeue(t *testing.T) {
+	s, _ := newDeadlineTestServer(t)
+	// Both tasks must be ready at admission. Withhold the planner only
+	// during settlement so the final round waits without calling a model.
+	s.engine.SetAuthoritativeAgentResolver(func(task *Task) (*agent.Planner, *agent.Worker) {
+		if s.engine.isSettling(task.ID) {
+			return nil, nil
+		}
+		return new(agent.Planner), new(agent.Worker)
+	})
+	if err := s.m.SetConcurrency(true, 1); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := s.m.CreateTask("slot holder", "occupy the only slot", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.SetTaskStatus(holder.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	s.engine.started.Store(holder.ID, true)
+
+	task, err := s.m.CreateTask("queued done revival", "verify the deadline fires while queued", nil, 600, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := mustTaskID(t, task.ID)
+	if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.StampTaskFirstRun(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	var dl time.Time
+	if err := s.m.pg.QueryRow(`UPDATE tasks SET deadline_at=now()+interval '2 seconds' WHERE id=$1 RETURNING deadline_at`, id).Scan(&dl); err != nil {
+		t.Fatal(err)
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) { state.DeadlineAt = dl.Unix() })
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	// The predecessor coordinator's marker is still recorded at revival time.
+	stale := new(int)
+	s.engine.coordStarted.Store(task.ID, stale)
+
+	if !s.occupiesConcurrencySlot(holder) {
+		t.Fatal("running holder does not occupy the only slot")
+	}
+	if !s.engine.ReadyFor(task) {
+		t.Fatal("revived task would queue even with a free slot")
+	}
+	queued, err := s.admitDoneTaskWithOpenGoal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !queued {
+		t.Fatal("revived task was admitted immediately, want queued behind the holder")
+	}
+	owner, ok := s.engine.coordStarted.Load(task.ID)
+	if !ok || owner == stale {
+		t.Fatal("queued revival did not re-arm deadline coordination under a new owner")
+	}
+
+	// The deadline expires while the task is still queued: settlement must
+	// begin without waiting for a slot. The final planner round waits for a
+	// planner that never resolves here, so settling is the observable.
+	deadline := time.Now().Add(10 * time.Second)
+	for !s.engine.isSettling(task.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("deadline expired while queued without triggering settlement")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var stillQueued bool
+	if err := s.m.pg.QueryRow(`SELECT queued FROM tasks WHERE id=$1`, id).Scan(&stillQueued); err != nil {
+		t.Fatal(err)
+	}
+	if !stillQueued {
+		t.Fatal("task was dequeued before settlement began; the test no longer covers the queued case")
 	}
 }

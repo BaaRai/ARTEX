@@ -88,9 +88,39 @@ func TestUsageSinkSeesMeteredCalls(t *testing.T) {
 	// A call that gets no llm_usage row (no model, zero usage) is not seen either.
 	got = nil
 	empty := Wrap(completeProvider{}, nil, "", "", "", "", nil)
-	empty.recordUsage(ctx, "", 0, "", llm.Usage{}, 0, "ok")
+	empty.recordUsage(ctx, "", 0, "", llm.Usage{}, 0, "ok", nil)
 	if len(got) != 0 {
 		t.Fatalf("sink saw an unmetered call: %+v", got)
+	}
+}
+
+func TestProfileUsageSinkSeesProfileAndUsage(t *testing.T) {
+	type call struct {
+		profile string
+		usage   llm.Usage
+	}
+	var got []call
+	var usageOnly []llm.Usage
+	ctx := WithUsageSink(context.Background(), func(u llm.Usage) { usageOnly = append(usageOnly, u) })
+	ctx = WithProfileUsageSink(ctx, func(profile string, u llm.Usage) { got = append(got, call{profile, u}) })
+	recorder := Wrap(meteredStreamProvider{}, nil, "model", "priced-profile", "", "", func() bool { return false })
+	for _, err := range recorder.Stream(ctx, llm.CompletionRequest{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, _, err := recorder.Complete(ctx, llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{
+		{profile: "priced-profile", usage: llm.Usage{InputTokens: 23, OutputTokens: 5}},
+		{profile: "priced-profile", usage: llm.Usage{InputTokens: 7, OutputTokens: 3}},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("profile sink saw %+v, want %+v", got, want)
+	}
+	if len(usageOnly) != 2 {
+		t.Fatalf("usage sink saw %d calls, want 2", len(usageOnly))
 	}
 }
 

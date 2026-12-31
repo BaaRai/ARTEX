@@ -263,6 +263,7 @@ func TestAddHintRecordsOrigin(t *testing.T) {
 // is "the human" (#124, F6). The hint case never reads the store. Since F3 a hint
 // not written by the operator is framed as data.
 func TestRenderTriggersHintOrigin(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	framed := "\n" + env.wrap("hints", "h1") + "\n"
 	for origin, want := range map[string]string{
@@ -279,6 +280,10 @@ func TestRenderTriggersHintOrigin(t *testing.T) {
 	got := renderTriggers([]TriggerEvent{{Kind: "hint", Hints: []string{"h1", "h2"}, HintOrigin: "orchestrator"}}, env, triggerLookup{})
 	if !strings.Contains(got, "- A cross-task orchestration added 2 strategic hints: \n"+env.wrap("hints", "h1; h2")) {
 		t.Errorf("batch: got %q", got)
+	}
+	transient := renderTriggers([]TriggerEvent{{Kind: "hint", Hints: []string{"w1"}, HintOrigin: "target_health", HintTransient: true}}, env, triggerLookup{})
+	if !strings.Contains(transient, "transient warning because it could not be persisted") || strings.Contains(transient, "already attached") {
+		t.Errorf("transient hint: got %q", transient)
 	}
 }
 

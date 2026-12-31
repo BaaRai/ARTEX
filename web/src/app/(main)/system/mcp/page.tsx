@@ -26,6 +26,8 @@ import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer } from "@/lib/types";
 
+import { formatMcpArgs, parseMcpArgs } from "./_state/mcp-args";
+import { envToText, parseMcpEnv } from "./_state/mcp-env";
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
@@ -119,25 +121,6 @@ export default function MCPPage() {
     dispatch({ type: "formFieldChanged", patch });
   }
 
-  function parseEnv(text: string): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const idx = trimmed.indexOf("=");
-      if (idx > 0) {
-        const key = trimmed.slice(0, idx).trim();
-        if (key) out[key] = trimmed.slice(idx + 1).trim();
-      }
-    }
-    return out;
-  }
-  function envToText(env: Record<string, string> | undefined): string {
-    return Object.entries(env ?? {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n");
-  }
-
   function openAdd() {
     dispatch({ type: "newServerOpened" });
     if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
@@ -152,7 +135,7 @@ export default function MCPPage() {
         name: s.name,
         transport: s.transport,
         command: s.command ?? "",
-        args: (s.args ?? []).join(" "),
+        args: formatMcpArgs(s.args ?? []),
         url: s.url ?? "",
         env: envToText(s.env),
         insecure: s.insecure ?? false,
@@ -191,6 +174,17 @@ export default function MCPPage() {
     }
     const current = editing ? servers.find((s) => s.id === editing.id) : undefined;
     if (editing && (!serversFresh || !current)) return;
+    const parsedArgs =
+      form.transport === "stdio" ? parseMcpArgs(form.args) : { ok: true as const, args: [] as string[] };
+    if (!parsedArgs.ok) {
+      toast.error(t("Save failed: {error}", { error: parsedArgs.error }));
+      return;
+    }
+    const parsedEnv = parseMcpEnv(form.env, form.transport);
+    if (!parsedEnv.ok) {
+      toast.error(t("Line {line}: {error}", { line: parsedEnv.line, error: t("Enter it as KEY=VALUE") }));
+      return;
+    }
     const base =
       form.transport !== "stdio"
         ? {
@@ -198,7 +192,7 @@ export default function MCPPage() {
             url: form.url.trim(),
             command: "",
             args: [] as string[],
-            env: parseEnv(form.env), // in remote mode env holds request headers
+            env: parsedEnv.env, // in remote mode env holds request headers
             insecure: form.insecure,
             ...(Number.isFinite(Number(form.timeoutSeconds)) && Number(form.timeoutSeconds) > 0
               ? { timeout_seconds: Number(form.timeoutSeconds) }
@@ -207,8 +201,8 @@ export default function MCPPage() {
         : {
             transport: "stdio" as const,
             command: form.command.trim(),
-            args: form.args.trim() ? form.args.trim().split(/\s+/) : [],
-            env: parseEnv(form.env),
+            args: parsedArgs.args,
+            env: parsedEnv.env,
             insecure: false,
           };
     save.mutate({
@@ -441,7 +435,7 @@ export default function MCPPage() {
               <div className="flex min-w-0 items-center gap-2">
                 <ServerIcon className="text-muted-foreground size-4 shrink-0" />
                 <CardTitle className="truncate text-base">{s.name}</CardTitle>
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-card-click-ignore>
+                <div className="ms-auto flex shrink-0 items-center gap-2" data-card-click-ignore>
                   <Switch
                     checked={s.enabled}
                     disabled={!serversFresh}

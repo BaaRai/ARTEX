@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DownloadIcon,
   EyeIcon,
@@ -21,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -29,6 +30,8 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -63,11 +66,14 @@ export default function WorkspacePage() {
     ...initialWorkspacePageState,
     path: initialPath,
   }));
-  // Hide old rows immediately when browser navigation changes the URL.
-  const directory = state.path === path ? state.directory : null;
-  const entries = directory?.status === "ready" ? directory.entries : [];
-  const loading = !directory || directory.status === "loading";
-  const refresh = () => dispatch({ type: "refreshDirectory", path });
+  const queryClient = useQueryClient();
+  const listQuery = useQuery({
+    queryKey: queryKeys.workspaceList(path),
+    queryFn: ({ signal }) => api.workspaceList(path, signal),
+  });
+  const entries = (!listQuery.isError && listQuery.data?.entries) || [];
+  const loading = listQuery.isFetching;
+  const refresh = () => void refreshQueries(queryClient, { queryKey: queryKeys.workspaceList(path) });
   const { editor: edit, mkdir } = state;
   const uploadRef = React.useRef<HTMLInputElement>(null);
   const pendingRead = React.useRef<AbortController | null>(null);
@@ -76,21 +82,6 @@ export default function WorkspacePage() {
     dispatch({ type: "pathChanged", path });
     return () => pendingRead.current?.abort();
   }, [path]);
-
-  React.useEffect(() => {
-    if (directory?.status !== "loading") return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    api
-      .workspaceList(path, signal)
-      .then(({ entries }) => {
-        if (!signal.aborted) dispatch({ type: "directoryLoaded", request: directory, entries });
-      })
-      .catch((err) => {
-        if (!signal.aborted) dispatch({ type: "directoryFailed", request: directory, error: (err as Error).message });
-      });
-    return () => controller.abort();
-  }, [directory, path]);
 
   const hasPendingChanges = Boolean(edit?.dirty || edit?.saving);
   React.useEffect(() => {
@@ -175,15 +166,29 @@ export default function WorkspacePage() {
 
   const doUpload = (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    let completedCount = 0;
     api
-      .workspaceUpload(path, Array.from(files))
+      .workspaceUpload(path, Array.from(files), {
+        onProgress: (p) => {
+          completedCount = p.files.filter((f) => f.status === "completed").length;
+        },
+      })
       .then((r) => {
         toast.success(t("Uploaded {count} files", { count: r.uploaded }));
-        refresh();
       })
-      .catch((err) => toast.error(t("Upload failed: {error}", { error: (err as Error).message })))
+      .catch((err) => {
+        const error = (err as Error).message;
+        if (completedCount > 0) {
+          toast.error(
+            `${t("Uploaded {count} files", { count: completedCount })} — ${t("Upload failed: {error}", { error })}`,
+          );
+        } else {
+          toast.error(t("Upload failed: {error}", { error }));
+        }
+      })
       .finally(() => {
         if (uploadRef.current) uploadRef.current.value = "";
+        refresh();
       });
   };
 
@@ -209,7 +214,7 @@ export default function WorkspacePage() {
       {/* Header: breadcrumb + actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-1 text-sm">
-          <HardDriveIcon className="text-muted-foreground mr-1 size-4 shrink-0" />
+          <HardDriveIcon className="text-muted-foreground me-1 size-4 shrink-0" />
           {crumbs.map((c, i) => (
             <React.Fragment key={c.path}>
               {i > 0 && <span className="text-muted-foreground">/</span>}
@@ -246,16 +251,16 @@ export default function WorkspacePage() {
             <TableHeader>
               <TableRow>
                 <TableHead>{t("Name")}</TableHead>
-                <TableHead className="w-28 text-right">{t("Size")}</TableHead>
+                <TableHead className="w-28 text-end">{t("Size")}</TableHead>
                 <TableHead className="w-40">{t("Modified")}</TableHead>
-                <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
+                <TableHead className="w-24 text-end">{t("Actions")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {directory?.status === "failed" ? (
+              {listQuery.isError ? (
                 <TableRow>
                   <TableCell colSpan={4} className="py-10 text-center text-sm">
-                    <p role="alert">{t("Failed to read directory: {error}", { error: directory.error })}</p>
+                    <p role="alert">{t("Failed to read directory: {error}", { error: listQuery.error.message })}</p>
                     <Button className="mt-2" size="sm" variant="outline" onClick={refresh}>
                       {t("Retry")}
                     </Button>
@@ -276,7 +281,7 @@ export default function WorkspacePage() {
                     <button
                       type="button"
                       onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
-                      className="flex items-center gap-2 text-left hover:underline"
+                      className="flex items-center gap-2 text-start hover:underline"
                     >
                       {e.dir ? (
                         <FolderIcon className="size-4 shrink-0 text-blue-500" />
@@ -286,7 +291,7 @@ export default function WorkspacePage() {
                       <span className="truncate font-mono text-sm">{e.name}</span>
                     </button>
                   </TableCell>
-                  <TableCell className="text-muted-foreground text-right font-mono text-xs">
+                  <TableCell className="text-muted-foreground text-end font-mono text-xs">
                     {e.dir ? "—" : formatBytes(e.size)}
                   </TableCell>
                   <TableCell className="text-muted-foreground text-xs">
@@ -310,6 +315,7 @@ export default function WorkspacePage() {
                         size="icon"
                         className="text-destructive size-7"
                         title={t("Delete")}
+                        disabled={loading}
                         onClick={() => del(e)}
                       >
                         <Trash2Icon className="size-3.5" />
@@ -335,7 +341,7 @@ export default function WorkspacePage() {
                     {edit.file.path}
                   </span>
                 </SheetTitle>
-                <span className="text-muted-foreground text-xs">{formatBytes(edit.file.size)}</span>
+                <SheetDescription className="text-xs">{formatBytes(edit.file.size)}</SheetDescription>
               </SheetHeader>
 
               {view === "image" && (
@@ -377,6 +383,7 @@ export default function WorkspacePage() {
                     </TabsContent>
                     <TabsContent value="edit" className="min-h-0 p-3">
                       <Textarea
+                        aria-label={edit.file.path}
                         value={edit.content}
                         onChange={(ev) => dispatch({ type: "editorContentChanged", content: ev.target.value })}
                         spellCheck={false}
@@ -406,12 +413,13 @@ export default function WorkspacePage() {
 
       {/* New folder */}
       <Dialog open={mkdir.open} onOpenChange={(open) => dispatch({ type: "mkdirOpenChanged", open })}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-sm" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{t("New folder")}</DialogTitle>
           </DialogHeader>
           <Input
             autoFocus
+            aria-label={t("Folder name")}
             value={mkdir.name}
             onChange={(e) => dispatch({ type: "mkdirNameChanged", name: e.target.value })}
             onKeyDown={(e) => e.key === "Enter" && doMkdir()}

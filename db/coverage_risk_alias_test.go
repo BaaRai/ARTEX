@@ -8,6 +8,7 @@ import (
 )
 
 func TestCanonicalCoverageRiskAreas(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  string
@@ -88,6 +89,7 @@ func TestCanonicalCoverageRiskAreas(t *testing.T) {
 }
 
 func TestBuildCoverageLedgerMatchesAliasMandatoryClasses(t *testing.T) {
+	t.Parallel()
 	// Canonical entry satisfies equivalent single-class alias mandatory label.
 	l := BuildCoverageLedger(
 		[]CoverageEntry{{Surface: "/v1/orders", RiskArea: "idor_bola", Outcome: OutcomeNoIssueFound, Evidence: "fact#1"}},
@@ -298,20 +300,24 @@ func TestRecordCoverageCanonicalizesAliasAndCompoundPG(t *testing.T) {
 
 	// Single-class alias writes canonical idor_bola and creates no alias cell.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  surface,
-		RiskArea: "Broken Access Control (IDOR/BOLA)",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#101",
+		Surface:       surface,
+		RiskArea:      "Broken Access Control (IDOR/BOLA)",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#101",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Compound alias writes both canonical classes (business_logic, ssrf) atomically.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  surface,
-		RiskArea: "Mass Assignment / SSRF / Business Logic",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#102",
+		Surface:       surface,
+		RiskArea:      "Mass Assignment / SSRF / Business Logic",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#102",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}

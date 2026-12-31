@@ -20,16 +20,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -44,6 +47,7 @@ type Compactor struct {
 	maxDur   time.Duration // hard cap on one background compaction
 
 	maxTokensFn func() int // resolver: the profile's per-reply output cap (nil/0 = none)
+	windowFn    func() int // resolver: the model's context window (nil/0 = unknown)
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -72,13 +76,26 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 	}
 }
 
-// compactionMaxTokens is the output cap of one compaction summary when the
-// profile sets none, or a smaller one.
-const compactionMaxTokens = 1500
+const (
+	// compactionMaxTokens is the output cap of one compaction summary when the
+	// profile sets none. Models that think by default spend their thinking from the
+	// same budget, so it is far more than the summary needs.
+	compactionMaxTokens = 8192
+	// compactionMinTokens is the least a summary gets, whatever the profile says.
+	compactionMinTokens = 1500
+)
 
-// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap
-// above compactionMaxTokens raises the summary's cap to it, so models whose
-// thinking counts against max_tokens can still finish the summary (#1413).
+// SetWindow wires a resolver for the context window of the model. The default cap
+// takes at most a quarter of it, which leaves room for the input on small models.
+func (c *Compactor) SetWindow(fn func() int) {
+	if c == nil {
+		return
+	}
+	c.windowFn = fn
+}
+
+// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap the
+// profile sets is the summary's cap, down to compactionMinTokens (#1413).
 func (c *Compactor) SetMaxTokens(fn func() int) {
 	if c == nil {
 		return
@@ -88,8 +105,13 @@ func (c *Compactor) SetMaxTokens(fn func() int) {
 
 func (c *Compactor) maxTokens() int {
 	if c.maxTokensFn != nil {
-		if n := c.maxTokensFn(); n > compactionMaxTokens {
-			return n
+		if n := c.maxTokensFn(); n > 0 {
+			return max(n, compactionMinTokens)
+		}
+	}
+	if c.windowFn != nil {
+		if w := c.windowFn(); w > 0 {
+			return max(min(compactionMaxTokens, w/4), compactionMinTokens)
 		}
 	}
 	return compactionMaxTokens
@@ -169,7 +191,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 	if err != nil {
 		return
 	}
-	g, _, err := loadColdGraph(ts)
+	g, err := loadColdGraphOnly(ts)
 	if err != nil {
 		return
 	}
@@ -185,20 +207,16 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 	}
 	applyStampsInPlace(stamps, ops)
 	elig := g.eligibleCold(structCold, stamps, round, c.params)
-	covered, err := ts.CoveredMembers()
-	if err != nil {
-		return
-	}
+	// Reuse digest coverage and active digest counts already captured in g
+	// instead of issuing redundant CoveredMembers() and ActiveDigests() queries
+	// on every planner round.
+	covered := g.coveredSet()
 	for id := range elig {
-		if _, ok := covered[id]; !ok {
+		if !covered[id] {
 			uncompressed++
 		}
 	}
-	ad, err := ts.ActiveDigests()
-	if err != nil {
-		return
-	}
-	activeDigests = len(ad)
+	activeDigests = g.activeDigestCount()
 	return
 }
 
@@ -206,32 +224,16 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 // (tiered append, §5). Existing digests are untouched. Returns true when every
 // planned block was folded (or nothing needed folding).
 func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
+	round, cvers, g, _, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
-	if err != nil {
-		return false
-	}
-	covered, err := ts.CoveredMembers()
-	if err != nil {
-		return false
-	}
+	covered := g.coveredSet()
 	hot := g.hotSet()
 	elig := g.eligibleCold(g.structuralCold(hot), stamps, round, c.params)
 	uncompressed := map[int64]bool{}
 	for id := range elig {
-		if _, ok := covered[id]; !ok {
+		if !covered[id] {
 			uncompressed[id] = true
 		}
 	}
@@ -244,8 +246,8 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 		if ctx.Err() != nil {
 			return false // run budget spent: leave the rest for the next round instead of logging every block as failed
 		}
-		p, err := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
-		if err != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
+		p, failure := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
+		if failure != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
 			complete = false
 		}
 	}
@@ -268,26 +270,15 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 // direction merge and where "later became connected" blocks unify (§5.2).
 // Returns true when every batch was committed (or there was nothing to do).
 func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
+	round, cvers, g, nodes, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
-	if err != nil {
-		return false
-	}
-	active, err := ts.ActiveDigests()
-	if err != nil {
-		return false
+	var active []*db.Node
+	for _, n := range nodes {
+		if n.Kind == db.KindDigest && n.State == db.StateDigestActive {
+			active = append(active, n)
+		}
 	}
 	hot := g.hotSet()
 	elig := g.eligibleCold(g.structuralCold(hot), stamps, round, c.params)
@@ -377,22 +368,11 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 		if ctx.Err() != nil {
 			return false // run budget spent: remaining batches stay untouched for the next round
 		}
-		prepared := make([]db.PreparedDigest, 0, len(bt.blocks))
-		failed := false
-		for _, blk := range bt.blocks {
+		prepared, err := c.prepareBlocks(ctx, ts, g, bt.blocks, nodeByID, cvers, generation)
+		if err != nil {
 			if ctx.Err() != nil {
-				return false // cut short: leave this whole batch (stale + blocks) untouched
+				return false // run budget spent: leave this whole batch (stale + blocks) untouched
 			}
-			p, err := c.prepareBlock(ctx, ts, g, blk, nodeByID, cvers, generation[blk.Members[0]]+1)
-			if err != nil {
-				// prepareBlock already logged the compression failure; leave
-				// this batch's stale digest active so a later round retries it.
-				failed = true
-				break
-			}
-			prepared = append(prepared, p)
-		}
-		if failed {
 			complete = false
 			continue
 		}
@@ -403,11 +383,128 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 	return complete
 }
 
-func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, error) {
+// compactionPrepareConcurrency bounds how many blocks of one major batch are
+// compressed at once. A batch can hold the replacement blocks for a large
+// pre-upgrade digest; preparing them sequentially can exceed the whole-pass
+// budget, aborting before replaceBatch and retrying the same batch forever.
+const compactionPrepareConcurrency = 8
+
+// prepareBlocks compresses the blocks of one major batch with bounded
+// concurrency, preserving input order in the result. The first error cancels
+// the remaining calls; the caller then leaves the batch's stale digests
+// untouched so a later round can retry it.
+func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, blocks []block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation map[int64]int) ([]db.PreparedDigest, error) {
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), 0, err)
+		return nil, err
+	}
+	prepared := make([]db.PreparedDigest, len(blocks))
+	if len(blocks) == 1 {
+		p, failure := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
+		if failure != nil {
+			logCompactionBatchAborted(ts, len(blocks), 0, failure.ctxErr)
+			return nil, failure.err
+		}
+		if err := ctx.Err(); err != nil {
+			logCompactionBatchAborted(ts, len(blocks), 1, err)
+			return nil, err
+		}
+		prepared[0] = p
+		return prepared, nil
+	}
+	workers := min(compactionPrepareConcurrency, len(blocks))
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	var firstErr error
+	var once sync.Once
+	var preparedCount atomic.Int32
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if runCtx.Err() != nil {
+					return
+				}
+				p, failure := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
+				if failure != nil {
+					// A canceled sibling must not win the race to record the failure.
+					if failure.ctxErr == nil {
+						once.Do(func() {
+							firstErr = failure.err
+							cancel()
+						})
+					}
+					return
+				}
+				prepared[i] = p
+				preparedCount.Add(1)
+			}
+		}()
+	}
+feed:
+	for i := range blocks {
+		select {
+		case jobs <- i:
+		case <-runCtx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), nil)
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), err)
+		return nil, err
+	}
+	return prepared, nil
+}
+
+// Only fixed codes reach the log. Provider errors can contain request or response data.
+func logCompactionBatchAborted(ts *db.ExplorationStore, blocks, prepared int, ctxErr error) {
+	reason, code := "block_error", "compression_failed"
+	switch ctxErr {
+	case context.DeadlineExceeded:
+		reason, code = "run_budget", "deadline_exceeded"
+	case context.Canceled:
+		reason, code = "context_canceled", "canceled"
+	}
+	expID := int64(0)
+	if ts != nil {
+		expID = ts.ID()
+	}
+	slog.Warn("[compaction] batch aborted",
+		"exp", expID,
+		"blocks", blocks,
+		"prepared", prepared,
+		"reason", reason,
+		"err", code)
+}
+
+type compactionBlockFailure struct {
+	err    error
+	ctxErr error // set only when the returned error matches the block context
+}
+
+func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, *compactionBlockFailure) {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
-		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "block", b.Members, "err", err)
-		return db.PreparedDigest{}, err
+		// A concurrent cancellation cannot explain an unrelated provider error.
+		// A provider's own timeout also need not exhaust the run budget.
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			return db.PreparedDigest{}, &compactionBlockFailure{err: err, ctxErr: ctxErr}
+		}
+		expID := int64(0)
+		if ts != nil {
+			expID = ts.ID()
+		}
+		slog.Warn("[compaction] compress failed", "exp", expID, "block", b.Members)
+		return db.PreparedDigest{}, &compactionBlockFailure{err: err}
 	}
 	payload := digestPayload(body, b, nodeByID, generation, blockSignature(b, cvers))
 	return db.PreparedDigest{Payload: payload, MemberIDs: b.Members}, nil
@@ -467,31 +564,63 @@ func (c *Compactor) finish(expID int64) {
 
 // --- helpers: db ↔ coldgraph ---
 
+// allColdGraphRows is the effectively unbounded row limit used when reading
+// the full exploration graph for cold-node compression and revival checks.
+const allColdGraphRows = 1 << 30
+
+func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodes []*db.Node, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
+	if round, err = ts.RoundNo(); err != nil {
+		return
+	}
+	// Never tag an old payload with a newer version if the two reads race.
+	if cvers, err = ts.ContentVersions(); err != nil {
+		return
+	}
+	if g, nodes, nodeByID, err = loadColdGraphWithNodes(ts); err != nil {
+		return
+	}
+	stamps, err = ts.ColdStamps()
+	return
+}
+
+// loadColdGraphOnly reads the exploration's nodes + edges and builds only the
+// cold-graph view, avoiding the id→node index allocation when callers do not
+// inspect payloads.
+func loadColdGraphOnly(ts *db.ExplorationStore) (*coldGraph, error) {
+	nodes, err := ts.Nodes(allColdGraphRows)
+	if err != nil {
+		return nil, err
+	}
+	edges, err := ts.Edges(allColdGraphRows)
+	if err != nil {
+		return nil, err
+	}
+	return buildColdGraph(nodes, edges), nil
+}
+
+// loadColdGraphWithNodes reads the exploration's nodes + edges and builds the
+// cold-graph view, retaining the ordered nodes slice and an id→node index.
+func loadColdGraphWithNodes(ts *db.ExplorationStore) (*coldGraph, []*db.Node, map[int64]*db.Node, error) {
+	nodes, err := ts.Nodes(allColdGraphRows)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	edges, err := ts.Edges(allColdGraphRows)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	byID := make(map[int64]*db.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	return buildColdGraph(nodes, edges), nodes, byID, nil
+}
+
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).
 func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
-	// Compaction must see the WHOLE graph, not the default row caps — pass a very
-	// high limit so the LIMIT clause is effectively unbounded for real task sizes.
-	const allRows = 1 << 30
-	nodes, err := ts.Nodes(allRows)
-	if err != nil {
-		return nil, nil, err
-	}
-	edges, err := ts.Edges(allRows)
-	if err != nil {
-		return nil, nil, err
-	}
-	cgNodes := make([]cgNode, 0, len(nodes))
-	byID := make(map[int64]*db.Node, len(nodes))
-	for _, n := range nodes {
-		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
-		byID[n.ID] = n
-	}
-	cgEdges := make([]cgEdge, 0, len(edges))
-	for _, e := range edges {
-		cgEdges = append(cgEdges, cgEdge{From: e.From, Rel: e.Rel, To: e.To})
-	}
-	return newColdGraph(cgNodes, cgEdges), byID, nil
+	g, _, byID, err := loadColdGraphWithNodes(ts)
+	return g, byID, err
 }
 
 func toDBStampOps(ops []stampOp) []db.StampOp {
@@ -607,6 +736,9 @@ func nodeSource(n *db.Node) string {
 // member nodes (summary + id + kind + state + confidence + source + origin), the internal blood
 // edges among members, and — for a §3.1 shared-parent group — the anchor parents
 // as context ("common parent #p"), which are NOT members.
+// Sanitize untrusted node fields before applying byte budgets so marker or
+// platform-voice expansion is accounted for up front instead of dropping member
+// lines or fixed context sections during the final safety cap.
 // Reserve every member's identity, provenance and minimum summary before
 // spending bytes on edges and anchors. Split leftover bytes among summaries.
 func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) string {
@@ -625,20 +757,23 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		}
 		state := ""
 		if n != nil {
-			state = n.State
+			state = neutraliseData(n.State)
 		}
 		// provenance (#124, F4): source is the fact's declared source, origin the
-		// writer recorded by the server. Each field is bounded first so a
-		// runaway metadata value cannot crowd out the member's summary.
+		// writer recorded by the server. Each field is sanitized and bounded first
+		// so marker expansion or a runaway metadata value cannot crowd out the
+		// member's summary.
 		var attrs []string
-		if conf := nodeConfidence(n); conf != "" {
+		if conf := neutraliseData(nodeConfidence(n)); conf != "" {
 			attrs = append(attrs, "confidence="+truncateToBudget(conf, maxCompressionConfidenceBytes, "…"))
 		}
-		if src := nodeSource(n); src != "" {
+		if src := neutraliseData(nodeSource(n)); src != "" {
 			attrs = append(attrs, "source="+truncateToBudget(src, maxCompressionSourceBytes, "…"))
 		}
-		if n != nil && n.Origin != "" {
-			attrs = append(attrs, "origin="+truncateToBudget(n.Origin, maxCompressionOriginBytes, "…"))
+		if n != nil {
+			if origin := neutraliseData(n.Origin); origin != "" {
+				attrs = append(attrs, "origin="+truncateToBudget(origin, maxCompressionOriginBytes, "…"))
+			}
 		}
 		attrsSuffix := ""
 		if len(attrs) > 0 {
@@ -647,7 +782,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		prefix := fmt.Sprintf("- #%d [%s/%s]", m, kind, state)
 		// line bytes = len(prefix) + 1 (space) + len(summary) + len(attrs) + 1 (newline)
 		fixedLen += len(prefix) + len(attrsSuffix) + 2
-		lines = append(lines, memberLine{prefix: prefix, attrs: attrsSuffix, sum: nodeSummary(n)})
+		lines = append(lines, memberLine{prefix: prefix, attrs: attrsSuffix, sum: neutraliseData(nodeSummary(n))})
 	}
 
 	// Fixed section: internal edges among members.
@@ -675,9 +810,9 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 			n := nodeByID[a]
 			state := ""
 			if n != nil {
-				state = n.State
+				state = neutraliseData(n.State)
 			}
-			summary := truncateToBudget(nodeSummary(n), maxCompressionAnchorBytes, compressionSummaryMarker)
+			summary := truncateToBudget(neutraliseData(nodeSummary(n)), maxCompressionAnchorBytes, compressionSummaryMarker)
 			fmt.Fprintf(&fixed, "- #%d [%s] %s\n", a, state, summary)
 		}
 		if omitted := len(b.Anchors) - len(anchors); omitted > 0 {
@@ -747,29 +882,25 @@ func capCompressionInput(s string) string {
 	return truncateTextToBudget(s, maxCompressionInputBytes, compressionCutMarker)
 }
 
-// isThinkingBetweenToolsError reports an Anthropic 400 telling the caller that
-// the model rejects thinking.type="disabled" and requires "between_tools" instead
-// (e.g. Claude Sonnet 5.5, #550).
-func isThinkingBetweenToolsError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
-}
-
 // compress runs the §4 body LLM call on one block. Uses the same model the agent
 // runs on without forcing thinking.type="disabled" (models such as Claude Sonnet
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
 // thinking setting avoids sending an unsupported parameter, #550).
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+	env := newDataEnvelope()
+	// Untrusted node fields are already sanitized before budgeting inside
+	// buildCompressionInput; keep this final pass as a defense-in-depth safety
+	// net in case truncation or fixed boundaries ever re-form a marker while
+	// ensuring env.wrap still closes cleanly.
+	bounded := capCompressionInput(neutraliseData(buildCompressionInput(g, b, nodeByID)))
+	userInput := strings.TrimLeft(env.intro(), "\n") + "\n\n" + env.wrap("compaction_input", bounded)
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
-		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
+		Messages:  []llm.Message{llm.UserText(userInput)},
 		MaxTokens: c.maxTokens(),
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)
-	if err != nil && isThinkingBetweenToolsError(err) {
+	if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
 		req.Thinking = "between_tools"
 		msg, stop, _, err = c.prov.Complete(ctx, req)
 	}

@@ -7,6 +7,7 @@ import (
 )
 
 func TestNormalizeTaskModeAndCoverage(t *testing.T) {
+	t.Parallel()
 	mode, profile, classes, err := NormalizeTaskModeAndCoverage("", "", nil)
 	if err != nil || mode != TaskModeGoal || profile != "" || len(classes) != 0 {
 		t.Fatalf("default goal mode failed: mode=%q profile=%q classes=%v err=%v", mode, profile, classes, err)
@@ -47,6 +48,7 @@ func TestNormalizeTaskModeAndCoverage(t *testing.T) {
 }
 
 func TestAndroidCoverageProfileClasses(t *testing.T) {
+	t.Parallel()
 	_, _, classes, err := NormalizeTaskModeAndCoverage("coverage", "android_apk", nil)
 	if err != nil {
 		t.Fatalf("android_apk profile failed: %v", err)
@@ -81,6 +83,7 @@ func TestAndroidCoverageProfileClasses(t *testing.T) {
 }
 
 func TestWithoutAndroidOnlyRiskAreasDropsAllAndroidClasses(t *testing.T) {
+	t.Parallel()
 	in := []string{
 		AndroidRiskExportedComponent,
 		AndroidRiskDeeplink,
@@ -102,6 +105,7 @@ func TestWithoutAndroidOnlyRiskAreasDropsAllAndroidClasses(t *testing.T) {
 }
 
 func TestFrontierStateForOutcome(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		entry CoverageEntry
@@ -123,6 +127,7 @@ func TestFrontierStateForOutcome(t *testing.T) {
 }
 
 func TestBuildFrontierSummaryDeterministicPriority(t *testing.T) {
+	t.Parallel()
 	cells := []FrontierCell{
 		{Surface: "/b", RiskArea: "xss", State: FrontierStateRunning},
 		{Surface: "/a", RiskArea: "sqli", State: FrontierStateVerifiedClean},
@@ -147,6 +152,7 @@ func TestBuildFrontierSummaryDeterministicPriority(t *testing.T) {
 }
 
 func TestBuildFrontierSummaryStagePriority(t *testing.T) {
+	t.Parallel()
 	cells := []FrontierCell{
 		{Surface: "https://app.example.test", RiskArea: "ssrf", State: FrontierStateUntested},
 		{Surface: "https://app.example.test", RiskArea: "authn_authz", State: FrontierStateUntested},
@@ -167,6 +173,7 @@ func TestBuildFrontierSummaryStagePriority(t *testing.T) {
 }
 
 func TestNormalizeFrontierSeedInputsDeduplicatesAndPrefersAssetAnchor(t *testing.T) {
+	t.Parallel()
 	surfaces, risks := normalizeFrontierSeedInputs(
 		[]frontierSurface{
 			{Surface: " https://api.example.test ", AssetID: 0},
@@ -216,11 +223,13 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/v1/orders",
-		RiskArea: "idor_bola",
-		Actor:    "anon",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#101",
+		Surface:       "https://api.example.test/v1/orders",
+		RiskArea:      "idor_bola",
+		Actor:         "anon",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#101",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -299,11 +308,13 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 	// Close one cell while running; release must leave it verified_clean and
 	// return the rest to untested.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/v1/orders",
-		RiskArea: "injection",
-		IntentID: intentID,
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#202",
+		Surface:       "https://api.example.test/v1/orders",
+		RiskArea:      "injection",
+		IntentID:      intentID,
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#202",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -325,11 +336,13 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 	// 4. Confirmed vulnerability (OutcomeReported) under an actor still promotes
 	// the actor-agnostic cell.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/v1/orders",
-		RiskArea: "idor_bola",
-		Actor:    "charlie",
-		Outcome:  OutcomeReported,
-		Evidence: "finding#9",
+		Surface:       "https://api.example.test/v1/orders",
+		RiskArea:      "idor_bola",
+		Actor:         "charlie",
+		Outcome:       OutcomeReported,
+		Evidence:      "finding#9",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -400,11 +413,13 @@ func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t
 	// Recording a clean generic check with an explicit actor must close the seeded
 	// actor='' cell without leaving it open or inserting an orphan actor='alice' row.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/search",
-		RiskArea: "injection",
-		Actor:    "alice",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#501",
+		Surface:       "https://api.example.test/search",
+		RiskArea:      "injection",
+		Actor:         "alice",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#501",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -422,11 +437,13 @@ func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t
 	// Contrast: on an actor-scoped class (idor_bola), an actor-labeled clean result
 	// must still NEVER close a seeded actor='' cell.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/search",
-		RiskArea: "idor_bola",
-		Actor:    "bob",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#502",
+		Surface:       "https://api.example.test/search",
+		RiskArea:      "idor_bola",
+		Actor:         "bob",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#502",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -446,6 +463,7 @@ func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t
 }
 
 func TestBuildFrontierSummaryStaticVsDeviceOpen(t *testing.T) {
+	t.Parallel()
 	cells := []FrontierCell{
 		{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "deeplink", State: FrontierStateUntested},
 		{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "exported_activity", State: FrontierStateUntested},
@@ -470,6 +488,7 @@ func TestBuildFrontierSummaryStaticVsDeviceOpen(t *testing.T) {
 }
 
 func TestBuildFrontierSummaryRunningStaticBeatsUntestedDevice(t *testing.T) {
+	t.Parallel()
 	cells := []FrontierCell{
 		{Surface: "com.example/.Act1", RiskArea: "authn_bypass", Vector: "dev_v1", State: FrontierStateUntested, RequiresDevice: true},
 		{Surface: "com.example/.Act2", RiskArea: "authn_bypass", Vector: "dev_v2", State: FrontierStateUntested, RequiresDevice: true},
@@ -540,6 +559,7 @@ func TestFrontierVectorActorDeviceAndLedgerPG(t *testing.T) {
 		Actor:    "app:com.attacker",
 		Outcome:  OutcomeNoIssueFound,
 		Evidence: "fact#1",
+		Proven:   true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -571,6 +591,7 @@ func TestFrontierVectorActorDeviceAndLedgerPG(t *testing.T) {
 		Actor:    "app:com.attacker",
 		Outcome:  OutcomeNoIssueFound,
 		Evidence: "fact#2",
+		Proven:   true,
 	}); err != nil {
 		t.Fatal(err)
 	}

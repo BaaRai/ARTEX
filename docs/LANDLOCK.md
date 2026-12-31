@@ -174,29 +174,26 @@ and the `sandbox.landlock` value in the Helm chart) selects one of three modes:
 | `required` | confined | refuses to run the command, exit 126, with the cause and the way out |
 | `off` | unconfined | unconfined, no warning |
 
-On a supported kernel, an explicit grant must resolve to an existing directory.
-Both enforcing modes refuse to start the command (exit 126) if a component
-is missing, is a symlink or is a regular file. Optional base image paths
-can still be absent. Extra grants can add read or write access only.
+On a supported kernel, a missing directory adds no rights. Both enforcing
+modes report the omitted grant on stderr and apply the remaining rules.
+The parent directory receives no extra rights. The approval remains on
+record and the next policy installation checks the directory again.
+A symlink or regular file in an explicit grant still stops the command
+(exit 126). Optional base image paths can be absent. Extra grants can add
+read or write access only.
 `off` ignores them. The `required` mode accepts ABI 1 and 2, so it does
 not guarantee [truncation control](#support-boundary).
 
-The default is deliberately `enforce`, not `required`: a host older than Linux
-5.13, a kernel built without `CONFIG_SECURITY_LANDLOCK`, or a runtime such as
-gVisor must not turn every agent command into a failing one. The degradation is
-never silent — the wrapper prints
+In `enforce` mode, the wrapper warns on stderr before continuing without
+Landlock. An unsupported kernel produces a warning like this one.
 
 ```
 artex-exec-wrap: WARNING: landlock policy not applied (landlock: not supported by this kernel (need Linux 5.13+ with CONFIG_SECURITY_LANDLOCK)); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.
 ```
 
-on every exec, and the runner logs the configured mode plus the ABI its **own**
-host reports at startup. See [Runner health](#runner-health) for the limits
-of this host probe. For Kubernetes, a `required` refusal
-is reported like any other failed command (exit 126 plus the wrapper's message),
-not as a runner outage. Operators who would rather stop the task than run
-unconfined set `required`; the cost is that such a worker fails every command
-with exit 126 until the node is fixed or the mode changes.
+Set `ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
+On Kubernetes, the refusal appears as a command failure with exit code 126
+and the wrapper's message. The runner can remain healthy.
 
 Nothing else changes in any mode: the container's uid, read-only rootfs,
 `cap-drop ALL`, no-new-privs, network scope, timeout kill and kill switch stay in
@@ -207,6 +204,17 @@ images with their own mounts, and they are started with the argv they were built
 for (the wrapper runs without the policy flag), so an MCP image built before
 this release keeps working without a rebuild.
 
+## Interactive sessions
+
+In `enforce` mode, successful interactive results include `landlock_warning`
+if the worker reported degraded enforcement during that call. The warning
+stays separate from pane output. Neither its absence nor
+[runner health](#runner-health) proves that a session is confined.
+
+Interactive tools use only the base policy, including during session cleanup.
+A tmux server can outlive a request and pass its rights to later panes.
+When upgrading from a draft that passed extra rights to interactive sessions,
+replace the affected workers before relying on the new boundary.
 
 ## Extra paths, approval and audit
 
@@ -244,7 +252,7 @@ not ask for what it has. The result is one of:
 - `in_scope` — the effective rights already cover the request; no record.
 - `approved` — the request was approved and recorded (`decided_by = 'model'`
   for the automatic LLM review, `'human'` when an operator settled it
-  concurrently); the grant applies to subsequent commands.
+  concurrently).
 - `approval_pending` — the request is stored in `task_path_scope` with
   `approved_by_operator = false` and `decided_by = ''` (the review did not
   allow it, was disabled or unavailable, the grant limit was reached, or the
@@ -263,12 +271,26 @@ GET lists every request and decision as JSON; POST records an approved grant
 for an operator. There is no dedicated path-approval page.
 Only approved rows reach the runner: `approved_by_operator = true` (decided by
 an operator, `decided_by = 'human'`) or `decided_by = 'model'` (approved by the
-automatic review). The panel reads them before every command,
-so an approval or a removal applies to the next execution. The runner validates
-each grant again (`landlock.ValidateGrantPath`), forwards it as
-`--allow-read=`/`--allow-write=`, the wrapper merges it with
-`WorkerPolicyWith`, and the grant is per exec: the next command without it is
-denied again. At most 16 grants may be approved for a task
+automatic review). The panel reads approvals for each direct command.
+The runner validates each grant again (`landlock.ValidateGrantPath`) and
+forwards it as `--allow-read=` or `--allow-write=`. The wrapper merges these
+grants with the base policy for the process and its descendants. See the
+[interactive session limits](#interactive-sessions).
+
+**Revoking access.** The panel locks the approved rows for the duration of
+the direct runner request. Up to eight such requests per panel can hold
+locks at once. Others wait without holding a database connection and recheck
+approvals before dispatch. Calls without grants do not use those slots.
+
+While a grant is in use, a POST for the same path and access or a DELETE
+of that grant returns HTTP 409. The existing grant and notes stay unchanged.
+Retry the update or removal after the request finishes.
+A successful DELETE prevents later submissions from using that approval.
+It cannot withdraw rights from running processes or their descendants, or
+confirm that a disconnected runner has stopped. Stop the worker if immediate
+containment is required.
+
+At most 16 grants may be approved for a task
 (`sandbox.MaxPathGrants`); automatic review declines a 17th grant into a
 pending row with a reason, and an operator POST is refused with the same limit
 until another grant is removed.
@@ -306,7 +328,7 @@ These rollout steps apply to Docker and Kubernetes releases that include #1394.
 
 **Panel upgrades with [#1506](https://github.com/BaaRai/ARTEX/pull/1506).**
 [Back up the database and key directory](OPS.md#3-backup-and-restore)
-before upgrading. The panel applies migrations 0039–0041 on startup.
+before upgrading. The panel applies migrations 0045–0047 on startup.
 A panel without those migrations will refuse to start against the upgraded
 database. The runner changes in #1394 alone require no database migration.
 

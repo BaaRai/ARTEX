@@ -16,6 +16,7 @@ import (
 var testSecretKey = []byte("0123456789abcdef0123456789abcdef")
 
 func TestSecretBoxCrypto(t *testing.T) {
+	t.Parallel()
 	b, _ := newSecretBox(testSecretKey)
 	c1, err := b.encrypt("t.c", "hunter2")
 	if err != nil {
@@ -292,6 +293,20 @@ func TestSecretsBackfillLegacyAndKeyChecks(t *testing.T) {
 		t.Fatal(err)
 	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("secret key file mode=%v want 0600", fi.Mode().Perm())
+	}
+
+	// An owner-only key file (0400, like a read-only mount) is accepted as-is:
+	// chmod would fail on such a mount, so it must not be attempted.
+	if err := os.Chmod(keyPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.InitSecrets(dir); err != nil {
+		t.Fatalf("a 0400 key file must load without chmod: %v", err)
+	}
+	if fi, err := os.Stat(keyPath); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o400 {
+		t.Fatalf("secret key file mode=%v; a 0400 key must be left as-is", fi.Mode().Perm())
 	}
 
 	// A column holding values from two keys (an interrupted rotation) fails at

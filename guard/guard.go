@@ -8,6 +8,7 @@
 package guard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
@@ -103,10 +105,22 @@ func WithAdvisor(ctx context.Context, a Advisor) context.Context {
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if hasAmbiguousToolInput(ev.ToolName, ev.Input) {
+		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd)
+	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
 	if res.Decision != "block" {
-		if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
+		var err error
+		if ev.ToolName == "RawHTTP" || ev.ToolName == "RaceHTTP" {
+			// Wire tools acquire leases in their handler after batch and
+			// egress validation; the hook still enforces baselines and fails
+			// closed on invalid input so a rejected call takes no lease.
+			err = intercept.CheckStatefulBaseline(ctx, ev.ToolName, ev.Input, "", "")
+		} else {
+			err = intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", "")
+		}
+		if err != nil {
 			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
 		}
 	}
@@ -132,26 +146,38 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	return res
 }
 
-// toolAuditCommand is the shell-command surface for the audit log: Bash and
-// shell_open's command, shell_send's text. Other tools record an empty command.
+// toolAuditCommand is the shell-command surface for the audit log: Bash,
+// shell_open and Monitor's command, py_exec's code, shell_send's text, hex and
+// paste, one per line in the order they are typed. Other tools record an empty
+// command.
 func toolAuditCommand(ev hook.Event) string {
 	switch ev.ToolName {
-	case "Bash", "shell_open":
+	case "Bash", "shell_open", "Monitor":
 		var in struct {
 			Command string `json:"command"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
 		return in.Command
-	case "shell_send":
+	case "py_exec":
 		var in struct {
-			Text  string `json:"text"`
-			Paste string `json:"paste"`
+			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		if in.Text != "" {
-			return in.Text
+		return in.Code
+	case "shell_send":
+		var in struct {
+			Text  string   `json:"text"`
+			Paste string   `json:"paste"`
+			Hex   []string `json:"hex"`
 		}
-		return in.Paste
+		_ = json.Unmarshal(ev.Input, &in)
+		var typed []string
+		for _, s := range []string{in.Text, intercept.DecodeShellHex(in.Hex), in.Paste} {
+			if s != "" {
+				typed = append(typed, s)
+			}
+		}
+		return strings.Join(typed, "\n")
 	}
 	return ""
 }
@@ -192,32 +218,104 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 //
 // decided is set when the call that passes was decided by a rule, the judge or
 // a person (an allow, an answered ask, an approved target request).
+// hasAmbiguousToolInput reports whether the tool call's top-level JSON object
+// (or the unwrapped params object of ExecuteExtraTool) defines duplicate keys
+// or two keys that collide under case-insensitive matching (strings.EqualFold).
+// Rejecting ambiguous top-level keys ensures the guard, intercept rules, risk
+// scorer, approval UI, and Go struct-decoding tool handlers all read the same
+// fields.
+func hasAmbiguousToolInput(toolName string, input []byte) bool {
+	if hasAmbiguousTopLevelJSONKeys(input) {
+		return true
+	}
+	if _, innerInput, wrapped := intercept.UnwrapExtraTool(toolName, input); wrapped {
+		return hasAmbiguousTopLevelJSONKeys(innerInput)
+	}
+	return false
+}
+
+func hasAmbiguousTopLevelJSONKeys(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false
+	}
+	seen := make(map[string]struct{}, 8)
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return false
+		}
+		folded := foldKey(key)
+		if _, dup := seen[folded]; dup {
+			return true
+		}
+		seen[folded] = struct{}{}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// foldKey returns the canonical case-folded form of s. Each rune maps to the
+// smallest member of its unicode.SimpleFold orbit, so keys are equal under
+// strings.EqualFold exactly when their folded forms are equal.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
+		}
+		b.WriteRune(m)
+	}
+	return b.String()
+}
+
 func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, decided *bool) hook.Result {
+	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP
+	// tool; the inner name is what actually runs. Unwrap up front so both the
+	// target-only built-in deny floor and the full rule / persistence paths
+	// inspect the real inner call as well as the wrapper.
+	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
 	if g.targetOnly && g.interceptor != nil {
-		// The planner and the main agent run Bash too (#124, F11): the built-in
-		// deny rules apply to them, before the target gate. User rules and the
-		// judge stay with the full guard.
-		if dec, ok := g.interceptor.MatchBuiltin(ev.ToolName, ev.Input); ok {
+		// The planner and the main agent run Bash and deferred tools too (#124,
+		// F11): the built-in deny rules apply to them, before the target gate.
+		// User rules and the judge stay with the full guard.
+		if dec, matchedTool, matchedInput, ok := g.interceptor.MatchBuiltinCall(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
-			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchedTool, matchedInput, "denied")
 			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
 		}
 	}
 	scope, gated := g.gateScope(ctx)
-	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP
-	// tool; the inner name is what actually runs. The rules and the persistence
-	// approval must decide on that real call. The wrapper's entry in the tool
-	// scope covers everything it dispatches, so a rule keyed on the inner name
-	// applies even when the inner name is not listed separately.
-	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
 	rules := !g.targetOnly && g.interceptor != nil && g.interceptor.IsToolEnabled(ev.ToolName)
 	innerRules := !g.targetOnly && g.interceptor != nil && wrapped &&
 		(g.interceptor.IsToolEnabled(ev.ToolName) || g.interceptor.IsToolEnabled(innerTool))
-	// Persistence tools (custom tools, MCP servers, skills) always meet their built-in
-	// approval, in the target-only guard too; see intercept.MatchPersistence.
+	// Persistence tools and finding-status changes always meet their built-in
+	// human approval, in the target-only guard too and independently of the
+	// saved enabled-tools list.
 	persist := g.interceptor != nil && intercept.IsPersistenceTool(ev.ToolName)
 	innerPersist := g.interceptor != nil && wrapped && intercept.IsPersistenceTool(innerTool)
-	if !rules && !innerRules && !gated && !persist && !innerPersist {
+	findingStatus := g.interceptor != nil && intercept.IsFindingStatusTool(ev.ToolName)
+	innerFindingStatus := g.interceptor != nil && wrapped && intercept.IsFindingStatusTool(innerTool)
+	if !rules && !innerRules && !gated && !persist && !innerPersist && !findingStatus && !innerFindingStatus {
 		return hook.Result{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
@@ -229,6 +327,10 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		dec, ok := g.interceptor.MatchPersistence(innerTool, innerInput)
 		d.consider(dec, innerTool, innerInput, ok)
 	}
+	if innerFindingStatus {
+		dec, ok := g.interceptor.MatchFindingStatusApproval(innerTool, innerInput)
+		d.consider(dec, innerTool, innerInput, ok)
+	}
 	if innerRules {
 		dec, ok := g.interceptor.Match(innerTool, innerInput)
 		d.consider(dec, innerTool, innerInput, ok)
@@ -237,15 +339,22 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		dec, ok := g.interceptor.MatchPersistence(ev.ToolName, ev.Input)
 		d.consider(dec, ev.ToolName, ev.Input, ok)
 	}
+	if findingStatus {
+		dec, ok := g.interceptor.MatchFindingStatusApproval(ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, ok)
+	}
 	if rules {
-		if dec, ok := g.interceptor.Match(ev.ToolName, ev.Input); ok {
-			d.consider(dec, ev.ToolName, ev.Input, true)
-		} else if !d.ok {
-			// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
-			// or unwired, keep current behavior and allow.
-			dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
-			d.consider(dec, ev.ToolName, ev.Input, true)
-		}
+		dec, ok := g.interceptor.Match(ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, ok)
+	}
+	judged := shouldJudgeFallback(rules, innerRules, innerTool, g.interceptor.IsToolEnabled)
+	if judged && !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
+		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
+		// or unwired, keep current behavior and allow. Tools that own their
+		// permission review (path_access) skip this generic judge: their
+		// implementation decides after validating the request.
+		dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, true)
 	}
 	dec := d.dec
 	if dec.Action == "deny" {
@@ -292,6 +401,21 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		}
 	}
 	return hook.Result{}
+}
+
+// shouldJudgeFallback reports whether an unmatched call in applyIntercept runs
+// the LLM fallback judge. No-target deferrable built-ins follow their own
+// enabled-tools setting (preserving direct-call parity); target-bearing
+// deferrable built-ins keep the wrapper's fallback judge and also run when the
+// inner tool itself is enabled under the rules.
+func shouldJudgeFallback(rules, innerRules bool, innerTool string, isEnabled func(string) bool) bool {
+	if innerRules && intercept.DeferrableNoTargetBuiltin(innerTool) {
+		return isEnabled(innerTool)
+	}
+	if innerRules && intercept.DeferrableBuiltin(innerTool) {
+		return rules || isEnabled(innerTool)
+	}
+	return rules
 }
 
 // actionRank orders a rule action by how restrictive it is.
@@ -358,7 +482,9 @@ func (g *Guard) requestTargets(ctx context.Context, scope intercept.TargetScope,
 var targetGuidance = map[string]string{
 	intercept.TargetApprovalPending: "The call was not executed. An approval by the operator is needed and may still arrive: retry the same call later. " +
 		"Do not rewrite the command, switch tools or substitute an IP address.",
-	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way.",
+	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way. " +
+		"If the target is still needed, correct its shape first - a full host name with its domain (host.example.com), " +
+		"not a bare name or an address taken from a redirect - and request approval again.",
 	intercept.TargetResolveFailed: "The call was not executed and no approval was requested. " +
 		"This is a resolver failure on the platform side, not a block by the target. " +
 		"Do not rewrite the command, switch tools or substitute an IP address. Retry the same call later, or report the failure.",
@@ -368,6 +494,11 @@ var targetGuidance = map[string]string{
 	intercept.TargetGateUnavailable: "The call was not executed. This is a failure on the platform side, not a block by the target. " +
 		"Retry the same call later, or report the failure.",
 }
+
+// deniedTargetSuggestion is the structured hint appended to a TARGET_DENIED
+// block message so the worker corrects the call on the first retry instead of
+// repeating the same denied one (issue #1688).
+const deniedTargetSuggestion = ` SUGGESTION: {"do_not":"repeat_this_call","fix":"if the target lacks its full host name with domain, use that shape and request approval again; if it already has that shape, stop and consult the operator"}`
 
 // TargetBlockMessage is systemBlockMessage for the target gate: the block code,
 // the reason and the target, then what to do about it. A target block is not
@@ -382,7 +513,14 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 		}
 		reason = "target " + target + ": " + reason
 	}
-	return "[ARTEX platform control, not target defense] " + res.Code + ": " + reason + ". " + targetGuidance[res.Code]
+	msg := "[ARTEX platform control, not target defense] " + res.Code + ": " + reason + ". " + targetGuidance[res.Code]
+	if res.Code == intercept.TargetDenied && !strings.Contains(res.Reason, "timed out") && !strings.Contains(res.Reason, "wait bound") {
+		// A structured hint so the worker corrects the call on the first retry
+		// instead of repeating the same denied one (issue #1688). Timeout and
+		// gate-off denials are not operator decisions and carry no suggestion.
+		msg += deniedTargetSuggestion
+	}
+	return msg
 }
 
 // systemBlockMessage frames an intercept block as an ARTEX platform-governance
@@ -436,7 +574,7 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
-	if ev.ToolName != "Bash" {
+	if ev.ToolName != "Bash" && ev.ToolName != "py_exec" {
 		return hook.Result{}
 	}
 	class := "ok"

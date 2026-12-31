@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enrich"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -134,6 +135,49 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 	return actool.Errorf("asset intercept rules are unavailable; insertion refused"), true
 }
 
+// assetPlaceholderCandidates returns the raw domain and URL fields carried on
+// item for placeholder-domain checking. Unlike assetInterceptCandidates, it
+// keeps item.URL intact instead of also emitting its extracted hostname bare,
+// so URL-specific allow rules (exact_url / fuzzy_url) can still match while
+// item.Domain and item.BoundDomains remain checked independently.
+func assetPlaceholderCandidates(item assetInputItem) []string {
+	var out []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	add(item.Domain)
+	for _, d := range item.BoundDomains {
+		add(d)
+	}
+	add(item.URL)
+	return out
+}
+
+// checkAssetPlaceholderDomains checks the explicit domain fields (Domain,
+// BoundDomains) and URL of an asset item for RFC 2606 placeholder example
+// domains that are outside the task's declared scope. Non-placeholder
+// candidates never touch the store.
+func checkAssetPlaceholderDomains(checker placeholderDomainChecker, taskID int64, item assetInputItem) (string, error) {
+	if checker == nil || taskID <= 0 {
+		return "", nil
+	}
+	for _, cand := range assetPlaceholderCandidates(item) {
+		if !db.IsPlaceholderExampleDomain(cand) {
+			continue
+		}
+		reject, err := checker.ShouldRejectPlaceholderDomain(taskID, cand)
+		if err != nil {
+			return "", err
+		}
+		if reject {
+			return db.NormalizePlaceholderHost(cand), nil
+		}
+	}
+	return "", nil
+}
+
 // triggerEnrichment hands one freshly inserted asset to the async enrichment
 // engine: a domain gets a DNS resolve, an HTTP service gets a probe. Only the
 // types the engine can act on are triggered — an IP, app, endpoint or non-HTTP
@@ -148,6 +192,24 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
 		return
+	}
+	ctx = enrich.WithTaskID(ctx, t.taskID)
+	ip := strings.TrimSpace(item.ServiceIP)
+	if ip == "" {
+		ip = strings.TrimSpace(item.IP)
+	}
+	if ip == "" {
+		if u, err := url.Parse(strings.TrimSpace(item.URL)); err == nil {
+			if h := u.Hostname(); net.ParseIP(h) != nil {
+				ip = h
+			}
+		}
+	}
+	ctx = enrich.WithAttributionIP(ctx, ip)
+	if t.as != nil {
+		if cid, err := t.as.AssetCompanyID(ctx, id); err == nil && cid != nil {
+			ctx = enrich.WithOriginCompany(ctx, cid)
+		}
 	}
 	switch typ {
 	case "root_domain", "subdomain":
@@ -305,6 +367,27 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					})
 					continue
 				}
+				// Guard against hallucinated RFC 2606 example domains copied from
+				// prompts or skill docs when the task has real declared scope that
+				// does not include them (#1583).
+				if taskID > 0 {
+					rejectedHost, scopeErr := checkAssetPlaceholderDomains(t.as, taskID, item)
+					if scopeErr != nil {
+						slog.Warn("[insert_assets] task scope unavailable for placeholder domain check", "task_id", taskID, "err", scopeErr)
+						errs = append(errs, errEntry{
+							Index: i,
+							Error: "task scope is unavailable; insertion refused",
+						})
+						continue
+					}
+					if rejectedHost != "" {
+						errs = append(errs, errEntry{
+							Index: i,
+							Error: fmt.Sprintf("asset %s uses RFC 2606 placeholder example domain %q, which is not in this task's declared scope; substitute the actual target host instead of copying prompt or documentation examples", assetInputLabel(item), rejectedHost),
+						})
+						continue
+					}
+				}
 
 				typ := strings.TrimSpace(item.Type)
 				var id int64
@@ -353,6 +436,13 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						svcIP := item.ServiceIP
 						if svcIP == "" {
 							svcIP = item.IP
+						}
+						if svcIP == "" {
+							if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+								if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+									svcIP = h
+								}
+							}
 						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
@@ -403,7 +493,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					continue
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})
-				t.writes.Assets++
+				t.countWrite(&t.writes.Assets)
 				t.anchorOwner(id)
 				// Auto-completion is triggered only for an asset that was actually
 				// written: a gated or failed item must not be resolved or probed.
@@ -433,13 +523,17 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				// boundary (the filter basis for list/query); the coverage switch only
 				// decides whether to use it as the denominator for metrics, not whether
 				// to accumulate the scope itself.
+				// The row's reason names this asset and, for a worker, its intent. This
+				// registration alone writes the row, so without a reason nothing on it
+				// says where it came from (#1583).
 				{
 					svcIP := item.ServiceIP
 					if svcIP == "" {
 						svcIP = item.IP
 					}
-					_ = t.as.AddAutoScope(taskID, typ, notSandboxProxy(taskID, item.Domain),
-						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP))
+					_ = t.as.AddAutoScopeWithReason(taskID, typ, notSandboxProxy(taskID, item.Domain),
+						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP),
+						insertAssetsScopeReason(typ, id, t.ownerNode))
 					if taskID > 0 && !t.coverageDisabled {
 						frontierAssetIDs = append(frontierAssetIDs, id)
 					}
@@ -537,10 +631,22 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword; for app pass the Android package id (e.g. com.example.app).\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{
-			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app.", "items": map[string]any{"type": "object"}},
-			"kind":    str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
-			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
-			"reason":  str("basis for adding (for audit); required"),
+			"entries": map[string]any{
+				"type":        "array",
+				"description": "batch: [{kind, value, port?}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app; optional port (1..65535) for network kinds.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"kind":  str("company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+						"value": str("company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
+						"port":  map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "optional exact TCP port (1..65535) for host/IP/CIDR kinds"},
+					},
+				},
+			},
+			"kind":   str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+			"value":  str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
+			"port":   map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "[single] optional exact TCP port (1..65535) for host/IP/CIDR kinds"},
+			"reason": str("basis for adding (for audit); required"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {
@@ -552,13 +658,16 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			type scopeEntry struct {
 				Kind  string `json:"kind"`
 				Value string `json:"value"`
+				Port  int    `json:"port,omitempty"`
 			}
 			var a struct {
 				Entries    []scopeEntry `json:"entries"`
 				scopeEntry              // single mode
 				Reason     string       `json:"reason"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid add_task_scope arguments: " + err.Error()), nil
+			}
 			items := a.Entries
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}
@@ -574,15 +683,40 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 					errs[strconv.Itoa(i)] = e.Value + " is a configured ADB platform endpoint, not a target"
 					continue
 				}
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				kind := strings.TrimSpace(e.Kind)
+				if kind == "root_domain" || kind == "subdomain" || kind == "exact_host" {
+					checkVal := e.Value
+					if norm, normErr := db.NormalizeTaskScopeDomain(kind, e.Value); normErr == nil {
+						if db.IsPlaceholderExampleDomain(norm) || !db.IsPlaceholderExampleDomain(e.Value) {
+							checkVal = norm
+						}
+					}
+					if db.IsPlaceholderExampleDomain(checkVal) {
+						reject, checkErr := t.as.ShouldRejectPlaceholderDomain(t.taskID, checkVal)
+						if checkErr != nil {
+							slog.Warn("[add_task_scope] task scope unavailable for placeholder domain check", "task_id", t.taskID, "err", checkErr)
+							errs[strconv.Itoa(i)] = "task scope is unavailable; scope addition refused"
+							continue
+						}
+						if reject {
+							errs[strconv.Itoa(i)] = fmt.Sprintf("%q is an RFC 2606 placeholder example domain not in this task's declared scope; substitute the actual target host instead of copying prompt or documentation examples", db.NormalizePlaceholderHost(checkVal))
+							continue
+						}
+					}
+				}
+				ts, err := t.as.AddAgentScopeWithPort(t.taskID, kind, e.Value, e.Port, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
-				added = append(added, map[string]any{
+				row := map[string]any{
 					"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value,
 					"company_id": ts.CompanyID, "source": ts.Source, "reason": ts.Reason, "expanded": ts.Expanded,
-				})
+				}
+				if ts.Port > 0 {
+					row["port"] = ts.Port
+				}
+				added = append(added, row)
 			}
 			out := map[string]any{"added": added}
 			if len(errs) > 0 {
@@ -749,7 +883,7 @@ func splitLines(s string) []string {
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.getIntentContext(),
+		t.networkAccess(), t.pathAccess(), t.getIntentContext(),
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
 		t.listFindings(),
@@ -768,6 +902,12 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts
 		// and declared-app frontier candidates.
 		t.ingestAndroidSurface(),
+		// Metadata of a compiled program: facts, in-scope addresses, a few cells.
+		t.ingestBinarySurface(),
+		// Grey-box web source surface JSON/dir: scoped target_host check, framed
+		// source_surface fact, and canonical coverage frontier candidates.
+		t.ingestSourceSurface(),
+		codeSymbols(t), codeCallgraph(t), codeTaintSlice(t), codeAuthMatrix(t), gitDiffSurface(t),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
@@ -775,6 +915,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// report "not configured" instead of failing when the service is absent.
 		t.ghidraStatus(), t.ghidraAnalyze(), t.ghidraJob(), t.ghidraFunctions(),
 		t.ghidraDecompile(), t.ghidraStrings(), t.ghidraAttackSurface(),
+		t.ghidraSummary(), t.ghidraImports(), t.ghidraXrefs(), t.ghidraJobs(), t.ghidraCancel(),
 		// Cross-work review: a worker can also reuse other works' observations to avoid
 		// duplicate work.
 		// search_all_worker_traces: no need to know an intent_id first — fish out matching
@@ -785,13 +926,23 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// node_detail: once a worker has an intent_id/node id, it can look up that node's
 		// full detail (pairs with the review above).
 		t.nodeDetail(),
+		// exports of cloud accounts and Kubernetes clusters, analysed in code (cloud_tools.go).
+		t.ingestCloudSurface(), t.cloudAttackPaths(),
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
+		t.cveLookup(),
+		t.ingestOpenAPISurface(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		// the tunnels of the task into networks without a direct route (pivot_tools.go).
+		t.registerPivot(), t.listPivots(), t.removePivot(),
+		// exports of an Active Directory, analysed in code (ad_tools.go).
+		t.ingestADSurface(), t.adAttackPaths(),
+		// py_exec: a Python interpreter that keeps its state between calls (py_exec.go).
+		t.pyExec(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):
@@ -802,7 +953,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
+		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
 		// steer_work: the human can inject a course-correction instruction into a running
@@ -832,7 +983,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 // The coverage-only tools are excluded: every instance here is task-less by
 // construction, so record_coverage/list_untested_assets can only answer
 // "requires a task context". Registering them would re-inject the tool into a
-// run whose own ToolSet deliberately dropped it (coverage_enabled=false).
+// run whose own ToolSet deliberately dropped it (coverage_enabled=false). The
+// ghidra_* tools stay out for the same reason while no sidecar is configured.
 func (t *ToolSet) AllDomainTools() []actool.CoreTool {
 	seen := map[string]bool{}
 	var out []actool.CoreTool
@@ -846,5 +998,5 @@ func (t *ToolSet) AllDomainTools() []actool.CoreTool {
 			out = append(out, tool)
 		}
 	}
-	return out
+	return t.DropUnconfiguredGhidraTools(out)
 }

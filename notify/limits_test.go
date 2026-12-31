@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -60,6 +61,7 @@ func limitsRenderings(t *testing.T, m Message) map[string]string {
 }
 
 func TestMessageLimitsApplyToSinglePush(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		lim   *Limits
@@ -109,6 +111,7 @@ func TestMessageLimitsApplyToSinglePush(t *testing.T) {
 // stays at its own fixed 60 characters (markdown and email), a digest being a
 // list of one-liners.
 func TestMessageLimitsApplyToDigestAssets(t *testing.T) {
+	t.Parallel()
 	m := Message{Batch: true, Items: []Item{limitsItem()}}
 	for channel, got := range limitsRenderings(t, m) {
 		if !strings.Contains(got, "host1, host2, host3 and 5 more") {
@@ -132,6 +135,7 @@ func TestMessageLimitsApplyToDigestAssets(t *testing.T) {
 // would not arrive at all. The body measured here is the real one sent on the
 // wire, signature included.
 func TestFeishuUntruncatedItemStaysWithinBodyLimit(t *testing.T) {
+	t.Parallel()
 	const feishuBodyLimit = 20000
 
 	huge := limitsItem()
@@ -156,6 +160,7 @@ func TestFeishuUntruncatedItemStaysWithinBodyLimit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			size := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, _ := io.ReadAll(r.Body)
@@ -179,5 +184,60 @@ func TestFeishuUntruncatedItemStaysWithinBodyLimit(t *testing.T) {
 				t.Fatalf("the item should be cut on a character boundary and end with an ellipsis, got tail %q", content[len(content)-12:])
 			}
 		})
+	}
+}
+
+func TestTelegramLongEscapedSummaryEndsWithEllipsis(t *testing.T) {
+	t.Parallel()
+	for pad := range 5 {
+		m := Message{
+			Items:  []Item{{Severity: "high", Name: "title", Summary: strings.Repeat("x", pad) + strings.Repeat("a&b ", 2000)}},
+			Limits: &Limits{},
+		}
+		text, _ := telegramHTML(m)
+		if n := utf8.RuneCountInString(text); n > telegramTextLimit {
+			t.Fatalf("pad=%d: text of %d characters exceeds the limit of %d", pad, n, telegramTextLimit)
+		}
+		if !strings.HasSuffix(text, ellipsis) {
+			t.Fatalf("pad=%d: a message cut at the Telegram limit must end with an ellipsis, got tail %q", pad, text[len(text)-20:])
+		}
+	}
+}
+
+func telegramUTF16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+func TestTelegramDigestFitsUTF16Limit(t *testing.T) {
+	t.Parallel()
+	m := batchMsg(200)
+	text, kept := telegramHTML(m)
+	if kept == 0 {
+		t.Fatal("digest should keep at least one item")
+	}
+	if n := telegramUTF16Len(text); n > telegramTextLimit {
+		t.Fatalf("digest of %d items is %d UTF-16 units, over the limit of %d", kept, n, telegramTextLimit)
+	}
+}
+
+func TestTelegramEmojiMessageFitsUTF16Limit(t *testing.T) {
+	t.Parallel()
+	m := Message{
+		Items:  []Item{{Severity: "high", Name: "title", Summary: strings.Repeat("😀", 3000)}},
+		Limits: &Limits{},
+	}
+	text, kept := telegramHTML(m)
+	if kept != 1 {
+		t.Fatalf("kept = %d, want 1", kept)
+	}
+	if n := telegramUTF16Len(text); n > telegramTextLimit {
+		t.Fatalf("emoji message is %d UTF-16 units, over the limit of %d", n, telegramTextLimit)
+	}
+	if !strings.Contains(text, ellipsis) {
+		t.Fatal("oversized emoji message should be truncated")
 	}
 }

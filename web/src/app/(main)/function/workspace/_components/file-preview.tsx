@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { DownloadIcon, WrapTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -12,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
+import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils";
 
 import {
@@ -84,10 +86,11 @@ export function WorkspaceTextPreview({
   const rich = !tail && canHighlight(content);
   const atEnd = tail !== undefined;
 
+  const shownAtEnd = React.useRef(true);
   React.useEffect(() => {
     const el = scrollRef.current;
-    if (atEnd && el) el.scrollTop = el.scrollHeight;
-  }, [atEnd]);
+    if (atEnd && el && shownAtEnd.current && content) el.scrollTop = el.scrollHeight;
+  }, [atEnd, content]);
 
   if (kind === "markdown" && rich) {
     return (
@@ -112,7 +115,7 @@ export function WorkspaceTextPreview({
         </p>
       )}
       <div className="relative min-h-0 flex-1">
-        <div className="absolute top-2 right-5 z-10 rounded-md border bg-background/95 p-0.5 shadow-xs">
+        <div className="absolute top-2 end-5 z-10 rounded-md border bg-background/95 p-0.5 shadow-xs">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -129,22 +132,29 @@ export function WorkspaceTextPreview({
             <TooltipContent side="bottom">{wrapLabel}</TooltipContent>
           </Tooltip>
         </div>
-        <div ref={scrollRef} className="absolute inset-0 overflow-auto py-2 font-mono text-xs">
+        <div
+          ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            shownAtEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+          }}
+          className="absolute inset-0 overflow-auto py-2 font-mono text-xs"
+        >
           {rich ? (
             splitLines(content).map((line, index) => (
               <div
                 // biome-ignore lint/suspicious/noArrayIndexKey: a line of a file is identified by its line number.
                 key={index}
                 data-line={index + 1}
-                className="grid min-w-0 grid-cols-[3rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-background before:px-2 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
+                className="grid min-w-0 grid-cols-[3rem_minmax(0,1fr)] leading-relaxed before:sticky before:start-0 before:self-stretch before:border-e before:bg-background before:px-2 before:text-end before:text-muted-foreground/60 before:content-[attr(data-line)]"
               >
-                <code className={cn("min-h-[1lh] min-w-0 pr-12 pl-3 [tab-size:4]", whitespace)}>
+                <code className={cn("min-h-[1lh] min-w-0 pe-12 ps-3 [tab-size:4]", whitespace)}>
                   <HighlightedLine line={line} kind={kind} />
                 </code>
               </div>
             ))
           ) : (
-            <pre className={cn("pr-12 pl-4 leading-relaxed [tab-size:4]", whitespace)}>{content}</pre>
+            <pre className={cn("pe-12 ps-4 leading-relaxed [tab-size:4]", whitespace)}>{content}</pre>
           )}
         </div>
       </div>
@@ -216,11 +226,10 @@ export function WorkspaceImagePreview({ path, size, type }: { path: string; size
   );
 }
 
-type TailState =
-  | { status: "loading" }
-  | { status: "ready"; text: string; shown: number }
-  | { status: "none" }
-  | { status: "failed"; error: string };
+function tailText(bytes: Uint8Array | null) {
+  const text = bytes && decodeTail(bytes);
+  return text === null ? null : { text, shown: bytes?.byteLength ?? 0 };
+}
 
 /**
  * The end of a text file over the server's 2 MiB read limit, fetched with a
@@ -228,35 +237,31 @@ type TailState =
  * whose end looks binary gets the download prompt. Mount it with key={path}.
  */
 export function WorkspaceTailPreview({ path, size }: { path: string; size: number }) {
-  const [state, setState] = React.useState<TailState>({ status: "loading" });
+  const tailQuery = useQuery({
+    queryKey: queryKeys.workspaceTail(path, TAIL_PREVIEW_BYTES),
+    queryFn: ({ signal }) => api.workspaceTail(path, TAIL_PREVIEW_BYTES, signal),
+    select: tailText,
+    gcTime: 0,
+  });
 
-  React.useEffect(() => {
-    const controller = new AbortController();
-    api
-      .workspaceTail(path, TAIL_PREVIEW_BYTES, controller.signal)
-      .then((bytes) => {
-        if (controller.signal.aborted) return;
-        const text = bytes && decodeTail(bytes);
-        setState(text === null ? { status: "none" } : { status: "ready", text, shown: bytes?.byteLength ?? 0 });
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) setState({ status: "failed", error: (err as Error).message });
-      });
-    return () => controller.abort();
-  }, [path]);
-
-  if (state.status === "loading") {
+  if (tailQuery.isPending) {
     return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
   }
-  if (state.status === "none") {
-    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  if (tailQuery.isError) {
+    return (
+      <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: tailQuery.error.message })} />
+    );
   }
-  if (state.status === "failed") {
-    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  if (tailQuery.data === null) {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
   }
   return (
     <>
-      <WorkspaceTextPreview content={state.text} kind="text" tail={{ shown: state.shown, total: size }} />
+      <WorkspaceTextPreview
+        content={tailQuery.data.text}
+        kind="text"
+        tail={{ shown: tailQuery.data.shown, total: size }}
+      />
       <DownloadBar path={path} />
     </>
   );

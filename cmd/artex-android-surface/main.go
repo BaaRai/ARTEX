@@ -10,16 +10,17 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/Autumn-27/artex/internal/clihelp"
 	"os"
 
 	"github.com/Autumn-27/artex/android"
 )
 
 func main() {
-	out := flag.String("o", "", "write the JSON document to this file instead of stdout")
-	pretty := flag.Bool("pretty", true, "indent the JSON output")
+	out := flag.String("o", "", clihelp.T("write the JSON document to this file instead of stdout", "tulis dokumen JSON ke berkas ini, bukan ke stdout"))
+	pretty := flag.Bool("pretty", true, clihelp.T("indent the JSON output", "beri indentasi pada output JSON"))
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [-o out.json] [-pretty=false] <app.apk>\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, clihelp.T("usage: %s [-o out.json] [-pretty=false] <app.apk>\n", "penggunaan: %s [-o out.json] [-pretty=false] <app.apk>\n"), os.Args[0])
 	}
 	flag.Parse()
 	if flag.NArg() != 1 {

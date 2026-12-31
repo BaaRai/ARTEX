@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -37,6 +38,10 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
+import { OPENED_RECORD, refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
 
@@ -101,35 +106,74 @@ const PAGE_SIZES = [25, 50, 100];
 
 export default function LLMRecordsPage() {
   const [state, dispatch] = React.useReducer(llmRecordsPageReducer, initialLLMRecordsPageState);
-  const { filters, tasks } = state;
+  const { filters } = state;
   const { session, model, task: pickedTask } = filters;
   const { page, size } = state.pagination;
-  const { items: records, total, status, requestId, error: listError } = state.list;
-  const { reloadTick } = state;
-  const [settingsLoading, setSettingsLoading] = React.useState(true);
+
+  const queryClient = useQueryClient();
+  const listParams = {
+    model: model || undefined,
+    session: filters.debouncedSession || undefined,
+    task: pickedTask || undefined,
+    page,
+    size,
+  };
+  const listQuery = useQuery({
+    queryKey: queryKeys.llmRecords(listParams),
+    queryFn: () => api.llmRecords(listParams),
+    placeholderData: (previous, previousQuery) => {
+      const q = previousQuery?.queryKey[1];
+      return q?.model === listParams.model && q?.session === listParams.session && q?.task === listParams.task
+        ? previous
+        : undefined;
+    },
+  });
+  useQueryErrorToast(listQuery, (message) => t("Load failed: {error}", { error: message }));
+  const records = (!listQuery.isError && listQuery.data?.records) || [];
+  const total = (!listQuery.isError && listQuery.data?.total) || 0;
+  const loading = listQuery.isFetching;
+  const listReady = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
+  const tasksQuery = useQuery({ queryKey: queryKeys.llmTasks(), queryFn: api.llmTasks, select: (r) => r.tasks ?? [] });
+  useQueryErrorToast(tasksQuery, (message) => t("Load failed: {error}", { error: message }));
+  const tasks = tasksQuery.data ?? [];
 
   // Recording on/off toggle (settings.llm_record; default off). When off the
   // backend records nothing.
   // recKnown flips once the settings call resolves, so the empty state does not
   // claim "recording is off" while the answer is still in flight.
-  const { enabled: recEnabled, known: recKnown, busy: recBusy } = state.recording;
-
-  // Inline detail panel (Burp-style split, not a dialog), tracked in the URL and synced into the reducer.
-  const [urlSelected, setUrlSelected, evictUrlSelected] = useRecordHistory<LLMRecordItem>("record", records);
-  const selected = pickedTask && urlSelected?.task_id !== pickedTask ? null : urlSelected;
-  React.useEffect(() => {
-    dispatch({ type: "recordSelected", record: selected });
-  }, [selected]);
-  const selectRecord = React.useCallback(
-    (record: LLMRecordItem | null) => {
-      setUrlSelected(record);
-      dispatch({ type: "recordSelected", record });
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const settingsRead = useReadState(queryKeys.settings());
+  const [acknowledged, setAcknowledged] = React.useState({ on: false, at: 0 });
+  const setRecording = useMutation({
+    mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
+    onSuccess: (saved) => {
+      setAcknowledged({ on: !!saved.llm_record, at: Date.now() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
     },
-    [setUrlSelected],
-  );
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const confirmedOn =
+    acknowledged.at >= settingsQuery.dataUpdatedAt ? acknowledged.on : !!settingsQuery.data?.llm_record;
+  const recKnown = confirmedOn || settingsRead.seen || acknowledged.at > 0;
+  // Optimistic: show the new value while the request is in flight.
+  const recEnabled = setRecording.isPending ? setRecording.variables : confirmedOn;
+  const recBusy = setRecording.isPending;
+
+  // Inline detail panel (Burp-style split, not a dialog), tracked in the URL.
+  const [urlSelected, selectRecord, evictSelected] = useRecordHistory<LLMRecordItem>("record", records);
+  const selected = pickedTask && urlSelected?.task_id !== pickedTask ? null : urlSelected;
+  const detailQuery = useQuery({
+    queryKey: queryKeys.llmRecordDetail(selected?.id ?? 0),
+    queryFn: () => api.llmRecordDetail(selected?.id ?? 0),
+    enabled: selected !== null,
+    gcTime: 0,
+    ...OPENED_RECORD,
+  });
   // Normalized view / raw HTTP view. The raw exchange is the only authoritative source when debugging
   // provider-side issues: the normalized view lacks tool schemas and the response has no tool_use blocks.
-  const { data: detail, loading: detailLoading, error: detailError, rawView } = state.detail;
+  const detail = detailQuery.data ?? null;
+  const detailLoading = selected !== null && detailQuery.isPending;
+  const { rawView } = state.detail;
 
   const hasRaw = !!(detail?.raw_request || detail?.raw_response);
   // The toggle keeps the user's choice, but switching to an old record without raw data falls back to the parsed view instead of showing blank.
@@ -143,43 +187,6 @@ export default function LLMRecordsPage() {
 
   // Per-task delete (task picker + confirm dialog)
   const deleteOpen = state.deleteDialogOpen;
-  const deleting = state.requests.deleteTask.pending;
-  const canDelete = canDeleteTaskRecords(state);
-
-  // Load recording toggle state on mount.
-  React.useEffect(() => {
-    let alive = true;
-    api
-      .settings()
-      .then((s) => {
-        if (!alive) return;
-        dispatch({ type: "recordingLoaded", enabled: !!s.llm_record });
-      })
-      .catch((e) => {
-        if (!alive) return;
-        const message = e instanceof Error ? e.message : String(e);
-        toast.error(t("Failed to load: {error}", { error: message }));
-      })
-      .finally(() => {
-        if (alive) setSettingsLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const toggleRecording = async (on: boolean) => {
-    dispatch({ type: "recordingToggleStarted", on }); // optimistic
-    try {
-      const s = await api.setSettings({ llm_record: on });
-      dispatch({ type: "recordingSaved", enabled: !!s.llm_record });
-    } catch {
-      dispatch({ type: "recordingSaveFailed", on }); // revert on failure
-      toast.error(t("Failed to save"));
-    } finally {
-      dispatch({ type: "recordingToggleFinished" });
-    }
-  };
 
   // Debounce session filter.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the reducer reads the latest session; re-arm on every keystroke.
@@ -188,105 +195,42 @@ export default function LLMRecordsPage() {
     return () => clearTimeout(t);
   }, [session]);
 
-  // The reducer also checks requestId in case an older completion was already queued.
-  React.useEffect(() => {
-    let alive = true;
-    api
-      .llmRecords({
-        model: model || undefined,
-        session: filters.debouncedSession || undefined,
-        task: pickedTask || undefined,
-        page,
-        size,
-      })
-      .then((r) => {
-        if (!alive) return;
-        dispatch({ type: "recordsLoaded", requestId, items: r.records ?? [], total: r.total ?? 0 });
-      })
-      .catch((e) => {
-        if (!alive) return;
-        const message = e instanceof Error ? e.message : String(e);
-        dispatch({ type: "recordsFailed", requestId, error: message });
-        toast.error(t("Failed to load: {error}", { error: message }));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [page, size, filters.debouncedSession, model, pickedTask, requestId]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick refreshes the task counts after deletion.
-  React.useEffect(() => {
-    let alive = true;
-    api
-      .llmTasks()
-      .then((r) => {
-        if (alive) dispatch({ type: "tasksLoaded", tasks: r.tasks ?? [] });
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [reloadTick]);
-
   // Delete every LLM record for the picked task, then refetch.
-  const confirmDelete = () => {
-    if (!canDelete || !deleteOpen) return;
-    const targetTask = pickedTask;
-    dispatch({ type: "request/started", key: "deleteTask" });
-    api
-      .llmRecordsDeleteTask(targetTask)
-      .then(() => {
-        evictUrlSelected((rec) => rec.task_id === targetTask);
-        setUrlSelected(null);
-        dispatch({ type: "taskRecordsDeleted" });
-      })
-      .catch((e) => {
-        const message = e instanceof Error ? e.message : String(e);
-        toast.error(t("Delete failed: {error}", { error: message }));
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "deleteTask" }));
-  };
+  const deleteTask = useMutation({
+    mutationFn: (task: string) => api.llmRecordsDeleteTask(task),
+    onSuccess: (_, task) => {
+      evictSelected((rec) => rec.task_id === task);
+      selectRecord(null);
+      queryClient.removeQueries({ queryKey: queryKeys.llmRecordDetailAll() });
+      dispatch({ type: "taskRecordsDeleted" });
+      queryClient.removeQueries({ queryKey: queryKeys.llmRecordsAll(), type: "inactive" });
+      void refreshQueries(queryClient, { queryKey: queryKeys.llmRecordsAll() });
+      void refreshQueries(queryClient, { queryKey: queryKeys.llmTasks() });
+    },
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: e.message })),
+  });
+  const deleting = deleteTask.isPending;
 
-  // Lazy-load full request/response when a row is selected.
-  React.useEffect(() => {
-    if (!selected) {
-      dispatch({ type: "detailCleared" });
-      return;
-    }
-    let alive = true;
-    dispatch({ type: "detailLoadStarted" });
-    api
-      .llmRecordDetail(selected.id)
-      .then((d) => {
-        if (!alive) return;
-        dispatch({ type: "detailLoaded", detail: d });
-        dispatch({ type: "detailLoadFinished" });
-      })
-      .catch((e) => {
-        if (!alive) return;
-        const message = e instanceof Error ? e.message : String(e);
-        dispatch({ type: "detailLoadFailed", error: message });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selected]);
+  const canDelete = canDeleteTaskRecords({
+    task: pickedTask,
+    session,
+    debouncedSession: filters.debouncedSession,
+    deleting,
+    listReady,
+    records,
+  });
 
   const totalPages = Math.max(1, Math.ceil(total / size));
-  const rangeStart = records.length ? page * size + 1 : 0;
-  const rangeEnd = records.length ? page * size + records.length : 0;
-
+  React.useEffect(() => {
+    if (listReady && page > totalPages - 1) dispatch({ type: "pagination/pageChanged", page: totalPages - 1 });
+  }, [listReady, page, totalPages]);
   function emptyTableContent() {
-    if (status === "loading") {
-      return <Loader2Icon aria-label={t("Loading…")} className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />;
-    }
-    if (status === "failed") {
+    if (loading) return <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />;
+    if (listQuery.isError) {
       return (
         <div className="flex flex-col items-center gap-2 text-destructive">
-          <span role="alert">
-            {listError ? t("Failed to load: {error}", { error: listError }) : t("Failed to load")}
-          </span>
-          <Button size="sm" variant="outline" onClick={() => dispatch({ type: "recordsRetried" })}>
+          <span role="alert">{t("Failed to load: {error}", { error: listQuery.error.message })}</span>
+          <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
             {t("Retry")}
           </Button>
         </div>
@@ -297,33 +241,27 @@ export default function LLMRecordsPage() {
       : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.");
   }
 
-  function renderDetailBody(text: string, highlightError = false) {
+  function detailPane(content: React.ReactNode) {
     if (detailLoading) {
       return (
-        <div className="flex items-center gap-2 p-3 text-muted-foreground text-xs">
+        <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
           <Loader2Icon className="size-3.5 animate-spin" />
           {t("Loading…")}
         </div>
       );
     }
-    if (detailError) {
+    if (detailQuery.isError) {
       return (
-        <div role="alert" className="p-3 text-destructive text-xs">
-          {t("Failed to load details: {error}", { error: detailError })}
+        <div className="p-3 text-xs text-destructive">
+          {t("Failed to load details: {error}", { error: detailQuery.error.message })}
         </div>
       );
     }
-    return (
-      <pre
-        className={cn(
-          "p-3 font-mono text-xs break-all whitespace-pre-wrap",
-          highlightError && "text-red-600 dark:text-red-400",
-        )}
-      >
-        {text.length > 0 ? text : t("(empty)")}
-      </pre>
-    );
+    return content;
   }
+
+  const rangeStart = records.length ? page * size + 1 : 0;
+  const rangeEnd = records.length ? page * size + records.length : 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
@@ -339,22 +277,24 @@ export default function LLMRecordsPage() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search Session ID...")}
+            aria-label={t("Search Session ID...")}
             value={session}
             onChange={(e) => dispatch({ type: "sessionChanged", session: e.target.value })}
-            className="h-8 pl-8"
+            className="h-8 ps-8"
           />
         </div>
         <Input
           placeholder={t("Model")}
+          aria-label={t("Model")}
           className="h-8 w-48"
           value={model}
           onChange={(e) => dispatch({ type: "modelFilterChanged", model: e.target.value })}
         />
         <Select value={pickedTask} onValueChange={(task) => dispatch({ type: "taskFilterChanged", task })}>
-          <SelectTrigger size="sm" className="w-56">
+          <SelectTrigger size="sm" className="w-56" aria-label={t("Select a task…")}>
             <SelectValue placeholder={t("Select a task…")} />
           </SelectTrigger>
           <SelectContent>
@@ -366,7 +306,7 @@ export default function LLMRecordsPage() {
               tasks.map((t) => (
                 <SelectItem key={t.task_id} value={t.task_id}>
                   <span className="font-mono">#{t.task_id}</span>
-                  <span className="ml-2 text-muted-foreground"> ({t.count})</span>
+                  <span className="ms-2 text-muted-foreground"> ({t.count})</span>
                 </SelectItem>
               ))
             )}
@@ -387,7 +327,7 @@ export default function LLMRecordsPage() {
           value={String(size)}
           onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
         >
-          <SelectTrigger size="sm" className="w-28">
+          <SelectTrigger size="sm" className="w-28" aria-label={t("Rows per page")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -404,9 +344,9 @@ export default function LLMRecordsPage() {
           <Switch
             id="llm-rec-toggle"
             size="sm"
-            checked={recEnabled}
-            onCheckedChange={toggleRecording}
-            disabled={recBusy || settingsLoading}
+            checked={recKnown && recEnabled}
+            onCheckedChange={(on) => setRecording.mutate(on)}
+            disabled={recBusy || !recKnown || (!recEnabled && !settingsRead.fresh)}
           />
           <label
             htmlFor="llm-rec-toggle"
@@ -415,11 +355,11 @@ export default function LLMRecordsPage() {
               recEnabled ? "text-foreground" : "text-muted-foreground",
             )}
           >
-            {recEnabled ? t("Recording") : t("Off")}
+            {recKnown ? (recEnabled ? t("Recording") : t("Off")) : "—"}
           </label>
         </div>
 
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
           <span className="tabular-nums">
             {rangeStart}–{rangeEnd} / {total}
           </span>
@@ -428,6 +368,7 @@ export default function LLMRecordsPage() {
             size="icon"
             className="size-8"
             disabled={page <= 0}
+            aria-label={t("Previous page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
             <ChevronLeftIcon />
@@ -440,6 +381,7 @@ export default function LLMRecordsPage() {
             size="icon"
             className="size-8"
             disabled={page + 1 >= totalPages}
+            aria-label={t("Next page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
             <ChevronRightIcon />
@@ -561,7 +503,7 @@ export default function LLMRecordsPage() {
               <Button
                 variant={showRaw ? "secondary" : "ghost"}
                 size="sm"
-                className="ml-auto h-7 shrink-0 text-xs"
+                className="ms-auto h-7 shrink-0 text-xs"
                 disabled={!hasRaw}
                 title={
                   hasRaw
@@ -572,28 +514,47 @@ export default function LLMRecordsPage() {
               >
                 {t("Raw")}
               </Button>
-              <Button variant="ghost" size="icon" className="size-7 shrink-0" onClick={() => selectRecord(null)}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7 shrink-0"
+                aria-label={t("Close")}
+                onClick={() => selectRecord(null)}
+              >
                 <XIcon />
               </Button>
             </div>
             {/* Request / Response split */}
             <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
               <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                <div className="flex items-center gap-2 border-b py-0.5 pe-1.5 ps-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Request · raw") : t("Request")}</span>
                   <CopyButton text={reqText || ""} />
                 </div>
                 <ScrollToEndArea contentKey={reqText} className="min-h-0 flex-1">
-                  {renderDetailBody(reqText ?? "")}
+                  {detailPane(
+                    <pre className="p-3 font-mono text-xs break-all whitespace-pre-wrap">
+                      {reqText || t("(empty)")}
+                    </pre>,
+                  )}
                 </ScrollToEndArea>
               </div>
               <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                <div className="flex items-center gap-2 border-b py-0.5 pe-1.5 ps-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Response · raw (SSE)") : t("Response")}</span>
                   <CopyButton text={respText || ""} />
                 </div>
                 <ScrollToEndArea contentKey={respText} className="min-h-0 flex-1">
-                  {renderDetailBody(respText ?? "", selected.status !== "ok")}
+                  {detailPane(
+                    <pre
+                      className={cn(
+                        "p-3 font-mono text-xs break-all whitespace-pre-wrap",
+                        selected.status !== "ok" && "text-red-600 dark:text-red-400",
+                      )}
+                    >
+                      {respText || t("(empty)")}
+                    </pre>,
+                  )}
                 </ScrollToEndArea>
               </div>
             </div>
@@ -618,7 +579,7 @@ export default function LLMRecordsPage() {
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                confirmDelete();
+                if (canDelete) deleteTask.mutate(pickedTask);
               }}
               disabled={!canDelete}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"

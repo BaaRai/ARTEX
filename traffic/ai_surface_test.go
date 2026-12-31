@@ -30,6 +30,7 @@ func seedAISurfaceExchange(t *testing.T, tr *Traffic, method, rawURL string, req
 }
 
 func TestAISurfaceDetectsChatRAGToolsAndMCP(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	authHdr := http.Header{"Authorization": {"Bearer super-secret-operator-key"}}
 
@@ -86,6 +87,7 @@ func TestAISurfaceDetectsChatRAGToolsAndMCP(t *testing.T) {
 // before, and the report then listed prompt-injection checks for a quiz, a
 // recruiting tool, a mailbox and a document store.
 func TestAISurfaceIgnoresLookalikes(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for _, x := range []struct{ method, url, req, resp string }{
 		{"GET", "https://app.plain.test/quiz/7", ``, `{"question":"2+2","choices":["3","4"]}`},
@@ -118,6 +120,7 @@ func TestAISurfaceIgnoresLookalikes(t *testing.T) {
 // A generic path is a lead on a host that does expose an LLM API: there the
 // document store may well feed retrieval. It is listed, marked as weak.
 func TestAISurfaceWeakPathNeedsSureSignOnHost(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	seedAISurfaceExchange(t, tr, "POST", "https://api.mixed.test/api/documents", nil, []byte(`{"title":"lease.pdf"}`), 200, nil, []byte(`{"id":4}`))
 	rep, err := tr.AISurface(context.Background(), "mixed.test", 50)
@@ -155,6 +158,7 @@ func TestAISurfaceWeakPathNeedsSureSignOnHost(t *testing.T) {
 // What the agent is told to try names no paper and asks for a crossed
 // boundary, not for a way past a filter.
 func TestAISurfaceTestVectorsWording(t *testing.T) {
+	t.Parallel()
 	all := strings.Join(buildAITestVectors(map[string]bool{"llm_chat": true, "rag_ingest": true, "agent_tools": true, "mcp_server": true}), "\n")
 	for _, word := range []string{"bypass", "ASPIRE", "PI-Hunter", "DREAM", "STAC", "arXiv"} {
 		if strings.Contains(all, word) {
@@ -163,7 +167,39 @@ func TestAISurfaceTestVectorsWording(t *testing.T) {
 	}
 }
 
+func TestAISurfacePortFiltering(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	chatReq := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`)
+	chatResp := []byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+
+	// Implicit default port 443 and 80 on app.test.
+	seedAISurfaceExchange(t, tr, "POST", "https://app.test/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+	seedAISurfaceExchange(t, tr, "POST", "http://app.test/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+	// Different port whose number starts with "80", query-string ":80", and a subdomain on ":80".
+	seedAISurfaceExchange(t, tr, "POST", "http://app.test:8080/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+	seedAISurfaceExchange(t, tr, "POST", "https://app.test/v1/chat/completions?next=http://evil.test:80/", nil, chatReq, 200, nil, chatResp)
+	seedAISurfaceExchange(t, tr, "POST", "http://sub.app.test:80/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+
+	rep80, err := tr.AISurface(context.Background(), "app.test:80", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep80.Host != "app.test:80" || rep80.Scanned != 1 || rep80.EndpointCount != 1 {
+		t.Fatalf("app.test:80: host=%q scanned=%d endpoints=%d, want host=app.test:80 scanned=1 endpoints=1", rep80.Host, rep80.Scanned, rep80.EndpointCount)
+	}
+
+	rep443, err := tr.AISurface(context.Background(), "https://app.test:443", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep443.Host != "app.test:443" || rep443.Scanned != 2 || rep443.EndpointCount != 1 {
+		t.Fatalf("app.test:443: host=%q scanned=%d endpoints=%d, want host=app.test:443 scanned=2 endpoints=1", rep443.Host, rep443.Scanned, rep443.EndpointCount)
+	}
+}
+
 func TestAISurfaceToolContract(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var found bool
 	for _, tool := range tr.Tools() {

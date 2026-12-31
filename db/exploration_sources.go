@@ -24,7 +24,11 @@ func (s *ExplorationStore) DirectSourceStores() ([]DirectSourceStore, error) {
 }
 
 func (s *ExplorationStore) DirectSourceStoresContext(ctx context.Context) ([]DirectSourceStore, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return s.directSourceStoresWithQueryer(ctx, s.db)
+}
+
+func (s *ExplorationStore) directSourceStoresWithQueryer(ctx context.Context, q contextQuerier) ([]DirectSourceStore, error) {
+	rows, err := q.QueryContext(ctx, `
 SELECT source.id, source.exploration_id, source.description, source.goal, source.status
 FROM tasks owner
 JOIN task_relations relation ON relation.task_id=owner.id
@@ -295,23 +299,38 @@ func (s *ExplorationStore) ActivityDetailWithSources(id int64) (string, error) {
 // by get_worker_trace. A node id resolves to at most one exploration because
 // exploration node ids are global.
 func (s *ExplorationStore) ActivityTraceSearchWithSources(nodeID int64, q string, limit int) ([]Activity, error) {
-	acts, err := s.ActivityTraceSearch(&nodeID, q, limit)
+	return s.ActivityTraceSearchWithSourcesContext(context.Background(), nodeID, q, limit)
+}
+
+// ActivityTraceSearchWithSourcesContext is ActivityTraceSearchWithSources with a
+// caller-controlled context deadline.
+func (s *ExplorationStore) ActivityTraceSearchWithSourcesContext(ctx context.Context, nodeID int64, q string, limit int) ([]Activity, error) {
+	acts, err := s.activityTraceSearch(ctx, &nodeID, q, limit, true)
 	if err != nil || len(acts) > 0 {
 		return acts, err
 	}
-	sources, err := s.DirectSourceStores()
+	// If the intent exists in this exploration, there is nothing to inherit for
+	// this node id; avoid querying every direct source for a local node.
+	localNode, nodeErr := s.GetNodeContext(ctx, nodeID)
+	if nodeErr != nil {
+		return nil, nodeErr
+	}
+	if localNode != nil {
+		return acts, nil
+	}
+	sources, err := s.DirectSourceStoresContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range sources {
-		node, nodeErr := source.Store.GetNode(nodeID)
+		node, nodeErr := source.Store.GetNodeContext(ctx, nodeID)
 		if nodeErr != nil {
 			return nil, nodeErr
 		}
 		if node == nil || node.Kind != KindIntent {
 			continue
 		}
-		acts, err = source.Store.ActivityTraceSearchForTerminalIntent(nodeID, q, limit)
+		acts, err = source.Store.activityTraceSearchForTerminalIntent(ctx, nodeID, q, limit, true)
 		if err != nil {
 			return nil, err
 		}
@@ -326,23 +345,49 @@ func (s *ExplorationStore) ActivityTraceSearchWithSources(nodeID int64, q string
 // direct source. The local owner is excluded only from the current exploration;
 // inherited traces are immutable historical context.
 func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64, q string, limit int) ([]Activity, error) {
+	return s.ActivityTraceSearchAllWithSourcesContext(context.Background(), excludeNodeID, q, limit, true)
+}
+
+// ActivityTraceSearchAllWithSourcesContext is ActivityTraceSearchAllWithSources
+// with a caller-controlled context deadline and summary-only option.
+func (s *ExplorationStore) ActivityTraceSearchAllWithSourcesContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	out, err := s.ActivityTraceSearchExcluding(excludeNodeID, q, limit)
+	probeLimit := traceSearchProbeLimit()
+	var db contextQuerier = s.db
+	var tx *sql.Tx
+	if probeLimit > 0 {
+		var err error
+		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		db = tx
+	}
+	search := func(scope traceScope) ([]Activity, error) {
+		return scope.search(ctx, db, q, limit, includeDetail, probeLimit)
+	}
+	out, err := search(traceScope{expID: s.expID, excludeNodeID: excludeNodeID})
 	if err != nil {
 		return nil, err
 	}
-	sources, err := s.DirectSourceStores()
+	sources, err := s.directSourceStoresWithQueryer(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range sources {
-		acts, err := source.Store.ActivityTraceSearchTerminalIntents(q, limit)
+		acts, err := search(traceScope{expID: source.Store.ID(), inherited: true})
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, markInheritedActivities(acts, source.Task.TaskID)...)
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	if len(out) > limit {

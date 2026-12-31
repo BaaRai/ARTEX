@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 // noCaptureSubnet leaves the capture network out of the network list and
 // openCaptureNet reports it as not internal.
 type captureDocker struct {
+	mcpLabels       map[string]map[string]string
 	mu              sync.Mutex
 	proxies         [][]string // Env of each proxy create
 	proxyExtraHosts [][]string
@@ -89,7 +91,23 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.proxies = append(f.proxies, spec.Env)
 		f.proxyExtraHosts = append(f.proxyExtraHosts, spec.HostConfig.ExtraHosts)
+		if spec.Labels[LabelComponent] == "mcp" {
+			id := fmt.Sprintf("%064x", len(f.proxies))
+			if f.mcpLabels == nil {
+				f.mcpLabels = make(map[string]map[string]string)
+			}
+			f.mcpLabels[id] = spec.Labels
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/json")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if labels := f.mcpLabels[id]; labels != nil {
+			writeMCPInspect(w, id, labels, 268435456)
+		}
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		f.mu.Lock()
 		f.removed = append(f.removed, strings.TrimPrefix(p, "/containers/"))
@@ -255,26 +273,63 @@ func TestDockerCaptureReplacesWorkerWithoutMount(t *testing.T) {
 
 func TestCaptureExecEnv(t *testing.T) {
 	in := map[string]string{"SSL_CERT_FILE": "/app/data/traffic/_ca/mitmproxy-ca-cert.pem", "NODE_EXTRA_CA_CERTS": "/app/x.pem", "FOO": "bar"}
-	if got := captureExecEnv(in, false, false, false); !mapsEqual(got, in) {
+	if got := captureExecEnv(in, false, false, false, "artex-egress-t1", ""); !mapsEqual(got, in) {
 		t.Fatalf("capture off changed the env: %v", got)
 	}
-	got := captureExecEnv(in, true, true, true)
+	// Capture OFF after ON: a fresh panel env carries no WGETRC (it is reserved),
+	// so the worker gets no capture-specific wget configuration.
+	if off := captureExecEnv(in, false, true, true, "artex-egress-t1", ""); !mapsEqual(off, in) {
+		t.Fatalf("capture off changed the env: %v", off)
+	}
+	got := captureExecEnv(in, true, true, true, "artex-egress-t1", "")
 	for _, k := range captureEnvNames {
 		if got[k] != WorkerCaptureDir+"/ca.pem" {
 			t.Fatalf("%s = %q, want the worker capture CA", k, got[k])
 		}
 	}
+	if got["WGETRC"] != "/etc/artex-capture/wgetrc" {
+		t.Fatalf("WGETRC = %q, want /etc/artex-capture/wgetrc", got["WGETRC"])
+	}
 	if got["FOO"] != "bar" || in["SSL_CERT_FILE"] != "/app/data/traffic/_ca/mitmproxy-ca-cert.pem" {
 		t.Fatalf("env = %v, input = %v", got, in)
 	}
-	got = captureExecEnv(in, true, false, false)
-	for _, k := range captureEnvNames {
-		if _, ok := got[k]; ok {
-			t.Fatalf("unchained capture kept %s=%q", k, got[k])
+	if _, ok := got["HTTP_PROXY"]; ok {
+		t.Fatalf("empty call token unexpectedly injected HTTP_PROXY: %v", got)
+	}
+	const callTok = "0123456789abcdef0123456789abcdef"
+	gotTok := captureExecEnv(in, true, true, true, "artex-egress-t1", callTok)
+	wantProxy := "http://artex-call:" + callTok + "@artex-egress-t1:3128"
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		if gotTok[k] != wantProxy {
+			t.Fatalf("%s = %q, want %q", k, gotTok[k], wantProxy)
 		}
 	}
+	// Capture on without the chained proxy or without the worker's CA mount
+	// drops WGETRC like the CA variables, even when a caller passed one.
+	withStale := map[string]string{"SSL_CERT_FILE": "/panel/ca.pem", "WGETRC": "/home/exec/.wgetrc", "FOO": "bar"}
+	for _, tc := range []struct{ chained, mounted bool }{{true, false}, {false, true}, {false, false}} {
+		got = captureExecEnv(withStale, true, tc.chained, tc.mounted, "artex-egress-t1", "")
+		for _, k := range captureEnvNames {
+			if _, ok := got[k]; ok {
+				t.Fatalf("chained=%t mounted=%t kept %s=%q", tc.chained, tc.mounted, k, got[k])
+			}
+		}
+		if _, ok := got["WGETRC"]; ok {
+			t.Fatalf("chained=%t mounted=%t kept WGETRC=%q", tc.chained, tc.mounted, got["WGETRC"])
+		}
+		if _, ok := got["HTTP_PROXY"]; ok {
+			t.Fatalf("chained=%t mounted=%t injected HTTP_PROXY: %v", tc.chained, tc.mounted, got)
+		}
+		if got["FOO"] != "bar" {
+			t.Fatalf("chained=%t mounted=%t dropped FOO: %v", tc.chained, tc.mounted, got)
+		}
+	}
+	// Chained and mounted replaces a passed WGETRC with the capture config.
+	got = captureExecEnv(withStale, true, true, true, "artex-egress-t1", callTok)
+	if got["WGETRC"] != captureWgetRCPath {
+		t.Fatalf("WGETRC = %q, want %q", got["WGETRC"], captureWgetRCPath)
+	}
 }
-
 func mapsEqual(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false
@@ -339,7 +394,8 @@ func TestWriteCaptureCA(t *testing.T) {
 	if err := b.writeCaptureCA("t4", ca); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(au, "_capture-ca", "t4", "ca.pem")
+	dir := filepath.Join(au, "_capture-ca", "t4")
+	path := filepath.Join(dir, "ca.pem")
 	raw, err := os.ReadFile(path)
 	if err != nil || string(raw) != ca {
 		t.Fatalf("ca.pem = %q, %v", raw, err)
@@ -347,13 +403,114 @@ func TestWriteCaptureCA(t *testing.T) {
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o644 {
 		t.Fatalf("ca.pem mode %v, want 0644", fi.Mode().Perm())
 	}
+	wgetPath := filepath.Join(dir, "wgetrc")
+	wantWgetRC := "ca_certificate = /etc/artex-capture/ca.pem\ncheck_certificate = on\n"
+	wraw, err := os.ReadFile(wgetPath)
+	if err != nil || string(wraw) != wantWgetRC {
+		t.Fatalf("wgetrc = %q, %v; want %q", wraw, err, wantWgetRC)
+	}
+	if fi, _ := os.Stat(wgetPath); fi.Mode().Perm() != 0o644 {
+		t.Fatalf("wgetrc mode %v, want 0644", fi.Mode().Perm())
+	}
 	if err := b.writeCaptureCA("t4", ca); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := os.ReadDir(filepath.Dir(path))
-	if len(entries) != 1 {
-		t.Fatalf("capture dir holds %d entries, want only ca.pem", len(entries))
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 || !hasEntry(entries, "ca.pem") || !hasEntry(entries, "wgetrc") {
+		t.Fatalf("capture dir holds %v, want only ca.pem and wgetrc", entryNames(entries))
 	}
+	// The CA is unchanged but the wget config is missing (an upgraded runner
+	// on an existing capture directory): it is recreated anyway.
+	if err := os.Remove(wgetPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.writeCaptureCA("t4", ca); err != nil {
+		t.Fatal(err)
+	}
+	if wraw, err := os.ReadFile(wgetPath); err != nil || string(wraw) != wantWgetRC {
+		t.Fatalf("recreated wgetrc = %q, %v", wraw, err)
+	}
+	// A new CA replaces ca.pem and leaves the same two files behind.
+	ca2, _ := testCert(t, true)
+	if err := b.writeCaptureCA("t4", ca2); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != ca2 {
+		t.Fatalf("replaced ca.pem = %q, %v", raw, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("capture dir holds %v after CA change, want two files", entryNames(entries))
+	}
+}
+
+// A failed atomic write must return the error and leave no temp file behind.
+func TestWriteCaptureFileReportsErrorAndCleansUp(t *testing.T) {
+	f := &captureDocker{}
+	b, au := newCaptureBackend(t, f, "artex:8788")
+	dir := filepath.Join(au, "_capture-ca", "t9")
+	// A directory at the destination name makes the final rename fail, after
+	// the temp file was written.
+	if err := os.MkdirAll(filepath.Join(dir, "wgetrc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.writeCaptureFile("t9", "wgetrc", ".wgetrc-*", []byte("content")); err == nil {
+		t.Fatal("writeCaptureFile over a directory returned nil")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "wgetrc" {
+		t.Fatalf("temp file left behind after failed write: %s", entryNames(entries))
+	}
+}
+
+// A capture file whose content already matches but whose mode the worker cannot
+// read is rewritten (and so repaired to 0644) instead of left broken.
+func TestWriteCaptureFileRepairsMode(t *testing.T) {
+	f := &captureDocker{}
+	b, au := newCaptureBackend(t, f, "artex:8788")
+	ca, _ := testCert(t, true)
+	if err := b.writeCaptureCA("t8", ca); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(au, "_capture-ca", "t8")
+	for _, name := range []string{"ca.pem", "wgetrc"} {
+		path := filepath.Join(dir, name)
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.writeCaptureCA("t8", ca); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ca.pem", "wgetrc"} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o644 {
+			t.Fatalf("%s mode = %v after rewrite, want 0644", name, fi.Mode().Perm())
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("capture dir holds %v, want only ca.pem and wgetrc", entryNames(entries))
+	}
+}
+
+func hasEntry(entries []os.DirEntry, name string) bool {
+	for _, e := range entries {
+		if e.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+func entryNames(entries []os.DirEntry) []string {
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 // A new capture token (the panel restarted) recreates the chained proxy, which

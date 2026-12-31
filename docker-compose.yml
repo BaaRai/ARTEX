@@ -9,7 +9,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -22,6 +22,19 @@ services:
       POSTGRES_HOST_AUTH_METHOD: scram-sha-256
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Smooth background checkpoints under sustained traffic capture: a longer
+    # interval, a larger WAL, paced writes and compressed WAL pages keep disk
+    # write bursts from stalling query handling.
+    command:
+      - postgres
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=on
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
       interval: 5s
@@ -74,7 +87,18 @@ services:
       ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
       ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
       ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
+      ARTEX_LLM_API_KEY: ${ARTEX_LLM_API_KEY:-}
+      ARTEX_LLM_CUSTOM_HEADERS: ${ARTEX_LLM_CUSTOM_HEADERS:-}
       ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE: ${ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE:-}
+      # LLM stall-protection timeouts (empty = code defaults 5m header / 3m idle;
+      # REQUEST_TIMEOUT, when set, replaces both). See .env.example.
+      ARTEX_LLM_REQUEST_TIMEOUT: ${ARTEX_LLM_REQUEST_TIMEOUT:-}
+      ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
+      ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
+      # Worker trace search probe for summaries and details (default 2048;
+      # 0 disables the probe path and keeps the original query).
+      ARTEX_TRACE_SEARCH_PROBE_LIMIT: ${ARTEX_TRACE_SEARCH_PROBE_LIMIT:-}
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
@@ -84,27 +108,117 @@ services:
       # Optional: key for secrets at rest; empty = keys/secret.key (generated at first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
       ARTEX_TRUSTED_PROXIES: ${ARTEX_TRUSTED_PROXIES:-}
+      ARTEX_FRAME_ANCESTORS: ${ARTEX_FRAME_ANCESTORS:-}
       # Untrusted-output boundary: on by default (empty = on); ARTEX_UNTRUSTED_BOUNDARY=0 in .env
       # disables it. Cost: about 154 bytes per tool result plus one system note.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
       ARTEX_UPDATE_CHECK: ${ARTEX_UPDATE_CHECK:-}
+      # Clean-room re-verification of high and critical findings: off (empty) by default.
+      ARTEX_CLEAN_ROOM_RETEST: ${ARTEX_CLEAN_ROOM_RETEST:-}
+      # Optional S3 task-archive storage; empty = local. See docs/task-archive-storage.md.
+      ARTEX_ARCHIVE_STORAGE: ${ARTEX_ARCHIVE_STORAGE:-}
+      ARTEX_ARCHIVE_S3_ENDPOINT: ${ARTEX_ARCHIVE_S3_ENDPOINT:-}
+      ARTEX_ARCHIVE_S3_REGION: ${ARTEX_ARCHIVE_S3_REGION:-}
+      ARTEX_ARCHIVE_S3_BUCKET: ${ARTEX_ARCHIVE_S3_BUCKET:-}
+      ARTEX_ARCHIVE_S3_PREFIX: ${ARTEX_ARCHIVE_S3_PREFIX:-}
+      ARTEX_ARCHIVE_S3_ACCESS_KEY_ID: ${ARTEX_ARCHIVE_S3_ACCESS_KEY_ID:-}
+      ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY: ${ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY:-}
+      ARTEX_ARCHIVE_S3_SESSION_TOKEN: ${ARTEX_ARCHIVE_S3_SESSION_TOKEN:-}
+      ARTEX_ARCHIVE_S3_PATH_STYLE: ${ARTEX_ARCHIVE_S3_PATH_STYLE:-}
+      ARTEX_ARCHIVE_S3_SSE: ${ARTEX_ARCHIVE_S3_SSE:-}
+      ARTEX_ARCHIVE_S3_KMS_KEY_ID: ${ARTEX_ARCHIVE_S3_KMS_KEY_ID:-}
       ARTEX_DNSLOG_POLL_INTERVAL: ${ARTEX_DNSLOG_POLL_INTERVAL:-}
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       ARTEX_TARGET_USER_AGENT: ${ARTEX_TARGET_USER_AGENT:-}
+      # Slow down on a host that answers with rate limits (default on; off to disable).
+      ARTEX_TARGET_BACKOFF: ${ARTEX_TARGET_BACKOFF:-}
+      # "Not found" answers in a row that mark a sterile path sweep (default 400; off to disable).
+      ARTEX_NOT_FOUND_STORM: ${ARTEX_NOT_FOUND_STORM:-}
+      # Polling/failure-loop guards and Bash tool hints (empty = code defaults;
+      # see .env.example). Without these lines a .env setting is silently ignored.
+      ARTEX_ANTIPOLL_REPEAT: ${ARTEX_ANTIPOLL_REPEAT:-}
+      ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH: ${ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH:-}
+      ARTEX_ANTIPOLL_EXTRA_TOOLS: ${ARTEX_ANTIPOLL_EXTRA_TOOLS:-}
+      ARTEX_ANTIPOLL_READ_TOOLS: ${ARTEX_ANTIPOLL_READ_TOOLS:-}
+      ARTEX_ANTIPOLL_WAIT_TOOLS: ${ARTEX_ANTIPOLL_WAIT_TOOLS:-}
+      ARTEX_ANTIPOLL_MUTATE_TOOLS: ${ARTEX_ANTIPOLL_MUTATE_TOOLS:-}
+      ARTEX_FAILLOOP_REPEAT: ${ARTEX_FAILLOOP_REPEAT:-}
+      ARTEX_BASH_PREEMPT_REPEAT: ${ARTEX_BASH_PREEMPT_REPEAT:-}
+      # Stall escalation: LLM profile (id or name) for workers after that many finished intents in
+      # a row on a target host without a verified fact, capability or finding, and for a planning
+      # round after as many without progress, at most 2 when they queued no work (empty = off;
+      # default 2). See .env.example.
+      ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
+      ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
+      ARTEX_SCOUT_LLM_PROFILE: ${ARTEX_SCOUT_LLM_PROFILE:-}
+      # Hypothesis tournament (empty = off; on, 2 or 3), LLM profile per branch, and comparisons
+      # with a normal answer per claim whose proof fails (empty = 4, 0 = off). See .env.example.
+      ARTEX_HYPOTHESIS_TOURNAMENT: ${ARTEX_HYPOTHESIS_TOURNAMENT:-}
+      ARTEX_HYPOTHESIS_LLM_PROFILES: ${ARTEX_HYPOTHESIS_LLM_PROFILES:-}
+      ARTEX_POC_REPAIR_STEPS: ${ARTEX_POC_REPAIR_STEPS:-}
+      # DNS-enrichment resolvers (empty = /etc/resolv.conf, off = disabled),
+      # per-call context-size telemetry (empty = on; 0/false/off/no disables),
+      # paused-sandbox idle grace (empty = 30m) and RSI lessons mode
+      # (empty/off default; shadow|inject). See .env.example.
+      ARTEX_DNS_RESOLVERS: ${ARTEX_DNS_RESOLVERS:-}
+      ARTEX_CONTEXT_TELEMETRY: ${ARTEX_CONTEXT_TELEMETRY:-}
+      ARTEX_PAUSED_SANDBOX_IDLE_WAIT: ${ARTEX_PAUSED_SANDBOX_IDLE_WAIT:-}
+      ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-}
+      # Tool projection: send workers and planners only the tools closest to their intent (empty = off), and how
+      # many besides the essential ones (empty = 12). See docs/OPS.md.
+      ARTEX_TOOL_RAG: ${ARTEX_TOOL_RAG:-}
+      ARTEX_TOOL_RAG_TOPK: ${ARTEX_TOOL_RAG_TOPK:-}
+      # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = on unless ARTEX_TOOL_RAG=on; off disables). See docs/OPS.md.
+      ARTEX_DEFERRED_BUILTIN_TOOLS: ${ARTEX_DEFERRED_BUILTIN_TOOLS:-}
+      # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
+      ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),
       # for CAPTCHAs, 2FA and interactive logins. Default off; see README.
       ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
+      # Headed shared browser for interactive login; also needs a DISPLAY
+      # reachable from the panel (host start or an X-socket override).
+      ARTEX_BROWSER_HEADED: ${ARTEX_BROWSER_HEADED:-}
       ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
+      # Note the routes that pages in the shared browser ask for (empty = on; off removes it). See docs/OPS.md.
+      ARTEX_CDP_HARVEST: ${ARTEX_CDP_HARVEST:-}
+      # Persistent Python interpreter of the workers, the py_exec tool (empty = on; off removes it).
+      ARTEX_PY_EXEC: ${ARTEX_PY_EXEC:-}
       # Hierarchical run budgets: unset or 0 = unlimited (no change). See README.
       ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
+      ARTEX_TASK_BUDGET_COST: ${ARTEX_TASK_BUDGET_COST:-}
+      ARTEX_TASK_BUDGET_USD: ${ARTEX_TASK_BUDGET_USD:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      ARTEX_INTENT_BUDGET_COST: ${ARTEX_INTENT_BUDGET_COST:-}
+      ARTEX_INTENT_BUDGET_USD: ${ARTEX_INTENT_BUDGET_USD:-}
+      ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
+      # Max distinct get_worker_trace / search_all_worker_traces reads per planning round (empty = 12; 0 = unlimited; max 200).
+      ARTEX_PLANNER_TRACE_READ_LIMIT: ${ARTEX_PLANNER_TRACE_READ_LIMIT:-}
+      # list_facts calls per planning round that may find nothing (empty = 6; 0 = unlimited; max 200).
+      ARTEX_PLANNER_EMPTY_FACTS_LIMIT: ${ARTEX_PLANNER_EMPTY_FACTS_LIMIT:-}
+      # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: ${OTEL_EXPORTER_OTLP_TRACES_HEADERS:-}
+      OTEL_RESOURCE_ATTRIBUTES: ${OTEL_RESOURCE_ATTRIBUTES:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-}
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-}
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT:-}
+      ARTEX_OTEL_CAPTURE_REASONING: ${ARTEX_OTEL_CAPTURE_REASONING:-}
+      OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT: ${OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT:-}
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      ARTEX_HEAVY_TASK_CONCURRENCY: ${ARTEX_HEAVY_TASK_CONCURRENCY:-}
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
+      ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
+      ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
+      # Model turns of one hypothesis or route without a verified result (empty = 60; 0 = off).
+      ARTEX_VERIFY_BUDGET_TURNS: ${ARTEX_VERIFY_BUDGET_TURNS:-}
+      ARTEX_EXPGRAPH: ${ARTEX_EXPGRAPH:-on}
       # Opt-in tmux-backed interactive PTY sessions inside worker containers (off by default).
       # Note: container isolation, egress proxy, and target gate remain active, but Bash-only
       # argv rules and the built-in "Pipe into a shell" rule do not inspect shell_send input.
@@ -151,6 +265,10 @@ services:
       - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ./data/tasks:/app/data/tasks
       - ./data/egress-audit:/app/data/egress-audit
+      # The panel's skill dir, which the runner mounts read-only into every worker
+      # at the same path, so skills added or edited on the host or in the panel
+      # resolve for sandboxed commands too. Keep its source the same as artex's.
+      - ./skills:/app/skills:ro
       # The key dir is deliberately NOT mounted here. The runner only needs the key
       # dir's HOST PATH (to refuse an extra bind that resolves into it); it derives
       # that from the data mount above, or from ARTEX_HOST_KEYS_ROOT, so jwt.key and
@@ -179,12 +297,24 @@ services:
       # of data/). Set this only if your keys live outside the compose install dir.
       ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-}
       ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
+      # Worker filesystem policy (Linux Landlock): "enforce" (default) confines
+      # every agent command and degrades with a stderr warning where the kernel
+      # or runtime cannot enforce it; "required" fails such an exec closed;
+      # "off" skips the policy. See docs/SANDBOX.md.
+      ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
+      # Read-only Docker memory observation for /v1/health (default off).
+      ARTEX_DOCKER_MEMORY_OBSERVE: ${ARTEX_DOCKER_MEMORY_OBSERVE:-false}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
+      ARTEX_EGRESS_UPSTREAM_PROXY: ${ARTEX_EGRESS_UPSTREAM_PROXY:-}
+      ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE: ${ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}
+      # Opt-in heavy worker memory profile (MiB > standard); unset disables heavy.
+      ARTEX_WORKER_HEAVY_MEMORY_MIB: ${ARTEX_WORKER_HEAVY_MEMORY_MIB:-}
+      ARTEX_MCP_MEMORY_BUDGET_MIB: ${ARTEX_MCP_MEMORY_BUDGET_MIB:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}
       # Recording proxy on capture-net. While traffic capture is on, each task's

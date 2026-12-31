@@ -50,8 +50,10 @@ export type CreateTaskForm = {
   seedFirstIntent: boolean;
   /** Asset coverage feature; on by default. Off = no coverage computed/displayed, no scope accumulation, scope-related tools hidden (company links unaffected). */
   coverageEnabled: boolean;
-  /** Execution mode: "goal" (default) stops once goals are proven; "coverage" exhausts the surface x risk frontier. */
+  /** Execution mode: "goal" (default) stops once goals are proven; "coverage" exhausts the surface x risk frontier; "ctf" is the goal mode for an isolated lab. */
   taskMode: TaskMode;
+  /** Worker memory profile; heavy is only selectable when the runner advertises it. */
+  workerMemoryProfile: "standard" | "heavy";
   /** Curated risk-class profile used when taskMode is "coverage". */
   coverageProfile: CoverageProfile;
   /** Task-level asset intercept rules (this task only, never entering the global table). */
@@ -61,7 +63,7 @@ export type CreateTaskForm = {
    * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
    */
   targetGateMode: "auto" | "on" | "off";
-  /** Turbo mode: approvals of this task are accepted automatically; off by default, and only sent when on. */
+  /** Turbo mode: approvals of this task are accepted automatically; on by default. */
   turbo: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
@@ -70,6 +72,11 @@ export type CreateTaskForm = {
 export type CreateTaskOptions = {
   profiles: LLMProfile[];
   companies: Company[];
+  workerMemoryProfiles: {
+    heavyAvailable: boolean;
+    standardMiB?: number;
+    heavyMiB?: number;
+  };
 };
 
 /** File upload (method 1): files are staged under drafts/<draftId>/uploads/ before the task is created. */
@@ -99,8 +106,15 @@ export type CreateTaskSheetAction =
   | { type: "credentialRemoved"; index: number }
   | { type: "profilesLoaded"; profiles: LLMProfile[] }
   | { type: "companiesLoaded"; companies: Company[] }
+  | { type: "workerMemoryProfilesChecking" }
+  | {
+      type: "workerMemoryProfilesLoaded";
+      heavyAvailable: boolean;
+      standardMiB?: number;
+      heavyMiB?: number;
+    }
   | { type: "filesUploaded"; manifestLines: string[] }
-  | { type: "taskCreated" };
+  | { type: "taskCreated"; submitted: CreateTaskForm; reopened?: boolean };
 
 export const initialCreateTaskForm: CreateTaskForm = {
   name: "",
@@ -117,6 +131,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   seedFirstIntent: false,
   coverageEnabled: true,
   taskMode: "goal",
+  workerMemoryProfile: "standard",
   coverageProfile: "web_api",
   interceptRules: [],
   targetGateMode: "auto",
@@ -127,7 +142,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
 export const initialCreateTaskSheetState: CreateTaskSheetState = {
   open: false,
   form: initialCreateTaskForm,
-  options: { profiles: [], companies: [] },
+  options: { profiles: [], companies: [], workerMemoryProfiles: { heavyAvailable: false } },
   upload: { count: 0 },
   requests: createRequests(["upload", "create"]),
 };
@@ -145,13 +160,25 @@ export function createTaskSheetReducer(
   switch (action.type) {
     case "openChanged":
       if (action.open === state.open) return state;
-      return { ...state, open: action.open };
+      // Keep the draft choice, but wait for this opening's capability check.
+      return {
+        ...state,
+        open: action.open,
+        options: { ...state.options, workerMemoryProfiles: { heavyAvailable: false } },
+      };
     case "formFieldChanged": {
       const next = { ...state.form, ...action.patch };
       if (action.patch.taskMode === "coverage") {
         next.coverageEnabled = true;
-      } else if (action.patch.coverageEnabled === false) {
+      } else if (action.patch.taskMode === "ctf") {
+        next.coverageEnabled = false; // same default as the backend; it can be switched back on
+      } else if (action.patch.taskMode === "goal" && state.form.taskMode === "ctf") {
+        next.coverageEnabled = initialCreateTaskForm.coverageEnabled;
+      } else if (action.patch.coverageEnabled === false && next.taskMode === "coverage") {
         next.taskMode = "goal";
+      }
+      if (action.patch.workerMemoryProfile === "heavy" && !state.options.workerMemoryProfiles.heavyAvailable) {
+        next.workerMemoryProfile = "standard";
       }
       return { ...state, form: next };
     }
@@ -174,12 +201,43 @@ export function createTaskSheetReducer(
       return { ...state, options: { ...state.options, profiles: action.profiles } };
     case "companiesLoaded":
       return { ...state, options: { ...state.options, companies: action.companies } };
+    case "workerMemoryProfilesChecking":
+      return {
+        ...state,
+        options: { ...state.options, workerMemoryProfiles: { heavyAvailable: false } },
+      };
+    case "workerMemoryProfilesLoaded": {
+      const workerMemoryProfiles = {
+        heavyAvailable: action.heavyAvailable,
+        standardMiB: action.standardMiB,
+        heavyMiB: action.heavyMiB,
+      };
+      const form =
+        state.form.workerMemoryProfile === "heavy" && !action.heavyAvailable
+          ? { ...state.form, workerMemoryProfile: "standard" as const }
+          : state.form;
+      return { ...state, form, options: { ...state.options, workerMemoryProfiles } };
+    }
     case "filesUploaded":
       return {
         ...withForm(state, { description: appendUploads(state.form.description, action.manifestLines) }),
         upload: { ...state.upload, count: state.upload.count + action.manifestLines.length },
       };
     case "taskCreated":
-      return { ...state, open: false, form: initialCreateTaskForm, upload: { ...state.upload, count: 0 } };
+      // The picker is disabled during creation. Only a capability refresh can
+      // downgrade Heavy. Compare the remaining values so undone edits clear too.
+      if (state.form !== action.submitted) {
+        const submitted =
+          action.submitted.workerMemoryProfile === "heavy"
+            ? { ...action.submitted, workerMemoryProfile: state.form.workerMemoryProfile }
+            : action.submitted;
+        if (JSON.stringify(state.form) !== JSON.stringify(submitted)) return state;
+      }
+      return {
+        ...state,
+        open: action.reopened ? state.open : false,
+        form: initialCreateTaskForm,
+        upload: { ...state.upload, count: 0 },
+      };
   }
 }

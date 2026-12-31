@@ -23,17 +23,24 @@ type Client struct {
 
 // NewClient constructs a runner client. Ambient HTTP_PROXY is explicitly disabled
 // (Proxy: nil) so panel->runner calls on runner-net are never proxied.
+// Keep-alives are off: every call gets a fresh connection, so no response
+// state can carry into a later exec call. Exec calls run for seconds to
+// minutes, so the extra dial on the local runner network is negligible
+// (issue 1191 saw worker output inside a later response status line).
 func NewClient(baseURL, token string) *Client {
 	tr := &http.Transport{
 		Proxy:                 nil,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
+		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 0, // exec calls can run up to MaxTimeoutMS
 	}
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
-		http:    &http.Client{Transport: tr},
+		http: &http.Client{
+			Transport: tr,
+			// Never follow a redirect: it could carry the bearer token or task payload elsewhere.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 
@@ -140,6 +147,9 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 		}
 		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
 	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: "redirects are not followed"})
+	}
 	if resp.StatusCode >= 400 {
 		msg := strings.TrimSpace(string(respRaw))
 		switch resp.StatusCode {
@@ -151,6 +161,8 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+		case http.StatusGone:
+			return fmt.Errorf("%w: %s", ErrWorkerReplaced, msg)
 		default:
 			return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: msg})
 		}
@@ -179,9 +191,30 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 	if err := ValidateTaskID(taskID); err != nil {
 		return ExecResponse{}, err
 	}
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		return ExecResponse{}, err
+	}
+	req.WorkerMemoryProfile = WireWorkerMemoryProfile(profile)
 	var out ExecResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec", req, &out)
+	endpoint := "/exec"
+	if req.WorkerMemoryProfile == WorkerMemoryProfileHeavy {
+		endpoint = "/exec-heavy"
+	}
+	err = c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+endpoint, req, &out)
 	return out, err
+}
+
+// CancelExec calls POST /v1/tasks/{id}/exec/{exec_id}/cancel.
+func (c *Client) CancelExec(ctx context.Context, taskID, execID string) error {
+	if err := ValidateTaskID(taskID); err != nil {
+		return err
+	}
+	if err := ValidateExecID(execID); err != nil {
+		return err
+	}
+	var out CancelExecResponse
+	return c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec/"+url.PathEscape(execID)+"/cancel", nil, &out)
 }
 
 // Kill calls POST /v1/tasks/{id}/kill.
@@ -201,5 +234,30 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	}
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
+	return out, err
+}
+
+// DeleteIfCurrent removes only the sandbox observed in the runner inventory.
+func (c *Client) DeleteIfCurrent(ctx context.Context, taskID, generation string) (DeleteResponse, error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return DeleteResponse{}, err
+	}
+	if generation == "" {
+		return DeleteResponse{}, ErrBadRequest
+	}
+	var out DeleteResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID)+"/idle?generation="+url.QueryEscape(generation), nil, &out)
+	return out, err
+}
+
+// EnsureEgressDial calls POST /v1/tasks/{id}/egress-dial to ensure the task's
+// egress proxy is running with the latest scope, deny rules, and capture state,
+// returning its panel-dial listener address and per-task authentication token.
+func (c *Client) EnsureEgressDial(ctx context.Context, taskID string, req EgressDialRequest) (EgressDialResponse, error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return EgressDialResponse{}, err
+	}
+	var out EgressDialResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/egress-dial", req, &out)
 	return out, err
 }

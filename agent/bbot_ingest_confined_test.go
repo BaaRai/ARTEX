@@ -78,6 +78,7 @@ func (f *bbotConfinedFixture) outsidePaths(t *testing.T) []string {
 // The path gate alone: every path that leads out of the run directory is refused,
 // and so is every path when the base or the working directory is missing or wrong.
 func TestOpenBbotOutputConfined(t *testing.T) {
+	t.Parallel()
 	f := newBbotConfinedFixture(t)
 	for _, p := range f.outsidePaths(t) {
 		if file, err := openBbotOutput(f.base, f.runDir, p); err == nil {
@@ -125,14 +126,14 @@ func TestOpenBbotOutputConfined(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openBbotOutput(%q): %v", p, err)
 		}
-		res, oversized, err := readBbotJSONL(file)
+		res, err := readBbotJSONL(file)
 		file.Close()
 		if err != nil {
 			t.Fatalf("read %q: %v", p, err)
 		}
-		if len(res.assetItems()) != 1 || len(res.InScope) != 2 || len(res.Intel) != 3 || res.Skipped != 1 || oversized != 0 {
+		if len(res.assetItems()) != 1 || len(res.InScope) != 2 || len(res.Intel) != 3 || res.Skipped != 1 || res.Oversized != 0 {
 			t.Fatalf("%q: %d assets, %d in scope, %d intel, %d skipped, %d oversized; want 1, 2, 3, 1, 0",
-				p, len(res.assetItems()), len(res.InScope), len(res.Intel), res.Skipped, oversized)
+				p, len(res.assetItems()), len(res.InScope), len(res.Intel), res.Skipped, res.Oversized)
 		}
 	}
 }
@@ -142,6 +143,7 @@ func TestOpenBbotOutputConfined(t *testing.T) {
 // in-scope event that is not an asset writes nothing, so a file inside the run
 // directory goes through the whole handler.
 func TestIngestBbotToolConfined(t *testing.T) {
+	t.Parallel()
 	f := newBbotConfinedFixture(t)
 	tsx := NewToolSet(&db.ExplorationStore{}, "worker-1")
 	tsx.SetAssetStore(&db.AssetStore{}, nil)

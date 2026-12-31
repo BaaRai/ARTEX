@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { createQueryClient, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { createQueryClient, OPENED_RECORD, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { watchFreshRead } from "@/lib/query/fresh-read";
 
 import assert from "node:assert/strict";
@@ -216,4 +216,53 @@ test("a prefix watch tracks each key on its own", async () => {
   watch.stop();
   unsubscribeA();
   unsubscribeB();
+});
+
+test("revisiting a cached key is not fresh until its new read lands, also after a failure and retry", async () => {
+  const client = newClient();
+  const companyB = ["findingStats", "b"];
+  client.setQueryData(companyB, { vulnclasses: ["xss"] });
+  const server = fakeServer({ vulnclasses: ["xss", "sqli"] });
+  const unsubscribe = observe(client, companyB, server.queryFn);
+  server.failures = 1;
+  const { seen, watch } = track(client, companyB);
+  assert.deepEqual(client.getQueryData(companyB), { vulnclasses: ["xss"] });
+  assert.equal(seen.fresh, false);
+  await sleep(60);
+  assert.equal(seen.failed, 1);
+  assert.equal(seen.fresh, false);
+  assert.deepEqual(client.getQueryData(companyB), { vulnclasses: ["xss"] });
+  const retried = seen.retry();
+  assert.equal(seen.fresh, false);
+  await retried;
+  assert.equal(seen.fresh, true);
+  assert.deepEqual(client.getQueryData(companyB), { vulnclasses: ["xss", "sqli"] });
+  watch.stop();
+  unsubscribe();
+});
+
+test("reopening a cached record whose read now answers 404 drops the old body and shows the error", async () => {
+  const client = createQueryClient();
+  let gone = false;
+  const queryFn = async () => {
+    await sleep(5);
+    if (gone) throw Object.assign(new Error("not found"), { status: 404 });
+    return { id: "a", body: "old" };
+  };
+  const options = { queryKey: ["traffic-exchange", "a"], queryFn, gcTime: 0, ...OPENED_RECORD };
+
+  const opened = new QueryObserver(client, options);
+  const close = opened.subscribe(() => undefined);
+  await sleep(30);
+  assert.equal(opened.getCurrentResult().data?.body, "old");
+  close();
+
+  gone = true;
+  const reopened = new QueryObserver(client, options);
+  const stop = reopened.subscribe(() => undefined);
+  await sleep(30);
+  const result = reopened.getCurrentResult();
+  assert.equal(result.data, undefined);
+  assert.equal(result.error?.status, 404);
+  stop();
 });

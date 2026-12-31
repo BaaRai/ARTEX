@@ -635,3 +635,81 @@ func TestStatusNeverHoldsTheToken(t *testing.T) {
 		t.Fatal("a second status in a row asked the service again")
 	}
 }
+
+// A first answer of a new route is notable only when its status or its
+// headers carry a state signal: a plain 400 or 404 page is noise.
+func TestNewRouteNoiseIsFilteredAndCounted(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		headers    []Header
+		wantSignal bool
+	}{
+		{"generic 400", 400, nil, false},
+		{"generic 404", 404, nil, false},
+		{"404 with set-cookie", 404, hdr("Set-Cookie", "sid=1; Path=/"), true},
+		{"404 with location", 404, hdr("Location", "/login"), true},
+		{"404 with www-authenticate", 404, hdr("WWW-Authenticate", `Basic realm="admin"`), true},
+		{"200", 200, nil, true},
+		{"301", 301, nil, true},
+		{"401", 401, nil, true},
+		{"403", 403, nil, true},
+		{"500", 500, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newFakeService(t)
+			rec := newRecorder(7)
+			e := testEngine(t, ModeShadow, svc.URL, newClock(), rec.hooks())
+			svc.set(Score{Uncertainty: 0.1}, 5)
+
+			e.process([]Exchange{exchange("700-0001", 1, "/home", 200, bodyA)})
+			x := exchange("700-0002", 1, "/new", tc.status, []byte("not found"))
+			x.MIME, x.Headers = "text/plain", append(hdr("Content-Type", "text/plain"), tc.headers...)
+			e.process([]Exchange{x})
+
+			want := 0
+			if tc.wantSignal {
+				want = 1
+			}
+			if got := rec.count(); got != want {
+				t.Fatalf("signals = %d, want %d", got, want)
+			}
+			s := e.Status(t.Context())
+			if s.Totals.Suppressed != rec.stored(e, 1).Counters.Suppressed {
+				t.Fatalf("status suppressed = %d, stored = %d", s.Totals.Suppressed, rec.stored(e, 1).Counters.Suppressed)
+			}
+			if tc.wantSignal {
+				if s.SuppressedReasons[suppressNewRouteNoise] != 0 || s.SuppressedReasons[suppressNoShift] != 1 {
+					t.Fatalf("suppressed reasons = %v", s.SuppressedReasons)
+				}
+			} else if s.SuppressedReasons[suppressNewRouteNoise] != 1 || s.SuppressedReasons[suppressNoShift] != 1 {
+				t.Fatalf("suppressed reasons = %v", s.SuppressedReasons)
+			}
+		})
+	}
+}
+
+// Status exposes every suppression reason in memory, including those not
+// hit yet, and the JSON payload carries the breakdown without a database.
+func TestStatusExposesSuppressedReasonBreakdown(t *testing.T) {
+	svc := newFakeService(t)
+	rec := newRecorder(7)
+	e := testEngine(t, ModeShadow, svc.URL, newClock(), rec.hooks())
+	svc.set(Score{Uncertainty: 0.1}, 5)
+	e.process([]Exchange{exchange("710-0001", 1, "/home", 200, bodyA)})
+
+	s := e.Status(t.Context())
+	if s.Totals.Suppressed != 1 || s.SuppressedReasons[suppressNoShift] != 1 || len(s.SuppressedReasons) != len(suppressReasons) {
+		t.Fatalf("status = %+v", s)
+	}
+	for _, reason := range suppressReasons {
+		if _, ok := s.SuppressedReasons[reason]; !ok {
+			t.Fatalf("reason %q missing from status: %v", reason, s.SuppressedReasons)
+		}
+	}
+	raw, err := json.Marshal(s)
+	if err != nil || !bytes.Contains(raw, []byte(`"suppressed_reasons"`)) || !bytes.Contains(raw, []byte(`"no_shift":1`)) {
+		t.Fatalf("status JSON = %s (%v)", raw, err)
+	}
+}

@@ -48,9 +48,10 @@ func (t *Traffic) ExchangeExists(ctx context.Context, id string) (bool, error) {
 	return true, nil
 }
 
-// ExchangeExistsForTask reports whether id is an exchange in this capture store
-// owned by taskID. Zero or negative taskIDs fail closed, and unowned exchanges
-// (empty or zero task_id) are rejected.
+// ExchangeExistsForTask reports whether id is a complete exchange in this
+// capture store owned by taskID. Zero or negative taskIDs fail closed, unowned
+// exchanges (empty or zero task_id) are rejected, and partial/incomplete wire
+// exchanges are retained for inspection but do not satisfy coverage proof.
 func (t *Traffic) ExchangeExistsForTask(ctx context.Context, taskID int64, id string) (bool, error) {
 	if t == nil || t.db == nil {
 		return false, errors.New("traffic recording store unavailable")
@@ -59,7 +60,7 @@ func (t *Traffic) ExchangeExistsForTask(ctx context.Context, taskID int64, id st
 		return false, nil
 	}
 	var one int
-	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=? AND task_id=?`, id, strconv.FormatInt(taskID, 10)).Scan(&one)
+	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=? AND task_id=? AND incomplete=0`, id, strconv.FormatInt(taskID, 10)).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -190,7 +191,7 @@ func (t *Traffic) LatestProbeResponse(host, path string, sinceTS int64) (status 
 		var st int
 		var ln int64
 		if scanErr := rows.Scan(&id, &rawURL, &st, &ln); scanErr != nil {
-			continue
+			return 0, 0, "", false, scanErr
 		}
 		u, perr := url.Parse(rawURL)
 		if perr != nil {
@@ -205,26 +206,29 @@ func (t *Traffic) LatestProbeResponse(host, path string, sinceTS int64) (status 
 			break
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, "", false, err
+	}
 	if matchID == "" {
 		return 0, 0, "", false, nil
 	}
 	var resp []byte
 	var respBlob sql.NullString
-	err = t.db.QueryRow(`SELECT resp_body, resp_blob FROM exchange_bodies WHERE id=?`, matchID).Scan(&resp, &respBlob)
-	if err != nil {
-		return status, length, "", true, nil
+	if err := t.db.QueryRow(`SELECT resp_body, resp_blob FROM exchange_bodies WHERE id=?`, matchID).Scan(&resp, &respBlob); err != nil {
+		return 0, 0, "", false, err
 	}
 	if respBlob.Valid && respBlob.String != "" {
 		f, _, berr := t.Blob(respBlob.String)
-		if berr == nil {
-			defer f.Close()
-			h := sha256.New()
-			_, _ = io.Copy(h, f)
-			bodyHash = hex.EncodeToString(h.Sum(nil))
-			return status, length, bodyHash, true, nil
+		if berr != nil {
+			return 0, 0, "", false, berr
 		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return 0, 0, "", false, err
+		}
+		return status, length, hex.EncodeToString(h.Sum(nil)), true, nil
 	}
 	sum := sha256.Sum256(resp)
-	bodyHash = hex.EncodeToString(sum[:])
-	return status, length, bodyHash, true, nil
+	return status, length, hex.EncodeToString(sum[:]), true, nil
 }

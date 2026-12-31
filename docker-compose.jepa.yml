@@ -25,7 +25,7 @@ services:
       ARTEX_JEPA_MODE: ${ARTEX_JEPA_MODE:-shadow}
       ARTEX_JEPA_URL: http://jepa:8790
       ARTEX_JEPA_TOKEN: ${ARTEX_JEPA_TOKEN:?Please set ARTEX_JEPA_TOKEN in .env}
-      ARTEX_JEPA_RECORD: ${ARTEX_JEPA_RECORD:-true}
+      ARTEX_JEPA_RECORD: ${ARTEX_JEPA_RECORD:-false}
       # Empty: the panel's defaults (25ms, 1, 0.5).
       ARTEX_JEPA_TIMEOUT: ${ARTEX_JEPA_TIMEOUT:-}
       ARTEX_JEPA_TAU_SURPRISE: ${ARTEX_JEPA_TAU_SURPRISE:-}
@@ -87,7 +87,7 @@ services:
     entrypoint:
       - sh
       - -c
-      - 'python -m jepa_service.train --data /archive --out /data/jepa/model.safetensors "$$@" && chmod 0640 /data/jepa/model.safetensors'
+      - 'python -m jepa_service.train --data /archive --out /data/jepa/model.safetensors "$$@" && { eval_only=0; for a in "$$@"; do case "$$a" in --) break ;; --eval-only|--eval-only=*) eval_only=1; break ;; esac; done; [ "$$eval_only" -eq 1 ] || chmod 0640 /data/jepa/model.safetensors; }'
       - jepa-train
     command: []
     volumes:

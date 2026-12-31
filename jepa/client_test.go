@@ -26,12 +26,12 @@ func activeEngine(t *testing.T, url string, timeout time.Duration) *Engine {
 	return e
 }
 
-// A service that stalls costs a worker one deadline, once: the breaker then
-// answers for it without a call. The stall is 200ms and the deadline 25ms;
-// the test asserts that the first call came back well before the stall
-// ended and that no later call reached the service, which holds on a loaded
-// machine where a 30ms bound on a 25ms timer would not.
-func TestStalledServiceCostsOneDeadline(t *testing.T) {
+// A service that stalls costs a worker three deadlines before the breaker
+// opens, then answers for it without a call. The stall is 200ms and the
+// deadline 25ms; the test asserts that each real call came back well before
+// the stall ended and that no later call reached the service, which holds on a
+// loaded machine where a tight timing bound would not.
+func TestStalledServiceCostsThreeDeadlines(t *testing.T) {
 	var hits atomic.Int64
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -56,6 +56,14 @@ func TestStalledServiceCostsOneDeadline(t *testing.T) {
 		t.Fatalf("the first call waited %v on a service stalled for 200ms, with a 25ms deadline", first)
 	}
 	t.Logf("first call against the stalled service returned after %v", first)
+	for i := 1; i < int(breakerFailureThreshold); i++ {
+		if _, ok := e.Advise(ctx, testCall("/api/stalled/"+string(rune('a'+i)))); ok {
+			t.Fatal("a stalled service gave advice")
+		}
+	}
+	if hits.Load() != breakerFailureThreshold {
+		t.Fatalf("%d calls reached the service before the breaker opened, want %d", hits.Load(), breakerFailureThreshold)
+	}
 
 	start = time.Now()
 	for i := range 500 {
@@ -63,15 +71,15 @@ func TestStalledServiceCostsOneDeadline(t *testing.T) {
 			t.Fatal("advice from an open breaker")
 		}
 	}
-	if rest := time.Since(start); hits.Load() != 1 || rest >= 150*time.Millisecond {
-		t.Fatalf("after the first failure: %d calls reached the service, 500 calls took %v", hits.Load(), rest)
+	if rest := time.Since(start); hits.Load() != breakerFailureThreshold || rest >= 150*time.Millisecond {
+		t.Fatalf("after %d failures: %d calls reached the service, 500 calls took %v", breakerFailureThreshold, hits.Load(), rest)
 	}
-	if s := e.Status(ctx); s.Service != "open" || s.LastError != "timeout" || s.Failures != 1 {
+	if s := e.Status(ctx); s.Service != "open" || s.LastError != "timeout" || s.Failures != breakerFailureThreshold {
 		t.Fatalf("status = %+v", s)
 	}
 }
 
-func TestDeadServiceIsTriedOnce(t *testing.T) {
+func TestDeadServiceIsTriedThrice(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
@@ -82,7 +90,7 @@ func TestDeadServiceIsTriedOnce(t *testing.T) {
 			t.Fatal("a dead service gave advice")
 		}
 	}
-	if took := time.Since(start); e.cl.br.failures.Load() != 1 || took >= 150*time.Millisecond {
+	if took := time.Since(start); e.cl.br.failures.Load() != breakerFailureThreshold || took >= 150*time.Millisecond {
 		t.Fatalf("failures=%d, 200 calls took %v", e.cl.br.failures.Load(), took)
 	}
 	// The capture path is not held either.
@@ -113,23 +121,75 @@ func TestBreakerProbesAfterThePause(t *testing.T) {
 	c.now = clock.Now
 	ctx := context.Background()
 
-	if err := c.health(ctx); err == nil || c.br.state(clock.Now()) != "open" || *c.lastErr.Load() != "status" {
-		t.Fatalf("after a 500: err=%v state=%s", err, c.br.state(clock.Now()))
+	for range breakerFailureThreshold {
+		if err := c.health(ctx); err == nil {
+			t.Fatal("a 500 answered health")
+		}
 	}
-	if err := c.health(ctx); !errors.Is(err, errUnavailable) || hits.Load() != 1 {
+	if c.br.state(clock.Now()) != "open" || *c.lastErr.Load() != "status" {
+		t.Fatalf("after %d 500s: state=%s lastErr=%v", breakerFailureThreshold, c.br.state(clock.Now()), c.lastErr.Load())
+	}
+	if err := c.health(ctx); !errors.Is(err, errUnavailable) || hits.Load() != breakerFailureThreshold {
 		t.Fatalf("open breaker: err=%v calls=%d", err, hits.Load())
 	}
 	clock.Add(breakerPause + time.Second)
 	if c.br.state(clock.Now()) != "half_open" {
 		t.Fatalf("after the pause: state=%s", c.br.state(clock.Now()))
 	}
-	if err := c.health(ctx); err == nil || hits.Load() != 2 || c.br.state(clock.Now()) != "open" {
+	if err := c.health(ctx); err == nil || hits.Load() != breakerFailureThreshold+1 || c.br.state(clock.Now()) != "open" {
 		t.Fatalf("failed probe: err=%v calls=%d state=%s", err, hits.Load(), c.br.state(clock.Now()))
 	}
 	clock.Add(breakerPause + time.Second)
 	down.Store(false)
-	if err := c.health(ctx); err != nil || c.br.state(clock.Now()) != "closed" || hits.Load() != 3 {
+	if err := c.health(ctx); err != nil || c.br.state(clock.Now()) != "closed" || hits.Load() != breakerFailureThreshold+2 {
 		t.Fatalf("good probe: err=%v calls=%d state=%s", err, hits.Load(), c.br.state(clock.Now()))
+	}
+}
+
+func TestBreakerNeedsConsecutiveFailuresAndSuccessResets(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(healthResponse{V: WireVersion, ModelInfo: ModelInfo{Model: "m", Trained: true}})
+	}))
+	defer srv.Close()
+	clock := newClock()
+	c, err := newClient(srv.URL, testToken, 5*time.Second, breakerPause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.now = clock.Now
+	ctx := context.Background()
+	for range breakerFailureThreshold - 1 {
+		if err := c.health(ctx); err == nil {
+			t.Fatal("a 500 answered health")
+		}
+		if c.br.state(clock.Now()) != "closed" {
+			t.Fatalf("breaker opened before %d consecutive failures", breakerFailureThreshold)
+		}
+	}
+	down.Store(false)
+	if err := c.health(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c.br.state(clock.Now()) != "closed" || c.br.consecutive.Load() != 0 {
+		t.Fatalf("success did not reset breaker state: %s consecutive=%d", c.br.state(clock.Now()), c.br.consecutive.Load())
+	}
+	down.Store(true)
+	for range breakerFailureThreshold - 1 {
+		if err := c.health(ctx); err == nil {
+			t.Fatal("a 500 answered health")
+		}
+		if c.br.state(clock.Now()) != "closed" {
+			t.Fatalf("breaker opened on a non-consecutive failure")
+		}
+	}
+	if err := c.health(ctx); err == nil || c.br.state(clock.Now()) != "open" {
+		t.Fatalf("after %d consecutive failures: err=%v state=%s", breakerFailureThreshold, err, c.br.state(clock.Now()))
 	}
 }
 
@@ -156,9 +216,14 @@ func TestClientRefusesBadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		scores, _, err := c.scoreBatch(context.Background(), item)
-		if err == nil || scores != nil || c.br.state(time.Now()) != "open" {
-			t.Errorf("%s: scores=%v err=%v breaker=%s", name, scores, err, c.br.state(time.Now()))
+		for range breakerFailureThreshold {
+			scores, _, err := c.scoreBatch(context.Background(), item)
+			if err == nil || scores != nil {
+				t.Errorf("%s: scores=%v err=%v", name, scores, err)
+			}
+		}
+		if c.br.state(time.Now()) != "open" {
+			t.Errorf("%s: breaker=%s after %d bad answers", name, c.br.state(time.Now()), breakerFailureThreshold)
 		}
 		srv.Close()
 	}

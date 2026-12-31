@@ -358,10 +358,12 @@ func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, 
 	if data, err := os.ReadFile(path); err == nil {
 		// A key file restored from a backup or copied by hand may still be
 		// group- or world-readable: tighten it to 0600 before using it.
-		// Skip chmod when already 0600 so read-only secret mounts do not fail with EROFS.
+		// An owner-only file (0400 on a read-only mount, say) is already
+		// safe, and chmod would fail there with EROFS, so only change the
+		// mode when it actually exposes the key.
 		if fi, statErr := os.Stat(path); statErr != nil {
 			return nil, fmt.Errorf("stat secret key: %w", statErr)
-		} else if fi.Mode().Perm() != 0o600 {
+		} else if perm := fi.Mode().Perm(); perm&0o077 != 0 || perm&0o400 == 0 {
 			if err := os.Chmod(path, 0o600); err != nil {
 				return nil, fmt.Errorf("chmod secret key: %w", err)
 			}
@@ -483,11 +485,12 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 	if err != nil {
 		return 0, 0, fmt.Errorf("new secret key: %w", err)
 	}
-	// Held until the new box is published: a pool write in this process
-	// waits for it, so it never seals or hashes under the old key after the
-	// rotation commits (see proxyPoolTx).
-	proxyPoolKeyMu.Lock()
-	defer proxyPoolKeyMu.Unlock()
+	// Held until the new box is published: a seal-under-active-key write in this
+	// process (proxy pool, creation-time task credentials) waits for it, so it
+	// never seals or hashes under the old key after the rotation commits
+	// (see proxyPoolTx and CreateTaskWithContext).
+	secretKeyMu.Lock()
+	defer secretKeyMu.Unlock()
 	err = withSchemaMigrationLock(ctx, d.DB, func(conn *sql.Conn) error {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -500,6 +503,11 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		// write in between would be sealed or hashed under the old key.
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE proxy_pool IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("lock proxy_pool: %w", err)
+		}
+		// Wait for pending task creations before scanning their encrypted
+		// credentials. A plain SELECT would skip uncommitted inserts.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("lock task_credentials: %w", err)
 		}
 
 		for _, c := range secretColumns {

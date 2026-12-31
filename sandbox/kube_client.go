@@ -22,6 +22,8 @@ import (
 )
 
 // Container names in the task pods of the Kubernetes backend.
+var errKubeTokenEmpty = errors.New("kubernetes service account token is empty")
+
 const (
 	kubeWorkerName = "worker"
 	kubeProxyName  = "egress-proxy"
@@ -78,9 +80,21 @@ func newKubeClient(apiServer, tokenPath, caPath, namespace string, allowPlainHTT
 func (c *kubeClient) token() (string, error) {
 	raw, err := os.ReadFile(c.tokenPath)
 	if err != nil {
-		return "", fmt.Errorf("%w: read service account token: %v", ErrDockerUnavailable, err)
+		return "", fmt.Errorf(
+			"%w: read service account token: %v",
+			ErrDockerUnavailable,
+			err,
+		)
 	}
-	return strings.TrimSpace(string(raw)), nil
+
+	token := strings.TrimSpace(string(raw))
+
+	if token == "" {
+		log.Printf("[runner] kubernetes service account token is empty")
+		return "", fmt.Errorf("%w: %w", ErrDockerUnavailable, errKubeTokenEmpty)
+	}
+
+	return token, nil
 }
 
 // kubeAPIError carries the HTTP status and the metav1.Status reason of a failed
@@ -147,10 +161,17 @@ func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out a
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		ae, raw := newKubeAPIError(resp.StatusCode, resp.Body)
+		ae, _ := newKubeAPIError(resp.StatusCode, resp.Body)
+
 		if ae.Code != http.StatusNotFound && ae.Code != http.StatusConflict {
-			log.Printf("[runner] kubernetes API %s %s: HTTP %d: %.512s", method, apiPath, ae.Code, raw)
+			log.Printf(
+				"[runner] kubernetes API %s %s: HTTP %d",
+				method,
+				apiPath,
+				ae.Code,
+			)
 		}
+
 		return ae
 	}
 	if out != nil {
@@ -200,11 +221,39 @@ type kubeObjectMeta struct {
 	Labels          map[string]string `json:"labels"`
 	Annotations     map[string]string `json:"annotations"`
 	Deletion        *string           `json:"deletionTimestamp,omitempty"`
+	Created         string            `json:"creationTimestamp,omitempty"`
+}
+
+// createdNano is the object's creation time in Unix nanoseconds, 0 when absent.
+func (m kubeObjectMeta) createdNano() int64 {
+	t, err := time.Parse(time.RFC3339, m.Created)
+	if err != nil || t.Unix() <= 0 {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+// kubeSecurityContext is the part of a pod or container securityContext that
+// Recover checks.
+type kubeSecurityContext struct {
+	SELinuxOptions struct {
+		Level string `json:"level"`
+	} `json:"seLinuxOptions"`
 }
 
 type kubePod struct {
 	Metadata kubeObjectMeta `json:"metadata"`
-	Status   struct {
+	Spec     struct {
+		SecurityContext kubeSecurityContext `json:"securityContext"`
+		Containers      []struct {
+			SecurityContext kubeSecurityContext `json:"securityContext"`
+			Resources       struct {
+				Requests map[string]string `json:"requests"`
+				Limits   map[string]string `json:"limits"`
+			} `json:"resources"`
+		} `json:"containers"`
+	} `json:"spec"`
+	Status struct {
 		Phase             string `json:"phase"`
 		ContainerStatuses []struct {
 			Ready bool `json:"ready"`
@@ -219,6 +268,41 @@ type kubePod struct {
 			} `json:"state"`
 		} `json:"containerStatuses"`
 	} `json:"status"`
+}
+
+// Pin the admitted heavy resources to this pod generation. A runner restart
+// can adopt an older valid pair even if the operator has since changed limits.
+type kubeWorkerMemory struct {
+	profile              WorkerMemoryProfile
+	requestMiB, limitMiB int64
+}
+
+func (p *kubePod) workerMemory() kubeWorkerMemory {
+	label, ok := p.Metadata.Labels[LabelWorkerMemoryProfile]
+	if !ok {
+		return kubeWorkerMemory{profile: WorkerMemoryProfileStandard}
+	}
+	m := kubeWorkerMemory{profile: WorkerMemoryProfile(label)}
+	if m.profile == WorkerMemoryProfileHeavy && len(p.Spec.Containers) == 1 {
+		r := p.Spec.Containers[0].Resources
+		m.requestMiB, m.limitMiB = kubeMemoryMiB(r.Requests["memory"]), kubeMemoryMiB(r.Limits["memory"])
+	}
+	return m
+}
+
+// runsAtSELinuxLevel reports whether every container of the pod is configured
+// to run at level. A container's own level overrides the pod's.
+func (p *kubePod) runsAtSELinuxLevel(level string) bool {
+	for _, c := range p.Spec.Containers {
+		got := c.SecurityContext.SELinuxOptions.Level
+		if got == "" {
+			got = p.Spec.SecurityContext.SELinuxOptions.Level
+		}
+		if got != level {
+			return false
+		}
+	}
+	return len(p.Spec.Containers) > 0
 }
 
 func (c *kubeClient) getPod(ctx context.Context, name string) (*kubePod, error) {

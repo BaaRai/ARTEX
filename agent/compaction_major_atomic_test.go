@@ -74,7 +74,21 @@ func (c *majorFakeConn) Prepare(string) (driver.Stmt, error) {
 }
 func (c *majorFakeConn) Close() error              { return nil }
 func (c *majorFakeConn) Begin() (driver.Tx, error) { return c.begin() }
-func (c *majorFakeConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+
+// Graph reads use a separate snapshot. Only the replacement transaction
+// should trigger the write cancellation hook and mutation assertions.
+type majorReadTx struct{}
+
+func (majorReadTx) Commit() error   { return nil }
+func (majorReadTx) Rollback() error { return nil }
+
+func (c *majorFakeConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if opts.ReadOnly {
+		if opts.Isolation != driver.IsolationLevel(sql.LevelRepeatableRead) {
+			return nil, errors.New("graph snapshot requires repeatable read")
+		}
+		return majorReadTx{}, nil
+	}
 	return c.begin()
 }
 func (c *majorFakeConn) begin() (driver.Tx, error) {
@@ -194,17 +208,23 @@ type majorFakeProvider struct {
 	err          error
 }
 
-func (p majorFakeProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	p.state.record("compress")
+func (p majorFakeProvider) Complete(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.state.mu.Lock()
+	defer p.state.mu.Unlock()
+	p.state.events = append(p.state.events, "compress")
 	p.state.calls++
+	err := p.err
 	if p.state.calls == p.state.failCall {
-		p.err = errors.New("provider: status 429")
+		err = errors.New("provider: status 429")
 	}
+	// Run the test callback under the same lock so callbacks that inspect
+	// state.calls stay race-free when a batch prepares blocks concurrently.
+	// The deferred unlock releases the lock even if a callback calls t.Fatal.
 	if p.state.onComplete != nil {
 		p.state.onComplete()
 	}
-	if p.err != nil {
-		return llm.Message{}, "", llm.Usage{}, p.err
+	if err != nil {
+		return llm.Message{}, "", llm.Usage{}, err
 	}
 	msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("Consolidated summary (#10,#11).")}}
 	return msg, "end_turn", llm.Usage{}, nil
@@ -227,6 +247,7 @@ func (state *majorFakeState) run(ctx context.Context, provErr error) bool {
 }
 
 func TestMajorCompactionCompressFailureLeavesDigestsUntouched(t *testing.T) {
+	t.Parallel()
 	events, execs := runMajorWithFake(t, errors.New("provider: status 429"))
 	if len(execs) != 0 {
 		t.Fatalf("failed major wrote to the store: execs=%v events=%v; stale digest must stay active so the next round retries", execs, events)
@@ -242,6 +263,7 @@ func TestMajorCompactionCompressFailureLeavesDigestsUntouched(t *testing.T) {
 }
 
 func TestMajorCompactionReplacesDigestsAtomicallyAfterCompress(t *testing.T) {
+	t.Parallel()
 	events, execs := runMajorWithFake(t, nil)
 
 	compressAt, beginAt := -1, -1
@@ -294,6 +316,7 @@ func TestMajorCompactionReplacesDigestsAtomicallyAfterCompress(t *testing.T) {
 // Independent batches can commit on either side of a failure. A stale digest
 // overlapping both replacements must stay active until both are ready.
 func TestMajorCompactionBatches(t *testing.T) {
+	t.Parallel()
 	const commit = "begin exec:delete-covers exec:supersede insert-digest exec:insert-covers exec:insert-covers commit"
 	const missing = `{"signature":"old","generation":3}`
 	const stale = `{"signature":"old","generation":3,"member_ids":{"facts":[11,13],"intents":[10]}}`
@@ -338,6 +361,7 @@ func TestMajorCompactionBatches(t *testing.T) {
 }
 
 func TestMajorCompactionCancellation(t *testing.T) {
+	t.Parallel()
 	for _, when := range []string{"before", "after compression", "during begin"} {
 		t.Run(when, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -368,6 +392,7 @@ func TestMajorCompactionCancellation(t *testing.T) {
 }
 
 func TestCompactorPendingRetriesOffThreshold(t *testing.T) {
+	t.Parallel()
 	c := NewCompactor(nil, "")
 	check := func(want bool) {
 		t.Helper()
@@ -540,15 +565,17 @@ func TestMajorCompactionRevivalDuringBatch(t *testing.T) {
 	}
 
 	state.calls = 0
+	var setOpenErr error
 	state.onComplete = func() {
 		if state.calls == 2 {
-			if err := s.SetNodeState(ids[0], "open"); err != nil {
-				t.Fatal(err)
-			}
+			setOpenErr = s.SetNodeState(ids[0], "open")
 		}
 	}
 	if c.major(t.Context(), s) || state.calls != 2 {
 		t.Fatalf("expected stale batch to be rejected after two calls, got %d", state.calls)
+	}
+	if setOpenErr != nil {
+		t.Fatal(setOpenErr)
 	}
 	covered, err := s.CoveredMembers()
 	if err != nil || !maps.Equal(covered, before) {
@@ -567,14 +594,16 @@ func TestMajorCompactionChangedWhilePreparing(t *testing.T) {
 	s := guardTaskStore(t)
 	ids := addColdChain(t, s, 2, 1)
 	advanceColdRounds(t, s, 7)
+	var updateErr error
 	state := &majorFakeState{onComplete: func() {
-		if err := s.UpdateNodePayload(ids[1], json.RawMessage(`{"summary":"updated"}`)); err != nil {
-			t.Fatal(err)
-		}
+		updateErr = s.UpdateNodePayload(ids[1], json.RawMessage(`{"summary":"updated"}`))
 	}}
 	c := NewCompactor(majorFakeProvider{state: state}, "test")
 	if c.major(t.Context(), s) {
 		t.Fatal("committed a stale summary")
+	}
+	if updateErr != nil {
+		t.Fatal(updateErr)
 	}
 	if covered, err := s.CoveredMembers(); err != nil || len(covered) != 0 {
 		t.Fatalf("unexpected stale coverage: %v, %v", covered, err)

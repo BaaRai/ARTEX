@@ -25,6 +25,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -61,6 +62,10 @@ const (
 	// limitation.
 	allowReadFlag  = "--allow-read="
 	allowWriteFlag = "--allow-write="
+	// execIDFlag tags one supervised execution so --kill-exec can stop that
+	// command's process tree without affecting sibling commands in the worker.
+	execIDFlag   = "--exec-id="
+	killExecFlag = "--kill-exec"
 	// landlockOff runs the command without the policy and without a warning. It
 	// is also what an invocation without the flag does, so a wrapper shipped in
 	// an administrator's MCP image keeps the behaviour it was built with.
@@ -92,6 +97,18 @@ func run() int {
 		}
 		return 0
 	}
+	if len(os.Args) == 3 && os.Args[1] == killExecFlag {
+		execID := strings.TrimSpace(os.Args[2])
+		if !validExecID(execID) {
+			fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --kill-exec <exec_id>")
+			return 2
+		}
+		if err := killExec("/proc", execID, os.Geteuid()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "--lockdown=") {
 		mode, grants, argv, err := parseLockdownArgs(os.Args[1:])
 		if err != nil {
@@ -104,7 +121,7 @@ func run() int {
 	mode, grants, timeoutMS, argv, err := parseExecArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
-		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... <timeout_ms> -- <argv...>")
+		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... [--exec-id=<hex>] <timeout_ms> -- <argv...>")
 		return 2
 	}
 
@@ -127,6 +144,14 @@ func run() int {
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
+	// Listen before Start. Until then a SIGTERM has its default action, and one
+	// that arrives while the command starts would end this process alone and
+	// leave the command running. It now waits here for the select below: Start
+	// returns once the command's process group exists.
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sigCh)
+
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return exitNotFound
@@ -135,10 +160,6 @@ func run() int {
 
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
-
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sigCh)
 
 	timer := time.NewTimer(time.Duration(timeoutMS) * time.Millisecond)
 	defer timer.Stop()
@@ -318,14 +339,434 @@ func findProcessesByUID(procDir string, targetUID, excludePID int) ([]int, error
 	return out, nil
 }
 
+func validExecID(id string) bool {
+	if len(id) < 16 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+type procInfo struct {
+	pid       int
+	ppid      int
+	pgid      int
+	startTime string
+	cmdline   []string
+}
+
+// parseProcStat extracts the process group ID (field 5) and immutable process
+// start time in clock ticks (field 22) from /proc/<pid>/stat. Splitting after
+// the last ')' safely handles executable names containing spaces or parens.
+func parseProcStat(raw []byte) (pgid int, startTime string, ok bool) {
+	idx := bytes.LastIndexByte(raw, ')')
+	if idx < 0 || idx+1 >= len(raw) {
+		return 0, "", false
+	}
+	fields := strings.Fields(string(raw[idx+1:]))
+	if len(fields) <= 19 {
+		return 0, "", false
+	}
+	pgrp, err := strconv.Atoi(fields[2])
+	if err != nil {
+		return 0, "", false
+	}
+	st := fields[19]
+	if st == "" {
+		return 0, "", false
+	}
+	for i := 0; i < len(st); i++ {
+		if st[i] < '0' || st[i] > '9' {
+			return 0, "", false
+		}
+	}
+	return pgrp, st, true
+}
+
+func scanProcTable(procDir string, targetUID, excludePID int) ([]procInfo, error) {
+	entries, err := os.ReadDir(procDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []procInfo
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 1 || pid == excludePID {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "status"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var state string
+		var ppid int
+		var uids []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			if value, ok := strings.CutPrefix(line, "State:"); ok {
+				state = strings.TrimSpace(value)
+			}
+			if value, ok := strings.CutPrefix(line, "PPid:"); ok {
+				ppid, _ = strconv.Atoi(strings.TrimSpace(value))
+			}
+			if value, ok := strings.CutPrefix(line, "Uid:"); ok {
+				uids = strings.Fields(value)
+			}
+		}
+		if state == "" || len(uids) != 4 || state[0] == 'Z' || state[0] == 'X' {
+			continue
+		}
+		matched := false
+		for _, value := range uids {
+			uid, err := strconv.ParseUint(value, 10, 32)
+			if err != nil {
+				continue
+			}
+			if uid == uint64(targetUID) {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		var pgid int
+		var startTime string
+		statRaw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "stat"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err == nil {
+			if parsedPGID, parsedStart, ok := parseProcStat(statRaw); ok {
+				pgid = parsedPGID
+				startTime = parsedStart
+			}
+		}
+		cmdRaw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "cmdline"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		var cmdline []string
+		if len(cmdRaw) > 0 {
+			parts := bytes.Split(bytes.TrimRight(cmdRaw, "\x00"), []byte{0})
+			cmdline = make([]string, 0, len(parts))
+			for _, part := range parts {
+				cmdline = append(cmdline, string(part))
+			}
+		}
+		out = append(out, procInfo{
+			pid:       pid,
+			ppid:      ppid,
+			pgid:      pgid,
+			startTime: startTime,
+			cmdline:   cmdline,
+		})
+	}
+	return out, nil
+}
+
+func execIDFromCmdline(cmdline []string) (string, bool) {
+	if len(cmdline) < 2 {
+		return "", false
+	}
+	for _, arg := range cmdline[1:] {
+		if arg == "--" {
+			return "", false
+		}
+		if id, ok := strings.CutPrefix(arg, execIDFlag); ok && validExecID(id) {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+func hasExecIDFlag(cmdline []string, execID string) bool {
+	if len(cmdline) < 2 {
+		return false
+	}
+	want := execIDFlag + execID
+	for _, arg := range cmdline[1:] {
+		if arg == "--" {
+			return false
+		}
+		if arg == want {
+			return true
+		}
+	}
+	return false
+}
+
+func findExecTargets(procs []procInfo, execID string) (wrappers []int, descendants []int) {
+	children := make(map[int][]int, len(procs))
+	seen := make(map[int]bool)
+	for _, p := range procs {
+		children[p.ppid] = append(children[p.ppid], p.pid)
+		if hasExecIDFlag(p.cmdline, execID) {
+			wrappers = append(wrappers, p.pid)
+			seen[p.pid] = true
+		}
+	}
+	queue := append([]int(nil), wrappers...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, child := range children[cur] {
+			if !seen[child] {
+				seen[child] = true
+				descendants = append(descendants, child)
+				queue = append(queue, child)
+			}
+		}
+	}
+	return wrappers, descendants
+}
+
+type procKey struct {
+	pid       int
+	startTime string
+}
+
+// collectTrackedExecTargets discovers live wrapper and descendant PIDs for
+// execID, retaining previously discovered descendants (keyed by pid+startTime)
+// and their process groups across scans so processes that survive parent or
+// wrapper exit and get reparented to PID 1 are still tracked and terminated,
+// while sibling exec trees remain isolated.
+func collectTrackedExecTargets(
+	procs []procInfo,
+	execID string,
+	selfPGID int,
+	tracked map[procKey]bool,
+	wrapperPGIDs map[int]bool,
+	seenPGIDs map[int]bool,
+) (wrappers []int, descendants []int) {
+	byPID := make(map[int]procInfo, len(procs))
+	children := make(map[int][]int, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+		children[p.ppid] = append(children[p.ppid], p.pid)
+	}
+
+	// Step 1: Determine target ancestry first (target wrappers, previously
+	// tracked descendants by pid+startTime, and their transitive children) so
+	// a descendant that carries another --exec-id argument cannot be treated
+	// as a sibling execution root or strip its own tracked process group.
+	seenWrapper := make(map[int]bool)
+	targetTree := make(map[int]bool)
+	var targetQueue []int
+
+	for _, p := range procs {
+		if hasExecIDFlag(p.cmdline, execID) {
+			wrappers = append(wrappers, p.pid)
+			seenWrapper[p.pid] = true
+			targetTree[p.pid] = true
+			if p.pgid > 1 {
+				wrapperPGIDs[p.pgid] = true
+			}
+			targetQueue = append(targetQueue, p.pid)
+		}
+	}
+	for _, p := range procs {
+		if targetTree[p.pid] {
+			continue
+		}
+		if tracked[procKey{pid: p.pid, startTime: p.startTime}] {
+			targetTree[p.pid] = true
+			targetQueue = append(targetQueue, p.pid)
+		}
+	}
+	for len(targetQueue) > 0 {
+		cur := targetQueue[0]
+		targetQueue = targetQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] {
+				targetTree[child] = true
+				targetQueue = append(targetQueue, child)
+			}
+		}
+	}
+
+	// Step 2: Build the set of PIDs and PGIDs belonging to true sibling
+	// --exec-id trees outside the target ancestry so PGID matching and
+	// signaling cannot spill into sibling supervised commands.
+	otherTree := make(map[int]bool)
+	var otherQueue []int
+	for _, p := range procs {
+		if targetTree[p.pid] {
+			continue
+		}
+		if id, ok := execIDFromCmdline(p.cmdline); ok && id != execID {
+			otherTree[p.pid] = true
+			otherQueue = append(otherQueue, p.pid)
+		}
+	}
+	for len(otherQueue) > 0 {
+		cur := otherQueue[0]
+		otherQueue = otherQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] && !otherTree[child] {
+				otherTree[child] = true
+				otherQueue = append(otherQueue, child)
+			}
+		}
+	}
+	otherPGIDs := make(map[int]bool)
+	for pid := range otherTree {
+		if p, ok := byPID[pid]; ok && p.pgid > 1 {
+			otherPGIDs[p.pgid] = true
+			delete(seenPGIDs, p.pgid)
+		}
+	}
+
+	// Step 3: Re-attach any remaining live processes in tracked process groups
+	// (outside true sibling trees) and walk their descendants.
+	var pgidQueue []int
+	for _, p := range procs {
+		if targetTree[p.pid] || otherTree[p.pid] {
+			continue
+		}
+		if p.pgid > 1 && seenPGIDs[p.pgid] && !wrapperPGIDs[p.pgid] {
+			targetTree[p.pid] = true
+			pgidQueue = append(pgidQueue, p.pid)
+		}
+	}
+	for len(pgidQueue) > 0 {
+		cur := pgidQueue[0]
+		pgidQueue = pgidQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] && !otherTree[child] {
+				targetTree[child] = true
+				pgidQueue = append(pgidQueue, child)
+			}
+		}
+	}
+
+	for _, p := range procs {
+		if !targetTree[p.pid] || seenWrapper[p.pid] {
+			continue
+		}
+		descendants = append(descendants, p.pid)
+		tracked[procKey{pid: p.pid, startTime: p.startTime}] = true
+		if p.pgid > 1 && p.pgid != selfPGID && !wrapperPGIDs[p.pgid] && !otherPGIDs[p.pgid] {
+			seenPGIDs[p.pgid] = true
+		}
+	}
+	return wrappers, descendants
+}
+
+// killExec terminates only the supervised command matching --exec-id=<execID>
+// owned by targetUID, leaving sibling commands and the container alive.
+func killExec(procDir, execID string, targetUID int) error {
+	self := os.Getpid()
+	selfPGID := syscall.Getpgrp()
+
+	tracked := map[procKey]bool{}
+	wrapperPGIDs := map[int]bool{}
+	seenPGIDs := map[int]bool{}
+
+	scanTargets := func() ([]int, []int, error) {
+		procs, err := scanProcTable(procDir, targetUID, self)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Fill missing PGIDs from syscall.Getpgid as fallback when /proc/<pid>/stat
+		// was unavailable so wrapper, target, and sibling PGIDs stay consistent.
+		for i := range procs {
+			if procs[i].pgid <= 0 {
+				if pgid, err := syscall.Getpgid(procs[i].pid); err == nil && pgid > 1 {
+					procs[i].pgid = pgid
+				}
+			}
+		}
+		w, d := collectTrackedExecTargets(procs, execID, selfPGID, tracked, wrapperPGIDs, seenPGIDs)
+		return w, d, nil
+	}
+
+	signalAll := func(ws, ds []int, sig syscall.Signal, signalWrappers bool) {
+		for pgid := range seenPGIDs {
+			_ = syscall.Kill(-pgid, sig)
+		}
+		for _, d := range ds {
+			_ = syscall.Kill(d, sig)
+		}
+		if signalWrappers {
+			for _, w := range ws {
+				_ = syscall.Kill(w, sig)
+			}
+		}
+	}
+
+	wrappers, descendants, err := scanTargets()
+	if err != nil {
+		return err
+	}
+	if len(wrappers) == 0 && len(descendants) == 0 {
+		return nil
+	}
+
+	signalAll(wrappers, descendants, syscall.SIGTERM, true)
+
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		w, d, err := scanTargets()
+		if err != nil {
+			return err
+		}
+		if len(w) == 0 && len(d) == 0 {
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Escalate to SIGKILL on descendants and tracked process groups first so
+	// wrappers can exit cleanly with 143 once their children are gone; escalate
+	// wrappers to SIGKILL in later rounds if they do not exit.
+	for round := 0; round < 20; round++ {
+		w, d, err := scanTargets()
+		if err != nil {
+			return err
+		}
+		if len(w) == 0 && len(d) == 0 {
+			return nil
+		}
+		signalAll(w, d, syscall.SIGKILL, round >= 10)
+		if round < 10 {
+			for _, wpid := range w {
+				_ = syscall.Kill(wpid, syscall.SIGTERM)
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	w, d, err := scanTargets()
+	if err != nil {
+		return err
+	}
+	if len(w) > 0 || len(d) > 0 {
+		return fmt.Errorf("kill-exec %s: surviving wrappers=%v descendants=%v", execID, w, d)
+	}
+	return nil
+}
+
 // parseExecArgs parses the supervising invocation: the policy flag, the allow
-// flags, the timeout and the argv after "--". A missing or invalid timeout keeps
-// the historical default rather than failing the command. Without the policy
-// flag the wrapper keeps the pre-Landlock behaviour, so an older caller (an
-// administrator's MCP image, a hand-run wrapper) still works.
+// flags, optional --exec-id, the timeout and the argv after "--". A missing or
+// invalid timeout keeps the historical default rather than failing the command.
+// Without the policy flag the wrapper keeps the pre-Landlock behaviour, so an
+// older caller (an administrator's MCP image, a hand-run wrapper) still works.
 func parseExecArgs(args []string) (mode string, grants []landlock.Rule, timeoutMS int, argv []string, err error) {
 	mode = landlockOff
-	mode, grants, args, err = parseLeadingFlags(args)
+	mode, grants, _, args, err = parseLeadingFlags(args)
 	if err != nil {
 		return "", nil, 0, nil, err
 	}
@@ -339,10 +780,10 @@ func parseExecArgs(args []string) (mode string, grants []landlock.Rule, timeoutM
 	return mode, grants, timeoutMS, args[2:], nil
 }
 
-// parseLeadingFlags consumes the policy and allow flags that precede the
-// timeout. A grant is validated here so an invalid one never reaches the
+// parseLeadingFlags consumes the policy, allow, and exec-id flags that precede
+// the timeout. A grant is validated here so an invalid one never reaches the
 // lockdown stage.
-func parseLeadingFlags(args []string) (mode string, grants []landlock.Rule, rest []string, err error) {
+func parseLeadingFlags(args []string) (mode string, grants []landlock.Rule, execID string, rest []string, err error) {
 	mode = landlockOff
 	for len(args) > 0 {
 		arg := args[0]
@@ -350,26 +791,32 @@ func parseLeadingFlags(args []string) (mode string, grants []landlock.Rule, rest
 		case strings.HasPrefix(arg, landlockFlag):
 			mode = strings.TrimSpace(strings.TrimPrefix(arg, landlockFlag))
 			if mode != landlockEnforce && mode != landlockRequired && mode != landlockOff {
-				return "", nil, nil, fmt.Errorf("invalid %s%s (want %s, %s or %s)", landlockFlag, mode, landlockEnforce, landlockRequired, landlockOff)
+				return "", nil, "", nil, fmt.Errorf("invalid %s%s (want %s, %s or %s)", landlockFlag, mode, landlockEnforce, landlockRequired, landlockOff)
 			}
 		case strings.HasPrefix(arg, allowReadFlag):
 			grant, err := grantRule(strings.TrimPrefix(arg, allowReadFlag), landlock.Read)
 			if err != nil {
-				return "", nil, nil, err
+				return "", nil, "", nil, err
 			}
 			grants = append(grants, grant)
 		case strings.HasPrefix(arg, allowWriteFlag):
 			grant, err := grantRule(strings.TrimPrefix(arg, allowWriteFlag), landlock.Write)
 			if err != nil {
-				return "", nil, nil, err
+				return "", nil, "", nil, err
 			}
 			grants = append(grants, grant)
+		case strings.HasPrefix(arg, execIDFlag):
+			id := strings.TrimSpace(strings.TrimPrefix(arg, execIDFlag))
+			if !validExecID(id) {
+				return "", nil, "", nil, fmt.Errorf("invalid %s (want 16 to 64 lowercase hex characters)", execIDFlag)
+			}
+			execID = id
 		default:
-			return mode, grants, args, nil
+			return mode, grants, execID, args, nil
 		}
 		args = args[1:]
 	}
-	return mode, grants, args, nil
+	return mode, grants, execID, args, nil
 }
 
 func grantRule(p string, access landlock.Access) (landlock.Rule, error) {
@@ -400,9 +847,12 @@ func parseLockdownArgs(args []string) (mode string, grants []landlock.Rule, argv
 		return "", nil, nil, errors.New("expected --lockdown=<enforce|required>")
 	}
 	mode = strings.TrimPrefix(args[0], "--lockdown=")
-	_, grants, rest, err := parseLeadingFlags(append([]string{}, args[1:]...))
+	_, grants, execID, rest, err := parseLeadingFlags(append([]string{}, args[1:]...))
 	if err != nil {
 		return "", nil, nil, err
+	}
+	if execID != "" {
+		return "", nil, nil, errors.New("unexpected --exec-id in lockdown stage")
 	}
 	if len(rest) < 2 || rest[0] != "--" {
 		return "", nil, nil, errors.New("expected -- <argv...>")

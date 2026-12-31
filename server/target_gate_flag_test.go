@@ -35,7 +35,7 @@ func newGateServer(t *testing.T) *gateServer {
 	return newGateServerWithProxy(t, "")
 }
 
-func newGateServerWithProxy(t *testing.T, proxyAddr string) *gateServer {
+func newGateServerWithProxy(t *testing.T, proxyAddr string, opts ...Option) *gateServer {
 	t.Helper()
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), proxyAddr)
@@ -45,7 +45,7 @@ func newGateServerWithProxy(t *testing.T, proxyAddr string) *gateServer {
 	t.Cleanup(func() { _ = m.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir(), opts...)
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
@@ -742,7 +742,7 @@ func TestClaimLostEndsGateWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancelCause(intercept.WithTaskContext(context.Background(), task.ID, "work#1", nil))
 	defer cancel(nil)
-	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", intent, token, cancel)
+	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", intent, token, time.Now(), cancel)
 	defer stop()
 
 	scope := task.targetScope(time.Minute)

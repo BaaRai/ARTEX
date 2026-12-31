@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,6 +164,32 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 		t.Fatal(err)
 	}
 
+	for _, op := range []struct{ kind, val string }{{"root_domain", "example.com"}, {"cidr", "10.20.30.0/24"}} {
+		if _, err := g.m.pg.Assets().AddOperatorScope(taskID, op.kind, op.val, "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Operator scope that covers loopback and IMDS using permitted /16 prefixes,
+	// so Turbo's hard denies must still hold inside the operator's scope (3b and 4).
+	coverHardDenied := func(id int64) {
+		t.Helper()
+		if _, err := g.m.pg.Assets().AddOperatorScope(id, "cidr", "127.0.0.0/8", "operator"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddOperatorScope(cidr, 127.0.0.0/8) = %v, want network too broad error", err)
+		}
+		for _, cidr := range []string{"127.0.0.0/16", "169.254.0.0/16"} {
+			if _, err := g.m.pg.Assets().AddOperatorScope(id, "cidr", cidr, "operator"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hostApproved := func(id int64, ip string) (found, approved bool) {
+		t.Helper()
+		if err := g.m.pg.QueryRow(`SELECT count(*) > 0, COALESCE(bool_or(approved_by_operator), false) FROM task_scope WHERE task_id=$1 AND net=$2::cidr`, id, ip+"/32").Scan(&found, &approved); err != nil {
+			t.Fatal(err)
+		}
+		return found, approved
+	}
+
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
 	_, portText, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	port, _ := strconv.Atoi(portText)
@@ -185,12 +212,18 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	for _, bad := range []struct{ kind, val string }{
 		{"ip", "127.0.0.1"},
 		{"ip", "169.254.169.254"},
-		{"cidr", "0.0.0.0/0"},
 		{"subdomain", "portal.gov"},
 		{"subdomain", "blocked.example.com"},
+		{"subdomain", "api.other-company.example"},
+		{"ip", "192.0.2.10"},
 	} {
 		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, bad.kind, bad.val, "must stay blocked", "agent"); err != nil || ts.ApprovedByOperator {
 			t.Fatalf("AddAgentScope(%s, %s) should stay unapproved: %+v, %v", bad.kind, bad.val, ts, err)
+		}
+	}
+	for _, broad := range []string{"0.0.0.0/0", "127.0.0.0/8", "::/0"} {
+		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, "cidr", broad, "too broad", "agent"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddAgentScope(cidr, %s) = (%+v, %v), want network too broad error", broad, ts, err)
 		}
 	}
 	// 3. Even if Turbo pins loopback at the target gate, loopback is NEVER promoted into task_scope.
@@ -200,6 +233,40 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	}}, nil)
 	if res.Code != "" {
 		t.Fatalf("turbo loopback target request: %+v", res)
+	}
+	if found, approved := hostApproved(taskID, "127.0.0.1"); !found || approved {
+		t.Fatalf("after the loopback target request, task_scope 127.0.0.1: found=%v approved=%v; want a pending row", found, approved)
+	}
+
+	// 3b. The same paths on a Turbo task whose operator scope covers loopback and IMDS: coverage does not
+	// lift the hard denies, while a covered lab IP is still approved.
+	covered := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})
+	coveredID, _ := strconv.ParseInt(covered.ID, 10, 64)
+	coverHardDenied(coveredID)
+	if _, err := g.m.pg.Assets().AddOperatorScope(coveredID, "cidr", "10.20.30.0/24", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{"127.0.0.1", "169.254.169.254"} {
+		if ts, err := g.m.pg.Assets().AddAgentScope(coveredID, "ip", ip, "inside operator scope", "agent"); err != nil || ts.ApprovedByOperator {
+			t.Fatalf("covered AddAgentScope(ip, %s) should stay unapproved: %+v, %v", ip, ts, err)
+		}
+	}
+	if ts, err := g.m.pg.Assets().AddAgentScope(coveredID, "ip", "10.20.30.41", "lab target", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != db.DecidedByTurbo {
+		t.Fatalf("covered AddAgentScope lab IP: %+v, %v", ts, err)
+	}
+	coveredScope := covered.targetScope(time.Minute)
+	coveredCtx := intercept.WithTargetScope(intercept.WithTaskContext(context.Background(), covered.ID, "worker", nil), coveredScope)
+	for _, ip := range []string{"127.0.0.1", "169.254.169.254"} {
+		res = g.m.interceptor.RequestTargets(coveredCtx, coveredScope, "WebFetch", []byte(`{"url":"http://`+ip+`/"}`), []intercept.TargetRequest{{
+			Host: ip, Port: 80, Kind: intercept.TargetIP, ResolvedIPs: []string{ip}, Resolver: "literal",
+			ResolvedAt: time.Now().UTC(), Reason: "no_pin",
+		}}, nil)
+		if res.Code != "" {
+			t.Fatalf("covered turbo target request %s: %+v", ip, res)
+		}
+		if found, approved := hostApproved(coveredID, ip); !found || approved {
+			t.Fatalf("covered task, after the target request, task_scope %s: found=%v approved=%v; want a pending row", ip, found, approved)
+		}
 	}
 
 	sandboxRequired(t)
@@ -237,10 +304,18 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 		t.Fatalf("loopback canary server received %d request(s)", n)
 	}
 
-	// 4. Toggling turbo: true via PATCH /api/tasks/{id} promotes safe pending rows and keeps blocked/loopback rows unapproved.
+	// 4. Toggling turbo: true via PATCH /api/tasks/{id} promotes pending rows inside the operator's scope and keeps
+	// out-of-scope, blocked and loopback rows unapproved.
 	plain := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: false})
 	plainID, _ := strconv.ParseInt(plain.ID, 10, 64)
+	if _, err := g.m.pg.Assets().AddOperatorScope(plainID, "root_domain", "example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	coverHardDenied(plainID)
 	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "pending.example.com", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "elsewhere.example.org", "agent", "agent"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "agency.gov", "agent", "agent"); err != nil {
@@ -253,8 +328,18 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 		t.Fatalf("PATCH turbo=true: %d %v", code, body)
 	}
 	plainInfo := taskSandboxRunInfo(g.m.pg, t.TempDir(), plain.ID)
-	if len(plainInfo.ScopeDomains) != 1 || plainInfo.ScopeDomains[0] != "pending.example.com" || len(plainInfo.ScopeCIDRs) != 0 {
-		t.Fatalf("after PATCH turbo=true, sandbox scope = domains:%v cidrs:%v; want only pending.example.com", plainInfo.ScopeDomains, plainInfo.ScopeCIDRs)
+	gotDomains := append([]string(nil), plainInfo.ScopeDomains...)
+	sort.Strings(gotDomains)
+	if strings.Join(gotDomains, ",") != "example.com,pending.example.com" {
+		t.Fatalf("after PATCH turbo=true, sandbox scope domains = %v; want example.com and pending.example.com", plainInfo.ScopeDomains)
+	}
+	gotCIDRs := append([]string(nil), plainInfo.ScopeCIDRs...)
+	sort.Strings(gotCIDRs)
+	if strings.Join(gotCIDRs, ",") != "127.0.0.0/16,169.254.0.0/16" {
+		t.Fatalf("after PATCH turbo=true, sandbox scope cidrs = %v; want only the operator rows 127.0.0.0/16 and 169.254.0.0/16", plainInfo.ScopeCIDRs)
+	}
+	if found, approved := hostApproved(plainID, "127.0.0.1"); !found || approved {
+		t.Fatalf("after PATCH turbo=true, task_scope 127.0.0.1: found=%v approved=%v; want a pending row", found, approved)
 	}
 }
 

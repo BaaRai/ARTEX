@@ -27,6 +27,7 @@ type fakeScopeRow struct {
 	netStr             string
 	value              string
 	companyID          int64
+	port               int64
 	expanded           bool
 	approvedByOperator bool
 }
@@ -72,6 +73,10 @@ func (c *fakeScopeConn) QueryContext(_ context.Context, query string, args []dri
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
 
+	if strings.HasPrefix(query, "SELECT EXISTS (") && strings.Contains(query, "FROM task_path_scope ") {
+		// This fixture has network approvals only. EXISTS always returns one row.
+		return &fakeScopeRows{cols: []string{"exists"}, data: [][]driver.Value{{false}}}, nil
+	}
 	if strings.Contains(query, "FROM task_scope ") {
 		var tid int64
 		if len(args) > 0 {
@@ -88,11 +93,12 @@ func (c *fakeScopeConn) QueryContext(_ context.Context, query string, args []dri
 					r.netStr,
 					r.value,
 					r.companyID,
+					r.port,
 				})
 			}
 		}
 		return &fakeScopeRows{
-			cols: []string{"kind", "domain", "net", "value", "company_id"},
+			cols: []string{"kind", "domain", "net", "value", "company_id", "port"},
 			data: out,
 		}, nil
 	}

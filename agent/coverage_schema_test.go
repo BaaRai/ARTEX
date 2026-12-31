@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecordCoveragePublishedContract(t *testing.T) {
+	t.Parallel()
 	base := NewToolSet(nil, "worker").recordCoverage()
 	// An existing installation can still have the old schema in its tools row.
 	stored := map[string]any{"type": "object", "properties": map[string]any{
@@ -42,6 +43,16 @@ func TestRecordCoveragePublishedContract(t *testing.T) {
 			p, _ := props[field].(map[string]any)
 			if p["maxLength"] != limit {
 				t.Errorf("%s maxLength = %v, want %d", field, p["maxLength"], limit)
+			}
+		}
+		for field, want := range map[string]string{"surface": "max 200 characters", "reason": "max 500 characters"} {
+			p, _ := props[field].(map[string]any)
+			desc, _ := p["description"].(string)
+			if strings.HasPrefix(desc, "Operator ") {
+				continue
+			}
+			if !strings.Contains(desc, want) {
+				t.Errorf("%s description should advertise %q: %q", field, want, desc)
 			}
 		}
 		artifact, _ := props["discovery_artifact"].(map[string]any)
@@ -119,6 +130,7 @@ func TestRecordCoverageContractWritesDiscovery(t *testing.T) {
 }
 
 func TestRecordCoverageSchemaRejectsKnownBadArguments(t *testing.T) {
+	t.Parallel()
 	schema := NewToolSet(nil, "").recordCoverage().InputSchema()
 	// The SDK reads required as []any, as received over JSON. It checks shape;
 	// numeric and length limits remain enforced by the handler above.
