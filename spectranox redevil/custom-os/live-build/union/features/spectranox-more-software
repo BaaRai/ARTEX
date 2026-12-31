@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Remembers which programs you added, and puts them in again at every start of the live system.
+
+The list and the downloaded packages are kept in one folder. When that folder is on your encrypted storage
+(spectranox-storage), they are there again after a restart and are installed without the internet."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+KEEP = "/var/lib/spectranox-software"
+LIST = KEEP + "/list"
+CACHE = KEEP + "/packages"
+VALID = re.compile(r"^[a-z0-9][a-z0-9+.-]{1,99}$")
+
+
+def remembered():
+    try:
+        with open(LIST, encoding="utf-8") as fh:
+            return sorted({w.strip() for w in fh if VALID.match(w.strip())})
+    except OSError:
+        return []
+
+
+def remember(names):
+    os.makedirs(CACHE + "/partial", mode=0o755, exist_ok=True)
+    with open(LIST + ".new", "w", encoding="utf-8") as fh:
+        fh.write("".join(n + "\n" for n in sorted(names)))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(LIST + ".new", LIST)
+
+
+def installed(name):
+    return run(["dpkg-query", "-W", "-f", "${db:Status-Status}", name], 20).stdout == "installed"
+
+
+def outlives_restart():
+    """True: kept. False: gone after a restart (a live system without storage)."""
+    if "boot=live" not in boot_options():
+        return True
+    kinds = run(["findmnt", "-n", "-o", "FSTYPE,OPTIONS", "-T", KEEP if os.path.isdir(KEEP) else "/var/lib"], 10).stdout
+    if kinds.startswith("overlay"):
+        upper = re.search(r"upperdir=([^,\s]+)", kinds)
+        # "/run/live/persistence/..." is the storage; "/run/live/overlay/rw" is the memory.
+        return bool(upper and "/persistence/" in upper.group(1))
+    return bool(kinds) and not kinds.startswith("tmpfs")
+
+
+def apt(words, note, start=5):
+    """apt-get, with its progress shown as a percentage. (worked, all it said)"""
+    cmd = ["apt-get", "-y", "-q", "-o", f"Dir::Cache::archives={CACHE}/", "-o", "APT::Keep-Downloaded-Packages=true",
+           "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confold", "-o", "APT::Status-Fd=1"] + words
+    said = []
+    progress(start, note)
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                errors="replace", env=dict(os.environ, DEBIAN_FRONTEND="noninteractive", LC_ALL="C.UTF-8"))
+    except OSError as exc:
+        return False, str(exc)
+    for row in proc.stdout:
+        said.append(row)
+        hit = re.match(r"(dl|pm)status:[^:]*:([0-9.]+):", row)
+        if hit:
+            pct = float(hit.group(2))
+            progress(start + (pct * 0.4 if hit.group(1) == "dl" else 40 + pct * 0.5),
+                     "downloading" if hit.group(1) == "dl" else "installing")
+    return proc.wait() == 0, "".join(said[-60:])
+
+
+def check_names(names):
+    for name in names:
+        if not VALID.match(name):
+            raise Stop(f'"{name}" is not the name of a program package.')
+
+
+def add(names):
+    need_root("add " + " ".join(names))
+    check_names(names)
+    os.makedirs(CACHE + "/partial", mode=0o755, exist_ok=True)
+    if not all(run(["apt-cache", "show", "--no-all-versions", n], 60).stdout for n in names):
+        apt(["update"], "looking up what is available", 1)
+        missing = [n for n in names if not run(["apt-cache", "show", "--no-all-versions", n], 60).stdout]
+        if missing:
+            raise Stop("These programs were not found, so nothing was installed: " + ", ".join(missing))
+    plan = run(["apt-get", "-s", "install"] + names, 120)
+    gone = re.findall(r"^Remv (\S+)", plan.stdout, re.M)
+    if gone:
+        raise Stop("Nothing was installed, because these programs would have to be removed for it: "
+                   + ", ".join(gone[:12]) + (" and more" if len(gone) > 12 else ""), plan.stdout)
+    worked, said = apt(["install", "--no-remove"] + names, "getting the programs")
+    if not worked:
+        raise Stop("The programs could not be installed. Check the internet connection and the free room, "
+                   "then try again.", said)
+    remember(set(remembered()) | set(names))
+    progress(100, "done")
+    say("Installed and remembered: " + ", ".join(names))
+    if not outlives_restart():
+        say("This live system forgets everything at the next restart, this list too. "
+            'To keep it, make an encrypted storage: type "sudo spectranox-storage create".')
+    return 0
+
+
+def forget(names):
+    need_root("forget " + " ".join(names))
+    have_now = set(remembered())
+    unknown = [n for n in names if n not in have_now]
+    if unknown:
+        raise Stop("Not on the list: " + ", ".join(unknown))
+    remember(have_now - set(names))
+    say("Not remembered any more: " + ", ".join(names) + ". The programs themselves stay until the next restart of a "
+        'live system. On an installed system, "sudo apt remove" takes them away.')
+    return 0
+
+
+def apply():
+    need_root("apply")
+    names = [n for n in remembered() if not installed(n)]
+    if not names:
+        say("Every remembered program is there.")
+        return 0
+    worked, said = apt(["install", "--no-remove", "--no-download"] + names, "putting your programs in again")
+    if not worked:
+        apt(["update"], "looking up what is available", 10)
+        worked, said = apt(["install", "--no-remove"] + names, "getting your programs", 20)
+    if not worked:
+        # One program that is no longer available must not keep the others away.
+        failed = []
+        for number, name in enumerate(names):
+            good, said = apt(["install", "--no-remove", name], f"installing {name}", 100 * number // len(names))
+            if not good:
+                failed.append(name)
+                keep_detail("not_installed", f"{name}: {said}")
+        if failed:
+            raise Stop("These remembered programs could not be installed. Check the internet connection, then type "
+                       f'"sudo {NAME} apply": ' + ", ".join(failed))
+    progress(100, "done")
+    say("Installed again: " + ", ".join(names))
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Add programs and have them again after every restart.")
+    p.add_argument("action", choices=["list", "add", "forget", "apply"], nargs="?", default="list",
+                   help="add: install and remember; forget: take off the list; apply: install what is missing "
+                        "(the system does this at every start)")
+    p.add_argument("names", nargs="*")
+    a = p.parse_args()
+    if a.action in ("add", "forget"):
+        if not a.names:
+            raise Stop(f'Say which program, for example "sudo {NAME} {a.action} gimp".')
+        return add(a.names) if a.action == "add" else forget(a.names)
+    if a.action == "apply":
+        return apply()
+    names = remembered()
+    say("No programs are remembered yet." if not names else "Remembered programs:")
+    for name in names:
+        say(f"  {name}" + ("" if installed(name) else "   (not installed right now)"))
+    say("They are kept after a restart." if outlives_restart() else
+        "This live system forgets this list at the next restart, because it has no storage.")
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

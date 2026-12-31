@@ -1,0 +1,6 @@
+[Unit]
+Description=Spectranox: tell about a failing start stick and similar
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/spectranox-health --notify

@@ -1,0 +1,1514 @@
+0trace	HOME	https://lcamtuf.coredump.cx
+0trace	traceroute tool that can run within an existing TCP connection
+7zip	7-Zip file archiver with a high compression ratio
+7zip	HOME	https://www.7-zip.org/
+above	HOME	https://github.com/ifritnoises/above
+above	Network security sniffer
+adaptixc2	HOME	https://github.com/Adaptix-Framework/AdaptixC2
+adaptixc2	extensible post-exploitation and adversarial emulation framework
+aesfix	tool for correcting bit errors in an AES key schedule
+aesfix	HOME	https://citp.princeton.edu/our-work/memory/code/
+aeskeyfind	tool for locating AES keys in a captured memory image
+aeskeyfind	HOME	https://citp.princeton.edu/our-work/memory/code/
+afflib-tools	Advanced Forensics Format Library (utilities)
+afflib-tools	HOME	https://github.com/sshock/AFFLIBv3
+afl++	instrumentation-driven fuzzer for binary formats
+afl++	HOME	https://github.com/AFLplusplus/AFLplusplus
+aircrack-ng	wireless WEP/WPA cracking utilities
+aircrack-ng	HOME	https://www.aircrack-ng.org/
+airgeddon	HOME	https://github.com/v1s1t0r1sh3r3/airgeddon
+airgeddon	multi-use bash script for Linux systems to audit wireless networks
+altdns	Subdomain discovery through alterations and permutations
+altdns	HOME	https://github.com/infosec-au/altdns
+amap	HOME	https://www.thc.org
+amap	next-generation scanning tool for pentesters
+amass	HOME	https://github.com/OWASP/Amass
+amass	In-depth DNS Enumeration and Network Mapping
+android-sdk	Software development kit for Android platform
+apache-users	HOME	https://labs.portcullis.co.uk/downloads/
+apache-users	Enumerate usernames on systems with Apache UserDir module
+apache2	Apache HTTP Server
+apache2	HOME	https://httpd.apache.org/
+apktool	tool for reverse engineering Android apk files
+apktool	HOME	https://ibotpeaches.github.io/Apktool/
+apple-bleee	HOME	https://github.com/hexway/apple_bleee
+apple-bleee	scripts to show what an attacker get from Apple devices
+arjun	HTTP parameter discovery suite
+arjun	HOME	https://github.com/s0md3v/Arjun
+armitage	HOME	https://github.com/r00t0v3rr1d3/armitage
+armitage	Cyber attack management for Metasploit
+arp-scan	arp scanning and fingerprinting tool
+arp-scan	HOME	https://github.com/royhills/arp-scan
+arping	sends IP and/or ARP pings (to the MAC address)
+arping	HOME	https://www.habets.pp.se/synscan/programs.php?prog=arping
+arpwatch	Ethernet/FDDI station activity monitor
+arpwatch	HOME	https://ee.lbl.gov/
+arsenal-ng	HOME	https://github.com/halilkirazkaya/arsenal-ng
+arsenal-ng	Go-based command library equipped with 200+ cybersecurity cheat-sheets
+asleap	HOME	https://www.willhackforsushi.com/
+asleap	A tool for exploiting Cisco LEAP networks
+assetfinder	Find domains and subdomains related to a given domain
+assetfinder	HOME	https://github.com/tomnomnom/assetfinder
+atftpd	advanced TFTP server
+atftpd	HOME	https://sourceforge.net/projects/atftp
+autopsy	HOME	https://www.sleuthkit.org/autopsy/
+autopsy	graphical interface to SleuthKit
+autorecon	HOME	https://github.com/AutoRecon/AutoRecon
+autorecon	Multi-threaded network reconnaissance tool
+axel	light command line download accelerator
+axel	HOME	https://github.com/axel-download-accelerator/axel
+azurehound	HOME	https://github.com/SpecterOps/AzureHound
+azurehound	BloodHound data collector for Microsoft Azure (program)
+b374k	HOME	https://github.com/b374k/b374k
+b374k	Remote management tool
+bed	HOME	http://www.snake-basket.de
+bed	A network protocol fuzzer
+beef-xss	HOME	https://beefproject.com/
+beef-xss	Browser Exploitation Framework (BeEF)
+berate-ap	HOME	https://github.com/sensepost/berate_ap
+berate-ap	Script for orchestrating mana rogue Wi-Fi Access Points
+bettercap	HOME	https://www.bettercap.org
+bettercap	Complete, modular, portable and easily extensible MITM framework
+bettercap-ui	HOME	https://github.com/bettercap/ui
+bettercap-ui	bettercap's web UI
+bind9-dnsutils	Clients provided with BIND 9
+bind9-dnsutils	HOME	https://www.isc.org/downloads/bind/
+bind9-dnsutils	HOME	https://www.isc.org/downloads/bind/
+bing-ip2hosts	HOME	https://www.morningstarsecurity.com/research/bing-ip2hosts
+bing-ip2hosts	Enumerate hostnames for an IP using bing.com
+binwalk	tool library for analyzing binary blobs and executable code
+binwalk	HOME	https://github.com/ReFirmLabs/binwalk
+binwalk3	HOME	https://github.com/ReFirmLabs/binwalk
+binwalk3	tool library for analyzing binary blobs and executable code
+bloodhound	HOME	https://github.com/SpecterOps/BloodHound
+bloodhound	Six Degrees of Domain Admin, BloodHound CE
+bloodhound-ce-python	HOME	https://github.com/dirkjanm/BloodHound.py/tree/bloodhound-ce
+bloodhound-ce-python	Python based ingestor for BloodHound CE
+bloodhound.py	HOME	https://github.com/dirkjanm/bloodhound.py
+bloodhound.py	ingestor for BloodHound, based on Impacket (Python 3)
+bloodyad	HOME	https://github.com/CravateRouge/bloodyAD
+bloodyad	Active Directory privilege escalation framework
+blue-hydra	HOME	https://github.com/ZeroChaos-/blue_hydra
+blue-hydra	Bluetooth device discovery service
+bluelog	HOME	http://www.digifail.com/software/bluelog.shtml
+bluelog	Bluetooth scanner and logger
+blueranger	HOME	http://www.hackfromacave.com/projects/blueranger.html
+blueranger	Simple Bash script to locate Bluetooth devices
+bluesnarfer	HOME	http://www.alighieri.org/
+bluesnarfer	Bluesnarfing utility
+bluez	Bluetooth tools and daemons
+bluez	HOME	https://bluez.github.io/
+bopscrk	HOME	https://github.com/r3nt0n/bopscrk/
+bopscrk	Generate smart and powerful wordlists
+bpf-linker	HOME	https://github.com/aya-rs/bpf-linker
+bpf-linker	simplify building modern BPF programs
+braa	Mass SNMP scanner
+braa	HOME	https://github.com/mteg/braa
+bruteforce-luks	Try to find a password of a LUKS encrypted volume
+bruteforce-luks	HOME	https://github.com/glv2/bruteforce-luks
+bruteforce-salted-openssl	try to find the passphrase for files encrypted with OpenSSL
+bruteforce-salted-openssl	HOME	https://github.com/glv2/bruteforce-salted-openssl
+bruteforce-wallet	try to find the password of an encrypted wallet file
+bruteforce-wallet	HOME	https://github.com/glv2/bruteforce-wallet
+bruteshark	HOME	https://github.com/odedshimon/BruteShark
+bruteshark	Network Forensic Analysis Tool (NFAT)
+brutespray	HOME	https://github.com/x90skysn3k/brutespray
+brutespray	Bruteforcing from various scanner output
+btscanner	ncurses-based scanner for Bluetooth devices
+btscanner	HOME	https://salsa.debian.org/pkg-security-team/btscanner
+bulk-extractor	HOME	https://github.com/simsong/bulk_extractor
+bulk-extractor	Extracts information without parsing filesystem
+bully	Implementation of the WPS brute force attack, written in C
+bully	HOME	https://github.com/kimocoder/bully
+burpsuite	HOME	https://portswigger.net
+burpsuite	platform for security testing of web applications
+bytecode-viewer	HOME	https://github.com/Konloch/bytecode-viewer
+bytecode-viewer	Java 8+ Jar & Android APK Reverse Engineering Suite
+cabextract	Microsoft Cabinet file unpacker
+cadaver	command-line WebDAV client
+cadaver	HOME	https://github.com/notroj/cadaver
+caido	HOME	https://github.com/caido/caido
+caido	security auditing toolkit (desktop)
+caido-cli	HOME	https://github.com/caido/caido
+caido-cli	security auditing toolkit (CLI)
+caldera	HOME	https://github.com/mitre/caldera
+caldera	Scalable Automated Adversary Emulation Platform
+calicoctl	HOME	https://github.com/projectcalico/calico
+calicoctl	networking and network security solution for Kubernetes
+capstone-tool	lightweight multi-architecture disassembly framework - command line tool
+capstone-tool	HOME	https://www.capstone-engine.org/
+ccrypt	secure encryption and decryption of files and streams
+ccrypt	HOME	https://ccrypt.sourceforge.net/
+certgraph	HOME	https://github.com/lanrat/certgraph
+certgraph	tool to crawl the graph of certificate Alternate Names
+certi	HOME	https://github.com/zer1t0/certi
+certi	Tool to ask certificates to ADCS and discover templates
+certipy-ad	HOME	https://github.com/ly4k/Certipy
+certipy-ad	Tool for attacking AD Certificate Services
+cewl	custom word list generator
+cewl	HOME	https://github.com/digininja/CeWL
+cgpt	GPT manipulation tool with support for Chromium OS extensions
+cgpt	HOME	https://chromium.googlesource.com/chromiumos/platform/vboot_reference
+chainsaw	HOME	https://github.com/WithSecureLabs/chainsaw
+chainsaw	Rapidly search and hunt through Windows forensic artefacts
+changeme	Default credential scanner
+changeme	HOME	https://github.com/ztgrace/changeme
+chaosreader	trace network sessions and export it to html format
+chaosreader	HOME	https://www.brendangregg.com/chaosreader.html
+chirp	Configuration tool for amateur radios
+chirp	HOME	https://chirpmyradio.com/
+chisel	HOME	https://github.com/jpillora/chisel
+chisel	fast TCP/UDP tunnel over HTTP (program)
+chisel-common-binaries	HOME	https://github.com/jpillora/chisel
+chisel-common-binaries	Prebuilt binaries for chisel
+chkrootkit	rootkit detector
+chkrootkit	HOME	https://www.chkrootkit.org/
+chntpw	NT SAM password recovery utility
+chntpw	HOME	http://pogostick.net/~pnh/ntpasswd/
+chromium	web browser
+chromium	HOME	http://www.chromium.org/Home
+chromium	HOME	http://www.chromium.org/Home
+cifs-utils	Common Internet File System utilities
+cifs-utils	HOME	https://wiki.samba.org/index.php/LinuxCIFS_utils
+cilium-cli	HOME	https://github.com/cilium/cilium-cli
+cilium-cli	Cilium CLI (program)
+cisco-auditing-tool	HOME	http://www.scrypt.net/
+cisco-auditing-tool	Scans Cisco routers for vulnerabilities
+cisco-global-exploiter	HOME	http://www.blackangels.it
+cisco-global-exploiter	Simple and fast Cisco exploitation tool
+cisco-ocs	HOME	http://hacklab.altervista.org/
+cisco-ocs	Mass Cisco scanner
+cisco-torch	Cisco device scanner
+cisco7crack	Crypt and decrypt the cisco type 7 passwords
+cisco7crack	HOME	https://github.com/madrisan/cisco7crack
+clamav	anti-virus utility for Unix - command-line interface
+clamav	HOME	https://www.clamav.net/
+clang	C, C++ and Objective-C compiler (LLVM based), clang binary
+cloud-enum	Multi-cloud open source intelligence tool
+cloud-enum	HOME	https://github.com/initstring/cloud_enum
+cloudbrute	HOME	https://github.com/0xsha/cloudbrute
+cloudbrute	Awesome cloud enumerator (program)
+cmospwd	HOME	https://www.cgsecurity.org/wiki/CmosPwd
+cmospwd	decrypt BIOS passwords from CMOS
+cmseek	HOME	https://github.com/Tuhinshubhra/CMSeeK
+cmseek	CMS Detection and Exploitation suite
+cntlm	Fast NTLM authentication proxy with tunneling
+cntlm	HOME	https://github.com/versat/cntlm/
+code-oss	HOME	https://github.com/microsoft/vscode
+code-oss	Open Source package of vscode
+coercer	HOME	https://github.com/p0dalirius/Coercer
+coercer	coerce a Windows server to authenticate on an arbitrary machine
+colly	HOME	https://github.com/gocolly/colly
+colly	Elegant Scraper and Crawler Framework for Golang (program)
+commix	automated tool for detecting OS command injection vulnerabilities
+commix	HOME	https://github.com/commixproject/commix
+copy-router-config	HOME	https://www.offsec.com
+copy-router-config	Copies Cisco configs via SNMP
+cosign	Code signing/transparency for containers and binaries (program)
+cosign	HOME	https://github.com/sigstore/cosign
+cowpatty	Brute-force WPA dictionary attack
+cowpatty	HOME	https://www.willhackforsushi.com/?page_id=50
+crack	Password guessing program (crypt() variant)
+crack	HOME	https://alecmuffett.com/alecm/software/crack/
+crackle	HOME	https://github.com/mikeryan/crackle
+crackle	Crack and decrypt BLE encryption
+crackmapexec	HOME	https://github.com/mpgn/CrackMapExec
+crackmapexec	Swiss army knife for pentesting networks
+creddump7	Python tool to extract credentials and secrets from Windows registry hives
+creddump7	HOME	https://github.com/CiscoCXSecurity/creddump7
+cri-tools	HOME	https://github.com/kubernetes-sigs/cri-tools
+cri-tools	command line tool used for creating OCI images
+crlfuzz	HOME	https://github.com/dwisiswant0/crlfuzz
+crlfuzz	Fast tool to scan CRLF vulnerability written in Go
+crowbar	HOME	https://github.com/galkan/crowbar
+crowbar	Brute forcing tool
+crunch	tool for creating wordlist
+crunch	HOME	http://sourceforge.net/projects/crunch-wordlist/
+cryptcat	HOME	http://farm9.com/content/Free_Tools/cryptcat_linux2.tar
+cryptcat	lightweight version netcat extended with twofish encryption
+cryptsetup	disk encryption support - startup scripts
+cryptsetup	HOME	https://gitlab.com/cryptsetup/cryptsetup
+cryptsetup-initramfs	disk encryption support - initramfs integration
+cryptsetup-initramfs	HOME	https://gitlab.com/cryptsetup/cryptsetup
+cryptsetup-nuke-password	Erase the LUKS keys with a special password on the unlock prompt
+cryptsetup-nuke-password	HOME	https://salsa.debian.org/pkg-security-team/cryptsetup-nuke-password
+cupid-hostapd	HOME	https://github.com/lgrangeia/cupid/
+cupid-hostapd	Fork of hostapd to exploit hertbleed vulnerability on wireless networks
+cupid-wpasupplicant	HOME	https://github.com/lgrangeia/cupid/
+cupid-wpasupplicant	Fork of wpasupplicant to exploit hertbleed vulnerability on wireless networks
+cutecom	Graphical serial terminal, like minicom
+cutecom	HOME	https://gitlab.com/cutecom/cutecom
+cutycapt	utility to capture WebKit's rendering of a web page
+cutycapt	HOME	https://github.com/Crystalix007/CutyCapt
+cymothoa	HOME	https://cymothoa.sourceforge.net/
+cymothoa	Stealth backdooring tool
+dalfox	HOME	https://github.com/hahwul/dalfox
+dalfox	Powerful open-source XSS scanner and utility focused on automation
+darkstat	network traffic analyzer
+darkstat	HOME	https://unix4lyfe.org/darkstat/
+davtest	HOME	https://github.com/cldrn/davtest
+davtest	Testing tool for WebDAV servers
+dbd	HOME	https://github.com/gitdurandal/dbd
+dbd	Netcat clone with encryption
+dbeaver	HOME	http://dbeaver.jkiss.org/
+dbeaver	Universal Database Manager and SQL Client
+dc3dd	patched version of GNU dd with forensic features
+dc3dd	HOME	https://sourceforge.net/projects/dc3dd/
+dcfldd	enhanced version of dd for forensics and security
+dcfldd	HOME	https://github.com/resurrecting-open-source-projects/dcfldd
+ddrescue	HOME	http://www.garloff.de/kurt/linux/ddrescue/
+ddrescue	data recovery and protection tool
+default-mysql-server	MySQL database server binaries and system database setup (metapackage)
+defectdojo	HOME	https://github.com/DefectDojo/django-DefectDojo
+defectdojo	security orchestration and vulnerability management platform
+detect-it-easy	HOME	https://github.com/horsicq/Detect-It-Easy
+detect-it-easy	Program for determining types of files
+dex2jar	HOME	https://github.com/pxb1988/dex2jar/tree/2.x
+dex2jar	Tools to work with android .dex and java .class files
+dhcpig	DHCP exhaustion and network-hardening validation tool
+dhcpig	HOME	https://github.com/kamorin/DHCPig
+dirb	URL bruteforcing tool
+dirb	HOME	https://dirb.sourceforge.net/
+dirbuster	HOME	https://www.owasp.org/index.php/Category:OWASP_DirBuster_Project
+dirbuster	Web server directory brute-forcer
+dirsearch	Web path scanner
+dirsearch	HOME	https://github.com/maurosoria/dirsearch
+dislocker	read/write encrypted BitLocker volumes
+dislocker	HOME	https://github.com/Aorimn/dislocker
+dmitry	Deepmagic Information Gathering Tool
+dmitry	HOME	https://mor-pah.net/software/dmitry-deepmagic-information-gathering-tool/
+dns2tcp	TCP-over-DNS tunnel server and client
+dnscat2	HOME	https://github.com/iagox86/dnscat2
+dnscat2	DNS tunnel (metapackage)
+dnschef	HOME	https://github.com/iphelix/dnschef
+dnschef	DNS proxy for penetration testers
+dnsenum	tool to enumerate domain DNS information
+dnsenum	HOME	https://github.com/SparrowOchon/dnsenum2
+dnsgen	HOME	https://github.com/ProjectAnte/dnsgen
+dnsgen	DNS generator
+dnsmap	DNS domain name brute forcing tool
+dnsmap	HOME	https://github.com/resurrecting-open-source-projects/dnsmap
+dnsrecon	Powerful DNS enumeration script
+dnsrecon	HOME	https://github.com/darkoperator/dnsrecon
+dnstracer	trace DNS queries to the source
+dnstracer	HOME	http://www.mavetju.org/unix/dnstracer.php
+dnstwist	Domain name permutation engine
+dnstwist	HOME	https://github.com/elceef/dnstwist
+dnswalk	Checks dns zone information using nameserver lookups
+dnswalk	HOME	https://github.com/davebarr/dnswalk
+dnsx	HOME	https://github.com/projectdiscovery/dnsx
+dnsx	perform multiple dns queries
+donut	HOME	https://github.com/TheWover/donut
+donut	Generates position-independent shellcode from memory and runs them
+doona	Network fuzzer forked from bed
+doona	HOME	https://github.com/wireghoul/doona
+dos2unix	convert text file line endings between CRLF and LF
+dos2unix	HOME	https://dos2unix.sourceforge.io/
+dotdotpwn	HOME	https://dotdotpwn.blogspot.ca
+dotdotpwn	Directory Traversal Fuzzer.
+dradis	HOME	https://dradis.com/ce/
+dradis	Collaboration tools for penetration testing
+driftnet	picks out and displays images from network traffic
+driftnet	HOME	https://github.com/deiv/driftnet
+dscan	HOME	https://github.com/0x4E0x650x6F/dscan
+dscan	wrapper around nmap
+dsniff	Various tools to sniff network traffic for cleartext insecurities
+dsniff	HOME	https://github.com/hackerschoice/dsniff
+dufflebag	HOME	https://github.com/BishopFox/dufflebag
+dufflebag	Search exposed EBS volumes for secrets (program)
+dumpsterdiver	HOME	https://github.com/securing/DumpsterDiver
+dumpsterdiver	tool to analyze big volumes of data in search of hardcoded secrets
+dumpzilla	HOME	http://www.dumpzilla.org/
+dumpzilla	Mozilla browser forensic tool
+dwarf2json	HOME	https://github.com/volatilityfoundation/dwarf2json
+dwarf2json	utility to generat volatility 3 Intermediate Symbol File (ISF) JSON
+eaphammer	HOME	https://github.com/s0lst1c3/eaphammer
+eaphammer	toolkit for targeted evil twin attacks against WPA2-Enterprise networks
+eapmd5pass	HOME	https://www.willhackforsushi.com/?page_id=67
+eapmd5pass	Tool for extracting and cracking EAP-MD5
+edb-debugger	cross platform x86/x86-64 debugger
+edb-debugger	HOME	https://github.com/eteran/edb-debugger
+eksctl	HOME	https://github.com/weaveworks/eksctl
+eksctl	official CLI for Amazon EKS (program)
+email2phonenumber	HOME	https://github.com/martinvigo/email2phonenumber
+email2phonenumber	OSINT tool to obtain a target's phone number by having their email address
+emailharvester	HOME	https://github.com/maldevel/EmailHarvester
+emailharvester	Email addresses harvester
+enum4linux	HOME	https://labs.portcullis.co.uk/tools/enum4linux/
+enum4linux	Enumerates info from Windows and Samba systems
+enum4linux-ng	HOME	https://github.com/cddmp/enum4linux-ng
+enum4linux-ng	Next generation version of enum4linux
+enumiax	HOME	https://enumiax.sourceforge.net/
+enumiax	IAX protocol username enumerator
+ethtool	display or change Ethernet device settings
+ethtool	HOME	https://www.kernel.org/pub/software/network/ethtool/
+ettercap-graphical	Ettercap GUI-enabled executable
+ettercap-graphical	HOME	https://ettercap.github.io/ettercap/
+ettercap-text-only	Ettercap console-mode executable
+ettercap-text-only	HOME	https://ettercap.github.io/ettercap/
+evil-ssdp	HOME	https://github.com/initstring/evil-ssdp
+evil-ssdp	Spoof SSDP replies to phish for NTLM hashes on a network
+evil-winrm	HOME	https://github.com/Hackplayers/evil-winrm
+evil-winrm	ultimate WinRM shell for hacking/pentesting
+evil-winrm-py	HOME	https://github.com/adityatelange/evil-winrm-py
+evil-winrm-py	Execute commands on remote Windows machines using WinRM
+evilginx2	HOME	https://github.com/kgretzky/evilginx2
+evilginx2	man-in-the-middle attack framework
+ewf-tools	collection of tools for reading and writing EWF files
+ewf-tools	HOME	https://github.com/libyal/libewf-legacy
+exe2hexbat	HOME	https://github.com/g0tmi1k/exe2hex/
+exe2hexbat	Convert EXE to bat
+exiflooter	HOME	https://github.com/aydinnyunus/exiflooter
+exiflooter	finds geolocation on all image urls and directories
+exifprobe	read metadata from digital pictures
+exifprobe	HOME	https://github.com/hfiguiere/exifprobe
+exiv2	EXIF/IPTC/XMP metadata manipulation tool
+exiv2	HOME	https://www.exiv2.org/
+expect	Automates interactive applications
+expect	HOME	https://core.tcl-lang.org/expect/home
+exploitdb	HOME	https://www.exploit-db.com
+exploitdb	Searchable Exploit Database archive
+exploitdb	HOME	https://www.exploit-db.com
+exploitdb-bin-sploits	HOME	https://www.exploit-db.com
+exploitdb-bin-sploits	The Exploit Database's archive of binary exploits
+exploitdb-papers	HOME	https://www.exploit-db.com
+exploitdb-papers	The Exploit Database's archive of papers & ezines
+ext3grep	tool to help recover deleted files on ext3 filesystems
+ext4magic	recover deleted files from ext3 or ext4 partitions
+ext4magic	HOME	http://ext4magic.sf.net/ext4magic_en.html
+extundelete	utility to recover deleted files from ext3/ext4 partition
+extundelete	HOME	http://extundelete.sourceforge.net/
+eyewitness	HOME	https://www.christophertruncer.com/eyewitness-triage-tool/
+eyewitness	Rapid web application triage tool
+faraday	HOME	https://faradaysec.com
+faraday	Collaborative Penetration Test IDE
+faraday-agent-dispatcher	HOME	https://github.com/infobyte/faraday_agent_dispatcher
+faraday-agent-dispatcher	helper to develop integrations with Faraday (Python 3)
+faraday-cli	HOME	https://github.com/infobyte/faraday-cli
+faraday-cli	Faraday on the terminal
+fatcat	FAT filesystem explore, extract, repair, and forensic tool
+fatcat	HOME	https://github.com/Gregwar/fatcat
+fcrackzip	password cracker for zip archives
+fcrackzip	HOME	http://oldhome.schmorp.de/marc/fcrackzip.html
+fern-wifi-cracker	HOME	https://github.com/savio-code/fern-wifi-cracker
+fern-wifi-cracker	Automated Wi-Fi cracker
+feroxbuster	HOME	https://github.com/epi052/feroxbuster
+feroxbuster	fast, simple, recursive content discovery tool written in Rust
+ferret-sidejack	HOME	https://github.com/robertdavidgraham/ferret
+ferret-sidejack	Monitors data and extracts interesting data
+ffuf	Fast web fuzzer written in Go (program)
+ffuf	HOME	https://github.com/ffuf/ffuf
+fierce	Domain DNS scanner
+fierce	HOME	https://github.com/mschwager/fierce
+fiked	HOME	https://www.roe.ch/FakeIKEd
+fiked	Cisco VPN attack tool
+finalrecon	HOME	https://github.com/thewhiteh4t/FinalRecon
+finalrecon	fast and simple Python script for web reconnaissance
+findomain	HOME	https://github.com/Findomain/Findomain
+findomain	Fastest and most complete solution for domain recognition
+firewalk	active reconnaissance network security tool
+firewalk	HOME	http://packetfactory.openwall.net/projects/firewalk/
+firmware-mod-kit	HOME	https://github.com/rampageX/firmware-mod-kit
+firmware-mod-kit	Deconstruct and reconstruct firmware images
+flashrom	Identify, read, write, erase, and verify BIOS/ROM/flash chips
+flashrom	HOME	http://www.flashrom.org
+fluxion	HOME	https://github.com/FluxionNetwork/fluxion
+fluxion	security auditing and social-engineering research tool
+foremost	forensic program to recover lost files
+foremost	HOME	https://sourceforge.net/projects/foremost/
+forensic-artifacts	knowledge base of forensic artifacts (data files)
+forensic-artifacts	HOME	https://github.com/ForensicArtifacts/artifacts
+forensics-colorize	show differences between files using color graphics
+forensics-colorize	HOME	https://github.com/jessek/colorize
+fping	sends ICMP ECHO_REQUEST packets to network hosts
+fping	HOME	https://www.fping.org/
+fragrouter	HOME	http://www.anzen.com/research/nidsbench/fragrouter.html
+fragrouter	IDS evasion toolkit
+framework2	HOME	https://www.metasploit.com
+framework2	Metasploit Framework 2
+freeradius	high-performance and highly configurable RADIUS server
+freeradius	HOME	http://www.freeradius.org/
+freeradius-wpe	HOME	https://www.freeradius.org/
+freeradius-wpe	FreeRadius Wireless Pawn Edition
+freerdp-x11	RDP client for Windows Terminal Services (X11 client)
+freerdp-x11	HOME	https://www.freerdp.com/
+freerdp-x11	HOME	https://www.freerdp.com/
+ftester	HOME	https://dev.inversepath.com/ftester/
+ftester	Tool for testing firewalls and Intrusion Detection System (IDS)
+fwbuilder	Firewall administration tool GUI
+fwbuilder	HOME	https://github.com/fwbuilder/fwbuilder/
+galleta	Internet Explorer cookie forensic analysis tool
+galleta	HOME	https://odessa.sourceforge.net/
+gdb	GNU Debugger
+gdb	HOME	https://www.gnu.org/s/gdb/
+gdb-peda	HOME	https://github.com/longld/peda
+gdb-peda	Python Exploit Development Assistance for GDB
+gdisk	GPT fdisk text-mode partitioning tool
+gdisk	HOME	http://sourceforge.net/projects/gptfdisk/
+gef	HOME	https://github.com/hugsy/gef
+gef	modern experience for GDB with advanced debugging capabilities
+gemini-cli	HOME	https://github.com/google-gemini/gemini-cli
+gemini-cli	open-source AI agent
+getallurls	HOME	https://github.com/lc/gau
+getallurls	fetch known URLs from AlienVault's Open Threat Exchange (gau)
+getsploit	HOME	https://github.com/vulnersCom/getsploit
+getsploit	Command line utility for searching and downloading exploits
+ghidra	HOME	https://github.com/NationalSecurityAgency/ghidra
+ghidra	Software Reverse Engineering Framework
+git	fast, scalable, distributed revision control system
+git	HOME	https://git-scm.com/
+gitleaks	protect and discover secrets using Gitleaks 🔑 (program)
+gitleaks	HOME	https://github.com/gitleaks/gitleaks
+gitxray	HOME	https://kulkansecurity.github.io/gitxray/
+gitxray	Scan GitHub repositories and contributors to collect data
+gobuster	high-performance discovery tool for directories, DNS and cloud storage
+gobuster	HOME	https://github.com/OJ/gobuster
+godoh	HOME	https://github.com/sensepost/goDoH
+godoh	DNS-over-HTTPS Command & Control Proof of Concept
+golang-github-binject-go-donut	HOME	https://github.com/Binject/go-donut
+golang-github-binject-go-donut	Donut Injector in Go
+goldeneye	HTTP DoS test tool
+goldeneye	HOME	https://github.com/jseidl/GoldenEye
+goofile	HOME	https://github.com/sosukeinu/goofile
+goofile	Command line filetype search
+google-nexus-tools	HOME	https://github.com/corbindavenport/nexus-tools
+google-nexus-tools	ADB and Fastboot for use with Nexus devices
+gophish	HOME	https://getgophish.com/
+gophish	Open-Source Phishing Toolkit
+goshs	HOME	https://github.com/patrickhener/goshs
+goshs	SimpleHTTPServer written in Go
+gospider	HOME	https://github.com/jaeles-project/gospider
+gospider	Fast web spider written in Go
+gowitness	HOME	https://github.com/sensepost/gowitness
+gowitness	Web screenshot utility using Chrome Headless
+gpart	Guess PC disk partition table, find lost partitions
+gpart	HOME	https://github.com/baruch/gpart
+gparted	GNOME partition editor
+gparted	HOME	https://gparted.org
+gpp-decrypt	HOME	http://carnal0wnage.attackresearch.com/2012/10/group-policy-preferences-and-getting.html
+gpp-decrypt	Group Policy Preferences decrypter
+graudit	grep rough audit - source code auditing tool
+graudit	HOME	https://github.com/wireghoul/graudit
+grokevt	scripts for reading Microsoft Windows event log files
+grokevt	HOME	http://projects.sentinelchicken.org/grokevt/
+gsocket	Allows two machines on different networks to communicate with each other
+gsocket	HOME	https://github.com/hackerschoice/gsocket
+gss-ntlmssp	GSSAPI NTLMSSP Mechanism -- MIT GSSAPI plugin
+gss-ntlmssp	HOME	https://github.com/gssapi/gss-ntlmssp/
+gtkhash	GTK+ utility for computing checksums and more
+gtkhash	HOME	https://gtkhash.org
+guymager	Forensic imaging tool based on Qt
+guymager	HOME	https://guymager.sourceforge.net/
+gvm	remote network security auditor - metapackage and useful scripts
+gvm	HOME	https://www.greenbone.net/
+h8mail	HOME	https://github.com/khast3x/h8mail
+h8mail	email open source intelligence and breach hunting tool
+hackrf	Software defined radio peripheral - utilities
+hackrf	HOME	http://greatscottgadgets.com/hackrf/
+hak5-wifi-coconut	HOME	https://hak5.org
+hak5-wifi-coconut	Userspace driver for the Hak5 Wi-Fi Coconut
+hakrawler	HOME	https://github.com/hakluke/hakrawler
+hakrawler	Web crawler designed for easy, quick discovery of endpoints and assets
+hamster-sidejack	HOME	http://www.erratasec.com/research.html
+hamster-sidejack	Sidejacking tool
+hash-identifier	HOME	https://github.com/blackploit/hash-identifier
+hash-identifier	Tool to identify hash types
+hashcat	World's fastest and most advanced password recovery utility
+hashcat	HOME	https://hashcat.net/hashcat/
+hashcat-utils	HOME	https://github.com/hashcat/hashcat-utils/
+hashcat-utils	Set of small utilities for advanced password cracking
+hashdeep	recursively compute hashsums or piecewise hashings
+hashdeep	HOME	https://md5deep.sourceforge.net
+hashid	Identify the different types of hashes used to encrypt data
+hashid	HOME	https://psypanda.github.io/hashID/
+hashrat	hashing tool supporting several hashes and recursivity
+hashrat	HOME	https://github.com/ColumPaget/Hashrat/
+havoc	HOME	https://github.com/HavocFramework/Havoc
+havoc	Modern and malleable post-exploitation C2 framework
+hb-honeypot	HOME	https://packetstormsecurity.com/files/126068/Heartbleed-Honeypot-Script.html
+hb-honeypot	Heartbleed Honeypot Script
+hcxtools	Tools for converting captures to use with hashcat or John the Ripper
+hcxtools	HOME	https://github.com/ZerBea/hcxtools
+heartleech	HOME	https://github.com/robertdavidgraham/heartleech
+heartleech	Scanner detecting systems vulnerable to the heartbleed OpenSSL bug
+hekatomb	HOME	https://github.com/ProcessusT/HEKATOMB
+hekatomb	Extract and decrypt all credentials from all domain computers
+hexinject	HOME	https://hexinject.sourceforge.net/
+hexinject	Versatile packet injector and sniffer
+hexstrike-ai	HOME	https://github.com/0x4m4/hexstrike-ai
+hexstrike-ai	AI-Powered MCP Cybersecurity Automation Platform
+hexwalk	hex editor, viewer and binary analyzer
+hexwalk	HOME	https://www.hexwalk.com
+hoaxshell	HOME	https://github.com/t3l3machus/hoaxshell/
+hoaxshell	Windows reverse shell payload generator and handler that abuses http(s)
+horst	Highly Optimized Radio Scanning Tool
+horst	HOME	https://github.com/br101/horst
+hostapd-mana	HOME	https://github.com/sensepost/hostapd-mana
+hostapd-mana	featureful rogue access point
+hostapd-wpe	HOME	https://github.com/aircrack-ng/aircrack-ng/tree/master/patches/wpe
+hostapd-wpe	Modified hostapd to facilitate AP impersonation attacks
+hosthunter	HOME	https://github.com/SpiderLabs/HostHunter
+hosthunter	tool to discover and extract hostnames providing a set of target IP addresses
+hostsman	HOME	https://github.com/qszhuan/hostsman
+hostsman	cross-platform command line tool for handling hosts files
+hotpatch	HOME	https://github.com/vikasnkumar/hotpatch
+hotpatch	Hot patches Linux executables with .so file injection
+hping3	HOME	http://www.hping.org/
+hping3	Active Network Smashing Tool
+htshells	HOME	https://github.com/wireghoul/htshells
+htshells	Self contained htaccess shells and attacks
+httprint	HOME	https://www.net-square.com/httprint.html
+httprint	Web server fingerprinting tool
+httprobe	HOME	https://github.com/tomnomnom/httprobe
+httprobe	Take a list of domains and probe for working HTTP and HTTPS servers
+httpx-toolkit	HOME	https://github.com/projectdiscovery/httpx
+httpx-toolkit	fast and multi-purpose HTTP toolkit
+httrack	Copy websites to your computer (Offline browser)
+httrack	HOME	https://www.httrack.com
+hubble	HOME	https://github.com/cilium/hubble
+hubble	Network, Service & Security Observability for Kubernetes using eBPF (program)
+humble	HOME	https://github.com/rfc-st/humble
+humble	HTTP Headers Analyzer
+hurl	HOME	https://github.com/fnord0/hURL
+hurl	Hexadecimal & URL encoder + decoder
+hydra	very fast network logon cracker
+hydra	HOME	https://github.com/vanhauser-thc/thc-hydra
+hydra-gtk	very fast network logon cracker - GTK+ based GUI
+hydra-gtk	HOME	https://github.com/vanhauser-thc/thc-hydra
+hyperion	HOME	http://www.nullsecurity.net/tools/binary.html
+hyperion	Runtime encrypter for 32-bit portable executables
+i2c-tools	heterogeneous set of I2C tools for Linux
+i2c-tools	HOME	https://www.kernel.org/pub/software/utils/i2c-tools/
+iaxflood	HOME	http://www.hackingexposedvoip.com/sec_tools.html
+iaxflood	VoIP flooder tool
+ibombshell	HOME	https://github.com/Telefonica/ibombshell
+ibombshell	Dynamic Remote Shell
+ident-user-enum	HOME	https://pentestmonkey.net/tools/user-enumeration/ident-user-enum
+ident-user-enum	Query ident to determine the owner of a TCP network process
+ifenslave	configure network interfaces for parallel routing (bonding)
+ike-scan	discover and fingerprint IKE hosts (IPsec VPN Servers)
+ike-scan	HOME	https://github.com/royhills/ike-scan
+imhex	HOME	https://github.com/WerWolv/ImHex
+imhex	Hex Editor for Reverse Engineers, Programmers
+impacket-scripts	Links to useful impacket scripts examples
+inspectrum	tool for visualising captured radio signals
+inspectrum	HOME	https://github.com/miek/inspectrum
+inspy	HOME	https://github.com/gojhonny/InSpy
+inspy	LinkedIn enumeration tool
+instaloader	Instagram automatic photo downloader
+instaloader	HOME	https://github.com/instaloader/instaloader
+intrace	HOME	https://github.com/robertswiecki/intrace
+intrace	Traceroute-like application piggybacking on existing TCP connections
+inviteflood	HOME	http://www.hackingvoip.com/sec_tools.html
+inviteflood	SIP/SDP INVITE message flooding over UDP/IP
+iodine	tool for tunneling IPv4 data through a DNS server
+iodine	HOME	https://code.kryo.se/iodine
+iputils-arping	Tool to send ICMP echo requests to an ARP address
+iputils-arping	HOME	https://github.com/iputils/iputils/
+ipv6toolkit	HOME	https://www.si6networks.com/tools/ipv6toolkit/
+ipv6toolkit	IPv6 assessment and troubleshooting tools
+irpas	Internetwork Routing Protocol Attack Suite
+irpas	HOME	https://web.archive.org/web/20200208113522fw_/http://phenoelit.org/fr/tools.html
+ismtp	HOME	https://github.com/altjx/ipwn/
+ismtp	SMTP user enumeration and testing tool
+isr-evilgrade	HOME	https://github.com/infobyte/evilgrade
+isr-evilgrade	Evilgrade framework
+ivre	HOME	https://ivre.rocks
+ivre	network recon framework IVRE or DRUNK
+iw	tool for configuring Linux wireless devices
+iw	HOME	https://wireless.wiki.kernel.org/en/users/documentation/iw
+jadx	HOME	https://github.com/skylot/jadx
+jadx	Dex to Java decompiler
+javasnoop	Intercept Java applications locally
+jboss-autopwn	HOME	https://github.com/SpiderLabs/jboss-autopwn
+jboss-autopwn	JBoss script for obtaining remote shell access
+jd-gui	HOME	http://jd.benow.ca/
+jd-gui	GUI Java .class decompiler
+john	HOME	https://github.com/openwall/john
+john	active password cracking tool
+johnny	HOME	https://openwall.info/wiki/john/johnny
+johnny	GUI for John the Ripper
+joomscan	HOME	https://www.owasp.org/index.php/Category:OWASP_Joomla_Vulnerability_Scanner_Project
+joomscan	OWASP Joomla Vulnerability Scanner Project
+joplin	HOME	https://github.com/laurent22/joplin
+joplin	open source note taking and to-do application
+jsp-file-browser	HOME	https://www.vonloesch.de/filebrowser.html
+jsp-file-browser	File browser java server page
+jsql-injection	HOME	https://github.com/ron190/jsql-injection
+jsql-injection	Java tool for automatic database injection
+kalibrate-rtl	HOME	https://github.com/steve-m/kalibrate-rtl
+kalibrate-rtl	Calculate local oscillator frequency offset using GSM base stations
+katana	HOME	https://github.com/projectdiscovery/katana
+katana	Next-generation crawling and spidering framework.
+kerberoast	HOME	https://github.com/nidem/kerberoast
+kerberoast	tools for attacking MS Kerberos implementations
+kismet	HOME	https://www.kismetwireless.net/
+kismet	wireless network and device detector (metapackage)
+kismet-logtools	HOME	https://www.kismetwireless.net/
+kismet-logtools	wireless network and device detector
+knocker	Simple and easy to use TCP security port scanner
+knocker	HOME	http://knocker.sourceforge.net/
+koadic	HOME	https://github.com/zerosum0x0/koadic
+koadic	Windows post-exploitation rootkit
+koi	HOME	https://github.com/b3rt1ng/Koi
+koi	Multi-session reverse shell handler
+krbrelayx	HOME	https://github.com/dirkjanm/krbrelayx
+krbrelayx	Kerberos relaying and unconstrained delegation abuse toolkit
+kubernetes-helm	HOME	https://github.com/helm/helm
+kubernetes-helm	tool for managing Charts (helm)
+kustomize	Customization of Kubernetes YAML configurations (program)
+kustomize	HOME	https://github.com/kubernetes-sigs/kustomize
+lapsdumper	HOME	https://github.com/n00py/LAPSDumper
+lapsdumper	Tool that dumps LAPS passwords
+laudanum	HOME	https://sourceforge.net/projects/laudanum/
+laudanum	Collection of injectable web files
+lbd	HOME	http://ge.mine.nu/code/
+lbd	Load balancer detector
+ldeep	HOME	https://github.com/franc-pentest/ldeep
+ldeep	In-depth ldap enumeration utility
+legba	HOME	https://github.com/evilsocket/legba
+legba	Multiprotocol credentials bruteforcer / password sprayer and enumerator
+legion	HOME	https://github.com/Hackman238/legion
+legion	semi-automated network penetration testing tool
+libfindrtp	HOME	http://www.hackingvoip.com/sec_tools.html
+libfindrtp	Library required by multiple VoIP tools
+libhivex-bin	utilities for reading and writing Windows Registry hives
+libhivex-bin	HOME	http://libguestfs.org/
+libimage-exiftool-perl	library and program to read and write meta information in multimedia files
+libimage-exiftool-perl	HOME	https://exiftool.org/
+libsmali-java	assembler/disassembler for Android's dex format
+libsmali-java	HOME	https://github.com/JesusFreke/smali
+ligolo-mp	HOME	https://github.com/ttpreport/ligolo-mp
+ligolo-mp	Multiplayer pivoting solution
+ligolo-ng	HOME	https://github.com/nicocha30/ligolo-ng
+ligolo-ng	Advanced, yet simple, tunneling/pivoting tool that uses a TUN interface
+ligolo-ng-common-binaries	HOME	https://github.com/nicocha30/ligolo-ng
+ligolo-ng-common-binaries	Prebuilt binaries for Advanced ligolo-ng
+linkedin2username	HOME	https://github.com/initstring/linkedin2username
+linkedin2username	Generate username lists for companies on LinkedIn
+linux-exploit-suggester	HOME	https://github.com/mzet-/linux-exploit-suggester
+linux-exploit-suggester	LES: Linux privilege escalation auditing tool
+llm-tools-nmap	HOME	https://github.com/peter-hackertarget/llm-tools-nmap
+llm-tools-nmap	plugin for LLM tool hat provides Nmap network scanning capabilities
+lvm2	Linux Logical Volume Manager
+lvm2	HOME	https://sourceware.org/lvm2/
+lynis	security auditing tool for Unix based systems
+lynis	HOME	https://cisofy.com/lynis/
+mac-robber	collects data about allocated files in mounted filesystems
+mac-robber	HOME	https://www.sleuthkit.org/mac-robber
+macchanger	utility for manipulating the MAC address of network interfaces
+macchanger	HOME	https://github.com/alobbs/macchanger
+magicrescue	recover files by looking for magic bytes
+magicrescue	HOME	https://github.com/jbj/magicrescue
+maltego	HOME	https://www.maltego.com
+maltego	Open source intelligence and forensics application
+maltego	HOME	https://www.maltego.com
+maltego-teeth	HOME	https://www.maltego.com
+maltego-teeth	Set of offensive Maltego transforms
+maryam	HOME	https://github.com/saeeddhqan/Maryam
+maryam	OWASP Maryam is a modular/optional open source framework bas
+maskprocessor	high-performance word generator with a per-position configurable charset
+maskprocessor	HOME	https://github.com/hashcat/maskprocessor
+masscan	TCP port scanner
+masscan	HOME	https://github.com/robertdavidgraham/masscan
+massdns	HOME	https://github.com/blechschmidt/massdns
+massdns	high-performance DNS stub resolver
+mc	Midnight Commander - a powerful file manager
+mc	HOME	https://www.midnight-commander.org
+mcp-kali-server	HOME	https://github.com/Wh0am123/MCP-Kali-Server
+mcp-kali-server	API bridge connecting MCP Clients to the API server
+mdbtools	JET / MS Access database (MDB) tools
+mdbtools	HOME	https://github.com/mdbtools/mdbtools
+mdk3	Wireless attack tool for IEEE 802.11 networks
+mdk3	HOME	https://github.com/aircrack-ng/mdk3
+mdk4	Wireless attack tool for IEEE 802.11 networks
+mdk4	HOME	https://github.com/aircrack-ng/mdk4
+medusa	fast, parallel, modular, login brute-forcer for network services
+medusa	HOME	http://foofus.net/?page_id=51
+memdump	utility to dump memory contents to standard output
+memdump	HOME	http://www.porcupine.org/forensics/tct.html
+mercurial	easy-to-use, scalable distributed version control system
+mercurial	HOME	https://www.mercurial-scm.org/
+merlin-agent	HOME	https://github.com/Ne0nd0g/merlin-agent
+merlin-agent	Cross-platform post-exploitation HTTP/2 Command & Control agent
+merlin-server	HOME	https://github.com/Ne0nd0g/merlin
+merlin-server	Cross-platform post-exploitation HTTP/2 Command & Control server
+metacam	extract EXIF information from digital camera files
+metacam	HOME	http://www.cheeseplant.org/~daniel/pages/metacam.html
+metagoofil	HOME	https://github.com/opsdisk/metagoofil
+metagoofil	Tool designed for extracting metadata of public documents
+metasploit-framework	HOME	https://www.metasploit.com/
+metasploit-framework	Framework for exploit development and vulnerability research
+metasploit-framework	HOME	https://www.metasploit.com/
+metasploitmcp	HOME	https://github.com/GH05TCREW/MetasploitMCP
+metasploitmcp	MCP Server for Metasploit
+mimikatz	HOME	https://blog.gentilkiwi.com/mimikatz
+mimikatz	Uses admin rights on Windows to display passwords in plaintext
+minicom	menu-driven serial communication program
+minicom	HOME	https://salsa.debian.org/minicom-team/minicom
+miredo	Teredo IPv6 tunneling through NATs
+miredo	HOME	http://www.remlab.net/miredo/
+missidentify	find win32 applications
+missidentify	HOME	https://missidentify.sf.net
+mitm6	HOME	https://github.com/dirkjanm/mitm6
+mitm6	pwning IPv4 via IPv6
+mitmproxy	HOME	https://mitmproxy.org
+mitmproxy	SSL-capable man-in-the-middle HTTP proxy
+mongo-tools	HOME	https://github.com/mongodb/mongo-tools
+mongo-tools	MongoDB tools (program)
+msfpc	HOME	https://github.com/g0tmi1k/msfpc
+msfpc	MSFvenom Payload Creator (MSFPC)
+mssqlpwner	HOME	https://github.com/ScorpionesLabs/MSSqlPwner
+mssqlpwner	Advanced and versatile pentesting tool
+multiforcer	HOME	https://sourceforge.net/projects/cryptohaze/
+multiforcer	GPU accelerated password cracking tool
+multimac	HOME	https://sourceforge.net/projects/multimac/
+multimac	Create multiple MACs on an adapter
+multimon-ng	digital radio transmission decoder
+multimon-ng	HOME	https://github.com/EliasOenal/multimon-ng/
+mxcheck	HOME	https://github.com/steffenfritz/mxcheck
+mxcheck	Info and security scanner for e-mail servers
+myrescue	rescue data from damaged disks
+myrescue	HOME	https://myrescue.sf.net
+naabu	HOME	https://github.com/projectdiscovery/naabu
+naabu	fast port scanner with a focus on reliability and simplicity
+name-that-hash	HOME	https://github.com/HashPals/Name-That-Hash
+name-that-hash	Identify MD5, SHA256 and 300+ other hash types
+nasm	General-purpose x86 assembler
+nasm	HOME	https://www.nasm.us/
+nasty	tool which helps you to recover your GPG passphrase
+nasty	HOME	https://github.com/folkertvanheusden/nasty
+nbtscan	scan networks searching for NetBIOS information
+nbtscan	HOME	https://github.com/resurrecting-open-source-projects/nbtscan
+nbtscan-unixwiz	HOME	http://unixwiz.net/tools/nbtscan.html
+nbtscan-unixwiz	Scanner for open NETBIOS nameservers
+ncat	HOME	https://nmap.org/
+ncat	NMAP netcat reimplementation
+ncat-w32	HOME	https://nmap.org/ncat/
+ncat-w32	Netcat for the 21st century
+ncrack	High-speed network authentication cracking tool
+ncrack	HOME	https://nmap.org/ncrack/
+ncurses-hexedit	Edit files/disks in hex, ASCII and EBCDIC
+ncurses-hexedit	HOME	http://www.rogoyski.com/adam/programs/hexedit/
+netbase	Basic TCP/IP networking system
+netdiscover	active/passive network address scanner using ARP requests
+netdiscover	HOME	https://github.com/netdiscover-scanner/netdiscover
+netexec	HOME	https://github.com/Pennyw0rth/NetExec
+netexec	Network Execution Tool
+netmask	helps determine network masks
+netmask	HOME	https://github.com/tlby/netmask
+netscanner	HOME	https://github.com/Chleba/netscanner
+netscanner	Network scanner & diagnostic tool with modern TUI
+netsed	network packet-altering stream editor
+netsed	HOME	http://silicone.homelinux.org/projects/netsed/
+netsniff-ng	Linux network packet sniffer toolkit
+netsniff-ng	HOME	http://netsniff-ng.org/
+netwag	graphical frontend for netwox
+netwag	HOME	http://ntwox.sourceforge.net/
+nextnet	HOME	https://github.com/hdm/nextnet
+nextnet	pivot point discovery tool in Go
+ngrep	grep for network traffic
+ngrep	HOME	https://github.com/jpr5/ngrep
+nikto	HOME	https://github.com/sullo/nikto
+nikto	web server security scanner
+nipper-ng	Device security configuration review tool
+nishang	HOME	https://github.com/samratashok/nishang
+nishang	Collection of PowerShell scripts and payloads
+nmap	HOME	https://nmap.org/
+nmap	The Network Mapper
+nmapsi4	graphical interface to nmap, the network scanner
+nmapsi4	HOME	https://www.nmapsi4.org
+nuclei	HOME	https://github.com/projectdiscovery/nuclei
+nuclei	Fast and customizable vulnerability scanner based on simple YAML based DSL
+obsidian	HOME	https://obsidian.md/
+obsidian	Private and flexible writing app that adapts to the way you think
+oclgausscrack	HOME	https://github.com/jsteube/oclGaussCrack
+oclgausscrack	Cracks verification hashes of the Gauss Virus
+odat	HOME	https://github.com/quentinhardy/odat
+odat	Oracle Database Attacking Tool
+offsec-awae-python2	HOME	https://www.kali.org
+offsec-awae-python2	Python 2 resources for OffSec's AWAE/WEB-300
+ohrwurm	HOME	http://mazzoo.de/blog/2006/08/25#ohrwurm
+ohrwurm	RTP fuzzer
+oletools	HOME	https://github.com/decalage2/oletools
+oletools	analyze MS OLE2 files and MS Office documents
+ollydbg	HOME	http://www.ollydbg.de/
+ollydbg	32-bit assembler level analysing debugger
+onesixtyone	fast and simple SNMP scanner
+onesixtyone	HOME	https://github.com/trailofbits/onesixtyone
+openocd	Open on-chip JTAG/SWD debug solution for embedded target devices
+openocd	HOME	http://openocd.sourceforge.net/
+opentaxii	HOME	https://github.com/eclecticiq/OpenTAXII
+opentaxii	TAXII server implementation from EclecticIQ
+openvpn	virtual private network daemon
+openvpn	HOME	https://openvpn.net/community/
+ophcrack	Microsoft Windows password cracker using rainbow tables (gui)
+ophcrack	HOME	https://ophcrack.sourceforge.net/
+ophcrack-cli	Microsoft Windows password cracker using rainbow tables (cmdline)
+ophcrack-cli	HOME	https://ophcrack.sourceforge.net/
+oscanner	HOME	http://www.cqure.net/wp/tools/database/oscanner/
+oscanner	Oracle assessment framework
+osrframework	HOME	https://pypi.org/project/osrframework/
+osrframework	Open Sources Research Framework
+owasp-mantra-ff	HOME	https://www.owasp.org/index.php/OWASP_Mantra_-_Security_Framework
+owasp-mantra-ff	Web application security testing framework built on top of Firefox
+owl	HOME	https://owlink.org/
+owl	open Apple Wireless Direct Link (AWDL)
+p0f	Passive OS fingerprinting tool
+p0f	HOME	https://lcamtuf.coredump.cx/p0f3/
+pack	HOME	https://github.com/Hydraze/pack
+pack	Password analysis and cracking kit
+pack2	HOME	https://github.com/hops/pack2
+pack2	Password analysis and cracking kit 2
+pacu	HOME	https://rhinosecuritylabs.com/aws/pacu-open-source-aws-exploitation-framework/
+pacu	Open Source AWS Exploitation Framework
+padbuster	HOME	https://github.com/GDSSecurity/PadBuster
+padbuster	Script for performing Padding Oracle attacks
+paros	HOME	http://www.parosproxy.org/index.shtml
+paros	Web application proxy
+parsero	HOME	https://github.com/behindthefirewalls/Parsero
+parsero	Robots.txt audit tool
+parted	disk partition manipulator
+parted	HOME	https://www.gnu.org/software/parted
+pasco	Internet Explorer cache forensic analysis tool
+pasco	HOME	https://sf.net/projects/odessa
+passdetective	HOME	https://github.com/aydinnyunus/PassDetective
+passdetective	CLI tool that scans shell command history
+passing-the-hash	HOME	http://passing-the-hash.blogspot.fr
+passing-the-hash	Patched tools to use password hashes as authentication input
+patator	Multi-purpose brute-forcer
+patator	HOME	https://github.com/lanjelot/patator
+patchleaks	HOME	https://github.com/hatlesswizard/PatchLeaks
+patchleaks	Go from a CVE number to the exact patched code and its vulnerability analysis
+payloadsallthethings	HOME	https://github.com/swisskyrepo/PayloadsAllTheThings
+payloadsallthethings	Collection of useful payloads and bypasses
+pdf-parser	HOME	https://blog.didierstevens.com/programs/pdf-tools/
+pdf-parser	Parses PDF files to identify fundamental elements
+pdfcrack	PDF files password cracker
+pdfcrack	HOME	http://pdfcrack.sf.net
+pdfid	HOME	https://blog.didierstevens.com/programs/pdf-tools/
+pdfid	Scans PDF files for certain PDF keywords
+peass	HOME	https://github.com/carlospolop/PEASS-ng
+peass	Privilege Escalation Awesome Scripts SUITE
+peass	HOME	https://github.com/carlospolop/PEASS-ng
+peirates	HOME	https://github.com/inguardians/peirates
+peirates	Kubernetes Penetration Testing tool
+penelope	advanced shell handler for penetration testing and CTFs
+penelope	HOME	https://github.com/brightio/penelope
+perl-cisco-copyconfig	HOME	https://metacpan.org/pod/Cisco::CopyConfig
+perl-cisco-copyconfig	Provides methods for manipulating Cisco devices
+phishery	HOME	https://github.com/ryhanson/phishery
+phishery	Basic Auth Credential Harvester with Word Doc Template Injector
+photon	HOME	https://github.com/s0md3v/Photon
+photon	Incredibly fast crawler designed for open source intelligence
+php	server-side, HTML-embedded scripting language (default)
+php-mysql	MySQL module for PHP [default]
+phpggc	HOME	https://github.com/ambionics/phpggc
+phpggc	Generate payloads that exploit unsafe object deserialization
+phpsploit	HOME	https://github.com/nil0x42/phpsploit
+phpsploit	Stealth post-exploitation framework
+pipal	HOME	https://www.digininja.org/projects/pipal.php
+pipal	Statistical analysis on password dumps
+pipx	execute binaries from Python packages in isolated environments
+pipx	HOME	https://github.com/pypa/pipx
+pixiewps	Offline WPS bruteforce tool
+pixiewps	HOME	https://github.com/wiire/pixiewps
+plaso	HOME	https://github.com/log2timeline/plaso
+plaso	super timeline all the things -- metapackage
+plocate	much faster locate
+plocate	HOME	https://plocate.sesse.net/
+pnscan	Multi threaded port scanner
+pnscan	HOME	https://github.com/ptrrkssn/pnscan
+pocsuite3	Open-sourced remote vulnerability testing framework
+pocsuite3	HOME	https://pocsuite.org
+polenum	Extracts the password policy from a Windows system
+polenum	HOME	https://github.com/Wh1t3Fox/polenum/
+pompem	Exploit and Vulnerability Finder
+pompem	HOME	https://github.com/rfunix/Pompem
+portspoof	HOME	https://github.com/drk1wi/portspoof
+portspoof	enhance OS security through a set of techniques
+poshc2	HOME	https://github.com/nettitude/PoshC2
+poshc2	proxy aware C2 framework
+powercat	HOME	https://github.com/besimorhino/powercat
+powercat	netcat features all in powershell v2
+powershell	PowerShell is an automation and configuration management platform.
+powershell	HOME	https://microsoft.com/powershell
+powershell-empire	HOME	https://github.com/BC-SECURITY/Empire
+powershell-empire	PowerShell and Python post-exploitation agent
+powersploit	HOME	https://github.com/PowerShellMafia/PowerSploit
+powersploit	PowerShell Post-Exploitation Framework
+princeprocessor	standalone password candidate generator using the PRINCE algorithm
+princeprocessor	HOME	https://github.com/hashcat/princeprocessor
+protos-sip	HOME	https://www.ee.oulu.fi/research/ouspg/PROTOS_Test-Suite_c07-sip
+protos-sip	SIP test suite
+proxify	HOME	https://github.com/projectdiscovery/proxify
+proxify	Swiss Army knife Proxy tool for HTTP/HTTPS traffic capture, manipulation
+proximoth	HOME	https://technicaluserx.gitlab.io/proximoth
+proximoth	Control Frame Attack Vulnerability Detection Tool
+proxmark3	HOME	https://github.com/RfidResearchGroup/proxmark3
+proxmark3	Firmware, flasher, and client for the Proxmark3
+proxychains4	redirect connections through socks/http proxies (proxychains-ng)
+proxychains4	HOME	https://github.com/rofl0r/proxychains-ng
+proxytunnel	Help SSH and other protocols through HTTP(S) proxies
+proxytunnel	HOME	https://proxytunnel.sourceforge.io/
+pskracker	HOME	https://github.com/soxrok2212/PSKracker
+pskracker	collection of WPA/WPA2/WPS default keys generators/pingens
+pspy	HOME	https://github.com/DominicBreuker/pspy
+pspy	Monitor Linux processes without root permissions
+pst-utils	tools for reading Microsoft Outlook PST files
+pst-utils	HOME	https://www.five-ten-sg.com/libpst/
+ptunnel	Tunnel TCP connections over ICMP packets
+ptunnel	HOME	http://www.mit.edu/afs.new/sipb/user/golem/tmp/ptunnel-0.61.orig/web/
+pwnat	HOME	https://samy.pl/pwnat/
+pwnat	NAT to NAT client-server communication
+pwncat	HOME	https://github.com/cytopia/pwncat
+pwncat	netcat on steroids
+pyinstxtractor	HOME	https://github.com/extremecoders-re/pyinstxtractor
+pyinstxtractor	PyInstalller Extractor
+python2	interactive high-level object-oriented language (Python2 version)
+python2	HOME	https://www.python.org/
+python3-atomic-operator	HOME	https://github.com/swimlane/atomic-operator
+python3-atomic-operator	module to execute Atomic Red Team tests (Python 3)
+python3-capstone	lightweight multi-architecture disassembly framework - Python bindings
+python3-capstone	HOME	https://www.capstone-engine.org/
+python3-ciphey	HOME	https://github.com/Ciphey/Ciphey
+python3-ciphey	automated decryption/decoding/cracking tool (Python 3)
+python3-dfdatetime	Digital Forensics date and time library for Python 3
+python3-dfdatetime	HOME	https://github.com/log2timeline/dfdatetime
+python3-dfvfs	HOME	https://github.com/log2timeline/dfvfs
+python3-dfvfs	Digital Forensics Virtual File System
+python3-dfwinreg	Digital Forensics Windows Registry library for Python 3
+python3-dfwinreg	HOME	https://github.com/log2timeline/dfwinreg
+python3-distorm3	powerful disassembler library for x86/AMD64 binary streams (Python3 bindings)
+python3-distorm3	HOME	https://github.com/gdabah/distorm
+python3-dploot	HOME	https://github.com/zblurx/dploot
+python3-dploot	Python rewrite of SharpDPAPI
+python3-impacket	Python3 module to easily build and dissect network protocols
+python3-impacket	HOME	https://github.com/SecureAuthCorp/impacket
+python3-ldapdomaindump	Active Directory information dumper via LDAP (Python 3)
+python3-ldapdomaindump	HOME	https://github.com/dirkjanm/ldapdomaindump
+python3-pip	Python package installer
+python3-pip	HOME	https://pip.pypa.io/en/stable/
+python3-pyinstaller	Python modules to bundle a Python application into a single package
+python3-pyinstaller	HOME	https://pyinstaller.org/en/stable/
+python3-requests	elegant and simple HTTP library for Python3, built for human beings
+python3-requests	HOME	https://github.com/psf/requests
+python3-scapy	Packet generator/sniffer and network scanner/discovery (Python 3)
+python3-scapy	HOME	https://scapy.net/
+python3-virtualenv	Python virtual environment creator
+python3-virtualenv	HOME	https://virtualenv.pypa.io/
+python3-virtualenv	HOME	https://virtualenv.pypa.io/
+python3-wsgidav	HOME	https://github.com/mar10/wsgidav
+python3-wsgidav	generic and extendable WebDAV server (Python 3)
+qemu-system-x86	QEMU full system emulation binaries (x86)
+qemu-system-x86	HOME	http://www.qemu.org/
+qemu-user	QEMU user mode emulation (static binaries)
+qemu-user	HOME	http://www.qemu.org/
+qsreplace	HOME	https://github.com/tomnomnom/qsreplace
+qsreplace	Accept URLs on stdin, replace all query string values with a user-supplied value
+qsslcaudit	HOME	https://github.com/gremwell/qsslcaudit
+qsslcaudit	test SSL/TLS clients how secure they are
+quark-engine	HOME	https://github.com/ev-flow/quark-engine
+quark-engine	Android Malware (Analysis | Scoring System)
+radare2	free and advanced command line hexadecimal editor
+radare2	HOME	https://www.radare.org
+rainbowcrack	HOME	https://project-rainbowcrack.com/index.htm
+rainbowcrack	Rainbow table password cracker
+rake	ruby make-like utility
+rake	HOME	https://github.com/ruby/rake
+rarcrack	Password cracker for rar archives
+rarcrack	HOME	http://rarcrack.sourceforge.net/
+raven	Python tool that extends the capabilities of the http.server Python module
+raven	HOME	https://github.com/gh0x0st/raven
+rcracki-mt	HOME	https://freerainbowtables.com/
+rcracki-mt	Version of rcrack that supports hybrid and indexed tables
+readpe	command-line tools to manipulate Windows PE files
+readpe	HOME	https://github.com/mentebinaria/readpe/wiki
+reaver	brute force attack tool against Wi-Fi Protected Setup PIN number
+reaver	HOME	https://github.com/t6x/reaver-wps-fork-t6x
+rebind	DNS rebinding tool
+recon-ng	Web Reconnaissance framework written in Python
+recon-ng	HOME	https://github.com/lanmaster53/recon-ng
+reconspider	HOME	https://github.com/bhavsec/reconspider
+reconspider	OSINT Framework for scanning IP Address, Emails, Websites, Organizations
+recordmydesktop	Captures audio-video data of a Linux desktop session
+recordmydesktop	HOME	https://enselic.github.io/recordmydesktop/
+recoverdm	recover files on disks with damaged sectors
+recoverdm	HOME	https://www.vanheusden.com/recoverdm
+recoverjpeg	recover JFIF (JPEG) pictures and MOV movies
+recoverjpeg	HOME	https://www.rfc1149.net/devel/recoverjpeg
+redfang	Locates non-discoverable bluetooth devices
+redsnarf	HOME	https://github.com/nccgroup/redsnarf
+redsnarf	Pentesting tool for retrieving credentials from Windows workstations
+redsocks	arbitrary TCP connection redirector to a SOCKS or HTTPS proxy server
+redsocks	HOME	http://darkk.net.ru/redsocks/
+reglookup	utility to analysis for Windows NT-based registry
+reglookup	HOME	https://web.archive.org/web/20240804024044/http://projects.sentinelchicken.org/reglookup/
+regripper	perform forensic analysis of registry hives
+regripper	HOME	https://github.com/keydet89/RegRipper3.0
+rekono	HOME	https://github.com/pablosnt/rekono
+rekono	offensive security platform that automates attack surface discovery
+rephrase	Specialized passphrase recovery tool for GnuPG
+rephrase	HOME	https://www.roguedaemon.net/rephrase/
+responder	HOME	https://github.com/lgandx/Responder
+responder	LLMNR/NBT-NS/mDNS Poisoner
+rev-proxy-grapher	HOME	https://github.com/mricon/rev-proxy-grapher
+rev-proxy-grapher	Reverse proxy grapher
+rfcat	HOME	https://github.com/atlas0fd00m/rfcat
+rfcat	Swiss army knife of sub-GHz radio
+rfdump	tool to decode RFID tag data
+rfdump	HOME	http://www.rfdump.org/
+rfkill	tool for enabling and disabling wireless devices
+rfkill	HOME	https://github.com/util-linux/util-linux
+ridenum	HOME	https://github.com/trustedsec/ridenum
+ridenum	Null session RID cycle attack tool
+rifiuti	MS Windows recycle bin analysis tool
+rifiuti	HOME	https://sf.net/projects/odessa
+rifiuti2	replacement for rifiuti, a MS Windows recycle bin analysis tool
+rifiuti2	HOME	https://abelcheung.github.io/rifiuti2
+rizin	HOME	https://rizin.re/
+rizin	reverse engineering framework and command-line toolset
+rizin-cutter	HOME	https://cutter.re
+rizin-cutter	reverse engineering platform powered by rizin
+rkhunter	rootkit, backdoor, sniffer and exploit scanner
+rkhunter	HOME	https://rkhunter.sourceforge.net
+rling	HOME	https://github.com/Cynosureprime/rling
+rling	better rli
+robotstxt	HOME	https://github.com/temoto/robotstxt
+robotstxt	robots.txt exclusion protocol implementation for Go language
+ropper	HOME	https://scoding.de/ropper/
+ropper	rop gadget finder and binary information tool
+routerkeygenpc	HOME	https://github.com/routerkeygen/routerkeygenPC
+routerkeygenpc	Router Keygen generate default WPA/WEP keys
+routersploit	HOME	https://github.com/threat9/routersploit
+routersploit	Exploitation Framework for Embedded Devices
+rsakeyfind	locates BER-encoded RSA private keys in memory images
+rsakeyfind	HOME	https://citp.princeton.edu/our-work/memory/code/
+rsmangler	HOME	https://digi.ninja/projects/rsmangler.php
+rsmangler	Wordlist mangling tool
+rtpbreak	HOME	http://dallachiesa.com/code/rtpbreak/
+rtpbreak	Detects, reconstructs, and analyzes RTP sessions
+rtpflood	HOME	http://www.hackingvoip.com/sec_tools.html
+rtpflood	Tool to flood any RTP device
+rtpinsertsound	HOME	http://www.hackingvoip.com/sec_tools.html
+rtpinsertsound	Inserts audio into a specified stream
+rtpmixsound	HOME	http://www.hackingvoip.com/sec_tools.html
+rtpmixsound	Mixes pre-recorded audio in real-time
+rubeus	HOME	https://github.com/GhostPack/Rubeus
+rubeus	Raw Kerberos interaction and abuses
+ruby-pedump	HOME	http://github.com/zed-0xff/pedump
+ruby-pedump	dump win32 PE executable files with a pure ruby
+rustscan	HOME	https://github.com/bee-san/RustScan
+rustscan	Modern Port Scanner
+rz-ghidra	HOME	https://github.com/rizinorg/rz-ghidra
+rz-ghidra	ghidra decompiler and sleigh disassembler for rizin
+s3scanner	HOME	https://github.com/sa7mon/s3scanner
+s3scanner	tool to find open S3 buckets and dump their contents
+safecopy	data recovery tool for problematic or damaged media
+safecopy	HOME	http://safecopy.sf.net
+sakis3g	HOME	http://www.sakis3g.org
+sakis3g	Tool for establishing 3G connections
+samba	SMB/CIFS file, print, and login server for Unix
+samba	HOME	https://www.samba.org
+samba-common-bin	Samba common files used by both the server and the client
+samba-common-bin	HOME	https://www.samba.org
+samdump2	Dump Windows 2k/NT/XP password hashes
+samdump2	HOME	https://ophcrack.sourceforge.net/
+sara	HOME	https://github.com/ifritnoises/sara
+sara	RouterOS Security Inspector
+sbd	HOME	https://mirrors.kernel.org/gentoo/distfiles/sbd-1.37.tar.gz
+sbd	Secure backdoor for Linux and Windows
+scalpel	fast filesystem-independent file recovery
+scalpel	HOME	https://github.com/nolaforensix/scalpel-1.60
+scrappy	HOME	https://github.com/RoseSecurity/ScrapPY
+scrappy	Generate targeted wordlists from PDF documents
+screen	terminal multiplexer with VT100/ANSI terminal emulation
+screen	HOME	https://savannah.gnu.org/projects/screen
+scrounge-ntfs	Data recovery program for NTFS filesystems
+scrounge-ntfs	HOME	http://thewalter.net/stef/software/scrounge/
+sctpscan	HOME	https://github.com/philpraxis/sctpscan
+sctpscan	SCTP network scanner for discovery and security
+sdrangel	Qt-based SDR front-end for various devices
+sdrangel	HOME	https://www.sdrangel.org/
+seclists	HOME	https://github.com/danielmiessler/SecLists
+seclists	Collection of multiple types of security lists
+secure-socket-funneling-windows-binaries	HOME	https://github.com/securesocketfunneling/ssf
+secure-socket-funneling-windows-binaries	SSF - windows binaries
+sendemail	lightweight, command line SMTP email client
+sendemail	HOME	https://github.com/zehm/sendEmail
+sentrypeer	HOME	https://sentrypeer.org
+sentrypeer	SIP peer to peer honeypot for VoIP
+set	HOME	https://www.trustedsec.com/downloads/social-engineer-toolkit/
+set	Social-Engineer Toolkit
+sfuzz	HOME	http://aconole.brad-x.com/programs/sfuzz.html
+sfuzz	Black Box testing utilities
+sharphound	HOME	https://github.com/SpecterOps/SharpHound
+sharphound	C# Data Collector for BloodHound
+sharpshooter	HOME	https://github.com/mdsecactivebreach/SharpShooter
+sharpshooter	Payload Generation Framework
+shed	simple hex editor with a pico-style interface
+shed	HOME	http://shed.sf.net
+shell-gpt	HOME	https://github.com/TheR1D/shell_gpt
+shell-gpt	Command-line productivity tool powered by AI large language models
+shellfire	HOME	https://github.com/unix-ninja/shellfire
+shellfire	exploiting LFI, RFI, and command injection vulnerabilities
+shellnoob	HOME	https://github.com/reyammer/shellnoob
+shellnoob	Shellcode writing toolkit
+shellter	HOME	https://www.shellterproject.com/
+shellter	Dynamic shellcode injection tool and dynamic PE infector
+sherlock	Find usernames across social networks
+sherlock	HOME	https://github.com/sherlock-project/sherlock
+sickle-pdk	HOME	https://github.com/wetw0rk/sickle-pdk
+sickle-pdk	Payload development kit
+sidguesser	HOME	http://www.cqure.net/wp/tools/database/sidguesser/
+sidguesser	Guesses sids against an Oracle database
+siege	HTTP regression testing and benchmarking utility
+siege	HOME	https://www.joedog.org/JoeDog/Siege
+sigma-cli	HOME	https://github.com/SigmaHQ/sigma-cli
+sigma-cli	Sigma command line interface
+silenttrinity	HOME	https://github.com/byt3bl33d3r/SILENTTRINITY
+silenttrinity	asynchronous, collaborative post-exploitation agent
+siparmyknife	HOME	https://packetstormsecurity.com/files/107301/SIP-Army-Knife-Fuzzer-11232011.html
+siparmyknife	SIP fuzzing tool
+sipcrack	SIP login dumper/cracker
+sipcrack	HOME	http://www.remote-exploit.org/codes_sipcrack.html
+sipp	HOME	https://sipp.sourceforge.net/
+sipp	Traffic generator for the SIP protocol
+sippts	HOME	https://github.com/Pepelux/sippts
+sippts	Set of tools to audit SIP based VoIP Systems
+sipsak	SIP Swiss army knife
+sipsak	HOME	https://github.com/nils-ohlmeier/sipsak
+sipvicious	tools to audit SIP based VoIP systems
+sipvicious	HOME	https://github.com/EnableSecurity/sipvicious
+skipfish	fully automated, active web application security reconnaissance tool
+sleuthkit	HOME	https://www.sleuthkit.org/sleuthkit
+sleuthkit	tools for forensics analysis on volume and filesystem data
+slimtoolkit	HOME	https://github.com/slimtoolkit/slim
+slimtoolkit	optimization of your containers
+sliver	HOME	https://github.com/BishopFox/sliver
+sliver	Implant framework
+slowhttptest	application layer Denial of Service attacks simulation tool
+slowhttptest	HOME	https://github.com/shekyan/slowhttptest
+smbmap	handy SMB enumeration tool
+smbmap	HOME	https://github.com/ShawnDEvans/smbmap
+smtp-user-enum	HOME	http://pentestmonkey.net/tools/user-enumeration/smtp-user-enum
+smtp-user-enum	Username guessing tool for the SMTP service
+sn0int	HOME	https://github.com/kpcyrd/sn0int
+sn0int	Semi-automatic OSINT framework and package manager
+snaffler-ng	HOME	https://github.com/totekuh/snaffler-ng
+snaffler-ng	SMB share credential and sensitive data scanner
+sniffjoke	HOME	https://github.com/vecna/sniffjoke
+sniffjoke	Transparent TCP connection scrambler
+snmp	SNMP (Simple Network Management Protocol) applications
+snmp	HOME	https://net-snmp.sourceforge.net/
+snmpcheck	HOME	http://www.nothink.org/codes/snmpcheck/index.php
+snmpcheck	SNMP service enumeration tool
+snmpd	SNMP (Simple Network Management Protocol) agents
+snmpd	HOME	https://net-snmp.sourceforge.net/
+snmpenum	HOME	https://packetstormsecurity.com/files/download/31079/snmpenum.zip
+snmpenum	SNMP tabledump
+snort	HOME	https://www.snort.org/
+snort	flexible Network Intrusion Detection System
+snowdrop	plain text watermarking and watermark recovery
+snowdrop	HOME	http://lcamtuf.coredump.cx/
+socat	multipurpose relay for bidirectional data transfer
+socat	HOME	http://www.dest-unreach.org/socat/
+sparrow-wifi	HOME	https://github.com/ghostop14/sparrow-wifi
+sparrow-wifi	Graphical Wi-Fi Analyzer for Linux
+spiderfoot	HOME	https://www.spiderfoot.net
+spiderfoot	OSINT collection and reconnaissance tool
+spike	HOME	http://www.immunitysec.com/resources-freesoftware.shtml
+spike	Network protocol fuzzer
+spire	HOME	https://github.com/spiffe/spire
+spire	toolchain of APIs for establishing trust between software systems
+sploitscan	Search for CVE information
+sploitscan	HOME	https://github.com/xaitax/SploitScan
+spooftooph	HOME	http://www.hackfromacave.com/projects/spooftooph.html
+spooftooph	Automates spoofing or cloning Bluetooth devices
+spray	HOME	https://github.com/Greenwolf/Spray
+spray	Password Spraying tool for Active Directory Credentials
+sprayhound	HOME	https://github.com/Hackndo/sprayhound
+sprayhound	Password spraying tool and Bloodhound integration
+sprayingtoolkit	HOME	https://github.com/byt3bl33d3r/SprayingToolkit
+sprayingtoolkit	Scripts to make password spraying attacks against Lync/S4B, OWA & O365
+spraykatz	HOME	https://github.com/aas-n/spraykatz
+spraykatz	tool able to retrieve credentials on Windows machines
+sqldict	HOME	https://ntsecurity.nu/toolbox/sqldict/
+sqldict	Dictionary attack tool for SQL Server
+sqlitebrowser	GUI editor for SQLite databases
+sqlitebrowser	HOME	https://sqlitebrowser.org/
+sqlmap	automatic SQL injection tool
+sqlmap	HOME	https://sqlmap.org/
+sqlmc	HOME	https://github.com/malvads/sqlmc
+sqlmc	Check all urls of a domain for SQL injections
+sqlninja	HOME	https://sqlninja.sourceforge.net/
+sqlninja	SQL server injection and takeover tool
+sqlsus	HOME	https://sqlsus.sourceforge.net/
+sqlsus	MySQL injection tool
+ssdeep	recursive piecewise hashing tool
+ssdeep	HOME	https://github.com/ssdeep-project/ssdeep
+sshuttle	Transparent proxy server for VPN over SSH
+sshuttle	HOME	https://github.com/sshuttle/sshuttle
+ssldump	SSLv3/TLS network protocol analyzer
+ssldump	HOME	https://github.com/adulau/ssldump
+sslh	Applicative protocol multiplexer
+sslh	HOME	http://www.rutschle.net/tech/sslh/README.html
+sslscan	Tests SSL/TLS enabled services to discover supported cipher suites
+sslscan	HOME	https://github.com/rbsec/sslscan
+sslsniff	SSL/TLS man-in-the-middle attack tool
+sslsniff	HOME	https://github.com/moxie0/sslsniff
+sslsplit	transparent and scalable SSL/TLS interception
+sslsplit	HOME	https://www.roe.ch/SSLsplit
+sslstrip	HOME	https://github.com/L1ghtn1ng/sslstrip
+sslstrip	SSL/TLS man-in-the-middle attack tool
+sslyze	HOME	https://github.com/nabla-c0d3/sslyze
+sslyze	Fast and full-featured SSL scanner
+sstimap	HOME	https://github.com/vladko312/SSTImap
+sstimap	Automatic SSTI detection tool with interactive interface
+starkiller	HOME	https://github.com/BC-SECURITY/Starkiller
+starkiller	Frontend for Powershell Empire
+statsprocessor	word generator based on per-position Markov chains
+statsprocessor	HOME	https://github.com/hashcat/statsprocessor
+stegcracker	steganography brute-force tool
+stegcracker	HOME	https://github.com/Paradoxis/StegCracker
+steghide	steganography hiding tool
+steghide	HOME	https://steghide.sourceforge.net/
+stegosuite	steganography tool to hide information in image files
+stegosuite	HOME	https://codeberg.org/tob/stegosuite
+stegsnow	steganography using ASCII files
+stegsnow	HOME	https://www.darkside.com.au/snow
+stunnel4	Universal SSL tunnnel for network daemons - compatibility package
+stunnel4	HOME	https://www.stunnel.org/
+subfinder	HOME	https://github.com/projectdiscovery/subfinder
+subfinder	subdomain discovery tool
+subjack	HOME	https://github.com/haccer/subjack
+subjack	Subdomain Takeover tool
+sublist3r	Fast subdomains enumeration tool for penetration testers
+sublist3r	HOME	https://github.com/aboul3la/Sublist3r
+subversion	Advanced version control system
+subversion	HOME	http://subversion.apache.org/
+sucrack	multithreaded su bruteforcer
+sucrack	HOME	https://labs.portcullis.co.uk/tools/sucrack/
+swaks	SMTP command-line test tool
+swaks	HOME	https://www.jetmore.org/john/code/swaks/
+syft	HOME	https://github.com/anchore/syft
+syft	CLI tool for generating a SBOM from container images and filesystems
+t50	Multi-protocol packet injector tool
+t50	HOME	https://gitlab.com/fredericopissarra/t50
+tailscale	HOME	https://github.com/tailscale/tailscale
+tailscale	secure connectivity platform
+tcpdump	command-line network traffic analyzer
+tcpdump	HOME	https://www.tcpdump.org/
+tcpflow	TCP flow recorder
+tcpflow	HOME	https://github.com/simsong/tcpflow
+tcpick	TCP stream sniffer and connection tracker
+tcpick	HOME	http://tcpick.sourceforge.net
+tcpreplay	Tool to replay saved tcpdump files at arbitrary speeds
+tcpreplay	HOME	http://tcpreplay.appneta.com/
+teamsploit	HOME	http://www.teamsploit.com
+teamsploit	Tools for group based penetration testing
+telnet	transitional dummy package for inetutils-telnet default switch
+telnet	HOME	https://www.gnu.org/software/inetutils/
+termineter	Smart meter testing framework
+termineter	HOME	https://github.com/rsmusllp/termineter
+terraform	HOME	https://github.com/hashicorp/terraform
+terraform	tool for building, changing, and versioning infrastructure
+testdisk	Partition scanner and disk recovery tool
+testdisk	HOME	https://www.cgsecurity.org/
+testssl.sh	Command line tool to check TLS/SSL ciphers, protocols and cryptographic flaws
+testssl.sh	HOME	https://testssl.sh/
+tetragon	HOME	https://github.com/cilium/tetragon
+tetragon	eBPF-based Security Observability and Runtime Enforcement (tetra CLI)
+tftp-hpa	HPA's tftp client
+tftp-hpa	HOME	https://git.kernel.org/pub/scm/network/tftp/tftp-hpa.git/
+tftpd32	HOME	https://tftpd32.jounin.net/tftpd32.html
+tftpd32	Open source ipv6-ready TFTP server for Windows
+thc-ipv6	The Hacker Choice's IPv6 Attack Toolkit
+thc-ipv6	HOME	http://www.thc.org/thc-ipv6/
+thc-pptp-bruter	HOME	http://www.thc.org/releases.php
+thc-pptp-bruter	THC PPTP Brute Force
+thc-ssl-dos	HOME	http://www.thc.org/thc-ssl-dos/
+thc-ssl-dos	Stress tester for the SSL handshake
+theharvester	HOME	https://github.com/laramies/theHarvester
+theharvester	tool for gathering e-mail accounts and subdomain names from public sources
+tiger	security auditing and intrusion detection tools for Linux
+tiger	HOME	http://savannah.nongnu.org/projects/tiger/
+tinja	HOME	https://github.com/Hackmanit/TInjA
+tinja	CLI tool for testing web pages for template injection
+tlssled	HOME	http://www.taddong.com/en/lab.html
+tlssled	Evaluates the security of a target SSL/TLS (HTTPS) server
+tnscmd10g	HOME	http://www.red-database-security.com/
+tnscmd10g	Tool to prod the oracle tnslsnr process
+tookie-osint	HOME	https://github.com/Alfredredbird/tookie-osint
+tookie-osint	OSINT information gathering tool for finding social media accounts
+traceroute	Traces the route taken by packets over an IPv4/IPv6 network
+traceroute	HOME	https://traceroute.sourceforge.net/
+trivy	HOME	https://github.com/aquasecurity/trivy
+trivy	comprehensive and versatile security scanner
+truecrack	HOME	https://github.com/lvaccaro/truecrack
+truecrack	Bruteforce password cracker for TrueCrypt volumes
+trufflehog	HOME	https://github.com/trufflesecurity/truffleHog
+trufflehog	Searches through git repositories for secrets
+tundeep	HOME	https://www.adampalmer.me/iodigitalsec/tundeep/
+tundeep	Layer 2 VPN/injection tool
+twofi	HOME	https://www.digininja.org/projects/twofi.php
+twofi	Twitter words of interest
+ubertooth	2.4 GHz wireless development platform for Bluetooth experimentation
+ubertooth	HOME	http://ubertooth.sourceforge.net/
+udptunnel	tunnel UDP packets over a TCP connection
+udptunnel	HOME	http://www1.cs.columbia.edu/~lennox/udptunnel/
+uhd-host	universal hardware driver for Ettus Research products - host apps
+uhd-host	HOME	https://www.ettus.com/sdr-software/uhd-usrp-hardware-driver/
+uhd-images	HOME	https://www.ettus.com
+uhd-images	Various UHD Images
+unar	Unarchiver for a variety of file formats
+unar	HOME	https://theunarchiver.com/command-line
+unblob	HOME	https://unblob.org/
+unblob	accurate, fast, and easy-to-use extraction suite (Python 3)
+undbx	tool to extract, recover and undelete e-mail messages from .dbx files
+undbx	HOME	https://github.com/ZungBang/undbx
+unhide	forensic tool to find hidden processes and ports
+unhide	HOME	https://www.unhide-forensics.info
+unhide.rb	Forensics tool to find processes hidden by rootkits
+unhide.rb	HOME	https://launchpad.net/unhide.rb
+unicorn-magic	HOME	https://github.com/trustedsec/unicorn
+unicorn-magic	Tool for a PowerShell downgrade attack and inject shellcode
+unicornscan	HOME	http://www.unicornscan.org/
+unicornscan	Userland distributed TCP/IP stack
+uniscan	HOME	https://sourceforge.net/projects/uniscan/
+uniscan	LFI, RFI, and RCE vulnerability scanner
+unix-privesc-check	HOME	https://pentestmonkey.net/tools/audit/unix-privesc-check
+unix-privesc-check	Script to check for simple privilege escalation vectors
+unrar	Unarchiver for .rar files (non-free version)
+unrar	HOME	https://www.rarlab.com/
+upx-ucl	efficient live-compressor for executables
+upx-ucl	HOME	https://upx.github.io/
+urlcrazy	HOME	https://www.morningstarsecurity.com/research/urlcrazy
+urlcrazy	Domain typo generator
+uro	HOME	https://github.com/s0md3v/uro
+uro	Declutter URLs for crawling/pentesting
+vboot-kernel-utils	Chrome OS verified boot utils required to sign kernels
+vboot-kernel-utils	HOME	https://chromium.googlesource.com/chromiumos/platform/vboot_reference
+vboot-utils	Chrome OS verified u-boot utilities
+vboot-utils	HOME	https://chromium.googlesource.com/chromiumos/platform/vboot_reference
+veil	HOME	https://github.com/Veil-Framework/Veil
+veil	Generates payloads to bypass anti-virus solutions
+villain	HOME	https://github.com/t3l3machus/Villain
+villain	High level C2 framework
+vim	Vi IMproved - enhanced vi editor
+vim	HOME	https://www.vim.org/
+vim-gtk3	Vi IMproved - enhanced vi editor - with GTK3 GUI
+vim-gtk3	HOME	https://www.vim.org/
+vim-nox	Vi IMproved - enhanced vi editor - with scripting languages support
+vim-nox	HOME	https://www.vim.org/
+vinetto	forensics tool to examine Thumbs.db files
+vinetto	HOME	https://github.com/AtesComp/Vinetto
+vlan	ifupdown legacy integration for vlan configuration
+voiphopper	HOME	https://sourceforge.net/projects/voiphopper
+voiphopper	Runs a VLAN hop security test
+vopono	HOME	https://github.com/jamesmcm/vopono
+vopono	Run applications through VPN tunnels with temporary network namespaces
+vpnc	Cisco-compatible VPN client
+vpnc	HOME	https://github.com/streambinder/vpnc
+vwifi-tool	HOME	https://github.com/sysprog21/vwifi
+vwifi-tool	userspace tool which supports user-specific utilization for vwifi-dkms
+wafw00f	identify and fingerprint Web Application Firewall products
+wafw00f	HOME	https://github.com/EnableSecurity/wafw00f
+wapiti	web application vulnerability scanner
+wapiti	HOME	https://wapiti.sourceforge.net/
+watobo	HOME	https://sourceforge.net/projects/watobo/
+watobo	Semi-automated web application scanner
+waybackpy	HOME	https://github.com/akamhy/waybackpy
+waybackpy	Access Wayback Machine's API using Python
+wce	HOME	http://www.ampliasecurity.com/research.html
+wce	Windows Credentials Editor
+web-cache-vulnerability-scanner	HOME	https://github.com/Hackmanit/Web-Cache-Vulnerability-Scanner
+web-cache-vulnerability-scanner	Go-based CLI tool for testing for web cache poisoning
+webacoo	HOME	https://github.com/anestisb/WeBaCoo
+webacoo	Web backdoor cookie script kit
+webscarab	HOME	https://github.com/OWASP/OWASP-WebScarab
+webscarab	Web application review tool
+webshells	HOME	https://www.kali.org
+webshells	Collection of webshells
+websploit	Web exploitation framework
+websploit	HOME	https://sourceforge.net/projects/websploit/
+weevely	Stealth tiny web shell
+weevely	HOME	https://github.com/epinna/weevely3/
+wfuzz	Web application bruteforcer
+wfuzz	HOME	http://www.edge-security.com/wfuzz.php
+wgetpaste	HOME	http://wgetpaste.zlin.dk/
+wgetpaste	Command-line interface to various online pastebin services
+whatmask	HOME	http://www.laffeycomputer.com/whatmask.html
+whatmask	helper for network settings
+whatweb	Next generation web scanner
+whatweb	HOME	https://github.com/urbanadventurer/WhatWeb
+whois	intelligent WHOIS client
+wifi-honey	HOME	https://www.digininja.org/projects/wifi_honey.php
+wifi-honey	Wi-Fi honeypot
+wifiphisher	HOME	https://github.com/sophron/wifiphisher
+wifiphisher	Automated phishing attacks against Wi-Fi networks
+wifipumpkin3	HOME	https://github.com/P0cL4bs/wifipumpkin3
+wifipumpkin3	Powerful framework for rogue access point attack
+wifite	Python script to automate wireless auditing using aircrack-ng tools
+wifite	HOME	https://github.com/kimocoder/wifite2
+wig	WebApp Information Gatherer
+wig	HOME	https://github.com/jekyc/wig
+wig-ng	HOME	https://github.com/6e726d/wig-ng
+wig-ng	utility for Wi-Fi device fingerprinting
+windows-binaries	HOME	https://www.kali.org
+windows-binaries	Various pentesting Windows binaries
+windows-privesc-check	HOME	https://pentestmonkey.net/tools/windows-privesc-check
+windows-privesc-check	Windows privilege escalation checking tool
+winregfs	Windows registry FUSE filesystem
+winregfs	HOME	https://codeberg.org/jbruchon/winregfs
+wireshark	network traffic analyzer - graphical interface
+wireshark	HOME	https://www.wireshark.org/
+witnessme	HOME	https://github.com/byt3bl33d3r/WitnessMe
+witnessme	Web Inventory tool
+wixl	Windows Installer creation tool
+wixl	HOME	https://wiki.gnome.org/msitools
+wmi-client	DCOM/WMI client implementation
+wordlistraider	HOME	https://github.com/GregorBiswanger/WordlistRaider
+wordlistraider	Tool to prepare existing wordlists
+wordlists	HOME	https://www.kali.org
+wordlists	Contains the rockyou wordlist
+wotmate	HOME	https://github.com/mricon/wotmate
+wotmate	reimplement the defunct PGP pathfinder with only your own keyring
+wpa-sycophant	HOME	https://github.com/sensepost/wpa_sycophant
+wpa-sycophant	tool to relay phase 2 authentication attempts to access corporate wireless
+wpprobe	HOME	https://github.com/Chocapikk/wpprobe
+wpprobe	Fast WordPress plugin enumeration tool
+wpscan	HOME	https://wpscan.com/wordpress-security-scanner
+wpscan	Black box WordPress vulnerability scanner
+xclip	command line interface to X selections
+xclip	HOME	https://github.com/astrand/xclip
+xmount	tool for crossmounting between disk image formats
+xmount	HOME	https://www.sits.lu/xmount
+xplico	HOME	https://www.xplico.org
+xplico	Network Forensic Analysis Tool (NFAT)
+xspy	HOME	https://www.kali.org
+xspy	X server sniffer
+xsrfprobe	HOME	https://github.com/0xInfection/XSRFProbe
+xsrfprobe	Prime Cross Site Request Forgery Audit and Exploitation Toolkit
+xsser	HOME	https://xsser.03c8.net/
+xsser	XSS testing framework
+xsstrike	HOME	https://github.com/s0md3v/XSStrike
+xsstrike	Most advanced XSS scanner
+xxd	tool to make (or reverse) a hex dump
+xxd	HOME	https://www.vim.org/
+yara	Pattern matching swiss knife for malware researchers
+yara	HOME	https://virustotal.github.io/yara/
+yersinia	Network vulnerabilities check software
+yersinia	HOME	https://github.com/tomac/yersinia
+zaproxy	HOME	https://github.com/zaproxy/zaproxy
+zaproxy	Testing tool for finding vulnerabilities in web applications
+zeditor	HOME	https://zed.dev
+zeditor	High-performance, multiplayer code editor
+zenmap	HOME	https://nmap.org/
+zenmap	The Network Mapper Front End
+zerofree	zero free blocks from ext2, ext3 and ext4 file-systems
+zerofree	HOME	https://frippery.org/uml/
+zim	graphical text editor based on wiki technologies
+zim	HOME	https://zim-wiki.org
+zonedb	HOME	https://github.com/zonedb/zonedb
+zonedb	Public Zone Database (program)

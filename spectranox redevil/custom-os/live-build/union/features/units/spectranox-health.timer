@@ -1,0 +1,9 @@
+[Unit]
+Description=Spectranox: look for a failing start stick and similar now and then
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

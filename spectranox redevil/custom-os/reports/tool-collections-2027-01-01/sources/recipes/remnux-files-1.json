@@ -1,0 +1,1535 @@
+[
+ {
+  "name": "1768.py",
+  "desc": "Analyze Cobalt Strike beacons.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/05/22/update-1768-py-version-0-0-6/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "git",
+  "git": "https://github.com/DidierStevens/DidierStevensSuite.git",
+  "git_ref": "509683b305a669b5a950b48ba65e7d9a5ee194b0",
+  "build": [
+   "cp 1768.py 1768.json ..",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "1768.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-pyzipper",
+   "python3-pefile",
+   "python3-minidump"
+  ],
+  "commands": {
+   "1768.py": "1768.py"
+  },
+  "check": "1768.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "1768.json (known licence ids and keys) must sit beside the script."
+ },
+ {
+  "name": "accept-all-ips",
+  "desc": "Accept connections to all IPv4 and IPv6 addresses and redirect it to the corresponding local port.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/accept-all-ips",
+  "licence": "GPL-3.0-or-later",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/REMnux/distro/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/accept-all-ips",
+  "sha256": "de331c34a0e9f152bf96b9cee73907590f7a2416524c11a9c357415def50cee9",
+  "unpack": "none",
+  "entry": "accept-all-ips",
+  "interpreter": "bash",
+  "apt_deps": [
+   "iptables",
+   "sudo",
+   "iproute2"
+  ],
+  "commands": {
+   "accept-all-ips": "accept-all-ips"
+  },
+  "check": "accept-all-ips",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Needs the \"mynic\" recipe on PATH when no interface is named. \"start\" changes the firewall NAT table until \"stop\"; may clash with the Spectranox cover firewall."
+ },
+ {
+  "name": "androidprojectcreator",
+  "desc": "Convert an Android APK application file into an Android Studio project for easier analysis.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://maxkersten.nl/projects/androidprojectcreator",
+  "licence": "GPL-3.0",
+  "route": "binary",
+  "url": "https://github.com/ThisIsLibra/AndroidProjectCreator/releases/download/1.5.2-stable/AndroidProjectCreator-1.5.2-stable-jar-with-dependencies.jar",
+  "sha256": "6e3a3b1b5d4c508b9b13bc49e4a6437df99b3dce7a55e2b498c467a7eb23abdb",
+  "unpack": "none",
+  "entry": "AndroidProjectCreator.jar",
+  "interpreter": "java -jar",
+  "apt_deps": [
+   "default-jre"
+  ],
+  "commands": {
+   "AndroidProjectCreator": "AndroidProjectCreator.jar"
+  },
+  "check": "AndroidProjectCreator -help",
+  "check_rc": [
+   1
+  ],
+  "size_mb": 6,
+  "verified": "ok 2027-01-01",
+  "note": "Prints its help and exits 1 (expected). Before first use run \"AndroidProjectCreator -compactInstall\" (as root: it downloads its decompilers into a \"library\" folder beside the jar). That download was not run. The result is opened with Android Studio."
+ },
+ {
+  "name": "anomy",
+  "desc": "A wrapper around wget, ssh, sftp, ftp, and telnet to route these connections through Tor to anonymize your traffic.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/izm1chael/Anomy",
+  "licence": "unknown",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/izm1chael/Anomy/2b6e561ae86dda3fa6ab7a94188f4e51b9591770/anomy.sh",
+  "sha256": "e31ada5e8cf6048c1068512432111a244768d3474e1c1bd02201193be6342e90",
+  "unpack": "none",
+  "entry": "anomy.sh",
+  "interpreter": "bash",
+  "apt_deps": [
+   "tor",
+   "torsocks",
+   "wget",
+   "curl",
+   "openssh-client",
+   "sudo"
+  ],
+  "commands": {
+   "anomy": "anomy.sh"
+  },
+  "check": "anomy --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Every call, also --help, first tries to start the tor service with sudo. Its wget option sends an old Internet Explorer 8 browser name; REMnux removes that."
+ },
+ {
+  "name": "base64dump.py",
+  "desc": "Locate and decode strings encoded in Base64 and other common encodings.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/07/03/update-base64dump-py-version-0-0-12/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/base64dump.py",
+  "sha256": "57a6efe8315e17274c9299cc567a2dc6263bc6d580d4cd63ace19d6cf870f34f",
+  "unpack": "none",
+  "entry": "base64dump.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-yara"
+  ],
+  "commands": {
+   "base64dump.py": "base64dump.py"
+  },
+  "check": "base64dump.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "bearparser",
+  "desc": "Parse PE file contents.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/hasherezade/bearparser/wiki",
+  "licence": "BSD-2-Clause",
+  "route": "git",
+  "git": "https://github.com/hasherezade/bearparser.git",
+  "git_ref": "ad4204f106558e5b37d467dfaf0b6d06245dd4ce",
+  "build": [
+   "python3 -m venv ../bt && ../bt/bin/pip install -q --no-cache-dir cmake==4.5.2 aqtinstall==3.3.0",
+   "../bt/bin/aqt install-qt linux desktop 6.8.3 linux_gcc_64 -O ../qt --archives qtbase icu",
+   "../bt/bin/cmake -S . -B ../b -DCMAKE_BUILD_TYPE=Release -DCMD_BUILD_TESTING=OFF -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON -DCMAKE_SKIP_RPATH=ON -DCMAKE_PREFIX_PATH=$(realpath ../qt/6.8.3/gcc_64) && ../bt/bin/cmake --build ../b --parallel 4",
+   "cp $(find ../b -name bearcommander -type f) $(find ../b -name \"libbearparser.so*\") LICENSE .. 2>/dev/null; cd .. && test -x bearcommander && rm -rf src b bt qt"
+  ],
+  "entry": "bearcommander",
+  "interpreter": "",
+  "apt_deps": [
+   "g++",
+   "python3-venv",
+   "libqt6core6t64"
+  ],
+  "commands": {
+   "bearcommander": "bearcommander"
+  },
+  "check": "bearcommander",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Qt headers come from the official Qt download server (aqtinstall) only for the build; the program runs with the system Qt 6."
+ },
+ {
+  "name": "binary-refinery",
+  "desc": "Chainable Python scripts that transform binary data, such as decompression and decryption.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/binref/refinery",
+  "licence": "BSD-3-Clause",
+  "route": "none",
+  "verified": "skipped: runs as a container image",
+  "note": "Container image used by REMnux: remnux/binary-refinery (Docker Hub). The project also publishes a normal Python package \"binary-refinery\" on PyPI, which could be used with the pip route instead."
+ },
+ {
+  "name": "binee--binary-emulation-environment",
+  "desc": "Analyze I/O operations of a suspicious PE file by emulating its execution.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/carbonblack/binee",
+  "licence": "GPL-2.0",
+  "route": "git",
+  "git": "https://github.com/carbonblack/binee.git",
+  "git_ref": "49e33ef0679d657840955cc5a9b19010a95c62c2",
+  "build": [
+   "go get github.com/unicorn-engine/unicorn@2.1.4",
+   "mkdir -p ../lib && ln -s \"$(ls /usr/lib/x86_64-linux-gnu/libunicorn.so.2)\" ../lib/libunicorn.so",
+   "CGO_CFLAGS=\"-I$(go list -m -f {{.Dir}} github.com/unicorn-engine/unicorn)/include\" CGO_LDFLAGS=\"-L$PWD/../lib\" go build -o ../binee .",
+   "cd .. && rm -rf src/.git gopath lib"
+  ],
+  "entry": "binee",
+  "interpreter": "",
+  "apt_deps": [
+   "golang-go",
+   "gcc",
+   "libunicorn2t64"
+  ],
+  "commands": {
+   "binee": "binee"
+  },
+  "check": "binee -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 7,
+  "verified": "ok 2027-01-01",
+  "note": "Builds against Unicorn 2.1.4 instead of the 2019 version, which it was written for; only the help was run. To emulate, the user must supply 32-bit Windows 10 DLLs in a folder (see the project page)."
+ },
+ {
+  "name": "brxor.py",
+  "desc": "Bruteforce XOR'ed strings to find those that are English words.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/brxor.py",
+  "licence": "unknown",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/REMnux/distro/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/brxor.py",
+  "sha256": "30660b241220382fd599befa7f38c999a5bdb93c0a2730d775e33ce4c7722db2",
+  "unpack": "none",
+  "entry": "brxor.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-enchant",
+   "aspell-en"
+  ],
+  "commands": {
+   "brxor.py": "brxor.py"
+  },
+  "check": "brxor.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "bytehist",
+  "desc": "Generate byte-usage-histograms for all types of files with a focus on PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.cert.at/downloads/software/bytehist_en.html",
+  "licence": "ISC",
+  "route": "binary",
+  "url": "https://www.cert.at/media/files/downloads/software/bytehist/files/bytehist_1_0_102_linux.zip",
+  "sha256": "74f3fe50a1fe53d9b1b030eadf53a0faaea4f171b60e68713655d77e49b04b20",
+  "unpack": "zip",
+  "entry": "lin64/bytehist",
+  "interpreter": "",
+  "apt_deps": [
+   "libgtk2.0-0t64",
+   "xvfb"
+  ],
+  "commands": {
+   "bytehist": "lin64/bytehist"
+  },
+  "check": "xvfb-run -a bytehist -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 2,
+  "verified": "needs-apt: libgtk2.0-0t64",
+  "note": "Proven to start on 2027-01-01 with the missing package(s) unpacked aside for the test, not installed. Needs a display even for its help; the check uses a virtual one."
+ },
+ {
+  "name": "capa",
+  "desc": "Detect suspicious capabilities in PE files.",
+  "from": [
+   "remnux",
+   "security-onion"
+  ],
+  "home": "https://github.com/mandiant/capa",
+  "licence": "Apache-2.0",
+  "route": "binary",
+  "url": "https://github.com/mandiant/capa/releases/download/v9.4.0/capa-v9.4.0-linux.zip",
+  "sha256": "07800a1d20a21eb18fc98716e2ae81b668e0c9a04defd588c8aa17ea3d3281e4",
+  "unpack": "zip",
+  "entry": "capa",
+  "interpreter": "",
+  "apt_deps": [],
+  "commands": {
+   "capa": "capa"
+  },
+  "check": "capa --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 46,
+  "verified": "ok 2027-01-01",
+  "note": "Rules and signatures are inside the program."
+ },
+ {
+  "name": "cilantro",
+  "desc": "Deobfuscate and unpack .NET programs protected with .NET Reactor, ConfuserEx, Babel .NET, or Dotfuscator, without running them.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/jgajek/cilantro",
+  "licence": "MIT",
+  "route": "binary",
+  "url": "https://github.com/jgajek/cilantro/releases/download/v1.0.9/cilantro-linux-x64.tar.gz",
+  "sha256": "ac62ad83f93e9812ce437b19e510475c0ce3ba3b1a9614c3da73229dc4ba84d9",
+  "unpack": "tar",
+  "entry": "cilantro",
+  "interpreter": "",
+  "apt_deps": [],
+  "commands": {
+   "cilantro": "cilantro"
+  },
+  "check": "cilantro --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 83,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "cs-analyze-processdump.py",
+  "desc": "Analyze Cobalt Strike beacon process dumps to detect sleep mask encoding.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/11/25/new-tool-cs-analyze-processdump-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/cs-analyze-processdump.py",
+  "sha256": "997fe227ba27473acce80f88e5a8c6dbf3da546e9550b6ec319f05978bff0611",
+  "unpack": "none",
+  "entry": "cs-analyze-processdump.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-minidump"
+  ],
+  "commands": {
+   "cs-analyze-processdump.py": "cs-analyze-processdump.py"
+  },
+  "check": "cs-analyze-processdump.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "cs-decrypt-metadata.py",
+  "desc": "Decrypt Cobalt Strike metadata.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/11/12/update-cs-decrypt-metadata-py-version-0-0-2/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "git",
+  "git": "https://github.com/DidierStevens/DidierStevensSuite.git",
+  "git_ref": "509683b305a669b5a950b48ba65e7d9a5ee194b0",
+  "build": [
+   "true && sed -i \"s/re.match(b'\\[0-9\\]/re.match(rb'[0-9]/\" cs-decrypt-metadata.py && cp cs-decrypt-metadata.py ..",
+   "python3 -m venv ../venv && ../venv/bin/pip install -q --no-cache-dir pycryptodome==4.8.1 javaobj-py3==0.6.1",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "cs-decrypt-metadata.py",
+  "interpreter": "/opt/spectranox-tools/cs-decrypt-metadata.py/venv/bin/python3",
+  "apt_deps": [
+   "python3",
+   "python3-venv"
+  ],
+  "commands": {
+   "cs-decrypt-metadata.py": "cs-decrypt-metadata.py"
+  },
+  "check": "cs-decrypt-metadata.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 34,
+  "verified": "ok 2027-01-01",
+  "note": "Same one-character Python 3.12+ regex fix as REMnux."
+ },
+ {
+  "name": "cs-extract-key.py",
+  "desc": "Extract AES and HMAC keys from Cobalt Strike beacon process memory.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/11/03/new-tool-cs-extract-key-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "git",
+  "git": "https://github.com/DidierStevens/DidierStevensSuite.git",
+  "git_ref": "509683b305a669b5a950b48ba65e7d9a5ee194b0",
+  "build": [
+   "cp cs-extract-key.py ..",
+   "python3 -m venv ../venv && ../venv/bin/pip install -q --no-cache-dir pycryptodome==4.8.1",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "cs-extract-key.py",
+  "interpreter": "/opt/spectranox-tools/cs-extract-key.py/venv/bin/python3",
+  "apt_deps": [
+   "python3",
+   "python3-venv"
+  ],
+  "commands": {
+   "cs-extract-key.py": "cs-extract-key.py"
+  },
+  "check": "cs-extract-key.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 33,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "cs-parse-traffic.py",
+  "desc": "Decrypt and parse Cobalt Strike beacon network traffic.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/11/29/new-tool-cs-parse-traffic-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "git",
+  "git": "https://github.com/DidierStevens/DidierStevensSuite.git",
+  "git_ref": "509683b305a669b5a950b48ba65e7d9a5ee194b0",
+  "build": [
+   "cp cs-parse-traffic.py ..",
+   "python3 -m venv ../venv && ../venv/bin/pip install -q --no-cache-dir pycryptodome==4.8.1 pyshark==0.6",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "cs-parse-traffic.py",
+  "interpreter": "/opt/spectranox-tools/cs-parse-traffic.py/venv/bin/python3",
+  "apt_deps": [
+   "python3",
+   "python3-venv",
+   "tshark"
+  ],
+  "commands": {
+   "cs-parse-traffic.py": "cs-parse-traffic.py"
+  },
+  "check": "cs-parse-traffic.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 48,
+  "verified": "ok 2027-01-01",
+  "note": "Reads capture files through tshark."
+ },
+ {
+  "name": "cut-bytes.py",
+  "desc": "Cut out a part of a data stream.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2015/10/14/cut-bytes-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/cut-bytes.py",
+  "sha256": "264591fcfa1604b1fe8ef5ff5503e1241d27595ce2ea9b81cbdb8f359a428b63",
+  "unpack": "none",
+  "entry": "cut-bytes.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-pyzipper"
+  ],
+  "commands": {
+   "cut-bytes.py": "cut-bytes.py"
+  },
+  "check": "cut-bytes.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "decode-vbe.py",
+  "desc": "Decode encoded VBS scripts (VBE).",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2016/03/29/decoding-vbe/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/decode-vbe.py",
+  "sha256": "1c2287db4df125814ae6f547af0c943deb2b9a282cbec5f55723b8e13285c85e",
+  "unpack": "none",
+  "entry": "decode-vbe.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3"
+  ],
+  "commands": {
+   "decode-vbe.py": "decode-vbe.py"
+  },
+  "check": "decode-vbe.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "decompyle++",
+  "desc": "Python bytecode disassembler and decompiler.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/zrax/pycdc",
+  "licence": "GPL-3.0",
+  "route": "git",
+  "git": "https://github.com/zrax/pycdc.git",
+  "git_ref": "b4289760970dbc399684f1e155ec6d1ea1cc787e",
+  "build": [
+   "python3 -m venv ../bt && ../bt/bin/pip install -q --no-cache-dir cmake==4.5.2",
+   "../bt/bin/cmake -S . -B ../b -DCMAKE_BUILD_TYPE=Release && ../bt/bin/cmake --build ../b --parallel 4 --target pycdc pycdas",
+   "cp LICENSE ../b/pycdc ../b/pycdas .. && cd .. && rm -rf src b bt"
+  ],
+  "entry": "pycdc",
+  "interpreter": "",
+  "apt_deps": [
+   "g++",
+   "python3-venv"
+  ],
+  "commands": {
+   "pycdc": "pycdc",
+   "pycdas": "pycdas"
+  },
+  "check": "pycdc --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "cmake is taken from PyPI into the tool folder only for the build and removed after."
+ },
+ {
+  "name": "dexray",
+  "desc": "Extract and decode data from antivirus quarantine files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.hexacorn.com/blog/category/software-releases/dexray/",
+  "licence": "unknown",
+  "route": "script",
+  "url": "https://hexacorn.com/d/DeXRAY.pl",
+  "sha256": "fa566a68f364b6f31a7ef7b903baca489211d991620f3f0000d75e4640566078",
+  "unpack": "none",
+  "entry": "DeXRAY.pl",
+  "interpreter": "perl",
+  "apt_deps": [
+   "libcrypt-rc4-perl",
+   "libcrypt-blowfish-perl",
+   "libdigest-crc-perl",
+   "libarchive-zip-perl",
+   "libole-storage-lite-perl"
+  ],
+  "commands": {
+   "dexray": "DeXRAY.pl"
+  },
+  "check": "dexray",
+  "check_rc": [
+   255
+  ],
+  "size_mb": 1,
+  "verified": "needs-apt: libcrypt-blowfish-perl",
+  "note": "Proven to start on 2027-01-01 with the missing package(s) unpacked aside for the test, not installed. Without a file it prints its banner and exits 255 (expected). The author publishes no version-fixed address: a new release changes the sha256 and the recipe must then be updated."
+ },
+ {
+  "name": "disitool.py",
+  "desc": "Extract, delete, copy, and inject digital signatures in PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/programs/disitool/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/disitool.py",
+  "sha256": "e3dc083ce8ee2d3a16b16a33460a5052586505876263272ebfddbffb6e2a661a",
+  "unpack": "none",
+  "entry": "disitool.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-pefile"
+  ],
+  "commands": {
+   "disitool.py": "disitool.py"
+  },
+  "check": "disitool.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "dllcharacteristics.py",
+  "desc": "Read and set DLL characteristics of a PE file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/accidentalrebel/dllcharacteristics.py",
+  "licence": "GPL-3.0",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/accidentalrebel/dllcharacteristics.py/975a23b2e828548e10ce7c6443f7e65d6f8032a8/dllcharacteristics.py",
+  "sha256": "b0f8ebb322954f44c784bb70bf500a093b067d7a68022be8e77046e5d83bba09",
+  "unpack": "none",
+  "entry": "dllcharacteristics.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pefile"
+  ],
+  "commands": {
+   "dllcharacteristics.py": "dllcharacteristics.py"
+  },
+  "check": "dllcharacteristics.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "dnsresolver.py",
+  "desc": "DNS resolver tool for dynamic analysis with wildcard and tracking support.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/07/15/new-tool-dnsresolver-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/dnsresolver.py",
+  "sha256": "238d81434c00f7a30aea593572ec8a6b3ae5cd5e20e344ecf301818d1a10a343",
+  "unpack": "none",
+  "entry": "dnsresolver.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-dnslib"
+  ],
+  "commands": {
+   "dnsresolver.py": "dnsresolver.py"
+  },
+  "check": "dnsresolver.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Serving on port 53 needs root."
+ },
+ {
+  "name": "dotnet-runtime-3-1",
+  "desc": ".NET Core 3.1 runtime.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://dotnet.microsoft.com/download/dotnet/3.1",
+  "licence": "MIT",
+  "route": "binary",
+  "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/3.1.32/dotnet-runtime-3.1.32-linux-x64.tar.gz",
+  "sha256": "da49faf88c31aced91e341e3049de67f96d61891c28841511e7a26332f0bec88",
+  "unpack": "tar",
+  "entry": "dotnet",
+  "interpreter": "",
+  "apt_deps": [],
+  "commands": {
+   "dotnet3": "dotnet"
+  },
+  "check": "dotnet3 --info",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 74,
+  "verified": "ok 2027-01-01",
+  "note": "Out of support since December 2022 (no security fixes): only for old .NET Core 3.1 programs."
+ },
+ {
+  "name": "emldump.py",
+  "desc": "Parse and analyze EML files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/11/29/update-emldump-py-version-0-0-11/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/emldump.py",
+  "sha256": "02b218d7e8f2ab2000970d0c443dbac7e6449651abc8fc84db4640ecdac41baf",
+  "unpack": "none",
+  "entry": "emldump.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-yara"
+  ],
+  "commands": {
+   "emldump.py": "emldump.py"
+  },
+  "check": "emldump.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "evilclippy",
+  "desc": "Modify aspects of Microsoft Office documents.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/outflanknl/EvilClippy",
+  "licence": "GPL-3.0",
+  "route": "git",
+  "git": "https://github.com/outflanknl/EvilClippy.git",
+  "git_ref": "fa610c6469734c16da5dab89a6f9c6776e1b16c6",
+  "build": [
+   "printf '%s' '<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework><AssemblyName>EvilClippy</AssemblyName><UseAppHost>false</UseAppHost><GenerateAssemblyInfo>false</GenerateAssemblyInfo></PropertyGroup><ItemGroup><Reference Include=\"OpenMcdf\"><HintPath>OpenMcdf.dll</HintPath></Reference></ItemGroup></Project>' > EvilClippy.csproj",
+   "dotnet build -c Release -o ../app EvilClippy.csproj",
+   "cp LICENSE.md .. && cd .. && rm -rf src"
+  ],
+  "entry": "app/EvilClippy.dll",
+  "interpreter": "dotnet",
+  "apt_deps": [
+   "dotnet-sdk-6.0"
+  ],
+  "commands": {
+   "evilclippy": "app/EvilClippy.dll"
+  },
+  "check": "evilclippy -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Built with the .NET 6 SDK already on the system instead of Mono. Dual-use: it can also hide macros in Office files; for authorised work only. Only the help was run; reading and writing real documents was not tested under .NET."
+ },
+ {
+  "name": "ex-pe-xor.py",
+  "desc": "Search an XOR'ed file for indications of executable binaries.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://hooked-on-mnemonics.blogspot.com/2014/04/expexorpy.html",
+  "licence": "unknown",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/digitalsleuth/ex_pe_xor/f06765b65d1e4e13b0b6cb697a6fb307d0c2bbb2/ex_pe_xor.py",
+  "sha256": "0bd20c4dd899a457d3625cb37397c6341582a4d1e71b76bf05b62cd830e40570",
+  "unpack": "none",
+  "entry": "ex-pe-xor.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pefile"
+  ],
+  "commands": {
+   "ex-pe-xor.py": "ex-pe-xor.py"
+  },
+  "check": "ex-pe-xor.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "fakedns",
+  "desc": "Respond to DNS queries with the specified IP address.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/SocialExploits/fakedns/blob/main/fakedns.py",
+  "licence": "Apache-2.0",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/SocialExploits/fakedns/a14562f0fd67774bc2a0156d872611ae7d7a048b/fakedns.py",
+  "sha256": "6c0f814c15f2e5ec1d3e11a341b3bd53bf2b9c464ceaa5fd88d3d3cdca3d1ff2",
+  "unpack": "none",
+  "entry": "fakedns.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-netifaces"
+  ],
+  "commands": {
+   "fakedns.py": "fakedns.py"
+  },
+  "check": "fakedns.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Serving on port 53 needs root."
+ },
+ {
+  "name": "file-magic.py",
+  "desc": "Identify file types using the Python magic module.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2018/07/11/new-tool-file-magic-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "git",
+  "git": "https://github.com/DidierStevens/DidierStevensSuite.git",
+  "git_ref": "509683b305a669b5a950b48ba65e7d9a5ee194b0",
+  "build": [
+   "cp file-magic.py file-magic.def ..",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "file-magic.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-magic",
+   "python3-pyzipper"
+  ],
+  "commands": {
+   "file-magic.py": "file-magic.py"
+  },
+  "check": "file-magic.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "file-magic.def (extra signatures) must sit beside the script."
+ },
+ {
+  "name": "format-bytes.py",
+  "desc": "Decompose structured binary data with format strings.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/02/17/update-format-bytes-py-version-0-0-13/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "git",
+  "git": "https://github.com/DidierStevens/DidierStevensSuite.git",
+  "git_ref": "509683b305a669b5a950b48ba65e7d9a5ee194b0",
+  "build": [
+   "cp format-bytes.py format-bytes.library ..",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "format-bytes.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3"
+  ],
+  "commands": {
+   "format-bytes.py": "format-bytes.py"
+  },
+  "check": "format-bytes.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "format-bytes.library must sit beside the script."
+ },
+ {
+  "name": "ghidrassistmcp",
+  "desc": "MCP server for AI-assisted reverse engineering in Ghidra.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/symgraph/GhidrAssistMCP",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/symgraph/GhidrAssistMCP.git",
+  "git_ref": "f4e073c04458c66562c309d313a6280b19eae6a5",
+  "build": [
+   "curl -sSfL -o ../g.zip https://github.com/symgraph/GhidrAssistMCP/releases/download/3.4.0/ghidra_12.2_PUBLIC_20261226_GhidrAssistMCP-3.4.0.zip && echo \"f02c3af9637bb0935fcbd079428c585843d5171095bf4d5b2a307f8645193f2f  ../g.zip\" | sha256sum -c",
+   "unzip -q ../g.zip -d .. && rm ../g.zip",
+   "echo IyEvYmluL2Jhc2gKIyBMaW5rcyB0aGUgR2hpZHJBc3Npc3RNQ1AgZXh0ZW5zaW9uIGludG8gdGhpcyB1c2VyJ3MgR2hpZHJhIDEyLjIgc2V0dGluZ3MuClsgIiQxIiA9ICItaCIgXSB8fCBbICIkMSIgPSAiLS1oZWxwIiBdICYmIHsgZWNobyAiVXNhZ2U6IGdoaWRyYXNzaXN0bWNwLWVuYWJsZSAgIChhZGRzIEdoaWRyQXNzaXN0TUNQIHRvIHlvdXIgR2hpZHJhOyB0aGVuIGluIEdoaWRyYTogRmlsZSA+IENvbmZpZ3VyZSA+IE1pc2NlbGxhbmVvdXMgPiBHaGlkckFzc2lzdE1DUFBsdWdpbikiOyBleGl0IDA7IH0KVj0kKHNlZCAtbiAicy9eYXBwbGljYXRpb24udmVyc2lvbj0vL3AiIC91c3Ivc2hhcmUvZ2hpZHJhL0doaWRyYS9hcHBsaWNhdGlvbi5wcm9wZXJ0aWVzKTsgUj0kKHNlZCAtbiAicy9eYXBwbGljYXRpb24ucmVsZWFzZS5uYW1lPS8vcCIgL3Vzci9zaGFyZS9naGlkcmEvR2hpZHJhL2FwcGxpY2F0aW9uLnByb3BlcnRpZXMpCkU9L29wdC9zcGVjdHJhbm94LXRvb2xzL2doaWRyYXNzaXN0bWNwL0doaWRyQXNzaXN0TUNQCmdyZXAgLXF4ICJ2ZXJzaW9uPSRWIiAiJEUvZXh0ZW5zaW9uLnByb3BlcnRpZXMiIHx8IHsgZWNobyAiVGhpcyBHaGlkckFzc2lzdE1DUCBpcyBub3QgbWFkZSBmb3IgR2hpZHJhICRWLiIgPiYyOyBleGl0IDE7IH0KRD0iJHtYREdfQ09ORklHX0hPTUU6LSRIT01FLy5jb25maWd9L2doaWRyYS9naGlkcmFfJHtWfV8kUi9FeHRlbnNpb25zIgpta2RpciAtcCAiJEQiICYmIGxuIC1zZm4gIiRFIiAiJEQvR2hpZHJBc3Npc3RNQ1AiICYmIGVjaG8gIkdoaWRyQXNzaXN0TUNQIGlzIGVuYWJsZWQgZm9yIEdoaWRyYSAkVi4iCg== | base64 -d > ../ghidrassistmcp-enable",
+   "cp LICENSE* ..; cd .. && rm -rf src"
+  ],
+  "entry": "ghidrassistmcp-enable",
+  "interpreter": "bash",
+  "apt_deps": [
+   "ghidra",
+   "unzip"
+  ],
+  "commands": {
+   "ghidrassistmcp-enable": "ghidrassistmcp-enable"
+  },
+  "check": "ghidrassistmcp-enable",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 12,
+  "verified": "ok 2027-01-01",
+  "note": "Extension for Ghidra 12.2 only (matches the system package); each user runs \"ghidrassistmcp-enable\" once, then turns the plugin on in Ghidra. It opens a local server port (8080) for AI programs. A Ghidra update needs the matching release. Its plugin class was loaded by Ghidra 12.2 in a headless run."
+ },
+ {
+  "name": "gootloaderautojsdecode.py",
+  "desc": "Statically deobfuscate GootLoader (GOOTLOADER) malicious JScript to recover the payload and extract C2 domains.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/mandiant/gootloader",
+  "licence": "Apache-2.0",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/mandiant/gootloader/fd302e8b9ff23e34510c42a52e377712587e7094/GootLoaderAutoJsDecode.py",
+  "sha256": "a7662ef153e506ab4bbfbf0be84e2bd3e55892a76793c313bb8c8942bb794793",
+  "unpack": "none",
+  "entry": "GootLoaderAutoJsDecode.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3"
+  ],
+  "commands": {
+   "gootloader-decode": "GootLoaderAutoJsDecode.py"
+  },
+  "check": "gootloader-decode --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Only the safe static decoder; the repository's other scripts run malware code. Writes DecodedJsPayload.js_ and FileAndTaskData.txt to the current folder."
+ },
+ {
+  "name": "goresym",
+  "desc": "Extract metadata and symbols from Go binaries, including stripped ones.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/mandiant/GoReSym",
+  "licence": "MIT",
+  "route": "binary",
+  "url": "https://github.com/mandiant/GoReSym/releases/download/v3.4.1/GoReSym-linux.zip",
+  "sha256": "a557124857f95a589f8ce3525119c2d18c7c7fc7c4225c92ff94e3effb38748d",
+  "unpack": "zip",
+  "entry": "GoReSym",
+  "interpreter": "",
+  "apt_deps": [],
+  "commands": {
+   "GoReSym": "GoReSym"
+  },
+  "check": "GoReSym -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 6,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "hex-to-bin.py",
+  "desc": "Convert hexadecimal text dumps to binary data.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/04/19/update-hex-to-bin-py-version-0-0-5/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/hex-to-bin.py",
+  "sha256": "4e06d5d80c60f88b0289072124d8c6e0c1cf541dbcc58c41f1edd87f2fa8a3f5",
+  "unpack": "none",
+  "entry": "hex-to-bin.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3"
+  ],
+  "commands": {
+   "hex-to-bin.py": "hex-to-bin.py"
+  },
+  "check": "hex-to-bin.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "ilspy",
+  "desc": "Examine and decompile .NET programs.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/icsharpcode/ILSpy",
+  "licence": "MIT",
+  "route": "binary",
+  "url": "https://api.nuget.org/v3-flatcontainer/ilspycmd/8.2.0.7535/ilspycmd.8.2.0.7535.nupkg",
+  "sha256": "d7cd4f2b6d03875db8228cc2d5a4dc76e000dd64ba625a735848454f346445fd",
+  "unpack": "zip",
+  "entry": "tools/net6.0/any/ilspycmd.dll",
+  "interpreter": "dotnet",
+  "apt_deps": [
+   "dotnet-runtime-6.0"
+  ],
+  "commands": {
+   "ilspycmd": "tools/net6.0/any/ilspycmd.dll"
+  },
+  "check": "ilspycmd --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 11,
+  "verified": "ok 2027-01-01",
+  "note": "Newest version that runs on the .NET 6 already on the system (versions 9 and later need .NET 8 or newer). The engine must allow \"dotnet\" as interpreter."
+ },
+ {
+  "name": "inetsim",
+  "desc": "Emulate common network services and interact with malware.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.inetsim.org/",
+  "licence": "GPL-3.0-or-later",
+  "route": "git",
+  "git": "https://github.com/REMnux/salt-states.git",
+  "git_ref": "4fe329bbcc0c13753154a6dd374df875756ba836",
+  "build": [
+   "curl -sSfL -o ../i.tgz https://www.inetsim.org/downloads/inetsim-1.3.2.tar.gz && echo \"65e25abc94851b0054183670ee351a7a12f4863f4289ac0a56baf7457d5fdb4c  ../i.tgz\" | sha256sum -c",
+   "mkdir ../app && tar -xzf ../i.tgz -C ../app --strip-components=1 --no-same-owner && rm ../i.tgz",
+   "sed 's#/usr/share/perl5/#/lib/#g' remnux/config/inetsim/inetsim-dns-netdns-compat.patch | patch -p1 -d ../app",
+   "printf '%s\\n' '#!/bin/bash' 'cd /opt/spectranox-tools/inetsim/app && exec perl -T inetsim \"$@\"' > ../inetsim.sh",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "inetsim.sh",
+  "interpreter": "bash",
+  "apt_deps": [
+   "perl",
+   "libnet-server-perl",
+   "libipc-shareable-perl",
+   "libnet-dns-perl",
+   "libio-socket-ssl-perl",
+   "patch"
+  ],
+  "commands": {
+   "inetsim": "inetsim.sh"
+  },
+  "check": "inetsim --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 2,
+  "verified": "needs-apt: libnet-server-perl libipc-shareable-perl",
+  "note": "Proven to start on 2027-01-01 with the missing package(s) unpacked aside for the test, not installed. Includes the REMnux patch for new Net::DNS versions. Serving needs root and a system group \"inetsim\" (groupadd --system inetsim), then once \"sh setup.sh\" in the app folder. The command changes into its app folder, so give full paths for file options. INetSim 1.3.2 takes its default settings from app/conf/inetsim.conf."
+ },
+ {
+  "name": "inspircd-3",
+  "desc": "Examine IRC activity with this IRC server.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.inspircd.org/",
+  "licence": "GPL-2.0",
+  "route": "git",
+  "git": "https://github.com/inspircd/inspircd.git",
+  "git_ref": "91b7f0311609976fe5fde2e13d35d26c29af7804",
+  "build": [
+   "./configure --prefix /opt/spectranox-tools/inspircd-3/run --disable-auto-extras --disable-ownership",
+   "make -j6 && make install",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "run/bin/inspircd",
+  "interpreter": "",
+  "apt_deps": [
+   "g++",
+   "make",
+   "perl"
+  ],
+  "commands": {
+   "inspircd": "run/bin/inspircd"
+  },
+  "check": "inspircd --version --runasroot",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 52,
+  "verified": "ok 2027-01-01",
+  "note": "Version 4.7.0, the version REMnux installs. Built without the optional modules (TLS, databases). Must run as a normal user or with --runasroot; needs a configuration file in run/conf first (examples are in run/conf/examples)."
+ },
+ {
+  "name": "java-idx-parser",
+  "desc": "Analyze Java IDX files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/digitalsleuth/Java_IDX_Parser",
+  "licence": "Apache-2.0",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/digitalsleuth/Java_IDX_Parser/378a278d3cdb2a57487129285d98deccf3caffc7/idx_parser/idx_parser.py",
+  "sha256": "0b024996b6009e0574b49be6083dd72d565b97dcf815150e302383139c0e3d26",
+  "unpack": "none",
+  "entry": "idx_parser.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3"
+  ],
+  "commands": {
+   "idx_parser.py": "idx_parser.py"
+  },
+  "check": "idx_parser.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "js-unshroud",
+  "desc": "Monitor and deobfuscate JavaScript behavior in a headless browser to analyze malicious web pages.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/edygert/js_unshroud",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/edygert/js_unshroud.git",
+  "git_ref": "bb3ff846000535a390a8bd0636869fd555cc10f8",
+  "build": [
+   "curl -sSfL -o ../j.tgz https://github.com/edygert/js_unshroud/releases/download/v0.2.0/js_unshroud-linux-x64.tar.gz && echo \"1a63cdd7d1f107c3f01992bec41c439e19217f53b1c85c08bdb026de8f49ce60  ../j.tgz\" | sha256sum -c",
+   "mkdir ../app && tar -xzf ../j.tgz -C ../app --strip-components=1 --no-same-owner && rm ../j.tgz",
+   "PLAYWRIGHT_BROWSERS_PATH=/opt/spectranox-tools/js-unshroud/browsers node ../app/node_modules/playwright-core/cli.js install --no-shell chromium",
+   "printf '%s\\n' '#!/bin/bash' 'export PLAYWRIGHT_BROWSERS_PATH=/opt/spectranox-tools/js-unshroud/browsers' 'X=/opt/spectranox-tools/js-unshroud/app/js_unshroud-linux-x64' 'if [ \"$1\" = run ] && [ -z \"$DISPLAY\" ]; then exec xvfb-run -a \"$X\" \"$@\"; fi' 'exec \"$X\" \"$@\"' > ../js_unshroud.sh",
+   "cp LICENSE* .. ; cd .. && rm -rf src"
+  ],
+  "entry": "js_unshroud.sh",
+  "interpreter": "bash",
+  "apt_deps": [
+   "nodejs",
+   "xvfb",
+   "xauth",
+   "chromium"
+  ],
+  "commands": {
+   "js_unshroud": "js_unshroud.sh"
+  },
+  "check": "js_unshroud",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 471,
+  "verified": "ok 2027-01-01",
+  "note": "Brings its own Chromium 143 from Playwright (about 350 MB) because it needs exactly that version; that browser was started with --version. \"run\" needs a display and uses a virtual one if there is none. No web page was opened in the test."
+ },
+ {
+  "name": "jsc-deobfuscator",
+  "desc": "Statically deobfuscates compiled V8 JavaScript bytecode protected with javascript-obfuscator.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/hasherezade/jsc_deobfuscator",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: runs as a container image",
+  "note": "Container image used by REMnux: remnux/jsc-deobfuscator (Docker Hub)."
+ },
+ {
+  "name": "libemu",
+  "desc": "A library for x86 code emulation and shellcode detection.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/buffer/libemu",
+  "licence": "GPL-2.0-or-later",
+  "route": "git",
+  "git": "https://github.com/buffer/libemu.git",
+  "git_ref": "bf443cb08546db92f572b45738a5bb20259c7cad",
+  "build": [
+   "autoreconf -i",
+   "./configure --prefix=/opt/spectranox-tools/libemu/run --disable-werror CFLAGS=\"-O2 -std=gnu99 -fcommon -Wno-error\"",
+   "make -j4 && make install",
+   "cd .. && rm -rf src"
+  ],
+  "entry": "run/bin/sctest",
+  "interpreter": "",
+  "apt_deps": [
+   "autoconf",
+   "automake",
+   "libtool",
+   "gcc",
+   "make",
+   "pkgconf"
+  ],
+  "commands": {
+   "sctest": "run/bin/sctest"
+  },
+  "check": "sctest -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 6,
+  "verified": "ok 2027-01-01",
+  "note": "Library with its test tool sctest (finds and emulates shellcode). Built and checked in the test copy while automake was unpacked but not yet set up, so its versioned command names were given through ACLOCAL and AUTOMAKE; also passed with the plain recipe in a separate throw-away container."
+ },
+ {
+  "name": "malcat-lite",
+  "desc": "Analyze binary files using a hex editor, disassembler, and file dissector.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://malcat.fr",
+  "licence": "LicenseRef-Proprietary",
+  "route": "none",
+  "verified": "skipped: proprietary licence that forbids commercial use and handing the program on",
+  "note": "Closed source, one personal licence per user, needs a display. A user may fetch it from the maker's site https://malcat.fr after accepting the licence."
+ },
+ {
+  "name": "manalyze",
+  "desc": "Perform static analysis of suspicious PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/JusticeRage/Manalyze",
+  "licence": "GPL-3.0",
+  "route": "binary",
+  "url": "https://github.com/JusticeRage/Manalyze/releases/download/v1.0.1/manalyze-v1.0.1-linux-x64.tar.gz",
+  "sha256": "83513fab47310920002c75fcf4ddf1906a1c9e49023ea3608701eae44aeee30e",
+  "unpack": "tar",
+  "entry": "manalyze-v1.0.1-linux-x64/manalyze",
+  "interpreter": "",
+  "apt_deps": [],
+  "commands": {
+   "manalyze": "manalyze-v1.0.1-linux-x64/manalyze"
+  },
+  "check": "manalyze --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 9,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "mermaid-viewer",
+  "desc": "View Mermaid diagrams, such as AI-generated code-analysis workflow diagrams, in a local browser.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://mermaid.js.org/",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/REMnux/salt-states.git",
+  "git_ref": "4fe329bbcc0c13753154a6dd374df875756ba836",
+  "build": [
+   "python3 -c \"import textwrap;s=open('remnux/tools/mermaid-view.sls').read();s=s[s.index('#!/usr/bin/env bash')-8:];open('../mermaid-view','w').write(textwrap.dedent(s).replace('/usr/local/mermaid-view/','/opt/spectranox-tools/mermaid-viewer/'))\"",
+   "curl -sSfL -o ../mermaid.min.js https://cdn.jsdelivr.net/npm/mermaid@11.16.0/dist/mermaid.min.js && echo \"74d7c46dabca328c2294733910a8aa1ed0c37451776e8d5295da38a2b758fb9b  ../mermaid.min.js\" | sha256sum -c",
+   "cp LICENSE ../LICENSE-REMnux && cd .. && rm -rf src"
+  ],
+  "entry": "mermaid-view",
+  "interpreter": "bash",
+  "apt_deps": [
+   "xdg-utils",
+   "firefox-esr"
+  ],
+  "commands": {
+   "mermaid-view": "mermaid-view"
+  },
+  "check": "mermaid-view",
+  "check_rc": [
+   64
+  ],
+  "size_mb": 4,
+  "verified": "ok 2027-01-01",
+  "note": "The wrapper script is taken from the REMnux install state. Without a file it prints its usage and exits 64 (expected). Showing a diagram needs a desktop with a browser."
+ },
+ {
+  "name": "monitor-network",
+  "desc": "Monitor traffic on the first active network interface using tshark, printing a live summary to the screen or saving it to a pcapng file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/monitor-network",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/REMnux/distro/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/monitor-network",
+  "sha256": "70c8189c86946473f8c4d57002c8c5710775a858875657ee1a3cd078fbfda70f",
+  "unpack": "none",
+  "entry": "monitor-network",
+  "interpreter": "bash",
+  "apt_deps": [
+   "tshark",
+   "iproute2"
+  ],
+  "commands": {
+   "monitor-network": "monitor-network"
+  },
+  "check": "monitor-network /etc/hostname",
+  "check_rc": [
+   1
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Needs the \"mynic\" recipe. No help option: the check gives an existing file name, which makes it stop before capturing (exit 1 is expected)."
+ },
+ {
+  "name": "monodis",
+  "desc": "Disassemble and extract resources from .NET assemblies.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.mono-project.com/docs/tools+libraries/tools/monodis/",
+  "licence": "MIT",
+  "route": "none",
+  "apt_deps": [
+   "mono-devel"
+  ],
+  "commands": {
+   "monodis": "/usr/bin/monodis"
+  },
+  "check": "monodis --help",
+  "check_rc": [
+   1
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Prints its help and exits 1 (expected). Comes with the system package mono-devel; nothing else to install."
+ },
+ {
+  "name": "msoffcrypto-crack.py",
+  "desc": "Recover the password of an encrypted Microsoft Office document.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2018/12/31/new-tool-msoffcrypto-crack-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/msoffcrypto-crack.py",
+  "sha256": "f0a78b7263704d8740a7d4738a8b3d5cfc6037de619953b444a0019551826367",
+  "unpack": "none",
+  "entry": "msoffcrypto-crack.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-msoffcrypto-tool"
+  ],
+  "commands": {
+   "msoffcrypto-crack.py": "msoffcrypto-crack.py"
+  },
+  "check": "msoffcrypto-crack.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "msoffice-crypt",
+  "desc": "Encrypt and decrypt OOXML Microsoft Office documents.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/herumi/msoffice",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/herumi/msoffice.git",
+  "git_ref": "72cd33c20401698205822160674ad946240cfc52",
+  "build": [
+   "make -j4 RELEASE=1",
+   "cp COPYRIGHT bin/msoffice-crypt.exe .. && cd .. && rm -rf src"
+  ],
+  "entry": "msoffice-crypt.exe",
+  "interpreter": "",
+  "apt_deps": [
+   "g++",
+   "make",
+   "libssl-dev"
+  ],
+  "commands": {
+   "msoffice-crypt": "msoffice-crypt.exe"
+  },
+  "check": "msoffice-crypt -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 3,
+  "verified": "ok 2027-01-01",
+  "note": "The .exe ending is only the project's file name; it is a normal Linux program."
+ },
+ {
+  "name": "myip",
+  "desc": "Determine the IP address of the default network interface.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/myip",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/REMnux/distro/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/myip",
+  "sha256": "9ccaeca2078ff9959c6a6f040998557cecd718d6f0f311312c2f437684b6c3de",
+  "unpack": "none",
+  "entry": "myip",
+  "interpreter": "bash",
+  "apt_deps": [
+   "iproute2"
+  ],
+  "commands": {
+   "myip": "myip"
+  },
+  "check": "myip",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Looks at en*/eth* interfaces first; use \"myip -a\" for all."
+ },
+ {
+  "name": "myjson-filter.py",
+  "desc": "Filter data formatted using the JSON format used by Didier Stevens' tools.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2022/04/09/new-tool-myjson-filter-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/myjson-filter.py",
+  "sha256": "c09e7ed57017ad765586bafa72c2b91eb2199a92d28755ba81ef4345eefbaaa9",
+  "unpack": "none",
+  "entry": "myjson-filter.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3",
+   "python3-yara"
+  ],
+  "commands": {
+   "myjson-filter.py": "myjson-filter.py"
+  },
+  "check": "myjson-filter.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "myjson-transform.py",
+  "desc": "Transform data in the JSON format used by Didier Stevens' tools with a small Python function.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/myjson-transform.py",
+  "sha256": "e790bc09b37cd9b452920cd1452d98eb3890a0f39b86fb36337471fa11ae27d9",
+  "unpack": "none",
+  "entry": "myjson-transform.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3"
+  ],
+  "commands": {
+   "myjson-transform.py": "myjson-transform.py"
+  },
+  "check": "myjson-transform.py --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "mynic",
+  "desc": "Show the name of the active network interface.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/mynic",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/REMnux/distro/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/mynic",
+  "sha256": "266a86fd0b75307e4cb36ec8936a9c87653498787d10438571f63efc37b2b5c2",
+  "unpack": "none",
+  "entry": "mynic",
+  "interpreter": "bash",
+  "apt_deps": [
+   "iproute2"
+  ],
+  "commands": {
+   "mynic": "mynic"
+  },
+  "check": "mynic",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Prints nothing if no en*/eth* interface is up (Wi-Fi names are not matched)."
+ },
+ {
+  "name": "net--ssleay",
+  "desc": "Perl module needed by other tools.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://metacpan.org/dist/Net-SSLeay",
+  "licence": "Artistic-2.0",
+  "route": "none",
+  "verified": "skipped: already in the system as the package libnet-ssleay-perl",
+  "note": "Perl module only, no command; REMnux builds it with cpan because it lacks the package."
+ }
+]

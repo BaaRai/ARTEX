@@ -1,0 +1,2582 @@
+[
+ {
+  "name": "Tor (client)",
+  "what": "Anonymity network client that Tails sends all Internet traffic through.",
+  "upstream": "https://www.torproject.org/",
+  "licence": "BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "tor",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "tor",
+   "tor-resolve",
+   "torify"
+  ]
+ },
+ {
+  "name": "torsocks",
+  "what": "Runs a program so that its network connections go through Tor.",
+  "upstream": "https://gitweb.torproject.org/torsocks.git",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "torsocks",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "torsocks"
+  ]
+ },
+ {
+  "name": "Tor GeoIP database",
+  "what": "Tells the Tor client which country a relay address belongs to.",
+  "upstream": "https://www.torproject.org/",
+  "licence": "BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "tor-geoipdb",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "APT transport for Tor",
+  "what": "Lets apt download packages through Tor.",
+  "upstream": "https://tracker.debian.org/pkg/apt-transport-tor",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "apt-transport-tor",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "OnionShare",
+  "what": "Shares files anonymously over Tor onion services.",
+  "upstream": "https://onionshare.org",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "onionshare",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "onionshare",
+   "onionshare-cli"
+  ]
+ },
+ {
+  "name": "Onion Circuits",
+  "what": "Shows the current Tor circuits and connections in a window.",
+  "upstream": "https://gitlab.tails.boum.org/tails/onioncircuits",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "onioncircuits",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "onioncircuits"
+  ]
+ },
+ {
+  "name": "Electrum",
+  "what": "Lightweight Bitcoin wallet.",
+  "upstream": "https://electrum.org/",
+  "licence": "MIT",
+  "type": "package",
+  "debian_pkg": "electrum",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "electrum"
+  ]
+ },
+ {
+  "name": "Pidgin",
+  "what": "Instant messaging client (Tails keeps only IRC and XMPP).",
+  "upstream": "https://www.pidgin.im",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "pidgin",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "pidgin"
+  ]
+ },
+ {
+  "name": "Pidgin OTR plugin",
+  "what": "Encrypts Pidgin conversations with Off-the-Record messaging.",
+  "upstream": "https://otr.cypherpunks.ca/",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "pidgin-otr",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "Pidgin Guifications",
+  "what": "Shows pop-up notifications for Pidgin events.",
+  "upstream": "https://guifications.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "pidgin-guifications",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "NetworkManager",
+  "what": "Sets up wired, Wi-Fi and mobile network connections.",
+  "upstream": "https://networkmanager.dev/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "network-manager",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "nmcli",
+   "nmtui"
+  ]
+ },
+ {
+  "name": "Network connection editor",
+  "what": "Window for editing saved network connections.",
+  "upstream": "https://networkmanager.dev",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "nm-connection-editor",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "nm-connection-editor"
+  ]
+ },
+ {
+  "name": "ModemManager",
+  "what": "Controls mobile broadband modems.",
+  "upstream": "https://www.freedesktop.org/wiki/Software/ModemManager/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "modemmanager",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ModemManager",
+   "mmcli"
+  ]
+ },
+ {
+  "name": "Wget",
+  "what": "Downloads files from the command line.",
+  "upstream": "https://www.gnu.org/software/wget/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "wget",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "wget"
+  ]
+ },
+ {
+  "name": "curl",
+  "what": "Transfers data to or from web addresses on the command line.",
+  "upstream": "https://curl.se/",
+  "licence": "curl",
+  "type": "package",
+  "debian_pkg": "curl",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "curl",
+   "wcurl"
+  ]
+ },
+ {
+  "name": "Git",
+  "what": "Version control system for source code and documents.",
+  "upstream": "https://git-scm.com/",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "git",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "git"
+  ]
+ },
+ {
+  "name": "OpenSSH client",
+  "what": "Secure remote login and file copy client.",
+  "upstream": "https://www.openssh.com/",
+  "licence": "unknown",
+  "type": "package",
+  "debian_pkg": "openssh-client",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ssh",
+   "scp",
+   "sftp",
+   "ssh-keygen",
+   "ssh-add"
+  ]
+ },
+ {
+  "name": "whois",
+  "what": "Looks up who owns a domain name or IP address.",
+  "upstream": "https://tracker.debian.org/pkg/whois",
+  "licence": "unknown",
+  "type": "package",
+  "debian_pkg": "whois",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "mkpasswd",
+   "whois"
+  ]
+ },
+ {
+  "name": "BIND DNS utilities",
+  "what": "DNS lookup tools such as dig and nslookup.",
+  "upstream": "https://www.isc.org/downloads/bind/",
+  "licence": "MPL-2.0 AND ISC AND BSD-2-Clause AND BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "bind9-dnsutils",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "dig",
+   "nslookup",
+   "delv",
+   "nsupdate"
+  ]
+ },
+ {
+  "name": "host",
+  "what": "Simple DNS lookup command.",
+  "upstream": "https://www.isc.org/downloads/bind/",
+  "licence": "MPL-2.0 AND ISC AND BSD-2-Clause AND BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "bind9-host",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "host"
+  ]
+ },
+ {
+  "name": "traceroute",
+  "what": "Shows the path packets take to a host.",
+  "upstream": "https://traceroute.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "traceroute",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "traceroute"
+  ]
+ },
+ {
+  "name": "ping",
+  "what": "Checks whether a host answers on the network.",
+  "upstream": "https://github.com/iputils/iputils/",
+  "licence": "BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "iputils-ping",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ping",
+   "ping4",
+   "ping6"
+  ]
+ },
+ {
+  "name": "Netcat (OpenBSD)",
+  "what": "Reads and writes raw TCP and UDP connections; Tails uses it to pass SSH through a proxy.",
+  "upstream": "https://tracker.debian.org/pkg/netcat-openbsd",
+  "licence": "BSD-3-Clause AND BSD-2-Clause",
+  "type": "package",
+  "debian_pkg": "netcat-openbsd",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "nc"
+  ]
+ },
+ {
+  "name": "Netcat (traditional)",
+  "what": "Reads and writes raw TCP and UDP connections.",
+  "upstream": "http://www.stearns.org/nc/",
+  "licence": "unknown",
+  "type": "package",
+  "debian_pkg": "netcat-traditional",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "nc"
+  ]
+ },
+ {
+  "name": "tcpflow",
+  "what": "Records the contents of TCP connections to files.",
+  "upstream": "https://github.com/simsong/tcpflow",
+  "licence": "GPL-3.0-only",
+  "type": "package",
+  "debian_pkg": "tcpflow",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "tcpflow"
+  ]
+ },
+ {
+  "name": "iptables",
+  "what": "Controls the Linux packet filter.",
+  "upstream": "https://www.netfilter.org/",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "iptables",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "iptables",
+   "iptables-save",
+   "iptables-restore",
+   "ip6tables"
+  ]
+ },
+ {
+  "name": "ferm",
+  "what": "Writes firewall rules in a readable form and loads them with iptables; Tails firewall uses it.",
+  "upstream": "http://ferm.foo-projects.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "ferm",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ferm",
+   "import-ferm"
+  ]
+ },
+ {
+  "name": "macchanger",
+  "what": "Changes the hardware (MAC) address of a network card.",
+  "upstream": "https://github.com/alobbs/macchanger",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "macchanger",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "macchanger"
+  ]
+ },
+ {
+  "name": "ethtool",
+  "what": "Shows and changes network card settings.",
+  "upstream": "https://www.kernel.org/pub/software/network/ethtool/",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "ethtool",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ethtool"
+  ]
+ },
+ {
+  "name": "iw",
+  "what": "Configures Wi-Fi devices.",
+  "upstream": "https://wireless.wiki.kernel.org/en/users/documentation/iw",
+  "licence": "ISC",
+  "type": "package",
+  "debian_pkg": "iw",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "iw"
+  ]
+ },
+ {
+  "name": "wpa_supplicant",
+  "what": "Connects to WPA-protected Wi-Fi networks.",
+  "upstream": "https://w1.fi/wpa_supplicant/",
+  "licence": "BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "wpasupplicant",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "wpa_action",
+   "wpa_cli",
+   "wpa_passphrase",
+   "wpa_supplicant"
+  ]
+ },
+ {
+  "name": "rfkill",
+  "what": "Turns wireless radios on and off.",
+  "upstream": "https://github.com/util-linux/util-linux",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "rfkill",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "rfkill"
+  ]
+ },
+ {
+  "name": "USBGuard",
+  "what": "Allows or blocks USB devices by policy.",
+  "upstream": "https://usbguard.github.io/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "usbguard",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "usbguard",
+   "usbguard-daemon",
+   "usbguard-dbus",
+   "usbguard-rule-parser"
+  ]
+ },
+ {
+  "name": "AppArmor",
+  "what": "Confines programs to the files and actions they need.",
+  "upstream": "https://apparmor.net/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "apparmor",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "aa-status",
+   "aa-exec",
+   "apparmor_parser"
+  ]
+ },
+ {
+  "name": "AppArmor profiles",
+  "what": "Extra confinement profiles from the AppArmor project.",
+  "upstream": "https://apparmor.net/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "apparmor-profiles",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "AppArmor extra profiles",
+  "what": "Extra confinement profiles from Debian.",
+  "upstream": "https://wiki.debian.org/AppArmor",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "apparmor-profiles-extra",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "bilibop udev rules",
+  "what": "Marks the external disk the system runs from so it is protected and recognised.",
+  "upstream": "https://un.poivron.org/~quidame/wiki/bilibop",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "bilibop-udev",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "memlockd",
+  "what": "Keeps chosen files locked in memory so they stay usable if the disk is pulled out.",
+  "upstream": "https://tracker.debian.org/pkg/memlockd",
+  "licence": "GPL-3.0-only",
+  "type": "package",
+  "debian_pkg": "memlockd",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "memlockd"
+  ]
+ },
+ {
+  "name": "secure-delete",
+  "what": "Overwrites files, free space, swap and memory.",
+  "upstream": "https://www.thc.org",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "secure-delete",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "sdmem",
+   "sfill",
+   "srm",
+   "sswap"
+  ]
+ },
+ {
+  "name": "GnuPG",
+  "what": "Encrypts and signs files and mail with OpenPGP.",
+  "upstream": "https://www.gnupg.org/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnupg",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gpg"
+  ]
+ },
+ {
+  "name": "GnuPG agent",
+  "what": "Holds GnuPG private keys and passphrases for a session.",
+  "upstream": "https://www.gnupg.org/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "gpg-agent",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gpg-agent"
+  ]
+ },
+ {
+  "name": "Kleopatra",
+  "what": "Graphical key manager and encryption tool for GnuPG.",
+  "upstream": "https://invent.kde.org/pim/kleopatra",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "kleopatra",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "kleopatra",
+   "kwatchgnupg"
+  ]
+ },
+ {
+  "name": "Pinentry (GTK 2)",
+  "what": "Asks for GnuPG passphrases in a safe dialog.",
+  "upstream": "https://www.gnupg.org/related_software/pinentry/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "pinentry-gtk2",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "pinentry-gtk-2"
+  ]
+ },
+ {
+  "name": "GnuPG smart card daemon",
+  "what": "Lets GnuPG use OpenPGP smart cards.",
+  "upstream": "https://www.gnupg.org/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "scdaemon",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gpg-card"
+  ]
+ },
+ {
+  "name": "PC/SC smart card daemon",
+  "what": "Gives programs access to smart card readers.",
+  "upstream": "https://pcsclite.apdu.fr/",
+  "licence": "BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "pcscd",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "pcscd"
+  ]
+ },
+ {
+  "name": "cryptsetup",
+  "what": "Creates and opens LUKS and VeraCrypt encrypted volumes.",
+  "upstream": "https://gitlab.com/cryptsetup/cryptsetup",
+  "licence": "GPL-2.0-or-later WITH cryptsetup-OpenSSL-exception",
+  "type": "package",
+  "debian_pkg": "cryptsetup-bin",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "cryptsetup",
+   "integritysetup",
+   "veritysetup"
+  ]
+ },
+ {
+  "name": "mat2",
+  "what": "Removes metadata from many file types on the command line.",
+  "upstream": "https://0xacab.org/jvoisin/mat2",
+  "licence": "LGPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "mat2",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "mat2"
+  ]
+ },
+ {
+  "name": "Metadata Cleaner",
+  "what": "Graphical tool to view and remove file metadata.",
+  "upstream": "https://gitlab.com/rmnvgr/metadata-cleaner",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "metadata-cleaner",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "metadata-cleaner"
+  ]
+ },
+ {
+  "name": "Secrets",
+  "what": "Password manager that uses KeePass databases.",
+  "upstream": "https://apps.gnome.org/app/org.gnome.World.Secrets",
+  "licence": "GPL-3.0-only",
+  "type": "package",
+  "debian_pkg": "secrets",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "secrets"
+  ]
+ },
+ {
+  "name": "diceware",
+  "what": "Creates strong passphrases from word lists; Persistent Storage uses it to suggest one.",
+  "upstream": "https://github.com/ulif/diceware",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "diceware",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "diceware"
+  ]
+ },
+ {
+  "name": "libpwquality tools",
+  "what": "Checks how strong a password is.",
+  "upstream": "https://github.com/libpwquality/libpwquality",
+  "licence": "unknown",
+  "type": "package",
+  "debian_pkg": "libpwquality-tools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "pwmake",
+   "pwscore"
+  ]
+ },
+ {
+  "name": "CrackLib",
+  "what": "Checks passwords against dictionaries.",
+  "upstream": "https://github.com/cracklib/cracklib",
+  "licence": "LGPL-2.1-only",
+  "type": "package",
+  "debian_pkg": "cracklib-runtime",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "cracklib-check"
+  ]
+ },
+ {
+  "name": "sqopv",
+  "what": "Verifies OpenPGP signatures; the Tails upgrade client uses it.",
+  "upstream": "https://sequoia-pgp.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "sqopv",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "sqopv"
+  ]
+ },
+ {
+  "name": "Exiv2",
+  "what": "Reads and edits photo metadata.",
+  "upstream": "https://www.exiv2.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "exiv2",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "exiv2"
+  ]
+ },
+ {
+  "name": "LibreOffice Writer",
+  "what": "Word processor.",
+  "upstream": "http://www.libreoffice.org",
+  "licence": "MPL-2.0",
+  "type": "package",
+  "debian_pkg": "libreoffice-writer",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "lowriter"
+  ]
+ },
+ {
+  "name": "LibreOffice Calc",
+  "what": "Spreadsheet.",
+  "upstream": "http://www.libreoffice.org",
+  "licence": "MPL-2.0",
+  "type": "package",
+  "debian_pkg": "libreoffice-calc",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "localc"
+  ]
+ },
+ {
+  "name": "LibreOffice Impress",
+  "what": "Presentation program.",
+  "upstream": "http://www.libreoffice.org",
+  "licence": "MPL-2.0",
+  "type": "package",
+  "debian_pkg": "libreoffice-impress",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "loimpress"
+  ]
+ },
+ {
+  "name": "LibreOffice Draw",
+  "what": "Drawing and diagram program.",
+  "upstream": "http://www.libreoffice.org",
+  "licence": "MPL-2.0",
+  "type": "package",
+  "debian_pkg": "libreoffice-draw",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "lodraw"
+  ]
+ },
+ {
+  "name": "GIMP",
+  "what": "Photo and image editor.",
+  "upstream": "https://www.gimp.org/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "gimp",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gimp"
+  ]
+ },
+ {
+  "name": "Inkscape",
+  "what": "Vector graphics editor.",
+  "upstream": "https://inkscape.org",
+  "licence": "unknown",
+  "type": "package",
+  "debian_pkg": "inkscape",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "inkscape",
+   "inkview"
+  ]
+ },
+ {
+  "name": "GNOME Sound Recorder",
+  "what": "Simple sound recorder.",
+  "upstream": "https://wiki.gnome.org/Design/Apps/SoundRecorder",
+  "licence": "LGPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-sound-recorder",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gnome-sound-recorder"
+  ]
+ },
+ {
+  "name": "Audacity",
+  "what": "Records and edits sound.",
+  "upstream": "https://www.audacityteam.org/",
+  "licence": "CC-BY-3.0 OR GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "audacity",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "audacity"
+  ]
+ },
+ {
+  "name": "Document Scanner",
+  "what": "Scans documents and photos.",
+  "upstream": "https://apps.gnome.org/SimpleScan/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "simple-scan",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "simple-scan"
+  ]
+ },
+ {
+  "name": "Brasero",
+  "what": "Burns CDs and DVDs.",
+  "upstream": "https://wiki.gnome.org/Apps/Brasero",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "brasero",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "brasero"
+  ]
+ },
+ {
+  "name": "cdrdao",
+  "what": "Writes CDs in disc-at-once mode.",
+  "upstream": "https://cdrdao.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "cdrdao",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "cdrdao",
+   "toc2cddb",
+   "toc2cue"
+  ]
+ },
+ {
+  "name": "Sound Juicer",
+  "what": "Copies music from audio CDs.",
+  "upstream": "https://wiki.gnome.org/Apps/SoundJuicer",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "sound-juicer",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "sound-juicer"
+  ]
+ },
+ {
+  "name": "BookletImposer",
+  "what": "Turns PDF pages into a printable booklet and back.",
+  "upstream": "https://kjo.herbesfolles.org/bookletimposer/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "bookletimposer",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "bookletimposer"
+  ]
+ },
+ {
+  "name": "Tesseract OCR",
+  "what": "Turns pictures of text into text.",
+  "upstream": "https://github.com/tesseract-ocr/",
+  "licence": "Apache-2.0",
+  "type": "package",
+  "debian_pkg": "tesseract-ocr",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "tesseract"
+  ]
+ },
+ {
+  "name": "FFmpeg",
+  "what": "Records and converts audio and video.",
+  "upstream": "https://ffmpeg.org/",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "ffmpeg",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ffmpeg",
+   "ffplay",
+   "ffprobe"
+  ]
+ },
+ {
+  "name": "Evince (Document Viewer)",
+  "what": "Opens PDF and other documents.",
+  "upstream": "https://apps.gnome.org/Evince/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "evince",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "evince"
+  ]
+ },
+ {
+  "name": "Loupe (Image Viewer)",
+  "what": "Shows pictures.",
+  "upstream": "https://apps.gnome.org/Loupe/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "loupe",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "loupe"
+  ]
+ },
+ {
+  "name": "Celluloid",
+  "what": "Plays video and audio files.",
+  "upstream": "https://github.com/celluloid-player/celluloid",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "celluloid",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "celluloid"
+  ]
+ },
+ {
+  "name": "GNOME Text Editor",
+  "what": "Simple text editor.",
+  "upstream": "https://apps.gnome.org/TextEditor/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-text-editor",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gnome-text-editor"
+  ]
+ },
+ {
+  "name": "GNOME Calculator",
+  "what": "Calculator.",
+  "upstream": "https://apps.gnome.org/Calculator/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-calculator",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gcalccmd",
+   "gnome-calculator"
+  ]
+ },
+ {
+  "name": "File Roller",
+  "what": "Opens and creates archive files.",
+  "upstream": "https://wiki.gnome.org/Apps/FileRoller",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "file-roller",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "file-roller"
+  ]
+ },
+ {
+  "name": "7-Zip",
+  "what": "Command-line archiver for 7z, zip and other formats.",
+  "upstream": "https://www.7-zip.org/",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "7zip",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "7z",
+   "7za",
+   "7zr"
+  ]
+ },
+ {
+  "name": "GNOME Shell",
+  "what": "The desktop itself: panel, window overview and app launcher.",
+  "upstream": "https://gitlab.gnome.org/GNOME/gnome-shell",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-shell",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gnome-shell",
+   "gnome-extensions"
+  ]
+ },
+ {
+  "name": "GNOME Display Manager",
+  "what": "Login screen service; the Tails Welcome Screen runs inside it.",
+  "upstream": "https://wiki.gnome.org/Projects/GDM/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gdm3",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gdm-config",
+   "gdm3"
+  ]
+ },
+ {
+  "name": "Files (Nautilus)",
+  "what": "File manager.",
+  "upstream": "https://wiki.gnome.org/action/show/Apps/Nautilus",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "nautilus",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "nautilus"
+  ]
+ },
+ {
+  "name": "GNOME Console",
+  "what": "Terminal window.",
+  "upstream": "https://apps.gnome.org/Console/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-console",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "kgx"
+  ]
+ },
+ {
+  "name": "GNOME Settings",
+  "what": "Desktop settings.",
+  "upstream": "https://tracker.debian.org/pkg/gnome-control-center",
+  "licence": "GPL-2.0-or-later AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LGPL-2.0-or-later AND MIT AND CC0-1.0",
+  "type": "package",
+  "debian_pkg": "gnome-control-center",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gnome-control-center"
+  ]
+ },
+ {
+  "name": "GNOME Disks",
+  "what": "Manages, formats and images disks, including encrypted ones.",
+  "upstream": "https://apps.gnome.org/DiskUtility/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-disk-utility",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gnome-disk-image-mounter",
+   "gnome-disks"
+  ]
+ },
+ {
+  "name": "GNOME Keyring",
+  "what": "Stores passwords and keys for desktop programs.",
+  "upstream": "https://wiki.gnome.org/GnomeKeyring",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-keyring",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gnome-keyring-daemon"
+  ]
+ },
+ {
+  "name": "GNOME System Monitor",
+  "what": "Shows running programs and memory and processor use.",
+  "upstream": "https://apps.gnome.org/SystemMonitor/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-system-monitor",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gnome-system-monitor"
+  ]
+ },
+ {
+  "name": "GNOME Help pages",
+  "what": "Built-in help for the GNOME desktop.",
+  "upstream": "https://help.gnome.org/users/",
+  "licence": "CC-BY-SA-3.0",
+  "type": "package",
+  "debian_pkg": "gnome-user-docs",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "Orca",
+  "what": "Screen reader for blind and low-vision users.",
+  "upstream": "https://wiki.gnome.org/Projects/Orca",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "orca",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "orca",
+   "orca-dm-wrapper"
+  ]
+ },
+ {
+  "name": "eSpeak NG speech output",
+  "what": "Gives the screen reader a voice.",
+  "upstream": "http://devel.freebsoft.org/speechd",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "speech-dispatcher-espeak-ng",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "IBus Pinyin input",
+  "what": "Types Chinese with Pinyin.",
+  "upstream": "https://github.com/libpinyin/ibus-libpinyin",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "ibus-libpinyin",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "IBus Chewing input",
+  "what": "Types Chinese with Zhuyin (Bopomofo).",
+  "upstream": "https://github.com/chewing/ibus-chewing",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "ibus-chewing",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "IBus Mozc input",
+  "what": "Types Japanese.",
+  "upstream": "https://github.com/google/mozc",
+  "licence": "BSD-3-Clause",
+  "type": "package",
+  "debian_pkg": "ibus-mozc",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "IBus Hangul input",
+  "what": "Types Korean.",
+  "upstream": "https://github.com/libhangul/ibus-hangul",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "ibus-hangul",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ibus-setup-hangul"
+  ]
+ },
+ {
+  "name": "IBus Unikey input",
+  "what": "Types Vietnamese.",
+  "upstream": "https://github.com/vn-input/ibus-unikey",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "ibus-unikey",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "CUPS",
+  "what": "Printing system.",
+  "upstream": "https://github.com/OpenPrinting/cups/",
+  "licence": "Apache-2.0",
+  "type": "package",
+  "debian_pkg": "cups",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "cupsd",
+   "lp",
+   "lpstat",
+   "lpadmin"
+  ]
+ },
+ {
+  "name": "HPLIP",
+  "what": "Drivers and tools for HP printers and scanners.",
+  "upstream": "https://developers.hp.com/hp-linux-imaging-and-printing",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "hplip",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "hp-setup",
+   "hp-check"
+  ]
+ },
+ {
+  "name": "ipp-usb",
+  "what": "Lets driverless USB printers work like network printers.",
+  "upstream": "https://github.com/OpenPrinting/ipp-usb",
+  "licence": "BSD-2-Clause",
+  "type": "package",
+  "debian_pkg": "ipp-usb",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ipp-usb"
+  ]
+ },
+ {
+  "name": "sane-airscan",
+  "what": "Driverless scanning for network scanners.",
+  "upstream": "https://github.com/alexpevzner/sane-airscan",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "sane-airscan",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "airscan-discover"
+  ]
+ },
+ {
+  "name": "Synaptic",
+  "what": "Graphical package manager.",
+  "upstream": "https://github.com/mvo5/synaptic/wiki",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "synaptic",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "synaptic",
+   "synaptic-pkexec"
+  ]
+ },
+ {
+  "name": "Flatpak",
+  "what": "Installs and runs sandboxed desktop apps.",
+  "upstream": "https://flatpak.org/",
+  "licence": "LGPL-2.0-or-later AND LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "flatpak",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "flatpak"
+  ]
+ },
+ {
+  "name": "GNOME Software (Flatpak support)",
+  "what": "App store window that can install Flatpak apps.",
+  "upstream": "https://apps.gnome.org/Software/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gnome-software-plugin-flatpak",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "GNU ddrescue",
+  "what": "Copies data from failing disks.",
+  "upstream": "https://www.gnu.org/software/ddrescue/ddrescue.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gddrescue",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ddrescue",
+   "ddrescuelog"
+  ]
+ },
+ {
+  "name": "F3",
+  "what": "Tests whether a USB stick really has the size it claims.",
+  "upstream": "https://fight-flash-fraud.readthedocs.io/en/stable/",
+  "licence": "GPL-3.0-only",
+  "type": "package",
+  "debian_pkg": "f3",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "f3brew",
+   "f3fix",
+   "f3probe",
+   "f3read",
+   "f3write"
+  ]
+ },
+ {
+  "name": "GNU Parted",
+  "what": "Creates and resizes disk partitions.",
+  "upstream": "https://www.gnu.org/software/parted",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "parted",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "parted",
+   "partprobe"
+  ]
+ },
+ {
+  "name": "GPT fdisk",
+  "what": "Edits GPT partition tables.",
+  "upstream": "http://sourceforge.net/projects/gptfdisk/",
+  "licence": "LGPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "gdisk",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "gdisk",
+   "sgdisk",
+   "cgdisk"
+  ]
+ },
+ {
+  "name": "dosfstools",
+  "what": "Creates and checks FAT filesystems.",
+  "upstream": "https://github.com/dosfstools/dosfstools",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "dosfstools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "mkfs.fat",
+   "fsck.fat",
+   "fatlabel"
+  ]
+ },
+ {
+  "name": "exfatprogs",
+  "what": "Creates and checks exFAT filesystems.",
+  "upstream": "https://github.com/exfatprogs/exfatprogs",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "exfatprogs",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "mkfs.exfat",
+   "fsck.exfat"
+  ]
+ },
+ {
+  "name": "NTFS-3G",
+  "what": "Reads and writes Windows NTFS disks.",
+  "upstream": "https://github.com/tuxera/ntfs-3g/wiki",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "ntfs-3g",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ntfs-3g",
+   "mkfs.ntfs"
+  ]
+ },
+ {
+  "name": "LVM2",
+  "what": "Manages logical volumes.",
+  "upstream": "https://sourceware.org/lvm2/",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "lvm2",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "lvm",
+   "pvcreate",
+   "vgcreate",
+   "lvcreate"
+  ]
+ },
+ {
+  "name": "hdparm",
+  "what": "Shows and tunes hard disk settings.",
+  "upstream": "http://sourceforge.net/projects/hdparm/",
+  "licence": "unknown",
+  "type": "package",
+  "debian_pkg": "hdparm",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "hdparm"
+  ]
+ },
+ {
+  "name": "rsync",
+  "what": "Copies and synchronises files; the Tails backup tool uses it.",
+  "upstream": "https://rsync.samba.org/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "rsync",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "rrsync",
+   "rsync",
+   "rsync-ssl"
+  ]
+ },
+ {
+  "name": "live-tools",
+  "what": "Extra helpers for Debian Live systems.",
+  "upstream": "https://wiki.debian.org/DebianLive",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "live-tools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "live-persistence",
+   "live-toram"
+  ]
+ },
+ {
+  "name": "zram-tools",
+  "what": "Sets up compressed swap in memory.",
+  "upstream": "https://github.com/highvoltage/zram-tools",
+  "licence": "ISC",
+  "type": "package",
+  "debian_pkg": "zram-tools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "zramswap"
+  ]
+ },
+ {
+  "name": "systemd-oomd",
+  "what": "Stops programs early when memory runs out.",
+  "upstream": "https://systemd.io",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "systemd-oomd",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "oomctl"
+  ]
+ },
+ {
+  "name": "Laptop Mode Tools",
+  "what": "Saves power on laptops.",
+  "upstream": "https://github.com/rickysarraf/laptop-mode-tools",
+  "licence": "unknown",
+  "type": "package",
+  "debian_pkg": "laptop-mode-tools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "laptop_mode"
+  ]
+ },
+ {
+  "name": "bolt",
+  "what": "Authorises Thunderbolt devices.",
+  "upstream": "https://gitlab.freedesktop.org/bolt/bolt",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "bolt",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "boltctl"
+  ]
+ },
+ {
+  "name": "usb_modeswitch",
+  "what": "Switches USB modems from storage mode to modem mode.",
+  "upstream": "https://www.draisberghof.de/usb_modeswitch/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "usb-modeswitch",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "usb_modeswitch"
+  ]
+ },
+ {
+  "name": "libimobiledevice tools",
+  "what": "Talks to iPhones and iPads; Tails ships it for iPhone tethering.",
+  "upstream": "https://www.libimobiledevice.org/",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "libimobiledevice-utils",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "idevicepair",
+   "ideviceinfo",
+   "idevice_id"
+  ]
+ },
+ {
+  "name": "iPhone tethering utilities",
+  "what": "Pairs an iPhone for USB tethering.",
+  "upstream": "http://giagio.com/wiki/moin.cgi/iPhoneEthernetDriver",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "ipheth-utils",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "usbmuxd",
+  "what": "Carries connections to iPhones over USB.",
+  "upstream": "https://github.com/libimobiledevice/usbmuxd",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "usbmuxd",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "usbmuxd"
+  ]
+ },
+ {
+  "name": "SPICE guest agent",
+  "what": "Shares clipboard and screen size when running in a SPICE virtual machine.",
+  "upstream": "https://www.spice-space.org/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "spice-vdagent",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "spice-vdagent",
+   "spice-vdagentd"
+  ]
+ },
+ {
+  "name": "Open VM Tools",
+  "what": "Guest tools for running inside VMware.",
+  "upstream": "https://github.com/vmware/open-vm-tools",
+  "licence": "LGPL-2.1-only",
+  "type": "package",
+  "debian_pkg": "open-vm-tools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "vmtoolsd",
+   "vmware-toolbox-cmd"
+  ]
+ },
+ {
+  "name": "SYSLINUX",
+  "what": "Boot loader for BIOS computers starting from USB.",
+  "upstream": "http://www.syslinux.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "syslinux",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "syslinux"
+  ]
+ },
+ {
+  "name": "ISOLINUX",
+  "what": "Boot loader for BIOS computers starting from DVD.",
+  "upstream": "http://www.syslinux.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "isolinux",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "genisoimage",
+  "what": "Creates ISO images.",
+  "upstream": "https://tracker.debian.org/pkg/cdrkit",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "genisoimage",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "genisoimage",
+   "isoinfo"
+  ]
+ },
+ {
+  "name": "mtools",
+  "what": "Works with FAT disks without mounting them.",
+  "upstream": "https://www.gnu.org/software/mtools/",
+  "licence": "GPL-3.0-only",
+  "type": "package",
+  "debian_pkg": "mtools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "mcopy",
+   "mdir",
+   "mformat"
+  ]
+ },
+ {
+  "name": "nano",
+  "what": "Simple text editor for the terminal.",
+  "upstream": "https://www.nano-editor.org/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "nano",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "nano",
+   "rnano"
+  ]
+ },
+ {
+  "name": "Vim (tiny)",
+  "what": "Small version of the Vim text editor.",
+  "upstream": "https://www.vim.org/",
+  "licence": "Vim",
+  "type": "package",
+  "debian_pkg": "vim-tiny",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "vi"
+  ]
+ },
+ {
+  "name": "lsof",
+  "what": "Lists open files and the programs using them.",
+  "upstream": "https://github.com/lsof-org/lsof",
+  "licence": "lsof",
+  "type": "package",
+  "debian_pkg": "lsof",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "lsof"
+  ]
+ },
+ {
+  "name": "strace",
+  "what": "Shows the system calls a program makes.",
+  "upstream": "https://strace.io",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "strace",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "strace",
+   "strace-log-merge"
+  ]
+ },
+ {
+  "name": "dmidecode",
+  "what": "Shows hardware details from the firmware.",
+  "upstream": "https://nongnu.org/dmidecode/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "dmidecode",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "dmidecode"
+  ]
+ },
+ {
+  "name": "pciutils",
+  "what": "Lists PCI devices.",
+  "upstream": "https://mj.ucw.cz/sw/pciutils/",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "pciutils",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "lspci",
+   "setpci"
+  ]
+ },
+ {
+  "name": "usbutils",
+  "what": "Lists USB devices.",
+  "upstream": "https://github.com/gregkh/usbutils",
+  "licence": "GPL-2.0-or-later",
+  "type": "package",
+  "debian_pkg": "usbutils",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "lsusb",
+   "usb-devices",
+   "usbhid-dump",
+   "usbreset"
+  ]
+ },
+ {
+  "name": "xsel",
+  "what": "Reads and sets the clipboard from the command line.",
+  "upstream": "http://www.vergenet.net/~conrad/software/xsel/",
+  "licence": "X11",
+  "type": "package",
+  "debian_pkg": "xsel",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "xsel"
+  ]
+ },
+ {
+  "name": "ZBar tools",
+  "what": "Reads QR codes and bar codes; Tor Connection uses it to scan bridges.",
+  "upstream": "https://github.com/mchehab/zbar",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "zbar-tools",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "zbarcam",
+   "zbarimg"
+  ]
+ },
+ {
+  "name": "fatresize",
+  "what": "Resizes FAT partitions; Tails uses it on first start.",
+  "upstream": "https://github.com/ya-mouse/fatresize",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "fatresize",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "fatresize"
+  ]
+ },
+ {
+  "name": "OSTree",
+  "what": "Versioned file store that Flatpak builds on.",
+  "upstream": "https://github.com/ostreedev/ostree/",
+  "licence": "LGPL-2.0-or-later AND LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "ostree",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "ostree",
+   "rofiles-fuse"
+  ]
+ },
+ {
+  "name": "Tor Browser",
+  "what": "Web browser based on Firefox ESR and changed by the Tor Project to protect anonymity; Tails installs the upstream build system-wide and it includes the NoScript add-on.",
+  "upstream": "https://www.torproject.org/",
+  "licence": "MPL-2.0",
+  "type": "package",
+  "debian_pkg": "",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "tor-browser"
+  ]
+ },
+ {
+  "name": "uBlock Origin",
+  "what": "Ad and tracker blocker that Tails adds to Tor Browser (removed for a time in Tails 7.17.1 because of a vulnerability).",
+  "upstream": "https://github.com/gorhill/uBlock/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "webext-ublock-origin-firefox",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "Thunderbird",
+  "what": "Email client with OpenPGP built in; Tails ships its launcher and private settings, and the program itself is installed through the Additional Software feature.",
+  "upstream": "https://www.thunderbird.net/",
+  "licence": "MPL-2.0",
+  "type": "package",
+  "debian_pkg": "thunderbird",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "thunderbird"
+  ]
+ },
+ {
+  "name": "Signal Desktop (suggested Flatpak)",
+  "what": "Messenger that uses the same Signal account as the phone; Tails suggests it but does not ship it.",
+  "upstream": "https://signal.org/",
+  "licence": "AGPL-3.0-only",
+  "type": "package",
+  "debian_pkg": "",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "Karere (suggested Flatpak)",
+  "what": "Messenger that uses the same WhatsApp account as the phone; Tails suggests it but does not ship it.",
+  "upstream": "https://github.com/tobagin/karere",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "Delta Chat (suggested Flatpak)",
+  "what": "Messenger that works without a phone number; Tails suggests it but does not ship it.",
+  "upstream": "https://delta.chat/",
+  "licence": "GPL-3.0-or-later",
+  "type": "package",
+  "debian_pkg": "",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": []
+ },
+ {
+  "name": "Tor-only firewall",
+  "what": "Blocks every Internet connection that does not go through Tor.",
+  "upstream": "https://tails.net/contribute/design/Tor_enforcement/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "ferm builds an iptables ruleset from /etc/ferm/ferm.conf. Output to the Internet is blocked by default; only the debian-tor user, the clearnet user (network time check) and the clearnet network namespace may leave directly. TCP of the desktop user is redirected to the Tor transparent proxy port 9040; UDP, ICMP and IPv6 to the Internet are dropped; LAN is allowed except LAN DNS; local services are limited per user.",
+  "portable": "yes",
+  "stand_in": "Load an nftables (or ferm/iptables) ruleset at early boot with default drop on output, matching on the uid of debian-tor, redirecting other TCP to Tor TransPort 9040 and DNS to Tor DNSPort, and dropping other UDP, ICMP and IPv6. Raw-socket scanners such as nmap SYN scans cannot work through Tor, so make it a mode that can be switched.",
+  "commands": []
+ },
+ {
+  "name": "DNS through Tor",
+  "what": "Sends all name lookups through Tor so the network provider does not see them.",
+  "upstream": "https://tails.net/contribute/design/Tor_enforcement/DNS/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "/etc/resolv.conf points to the Tor DNSPort (5353 in the current torrc), NetworkManager is set not to touch resolv.conf (conf.d/dns.conf), other UDP DNS is blocked by the firewall, and DNS to private LAN addresses is forbidden. The DNS server given by DHCP is saved separately in resolv-over-clearnet for tor and the Unsafe Browser.",
+  "portable": "yes",
+  "stand_in": "Tor DNSPort plus a fixed resolv.conf, NetworkManager dns=none, and firewall rules that redirect or drop port 53.",
+  "commands": []
+ },
+ {
+  "name": "Transparent Tor proxy for the desktop user",
+  "what": "Programs that know nothing about Tor still go through it.",
+  "upstream": "https://tails.net/contribute/design/Tor_enforcement/Network_filter/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Tor TransPort 9040 with AutomapHostsOnResolve; firewall redirects TCP of the amnesia user and the virtual range 127.192.0.0/10 to it.",
+  "portable": "yes",
+  "stand_in": "TransPort and AutomapHostsOnResolve in torrc with a nat REDIRECT rule for the desktop uid.",
+  "commands": []
+ },
+ {
+  "name": "Tor stream isolation",
+  "what": "Different programs use different Tor circuits so their activity is harder to link.",
+  "upstream": "https://tails.net/contribute/design/stream_isolation/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Several SocksPorts in torrc: 9050 with IsolateDestAddr and IsolateDestPort, 9062 for Tails programs, 9063 for upgrade downloads, a separate one for the browser network namespace; wrappers for curl, git, wget and flatpak use torsocks --isolate or random SOCKS user names (IsolateSOCKSAuth).",
+  "portable": "yes",
+  "stand_in": "Same SocksPort lines in torrc plus small wrapper scripts in /usr/local/bin that set ALL_PROXY=socks5h://random:0@127.0.0.1:9050 or call torsocks --isolate.",
+  "commands": []
+ },
+ {
+  "name": "Tor Connection",
+  "what": "Assistant that helps the user connect to Tor, choose bridges, hide Tor use and fix the clock or a captive portal.",
+  "upstream": "https://tails.net/contribute/design/Tor_network_configuration/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python GTK program (tca) started by a NetworkManager dispatcher hook. Tor starts with DisableNetwork 1. tca runs as the desktop user in its own privileged network namespace, talks to Tor through onion-grater, and gets root-only files and a socket to the root daemon tca-portal through the helper connect-drop. Bridge settings can be fetched from the Tor moat service.",
+  "portable": "yes",
+  "stand_in": "GTK or web assistant that writes Bridge/UseBridges/ClientTransportPlugin lines through the Tor control port with python3-stem, using obfs4proxy and snowflake-client from Debian; a small root helper reached over a unix socket makes the changes.",
+  "commands": [
+   "tca"
+  ]
+ },
+ {
+  "name": "Tor control port filter (onion-grater)",
+  "what": "Lets programs use only the safe Tor control commands they need.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python proxy on port 951 in front of the Tor control port. YAML profiles in /etc/onion-grater.d allow commands per user, program path and network namespace (for example ADD_ONION for OnionShare, NEWNYM for Tor Browser).",
+  "portable": "yes",
+  "stand_in": "Run a filtering control-port proxy (onion-grater code is GPL and needs only python3-psutil, python3-yaml and python3-stem) and restrict the real control socket to the debian-tor group.",
+  "commands": []
+ },
+ {
+  "name": "Tor status indicator",
+  "what": "Shows in the top bar whether Tor is connected.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "GNOME Shell extension torstatus@tails.boum.org that follows a systemd target reached when Tor has finished starting.",
+  "portable": "yes",
+  "stand_in": "Panel widget that reads status/bootstrap-phase from the Tor control port.",
+  "commands": []
+ },
+ {
+  "name": "Unsafe Browser",
+  "what": "Separate red browser without Tor, meant only for signing in to captive portals.",
+  "upstream": "https://tails.net/contribute/design/Unsafe_Browser/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Runs the Tor Browser program with its own profile in its own mount namespace (tmpfs and overlayfs copy of the system) and in the clearnet network namespace, using the DHCP DNS server. AppArmor limits files, and a confirmation dialog (zenity) appears first. bubblewrap is also used but adds little.",
+  "portable": "yes",
+  "stand_in": "Browser started by a root helper in a network namespace that has direct access (ip netns), with a throw-away profile on tmpfs, bubblewrap or firejail, an AppArmor profile and a clearly different theme.",
+  "commands": [
+   "unsafe-browser"
+  ]
+ },
+ {
+  "name": "MAC address anonymization",
+  "what": "Gives network cards a random hardware address before they are used.",
+  "upstream": "https://tails.net/contribute/design/MAC_address/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Network driver modules are blocked by a modprobe.d list until the user has chosen in the Welcome Screen; then tails-unblock-network loads them and the udev rule 00-mac-spoof.rules runs tails-spoof-mac, which uses macchanger to change only the last three bytes. If the address did not change after three tries the card is taken down and its module unloaded, or all networking is stopped. NetworkManager cloned-mac handling is disabled, Wi-Fi scan randomisation is on.",
+  "portable": "yes",
+  "stand_in": "udev rule on net device add that runs macchanger -e (keeps the vendor part) and disables the card if the address is unchanged; block network modules in early boot until the choice is made. NetworkManager cloned-mac-address=random is a simpler second choice but acts later.",
+  "commands": []
+ },
+ {
+  "name": "Memory erasure at shutdown",
+  "what": "Overwrites most of the memory when the computer is shut down, against cold boot attacks.",
+  "upstream": "https://tails.net/contribute/design/memory_erasure/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Kernel option init_on_free=1 zeroes memory as it is freed. At shutdown a service deletes the overlayfs write layer, then systemd-shutdown switches root back into an initramfs unpacked in /run/initramfs, unmounts everything so memory is freed, then powers off. Some kernel memory is not erased.",
+  "portable": "partly",
+  "stand_in": "Add init_on_free=1 to the kernel command line and build the return-to-initramfs shutdown (/run/initramfs/shutdown). Full effect on a live system whose write layer is in memory; on an installed system it clears memory but not what is on the disk. sdmem from secure-delete can be added as an extra pass.",
+  "commands": []
+ },
+ {
+  "name": "Emergency shutdown when the USB stick is pulled out",
+  "what": "Removing the Tails stick at once stops the computer and erases memory.",
+  "upstream": "https://tails.net/contribute/design/memory_erasure/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "udev-watchdog (small C program) watches the boot device; its wrapper kills the user session and runs systemctl --force poweroff. memlockd keeps the needed files in memory. It is switched off during suspend.",
+  "portable": "yes",
+  "stand_in": "systemd service that listens to udev remove events for the boot medium and calls systemctl --force poweroff, with memlockd holding the needed binaries. Only useful when running from removable media.",
+  "commands": []
+ },
+ {
+  "name": "Amnesia (nothing kept after shutdown)",
+  "what": "The system forgets everything at shutdown and does not touch the computer disks.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Debian Live: read-only SquashFS with a write layer on tmpfs (overlayfs), boot options nopersistence, noprompt and live-media=removable; swapon is replaced by a fake program; removable drives are not auto-mounted; the hardware clock is not changed.",
+  "portable": "partly",
+  "stand_in": "The live image already works this way when started without persistence: add a boot entry with nopersistence noswap, and turn off auto-mount. An installed system can only imitate it with an overlayroot boot entry, and the disk stays part of the running system.",
+  "commands": []
+ },
+ {
+  "name": "Persistent Storage",
+  "what": "Optional encrypted area on the USB stick for chosen files and settings.",
+  "upstream": "https://tails.net/contribute/design/persistence/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "LUKS partition labelled TailsData with ext4. A root D-Bus service (org.boum.tails.PersistentStorage, tpsd) reads persistence.conf and bind-mounts or links the chosen folders; a GTK app and tpscli control it. Features: Persistent Folder, Tor Browser Bookmarks, Welcome Screen, Network Connections, Tor Bridge, Debian Packages, Printers, Thunderbird, GnuPG, Electrum, Flatpak, Pidgin, SSH Client, Dotfiles. Paths are opened through /run/nosymfollow against symlink attacks.",
+  "portable": "yes",
+  "stand_in": "live-boot already supports a LUKS persistence partition with persistence.conf; add a small GTK front end over cryptsetup, udisks2 and persistence.conf that turns named folders on and off.",
+  "commands": [
+   "tails-persistent-storage"
+  ]
+ },
+ {
+  "name": "Back up Persistent Storage",
+  "what": "Copies the encrypted storage to a second Tails stick.",
+  "upstream": "https://tails.net/doc/persistent_storage/backup/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Shell script with zenity dialogs that unlocks the TailsData partition on the other stick and copies files with rsync.",
+  "portable": "yes",
+  "stand_in": "Script that unlocks a second LUKS device with udisksctl and runs rsync -aHAX --delete.",
+  "commands": [
+   "tails-backup"
+  ]
+ },
+ {
+  "name": "Additional Software",
+  "what": "Installs the user-chosen Debian packages again at every start.",
+  "upstream": "https://tails.net/contribute/design/additional_software_packages/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Package names are kept in live-additional-software.conf in Persistent Storage together with the apt cache and lists. A systemd service installs them offline at login; another upgrades them when Tor is ready. APT hooks (DPkg::Pre-Install-Pkgs and Post-Invoke) notice installs and removals and ask whether to remember them.",
+  "portable": "yes",
+  "stand_in": "Same idea: a list file on the persistence partition, a persistent /var/cache/apt/archives, a systemd unit that runs apt-get install on the list, and a DPkg::Post-Invoke hook with a notification. Not needed on an installed system.",
+  "commands": [
+   "tails-additional-software-config"
+  ]
+ },
+ {
+  "name": "Flatpak apps with hardened permissions",
+  "what": "Lets the user add Flathub apps through Tor with fewer permissions than the app asks for.",
+  "upstream": "https://tails.net/contribute/design/Flatpak/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Flathub is enabled at build time; app traffic uses the Tor TransPort; global flatpak overrides block risky permissions such as access to ~/.local/share; apps and data can be kept in Persistent Storage; launchers suggest Signal, Karere and Delta Chat.",
+  "portable": "yes",
+  "stand_in": "Install flatpak, add Flathub, and ship an override file in /var/lib/flatpak/overrides/global with the blocked permissions.",
+  "commands": []
+ },
+ {
+  "name": "Welcome Screen",
+  "what": "First screen where the user sets language, keyboard, admin password, MAC and offline choices and unlocks storage.",
+  "upstream": "https://tails.net/doc/first_steps/welcome_screen/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python GTK program (tailsgreeter) running as the GDM greeter user; it writes the choices to files that the GDM PostLogin script applies, and calls the Persistent Storage service to unlock.",
+  "portable": "yes",
+  "stand_in": "A GTK page shown before the session (GDM or LightDM greeter, or a full-screen first program) that writes a settings file read by a root systemd service.",
+  "commands": []
+ },
+ {
+  "name": "Offline mode",
+  "what": "Starts the system with all networking switched off.",
+  "upstream": "https://tails.net/doc/first_steps/welcome_screen/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Welcome Screen setting; the PostLogin script then does not unblock the network driver modules.",
+  "portable": "yes",
+  "stand_in": "Greeter or boot option that keeps the network module block list in place and masks NetworkManager.",
+  "commands": []
+ },
+ {
+  "name": "No administrator password by default",
+  "what": "The user cannot get root rights unless a password was set at start.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "The amnesia user has no password and no sudo rights unless an administration password is chosen in the Welcome Screen; needed root tasks are opened one by one with files in /etc/sudoers.d.",
+  "portable": "partly",
+  "stand_in": "Possible as a privacy mode: lock root, remove the user from sudo for the session, and give narrow sudoers rules to helpers. Conflicts with security testing tools that need root.",
+  "commands": []
+ },
+ {
+  "name": "Tails Cloner",
+  "what": "Copies the running system to another USB stick or upgrades one.",
+  "upstream": "https://tails.net/contribute/design/installation/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python GTK program based on Fedora liveusb-creator: makes a GPT disk with a FAT32 system partition (gdisk, dosfstools, udisks2), copies the live files, installs syslinux and GRUB for BIOS and UEFI, and leaves the rest free for Persistent Storage. Upgrades touch only the system partition and the MBR.",
+  "portable": "yes",
+  "stand_in": "GTK or terminal tool that uses sgdisk, mkfs.fat, rsync of the live directory and grub-install (removable), so persistence survives an upgrade; writing the ISO with dd is simpler but erases the stick.",
+  "commands": [
+   "tails-installer"
+  ]
+ },
+ {
+  "name": "Tails Upgrader",
+  "what": "Downloads and installs small signed upgrades of the live system.",
+  "upstream": "https://tails.net/contribute/design/upgrades/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Checks upgrade-description files on tails.net over Tor, verifies the OpenPGP signature with sqopv, downloads an incremental upgrade kit (a SquashFS with a diff squashfs, kernel and initrd), checks size and SHA-256, remounts the system partition read-write and adds the new squashfs to live/Tails.module. Each step runs as its own user.",
+  "portable": "yes",
+  "stand_in": "live-boot can stack several squashfs files, so an updater can fetch a signed manifest, verify it with sqopv or gpgv, check SHA-256 and add a delta squashfs to live/filesystem.module. Installed systems use apt instead.",
+  "commands": [
+   "tails-upgrade-frontend-wrapper"
+  ]
+ },
+ {
+  "name": "Security check",
+  "what": "Tells the user about security problems that no release has fixed yet.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "User service tails-security-check fetches an Atom feed from tails.net over Tor with a pinned certificate authority and shows a desktop notification.",
+  "portable": "yes",
+  "stand_in": "systemd user timer with a small script that reads a signed feed and calls notify-send.",
+  "commands": [
+   "tails-security-check"
+  ]
+ },
+ {
+  "name": "WhisperBack",
+  "what": "Sends an encrypted, anonymous problem report to the developers.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python GTK program that gathers system details the user can review, encrypts the message with GnuPG and sends it by SMTP to whisperback.tails.net port 2525 through the Tor SOCKS port.",
+  "portable": "yes",
+  "stand_in": "Report window that collects logs with user approval, encrypts them with gpg to the support key and sends them over Tor; needs a receiving server.",
+  "commands": [
+   "whisperback"
+  ]
+ },
+ {
+  "name": "Safe time synchronization",
+  "what": "Sets the clock without trusting an open time server.",
+  "upstream": "https://tails.net/contribute/design/Time_syncing/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "If the user allows it, tails-get-network-time reads the time from the Fedora NetworkManager captive portal check page before Tor starts. After Tor connects, a custom htpdate takes the Date header from three HTTPS servers, one from each of three pools, over Tor and uses the median. Certificates dated in the future are accepted. The hardware clock is not changed.",
+  "portable": "yes",
+  "stand_in": "htpdate-style script that asks several HTTPS sites through Tor, takes the median and sets the clock with date; disable systemd-timesyncd in this mode.",
+  "commands": [
+   "htpdate"
+  ]
+ },
+ {
+  "name": "Kernel hardening",
+  "what": "Kernel start options and settings that make attacks harder.",
+  "upstream": "https://tails.net/contribute/design/kernel_hardening/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Boot options: slab_nomerge slub_debug=FZ mce=0 vsyscall=none init_on_free=1 mds=full,nosmt page_alloc.shuffle=1 randomize_kstack_offset=on spec_store_bypass_disable=on efi_pstore.pstore_disable=1 erst_disable proc_mem.force_override=ptrace. Sysctl: kernel.kptr_restrict=2, kernel.kexec_load_disabled=1, net.core.bpf_jit_harden=2, kernel.unprivileged_bpf_disabled=1, vm.mmap_rnd_bits=32, kernel.yama.ptrace_scope=2, kernel.sysrq=0, dev.tty.ldisc_autoload=0, vm.unprivileged_userfaultfd=0, fs.protected_fifos=2, fs.protected_regular=2.",
+  "portable": "yes",
+  "stand_in": "Same options in the boot loader and a file in /etc/sysctl.d. nosmt and slub_debug cost speed, and ptrace_scope=2 stops debuggers for normal users, so offer it as a hardened boot entry.",
+  "commands": []
+ },
+ {
+  "name": "Risky kernel modules blocked",
+  "what": "Stops loading of drivers that are rarely needed and often attacked.",
+  "upstream": "https://gitlab.tails.boum.org/tails/tails",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "modprobe.d files with install lines to /bin/true for bluetooth, bnep, btusb, mei, mei-me, n-hdlc, algif_aead, dccp, sctp, rds, tipc, esp4, esp6, rxrpc, xt_TEE and act_pedit.",
+  "portable": "yes",
+  "stand_in": "Copy the idea into /etc/modprobe.d. Leave Bluetooth and SCTP out, or make them switchable, because wireless and telecom testing tools need them.",
+  "commands": []
+ },
+ {
+  "name": "Wireless devices start state",
+  "what": "Only Wi-Fi and mobile broadband are on at start; Bluetooth and other radios are off.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Service tails-set-wireless-devices-state sets the rfkill soft block for every other radio type at boot.",
+  "portable": "yes",
+  "stand_in": "systemd oneshot that runs rfkill block bluetooth uwb gps fm and rfkill unblock wlan wwan.",
+  "commands": []
+ },
+ {
+  "name": "Application isolation with AppArmor",
+  "what": "Limits what files each important program can read.",
+  "upstream": "https://tails.net/contribute/design/application_isolation/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "AppArmor profiles from Debian packages, apparmor-profiles, apparmor-profiles-extra and Tails itself (including Tor Browser and OnionShare), with path aliases for the live overlay filesystem. Tails documents that D-Bus and dconf access still allow sandbox escapes.",
+  "portable": "yes",
+  "stand_in": "Install apparmor-profiles and apparmor-profiles-extra, enforce profiles for browser, PDF viewer, mail and chat, and add alias rules for the live overlay paths.",
+  "commands": []
+ },
+ {
+  "name": "Tor Browser as a sandboxed Flatpak",
+  "what": "Runs Tor Browser in its own file and network view and opens files through a safe picker.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "A pseudo Flatpak (org.boum.tails.TorBrowser) whose runtime is an overlay of the system; it starts in the tbb network namespace, sees only the folders listed in its override file, and uses the XDG FileChooser portal. flatpak is patched to switch off its seccomp filter so the browser sandbox works.",
+  "portable": "yes",
+  "stand_in": "Start Tor Browser with bubblewrap or Flatpak with only Downloads bound in, in a network namespace that reaches only the Tor SOCKS port, with xdg-desktop-portal for file choosing.",
+  "commands": [
+   "tor-browser"
+  ]
+ },
+ {
+  "name": "USB protection while locked",
+  "what": "New USB devices are not accepted while the screen is locked.",
+  "upstream": "https://gitlab.tails.boum.org/tails/tails",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "USBGuard is installed for the GNOME USB protection feature; the build hook sets PresentDevicePolicy=allow so devices present at start keep working.",
+  "portable": "yes",
+  "stand_in": "usbguard with PresentDevicePolicy=allow; under GNOME use the org.gnome.desktop.privacy usb-protection setting, elsewhere a script that switches the policy when the screen is locked.",
+  "commands": []
+ },
+ {
+  "name": "Screen locker",
+  "what": "Locks the screen even though the user has no password.",
+  "upstream": "https://gitlab.tails.boum.org/tails/tails",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "tails-screen-locker asks for a password the first time (or uses the administration password) and then calls the GNOME screen saver over D-Bus.",
+  "portable": "yes",
+  "stand_in": "Small dialog that sets the session password with PAM and then starts the normal screen locker.",
+  "commands": [
+   "tails-screen-locker"
+  ]
+ },
+ {
+  "name": "Unlock VeraCrypt Volumes",
+  "what": "Opens VeraCrypt disks and container files from a simple window.",
+  "upstream": "https://tails.net/doc/encryption_and_privacy/veracrypt/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python GTK program that uses udisks2, which uses cryptsetup with the tcrypt format, to unlock and mount volumes.",
+  "portable": "yes",
+  "stand_in": "cryptsetup open --type tcrypt --veracrypt behind a GTK or terminal front end, or GNOME Disks.",
+  "commands": [
+   "unlock-veracrypt-volumes"
+  ]
+ },
+ {
+  "name": "Time zone hidden as UTC",
+  "what": "The system clock stays in UTC so programs do not leak the real time zone, while the top bar can show local time.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Boot option timezone=Etc/UTC, GNOME Shell extension date@tails.boum.org, and tails-get-date reached by a sudo rule that confined programs may not use.",
+  "portable": "yes",
+  "stand_in": "Set the time zone to Etc/UTC and let the panel clock add the chosen offset itself.",
+  "commands": []
+ },
+ {
+  "name": "DHCP host name hidden",
+  "what": "Does not tell the local network the computer name.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "NetworkManager conf.d/dhcp-send-hostname.conf turns off sending the host name in DHCP requests.",
+  "portable": "yes",
+  "stand_in": "NetworkManager setting ipv4.dhcp-send-hostname=false and ipv6.dhcp-send-hostname=false as connection defaults.",
+  "commands": []
+ },
+ {
+  "name": "IPv6 closed",
+  "what": "IPv6 is off to avoid leaks around Tor.",
+  "upstream": "https://tails.net/contribute/design/ipv6/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Firewall drops IPv6 except some loopback services, sysctl disable_ipv6=1 on all interfaces except lo, and NetworkManager uses privacy addresses.",
+  "portable": "yes",
+  "stand_in": "sysctl net.ipv6.conf.all.disable_ipv6=1 and an ip6 drop rule while the Tor mode is on.",
+  "commands": []
+ },
+ {
+  "name": "Virtual machine warning",
+  "what": "Warns that the host system and virtual machine program can watch everything.",
+  "upstream": "https://tails.net/contribute/design/virtualization_support/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "User service tails-virt-notify-user runs systemd-detect-virt and shows a notification.",
+  "portable": "yes",
+  "stand_in": "systemd user service that calls systemd-detect-virt and notify-send.",
+  "commands": []
+ },
+ {
+  "name": "Random seed kept across starts",
+  "what": "Gives the random number generator good input even on a read-only system.",
+  "upstream": "https://tails.net/contribute/design/random/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Initramfs and shutdown scripts read and write a seed at disk sector LBA 34 of the stick and feed it to /dev/urandom; Tails Cloner writes the first seed.",
+  "portable": "yes",
+  "stand_in": "Initramfs init-top script and shutdown hook doing the same on a GPT stick; installed systems already have systemd-random-seed.",
+  "commands": []
+ },
+ {
+  "name": "Cleartext settings storage",
+  "what": "Optionally remembers language and keyboard before the encrypted storage is opened.",
+  "upstream": "https://tails.net/contribute/design/cleartext_storage/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Small files in a storage folder on the FAT system partition, handled by tailslib/cleartext_storage.py.",
+  "portable": "yes",
+  "stand_in": "Write a small settings file to the boot partition and read it in the greeter.",
+  "commands": [
+   "tails-cleartext-storage"
+  ]
+ },
+ {
+  "name": "Boot medium error warning",
+  "what": "Tells the user when the USB stick is failing.",
+  "upstream": "https://gitlab.tails.boum.org/tails/tails",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "tails-detect-disk-ioerrors watches the journal for SquashFS and I/O errors of the boot device and a user service shows a notification.",
+  "portable": "yes",
+  "stand_in": "systemd service that follows journalctl -k for squashfs and I/O errors and calls notify-send.",
+  "commands": []
+ },
+ {
+  "name": "Secure Boot certificate check",
+  "what": "Warns when the computer firmware needs action to keep starting future versions.",
+  "upstream": "https://gitlab.tails.boum.org/tails/tails",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "tails-uefi-ca-detect looks at the Secure Boot state and the certificate authorities in the firmware and prints JSON used for a notification.",
+  "portable": "yes",
+  "stand_in": "Script that reads the db variable with mokutil or efi-readvar and checks for the needed Microsoft UEFI CA.",
+  "commands": []
+ },
+ {
+  "name": "Offline documentation",
+  "what": "The full Tails user guide is on the stick.",
+  "upstream": "https://gitlab.tails.boum.org/tails/tails",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "The website is built into /usr/share/doc/tails/website and opened by tails-documentation.",
+  "portable": "yes",
+  "stand_in": "Ship the built manual as static HTML with a launcher.",
+  "commands": [
+   "tails-documentation"
+  ]
+ },
+ {
+  "name": "About Tails",
+  "what": "Shows the version and can check for upgrades.",
+  "upstream": "https://gitlab.tails.boum.org/tails/tails",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python GTK about dialog that starts the Upgrader on request.",
+  "portable": "yes",
+  "stand_in": "Simple GTK about window with a check for updates button.",
+  "commands": [
+   "tails-about",
+   "tails-version"
+  ]
+ },
+ {
+  "name": "Private defaults for bundled apps",
+  "what": "Mail, chat, keys and SSH come preset so they leak less.",
+  "upstream": "https://tails.net/contribute/design/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Thunderbird preferences (HELO 127.0.0.1, no HTML mail, local drafts), Pidgin with only IRC and XMPP and no logging, GnuPG with keys.openpgp.org over its onion service, SSH client through the Tor SOCKS port, Electrum over Tor.",
+  "portable": "yes",
+  "stand_in": "Ship the same settings in /etc/skel, /etc/thunderbird/pref, /etc/ssh/ssh_config.d and dirmngr.conf, applied only in the Tor mode where they depend on Tor.",
+  "commands": []
+ },
+ {
+  "name": "Screen keyboard",
+  "what": "On-screen keyboard that avoids hardware keyloggers.",
+  "upstream": "https://tails.net/doc/first_steps/accessibility/",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "The built-in GNOME screen keyboard.",
+  "portable": "yes",
+  "stand_in": "GNOME has it built in; on other desktops use the onboard package or a similar keyboard.",
+  "commands": []
+ }
+]

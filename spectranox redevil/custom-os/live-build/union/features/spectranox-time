@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Sets the clock without trusting an open time server.
+
+Three well-known websites from three different groups are asked for the time over an encrypted connection,
+through Tor. The middle one of the three answers is used, so one wrong website cannot move the clock.
+"""
+import argparse
+import email.utils
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+# One website of each group is asked: groups that do not belong together.
+GROUPS = (("www.torproject.org", "www.eff.org", "www.debian.org", "www.gnu.org"),
+          ("www.wikipedia.org", "www.mozilla.org", "www.python.org", "www.kernel.org"),
+          ("www.google.com", "www.cloudflare.com", "www.microsoft.com", "www.apple.com"))
+SOCKS = ("127.0.0.1", 9050)
+NO_CHECK_TIME = 0x200000        # the certificate must be real, but its dates are not held against a wrong clock
+
+
+def through_tor(host, port, timeout):
+    sock = socket.create_connection(SOCKS, timeout)
+    try:
+        # A random name and password give this question a Tor path of its own.
+        key = f"{random.SystemRandom().getrandbits(64):016x}".encode()
+        sock.sendall(b"\x05\x01\x02")
+        if sock.recv(2) != b"\x05\x02":
+            raise OSError("socks greeting")
+        sock.sendall(b"\x01\x10" + key + b"\x10" + key)
+        if sock.recv(2) != b"\x01\x00":
+            raise OSError("socks login")
+        name = host.encode("ascii")
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        head = b""
+        while len(head) < 10:
+            more = sock.recv(10 - len(head))
+            if not more:
+                raise OSError("socks closed")
+            head += more
+        if head[1] != 0:
+            raise OSError(f"socks answer {head[1]}")
+        return sock
+    except OSError:
+        sock.close()
+        raise
+
+
+def ask_site(host, tor=True, timeout=20):
+    """The time *host* gives (seconds since 1970), set right for half the time the question took."""
+    context = ssl.create_default_context()
+    context.verify_flags |= NO_CHECK_TIME
+    start = time.monotonic()
+    raw = through_tor(host, 443, timeout) if tor else socket.create_connection((host, 443), timeout)
+    with raw, context.wrap_socket(raw, server_hostname=host) as sock:
+        sent = time.monotonic()
+        sock.sendall(f"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+        data = b""
+        while b"\r\n\r\n" not in data and len(data) < 65536:
+            more = sock.recv(4096)
+            if not more:
+                break
+            data += more
+        took = time.monotonic() - sent
+    found = re.search(rb"(?im)^date:\s*(.+?)\r?$", data)
+    if not found:
+        raise ValueError("no date")
+    when = email.utils.parsedate_to_datetime(found.group(1).decode("ascii", "replace")).timestamp()
+    return when + took / 2, time.monotonic() - start
+
+
+def offset(tor, tell=progress):
+    """Seconds the clock must be moved by (the middle of three answers)."""
+    found = []
+    for number, group in enumerate(GROUPS):
+        for host in random.SystemRandom().sample(group, len(group)):
+            tell(10 + number * 30, "asking for the time")
+            try:
+                when, _ = ask_site(host, tor)
+            except (OSError, ValueError) as exc:
+                keep_detail("no_time", f"{host}: {type(exc).__name__}: {exc}")
+                continue
+            found.append(when - time.time())
+            break
+    tell(100, "done")
+    if len(found) < 3:
+        raise Stop("Not enough websites answered, so the clock was left alone. "
+                   + ('Type "spectranox-tor status" to see whether Tor works.' if tor else "Check the internet connection."))
+    return middle(found)
+
+
+def middle(values):
+    values = sorted(values)
+    if len(values) != 3 or min(values[1] - values[0], values[2] - values[1]) > 60:
+        raise Stop("The websites do not agree about the time, so the clock was left alone. Try again later.")
+    return values[1]
+
+
+def words(seconds):
+    size = abs(seconds)
+    if size < 10:                     # an answer through Tor can be some seconds old
+        return "The clock is right."
+    amount, unit = next((round(size / n), u) for n, u in ((86400, "day"), (3600, "hour"), (60, "minute"), (1, "second"))
+                        if size >= n)
+    return f"The clock is {amount} {unit}{'' if amount == 1 else 's'} {'behind' if seconds > 0 else 'ahead'}."
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Check or set the clock by asking three websites through Tor.")
+    p.add_argument("action", choices=["check", "set"], nargs="?", default="check")
+    p.add_argument("--direct", action="store_true",
+                   help="ask without Tor (the websites then see your real address); for when Tor cannot connect "
+                        "because the clock is wrong")
+    a = p.parse_args()
+    if a.action == "set":
+        need_root("set" + (" --direct" if a.direct else ""))
+    if not a.direct:
+        try:
+            socket.create_connection(SOCKS, 3).close()
+        except OSError:
+            raise Stop('Tor is not running. Type "sudo spectranox-tor connect" first, or add --direct to ask '
+                       "without Tor. The websites then see your real address.")
+    move = offset(not a.direct)
+    say(words(move))
+    if a.action == "check" or abs(move) < 10:
+        return 0
+    if time.time() + move < os.path.getmtime(os.path.abspath(__file__)) - 86400:
+        raise Stop("The answer is older than this system itself, so it cannot be right. The clock was left alone.")
+    time.clock_settime(time.CLOCK_REALTIME, time.time() + move)
+    say("The clock is set. The clock chip of the computer was not touched.")
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

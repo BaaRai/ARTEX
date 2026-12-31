@@ -1,0 +1,989 @@
+[
+ {
+  "name": "mkinitcpio-archiso",
+  "desc": "Initcpio scripts used by archiso.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/mkinitcpio/mkinitcpio-archiso",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-busybox",
+  "desc": "Base initramfs tools.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://www.busybox.net/",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-dropbear",
+  "desc": "Hook to install and enable the dropbear daemon in early userspace.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/grazzolini/mkinitcpio-dropbear",
+  "licence": "BSD-3-Clause",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-netconf",
+  "desc": "Archlinux mkinitcpio hook for configuring early userspace networking.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/grazzolini/mkinitcpio-netconf",
+  "licence": "BSD-3-Clause",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-nfs-utils",
+  "desc": "Ipconfig and nfsmount tools for NFS root support in mkinitcpio.",
+  "from": [
+   "arch"
+  ],
+  "home": "http://www.archlinux.org/",
+  "licence": "GPL-2.0-only",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-systemd-tool",
+  "desc": "Provisioning tool for systemd in initramfs (systemd-tool).",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/random-archer/mkinitcpio-systemd-tool",
+  "licence": "Apache-2.0",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-tinyssh",
+  "desc": "Archlinux mkinitcpio hook to install and enable the tinyssh daemon in early userspace.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/grazzolini/mkinitcpio-tinyssh",
+  "licence": "BSD-3-Clause",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-tpm2-totp",
+  "desc": "Mkinitcpio integration to display TOTP during boot using tpm2-totp.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/tpm2-software/tpm2-totp",
+  "licence": "BSD-3-Clause",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "mkinitcpio-utils",
+  "desc": "Collection of Archlinux mkinitcpio utilities performing various tasks.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/grazzolini/mkinitcpio-utils",
+  "licence": "BSD-3-Clause",
+  "route": "none",
+  "verified": "skipped: part of Arch's own start-up image builder (mkinitcpio); our system builds its start-up image with initramfs-tools, so it has nothing to plug into"
+ },
+ {
+  "name": "namcap",
+  "desc": "A Pacman package analyzer.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/namcap",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: a tool for people who build and maintain Arch packages; no use on a system that does not use Arch packages"
+ },
+ {
+  "name": "nessus",
+  "desc": "Nessus vulnerability scanner (commercial, not packaged by BackBox).",
+  "from": [
+   "backbox"
+  ],
+  "home": "https://www.tenable.com/products/nessus",
+  "licence": "LicenseRef-proprietary",
+  "route": "none",
+  "verified": "skipped: commercial product: needs an account, a licence key and accepting the maker's terms, so the user must get it from tenable.com"
+ },
+ {
+  "name": "nmbscan",
+  "desc": "NMB/SMB network scanner.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "http://nmbscan.g76r.eu/",
+  "licence": "GPL-2.0-only",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/nmbscan.git",
+  "git_ref": "7a192136ce45403a9403118a2183ed65b884dc88",
+  "build": [
+   "curl -sfL -o nmbscan.tgz 'https://src.fedoraproject.org/repo/pkgs/rpms/nmbscan/nmbscan-1.2.6.tar.gz/18ae53952d074c013994baddeffa2a5d/nmbscan-1.2.6.tar.gz' && echo '1839ed5bbb6e562b6fc3078a43108380f49de81ea8f373981936514bbf33b20d  nmbscan.tgz' | sha256sum -c -",
+   "mkdir -p x && tar xzf nmbscan.tgz -C x",
+   "cd x && patch -p1 < ../nmbscan-1.2.6-arp.patch && patch -p1 < ../nmbscan-1.2.6-egrep.patch"
+  ],
+  "entry": "src/x/nmbscan",
+  "interpreter": "bash",
+  "apt_deps": [
+   "smbclient",
+   "samba-common-bin",
+   "net-tools",
+   "bind9-host",
+   "iproute2",
+   "iputils-ping"
+  ],
+  "commands": {
+   "nmbscan": "src/x/nmbscan"
+  },
+  "check": "nmbscan -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "The author's own site is gone; source and fixes come from Fedora, which ships this tool. All packages it needs are already in the system. Not tried on a network."
+ },
+ {
+  "name": "nsjail",
+  "desc": "Light-weight process isolation tool.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://nsjail.com",
+  "licence": "Apache-2.0",
+  "route": "git",
+  "git": "https://github.com/google/nsjail.git",
+  "git_ref": "f78475530b46d0186111a9096b30725f816b55fe",
+  "build": [
+   "git submodule update --init",
+   "sed -i 's/-Werror//' Makefile && make"
+  ],
+  "entry": "src/nsjail",
+  "interpreter": "",
+  "apt_deps": [
+   "g++",
+   "make",
+   "flex",
+   "bison",
+   "pkgconf",
+   "protobuf-compiler",
+   "libprotobuf-dev",
+   "libnl-route-3-dev"
+  ],
+  "commands": {
+   "nsjail": "src/nsjail"
+  },
+  "check": "nsjail --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 10,
+  "verified": "needs-apt: protobuf-compiler libprotobuf-dev bison libnl-route-3-dev",
+  "note": "Version 3.6. No program was run inside a jail. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed."
+ },
+ {
+  "name": "openpgp-card-tools",
+  "desc": "CLI tool to inspect, manage and use OpenPGP cards.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://codeberg.org/openpgp-card/openpgp-card-tools",
+  "licence": "Apache-2.0 OR MIT",
+  "route": "git",
+  "git": "https://codeberg.org/openpgp-card/openpgp-card-tools.git",
+  "git_ref": "6b3a33c0bbd5545ce70e09777460c6515b1d31ae",
+  "build": [
+   "export CARGO_HOME=/opt/spectranox-tools/openpgp-card-tools/cargo && cargo build --locked --release && install -D target/release/oct ../bin/oct && rm -rf target $CARGO_HOME"
+  ],
+  "entry": "bin/oct",
+  "interpreter": "",
+  "apt_deps": [
+   "cargo",
+   "rustc",
+   "gcc",
+   "pkgconf",
+   "libpcsclite-dev",
+   "pcscd"
+  ],
+  "commands": {
+   "oct": "bin/oct"
+  },
+  "check": "oct --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 11,
+  "verified": "needs-apt: cargo rustc libpcsclite-dev",
+  "note": "Version 0.11.17. Needs an OpenPGP smart card and the pcscd service to be useful. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed."
+ },
+ {
+  "name": "paccache",
+  "desc": "Removes old packages from the pacman cache.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/pacman-contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package database, cache or server list of an installed Arch system; our system uses apt and has none of these"
+ },
+ {
+  "name": "paccat",
+  "desc": "Print pacman package files.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/morganamilo/paccat",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "pacdiff",
+  "desc": "Helps merge new configuration files left by package updates.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/pacman-contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package database, cache or server list of an installed Arch system; our system uses apt and has none of these"
+ },
+ {
+  "name": "pacman-bintrans",
+  "desc": "Binary transparency for pacman.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/kpcyrd/pacman-bintrans",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "pacman-bintrans-tools",
+  "desc": "Binary transparency for pacman (sign/monitor tools).",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/kpcyrd/pacman-bintrans",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "pacman-contrib",
+  "desc": "Contributed scripts and tools for pacman systems.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/pacman-contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package database, cache or server list of an installed Arch system; our system uses apt and has none of these"
+ },
+ {
+  "name": "pacman-mirrorlist",
+  "desc": "Arch Linux mirror list for use by pacman.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://www.archlinux.org/mirrorlist/",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: a list of Arch download servers, not a program"
+ },
+ {
+  "name": "pacman-offline",
+  "desc": "Offline system update with pacman.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/eworm-de/pacman-offline",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "pacmanlogviewer",
+  "desc": "Inspect pacman log files.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/gcala/pacmanlogviewer/",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "pacoloco",
+  "desc": "Pacman caching proxy server.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/anatol/pacoloco",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: a server that shares downloaded packages between Arch computers; a service of another system"
+ },
+ {
+  "name": "pacquery",
+  "desc": "A CLI tool to get JSON output of pacman packages from the system's syncdb.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/jelly/pacquery",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "pacredir",
+  "desc": "Redirect pacman requests, assisted by mDNS service discovery.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/eworm-de/pacredir",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: a server that shares downloaded packages between Arch computers; a service of another system"
+ },
+ {
+  "name": "pactree",
+  "desc": "Shows the dependency tree of a package.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/pacman-contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package database, cache or server list of an installed Arch system; our system uses apt and has none of these"
+ },
+ {
+  "name": "pacutils",
+  "desc": "Helper tools for libalpm.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/andrewgregory/pacutils",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "paru",
+  "desc": "AUR helper written in Rust that wraps pacman and builds packages from the Arch User Repository.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/Morganamilo/paru",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: installs packages from the Arch user repository through pacman; those packages are made for Arch and would not fit our system"
+ },
+ {
+  "name": "pcapdiff",
+  "desc": "Compares packet captures, detects forged, dropped or mangled packets.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "http://www.eff.org/testyourisp/pcapdiff/",
+  "licence": "GPL-2.0-or-later AND GPL-3.0-or-later",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/pcapdiff.git",
+  "git_ref": "e7c52d6413e1d7a5cde6cce9e5fad8d3e68bff5b",
+  "build": [
+   "curl -sfL -o pcapdiff.tgz 'https://src.fedoraproject.org/repo/pkgs/rpms/pcapdiff/pcapdiff-0.1.tar.gz/2f7f122969c7894a6aff3e72c886f63d/pcapdiff-0.1.tar.gz' && echo '912c33da6b0dfb4add5867d13584a836f86d7fadb7fa4c05d344a39cbdcb38d3  pcapdiff.tgz' | sha256sum -c -",
+   "tar xzf pcapdiff.tgz && cd pcapdiff && patch -p0 < ../pcapdiff-python3.patch",
+   "cd pcapdiff && expand -i printpackets.py > p.tmp && mv p.tmp printpackets.py"
+  ],
+  "entry": "src/pcapdiff/pcapdiff.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pcapy"
+  ],
+  "commands": {
+   "pcapdiff": "src/pcapdiff/pcapdiff.py",
+   "printpackets": "src/pcapdiff/printpackets.py"
+  },
+  "check": "pcapdiff --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "EFF took the download down; source and the Python 3 patch come from Fedora. That patch leaves mixed tabs in printpackets.py, fixed by the last build line. Uses the system python3 (python3-pcapy is already installed). Prints harmless SyntaxWarnings. Not tried on real captures."
+ },
+ {
+  "name": "pidgin-guifications",
+  "desc": "Shows pop-up notifications for Pidgin events.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://guifications.org/",
+  "licence": "GPL-2.0-or-later",
+  "route": "git",
+  "git": "https://salsa.debian.org/salvage-team/guifications.git",
+  "git_ref": "ec361e4fd7e0f878548624532420ba8d8f87751c",
+  "build": [
+   "./configure --prefix=/opt/spectranox-tools/pidgin-guifications --disable-deprecated && make && make install",
+   "mkdir -p ../bin && printf '%s\\n' '#!/bin/sh' 'mkdir -p \"$HOME/.purple/plugins\"' 'ln -sf /opt/spectranox-tools/pidgin-guifications/lib/pidgin/guifications.so \"$HOME/.purple/plugins/\"' 'exec pidgin \"$@\"' > ../bin/pidgin-guifications && chmod 755 ../bin/pidgin-guifications"
+  ],
+  "entry": "bin/pidgin-guifications",
+  "interpreter": "",
+  "apt_deps": [
+   "pidgin",
+   "gcc",
+   "make",
+   "intltool",
+   "pkgconf",
+   "pidgin-dev",
+   "libpurple-dev",
+   "libgtk2.0-dev",
+   "libglib2.0-dev",
+   "libxml-parser-perl"
+  ],
+  "commands": {
+   "pidgin-guifications": "bin/pidgin-guifications"
+  },
+  "check": "pidgin-guifications --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 40,
+  "verified": "needs-apt: pidgin pidgin-dev libpurple-dev libgtk2.0-dev libglib2.0-dev intltool",
+  "note": "Version 2.16. A Pidgin plug-in, not a program: the command pidgin-guifications links it into the user's own Pidgin folder and starts Pidgin; switch it on once under Tools > Plugins. The project itself is dead; source is Debian's (Tails uses the same). Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed. A hidden, offline Pidgin found the plug-in file without an error; it was not switched on."
+ },
+ {
+  "name": "pidgin-otr-plugin",
+  "desc": "Encrypts Pidgin conversations with Off-the-Record messaging.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://otr.cypherpunks.ca/",
+  "licence": "GPL-2.0-only",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/pidgin-otr.git",
+  "git_ref": "b7975183d7a769ad3dea34c831d6b0deea4c0095",
+  "build": [
+   "curl -sfL -o otr.tgz 'https://otr.cypherpunks.ca/pidgin-otr-4.0.2.tar.gz' && echo 'f4b59eef4a94b1d29dbe0c106dd00cdc630e47f18619fc754e5afbf5724ebac4  otr.tgz' | sha256sum -c - && tar xzf otr.tgz",
+   "printf \"%s\\n\" \"#!/bin/sh\" \"case \\$1 in --version) pkg-config --modversion libgcrypt;; --api-version) echo 1;; *) pkg-config \\$1 libgcrypt;; esac\" > lgc && chmod 755 lgc",
+   "cd pidgin-otr-4.0.2 && LIBGCRYPT_CONFIG=$PWD/../lgc ./configure --prefix=/opt/spectranox-tools/pidgin-otr-plugin && make && make install",
+   "mkdir -p ../bin && printf '%s\\n' '#!/bin/sh' 'mkdir -p \"$HOME/.purple/plugins\"' 'ln -sf /opt/spectranox-tools/pidgin-otr-plugin/lib/pidgin/pidgin-otr.so \"$HOME/.purple/plugins/\"' 'exec pidgin \"$@\"' > ../bin/pidgin-otr && chmod 755 ../bin/pidgin-otr"
+  ],
+  "entry": "bin/pidgin-otr",
+  "interpreter": "",
+  "apt_deps": [
+   "pidgin",
+   "gcc",
+   "make",
+   "intltool",
+   "pkgconf",
+   "pidgin-dev",
+   "libpurple-dev",
+   "libgtk2.0-dev",
+   "libglib2.0-dev",
+   "libxml-parser-perl",
+   "libotr5-dev",
+   "libgcrypt20-dev"
+  ],
+  "commands": {
+   "pidgin-otr": "bin/pidgin-otr"
+  },
+  "check": "pidgin-otr --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 8,
+  "verified": "needs-apt: pidgin pidgin-dev libpurple-dev libgtk2.0-dev libglib2.0-dev intltool libotr5-dev libgcrypt20-dev",
+  "note": "Version 4.0.2. A Pidgin plug-in, not a program: the command pidgin-otr links it into the user's own Pidgin folder and starts Pidgin; switch it on once under Tools > Plugins. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed. A hidden, offline Pidgin found the plug-in file without an error; it was not switched on. libgcrypt20-dev in the source is newer than the installed libgcrypt20, so apt will update libgcrypt20 along with it."
+ },
+ {
+  "name": "pinentry--gtk-2",
+  "desc": "Asks for GnuPG passphrases in a safe dialog.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://www.gnupg.org/related_software/pinentry/",
+  "licence": "GPL-2.0-or-later",
+  "route": "apt",
+  "apt": "pinentry-gnome3",
+  "verified": "in-image",
+  "note": "Not the same window: the source no longer has the GTK 2 version. This is the GNOME version from the same pinentry project, already installed, doing the same job."
+ },
+ {
+  "name": "pkgctl",
+  "desc": "Main command for building, checking and releasing Arch packages.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/devtools",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: a tool for people who build and maintain Arch packages; no use on a system that does not use Arch packages"
+ },
+ {
+  "name": "pkgfile",
+  "desc": "A tool to search for files in official repository packages.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/falconindy/pkgfile/",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: works on the package manager (pacman) of an installed Arch system: its database, log or updates; our system uses apt"
+ },
+ {
+  "name": "pyalpm",
+  "desc": "Python bindings for libalpm.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/pyalpm",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: a programming library for Arch's package manager, not a tool a user runs"
+ },
+ {
+  "name": "python-alpm",
+  "desc": "Python bindings for the Rust-based ALPM project.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/python-alpm/",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "none",
+  "verified": "skipped: a programming library for Arch's package manager, not a tool a user runs"
+ },
+ {
+  "name": "rage-encryption",
+  "desc": "Rust implementation of the age encryption tool.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/str4d/rage",
+  "licence": "Apache-2.0 AND MIT",
+  "route": "apt",
+  "apt": "rage",
+  "verified": "in-source",
+  "note": "Same project (str4d/rage 0.13.0) under the name rage. The file index shows the command rage; rage-mount is not in the package."
+ },
+ {
+  "name": "rankmirrors",
+  "desc": "Sorts pacman mirrors by speed.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/pacman-contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: works on the package database, cache or server list of an installed Arch system; our system uses apt and has none of these"
+ },
+ {
+  "name": "rats",
+  "desc": "Rough Auditing Tool for Security.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "https://code.google.com/p/rough-auditing-tool-for-security/",
+  "licence": "GPL-2.0-only",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/rats.git",
+  "git_ref": "83d6d57c974a3f83db37fffb274d3c00f9fe13e0",
+  "build": [
+   "curl -sfL -o rats.tgz 'https://storage.googleapis.com/google-code-archive-downloads/v2/code.google.com/rough-auditing-tool-for-security/rats-2.4.tgz' && echo '2163ad111070542d941c23b98d3da231f13cf065f50f2e4ca40673996570776a  rats.tgz' | sha256sum -c -",
+   "tar xzf rats.tgz && cd rats-2.4 && for p in 0002-Fix-engine-output-and-php-extension 0003-Fix-report-layout rats-2.4-gtk-vuln rats-configure-c99; do patch -p1 < ../$p.patch || exit 1; done",
+   "cd rats-2.4 && CFLAGS='-O2 -std=gnu17' ./configure --prefix=/opt/spectranox-tools/rats --datadir=/opt/spectranox-tools/rats/share --mandir=/opt/spectranox-tools/rats/man && make && make install"
+  ],
+  "entry": "bin/rats",
+  "interpreter": "",
+  "apt_deps": [
+   "gcc",
+   "make",
+   "flex",
+   "libexpat1-dev"
+  ],
+  "commands": {
+   "rats": "bin/rats"
+  },
+  "check": "rats --help",
+  "check_rc": [
+   1
+  ],
+  "size_mb": 7,
+  "verified": "ok 2027-01-01",
+  "note": "Prints its help and leaves with code 1 by design. Old project (2009): its rule lists are dated; flawfinder is newer."
+ },
+ {
+  "name": "reflector",
+  "desc": "A Python 3 module and script to retrieve and filter the latest Pacman mirror list.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://xyne.dev/projects/reflector",
+  "licence": "GPL-2.0-only",
+  "route": "none",
+  "verified": "skipped: picks the fastest Arch download servers for pacman; our system does not download from them"
+ },
+ {
+  "name": "repro-get",
+  "desc": "Reproducible apt/dnf/apk/pacman, with content-addressing.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/reproducible-containers/repro-get",
+  "licence": "Apache-2.0",
+  "route": "binary",
+  "url": "https://github.com/reproducible-containers/repro-get/releases/download/v0.4.1/repro-get-v0.4.1.linux-amd64",
+  "sha256": "1b4bb0e30b0fbdba5fedb73a5dab8a27bdb6f30369bca0f25be9b8bd446c4233",
+  "unpack": "none",
+  "entry": "repro-get",
+  "interpreter": "",
+  "commands": {
+   "repro-get": "repro-get"
+  },
+  "check": "repro-get --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 11,
+  "verified": "ok 2027-01-01",
+  "note": "Works with Debian-type systems too. The downloaded file must be saved as \"repro-get\" and made executable. Checksum matches the project's own SHA256SUMS."
+ },
+ {
+  "name": "sbctl",
+  "desc": "Secure Boot key manager.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/Foxboron/sbctl",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/Foxboron/sbctl.git",
+  "git_ref": "6b8ed871565293283ed68a1de4810935145e749d",
+  "build": [
+   "export T=/opt/spectranox-tools/sbctl && GOPATH=$T/gopath GOCACHE=$T/gocache GOFLAGS=-modcacherw go build -trimpath -ldflags '-X github.com/foxboron/sbctl.Version=0.18' -o $T/bin/sbctl ./cmd/sbctl && rm -rf $T/gopath $T/gocache"
+  ],
+  "entry": "bin/sbctl",
+  "interpreter": "",
+  "apt_deps": [
+   "golang-go",
+   "gcc",
+   "pkgconf",
+   "libpcsclite-dev"
+  ],
+  "commands": {
+   "sbctl": "bin/sbctl"
+  },
+  "check": "sbctl --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 72,
+  "verified": "needs-apt: libpcsclite-dev",
+  "note": "Version 0.18. Changes the Secure Boot keys of the computer when used: wrong use can stop a computer from starting, so it should carry a warning. Only the help was run. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed."
+ },
+ {
+  "name": "security-menus",
+  "desc": "Menu Structure for the Fedora Security Lab.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "https://pagure.io/security-lab",
+  "licence": "GPL-2.0-only",
+  "route": "none",
+  "verified": "skipped: only the menu layout of the Fedora Security Lab desktop, no program in it; our system has its own menus"
+ },
+ {
+  "name": "signal-desktop--suggested-flatpak",
+  "desc": "Messenger that uses the same Signal account as the phone; Tails suggests it but does not ship it.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://signal.org/",
+  "licence": "AGPL-3.0-only",
+  "route": "git",
+  "git": "https://github.com/flathub/org.signal.Signal.git",
+  "git_ref": "ca4483579e76555536a584a6d5378a67fc581c0d",
+  "build": [
+   "curl -sfL -o s.deb 'https://updates.signal.org/desktop/apt/pool/s/signal-desktop/signal-desktop_8.39.3_amd64.deb' && echo '83b99e062dc5259871dacd692a069c8f426822845981dab10d0540e0bc32d2a1  s.deb' | sha256sum -c -",
+   "bsdtar -Oxf s.deb 'data.tar*' | bsdtar -xf - -C .. ./opt/Signal && rm s.deb"
+  ],
+  "entry": "opt/Signal/signal-desktop",
+  "interpreter": "",
+  "apt_deps": [
+   "libarchive-tools",
+   "libnss3",
+   "libasound2t64",
+   "libnotify4",
+   "libxtst6",
+   "xvfb"
+  ],
+  "commands": {
+   "signal-desktop": "opt/Signal/signal-desktop"
+  },
+  "check": "timeout 25 unshare -n xvfb-run -a signal-desktop --no-sandbox",
+  "check_rc": [
+   124
+  ],
+  "size_mb": 355,
+  "verified": "ok 2027-01-01",
+  "note": "Signal's own Linux build (what the Flatpak uses too), taken from Signal's server. Signal stops old versions after about 90 days, so this recipe must be refreshed regularly. It has no help or version option, so the check starts it on a hidden screen with the network cut off (needs root, xvfb) and code 124 means it was still running when stopped; other codes are failures. --no-sandbox is for this root check only: normal users start it without. Needs a display and the user's phone."
+ },
+ {
+  "name": "sing",
+  "desc": "Sends fully customized ICMP packets from command line.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "https://sourceforge.net/projects/sing/",
+  "licence": "GPL-2.0-or-later",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/sing.git",
+  "git_ref": "351d8b8f4d1c52bafe2014148b819e767509a17a",
+  "build": [
+   "curl -sfL -o sing.tgz 'https://downloads.sourceforge.net/project/sing/sing%20sources/1.1/SING-1.1.tgz' && echo 'aed0af97180a25926f8a0bf83ddfa301ac7ab6b6c3f01ab111d855b4dafa2b77  sing.tgz' | sha256sum -c -",
+   "tar xzf sing.tgz && cd SING-1.1 && for p in sing-1.1-fedora sing-1.1-suid_log sing-1.1-sys_errlist sing-c99; do patch -p1 < ../$p.patch || exit 1; done",
+   "cd SING-1.1/Libnet-1.0.1b && export CC='gcc -std=gnu89 -fcommon -w' && ./configure --build=i686-pc-linux-gnu && make",
+   "cd SING-1.1 && N=$PWD/Libnet-1.0.1b && sed -i \"s#/usr/bin/libnet10-config#$N/libnet-config#g\" Makefile.in && cp $(automake --print-libdir)/config.guess $(automake --print-libdir)/config.sub . && autoconf && CC=gcc CFLAGS=\"-O2 -std=gnu17 -fcommon -w -I$N/include\" LDFLAGS=\"-L$N/lib\" ./configure --prefix=/opt/spectranox-tools/sing && make && make install"
+  ],
+  "entry": "bin/sing",
+  "interpreter": "",
+  "apt_deps": [
+   "gcc",
+   "make",
+   "autoconf",
+   "automake",
+   "libpcap0.8-dev"
+  ],
+  "commands": {
+   "sing": "bin/sing"
+  },
+  "check": "sing --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 5,
+  "verified": "needs-apt: autoconf automake libpcap0.8-dev",
+  "note": "Uses the old Libnet 1.0.1b that is inside its own source archive, because the package source only has a newer, different one. Needs root to send packets. Last release 2001. No packet was sent. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed."
+ },
+ {
+  "name": "slock",
+  "desc": "A simple screen locker for X.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://tools.suckless.org/slock",
+  "licence": "MIT",
+  "route": "apt",
+  "apt": "suckless-tools",
+  "verified": "in-source",
+  "note": "slock is one of the programs inside suckless-tools (file index: usr/bin/slock)."
+ },
+ {
+  "name": "snap-pac",
+  "desc": "Pacman hooks that use snapper to create pre/post btrfs snapshots like openSUSE's YaST.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/wesbarnett/snap-pac",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: hooks for Arch's package manager (pacman); our system installs packages with apt, so the hooks would never run"
+ },
+ {
+  "name": "tor-browser",
+  "desc": "Web browser based on Firefox ESR and changed by the Tor Project to protect anonymity; Tails installs the upstream build system-wide and it includes the NoScript add-on.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://www.torproject.org/",
+  "licence": "MPL-2.0",
+  "route": "apt",
+  "apt": "torbrowser-launcher",
+  "verified": "in-image",
+  "note": "The launcher is already installed; it downloads, checks and starts the official Tor Browser on first use. The browser itself is not in the image and was not started here."
+ },
+ {
+  "name": "updlockfiles",
+  "desc": "Manage lockfiles in PKGBUILDs for upstreams that don't ship them.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/kpcyrd/updlockfiles",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: a tool for people who build and maintain Arch packages; no use on a system that does not use Arch packages"
+ },
+ {
+  "name": "updpkgsums",
+  "desc": "Updates the checksums in a PKGBUILD.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/pacman-contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: a tool for people who build and maintain Arch packages; no use on a system that does not use Arch packages"
+ },
+ {
+  "name": "uperf",
+  "desc": "Network performance tool with modelling and replay support.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "http://www.uperf.org/",
+  "licence": "GPL-3.0-only",
+  "route": "git",
+  "git": "https://github.com/uperf/uperf.git",
+  "git_ref": "41ee8ada419542616fe1f35a568bd96c91e04313",
+  "build": [
+   "autoreconf -fi",
+   "./configure --prefix=/opt/spectranox-tools/uperf && make && make install"
+  ],
+  "entry": "bin/uperf",
+  "interpreter": "",
+  "apt_deps": [
+   "gcc",
+   "make",
+   "autoconf",
+   "automake",
+   "libssl-dev",
+   "libsctp-dev",
+   "libsctp1"
+  ],
+  "commands": {
+   "uperf": "bin/uperf"
+  },
+  "check": "uperf -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 5,
+  "verified": "needs-apt: autoconf automake libsctp-dev libsctp1",
+  "note": "Version 1.0.8. Test profiles are in share/ of the tool folder. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed."
+ },
+ {
+  "name": "vault",
+  "desc": "A tool for managing secrets.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://vaultproject.io/",
+  "licence": "BUSL-1.1",
+  "route": "binary",
+  "url": "https://releases.hashicorp.com/vault/2.2.3/vault_2.2.3_linux_amd64.zip",
+  "sha256": "20510e55f84c231b78d216539fa0fc8e0116ce1e67ddd6b0f6d57eb730fc3216",
+  "unpack": "zip",
+  "entry": "vault",
+  "interpreter": "",
+  "commands": {
+   "vault": "vault"
+  },
+  "check": "vault version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 536,
+  "verified": "ok 2027-01-01",
+  "note": "Licence BUSL-1.1 is not an open-source licence: free to use, but not to offer as a competing hosted service, so download on demand rather than shipping it. Large (536 MB unpacked, 181 MB download). Checksum matches the maker's SHA256SUMS."
+ },
+ {
+  "name": "waylock",
+  "desc": "A simple screenlocker for wayland compositors.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://codeberg.org/ifreund/waylock",
+  "licence": "ISC",
+  "route": "git",
+  "git": "https://codeberg.org/ifreund/waylock.git",
+  "git_ref": "f2c695a42a23175945c2e21ad2ab1f8af7a1caec",
+  "build": [
+   "curl -sfL -o zig.txz 'https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz' && echo '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig.txz' | sha256sum -c - && tar xJf zig.txz && rm zig.txz",
+   "ZIG_GLOBAL_CACHE_DIR=$PWD/zc ./zig-x86_64-linux-0.17.1/zig build -Doptimize=ReleaseSafe --prefix /opt/spectranox-tools/waylock && rm -rf zc .zig-cache zig-x86_64-linux-0.17.1"
+  ],
+  "entry": "bin/waylock",
+  "interpreter": "",
+  "apt_deps": [
+   "pkgconf",
+   "libwayland-dev",
+   "wayland-protocols",
+   "libxkbcommon-dev",
+   "libpam0g-dev",
+   "scdoc"
+  ],
+  "commands": {
+   "waylock": "bin/waylock"
+  },
+  "check": "waylock -h",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 6,
+  "verified": "needs-apt: libwayland-dev wayland-protocols libxkbcommon-dev libpam0g-dev scdoc",
+  "note": "Version 1.7.0. Only for Wayland desktops that offer session locking; our desktop is X11, where it cannot lock. Before use its lib/pam.d/waylock file must be copied to /etc/pam.d/, or the password check may refuse everybody. Package swaylock is a ready alternative. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed."
+ },
+ {
+  "name": "xlockmore",
+  "desc": "Screen saver / locker for the X Window System.",
+  "from": [
+   "arch"
+  ],
+  "home": "http://sillycycle.com/xlockmore.html",
+  "licence": "LicenseRef-BSD",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/xlockmore.git",
+  "git_ref": "f0fc6d3217593bf0c3d93d0fb7bddb2aaadb59fd",
+  "build": [
+   "curl -sfL -o xlockmore.txz 'https://src.fedoraproject.org/repo/pkgs/rpms/xlockmore/xlockmore-5.91.tar.xz/sha512/11c1727295963bfc6af74175f68421cacf5c448049ab40a08db110d17006d5e23df066269856311e63faff131250e5757c546b45dea1cf11d8f1cfc7308e7cad/xlockmore-5.91.tar.xz' && echo '241ea810ac719577839333023573cef32e9caebc89a63a2e4802e96f55ee6211  xlockmore.txz' | sha256sum -c -",
+   "tar xJf xlockmore.txz && cd xlockmore-5.91 && patch -p1 < ../xlockmore-ignore-void.patch",
+   "cd xlockmore-5.91 && CFLAGS='-O2 -std=gnu17' ./configure --prefix=/opt/spectranox-tools/xlockmore --enable-pam --disable-setuid --without-motif --without-gtk --without-gtk2 --without-esound --without-ftgl --enable-appdefaultdir=/opt/spectranox-tools/xlockmore/app-defaults && make && install -D xlock/xlock ../../bin/xlock"
+  ],
+  "entry": "bin/xlock",
+  "interpreter": "",
+  "apt_deps": [
+   "gcc",
+   "make",
+   "libx11-dev",
+   "libxext-dev",
+   "libxt-dev",
+   "libpam0g-dev"
+  ],
+  "commands": {
+   "xlock": "bin/xlock"
+  },
+  "check": "xlock -version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 33,
+  "verified": "needs-apt: libpam0g-dev",
+  "note": "Only xlock is built; the menu program xmlock needs Motif and is left out. Needs a display. A file /etc/pam.d/xlock should be added (copy of another screen locker's) and unlocking tested before anyone relies on it: locking was not tried. The author's site refuses automatic downloads, so the file comes from Fedora's source store (same checksum as Arch and Fedora list). Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not yet run with them installed."
+ },
+ {
+  "name": "yay",
+  "desc": "AUR helper written in Go that wraps pacman and builds packages from the Arch User Repository.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/Jguer/yay",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: installs packages from the Arch user repository through pacman; those packages are made for Arch and would not fit our system"
+ }
+]

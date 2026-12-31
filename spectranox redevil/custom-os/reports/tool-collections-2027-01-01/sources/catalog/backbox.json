@@ -1,0 +1,4265 @@
+[
+ {
+  "name": "aapt",
+  "what": "Android Asset Packaging Tool.",
+  "upstream": "https://source.android.com/source/developing.html",
+  "licence": "Apache-2.0",
+  "native_pkg": "aapt",
+  "debian_guess": "aapt",
+  "category": "Mobile Analysis",
+  "commands": [
+   "aapt",
+   "aapt2"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "adb",
+  "what": "Android Debug Bridge.",
+  "upstream": "https://developer.android.com/studio/releases/platform-tools",
+  "licence": "Apache-2.0",
+  "native_pkg": "adb",
+  "debian_guess": "adb",
+  "category": "Mobile Analysis",
+  "commands": [
+   "adb"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "afl",
+  "what": "Instrumentation-driven fuzzer for binary formats.",
+  "upstream": "https://github.com/vanhauser-thc/AFLplusplus",
+  "licence": "Apache-2.0",
+  "native_pkg": "afl",
+  "debian_guess": "afl++",
+  "category": "Stress Testing",
+  "commands": [
+   "afl-analyze",
+   "afl-cmin",
+   "afl-fuzz",
+   "afl-g++",
+   "afl-gcc",
+   "afl-gotcpu",
+   "afl-plot",
+   "afl-showmap",
+   "afl-tmin",
+   "afl-whatsup"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-stress-testing"
+ },
+ {
+  "name": "afl++",
+  "what": "Instrumentation-driven fuzzer for binary formats.",
+  "upstream": "https://github.com/AFLplusplus/AFLplusplus",
+  "licence": "Apache-2.0",
+  "native_pkg": "afl++",
+  "debian_guess": "afl++",
+  "category": "Vulnerability Assessment",
+  "commands": [
+   "afl-addseeds",
+   "afl-analyze",
+   "afl-c++",
+   "afl-cc",
+   "afl-clang",
+   "afl-clang++",
+   "afl-clang-fast",
+   "afl-clang-fast++",
+   "afl-clang-lto",
+   "afl-clang-lto++",
+   "afl-cmin",
+   "afl-cmin.bash",
+   "afl-cmin.py",
+   "afl-fuzz",
+   "afl-g++",
+   "afl-g++-fast",
+   "afl-gcc",
+   "afl-gcc-fast",
+   "afl-gotcpu",
+   "afl-ld-lto",
+   "afl-lto",
+   "afl-lto++",
+   "afl-network-client",
+   "afl-network-server",
+   "afl-persistent-config",
+   "afl-plot",
+   "afl-showmap",
+   "afl-system-config",
+   "afl-tmin",
+   "afl-whatsup"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-vulnerability-assessment"
+ },
+ {
+  "name": "aircrack-ng",
+  "what": "Wireless WEP/WPA cracking utilities.",
+  "upstream": "https://www.aircrack-ng.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "aircrack-ng",
+  "debian_guess": "aircrack-ng",
+  "category": "Wireless Analysis",
+  "commands": [
+   "airbase-ng",
+   "aircrack-ng",
+   "airdecap-ng",
+   "airdecloak-ng",
+   "aireplay-ng",
+   "airmon-ng",
+   "airodump-ng",
+   "airodump-ng-oui-update",
+   "airolib-ng",
+   "airserv-ng",
+   "airtun-ng",
+   "airventriloquist-ng",
+   "besside-ng",
+   "besside-ng-crawler",
+   "buddy-ng",
+   "dcrack",
+   "easside-ng",
+   "ivstools",
+   "kstats",
+   "makeivs-ng",
+   "packetforge-ng",
+   "tkiptun-ng",
+   "wesside-ng",
+   "wpaclean"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "airgraph-ng",
+  "what": "Tool to graph txt files created by aircrack-ng.",
+  "upstream": "https://www.aircrack-ng.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "airgraph-ng",
+  "debian_guess": "airgraph-ng",
+  "category": "",
+  "commands": [
+   "airgraph-ng",
+   "airodump-join"
+  ],
+  "current": false,
+  "last_release": "BackBox 8",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "amap",
+  "what": "Fast and reliable application fingerprint mapper.",
+  "upstream": "http://www.thc.org/thc-amap/",
+  "licence": "LicenseRef-THC-custom-GPL",
+  "native_pkg": "amap",
+  "debian_guess": "amap",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "apksigner",
+  "what": "Command line tool to sign and verify Android APKs.",
+  "upstream": "https://source.android.com/source/developing.html",
+  "licence": "Apache-2.0",
+  "native_pkg": "apksigner",
+  "debian_guess": "apksigner",
+  "category": "Mobile Analysis",
+  "commands": [
+   "apksigner"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "apktool",
+  "what": "Tool for reverse engineering Android apk files.",
+  "upstream": "https://ibotpeaches.github.io/Apktool/",
+  "licence": "Apache-2.0",
+  "native_pkg": "apktool",
+  "debian_guess": "apktool",
+  "category": "Mobile Analysis",
+  "commands": [
+   "apktool"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "armitage",
+  "what": "GUI for Metasploit.",
+  "upstream": "https://github.com/r00t0v3rr1d3/armitage",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "armitage",
+  "debian_guess": "armitage",
+  "category": "Exploitation",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "meta-package backbox-exploitation"
+ },
+ {
+  "name": "arp-scan",
+  "what": "Arp scanning and fingerprinting tool.",
+  "upstream": "https://github.com/royhills/arp-scan",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "arp-scan",
+  "debian_guess": "arp-scan",
+  "category": "Information Gathering",
+  "commands": [
+   "arp-fingerprint",
+   "arp-scan",
+   "get-iab",
+   "get-oui"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "arping",
+  "what": "Sends IP and/or ARP pings (to the MAC address).",
+  "upstream": "https://www.habets.pp.se/synscan/programs.php?prog=arping",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "arping",
+  "debian_guess": "arping",
+  "category": "Information Gathering",
+  "commands": [
+   "arping"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "atshell",
+  "what": "Atshell.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "atshell",
+  "debian_guess": "atshell",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "attest",
+  "what": "Attest.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "attest",
+  "debian_guess": "attest",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "automater",
+  "what": "Passive IP and Url analyzer.",
+  "upstream": "https://github.com/1aN0rmus/TekDefense/blob/master/Automater.py",
+  "licence": "MIT",
+  "native_pkg": "automater",
+  "debian_guess": "automater",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "autopsy",
+  "what": "Graphical interface to SleuthKit.",
+  "upstream": "https://www.sleuthkit.org/autopsy/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "autopsy",
+  "debian_guess": "autopsy",
+  "category": "Forensics Analysis",
+  "commands": [
+   "autopsy"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "backbox-anonymous",
+  "what": "BackBox anonymous mode.",
+  "upstream": "https://launchpad.net/~backbox/+archive/ubuntu/ten",
+  "licence": "unknown",
+  "native_pkg": "backbox-anonymous",
+  "debian_guess": "",
+  "category": "Anonymous",
+  "commands": [
+   "anonymous"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "BackBox 10 PPA"
+ },
+ {
+  "name": "backfuzz",
+  "what": "Protocol fuzzing toolkit.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "backfuzz",
+  "debian_guess": "backfuzz",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "bdaddr",
+  "what": "Utility for changing the Bluetooth device address.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "bdaddr",
+  "debian_guess": "bdaddr",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "beef-project",
+  "what": "Browser Exploitation Framework.",
+  "upstream": "https://github.com/beefproject/beef",
+  "licence": "unknown",
+  "native_pkg": "beef-project",
+  "debian_guess": "beef-xss",
+  "category": "Social Engineering",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 5",
+  "source": "meta-package backbox-social-engineering"
+ },
+ {
+  "name": "bettercap",
+  "what": "Complete, modular, portable and easily extensible MITM framework.",
+  "upstream": "https://www.bettercap.org",
+  "licence": "GPL-3.0-only",
+  "native_pkg": "bettercap",
+  "debian_guess": "bettercap",
+  "category": "Privilege Escalation",
+  "commands": [
+   "bettercap"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "bind9-dnsutils",
+  "what": "Clients provided with BIND 9.",
+  "upstream": "https://www.isc.org/downloads/bind/",
+  "licence": "MPL-2.0 AND ISC AND BSD-2-Clause AND BSD-3-Clause",
+  "native_pkg": "bind9-dnsutils",
+  "debian_guess": "bind9-dnsutils",
+  "category": "Information Gathering",
+  "commands": [
+   "delv",
+   "dig",
+   "mdig",
+   "nslookup",
+   "nsupdate"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "binwalk",
+  "what": "Tool library for analyzing binary blobs and executable code.",
+  "upstream": "https://github.com/ReFirmLabs/binwalk",
+  "licence": "MIT",
+  "native_pkg": "binwalk",
+  "debian_guess": "binwalk",
+  "category": "Reverse Engineering",
+  "commands": [
+   "binwalk"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "bleachbit",
+  "what": "Delete unnecessary files from the system.",
+  "upstream": "https://www.bleachbit.org/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "bleachbit",
+  "debian_guess": "bleachbit",
+  "category": "Anonymous",
+  "commands": [
+   "bleachbit"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-anonymous"
+ },
+ {
+  "name": "blindelephant",
+  "what": "Web Application Fingerprinter.",
+  "upstream": "https://community.qualys.com/community/blindelephant",
+  "licence": "LGPL-3.0-or-later",
+  "native_pkg": "blindelephant",
+  "debian_guess": "blindelephant",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "bluediving",
+  "what": "Bluetooth penetration suite.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "bluediving",
+  "debian_guess": "bluediving",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "bluez-hcidump",
+  "what": "Analyses Bluetooth HCI packets.",
+  "upstream": "http://www.bluez.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "bluez-hcidump",
+  "debian_guess": "bluez-hcidump",
+  "category": "Wireless Analysis",
+  "commands": [
+   "hcidump"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "bluez-tools",
+  "what": "Set of tools to manage Bluetooth devices for linux.",
+  "upstream": "https://github.com/khvzak/bluez-tools",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "bluez-tools",
+  "debian_guess": "bluez-tools",
+  "category": "Wireless Analysis",
+  "commands": [
+   "bt-adapter",
+   "bt-agent",
+   "bt-device",
+   "bt-network",
+   "bt-obex"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "bokken",
+  "what": "Graphical interface for the pyew and radare malware and binary analysis tools.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "bokken",
+  "debian_guess": "bokken",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "bss",
+  "what": "Bluetooth Stack Smasher.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "bss",
+  "debian_guess": "bss",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "btftp",
+  "what": "Bluetooth Object Push utility.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "btftp",
+  "debian_guess": "btftp",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "btobex",
+  "what": "Bluetooth Object Push utility.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "btobex",
+  "debian_guess": "btobex",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "btscanner",
+  "what": "Ncurses-based scanner for Bluetooth devices.",
+  "upstream": "https://salsa.debian.org/pkg-security-team/btscanner",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "btscanner",
+  "debian_guess": "btscanner",
+  "category": "Wireless Analysis",
+  "commands": [
+   "btscanner"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "bully",
+  "what": "Implementation of the WPS brute force attack, written in C.",
+  "upstream": "https://github.com/kimocoder/bully",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "bully",
+  "debian_guess": "bully",
+  "category": "Wireless Analysis",
+  "commands": [
+   "bully"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "can-utils",
+  "what": "SocketCAN userspace utilities and tools.",
+  "upstream": "https://github.com/linux-can/can-utils",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "can-utils",
+  "debian_guess": "can-utils",
+  "category": "Automotive Analysis",
+  "commands": [
+   "asc2log",
+   "bcmserver",
+   "can-calc-bit-timing",
+   "canbusload",
+   "candump",
+   "canfdtest",
+   "cangen",
+   "cangw",
+   "canlogserver",
+   "canplayer",
+   "cansend",
+   "cansequence",
+   "cansniffer",
+   "isotpdump",
+   "isotpperf",
+   "isotprecv",
+   "isotpsend",
+   "isotpserver",
+   "isotpsniffer",
+   "isotptun",
+   "j1939acd",
+   "j1939cat",
+   "j1939spy",
+   "j1939sr",
+   "log2asc",
+   "log2long",
+   "slcan_attach",
+   "slcand",
+   "slcanpty",
+   "testj1939"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-automotive-analysis"
+ },
+ {
+  "name": "cap2hccap",
+  "what": "Convert pcap file to hashcat ones.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "cap2hccap",
+  "debian_guess": "cap2hccap",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "carwhisperer",
+  "what": "Bluetooth hands-free sniffer.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "carwhisperer",
+  "debian_guess": "carwhisperer",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "checksec",
+  "what": "Bash script to test executable properties.",
+  "upstream": "https://github.com/slimm609/checksec.sh",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "checksec",
+  "debian_guess": "checksec",
+  "category": "Reverse Engineering",
+  "commands": [
+   "checksec"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "chntpw",
+  "what": "NT SAM password recovery utility.",
+  "upstream": "http://pogostick.net/~pnh/ntpasswd/",
+  "licence": "GPL-2.0-only AND LGPL-2.1-only",
+  "native_pkg": "chntpw",
+  "debian_guess": "chntpw",
+  "category": "Privilege Escalation",
+  "commands": [
+   "chntpw",
+   "reged",
+   "sampasswd",
+   "samunlock",
+   "samusrgrp"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "climber",
+  "what": "Check UNIX/Linux systems for privilege escalation.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "climber",
+  "debian_guess": "climber",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "cms-explorer",
+  "what": "Discover the CMS components behind the site.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "cms-explorer",
+  "debian_guess": "cms-explorer",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "commix",
+  "what": "Automated All-in-One OS Command Injection and Exploitation Tool.",
+  "upstream": "https://github.com/commixproject/commix",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "commix",
+  "debian_guess": "commix",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "creepy",
+  "what": "Geolocation information aggregator and visualizer.",
+  "upstream": "http://www.geocreepy.com/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "creepy",
+  "debian_guess": "creepy",
+  "category": "",
+  "commands": [
+   "creepy"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "crunch",
+  "what": "Tool for creating wordlist.",
+  "upstream": "http://sourceforge.net/projects/crunch-wordlist/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "crunch",
+  "debian_guess": "crunch",
+  "category": "Privilege Escalation",
+  "commands": [
+   "crunch"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "cryptcat",
+  "what": "A lightweight version netcat extended with twofish encryption.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "cryptcat",
+  "debian_guess": "cryptcat",
+  "category": "Miscellaneous",
+  "commands": [
+   "cryptcat"
+  ],
+  "current": false,
+  "last_release": "BackBox 8",
+  "source": "meta-package backbox-miscellaneous"
+ },
+ {
+  "name": "cryptsetup",
+  "what": "Disk encryption support - startup scripts.",
+  "upstream": "https://gitlab.com/cryptsetup/cryptsetup",
+  "licence": "GPL-2.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "cryptsetup",
+  "debian_guess": "cryptsetup",
+  "category": "",
+  "commands": [
+   "cryptdisks_start",
+   "cryptdisks_stop",
+   "luksformat"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "curl",
+  "what": "Command line tool for transferring data with URL syntax.",
+  "upstream": "https://curl.se/",
+  "licence": "curl",
+  "native_pkg": "curl",
+  "debian_guess": "curl",
+  "category": "Anonymous",
+  "commands": [
+   "curl",
+   "wcurl"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-anonymous"
+ },
+ {
+  "name": "cvechecker",
+  "what": "Local CVE checker tool.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "cvechecker",
+  "debian_guess": "cvechecker",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "dcfldd",
+  "what": "Enhanced version of dd for forensics and security.",
+  "upstream": "https://github.com/resurrecting-open-source-projects/dcfldd",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "dcfldd",
+  "debian_guess": "dcfldd",
+  "category": "Forensics Analysis",
+  "commands": [
+   "dcfldd"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "dex2jar",
+  "what": "Tools to work with Android .dex and Java .class files.",
+  "upstream": "https://github.com/pxb1988/dex2jar",
+  "licence": "Apache-2.0",
+  "native_pkg": "dex2jar",
+  "debian_guess": "dex2jar",
+  "category": "Mobile Analysis",
+  "commands": [],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "dff",
+  "what": "Powerful, efficient and modular digital forensic framework.",
+  "upstream": "http://www.digital-forensic.org/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "dff",
+  "debian_guess": "dff",
+  "category": "Forensics Analysis",
+  "commands": [
+   "dff",
+   "dff-gui"
+  ],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "dirb",
+  "what": "URL bruteforcing tool.",
+  "upstream": "https://dirb.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "dirb",
+  "debian_guess": "dirb",
+  "category": "Information Gathering",
+  "commands": [
+   "dirb",
+   "dirb-gendict",
+   "html2dic"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "dirbuster",
+  "what": "Web scanner for hidden pages and directory.",
+  "upstream": "https://www.owasp.org/index.php/Category:OWASP_DirBuster_Project",
+  "licence": "CC-BY-SA-3.0",
+  "native_pkg": "dirbuster",
+  "debian_guess": "dirbuster",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "dirsearch",
+  "what": "Web path scanner.",
+  "upstream": "https://github.com/maurosoria/dirsearch",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "dirsearch",
+  "debian_guess": "dirsearch",
+  "category": "Information Gathering",
+  "commands": [
+   "dirsearch"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "dissy",
+  "what": "Graphical frontend for objdump.",
+  "upstream": "http://code.google.com/p/dissy/",
+  "licence": "unknown",
+  "native_pkg": "dissy",
+  "debian_guess": "dissy",
+  "category": "Reverse Engineering",
+  "commands": [
+   "dissy"
+  ],
+  "current": false,
+  "last_release": "BackBox 5",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "dnschef",
+  "what": "DNS proxy for network traffic analisys.",
+  "upstream": "https://github.com/iphelix/dnschef",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "dnschef",
+  "debian_guess": "dnschef",
+  "category": "",
+  "commands": [
+   "dnschef"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server; still has a BackBox 10 menu entry"
+ },
+ {
+  "name": "dnsrecon",
+  "what": "Powerful DNS enumeration script.",
+  "upstream": "https://github.com/darkoperator/dnsrecon",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "dnsrecon",
+  "debian_guess": "dnsrecon",
+  "category": "",
+  "commands": [
+   "dnsrecon"
+  ],
+  "current": false,
+  "last_release": "BackBox 7",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "dnstwist",
+  "what": "Domain name permutation engine.",
+  "upstream": "https://github.com/elceef/dnstwist",
+  "licence": "Apache-2.0",
+  "native_pkg": "dnstwist",
+  "debian_guess": "dnstwist",
+  "category": "Information Gathering",
+  "commands": [
+   "dnstwist"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "dotdotpwn",
+  "what": "Directory Traversal Fuzzer.",
+  "upstream": "https://github.com/wireghoul/dotdotpwn",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "dotdotpwn",
+  "debian_guess": "dotdotpwn",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "dradis",
+  "what": "Tool for sharing information during a pentest.",
+  "upstream": "https://dradisframework.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "dradis",
+  "debian_guess": "dradis",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "driftnet",
+  "what": "Picks out and displays images from network traffic.",
+  "upstream": "https://github.com/deiv/driftnet",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "driftnet",
+  "debian_guess": "driftnet",
+  "category": "Privilege Escalation",
+  "commands": [
+   "driftnet"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "drozer",
+  "what": "Security testing framework for Android.",
+  "upstream": "https://github.com/ReversecLabs/drozer",
+  "licence": "unknown",
+  "native_pkg": "",
+  "debian_guess": "drozer",
+  "category": "Android",
+  "commands": [
+   "drozer"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "BackBox 10 menu entry only (backbox-menu), no package"
+ },
+ {
+  "name": "dsniff",
+  "what": "Various tools to sniff network traffic for cleartext insecurities.",
+  "upstream": "https://github.com/hackerschoice/dsniff",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "dsniff",
+  "debian_guess": "dsniff",
+  "category": "Privilege Escalation",
+  "commands": [
+   "arpspoof",
+   "dnsspoof",
+   "dsniff",
+   "filesnarf",
+   "macof",
+   "mailsnarf",
+   "msgsnarf",
+   "sshmitm",
+   "sshow",
+   "tcpkill",
+   "tcpnice",
+   "urlsnarf",
+   "webmitm",
+   "webspy"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "dumpzilla",
+  "what": "Forensic tool for Firefox, Iceweasel and Seamonkey.",
+  "upstream": "http://www.dumpzilla.org/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "dumpzilla",
+  "debian_guess": "dumpzilla",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "easybox-keygen",
+  "what": "Easybox wpa2 key generator.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "easybox-keygen",
+  "debian_guess": "easybox-keygen",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "ettercap",
+  "what": "Multipurpose sniffer/interceptor/logger for switched LAN.",
+  "upstream": "https://github.com/Ettercap/ettercap",
+  "licence": "GPL-2.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "ettercap",
+  "debian_guess": "ettercap-text-only",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 1",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "ettercap-graphical",
+  "what": "Ettercap GUI-enabled executable.",
+  "upstream": "https://ettercap.github.io/ettercap/",
+  "licence": "GPL-2.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "ettercap-graphical",
+  "debian_guess": "ettercap-graphical",
+  "category": "Privilege Escalation",
+  "commands": [
+   "ettercap",
+   "ettercap-pkexec",
+   "etterfilter",
+   "etterlog"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "ettercap-gtk",
+  "what": "Multipurpose sniffer/interceptor/logger for switched LAN.",
+  "upstream": "https://github.com/Ettercap/ettercap",
+  "licence": "GPL-2.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "ettercap-gtk",
+  "debian_guess": "ettercap-graphical",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 1",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "fang",
+  "what": "A multi service threaded Hash cracker.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "fang",
+  "debian_guess": "fang",
+  "category": "Privilege Escalation",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 5",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "fastboot",
+  "what": "Android fastboot tool.",
+  "upstream": "https://developer.android.com/studio/releases/platform-tools",
+  "licence": "Apache-2.0",
+  "native_pkg": "fastboot",
+  "debian_guess": "fastboot",
+  "category": "Mobile Analysis",
+  "commands": [
+   "fastboot"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "fcrackzip",
+  "what": "Password cracker for zip archives.",
+  "upstream": "http://oldhome.schmorp.de/marc/fcrackzip.html",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "fcrackzip",
+  "debian_guess": "fcrackzip",
+  "category": "Privilege Escalation",
+  "commands": [
+   "fcrackzip",
+   "fcrackzipinfo"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "fern-wifi-cracker",
+  "what": "Fern Wifi Cracker is a GUI based application that detects and Cracks Wireless Keys.",
+  "upstream": "https://github.com/savio-code/fern-wifi-cracker",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "fern-wifi-cracker",
+  "debian_guess": "fern-wifi-cracker",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "ffuf",
+  "what": "Fast web fuzzer written in Go (program).",
+  "upstream": "https://github.com/ffuf/ffuf",
+  "licence": "MIT",
+  "native_pkg": "ffuf",
+  "debian_guess": "ffuf",
+  "category": "Information Gathering",
+  "commands": [
+   "ffuf"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "fimap",
+  "what": "Tool for local and remote file inclusion auditing and exploitation.",
+  "upstream": "https://tha-imax.de/git/root/fimap",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "fimap",
+  "debian_guess": "fimap",
+  "category": "Exploitation",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "meta-package backbox-exploitation"
+ },
+ {
+  "name": "firejail",
+  "what": "Sandbox to restrict the application environment.",
+  "upstream": "https://firejail.wordpress.com",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "firejail",
+  "debian_guess": "firejail",
+  "category": "Malware Analysis",
+  "commands": [
+   "firecfg",
+   "firejail",
+   "firemon",
+   "jailcheck"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-malware-analysis"
+ },
+ {
+  "name": "firmware-mod-kit",
+  "what": "Modify firmware images without recompiling.",
+  "upstream": "https://github.com/rampageX/firmware-mod-kit",
+  "licence": "MIT",
+  "native_pkg": "firmware-mod-kit",
+  "debian_guess": "firmware-mod-kit",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "flasm",
+  "what": "Assembler and disassembler for Flash (SWF) bytecode.",
+  "upstream": "http://flasm.sourceforge.net/",
+  "licence": "unknown",
+  "native_pkg": "flasm",
+  "debian_guess": "flasm",
+  "category": "Reverse Engineering",
+  "commands": [
+   "flasm"
+  ],
+  "current": false,
+  "last_release": "BackBox 7",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "foremost",
+  "what": "Forensic program to recover lost files.",
+  "upstream": "https://sourceforge.net/projects/foremost/",
+  "licence": "LicenseRef-public-domain",
+  "native_pkg": "foremost",
+  "debian_guess": "foremost",
+  "category": "Forensics Analysis",
+  "commands": [
+   "foremost"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "galleta",
+  "what": "Internet Explorer cookie forensic analysis tool.",
+  "upstream": "https://odessa.sourceforge.net/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "galleta",
+  "debian_guess": "galleta",
+  "category": "Forensics Analysis",
+  "commands": [
+   "galleta"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "gdb",
+  "what": "GNU Debugger.",
+  "upstream": "https://www.gnu.org/s/gdb/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "gdb",
+  "debian_guess": "gdb",
+  "category": "Reverse Engineering",
+  "commands": [
+   "gcore",
+   "gdb",
+   "gdb-add-index",
+   "gdbtui",
+   "gstack"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "gddrescue",
+  "what": "GNU data recovery tool.",
+  "upstream": "https://www.gnu.org/software/ddrescue/ddrescue.html",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "gddrescue",
+  "debian_guess": "gddrescue",
+  "category": "Forensics Analysis",
+  "commands": [
+   "ddrescue",
+   "ddrescuelog"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "ghex",
+  "what": "GNOME Hex editor for files.",
+  "upstream": "https://wiki.gnome.org/Apps/Ghex",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "ghex",
+  "debian_guess": "ghex",
+  "category": "Reverse Engineering",
+  "commands": [
+   "ghex"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "gnome-nettool",
+  "what": "Network information tool for GNOME.",
+  "upstream": "https://gitlab.gnome.org/GNOME/gnome-nettool",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "gnome-nettool",
+  "debian_guess": "gnome-nettool",
+  "category": "",
+  "commands": [
+   "gnome-nettool"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "gobuster",
+  "what": "High-performance discovery tool for directories, DNS and cloud storage.",
+  "upstream": "https://github.com/OJ/gobuster",
+  "licence": "Apache-2.0",
+  "native_pkg": "gobuster",
+  "debian_guess": "gobuster",
+  "category": "Information Gathering",
+  "commands": [
+   "gobuster"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "gparted",
+  "what": "GNOME partition editor.",
+  "upstream": "https://gparted.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "gparted",
+  "debian_guess": "gparted",
+  "category": "",
+  "commands": [
+   "gparted"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "greenbone-security-assistant",
+  "what": "Remote network security auditor - web interface.",
+  "upstream": "http://www.openvas.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "greenbone-security-assistant",
+  "debian_guess": "gsad",
+  "category": "",
+  "commands": [
+   "gsad"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "greenplaque",
+  "what": "Bluetooth multi-dongle discovery scanner.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "greenplaque",
+  "debian_guess": "greenplaque",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "gsd",
+  "what": "A Desktop Client that connects to the OpenVAS Manager.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "gsd",
+  "debian_guess": "gsd",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "gtk-recordmydesktop",
+  "what": "Graphical frontend for recordMyDesktop screencast tool.",
+  "upstream": "http://recordmydesktop.sourceforge.net",
+  "licence": "unknown",
+  "native_pkg": "gtk-recordmydesktop",
+  "debian_guess": "gtk-recordmydesktop",
+  "category": "Documentation Reporting",
+  "commands": [
+   "gtk-recordmydesktop"
+  ],
+  "current": false,
+  "last_release": "BackBox 9",
+  "source": "meta-package backbox-documentation-reporting"
+ },
+ {
+  "name": "guymager",
+  "what": "Forensic imaging tool based on Qt.",
+  "upstream": "https://guymager.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "guymager",
+  "debian_guess": "guymager",
+  "category": "Forensics Analysis",
+  "commands": [
+   "guymager"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "hash-identifier",
+  "what": "Hash identifier.",
+  "upstream": "https://github.com/blackploit/hash-identifier",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "hash-identifier",
+  "debian_guess": "hash-identifier",
+  "category": "Privilege Escalation",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "hashcat",
+  "what": "World's fastest and most advanced password recovery utility.",
+  "upstream": "https://hashcat.net/hashcat/",
+  "licence": "MIT",
+  "native_pkg": "hashcat",
+  "debian_guess": "hashcat",
+  "category": "Privilege Escalation",
+  "commands": [
+   "hashcat"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "hashid",
+  "what": "Identify the different types of hashes used to encrypt data.",
+  "upstream": "https://psypanda.github.io/hashID/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "hashid",
+  "debian_guess": "hashid",
+  "category": "Privilege Escalation",
+  "commands": [
+   "hashid"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "hcidump-crash",
+  "what": "Bluetooth Dos tool.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "hcidump-crash",
+  "debian_guess": "hcidump-crash",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "hcxdumptool",
+  "what": "Small tool to capture packets from wlan devices.",
+  "upstream": "https://github.com/ZerBea/hcxdumptool",
+  "licence": "MIT",
+  "native_pkg": "hcxdumptool",
+  "debian_guess": "hcxdumptool",
+  "category": "Wireless Analysis",
+  "commands": [
+   "hcxdumptool",
+   "hcxnmealog"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "hcxtools",
+  "what": "Tools for converting captures to use with hashcat or John the Ripper.",
+  "upstream": "https://github.com/ZerBea/hcxtools",
+  "licence": "MIT",
+  "native_pkg": "hcxtools",
+  "debian_guess": "hcxtools",
+  "category": "Privilege Escalation",
+  "commands": [
+   "hcxeiutool",
+   "hcxhash2cap",
+   "hcxhashtool",
+   "hcxpcapngtool",
+   "hcxpmktool",
+   "hcxpottool",
+   "hcxpsktool",
+   "hcxwltool",
+   "whoismac",
+   "wlancap2wpasec"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "hidattack",
+  "what": "Attacking bluetooth HID tool.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "hidattack",
+  "debian_guess": "hidattack",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "honeyd",
+  "what": "Honeypot daemon that simulates hosts on a network.",
+  "upstream": "http://www.honeyd.org/",
+  "licence": "GPL-2.0-or-later AND LicenseRef-Callaway-BSD",
+  "native_pkg": "honeyd",
+  "debian_guess": "honeyd",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "hping3",
+  "what": "Active Network Smashing Tool.",
+  "upstream": "http://www.hping.org/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "hping3",
+  "debian_guess": "hping3",
+  "category": "Miscellaneous",
+  "commands": [
+   "hping3"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-miscellaneous"
+ },
+ {
+  "name": "hstest",
+  "what": "Hstest.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "hstest",
+  "debian_guess": "hstest",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "htexploit",
+  "what": "HiperText access Exploit.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "htexploit",
+  "debian_guess": "htexploit",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "httpfs",
+  "what": "Remote FUSE filesystem via server-side script.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "httpfs",
+  "debian_guess": "httpfs",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "httpfs2",
+  "what": "FUSE filesystem for mounting files from http servers.",
+  "upstream": "http://sourceforge.net/projects/httpfs/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "httpfs2",
+  "debian_guess": "httpfs2",
+  "category": "Miscellaneous",
+  "commands": [
+   "httpfs2"
+  ],
+  "current": false,
+  "last_release": "BackBox 9",
+  "source": "meta-package backbox-miscellaneous"
+ },
+ {
+  "name": "hydra",
+  "what": "Very fast network logon cracker.",
+  "upstream": "https://github.com/vanhauser-thc/thc-hydra",
+  "licence": "AGPL-3.0-only WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "hydra",
+  "debian_guess": "hydra",
+  "category": "Privilege Escalation",
+  "commands": [
+   "dpl4hydra",
+   "hydra",
+   "hydra-wizard",
+   "pw-inspector"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "hydra-gtk",
+  "what": "Very fast network logon cracker - GTK+ based GUI.",
+  "upstream": "https://github.com/vanhauser-thc/thc-hydra",
+  "licence": "AGPL-3.0-only WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "hydra-gtk",
+  "debian_guess": "hydra-gtk",
+  "category": "Privilege Escalation",
+  "commands": [
+   "xhydra"
+  ],
+  "current": false,
+  "last_release": "BackBox 9",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "ike-scan",
+  "what": "Discover and fingerprint IKE hosts (IPsec VPN Servers).",
+  "upstream": "https://github.com/royhills/ike-scan",
+  "licence": "GPL-3.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "ike-scan",
+  "debian_guess": "ike-scan",
+  "category": "Information Gathering",
+  "commands": [
+   "ike-scan",
+   "psk-crack"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "inundator",
+  "what": "Fills IDS/IPS/WAF logs with false positives.",
+  "upstream": "http://inundator.sourceforge.net/",
+  "licence": "unknown",
+  "native_pkg": "inundator",
+  "debian_guess": "inundator",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "iodine",
+  "what": "Tool for tunneling IPv4 data through a DNS server.",
+  "upstream": "https://code.kryo.se/iodine",
+  "licence": "MIT",
+  "native_pkg": "iodine",
+  "debian_guess": "iodine",
+  "category": "Maintaining Access",
+  "commands": [
+   "iodine",
+   "iodine-client-start",
+   "iodined"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-maintaining-access"
+ },
+ {
+  "name": "ipba",
+  "what": "Iphone backup analyzer.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "ipba",
+  "debian_guess": "ipba",
+  "category": "Mobile Analysis",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "iproute2",
+  "what": "Networking and traffic control tools.",
+  "upstream": "https://wiki.linuxfoundation.org/networking/iproute2",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "iproute2",
+  "debian_guess": "iproute2",
+  "category": "Anonymous",
+  "commands": [
+   "arpd",
+   "bridge",
+   "ctstat",
+   "dcb",
+   "devlink",
+   "dpll",
+   "genl",
+   "ip",
+   "lnstat",
+   "netshaper",
+   "nstat",
+   "rdma",
+   "routel",
+   "rtacct",
+   "rtmon",
+   "rtstat",
+   "ss",
+   "tc",
+   "tipc",
+   "vdpa"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-anonymous"
+ },
+ {
+  "name": "iptables",
+  "what": "Administration tools for packet filtering and NAT.",
+  "upstream": "https://www.netfilter.org/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "iptables",
+  "debian_guess": "iptables",
+  "category": "Anonymous",
+  "commands": [
+   "arptables-nft",
+   "arptables-nft-restore",
+   "arptables-nft-save",
+   "arptables-translate",
+   "ebtables-nft",
+   "ebtables-nft-restore",
+   "ebtables-nft-save",
+   "ebtables-translate",
+   "ip6tables-apply",
+   "ip6tables-legacy",
+   "ip6tables-legacy-restore",
+   "ip6tables-legacy-save",
+   "ip6tables-nft",
+   "ip6tables-nft-restore",
+   "ip6tables-nft-save",
+   "ip6tables-restore-translate",
+   "ip6tables-translate",
+   "iptables-apply",
+   "iptables-legacy",
+   "iptables-legacy-restore",
+   "iptables-legacy-save",
+   "iptables-nft",
+   "iptables-nft-restore",
+   "iptables-nft-save",
+   "iptables-restore-translate",
+   "iptables-translate",
+   "iptables-xml",
+   "nfnl_osf",
+   "xtables-legacy-multi",
+   "xtables-monitor",
+   "xtables-nft-multi"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-anonymous"
+ },
+ {
+  "name": "irpas",
+  "what": "Internetwork Routing Protocol Attack Suite.",
+  "upstream": "https://web.archive.org/web/20200208113522fw_/http://phenoelit.org/fr/tools.html",
+  "licence": "LicenseRef-Phenoelit",
+  "native_pkg": "irpas",
+  "debian_guess": "irpas",
+  "category": "Information Gathering",
+  "commands": [
+   "ass",
+   "cdp",
+   "dfkaa",
+   "dhcpx",
+   "file2cable",
+   "hsrp",
+   "icmp_redirect",
+   "igrp",
+   "inetmask",
+   "irdp",
+   "irdpresponder",
+   "itrace",
+   "netenum",
+   "protos",
+   "tctrace",
+   "timestamp"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "iwscanner",
+  "what": "A simple netstumbler like wireless scanner based on iwtools.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "iwscanner",
+  "debian_guess": "iwscanner",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 1",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "jadx",
+  "what": "Dex to Java decompiler.",
+  "upstream": "https://github.com/skylot/jadx",
+  "licence": "Apache-2.0",
+  "native_pkg": "",
+  "debian_guess": "jadx",
+  "category": "Android",
+  "commands": [
+   "jadx-gui"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "BackBox 10 menu entry only (backbox-menu), no package"
+ },
+ {
+  "name": "jd-gui",
+  "what": "Java Decompiler graphical utility.",
+  "upstream": "https://github.com/java-decompiler/jd-gui",
+  "licence": "GPL-3.0-only",
+  "native_pkg": "jd-gui",
+  "debian_guess": "jd-gui",
+  "category": "Mobile Analysis",
+  "commands": [
+   "jd-gui"
+  ],
+  "current": false,
+  "last_release": "BackBox 9",
+  "source": "meta-package backbox-mobile-analysis"
+ },
+ {
+  "name": "john",
+  "what": "Active password cracking tool.",
+  "upstream": "http://www.openwall.com/john/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "john",
+  "debian_guess": "john",
+  "category": "Privilege Escalation",
+  "commands": [
+   "john",
+   "mailer",
+   "unafs",
+   "unique",
+   "unshadow"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "joomscan",
+  "what": "OWASP Joomla Vulnerability Scanner.",
+  "upstream": "https://github.com/OWASP/joomscan",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "joomscan",
+  "debian_guess": "joomscan",
+  "category": "",
+  "commands": [
+   "joomscan.pl"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server; still has a BackBox 10 menu entry"
+ },
+ {
+  "name": "kismet",
+  "what": "Wireless sniffer and monitor - core.",
+  "upstream": "http://www.kismetwireless.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "kismet",
+  "debian_guess": "kismet",
+  "category": "Wireless Analysis",
+  "commands": [
+   "kismet",
+   "kismet_capture",
+   "kismet_client",
+   "kismet_drone",
+   "kismet_server"
+  ],
+  "current": false,
+  "last_release": "BackBox 7",
+  "source": "meta-package backbox-wireless-analysis; still has a BackBox 10 menu entry"
+ },
+ {
+  "name": "kismet-plugins",
+  "what": "Wireless sniffer and monitor - plugins.",
+  "upstream": "http://www.kismetwireless.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "kismet-plugins",
+  "debian_guess": "kismet-plugins",
+  "category": "Wireless Analysis",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 7",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "knock",
+  "what": "Knock Subdomain Scan.",
+  "upstream": "https://github.com/guelfoweb/knock",
+  "licence": "unknown",
+  "native_pkg": "knock",
+  "debian_guess": "knockpy",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "knock-scan",
+  "what": "Tool to enumerate subdomains on a target domain.",
+  "upstream": "https://github.com/guelfoweb/knock",
+  "licence": "unknown",
+  "native_pkg": "knock-scan",
+  "debian_guess": "knockpy",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "knockpy",
+  "what": "Python3 tool designed to enumerate subdomains on a target domain.",
+  "upstream": "https://github.com/guelfoweb/knock",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "knockpy",
+  "debian_guess": "knockpy",
+  "category": "Information Gathering",
+  "commands": [
+   "knockpy"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "krb5-user",
+  "what": "Basic programs to authenticate using MIT Kerberos.",
+  "upstream": "https://web.mit.edu/kerberos/",
+  "licence": "unknown",
+  "native_pkg": "krb5-user",
+  "debian_guess": "krb5-user",
+  "category": "Information Gathering",
+  "commands": [
+   "k5srvutil",
+   "kadmin.mit",
+   "kdestroy.mit",
+   "kinit.mit",
+   "klist.mit",
+   "kpasswd.mit",
+   "ksu.mit",
+   "kswitch.mit",
+   "ktutil.mit",
+   "kvno"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "l2cap-headersize-overflow",
+  "what": "Tool caused anormal behaviours on some Sony/Ericsson phones.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "l2cap-headersize-overflow",
+  "debian_guess": "l2cap-headersize-overflow",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "l2cap-packet",
+  "what": "L2CAP packetgenerator.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "l2cap-packet",
+  "debian_guess": "l2cap-packet",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "ldap-utils",
+  "what": "OpenLDAP utilities.",
+  "upstream": "https://www.openldap.org/",
+  "licence": "OLDAP-2.8",
+  "native_pkg": "ldap-utils",
+  "debian_guess": "ldap-utils",
+  "category": "Information Gathering",
+  "commands": [
+   "ldapadd",
+   "ldapcompare",
+   "ldapdelete",
+   "ldapexop",
+   "ldapmodify",
+   "ldapmodrdn",
+   "ldappasswd",
+   "ldapsearch",
+   "ldapurl",
+   "ldapwhoami"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "libimage-exiftool-perl",
+  "what": "Library and program to read and write meta information in multimedia files.",
+  "upstream": "https://exiftool.org/",
+  "licence": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+  "native_pkg": "libimage-exiftool-perl",
+  "debian_guess": "libimage-exiftool-perl",
+  "category": "",
+  "commands": [
+   "exiftool"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "lldb",
+  "what": "Next generation, high-performance debugger.",
+  "upstream": "https://lldb.llvm.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "lldb",
+  "debian_guess": "lldb",
+  "category": "Reverse Engineering",
+  "commands": [
+   "lldb",
+   "lldb-argdumper",
+   "lldb-dap",
+   "lldb-instr",
+   "lldb-server"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "logkeys",
+  "what": "Keylogger for GNU/Linux systems.",
+  "upstream": "http://code.google.com/p/logkeys/",
+  "licence": "unknown",
+  "native_pkg": "logkeys",
+  "debian_guess": "logkeys",
+  "category": "",
+  "commands": [
+   "logkeys"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "ltrace",
+  "what": "Tracks runtime library calls in dynamically linked programs.",
+  "upstream": "https://ltrace.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "ltrace",
+  "debian_guess": "ltrace",
+  "category": "Reverse Engineering",
+  "commands": [
+   "ltrace"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "lvm2",
+  "what": "Linux Logical Volume Manager.",
+  "upstream": "https://sourceware.org/lvm2/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "lvm2",
+  "debian_guess": "lvm2",
+  "category": "",
+  "commands": [
+   "fsadm",
+   "lvchange",
+   "lvconvert",
+   "lvcreate",
+   "lvdisplay",
+   "lvextend",
+   "lvm",
+   "lvmconfig",
+   "lvmdiskscan",
+   "lvmdump",
+   "lvmpolld",
+   "lvmsadc",
+   "lvmsar",
+   "lvreduce",
+   "lvremove",
+   "lvrename",
+   "lvresize",
+   "lvs",
+   "lvscan",
+   "pvchange",
+   "pvck",
+   "pvcreate",
+   "pvdisplay",
+   "pvmove",
+   "pvremove",
+   "pvresize",
+   "pvs",
+   "pvscan",
+   "vgcfgbackup",
+   "vgcfgrestore",
+   "vgchange",
+   "vgck",
+   "vgconvert",
+   "vgcreate",
+   "vgdisplay",
+   "vgexport",
+   "vgextend",
+   "vgimport",
+   "vgimportclone",
+   "vgmerge",
+   "vgmknodes",
+   "vgreduce",
+   "vgremove",
+   "vgrename",
+   "vgs",
+   "vgscan",
+   "vgsplit"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "macchanger",
+  "what": "Utility for manipulating the MAC address of network interfaces.",
+  "upstream": "https://github.com/alobbs/macchanger",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "macchanger",
+  "debian_guess": "macchanger",
+  "category": "Anonymous, Miscellaneous",
+  "commands": [
+   "macchanger"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-anonymous, backbox-miscellaneous"
+ },
+ {
+  "name": "macchanger-gtk",
+  "what": "A GTK+ interface for GNU/MACchanger.",
+  "upstream": "http://www.mogaal.com/macchanger-gtk",
+  "licence": "unknown",
+  "native_pkg": "macchanger-gtk",
+  "debian_guess": "macchanger-gtk",
+  "category": "Miscellaneous",
+  "commands": [
+   "macchanger-gtk"
+  ],
+  "current": false,
+  "last_release": "BackBox 5",
+  "source": "meta-package backbox-miscellaneous"
+ },
+ {
+  "name": "magictree",
+  "what": "Penetration tester productivity tool.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "magictree",
+  "debian_guess": "magictree",
+  "category": "Documentation Reporting",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "meta-package backbox-documentation-reporting"
+ },
+ {
+  "name": "maskprocessor",
+  "what": "High-performance word generator with a per-position configurable charset.",
+  "upstream": "https://github.com/hashcat/maskprocessor",
+  "licence": "MIT",
+  "native_pkg": "maskprocessor",
+  "debian_guess": "maskprocessor",
+  "category": "Privilege Escalation",
+  "commands": [
+   "mp32",
+   "mp64"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "masscan",
+  "what": "TCP port scanner.",
+  "upstream": "https://github.com/robertdavidgraham/masscan",
+  "licence": "AGPL-3.0-only",
+  "native_pkg": "masscan",
+  "debian_guess": "masscan",
+  "category": "Information Gathering",
+  "commands": [
+   "masscan"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "mat",
+  "what": "Removes metadata from files.",
+  "upstream": "https://0xacab.org/jvoisin/mat2",
+  "licence": "LGPL-3.0-or-later",
+  "native_pkg": "mat",
+  "debian_guess": "mat2",
+  "category": "",
+  "commands": [
+   "mat",
+   "mat-gui"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "mdk3",
+  "what": "Wireless attack tool for IEEE 802.11 networks.",
+  "upstream": "https://github.com/aircrack-ng/mdk3",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "mdk3",
+  "debian_guess": "mdk3",
+  "category": "",
+  "commands": [
+   "mdk3"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "mdk4",
+  "what": "Wireless attack tool for IEEE 802.11 networks.",
+  "upstream": "https://github.com/aircrack-ng/mdk4",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "mdk4",
+  "debian_guess": "mdk4",
+  "category": "Wireless Analysis",
+  "commands": [
+   "mdk4"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "medusa",
+  "what": "Fast, parallel, modular, login brute-forcer for network services.",
+  "upstream": "http://foofus.net/?page_id=51",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "medusa",
+  "debian_guess": "medusa",
+  "category": "Privilege Escalation",
+  "commands": [
+   "medusa"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "metasploit-framework",
+  "what": "Metasploit Framework.",
+  "upstream": "https://github.com/rapid7/metasploit-framework",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "metasploit-framework",
+  "debian_guess": "metasploit-framework",
+  "category": "Exploitation",
+  "commands": [
+   "msfconsole"
+  ],
+  "current": false,
+  "last_release": "BackBox 9",
+  "source": "meta-package backbox-exploitation; still has a BackBox 10 menu entry"
+ },
+ {
+  "name": "mitmproxy",
+  "what": "SSL-capable man-in-the-middle HTTP proxy.",
+  "upstream": "https://mitmproxy.org",
+  "licence": "MIT",
+  "native_pkg": "mitmproxy",
+  "debian_guess": "mitmproxy",
+  "category": "Privilege Escalation",
+  "commands": [
+   "mitmdump",
+   "mitmproxy",
+   "mitmweb"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "msf",
+  "what": "Metasploit Framework.",
+  "upstream": "https://github.com/rapid7/metasploit-framework",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "msf",
+  "debian_guess": "metasploit-framework",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "nasm",
+  "what": "General-purpose x86 assembler.",
+  "upstream": "https://www.nasm.us/",
+  "licence": "BSD-2-Clause",
+  "native_pkg": "nasm",
+  "debian_guess": "nasm",
+  "category": "Reverse Engineering",
+  "commands": [
+   "nasm",
+   "ndisasm"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "nbtscan",
+  "what": "Scan networks searching for NetBIOS information.",
+  "upstream": "https://github.com/resurrecting-open-source-projects/nbtscan",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "nbtscan",
+  "debian_guess": "nbtscan",
+  "category": "Information Gathering",
+  "commands": [
+   "nbtscan"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "ncat",
+  "what": "NMAP netcat reimplementation.",
+  "upstream": "https://nmap.org/",
+  "licence": "LicenseRef-Nmap",
+  "native_pkg": "ncat",
+  "debian_guess": "ncat",
+  "category": "Maintaining Access",
+  "commands": [
+   "ncat"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-maintaining-access"
+ },
+ {
+  "name": "ndiff",
+  "what": "The Network Mapper - result compare utility.",
+  "upstream": "https://nmap.org/",
+  "licence": "LicenseRef-Nmap",
+  "native_pkg": "ndiff",
+  "debian_guess": "ndiff",
+  "category": "Miscellaneous",
+  "commands": [
+   "ndiff"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-miscellaneous"
+ },
+ {
+  "name": "nessus",
+  "what": "Nessus vulnerability scanner (commercial, not packaged by BackBox).",
+  "upstream": "https://www.tenable.com/products/nessus",
+  "licence": "LicenseRef-proprietary",
+  "native_pkg": "",
+  "debian_guess": "",
+  "category": "Network Assessment",
+  "commands": [],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "BackBox 10 menu entry only (backbox-menu), no package"
+ },
+ {
+  "name": "netcmd",
+  "what": "Easy to use arp spoofing tool.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "netcmd",
+  "debian_guess": "netcmd",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "ngrep",
+  "what": "Grep for network traffic.",
+  "upstream": "https://github.com/jpr5/ngrep",
+  "licence": "BSD-4-Clause",
+  "native_pkg": "ngrep",
+  "debian_guess": "ngrep",
+  "category": "Privilege Escalation",
+  "commands": [
+   "ngrep"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "nikto",
+  "what": "Web server security scanner.",
+  "upstream": "http://cirt.net/nikto2",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "nikto",
+  "debian_guess": "nikto",
+  "category": "Vulnerability Assessment",
+  "commands": [
+   "nikto"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-vulnerability-assessment"
+ },
+ {
+  "name": "nmap",
+  "what": "The Network Mapper.",
+  "upstream": "https://nmap.org/",
+  "licence": "LicenseRef-Nmap",
+  "native_pkg": "nmap",
+  "debian_guess": "nmap",
+  "category": "Information Gathering",
+  "commands": [
+   "nmap",
+   "nping"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "ntfs-3g",
+  "what": "Read/write NTFS driver for FUSE.",
+  "upstream": "https://github.com/tuxera/ntfs-3g/wiki",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "ntfs-3g",
+  "debian_guess": "ntfs-3g",
+  "category": "",
+  "commands": [
+   "lowntfs-3g",
+   "mkfs.ntfs",
+   "mkntfs",
+   "mount.lowntfs-3g",
+   "mount.ntfs",
+   "mount.ntfs-3g",
+   "ntfs-3g",
+   "ntfs-3g.probe",
+   "ntfscat",
+   "ntfsclone",
+   "ntfscluster",
+   "ntfscmp",
+   "ntfscp",
+   "ntfsdecrypt",
+   "ntfsfallocate",
+   "ntfsfix",
+   "ntfsinfo",
+   "ntfslabel",
+   "ntfsls",
+   "ntfsmove",
+   "ntfsrecover",
+   "ntfsresize",
+   "ntfssecaudit",
+   "ntfstruncate",
+   "ntfsundelete",
+   "ntfsusermap",
+   "ntfswipe"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "obexftp",
+  "what": "File transfer utility for devices that use the OBEX protocol.",
+  "upstream": "https://sourceforge.net/projects/openobex/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "obexftp",
+  "debian_guess": "obexftp",
+  "category": "Wireless Analysis",
+  "commands": [
+   "obexftp",
+   "obexftpd",
+   "obexget",
+   "obexls",
+   "obexput",
+   "obexrm"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "openvas",
+  "what": "Remote network security auditor - transitional package.",
+  "upstream": "https://www.greenbone.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "openvas",
+  "debian_guess": "gvm",
+  "category": "",
+  "commands": [
+   "openvas-check-setup",
+   "openvas-feed-update",
+   "openvas-setup",
+   "openvas-start",
+   "openvas-stop"
+  ],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "openvas-administrator",
+  "what": "Administrator Module of OpenVAS.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "openvas-administrator",
+  "debian_guess": "gvmd",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "openvas-check-setup",
+  "what": "Script for checking completeness and readiness of OpenVAS.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "openvas-check-setup",
+  "debian_guess": "gvm",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "openvas-cli",
+  "what": "Command Line Tools for OpenVAS.",
+  "upstream": "http://www.openvas.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "openvas-cli",
+  "debian_guess": "gvm-tools",
+  "category": "",
+  "commands": [
+   "check_omp",
+   "omp",
+   "omp-dialog"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "openvas-gsa",
+  "what": "Remote network security auditor - web interface.",
+  "upstream": "https://wald.intevation.org/scm/viewvc.php/branches/?root=openvas",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "openvas-gsa",
+  "debian_guess": "gsad",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "openvas-manager",
+  "what": "Manager Module of OpenVAS.",
+  "upstream": "http://www.openvas.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "openvas-manager",
+  "debian_guess": "gvmd",
+  "category": "",
+  "commands": [
+   "database-statistics-sqlite",
+   "greenbone-certdata-sync",
+   "greenbone-scapdata-sync",
+   "openvas-migrate-to-postgres",
+   "openvas-portnames-update",
+   "openvasmd",
+   "openvasmd-sqlite"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "openvas-scanner",
+  "what": "Remote network security auditor - scanner.",
+  "upstream": "https://www.greenbone.net/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "openvas-scanner",
+  "debian_guess": "openvas-scanner",
+  "category": "",
+  "commands": [
+   "openvas",
+   "openvas-nasl",
+   "openvas-nasl-lint"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "ophcrack",
+  "what": "Microsoft Windows password cracker using rainbow tables (gui).",
+  "upstream": "https://ophcrack.sourceforge.net/",
+  "licence": "GPL-2.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "ophcrack",
+  "debian_guess": "ophcrack",
+  "category": "Privilege Escalation",
+  "commands": [
+   "ophcrack"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "ophcrack-cli",
+  "what": "Microsoft Windows password cracker using rainbow tables (cmdline).",
+  "upstream": "https://ophcrack.sourceforge.net/",
+  "licence": "GPL-2.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "ophcrack-cli",
+  "debian_guess": "ophcrack-cli",
+  "category": "Privilege Escalation",
+  "commands": [
+   "ophcrack-cli"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "p0f",
+  "what": "Passive OS fingerprinting tool.",
+  "upstream": "https://lcamtuf.coredump.cx/p0f3/",
+  "licence": "LGPL-2.1-only",
+  "native_pkg": "p0f",
+  "debian_guess": "p0f",
+  "category": "Information Gathering",
+  "commands": [
+   "p0f"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "pack",
+  "what": "Password analysis tools.",
+  "upstream": "https://github.com/Hydraze/pack",
+  "licence": "LicenseRef-PACK",
+  "native_pkg": "pack",
+  "debian_guess": "pack",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "pasco",
+  "what": "Internet Explorer cache forensic analysis tool.",
+  "upstream": "https://sf.net/projects/odessa",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "pasco",
+  "debian_guess": "pasco",
+  "category": "Forensics Analysis",
+  "commands": [
+   "pasco"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "patator",
+  "what": "Multi-purpose brute-forcer.",
+  "upstream": "https://github.com/lanjelot/patator",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "patator",
+  "debian_guess": "patator",
+  "category": "Privilege Escalation",
+  "commands": [
+   "patator"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "pdf-parser",
+  "what": "PDF Parser Tool.",
+  "upstream": "https://blog.didierstevens.com/programs/pdf-tools/",
+  "licence": "LicenseRef-public-domain",
+  "native_pkg": "pdf-parser",
+  "debian_guess": "pdf-parser",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "pdfcrack",
+  "what": "PDF files password cracker.",
+  "upstream": "http://pdfcrack.sf.net",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "pdfcrack",
+  "debian_guess": "pdfcrack",
+  "category": "Privilege Escalation",
+  "commands": [
+   "pdfcrack"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "pdfid",
+  "what": "Tool to test a PDF file.",
+  "upstream": "http://blog.didierstevens.com/programs/pdf-tools/",
+  "licence": "LicenseRef-public-domain",
+  "native_pkg": "pdfid",
+  "debian_guess": "pdfid",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "phishing-frenzy",
+  "what": "Email phishing campaigns manager.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "phishing-frenzy",
+  "debian_guess": "phishing-frenzy",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "pixiewps",
+  "what": "Offline WPS bruteforce tool.",
+  "upstream": "https://github.com/wiire/pixiewps",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "pixiewps",
+  "debian_guess": "pixiewps",
+  "category": "Wireless Analysis",
+  "commands": [
+   "pixiewps"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "plecost",
+  "what": "Wordpress fingerprinting tool.",
+  "upstream": "https://github.com/iniqua/plecost",
+  "licence": "BSD-3-Clause OR GPL-2.0-only",
+  "native_pkg": "plecost",
+  "debian_guess": "plecost",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 1",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "polipo",
+  "what": "Lightweight, caching web proxy.",
+  "upstream": "http://www.pps.jussieu.fr/~jch/software/polipo/",
+  "licence": "unknown",
+  "native_pkg": "polipo",
+  "debian_guess": "polipo",
+  "category": "",
+  "commands": [
+   "polipo"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "proxychains",
+  "what": "Proxy chains - redirect connections through proxy servers.",
+  "upstream": "http://proxychains.sourceforge.net",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "proxychains",
+  "debian_guess": "proxychains4",
+  "category": "Miscellaneous",
+  "commands": [
+   "proxychains3"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-miscellaneous"
+ },
+ {
+  "name": "psmisc",
+  "what": "Utilities that use the proc file system.",
+  "upstream": "http://psmisc.sf.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "psmisc",
+  "debian_guess": "psmisc",
+  "category": "Anonymous",
+  "commands": [
+   "fuser",
+   "killall",
+   "peekfd",
+   "prtstat",
+   "pslog",
+   "pstree",
+   "pstree.x11"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-anonymous"
+ },
+ {
+  "name": "ptunnel",
+  "what": "Tunnel TCP connections over ICMP packets.",
+  "upstream": "http://www.mit.edu/afs.new/sipb/user/golem/tmp/ptunnel-0.61.orig/web/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "ptunnel",
+  "debian_guess": "ptunnel",
+  "category": "Maintaining Access",
+  "commands": [
+   "ptunnel"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-maintaining-access"
+ },
+ {
+  "name": "pycryptocat",
+  "what": "CryptoCat standalone client.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "pycryptocat",
+  "debian_guess": "pycryptocat",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "pyew",
+  "what": "Python tool like radare or *iew for malware analysis.",
+  "upstream": "https://github.com/joxeankoret/pyew",
+  "licence": "unknown",
+  "native_pkg": "pyew",
+  "debian_guess": "pyew",
+  "category": "Malware Analysis",
+  "commands": [
+   "pyew"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-malware-analysis"
+ },
+ {
+  "name": "pynject",
+  "what": "An automatic MySQL injector and data dumper tool.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "pynject",
+  "debian_guess": "pynject",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 1",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "pyrit",
+  "what": "GPGPU-driven WPA/WPA2-PSK key cracker.",
+  "upstream": "http://code.google.com/p/pyrit/",
+  "licence": "GPL-3.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "pyrit",
+  "debian_guess": "pyrit",
+  "category": "",
+  "commands": [
+   "pyrit"
+  ],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "python-scapy",
+  "what": "Packet generator/sniffer and network scanner/discovery.",
+  "upstream": "http://www.secdev.org/projects/scapy/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "python-scapy",
+  "debian_guess": "python3-scapy",
+  "category": "Privilege Escalation",
+  "commands": [
+   "scapy"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "python3-scapy",
+  "what": "Packet generator/sniffer and network scanner/discovery (Python 3).",
+  "upstream": "https://scapy.net/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "python3-scapy",
+  "debian_guess": "python3-scapy",
+  "category": "Miscellaneous, Privilege Escalation",
+  "commands": [
+   "scapy",
+   "scapy3"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-miscellaneous, backbox-privilege-escalation"
+ },
+ {
+  "name": "radare2",
+  "what": "Free and advanced command line hexadecimal editor.",
+  "upstream": "https://www.radare.org",
+  "licence": "LGPL-3.0-only",
+  "native_pkg": "radare2",
+  "debian_guess": "radare2",
+  "category": "Reverse Engineering",
+  "commands": [
+   "r2",
+   "r2agent",
+   "r2pm",
+   "r2r",
+   "r2sdb",
+   "rabin2",
+   "radare2",
+   "radiff2",
+   "rafind2",
+   "rafs2",
+   "ragg2",
+   "rahash2",
+   "rapatch2",
+   "rarun2",
+   "rasign2",
+   "rasm2",
+   "ravc2",
+   "rax2"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "reaver",
+  "what": "Brute force attack tool against Wi-Fi Protected Setup PIN number.",
+  "upstream": "https://github.com/t6x/reaver-wps-fork-t6x",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "reaver",
+  "debian_guess": "reaver",
+  "category": "Wireless Analysis",
+  "commands": [
+   "reaver",
+   "wash"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "recon-ng",
+  "what": "Web Reconnaissance framework written in Python.",
+  "upstream": "https://github.com/lanmaster53/recon-ng",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "recon-ng",
+  "debian_guess": "recon-ng",
+  "category": "",
+  "commands": [
+   "recon-cli",
+   "recon-ng",
+   "recon-web"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "redfang",
+  "what": "Non discoveredable bluetooth devices scanner.",
+  "upstream": "https://dl.packetstormsecurity.net/wireless/redfang.2.5.tar.gz",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "redfang",
+  "debian_guess": "redfang",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "responder",
+  "what": "NBT-NS/LLMNR Responder.",
+  "upstream": "https://github.com/lgandx/Responder",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "responder",
+  "debian_guess": "responder",
+  "category": "",
+  "commands": [
+   "Responder.py"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop; still has a BackBox 10 menu entry"
+ },
+ {
+  "name": "rfcomm-shell",
+  "what": "RFCOMM socket shell.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "rfcomm-shell",
+  "debian_guess": "rfcomm-shell",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "rifiuti2",
+  "what": "Replacement for rifiuti, a MS Windows recycle bin analysis tool.",
+  "upstream": "https://abelcheung.github.io/rifiuti2",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "rifiuti2",
+  "debian_guess": "rifiuti2",
+  "category": "Forensics Analysis",
+  "commands": [
+   "rifiuti-vista",
+   "rifiuti2"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "rips",
+  "what": "Static source code analyser in PHP scripts.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "rips",
+  "debian_guess": "rips",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "samdump2",
+  "what": "Dump Windows 2k/NT/XP password hashes.",
+  "upstream": "https://ophcrack.sourceforge.net/",
+  "licence": "GPL-2.0-only WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "samdump2",
+  "debian_guess": "samdump2",
+  "category": "Privilege Escalation",
+  "commands": [
+   "samdump2"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "scalpel",
+  "what": "Fast filesystem-independent file recovery.",
+  "upstream": "https://github.com/nolaforensix/scalpel-1.60",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "scalpel",
+  "debian_guess": "scalpel",
+  "category": "Forensics Analysis",
+  "commands": [
+   "scalpel"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "screen",
+  "what": "Terminal multiplexer with VT100/ANSI terminal emulation.",
+  "upstream": "https://savannah.gnu.org/projects/screen",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "screen",
+  "debian_guess": "screen",
+  "category": "",
+  "commands": [
+   "screen"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-server"
+ },
+ {
+  "name": "seclists",
+  "what": "Collection of multiple types of security lists.",
+  "upstream": "https://github.com/danielmiessler/SecLists",
+  "licence": "MIT",
+  "native_pkg": "seclists",
+  "debian_guess": "seclists",
+  "category": "Tools",
+  "commands": [],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-tools"
+ },
+ {
+  "name": "secure-delete",
+  "what": "Tools to wipe files, free disk space, swap and memory.",
+  "upstream": "https://www.thc.org",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "secure-delete",
+  "debian_guess": "secure-delete",
+  "category": "Forensics Analysis",
+  "commands": [
+   "sdmem",
+   "sfill",
+   "srm",
+   "sswap"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "set",
+  "what": "The Social-Engineer Toolkit.",
+  "upstream": "https://github.com/trustedsec/social-engineer-toolkit",
+  "licence": "LicenseRef-SET-BSD-like",
+  "native_pkg": "set",
+  "debian_guess": "set",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "setoolkit",
+  "what": "Social-Engineer Toolkit.",
+  "upstream": "https://github.com/trustedsec/social-engineer-toolkit",
+  "licence": "LicenseRef-SET-BSD-like",
+  "native_pkg": "setoolkit",
+  "debian_guess": "set",
+  "category": "Social Engineering",
+  "commands": [
+   "setoolkit"
+  ],
+  "current": false,
+  "last_release": "BackBox 7",
+  "source": "meta-package backbox-social-engineering; still has a BackBox 10 menu entry"
+ },
+ {
+  "name": "shellter",
+  "what": "Dynamic shellcode injection tool and dynamic PE infector.",
+  "upstream": "https://www.shellterproject.com/",
+  "licence": "LicenseRef-Shellter-proprietary",
+  "native_pkg": "shellter",
+  "debian_guess": "shellter",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "siege",
+  "what": "HTTP regression testing and benchmarking utility.",
+  "upstream": "https://www.joedog.org/JoeDog/Siege",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "siege",
+  "debian_guess": "siege",
+  "category": "Stress Testing",
+  "commands": [
+   "bombardment",
+   "siege",
+   "siege.config",
+   "siege2csv"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-stress-testing"
+ },
+ {
+  "name": "sipcrack",
+  "what": "SIP login dumper/cracker.",
+  "upstream": "http://www.remote-exploit.org/codes_sipcrack.html",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "sipcrack",
+  "debian_guess": "sipcrack",
+  "category": "VoIP Analysis",
+  "commands": [
+   "sipcrack",
+   "sipdump"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-voip-analysis"
+ },
+ {
+  "name": "sipsak",
+  "what": "SIP Swiss army knife.",
+  "upstream": "https://github.com/nils-ohlmeier/sipsak",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "sipsak",
+  "debian_guess": "sipsak",
+  "category": "VoIP Analysis",
+  "commands": [
+   "sipsak"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-voip-analysis"
+ },
+ {
+  "name": "sipvicious",
+  "what": "Tools to audit SIP based VoIP systems.",
+  "upstream": "https://github.com/EnableSecurity/sipvicious",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "sipvicious",
+  "debian_guess": "sipvicious",
+  "category": "VoIP Analysis",
+  "commands": [
+   "svcrack",
+   "svcrash",
+   "svmap",
+   "svreport",
+   "svwar"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-voip-analysis"
+ },
+ {
+  "name": "skipfish",
+  "what": "Fully automated, active web application security reconnaissance tool.",
+  "upstream": "http://code.google.com/p/skipfish/",
+  "licence": "Apache-2.0",
+  "native_pkg": "skipfish",
+  "debian_guess": "skipfish",
+  "category": "Vulnerability Assessment",
+  "commands": [
+   "skipfish"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-vulnerability-assessment"
+ },
+ {
+  "name": "sleuthkit",
+  "what": "Tools for forensics analysis on volume and filesystem data.",
+  "upstream": "http://www.sleuthkit.org/sleuthkit",
+  "licence": "CPL-1.0",
+  "native_pkg": "sleuthkit",
+  "debian_guess": "sleuthkit",
+  "category": "",
+  "commands": [
+   "blkcalc",
+   "blkcat",
+   "blkls",
+   "blkstat",
+   "fcat",
+   "ffind",
+   "fiwalk",
+   "fls",
+   "fsstat",
+   "hfind",
+   "icat",
+   "ifind",
+   "ils",
+   "img_cat",
+   "img_stat",
+   "istat",
+   "jcat",
+   "jls",
+   "jpeg_extract",
+   "mactime",
+   "mmcat",
+   "mmls",
+   "mmstat",
+   "pstat",
+   "sigfind",
+   "sorter",
+   "srch_strings",
+   "tsk_comparedir",
+   "tsk_gettimes",
+   "tsk_imageinfo",
+   "tsk_loaddb",
+   "tsk_recover",
+   "usnjls"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "slowhttptest",
+  "what": "Application layer Denial of Service attacks simulation tool.",
+  "upstream": "https://github.com/shekyan/slowhttptest",
+  "licence": "Apache-2.0",
+  "native_pkg": "slowhttptest",
+  "debian_guess": "slowhttptest",
+  "category": "Stress Testing",
+  "commands": [
+   "slowhttptest"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-stress-testing"
+ },
+ {
+  "name": "smbclient",
+  "what": "Command-line SMB/CIFS clients for Unix.",
+  "upstream": "https://www.samba.org",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "smbclient",
+  "debian_guess": "smbclient",
+  "category": "Information Gathering",
+  "commands": [
+   "cifsdd",
+   "mdsearch",
+   "rpcclient",
+   "smbcacls",
+   "smbclient",
+   "smbcquotas",
+   "smbget",
+   "smbspool",
+   "smbtar",
+   "smbtree"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "socat",
+  "what": "Multipurpose relay for bidirectional data transfer.",
+  "upstream": "http://www.dest-unreach.org/socat/",
+  "licence": "GPL-2.0-only WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "socat",
+  "debian_guess": "socat",
+  "category": "",
+  "commands": [
+   "filan",
+   "procan",
+   "socat",
+   "socat-broker.sh",
+   "socat-chain.sh",
+   "socat-mux.sh",
+   "socat1"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "spooftooph",
+  "what": "Automate spoofing or cloning tool of bluetooth device.",
+  "upstream": "https://sourceforge.net/projects/spooftooph/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "spooftooph",
+  "debian_guess": "spooftooph",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "sqlibf",
+  "what": "Tool for automatizing the work of detecting and exploiting SQL Injection vulnerabilities.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "sqlibf",
+  "debian_guess": "sqlibf",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 1",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "sqlmap",
+  "what": "Automatic SQL injection tool.",
+  "upstream": "https://sqlmap.org/",
+  "licence": "LicenseRef-sqlmap-GPL-2.0-with-extra-terms",
+  "native_pkg": "sqlmap",
+  "debian_guess": "sqlmap",
+  "category": "Exploitation",
+  "commands": [
+   "sqlmap",
+   "sqlmapapi"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-exploitation"
+ },
+ {
+  "name": "sqlninja",
+  "what": "SQL Server injection & takeover tool.",
+  "upstream": "http://sqlninja.sourceforge.net/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "sqlninja",
+  "debian_guess": "sqlninja",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "sshfs",
+  "what": "Filesystem client based on SSH File Transfer Protocol.",
+  "upstream": "https://github.com/libfuse/sshfs",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "sshfs",
+  "debian_guess": "sshfs",
+  "category": "",
+  "commands": [
+   "mount.fuse.sshfs",
+   "mount.sshfs",
+   "sshfs"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "sslscan",
+  "what": "Tests SSL/TLS enabled services to discover supported cipher suites.",
+  "upstream": "https://github.com/rbsec/sslscan",
+  "licence": "GPL-3.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "sslscan",
+  "debian_guess": "sslscan",
+  "category": "Information Gathering",
+  "commands": [
+   "sslscan"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "sslsniff",
+  "what": "SSL/TLS man-in-the-middle attack tool.",
+  "upstream": "https://github.com/moxie0/sslsniff",
+  "licence": "GPL-3.0-or-later WITH LicenseRef-OpenSSL-exception",
+  "native_pkg": "sslsniff",
+  "debian_guess": "sslsniff",
+  "category": "Privilege Escalation",
+  "commands": [
+   "sslsniff"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "sslstrip",
+  "what": "SSL/TLS man-in-the-middle attack tool.",
+  "upstream": "http://www.thoughtcrime.org/software/sslstrip/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "sslstrip",
+  "debian_guess": "sslstrip",
+  "category": "Privilege Escalation",
+  "commands": [
+   "sslstrip"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "sslyze",
+  "what": "Ssl scanner.",
+  "upstream": "https://github.com/nabla-c0d3/sslyze",
+  "licence": "AGPL-3.0-only",
+  "native_pkg": "sslyze",
+  "debian_guess": "sslyze",
+  "category": "",
+  "commands": [
+   "sslyze"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server; still has a BackBox 10 menu entry"
+ },
+ {
+  "name": "statsprocessor",
+  "what": "Word generator based on per-position Markov chains.",
+  "upstream": "https://github.com/hashcat/statsprocessor",
+  "licence": "MIT",
+  "native_pkg": "statsprocessor",
+  "debian_guess": "statsprocessor",
+  "category": "Privilege Escalation",
+  "commands": [
+   "sp32",
+   "sp64"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "steghide",
+  "what": "Steganography hiding tool.",
+  "upstream": "http://steghide.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "steghide",
+  "debian_guess": "steghide",
+  "category": "Forensics Analysis",
+  "commands": [
+   "steghide"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "tcpdump",
+  "what": "Command-line network traffic analyzer.",
+  "upstream": "https://www.tcpdump.org/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "tcpdump",
+  "debian_guess": "tcpdump",
+  "category": "Privilege Escalation",
+  "commands": [
+   "tcpdump"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "tcpjunk",
+  "what": "General protocols testing and hacking utility.",
+  "upstream": "",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "tcpjunk",
+  "debian_guess": "tcpjunk",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "tcptraceroute",
+  "what": "Traceroute implementation using TCP packets.",
+  "upstream": "https://github.com/mct/tcptraceroute",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "tcptraceroute",
+  "debian_guess": "tcptraceroute",
+  "category": "Information Gathering",
+  "commands": [
+   "tcptraceroute.mt"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "testdisk",
+  "what": "Partition scanner and disk recovery tool, and PhotoRec file recovery tool.",
+  "upstream": "https://www.cgsecurity.org/wiki/TestDisk",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "testdisk",
+  "debian_guess": "testdisk",
+  "category": "Forensics Analysis",
+  "commands": [
+   "fidentify",
+   "photorec",
+   "testdisk"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "thc-ipv6",
+  "what": "The Hacker Choice's IPv6 Attack Toolkit.",
+  "upstream": "http://www.thc.org/thc-ipv6/",
+  "licence": "AGPL-3.0-only",
+  "native_pkg": "thc-ipv6",
+  "debian_guess": "thc-ipv6",
+  "category": "Miscellaneous",
+  "commands": [
+   "atk6-address6",
+   "atk6-alive6",
+   "atk6-connect6",
+   "atk6-connsplit6",
+   "atk6-covert_send6",
+   "atk6-covert_send6d",
+   "atk6-denial6",
+   "atk6-detect-new-ip6",
+   "atk6-detect_sniffer6",
+   "atk6-dnsdict6",
+   "atk6-dnsrevenum6",
+   "atk6-dnssecwalk",
+   "atk6-dos-new-ip6",
+   "atk6-dump_dhcp6",
+   "atk6-dump_router6",
+   "atk6-exploit6",
+   "atk6-extract_hosts6",
+   "atk6-extract_networks6",
+   "atk6-fake_advertise6",
+   "atk6-fake_dhcps6",
+   "atk6-fake_dns6d",
+   "atk6-fake_dnsupdate6",
+   "atk6-fake_mipv6",
+   "atk6-fake_mld26",
+   "atk6-fake_mld6",
+   "atk6-fake_mldrouter6",
+   "atk6-fake_pim6",
+   "atk6-fake_router26",
+   "atk6-fake_router6",
+   "atk6-fake_solicitate6",
+   "atk6-firewall6",
+   "atk6-flood_advertise6",
+   "atk6-flood_dhcpc6",
+   "atk6-flood_mld26",
+   "atk6-flood_mld6",
+   "atk6-flood_mldrouter6",
+   "atk6-flood_redir6",
+   "atk6-flood_router26",
+   "atk6-flood_router6",
+   "atk6-flood_rs6",
+   "atk6-flood_solicitate6",
+   "atk6-flood_unreach6",
+   "atk6-four2six",
+   "atk6-fragmentation6",
+   "atk6-fragrouter6",
+   "atk6-fuzz_dhcpc6",
+   "atk6-fuzz_dhcps6",
+   "atk6-fuzz_ip6",
+   "atk6-implementation6",
+   "atk6-implementation6d",
+   "atk6-inject_alive6",
+   "atk6-inverse_lookup6",
+   "atk6-kill_router6",
+   "atk6-ndpexhaust26",
+   "atk6-ndpexhaust6",
+   "atk6-node_query6",
+   "atk6-parasite6",
+   "atk6-passive_discovery6",
+   "atk6-randicmp6",
+   "atk6-redir6",
+   "atk6-redirsniff6",
+   "atk6-rsmurf6",
+   "atk6-sendpees6",
+   "atk6-sendpeesmp6",
+   "atk6-smurf6",
+   "atk6-thcping6",
+   "atk6-thcsyn6",
+   "atk6-toobig6",
+   "atk6-toobigsniff6",
+   "atk6-trace6"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-miscellaneous"
+ },
+ {
+  "name": "thc-ssl-dos",
+  "what": "Tool to verify the performance of SSL.",
+  "upstream": "http://www.thc.org/thc-ssl-dos/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "thc-ssl-dos",
+  "debian_guess": "thc-ssl-dos",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "theharvester",
+  "what": "Information gathering tool.",
+  "upstream": "https://github.com/laramies/theHarvester",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "theharvester",
+  "debian_guess": "theharvester",
+  "category": "Information Gathering",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 5",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "tinyhoneypot",
+  "what": "Small honeypot to trap attackers.",
+  "upstream": "http://www.alpinista.org/thp/",
+  "licence": "unknown",
+  "native_pkg": "tinyhoneypot",
+  "debian_guess": "tinyhoneypot",
+  "category": "Social Engineering",
+  "commands": [
+   "thpot"
+  ],
+  "current": false,
+  "last_release": "BackBox 8",
+  "source": "meta-package backbox-social-engineering"
+ },
+ {
+  "name": "topera",
+  "what": "IPv6 analysis tool.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "topera",
+  "debian_guess": "topera",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "tor",
+  "what": "Anonymizing overlay network for TCP.",
+  "upstream": "https://www.torproject.org/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "tor",
+  "debian_guess": "tor",
+  "category": "Anonymous",
+  "commands": [
+   "tor",
+   "tor-gencert",
+   "tor-instance-create",
+   "tor-print-ed-signing-cert",
+   "tor-resolve",
+   "torify"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-anonymous"
+ },
+ {
+  "name": "torchat",
+  "what": "Decentralized instant messenger built on top of the Tor Network.",
+  "upstream": "https://github.com/prof7bit/TorChat",
+  "licence": "unknown",
+  "native_pkg": "torchat",
+  "debian_guess": "torchat",
+  "category": "",
+  "commands": [
+   "torchat"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "truecrack",
+  "what": "Password cracking for truecrypt volume files.",
+  "upstream": "https://github.com/lvaccaro/truecrack",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "truecrack",
+  "debian_guess": "truecrack",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop, backbox-server"
+ },
+ {
+  "name": "truecrypt",
+  "what": "Free open-source disk encryption software.",
+  "upstream": "",
+  "licence": "LicenseRef-TrueCrypt-3.0",
+  "native_pkg": "truecrypt",
+  "debian_guess": "truecrypt",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "tshark",
+  "what": "Network traffic analyzer - console version.",
+  "upstream": "https://www.wireshark.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "tshark",
+  "debian_guess": "tshark",
+  "category": "Privilege Escalation",
+  "commands": [
+   "tshark"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "ussp-push",
+  "what": "Client for OBEX PUSH.",
+  "upstream": "http://www.xmailserver.org/ussp-push.html",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "ussp-push",
+  "debian_guess": "ussp-push",
+  "category": "Wireless Analysis",
+  "commands": [
+   "ussp-push"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "vidalia",
+  "what": "Controller GUI for Tor.",
+  "upstream": "https://www.torproject.org/projects/vidalia",
+  "licence": "unknown",
+  "native_pkg": "vidalia",
+  "debian_guess": "vidalia",
+  "category": "",
+  "commands": [
+   "vidalia"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "vinetto",
+  "what": "Forensics tool to examine Thumbs.db files.",
+  "upstream": "https://github.com/AtesComp/Vinetto",
+  "licence": "GPL-3.0-only",
+  "native_pkg": "vinetto",
+  "debian_guess": "vinetto",
+  "category": "Forensics Analysis",
+  "commands": [
+   "vinetto"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "volatility",
+  "what": "Advanced memory forensics framework.",
+  "upstream": "https://github.com/volatilityfoundation/volatility",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "volatility",
+  "debian_guess": "volatility3",
+  "category": "Malware Analysis",
+  "commands": [
+   "volatility"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-malware-analysis"
+ },
+ {
+  "name": "w3af",
+  "what": "Framework to find and exploit web application vulnerabilities.",
+  "upstream": "http://w3af.sourceforge.net/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "w3af",
+  "debian_guess": "w3af",
+  "category": "Exploitation",
+  "commands": [
+   "w3af_gui"
+  ],
+  "current": false,
+  "last_release": "BackBox 5",
+  "source": "meta-package backbox-exploitation"
+ },
+ {
+  "name": "w3af-console",
+  "what": "Framework to find and exploit web application vulnerabilities (CLI only).",
+  "upstream": "http://w3af.sourceforge.net/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "w3af-console",
+  "debian_guess": "w3af-console",
+  "category": "",
+  "commands": [
+   "w3af",
+   "w3af_console"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-server"
+ },
+ {
+  "name": "wapiti",
+  "what": "Web application vulnerability scanner.",
+  "upstream": "https://wapiti.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "wapiti",
+  "debian_guess": "wapiti",
+  "category": "Vulnerability Assessment",
+  "commands": [
+   "wapiti",
+   "wapiti-getcookie"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-vulnerability-assessment"
+ },
+ {
+  "name": "websploit",
+  "what": "Web exploitation framework.",
+  "upstream": "https://sourceforge.net/projects/websploit/",
+  "licence": "MIT",
+  "native_pkg": "websploit",
+  "debian_guess": "websploit",
+  "category": "",
+  "commands": [
+   "websploit"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "weevely",
+  "what": "Stealth tiny web shell.",
+  "upstream": "https://github.com/epinna/weevely3/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "weevely",
+  "debian_guess": "weevely",
+  "category": "Maintaining Access",
+  "commands": [
+   "weevely"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-maintaining-access"
+ },
+ {
+  "name": "wepcrackgui",
+  "what": "This is a new GUI for aircrack-ng.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "wepcrackgui",
+  "debian_guess": "wepcrackgui",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "wfuzz",
+  "what": "Web application bruteforcer.",
+  "upstream": "http://www.edge-security.com/wfuzz.php",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "wfuzz",
+  "debian_guess": "wfuzz",
+  "category": "Information Gathering",
+  "commands": [
+   "wfuzz"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "whatweb",
+  "what": "Next generation web scanner.",
+  "upstream": "https://www.morningstarsecurity.com/research/whatweb",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "whatweb",
+  "debian_guess": "whatweb",
+  "category": "Information Gathering",
+  "commands": [
+   "whatweb"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "wifite",
+  "what": "Python script to automate wireless auditing using aircrack-ng tools.",
+  "upstream": "https://github.com/kimocoder/wifite2",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "wifite",
+  "debian_guess": "wifite",
+  "category": "Wireless Analysis",
+  "commands": [
+   "wifite"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-wireless-analysis"
+ },
+ {
+  "name": "wipe",
+  "what": "Secure file deletion.",
+  "upstream": "https://github.com/berke/wipe",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "wipe",
+  "debian_guess": "wipe",
+  "category": "Forensics Analysis",
+  "commands": [
+   "wipe"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "wireshark",
+  "what": "Network traffic analyzer - graphical interface.",
+  "upstream": "https://www.wireshark.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "wireshark",
+  "debian_guess": "wireshark",
+  "category": "Privilege Escalation",
+  "commands": [
+   "wireshark"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "wirouterkeyrec",
+  "what": "Tool for recover the default WPA passphrases.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "wirouterkeyrec",
+  "debian_guess": "wirouterkeyrec",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 4",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "wpscan",
+  "what": "WordPress vulnerability scanner.",
+  "upstream": "https://github.com/wpscanteam/wpscan",
+  "licence": "LicenseRef-WPScan-dual-license",
+  "native_pkg": "wpscan",
+  "debian_guess": "wpscan",
+  "category": "Exploitation",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 5",
+  "source": "meta-package backbox-exploitation"
+ },
+ {
+  "name": "wxhexeditor",
+  "what": "Hexadecimal editor for massive files.",
+  "upstream": "https://github.com/EUA/wxHexEditor",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "wxhexeditor",
+  "debian_guess": "wxhexeditor",
+  "category": "Reverse Engineering",
+  "commands": [
+   "wxHexEditor"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-reverse-engineering"
+ },
+ {
+  "name": "xmount",
+  "what": "Tool for crossmounting between disk image formats.",
+  "upstream": "https://www.sits.lu/xmount",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "xmount",
+  "debian_guess": "xmount",
+  "category": "Forensics Analysis",
+  "commands": [
+   "xmount"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-forensics-analysis"
+ },
+ {
+  "name": "xplico",
+  "what": "Network Forensic Analysis Tool (NFAT).",
+  "upstream": "",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "xplico",
+  "debian_guess": "xplico",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "xprobe",
+  "what": "Remote OS identification.",
+  "upstream": "http://www.sys-security.com/html/projects/X.html",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "xprobe",
+  "debian_guess": "xprobe",
+  "category": "Information Gathering",
+  "commands": [
+   "xprobe2"
+  ],
+  "current": false,
+  "last_release": "BackBox 8",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "xsser",
+  "what": "XSS Injection tool.",
+  "upstream": "https://github.com/epsylon/xsser",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "xsser",
+  "debian_guess": "xsser",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "BackBox 2",
+  "source": "BackBox Launchpad PPA (package only, not in a meta-package)"
+ },
+ {
+  "name": "xtightvncviewer",
+  "what": "Virtual network computing client software for X.",
+  "upstream": "https://www.tightvnc.com",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "xtightvncviewer",
+  "debian_guess": "xtightvncviewer",
+  "category": "",
+  "commands": [
+   "xtightvncviewer"
+  ],
+  "current": false,
+  "last_release": "BackBox 3",
+  "source": "meta-package backbox-desktop"
+ },
+ {
+  "name": "yara",
+  "what": "Pattern matching swiss knife for malware researchers.",
+  "upstream": "https://virustotal.github.io/yara/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "yara",
+  "debian_guess": "yara",
+  "category": "Malware Analysis",
+  "commands": [
+   "yara",
+   "yarac"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-malware-analysis"
+ },
+ {
+  "name": "yersinia",
+  "what": "Network vulnerabilities check software.",
+  "upstream": "https://github.com/tomac/yersinia",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "yersinia",
+  "debian_guess": "yersinia",
+  "category": "Privilege Escalation",
+  "commands": [
+   "yersinia"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-privilege-escalation"
+ },
+ {
+  "name": "zaproxy",
+  "what": "Web application security scanner (Zed Attack Proxy).",
+  "upstream": "https://www.zaproxy.org/",
+  "licence": "Apache-2.0",
+  "native_pkg": "zaproxy",
+  "debian_guess": "zaproxy",
+  "category": "Vulnerability Assessment",
+  "commands": [
+   "zaproxy"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-vulnerability-assessment"
+ },
+ {
+  "name": "zenmap",
+  "what": "The Network Mapper Front End.",
+  "upstream": "https://nmap.org/",
+  "licence": "LicenseRef-Nmap",
+  "native_pkg": "zenmap",
+  "debian_guess": "zenmap",
+  "category": "Information Gathering",
+  "commands": [
+   "zenmap"
+  ],
+  "current": false,
+  "last_release": "BackBox 6",
+  "source": "meta-package backbox-information-gathering"
+ },
+ {
+  "name": "zim",
+  "what": "Graphical text editor based on wiki technologies.",
+  "upstream": "https://zim-wiki.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "zim",
+  "debian_guess": "zim",
+  "category": "Documentation Reporting",
+  "commands": [
+   "zim"
+  ],
+  "current": true,
+  "last_release": "BackBox 10",
+  "source": "meta-package backbox-documentation-reporting"
+ }
+]

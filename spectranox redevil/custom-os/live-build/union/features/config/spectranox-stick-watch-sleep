@@ -1,0 +1,6 @@
+#!/bin/sh
+# While the computer sleeps, the start stick may seem to vanish for a moment. It is not watched then.
+case "$1" in
+  pre) mkdir -p /run/spectranox && : > /run/spectranox/stick-watch.paused ;;
+  post) (sleep 10; rm -f /run/spectranox/stick-watch.paused) & ;;
+esac

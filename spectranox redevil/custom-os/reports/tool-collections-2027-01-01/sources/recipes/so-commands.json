@@ -1,0 +1,1658 @@
+[
+ {
+  "name": "so-config-backup",
+  "what": "Backs up the Security Onion configuration to a dated tar file and keeps the last seven.",
+  "group": "install/admin",
+  "needs": "tar",
+  "portable": "yes",
+  "equivalent": "tar -czf /var/backups/sensor-config-$(date +%F).tar.gz /etc/suricata /etc/stenographer; ls -1t /var/backups/sensor-config-*.tar.gz | tail -n +8 | xargs -r rm --"
+ },
+ {
+  "name": "so-bpf-compile",
+  "what": "Compiles a packet filter expression into the form Stenographer needs.",
+  "group": "pcap",
+  "needs": "tcpdump",
+  "portable": "yes",
+  "equivalent": "tcpdump -y EN10MB -ddd \"port 53\" | tail -n +2 | while read -r a b c d; do printf \"%04x%02x%02x%08x\" \"$a\" \"$b\" \"$c\" \"$d\"; done"
+ },
+ {
+  "name": "so-checkin",
+  "what": "Applies the full configuration to this node now.",
+  "group": "install/admin",
+  "needs": "Salt and the Security Onion grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-common",
+  "what": "Shared shell functions used by the other so-* scripts, not run directly.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-common-status-check",
+  "what": "Records whether the node needs a restart and whether FIPS and disk encryption are on.",
+  "group": "install/admin",
+  "needs": "system",
+  "portable": "yes",
+  "equivalent": "test -f /run/reboot-required && echo \"restart needed\"; cat /proc/sys/crypto/fips_enabled; lsblk -o NAME,TYPE,FSTYPE | grep -i crypt"
+ },
+ {
+  "name": "so-docker-prune",
+  "what": "Removes old Security Onion container images.",
+  "group": "install/admin",
+  "needs": "Security Onion container images",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-image-common",
+  "what": "Shared functions for downloading and verifying container images, not run directly.",
+  "group": "install/admin",
+  "needs": "Security Onion container images",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-image-pull",
+  "what": "Downloads and verifies one or more Security Onion container images.",
+  "group": "install/admin",
+  "needs": "Security Onion container images",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-ip-update",
+  "what": "Changes the manager's recorded IP address after its management address changed.",
+  "group": "install/admin",
+  "needs": "Salt and the Security Onion grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-log-check",
+  "what": "Searches recent logs of all containers for errors.",
+  "group": "install/admin",
+  "needs": "Suricata, Zeek and Stenographer logs",
+  "portable": "yes",
+  "equivalent": "journalctl -u suricata -u stenographer --since \"1 hour ago\" | grep -i error; grep -i error /var/log/suricata/suricata.log; zeek-cut -d ts level message < reporter.log"
+ },
+ {
+  "name": "so-luks-tpm-regen",
+  "what": "Repairs automatic disk unlocking with the TPM when the installer did not set it up.",
+  "group": "install/admin",
+  "needs": "disk encryption (clevis)",
+  "portable": "yes",
+  "equivalent": "clevis luks list -d /dev/sdXN; clevis luks regen -d /dev/sdXN -s 1 -q   # package clevis-luks; put in your own partition and slot"
+ },
+ {
+  "name": "so-monitor-add",
+  "what": "Adds a network interface to the monitoring bond.",
+  "group": "sensor control",
+  "needs": "network cards",
+  "portable": "yes",
+  "equivalent": "ip link show bond0 >/dev/null 2>&1 || ip link add bond0 type bond mode balance-rr; ip link set eth2 down; ip link set eth2 master bond0; ip link set eth2 up promisc on; ip link set bond0 up promisc on"
+ },
+ {
+  "name": "so-nsm-clear",
+  "what": "Deletes the collected network monitoring data (Zeek, Suricata and similar) on a node.",
+  "group": "sensor control",
+  "needs": "Suricata, Zeek and Stenographer data",
+  "portable": "yes",
+  "equivalent": "systemctl stop suricata stenographer; find /var/log/suricata -type f -delete; systemctl start suricata stenographer   # erases the logs for good; add your own Zeek and packet folders"
+ },
+ {
+  "name": "so-pcap-import",
+  "what": "Alias that runs so-import-pcap.",
+  "group": "pcap",
+  "needs": "Suricata, Zeek",
+  "portable": "yes",
+  "equivalent": "mkdir -p out && suricata -r capture.pcap -k none -l out && (cd out && zeek -C -r ../capture.pcap local); jq -c \"select(.event_type==\\\"alert\\\")\" out/eve.json"
+ },
+ {
+  "name": "so-restart",
+  "what": "Restarts one named Security Onion component.",
+  "group": "sensor control",
+  "needs": "Suricata, Stenographer",
+  "portable": "yes",
+  "equivalent": "systemctl restart suricata stenographer   # sensor programs only"
+ },
+ {
+  "name": "so-salt-start",
+  "what": "Starts the Salt service on the node.",
+  "group": "install/admin",
+  "needs": "Salt and the Security Onion grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-salt-stop",
+  "what": "Stops the Salt service on the node.",
+  "group": "install/admin",
+  "needs": "Salt and the Security Onion grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-sensor-clean",
+  "what": "Deletes the oldest sensor data when the disk is nearly full.",
+  "group": "sensor control",
+  "needs": "Suricata, Zeek and Stenographer data",
+  "portable": "yes",
+  "equivalent": "[ \"$(df --output=pcent /var/log | tail -1 | tr -dc 0-9)\" -gt 90 ] && find /var/log/suricata -type f -mtime +7 -delete   # erases old logs for good"
+ },
+ {
+  "name": "so-ssh-harden",
+  "what": "Removes weak algorithms from the SSH server settings.",
+  "group": "install/admin",
+  "needs": "SSH server",
+  "portable": "yes",
+  "equivalent": "printf \"%s\\n\" \"Ciphers -3des-cbc,aes*-cbc\" \"KexAlgorithms -diffie-hellman-group-exchange-*,diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,ecdh-sha2-nistp*\" \"MACs -hmac-sha1*,hmac-sha2-256,hmac-sha2-512,umac-64*,umac-128@openssh.com\" \"HostKeyAlgorithms -ssh-rsa,ecdsa-sha2-nistp*\" > /etc/ssh/sshd_config.d/10-harden.conf && sshd -t && systemctl reload ssh"
+ },
+ {
+  "name": "so-start",
+  "what": "Starts one named component, or all of them.",
+  "group": "sensor control",
+  "needs": "Suricata, Stenographer",
+  "portable": "yes",
+  "equivalent": "systemctl start suricata stenographer   # sensor programs only"
+ },
+ {
+  "name": "so-status",
+  "what": "Shows whether every expected container on the node is running.",
+  "group": "sensor control",
+  "needs": "Suricata, Stenographer, Zeek",
+  "portable": "yes",
+  "equivalent": "systemctl --no-pager status suricata stenographer; pgrep -a zeek"
+ },
+ {
+  "name": "so-stop",
+  "what": "Stops one named Security Onion component.",
+  "group": "sensor control",
+  "needs": "Suricata, Stenographer",
+  "portable": "yes",
+  "equivalent": "systemctl stop suricata stenographer   # sensor programs only"
+ },
+ {
+  "name": "so-tcpreplay-restart",
+  "what": "Restarts the Tcpreplay container.",
+  "group": "pcap",
+  "needs": "Tcpreplay container (so-tcpreplay has a plain equivalent)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-tcpreplay-start",
+  "what": "Starts the Tcpreplay container.",
+  "group": "pcap",
+  "needs": "Tcpreplay container (so-tcpreplay has a plain equivalent)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-tcpreplay-stop",
+  "what": "Stops the Tcpreplay container.",
+  "group": "pcap",
+  "needs": "Tcpreplay container (so-tcpreplay has a plain equivalent)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-test",
+  "what": "Replays sample traffic and a sample log to check that alerts appear.",
+  "group": "pcap",
+  "needs": "tcpreplay",
+  "portable": "yes",
+  "equivalent": "tcpreplay -i eth1 -M 10 sample.pcap; tail -f /var/log/suricata/eve.json | jq -c \"select(.event_type==\\\"alert\\\")\"   # bring your own capture files"
+ },
+ {
+  "name": "so-desktop-install",
+  "what": "Installs the Security Onion Desktop environment on an Oracle Linux machine.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-import-evtx",
+  "what": "Imports Windows event log files for analysis in the console.",
+  "group": "pcap",
+  "needs": "Windows event logs",
+  "portable": "yes",
+  "equivalent": "evtx2json Security.evtx -o events.json; jq . events.json   # recipe evtx2es; gives JSON files, no console"
+ },
+ {
+  "name": "so-import-pcap",
+  "what": "Imports packet capture files and runs Suricata and Zeek over them.",
+  "group": "pcap",
+  "needs": "Suricata, Zeek",
+  "portable": "yes",
+  "equivalent": "mkdir -p out && suricata -r capture.pcap -k none -l out && (cd out && zeek -C -r ../capture.pcap local); jq -c \"select(.event_type==\\\"alert\\\")\" out/eve.json"
+ },
+ {
+  "name": "so-raid-status",
+  "what": "Checks the RAID state on Security Onion hardware appliances.",
+  "group": "install/admin",
+  "needs": "disks",
+  "portable": "yes",
+  "equivalent": "cat /proc/mdstat; mdadm --detail /dev/md0   # software RAID only, not the maker's RAID cards"
+ },
+ {
+  "name": "so-salt-emit-vm-deployment-status-event",
+  "what": "Sends virtual machine deployment progress to the Salt event bus.",
+  "group": "virtual machines",
+  "needs": "Salt and the Security Onion Pro hypervisor",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-salt-minion-check",
+  "what": "Restarts the Salt minion service if it has stopped applying states.",
+  "group": "install/admin",
+  "needs": "Salt and the Security Onion grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-tcpreplay",
+  "what": "Replays packet capture samples to the monitoring interface.",
+  "group": "pcap",
+  "needs": "tcpreplay",
+  "portable": "yes",
+  "equivalent": "tcpreplay -i eth1 -M 10 capture.pcap"
+ },
+ {
+  "name": "so-elastalert-create",
+  "what": "Asks questions and writes a new ElastAlert rule.",
+  "group": "elastic",
+  "needs": "ElastAlert 2 with Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastalert-restart",
+  "what": "Restarts ElastAlert 2.",
+  "group": "elastic",
+  "needs": "ElastAlert 2 with Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastalert-start",
+  "what": "Starts ElastAlert 2.",
+  "group": "elastic",
+  "needs": "ElastAlert 2 with Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastalert-stop",
+  "what": "Stops ElastAlert 2.",
+  "group": "elastic",
+  "needs": "ElastAlert 2 with Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastalert-test",
+  "what": "Tests an ElastAlert rule without entering the container.",
+  "group": "elastic",
+  "needs": "ElastAlert 2 with Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-inspect",
+  "what": "Shows the active Elastic Agent configuration of the node.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-restart",
+  "what": "Restarts the Elastic Agent container.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-start",
+  "what": "Starts the Elastic Agent container.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-status",
+  "what": "Shows the state of the Elastic Agent on the node.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-stop",
+  "what": "Stops the Elastic Agent container.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-version",
+  "what": "Shows the Elastic Agent version on the node.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-defend-manage-filters.py",
+  "what": "Creates and updates Elastic Defend event filters from rule files.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-agent-policy-delete",
+  "what": "Deletes a Fleet agent policy by ID.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-agent-policy-list",
+  "what": "Lists the Fleet agent policies.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-agent-policy-view",
+  "what": "Shows one Fleet agent policy.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-common",
+  "what": "Shared functions for the Fleet scripts, not run directly.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-data-streams-list",
+  "what": "Lists the Fleet data streams.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-bulk-delete",
+  "what": "Deletes all integration policies of one agent policy.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-delete",
+  "what": "Deletes one Fleet integration policy.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-elastic-defend",
+  "what": "Creates or updates the Elastic Defend integration policy.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-elastic-fleet-server",
+  "what": "Updates the integration policies of the Fleet Server nodes.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-list",
+  "what": "Lists the Fleet integration policies.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-load",
+  "what": "Loads all default Fleet integration policies.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-package-list",
+  "what": "Lists the available Fleet integration packages.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-restart",
+  "what": "Restarts Elastic Fleet.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-start",
+  "what": "Starts Elastic Fleet.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-stop",
+  "what": "Stops Elastic Fleet.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-gen-installers",
+  "what": "Builds the Elastic Agent installers for endpoints.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-grid-upgrade",
+  "what": "Upgrades the Elastic Agent on the grid nodes.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-artifacts-url-update",
+  "what": "Updates the address from which agents download their files.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-es-url-update",
+  "what": "Updates the Elasticsearch addresses in the Fleet output.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-integration-upgrade",
+  "what": "Upgrades the integrations in the Fleet agent policies.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-optional-integrations-load",
+  "what": "Installs and updates the optional Fleet integration packages.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-outputs-update",
+  "what": "Updates the Logstash or Kafka output that agents send to.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-package-load",
+  "what": "Installs the default Fleet integration packages.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-package-upgrade",
+  "what": "Upgrades the default Fleet integration packages.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-setup",
+  "what": "Sets up Elastic Fleet for the first time.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-urls-update",
+  "what": "Updates the Fleet Server addresses that agents connect to.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kafka-fleet-output-policy",
+  "what": "Creates or updates the Fleet output that sends logs to Kafka.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-clear",
+  "what": "Deletes the Security Onion data stored in Elasticsearch.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-diagnose",
+  "what": "Lists errors and warnings from the Elastic component logs.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-component-templates-list",
+  "what": "Lists the Elasticsearch component templates or shows one.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-lifecycle-status",
+  "what": "Shows the lifecycle stage of the indices.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-policy-delete",
+  "what": "Deletes an index lifecycle policy.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-policy-view",
+  "what": "Shows index lifecycle policies.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-restart",
+  "what": "Restarts index lifecycle management.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-start",
+  "what": "Starts index lifecycle management.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-status",
+  "what": "Shows whether index lifecycle management is running.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-stop",
+  "what": "Stops index lifecycle management.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-index-templates-list",
+  "what": "Lists the index templates or shows one.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-indices-delete",
+  "what": "Runs the clean-up of old indices, making sure only one copy runs.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-indices-growth",
+  "what": "Reports how fast the indices are growing.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-indices-list",
+  "what": "Lists all indices with size and state.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-indices-rw",
+  "what": "Removes the read-only block from all indices.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-pipeline-stats",
+  "what": "Shows statistics of the ingest pipelines.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-pipeline-view",
+  "what": "Shows the content of the ingest pipelines.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-pipelines",
+  "what": "Loads the ingest pipelines into Elasticsearch.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-pipelines-list",
+  "what": "Lists the ingest pipelines.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-query",
+  "what": "Sends a request to the local Elasticsearch server.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-restart",
+  "what": "Restarts Elasticsearch.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-retention-estimate",
+  "what": "Estimates how many days of data the cluster can keep.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-roles-load",
+  "what": "Loads the user roles into Elasticsearch.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-shards-list",
+  "what": "Lists the index shards.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-start",
+  "what": "Starts Elasticsearch.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-stop",
+  "what": "Stops Elasticsearch.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-template-remove",
+  "what": "Deletes an index template.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-template-view",
+  "what": "Shows the content of index templates.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-templates-list",
+  "what": "Lists the legacy index templates.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-troubleshoot",
+  "what": "Checks the health of the cluster and explains problems.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-wait",
+  "what": "Waits until Elasticsearch is ready.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-index-list",
+  "what": "Lists all indices with size and state.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-catrust",
+  "what": "Copies the trusted certificate store out of the Elasticsearch image and adds the local certificate authority.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-restart",
+  "what": "Restarts all Elastic components.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-start",
+  "what": "Starts all Elastic components.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-stop",
+  "what": "Stops all Elastic components.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-cluster-settings",
+  "what": "Applies cluster-wide Elasticsearch settings.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-cluster-space-total",
+  "what": "Calculates the disk space available to the cluster.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-cluster-space-used",
+  "what": "Calculates the disk space used by the cluster.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-ilm-policy-load",
+  "what": "Loads the index lifecycle policies.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-indices-delete-delete",
+  "what": "Deletes the oldest indices while disk use is over the limit; called by so-elasticsearch-indices-delete.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticsearch-templates-load",
+  "what": "Loads the index and component templates.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-nvme-raid1.sh",
+  "what": "Builds a mirrored array from two NVMe drives and mounts it at /nsm.",
+  "group": "install/admin",
+  "needs": "disks",
+  "portable": "yes",
+  "equivalent": "mdadm --create /dev/md0 --level=1 --raid-devices=2 /dev/nvme0n1 /dev/nvme1n1 && mkfs.xfs /dev/md0 && mkdir -p /nsm && mount /dev/md0 /nsm   # erases both drives"
+ },
+ {
+  "name": "so-qcow2-network-predictable",
+  "what": "Makes network interface names predictable inside a virtual machine image.",
+  "group": "virtual machines",
+  "needs": "libguestfs",
+  "portable": "yes",
+  "equivalent": "virt-customize -a VM.qcow2 --delete /etc/udev/rules.d/70-persistent-net.rules --run-command \"grubby --update-kernel=ALL --args=net.ifnames=1\"   # for Red Hat type guests"
+ },
+ {
+  "name": "so-wait-cloud-init",
+  "what": "Waits for a new virtual machine to finish its first setup.",
+  "group": "virtual machines",
+  "needs": "libvirt",
+  "portable": "yes",
+  "equivalent": "until [ \"$(virsh domstate VM)\" = \"shut off\" ]; do sleep 5; done"
+ },
+ {
+  "name": "so-kvm-create-volume",
+  "what": "Creates a disk volume and attaches it to a virtual machine.",
+  "group": "virtual machines",
+  "needs": "libvirt",
+  "portable": "yes",
+  "equivalent": "qemu-img create -f raw -o preallocation=full /var/lib/libvirt/images/data.img 100G && virsh attach-disk VM /var/lib/libvirt/images/data.img vdb --persistent --config"
+ },
+ {
+  "name": "so-kvm-modify-hardware",
+  "what": "Changes the processors, memory and PCI devices of a virtual machine.",
+  "group": "virtual machines",
+  "needs": "libvirt",
+  "portable": "yes",
+  "equivalent": "virsh setvcpus VM 4 --config --maximum; virsh setvcpus VM 4 --config; virsh setmaxmem VM 8G --config; virsh setmem VM 8G --config   # with the machine switched off"
+ },
+ {
+  "name": "so-qcow2-modify-network",
+  "what": "Changes the network settings inside a virtual machine image.",
+  "group": "virtual machines",
+  "needs": "libguestfs",
+  "portable": "yes",
+  "equivalent": "virt-customize -a VM.qcow2 --copy-in eth0.nmconnection:/etc/NetworkManager/system-connections --run-command \"chmod 600 /etc/NetworkManager/system-connections/eth0.nmconnection\""
+ },
+ {
+  "name": "so-idh-restart",
+  "what": "Restarts the honeypot.",
+  "group": "sensor control",
+  "needs": "OpenCanary honeypot",
+  "portable": "yes",
+  "equivalent": "opencanaryd --restart   # recipe opencanary--intrusion-detection-honeypot"
+ },
+ {
+  "name": "so-idh-start",
+  "what": "Starts the honeypot.",
+  "group": "sensor control",
+  "needs": "OpenCanary honeypot",
+  "portable": "yes",
+  "equivalent": "opencanaryd --start   # recipe opencanary--intrusion-detection-honeypot"
+ },
+ {
+  "name": "so-idh-stop",
+  "what": "Stops the honeypot.",
+  "group": "sensor control",
+  "needs": "OpenCanary honeypot",
+  "portable": "yes",
+  "equivalent": "opencanaryd --stop   # recipe opencanary--intrusion-detection-honeypot"
+ },
+ {
+  "name": "so-influxdb-manage",
+  "what": "Manages InfluxDB users, dashboards, templates and buckets.",
+  "group": "grid services",
+  "needs": "InfluxDB",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-influxdb-restart",
+  "what": "Restarts InfluxDB.",
+  "group": "grid services",
+  "needs": "InfluxDB",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-influxdb-start",
+  "what": "Starts InfluxDB.",
+  "group": "grid services",
+  "needs": "InfluxDB",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-influxdb-stop",
+  "what": "Stops InfluxDB.",
+  "group": "grid services",
+  "needs": "InfluxDB",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kafka-cli",
+  "what": "Runs the Kafka command-line scripts inside the container.",
+  "group": "grid services",
+  "needs": "Kafka",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kafka-config-update",
+  "what": "Lists Kafka topics and increases the partition count of a topic.",
+  "group": "grid services",
+  "needs": "Kafka",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kafka-trust",
+  "what": "Creates the certificate trust store for Kafka.",
+  "group": "grid services",
+  "needs": "Kafka",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-api-check",
+  "what": "Waits until the Kibana API is ready.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-restart",
+  "what": "Restarts Kibana.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-savedobjects-defaults",
+  "what": "Restores the default Kibana dashboards and saved objects.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-start",
+  "what": "Starts Kibana.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-stop",
+  "what": "Stops Kibana.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-config-export",
+  "what": "Exports the Kibana saved objects to a file.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-config-load",
+  "what": "Imports the Kibana saved objects.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-kibana-space-defaults",
+  "what": "Sets up the default Kibana space and hides unused features.",
+  "group": "elastic",
+  "needs": "Kibana",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "common-rotate",
+  "what": "Rotates the Security Onion log files now.",
+  "group": "install/admin",
+  "needs": "log files",
+  "portable": "yes",
+  "equivalent": "logrotate --force /etc/logrotate.d/suricata"
+ },
+ {
+  "name": "so-logstash-events",
+  "what": "Shows event counts for the Logstash pipelines.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-logstash-flow-stats",
+  "what": "Shows Logstash throughput statistics.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-logstash-health",
+  "what": "Shows the Logstash health report.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-logstash-jvm-stats",
+  "what": "Shows the Java memory statistics of Logstash.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-logstash-pipeline-stats",
+  "what": "Shows statistics of the Logstash pipelines.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-logstash-restart",
+  "what": "Restarts Logstash.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-logstash-start",
+  "what": "Starts Logstash.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-logstash-stop",
+  "what": "Stops Logstash.",
+  "group": "elastic",
+  "needs": "Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-allow",
+  "what": "Only prints a note that points to the console Configuration page and so-firewall.",
+  "group": "install/admin",
+  "needs": "Security Onion firewall roles kept in Salt",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-client",
+  "what": "Manages API clients and their permissions.",
+  "group": "users",
+  "needs": "Security Onion web console sign-in (Kratos, Hydra)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-deny",
+  "what": "Removes an address from the firewall access lists by role.",
+  "group": "install/admin",
+  "needs": "Security Onion firewall roles kept in Salt",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-docker-refresh",
+  "what": "Downloads the current container images again to the manager.",
+  "group": "install/admin",
+  "needs": "Security Onion container images",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-auth-password-reset",
+  "what": "Resets the password of an internal Elastic user.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elasticagent-status",
+  "what": "Shows how many enrolled agents are online, offline or in error.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-firewall",
+  "what": "Adds hosts and ports to the firewall configuration and applies it.",
+  "group": "install/admin",
+  "needs": "Security Onion firewall roles kept in Salt",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-firewall-minion",
+  "what": "Opens the manager firewall for a new node by role and address.",
+  "group": "install/admin",
+  "needs": "Security Onion firewall roles kept in Salt",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-minion",
+  "what": "Manages grid nodes: list, add, reject, delete, restart and test.",
+  "group": "install/admin",
+  "needs": "Salt and the Security Onion grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-repo-sync",
+  "what": "Mirrors the Security Onion package repository to the manager.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-saltstack-update",
+  "what": "Updates the Salt configuration on the manager from git.",
+  "group": "install/admin",
+  "needs": "Salt and the Security Onion grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-user",
+  "what": "Manages console users, passwords and roles.",
+  "group": "users",
+  "needs": "Security Onion web console sign-in (Kratos, Hydra)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-yaml.py",
+  "what": "Reads and edits values in YAML files.",
+  "group": "install/admin",
+  "needs": "YAML files",
+  "portable": "yes",
+  "equivalent": "python3 -c \"import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); [d:=d[k] for k in sys.argv[2].split('.')]; print(d)\" file.yaml level1.level2   # reads a value; change values in an editor"
+ },
+ {
+  "name": "soup",
+  "what": "Security Onion UPdater: updates the whole deployment to the latest release.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "soupto3",
+  "what": "Checks readiness and starts the upgrade from version 2.4 to version 3.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-agent-monitor",
+  "what": "Logs endpoint agents that have been offline too long.",
+  "group": "elastic",
+  "needs": "Elastic Agent and Fleet",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-elastic-fleet-reset",
+  "what": "Deletes the Fleet installation and sets it up again.",
+  "group": "elastic",
+  "needs": "Elastic Fleet (Kibana, Elasticsearch)",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-salt-cloud",
+  "what": "Creates and configures Security Onion virtual machines on a hypervisor node.",
+  "group": "virtual machines",
+  "needs": "Salt and the Security Onion Pro hypervisor",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-nginx-restart",
+  "what": "Restarts nginx.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-nginx-start",
+  "what": "Starts nginx.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-nginx-stop",
+  "what": "Stops nginx.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-pcap-export",
+  "what": "Exports packets that match a Stenographer query to a capture file.",
+  "group": "pcap",
+  "needs": "Stenographer",
+  "portable": "yes",
+  "equivalent": "stenoread \"host 192.0.2.10 and port 443\" -w out.pcap"
+ },
+ {
+  "name": "so-pcap-restart",
+  "what": "Restarts the packet capture container.",
+  "group": "pcap",
+  "needs": "Stenographer",
+  "portable": "yes",
+  "equivalent": "systemctl restart stenographer"
+ },
+ {
+  "name": "so-pcap-start",
+  "what": "Starts the packet capture container.",
+  "group": "pcap",
+  "needs": "Stenographer",
+  "portable": "yes",
+  "equivalent": "systemctl start stenographer"
+ },
+ {
+  "name": "so-pcap-stop",
+  "what": "Stops the packet capture container.",
+  "group": "pcap",
+  "needs": "Stenographer",
+  "portable": "yes",
+  "equivalent": "systemctl stop stenographer"
+ },
+ {
+  "name": "so-redis-restart",
+  "what": "Restarts Redis.",
+  "group": "grid services",
+  "needs": "Redis queue in front of Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-redis-start",
+  "what": "Starts Redis.",
+  "group": "grid services",
+  "needs": "Redis queue in front of Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-redis-stop",
+  "what": "Stops Redis.",
+  "group": "grid services",
+  "needs": "Redis queue in front of Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-redis-count",
+  "what": "Shows how many events are waiting in the Redis queue.",
+  "group": "grid services",
+  "needs": "Redis queue in front of Logstash",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-combine-bond",
+  "what": "Sets the channel count on every interface of the monitoring bond.",
+  "group": "sensor control",
+  "needs": "network cards",
+  "portable": "yes",
+  "equivalent": "for i in $(cat /sys/class/net/bond0/bonding/slaves); do ethtool -L \"$i\" combined 1 || ethtool -L \"$i\" rx 1 tx 1; done"
+ },
+ {
+  "name": "so-sensoroni-restart",
+  "what": "Restarts Sensoroni.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-sensoroni-start",
+  "what": "Starts Sensoroni.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-sensoroni-stop",
+  "what": "Stops Sensoroni.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-detections-runtime-status",
+  "what": "Reports ElastAlert rules that failed in the last minutes.",
+  "group": "elastic",
+  "needs": "Elasticsearch",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-soc-restart",
+  "what": "Restarts the Security Onion Console.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-soc-start",
+  "what": "Starts the Security Onion Console.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-soc-stop",
+  "what": "Stops the Security Onion Console.",
+  "group": "grid services",
+  "needs": "Security Onion web console",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-nsm-cleanup",
+  "what": "Wipes the NVMe devices and volumes used for /nsm.",
+  "group": "install/admin",
+  "needs": "disks",
+  "portable": "yes",
+  "equivalent": "umount /nsm; vgremove nsm; pvremove /dev/nvme1n1; wipefs -a /dev/nvme1n1   # erases the drive for good"
+ },
+ {
+  "name": "so-nsm-mount-nvme",
+  "what": "Prepares NVMe drives and mounts them at /nsm.",
+  "group": "install/admin",
+  "needs": "disks",
+  "portable": "yes",
+  "equivalent": "pvcreate /dev/nvme1n1 && vgcreate nsm /dev/nvme1n1 && lvcreate -l 100%FREE -n data nsm && mkfs.xfs /dev/nsm/data && mkdir -p /nsm && mount /dev/nsm/data /nsm   # erases the drive"
+ },
+ {
+  "name": "so-nsm-mount-virtio",
+  "what": "Prepares the virtual disk /dev/vdb and mounts it at /nsm.",
+  "group": "install/admin",
+  "needs": "disks",
+  "portable": "yes",
+  "equivalent": "mkfs.xfs /dev/vdb && mkdir -p /nsm && mount /dev/vdb /nsm   # erases the drive"
+ },
+ {
+  "name": "so-strelka-restart",
+  "what": "Restarts the Strelka containers.",
+  "group": "grid services",
+  "needs": "Strelka containers",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-strelka-start",
+  "what": "Starts the Strelka containers.",
+  "group": "grid services",
+  "needs": "Strelka containers",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-strelka-stop",
+  "what": "Stops the Strelka containers.",
+  "group": "grid services",
+  "needs": "Strelka containers",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-suricata-eve-clean",
+  "what": "Deletes old Suricata event files.",
+  "group": "sensor control",
+  "needs": "Suricata",
+  "portable": "yes",
+  "equivalent": "find /var/log/suricata -type f -name \"eve*.json*\" -mtime +7 -delete   # erases old logs for good"
+ },
+ {
+  "name": "so-suricata-rulestats",
+  "what": "Records how many Suricata rules loaded or failed.",
+  "group": "rules",
+  "needs": "Suricata",
+  "portable": "yes",
+  "equivalent": "suricatasc -c ruleset-stats | jq \".message[0]\"; suricatasc -c ruleset-reload-time | jq .message"
+ },
+ {
+  "name": "so-suricata-reload-rules",
+  "what": "Makes Suricata load its rules again without a restart.",
+  "group": "rules",
+  "needs": "Suricata",
+  "portable": "yes",
+  "equivalent": "suricatasc -c ruleset-reload-nonblocking"
+ },
+ {
+  "name": "so-suricata-restart",
+  "what": "Restarts Suricata.",
+  "group": "sensor control",
+  "needs": "Suricata",
+  "portable": "yes",
+  "equivalent": "systemctl restart suricata"
+ },
+ {
+  "name": "so-suricata-start",
+  "what": "Starts Suricata.",
+  "group": "sensor control",
+  "needs": "Suricata",
+  "portable": "yes",
+  "equivalent": "systemctl start suricata"
+ },
+ {
+  "name": "so-suricata-stop",
+  "what": "Stops Suricata.",
+  "group": "sensor control",
+  "needs": "Suricata",
+  "portable": "yes",
+  "equivalent": "systemctl stop suricata"
+ },
+ {
+  "name": "so-suricata-testrule",
+  "what": "Runs a custom Suricata rule against a capture file.",
+  "group": "rules",
+  "needs": "Suricata",
+  "portable": "yes",
+  "equivalent": "mkdir -p out && suricata -r capture.pcap -S my.rules -k none --runmode single --init-errors-fatal -l out; jq -c \"select(.event_type==\\\"alert\\\")\" out/eve.json"
+ },
+ {
+  "name": "so-telegraf-restart",
+  "what": "Restarts Telegraf.",
+  "group": "grid services",
+  "needs": "Telegraf container of the grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-telegraf-start",
+  "what": "Starts Telegraf.",
+  "group": "grid services",
+  "needs": "Telegraf container of the grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-telegraf-stop",
+  "what": "Stops Telegraf.",
+  "group": "grid services",
+  "needs": "Telegraf container of the grid",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-zeek-restart",
+  "what": "Restarts Zeek.",
+  "group": "sensor control",
+  "needs": "Zeek",
+  "portable": "yes",
+  "equivalent": "pkill -TERM -x zeek; sleep 5; mkdir -p /var/log/zeek && cd /var/log/zeek && zeek -i eth1 local &"
+ },
+ {
+  "name": "so-zeek-start",
+  "what": "Starts Zeek.",
+  "group": "sensor control",
+  "needs": "Zeek",
+  "portable": "yes",
+  "equivalent": "mkdir -p /var/log/zeek && cd /var/log/zeek && zeek -i eth1 local &"
+ },
+ {
+  "name": "so-zeek-stats",
+  "what": "Shows Zeek throughput and packet loss.",
+  "group": "sensor control",
+  "needs": "Zeek",
+  "portable": "yes",
+  "equivalent": "zeek-cut -d ts pkts_proc bytes_recv pkts_dropped < stats.log; zeek-cut -d ts percent_lost < capture_loss.log   # run in Zeek's log folder, with policy/misc/stats and policy/misc/capture-loss loaded"
+ },
+ {
+  "name": "so-zeek-stop",
+  "what": "Stops Zeek.",
+  "group": "sensor control",
+  "needs": "Zeek",
+  "portable": "yes",
+  "equivalent": "pkill -TERM -x zeek"
+ },
+ {
+  "name": "so-preflight",
+  "what": "Checks before installation that the needed sites can be reached.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-setup",
+  "what": "Setup wizard that installs a Security Onion node.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ },
+ {
+  "name": "so-verify",
+  "what": "Checks the setup log for errors after installation.",
+  "group": "install/admin",
+  "needs": "Security Onion installation itself",
+  "portable": "no",
+  "equivalent": ""
+ }
+]

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Red Browser (Wi-Fi sign-in)
+Comment=Only for signing in to a Wi-Fi network. Not covered
+Exec=xfce4-terminal --title="Red Browser (Wi-Fi sign-in)" --command="sudo spectranox-unsafe-browser"
+Icon=dialog-warning
+Terminal=false
+Categories=Network;X-Spectranox;

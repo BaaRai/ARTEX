@@ -393,6 +393,10 @@ class XProps:
 XPROPS = XProps()
 
 
+# The system's own lock command locks nothing when locking is switched off in the saved desktop
+# settings (seen on a real start of run 41). spectranox-lock locks and then checks that it is locked.
+LOCK_COMMAND = "/usr/local/bin/spectranox-lock"
+
 def run(cmd):
     try:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1665,7 +1669,7 @@ class TopBar(Surface):
             menu.append(self.widgets_item())
         menu.append(Gtk.SeparatorMenuItem())
         menu.append(menu_item_icon("Lock Screen", ("system-lock-screen", "changes-prevent"),
-                                   lambda: run(["xflock4"])))
+                                   lambda: run([LOCK_COMMAND] if os.path.exists(LOCK_COMMAND) else ["xflock4"])))
         menu.append(menu_item_icon("Log Out…", ("system-log-out", "application-exit"),
                                    lambda: run(["xfce4-session-logout"])))
         self.popup_menu(menu, region, ev)

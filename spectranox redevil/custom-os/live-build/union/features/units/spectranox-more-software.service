@@ -1,0 +1,15 @@
+[Unit]
+Description=Spectranox: put your added programs in again
+After=network-online.target graphical.target
+ConditionKernelCommandLine=boot=live
+ConditionFileNotEmpty=/var/lib/spectranox-software/list
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/spectranox-more-software apply
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=graphical.target

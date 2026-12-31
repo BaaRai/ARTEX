@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Takes hidden details out of files before you share them: where and when a photo was taken, which camera,
+who wrote a document, with which program. Works through the mat2 program."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+
+def gather(names, folders):
+    found, skipped = [], []
+    for name in names:
+        if os.path.islink(name) or not os.path.exists(name):
+            skipped.append((name, "it is not here" if not os.path.exists(name) else "it only points to another file"))
+        elif os.path.isdir(name):
+            if not folders:
+                skipped.append((name, "it is a folder; add --folder to clean everything in it"))
+                continue
+            for base, dirs, files in os.walk(name):
+                dirs.sort()
+                found += [os.path.join(base, f) for f in sorted(files)
+                          if not os.path.islink(os.path.join(base, f)) and ".cleaned" not in f]
+        elif os.path.isfile(name):
+            found.append(name)
+        else:
+            skipped.append((name, "it is not an ordinary file"))
+    return found, skipped
+
+
+def details(path):
+    """What is hidden in the file: a list of lines, or None when this kind of file cannot be read."""
+    done = run(["mat2", "--show", "--", os.path.abspath(path)], 120)
+    text = done.stdout + done.stderr
+    if "is not supported" in text or done.returncode == 127 or "[-]" in text:
+        return None
+    if "No metadata found" in text:
+        return []
+    return [row.strip() for row in done.stdout.splitlines()
+            if ":" in row and not row.startswith("[") and not row.strip().endswith(f"{os.path.abspath(path)}:")]
+
+
+def cleaned_name(path):
+    stem, dot, ending = os.path.basename(path).partition(".")
+    base, ext = os.path.splitext(path)
+    return base + ".cleaned" + ext
+
+
+def clean(path, replace):
+    """'' when the file was cleaned, else the plain reason why not."""
+    out = cleaned_name(path)
+    if os.path.lexists(out):
+        return "there is already a cleaned copy beside it"
+    done = run(["mat2", "--", os.path.abspath(path)], 600)
+    if not os.path.isfile(out):
+        text = done.stdout + done.stderr
+        keep_detail("not_cleaned", text)
+        return ("this kind of file cannot be cleaned" if "not supported" in text else
+                "you may not write in its folder" if not os.access(os.path.dirname(os.path.abspath(path)), os.W_OK)
+                else "it could not be read, or it is damaged")
+    if replace:
+        shutil.copymode(path, out)
+        os.replace(out, path)
+    return ""
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Show or take out the hidden details in photos, videos, sound "
+                                "and documents. The original stays; a cleaned copy is made beside it.")
+    p.add_argument("action", choices=["show", "clean"])
+    p.add_argument("files", nargs="+")
+    p.add_argument("--folder", action="store_true", help="also take everything inside folders")
+    p.add_argument("--replace", action="store_true", help="put the cleaned file in place of the original")
+    p.add_argument("--yes", action="store_true", help="do not ask before replacing")
+    a = p.parse_args()
+    if not have("mat2"):
+        raise Stop("The program that cleans files is missing on this computer. "
+                   'Install it with "sudo apt install mat2".')
+    files, skipped = gather(a.files, a.folder)
+    if a.action == "show":
+        for path in files:
+            rows = details(path)
+            say(path)
+            if rows is None:
+                say("  This kind of file cannot be checked. It may still hold hidden details.")
+            elif not rows:
+                say("  No hidden details were found.")
+            else:
+                for row in rows:
+                    say("  " + row)
+    else:
+        if a.replace and files and not a.yes and not ask(
+                f"{len(files)} file{'s' if len(files) > 1 else ''} will be replaced; the hidden details cannot be brought back."):
+            say("Nothing was changed.")
+            return 0
+        good = 0
+        for number, path in enumerate(files):
+            progress(100 * number / len(files), f"cleaning {os.path.basename(path)}")
+            why = clean(path, a.replace)
+            good += not why
+            if why:
+                skipped.append((path, why))
+        progress(100, "done")
+        say(f"Cleaned: {good} of {len(files)}." + ("" if a.replace or not good else
+                                                  ' Share the files with "cleaned" in their name.'))
+        if good:
+            say("What you can see or read in the file itself was not changed: faces, names, a number plate.")
+    for name, why in skipped:
+        say(f"NOT cleaned: {name}: {why}." if a.action == "clean" else f"Not checked: {name}: {why}.")
+    return 1 if skipped else 0
+
+
+if __name__ == "__main__":
+    guarded(main)

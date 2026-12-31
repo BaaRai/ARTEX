@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Switches the computer off at once when the stick (or disc) it was started from is pulled out.
+
+Everything this needs is held in memory from the beginning, because nothing can be read from the stick any
+more at that moment. When the memory wipe is on (spectranox-wipe-memory), the memory is wiped on the way."""
+import argparse
+import ctypes
+import json
+import mmap
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+PAUSED = "/run/spectranox/stick-watch.paused"     # there while the computer sleeps
+LAST_RESORT = 40                                  # seconds until the hard switch-off
+HELD = []
+
+
+def start_disk():
+    """Names of the disk, and of the part of it, that the live system runs from. () when there is none."""
+    source = run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"], 10).stdout.strip()
+    if not source.startswith("/dev/"):
+        return ()
+    return tuple(dict.fromkeys(run(["lsblk", "-s", "-n", "-r", "-o", "NAME", source], 10).stdout.split()
+                               or [os.path.basename(source)]))
+
+
+def can_be_pulled(names):
+    for name in names:
+        words = run(["lsblk", "-d", "-n", "-r", "-o", "RM,HOTPLUG,TYPE", "/dev/" + name], 10).stdout.split()
+        if len(words) == 3 and ("1" in words[:2] or words[2] == "rom"):
+            return True
+    return False
+
+
+def parse(message):
+    """{'ACTION': ..., 'DEVNAME': ...} of one message of the kernel."""
+    return dict(part.split("=", 1) for part in message.decode("utf-8", "replace").split("\0") if "=" in part)
+
+
+def size_now(name):
+    with open(f"/sys/class/block/{name}/size", encoding="ascii") as fh:
+        return fh.read().strip()
+
+
+def pulled(event, names, size_of=size_now):
+    """Is this message "the start stick is gone"? Messages made up by programs do not count."""
+    if event.get("SUBSYSTEM") != "block" or "SYNTH_UUID" in event:
+        return False
+    name = event.get("DEVNAME", "").rsplit("/", 1)[-1]
+    if name not in names:
+        return False
+    if event.get("ACTION") == "remove":
+        return True
+    # A disc drive stays when the disc is taken out: it then says "change" and has no size any more.
+    try:
+        return event.get("ACTION") == "change" and event.get("DISK_MEDIA_CHANGE") == "1" and size_of(name) == "0"
+    except OSError:
+        return True
+
+
+def hold(path):
+    """Read a file into memory and keep it there (locked by hold_in_memory)."""
+    try:
+        with open(path, "rb") as fh:
+            data = mmap.mmap(fh.fileno(), 0, prot=mmap.PROT_READ, flags=mmap.MAP_SHARED)
+    except (OSError, ValueError):
+        return 0
+    HELD.append(data)
+    for at in range(0, len(data), 4096):
+        data[at]
+    return len(data)
+
+
+def hold_in_memory():
+    """Keep this program, and the system's own switch-off program with its libraries, in memory."""
+    names = ["/usr/lib/systemd/systemd-shutdown"]
+    names += re.findall(r"(/\S+\.so\S*)", run(["ldd", names[0]], 10).stdout)
+    # The first program of the system has to stay whole too: it is the one that is told to switch off. Without
+    # this it was found (on a real start) to break down over a missing page the moment the stick was gone.
+    names.append("/proc/1/exe")
+    with open("/proc/1/maps", encoding="utf-8", errors="replace") as fh:
+        names += re.findall(r"\s(/\S+)$", fh.read(), re.M)
+    size = sum(hold(os.path.realpath(n)) for n in dict.fromkeys(names))
+    libc = ctypes.CDLL(None, use_errno=True)
+    return size, libc.mlockall(1 | 2) == 0        # everything now and from now on, the files above included
+
+
+def switch_off(sysrq):
+    """No new program is started here: there may be nothing left to start it from."""
+    try:
+        with open("/proc/sys/kernel/panic", "w", encoding="ascii") as fh:
+            fh.write("3")                         # should all else break down: restart instead of standing still
+    except OSError:
+        pass
+    # Once the system asks everybody to end, it is switching off, and this must not hold it up.
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    me = os.getpid()
+    for name in os.listdir("/proc"):
+        if name.isdigit() and int(name) not in (1, me):
+            try:
+                if os.stat("/proc/" + name).st_uid >= 1000:
+                    os.kill(int(name), signal.SIGKILL)
+            except OSError:
+                pass
+    os.kill(1, signal.SIGRTMIN + 14)              # the system: switch off now, without asking anybody
+    time.sleep(LAST_RESORT)
+    os.write(sysrq, b"o")                         # still here: the kernel itself switches off
+    time.sleep(10)
+    os.write(sysrq, b"b")
+
+
+def watch(names, dry):
+    sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 15)      # 15: messages about devices
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+    sock.bind((0, 1))
+    sysrq = -1
+    if not dry:
+        sysrq = os.open("/proc/sysrq-trigger", os.O_WRONLY)
+        _, locked = hold_in_memory()
+        if not locked:
+            keep_detail("not_held", "mlockall failed")
+    say("Watching the start stick.")
+    while True:
+        try:
+            message, (sender, _) = sock.recvfrom(65536)
+        except OSError:                           # too many messages at once: look for ourselves
+            message, sender = b"", 0
+            if not all(os.path.exists("/sys/class/block/" + n) for n in names):
+                message = f"SUBSYSTEM=block\0ACTION=remove\0DEVNAME={names[0]}".encode()
+        event = parse(message)
+        if dry:
+            event.pop("SYNTH_UUID", None)
+        if sender == 0 and pulled(event, names) and not os.path.exists(PAUSED):
+            if dry:
+                say("The stick was pulled out. The computer would be switched off now.")
+                return 0
+            switch_off(sysrq)
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Switch the computer off at once when the start stick is pulled "
+                                'out. Switch it on with "sudo spectranox-privacy set watch-stick on".')
+    p.add_argument("action", nargs="?", default="status", choices=["status", "serve", "try"],
+                   help="try: watch, and only say what would happen")
+    p.add_argument("--disk", default="", help="with try: the name of the disk to watch, for example sdb")
+    a = p.parse_args()
+    names = (a.disk,) if a.disk and a.action == "try" else start_disk()
+    if a.action == "status":
+        say("Switch off when the start stick is pulled out: " + ("ON" if chosen("stick_watch") else "OFF"))
+        if not names:
+            say("This system does not run from a stick, so there is nothing to watch.")
+        return 0
+    need_root(a.action)
+    if not names or a.action == "serve" and not can_be_pulled(names):
+        say("This system does not run from something that can be pulled out. There is nothing to watch.")
+        return 0
+    return watch(names, a.action == "try")
+
+
+if __name__ == "__main__":
+    guarded(main)

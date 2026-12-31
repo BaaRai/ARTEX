@@ -1,0 +1,15 @@
+clamtk:  clamtk : Depends: clamav (>= 0.95) but it is not going to be installed
+ettercap-text-only: Remv ettercap-graphical [1:0.8.4.1-2]
+libvirt-daemon-system:  libvirt-daemon-system : Depends: libvirt-clients (= 12.10.0-2) but it is not going to be installed
+mkosi:  mkosi : Depends: systemd-boot-efi but it is not going to be installed or
+suricata: Remv unblob [26.6.4+ds-0kali1]
+xen-hypervisor-4.20-amd64: 
+zeek:  zeek : Depends: libc6 (< 2.38) but 2.44-6 is to be installed
+gnome-console: install failed
+gnome-keysign: install failed
+gnome-software-plugin-flatpak: install failed
+gnome-sound-recorder: install failed
+gnome-system-monitor: install failed
+gnome-text-editor: install failed
+gnome-user-docs: install failed
+sip-tester: install failed

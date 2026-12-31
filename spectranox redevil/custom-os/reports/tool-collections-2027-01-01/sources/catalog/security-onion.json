@@ -1,0 +1,4573 @@
+[
+ {
+  "name": "Suricata",
+  "what": "Network intrusion detection engine that also records network metadata and can write full packet capture.",
+  "upstream": "https://suricata.io/",
+  "licence": "GPL-2.0-only",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-suricata:2.4.211, salt state suricata (Suricata 8.0.3)",
+  "debian_guess": "suricata",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "suricata",
+   "suricatasc"
+  ]
+ },
+ {
+  "name": "Zeek",
+  "what": "Network analysis framework that turns traffic into detailed protocol logs and extracts files.",
+  "upstream": "https://zeek.org/",
+  "licence": "BSD-3-Clause",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-zeek:2.4.211, salt state zeek (Zeek 8.0.6)",
+  "debian_guess": "zeek",
+  "other_install": "docker image zeek/zeek; source https://download.zeek.org/",
+  "heavy": false,
+  "commands": [
+   "zeek",
+   "zeekctl",
+   "zkg"
+  ]
+ },
+ {
+  "name": "Stenographer",
+  "what": "Writes full packet capture to disk and retrieves packets by query; the upstream repository is archived and Suricata packet capture is the replacement in Security Onion.",
+  "upstream": "https://github.com/google/stenographer",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-steno:2.4.211, salt state pcap",
+  "debian_guess": "stenographer",
+  "other_install": "git https://github.com/google/stenographer",
+  "heavy": false,
+  "commands": [
+   "stenographer",
+   "stenotype",
+   "stenoread",
+   "stenocurl"
+  ]
+ },
+ {
+  "name": "Suricata packet capture (PCAP engine)",
+  "what": "Uses Suricata pcap-log output instead of Stenographer to keep full packet capture on disk.",
+  "upstream": "https://docs.securityonion.net/en/2.4/pcap.html",
+  "licence": "GPL-2.0-only",
+  "type": "service",
+  "native_how": "salt state suricata.pcap, chosen as the pcap engine",
+  "debian_guess": "suricata",
+  "other_install": "",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Strelka",
+  "what": "Real-time file scanning system that analyses files taken from network traffic; runs as frontend, backend, filestream, manager and Redis coordinator/gatekeeper.",
+  "upstream": "https://github.com/target/strelka",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "container images so-strelka-backend and so-strelka-manager (Strelka 1.0.1) plus so-redis, salt state strelka",
+  "debian_guess": "",
+  "other_install": "git https://github.com/target/strelka; docker image ghcr.io/security-onion-solutions/so-strelka-backend:2.4.211 and so-strelka-manager",
+  "heavy": false,
+  "commands": [
+   "strelka-frontend",
+   "strelka-filestream",
+   "strelka-manager"
+  ]
+ },
+ {
+  "name": "Elasticsearch",
+  "what": "Search engine that stores and indexes all Security Onion logs, alerts and cases.",
+  "upstream": "https://www.elastic.co/elasticsearch",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-elasticsearch:9.0.8, salt state elasticsearch",
+  "debian_guess": "",
+  "other_install": "Elastic apt repository https://artifacts.elastic.co/packages/9.x/apt (package elasticsearch); docker image docker.elastic.co/elasticsearch/elasticsearch",
+  "heavy": true,
+  "commands": [
+   "elasticsearch"
+  ]
+ },
+ {
+  "name": "Logstash",
+  "what": "Pipeline that receives, transforms and forwards logs to Elasticsearch.",
+  "upstream": "https://www.elastic.co/logstash",
+  "licence": "Apache-2.0 AND Elastic-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-logstash:2.4.211, salt state logstash",
+  "debian_guess": "",
+  "other_install": "Elastic apt repository https://artifacts.elastic.co/packages/9.x/apt (package logstash); docker image docker.elastic.co/logstash/logstash",
+  "heavy": true,
+  "commands": [
+   "logstash"
+  ]
+ },
+ {
+  "name": "Kibana",
+  "what": "Web interface for searching and visualising data in Elasticsearch.",
+  "upstream": "https://www.elastic.co/kibana",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-kibana:2.4.211, salt state kibana",
+  "debian_guess": "",
+  "other_install": "Elastic apt repository https://artifacts.elastic.co/packages/9.x/apt (package kibana); docker image docker.elastic.co/kibana/kibana",
+  "heavy": true,
+  "commands": [
+   "kibana"
+  ]
+ },
+ {
+  "name": "Elastic Agent",
+  "what": "Endpoint and node agent that collects logs and metrics and carries Elastic Defend and osquery.",
+  "upstream": "https://www.elastic.co/elastic-agent",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-elastic-agent:2.4.211, salt state elasticagent; endpoint installers built by so-elastic-agent-gen-installers",
+  "debian_guess": "",
+  "other_install": "Elastic apt repository https://artifacts.elastic.co/packages/9.x/apt (package elastic-agent); docker image docker.elastic.co/elastic-agent/elastic-agent",
+  "heavy": false,
+  "commands": [
+   "elastic-agent"
+  ]
+ },
+ {
+  "name": "Elastic Fleet Server",
+  "what": "Central server that enrols Elastic Agents and sends them their policies.",
+  "upstream": "https://www.elastic.co/guide/en/fleet/current/fleet-server.html",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "container so-elastic-fleet run from the so-elastic-agent image, salt state elasticfleet",
+  "debian_guess": "",
+  "other_install": "runs inside Elastic Agent: Elastic apt repository https://artifacts.elastic.co/packages/9.x/apt (package elastic-agent); needs Elasticsearch and Kibana",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "Elastic Package Registry",
+  "what": "Local copy of the Elastic integration packages served to Fleet.",
+  "upstream": "https://github.com/elastic/package-registry",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-elastic-fleet-package-registry:2.4.211, salt state elastic-fleet-package-registry",
+  "debian_guess": "",
+  "other_install": "docker image docker.elastic.co/package-registry/distribution",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Elastic Agent Builder",
+  "what": "Builds the Security Onion Elastic Agent installers for Windows, Linux and macOS.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-image",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-elastic-agent-builder, called by so-elastic-agent-gen-installers",
+  "debian_guess": "",
+  "other_install": "docker image ghcr.io/security-onion-solutions/so-elastic-agent-builder:2.4.211",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Elastic Defend",
+  "what": "Endpoint protection and telemetry integration (EDR) delivered through Elastic Agent.",
+  "upstream": "https://docs.elastic.co/integrations/endpoint",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "Elastic Fleet integration package \"endpoint\", policy elastic-defend-endpoints",
+  "debian_guess": "",
+  "other_install": "Elastic Fleet integration package endpoint; needs Elasticsearch, Kibana and Fleet",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "osquery (Osquery Manager)",
+  "what": "Queries operating system state on endpoints with SQL, managed from Kibana.",
+  "upstream": "https://osquery.io/",
+  "licence": "Apache-2.0 OR GPL-2.0-only",
+  "type": "tool",
+  "native_how": "Elastic Fleet integration package \"osquery_manager\"",
+  "debian_guess": "",
+  "other_install": "osquery apt repository https://pkg.osquery.io/deb ; releases https://github.com/osquery/osquery/releases",
+  "heavy": false,
+  "commands": [
+   "osqueryi",
+   "osqueryd",
+   "osqueryctl"
+  ]
+ },
+ {
+  "name": "Sysmon (integration)",
+  "what": "Windows service that logs process, network and file events, which Security Onion collects through Elastic Agent.",
+  "upstream": "https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon",
+  "licence": "LicenseRef-Proprietary",
+  "type": "service",
+  "native_how": "not shipped; user installs Sysmon on Windows and the Elastic Fleet \"windows\" integration collects its log",
+  "debian_guess": "",
+  "other_install": "Windows download from https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Elastic integrations (default set)",
+  "what": "Fleet packages loaded by default to collect logs: elastic_agent, elasticsearch, endpoint, fleet_server, filestream, http_endpoint, httpjson, log, osquery_manager, redis, system, tcp, udp, windows, winlog.",
+  "upstream": "https://docs.elastic.co/integrations",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/elasticfleet/defaults.yaml, installed by so-elastic-fleet-package-load",
+  "debian_guess": "",
+  "other_install": "docker image docker.elastic.co/package-registry/distribution; needs Fleet",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "Kismet (integration)",
+  "what": "Optional Elastic Fleet input that polls a Kismet wireless detection server.",
+  "upstream": "https://www.kismetwireless.net/",
+  "licence": "GPL-2.0-or-later",
+  "type": "service",
+  "native_how": "optional integration salt/elasticfleet/files/integrations-optional/kismet.json; Kismet itself is not shipped",
+  "debian_guess": "kismet",
+  "other_install": "Kismet apt repository https://www.kismetwireless.net/packages/",
+  "heavy": false,
+  "commands": [
+   "kismet"
+  ]
+ },
+ {
+  "name": "Sublime Platform (integration)",
+  "what": "Optional Elastic Fleet input that pulls email security alerts from a Sublime Security server.",
+  "upstream": "https://sublime.security/",
+  "licence": "unknown",
+  "type": "service",
+  "native_how": "optional integration salt/elasticfleet/files/integrations-optional/sublime_platform.json; the platform itself is not shipped",
+  "debian_guess": "",
+  "other_install": "",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Redis",
+  "what": "In-memory queue between Logstash nodes and store for Strelka.",
+  "upstream": "https://redis.io/",
+  "licence": "BSD-3-Clause",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-redis:2.4.211, salt state redis (Redis 7.2.11)",
+  "debian_guess": "redis-server",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "redis-server",
+   "redis-cli"
+  ]
+ },
+ {
+  "name": "Apache Kafka",
+  "what": "Optional message queue that replaces Redis for resilient log transport (Security Onion Pro).",
+  "upstream": "https://kafka.apache.org/",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-kafka:2.4.211, salt state kafka (Kafka 3.9.1, heap up to 2 GB)",
+  "debian_guess": "",
+  "other_install": "docker image apache/kafka; binary https://kafka.apache.org/downloads",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "Jolokia",
+  "what": "JMX-to-HTTP agent added to Kafka so that Telegraf can read its metrics.",
+  "upstream": "https://jolokia.org/",
+  "licence": "Apache-2.0",
+  "type": "tool",
+  "native_how": "inside container image so-kafka (2.2.8)",
+  "debian_guess": "",
+  "other_install": "https://github.com/jolokia/jolokia/releases",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "InfluxDB",
+  "what": "Time-series database with dashboards for the health metrics of the grid.",
+  "upstream": "https://www.influxdata.com/",
+  "licence": "MIT",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-influxdb:2.4.211, salt state influxdb (InfluxDB 2.7.12)",
+  "debian_guess": "influxdb",
+  "other_install": "docker image influxdb:2.7.12; InfluxData apt repository https://repos.influxdata.com/debian (package influxdb2)",
+  "heavy": false,
+  "commands": [
+   "influxd",
+   "influx"
+  ]
+ },
+ {
+  "name": "Telegraf",
+  "what": "Agent that collects system and service metrics and sends them to InfluxDB.",
+  "upstream": "https://www.influxdata.com/time-series-platform/telegraf/",
+  "licence": "MIT",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-telegraf:2.4.211, salt state telegraf (Telegraf 1.36.1)",
+  "debian_guess": "",
+  "other_install": "InfluxData apt repository https://repos.influxdata.com/debian (package telegraf); docker image telegraf",
+  "heavy": false,
+  "commands": [
+   "telegraf"
+  ]
+ },
+ {
+  "name": "Security Onion Console (SOC)",
+  "what": "Web console for alerts, hunting, cases, detections, packet capture and grid administration.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-soc",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "docker image ghcr.io/security-onion-solutions/so-soc:2.4.211; git https://github.com/Security-Onion-Solutions/securityonion-soc",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Alerts",
+  "what": "Console page that lists and groups alerts and lets an analyst acknowledge or escalate them.",
+  "upstream": "https://docs.securityonion.net/en/2.4/alerts.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Dashboards",
+  "what": "Console page with ready-made dashboards for each type of log data.",
+  "upstream": "https://docs.securityonion.net/en/2.4/dashboards.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Hunt",
+  "what": "Console page for threat hunting with focused queries over all logs.",
+  "upstream": "https://docs.securityonion.net/en/2.4/hunt.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Cases",
+  "what": "Console page for case management with comments, attachments and observables.",
+  "upstream": "https://docs.securityonion.net/en/2.4/cases.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Detections",
+  "what": "Console page for managing Suricata, Sigma and YARA rules and their tuning.",
+  "upstream": "https://docs.securityonion.net/en/2.4/detections.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC PCAP",
+  "what": "Console page that fetches and displays packet capture for a connection.",
+  "upstream": "https://docs.securityonion.net/en/2.4/pcap.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Grid",
+  "what": "Console page that shows the state of every node in the deployment.",
+  "upstream": "https://docs.securityonion.net/en/2.4/grid.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Configuration",
+  "what": "Console page for changing the settings of the whole deployment.",
+  "upstream": "https://docs.securityonion.net/en/2.4/configuration.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc",
+  "debian_guess": "",
+  "other_install": "ships only inside the so-soc image",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "Onion AI Assistant",
+  "what": "Chat assistant in the console that can query grid data through a chosen language model (Security Onion Pro).",
+  "upstream": "https://docs.securityonion.net/en/2.4/assistant.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc (licence key needed)",
+  "debian_guess": "",
+  "other_install": "",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "SOC Reports",
+  "what": "PDF reports and data exports from the console (Security Onion Pro).",
+  "upstream": "https://docs.securityonion.net/en/2.4/reports.html",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "part of container image ghcr.io/security-onion-solutions/so-soc:2.4.211, salt state soc (licence key needed)",
+  "debian_guess": "",
+  "other_install": "",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "Security Onion MCP Server",
+  "what": "Lets an AI platform query alerts, playbooks and events of a grid over the Model Context Protocol (needs a Security Onion Pro licence).",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-mcp",
+  "licence": "unknown",
+  "type": "service",
+  "native_how": "not in the image; separate server application installed by the user",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion-mcp",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Security Onion Hypervisor",
+  "what": "Runs Security Onion nodes as KVM virtual machines on one host (Security Onion Pro).",
+  "upstream": "https://docs.securityonion.net/en/2.4/hypervisor.html",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "salt states hypervisor and libvirt",
+  "debian_guess": "",
+  "other_install": "",
+  "heavy": true,
+  "commands": []
+ },
+ {
+  "name": "Sensoroni",
+  "what": "Agent on each node that runs jobs for the console, such as packet capture lookups and observable analyzers.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-soc",
+  "licence": "Elastic-2.0",
+  "type": "service",
+  "native_how": "container so-sensoroni run from the so-soc image, salt state sensoroni",
+  "debian_guess": "",
+  "other_install": "docker image ghcr.io/security-onion-solutions/so-soc:2.4.211 (sensoroni binary)",
+  "heavy": false,
+  "commands": [
+   "sensoroni"
+  ]
+ },
+ {
+  "name": "Guided Analysis Playbooks",
+  "what": "Investigation questions and queries attached to each detection, shown in the console; the old separate Playbook web app is no longer shipped.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-resources-playbooks",
+  "licence": "unknown",
+  "type": "ruleset",
+  "native_how": "downloaded daily by SOC (soc defaults.yaml, playbookRepos)",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion-resources-playbooks",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "ElastAlert 2",
+  "what": "Runs Sigma-derived rules against Elasticsearch and raises alerts or notifications.",
+  "upstream": "https://github.com/jertel/elastalert2",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-elastalert:2.4.211, salt state elastalert (ElastAlert 2 2.26.0)",
+  "debian_guess": "",
+  "other_install": "pip elastalert2; docker image ghcr.io/jertel/elastalert2/elastalert2",
+  "heavy": false,
+  "commands": [
+   "elastalert",
+   "elastalert-create-index",
+   "elastalert-test-rule"
+  ]
+ },
+ {
+  "name": "Sigma",
+  "what": "Generic rule format for log detections, converted to ElastAlert rules by the console.",
+  "upstream": "https://sigmahq.io/",
+  "licence": "LicenseRef-Mixed",
+  "type": "tool",
+  "native_how": "used by the Detections module in so-soc",
+  "debian_guess": "",
+  "other_install": "pip sigma-cli",
+  "heavy": false,
+  "commands": [
+   "sigma"
+  ]
+ },
+ {
+  "name": "SigmaHQ rule packages",
+  "what": "Community Sigma rules; the \"core\" and \"emerging_threats_addon\" packages are enabled by default.",
+  "upstream": "https://github.com/SigmaHQ/sigma",
+  "licence": "LicenseRef-DRL-1.1",
+  "type": "ruleset",
+  "native_how": "downloaded by SOC (soc defaults.yaml, sigmaRulePackages)",
+  "debian_guess": "",
+  "other_install": "https://github.com/SigmaHQ/sigma/releases",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Security Onion Sigma rules (securityonion-resources)",
+  "what": "Sigma rules and detection summaries maintained by Security Onion.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-resources",
+  "licence": "Elastic-2.0",
+  "type": "ruleset",
+  "native_how": "downloaded by SOC (soc defaults.yaml, elastalertengine rulesRepos, folder sigma/stable)",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion-resources",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "YARA",
+  "what": "Pattern matching tool used by Strelka to classify files and find malware.",
+  "upstream": "https://virustotal.github.io/yara/",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend (4.3.1)",
+  "debian_guess": "yara",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "yara",
+   "yarac"
+  ]
+ },
+ {
+  "name": "Security Onion YARA rules (securityonion-yara)",
+  "what": "YARA signatures loaded into Strelka by default.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-yara",
+  "licence": "LicenseRef-DRL-1.1",
+  "type": "ruleset",
+  "native_how": "downloaded by SOC (soc defaults.yaml, strelkaengine rulesRepos)",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion-yara",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Emerging Threats Open (ET Open)",
+  "what": "Free Suricata rule set for malware, exploits and suspicious traffic, enabled by default.",
+  "upstream": "https://rules.emergingthreats.net/",
+  "licence": "LicenseRef-BSD",
+  "type": "ruleset",
+  "native_how": "downloaded by SOC (soc defaults.yaml, rulesetSources)",
+  "debian_guess": "",
+  "other_install": "https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Emerging Threats Pro (ETPRO)",
+  "what": "Paid Proofpoint Suricata rule set, used when a licence key is entered.",
+  "upstream": "https://www.proofpoint.com/us/threat-insight/et-pro-ruleset",
+  "licence": "LicenseRef-Proprietary",
+  "type": "ruleset",
+  "native_how": "same SOC rule source as ET Open with a licence key",
+  "debian_guess": "",
+  "other_install": "",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "abuse.ch SSL Blacklist rules",
+  "what": "Suricata rules that match TLS certificates used by malware servers; present but off by default.",
+  "upstream": "https://sslbl.abuse.ch/",
+  "licence": "CC0-1.0",
+  "type": "ruleset",
+  "native_how": "soc defaults.yaml rulesetSources, name ABUSECH-SSLBL (disabled)",
+  "debian_guess": "",
+  "other_install": "https://sslbl.abuse.ch/blacklist/sslblacklist_tls_cert.tar.gz",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Security Onion Suricata filter and extraction rules",
+  "what": "Rules for filtering metadata and extracting files when Suricata is the metadata engine; off by default.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion",
+  "licence": "Elastic-2.0",
+  "type": "ruleset",
+  "native_how": "soc defaults.yaml rulesetSources, names SO_FILTERS and SO_EXTRACTIONS",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "CyberChef",
+  "what": "Browser tool for decoding, decrypting and converting data.",
+  "upstream": "https://github.com/gchq/CyberChef",
+  "licence": "Apache-2.0",
+  "type": "tool",
+  "native_how": "web page inside container image so-nginx (10.19.4)",
+  "debian_guess": "cyberchef",
+  "other_install": "https://github.com/gchq/CyberChef/releases",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "ATT&CK Navigator",
+  "what": "Browser tool for viewing and annotating the MITRE ATT&CK matrix, used to show detection coverage.",
+  "upstream": "https://github.com/mitre-attack/attack-navigator",
+  "licence": "Apache-2.0",
+  "type": "tool",
+  "native_how": "web page inside container image so-nginx (5.1.1)",
+  "debian_guess": "",
+  "other_install": "git https://github.com/mitre-attack/attack-navigator",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "MITRE ATT&CK enterprise data",
+  "what": "Catalogue of attacker techniques loaded into the Navigator.",
+  "upstream": "https://github.com/mitre-attack/attack-stix-data",
+  "licence": "unknown",
+  "type": "ruleset",
+  "native_how": "enterprise-attack.json inside container image so-nginx",
+  "debian_guess": "",
+  "other_install": "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "nginx",
+  "what": "Web server and reverse proxy in front of the console.",
+  "upstream": "https://nginx.org/",
+  "licence": "BSD-2-Clause",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-nginx:2.4.211, salt state nginx (nginx 1.29.1)",
+  "debian_guess": "nginx",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "nginx"
+  ]
+ },
+ {
+  "name": "Ory Kratos",
+  "what": "Identity service that handles console logins and multi-factor authentication.",
+  "upstream": "https://github.com/ory/kratos",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-kratos:2.4.211, salt state kratos",
+  "debian_guess": "",
+  "other_install": "docker image oryd/kratos; https://github.com/ory/kratos/releases",
+  "heavy": false,
+  "commands": [
+   "kratos"
+  ]
+ },
+ {
+  "name": "Ory Hydra",
+  "what": "OAuth2 server for API clients of the console (Connect API).",
+  "upstream": "https://github.com/ory/hydra",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-hydra:2.4.211, salt state hydra",
+  "debian_guess": "",
+  "other_install": "docker image oryd/hydra; https://github.com/ory/hydra/releases",
+  "heavy": false,
+  "commands": [
+   "hydra"
+  ]
+ },
+ {
+  "name": "Docker Registry (distribution)",
+  "what": "Local container image store on the manager node.",
+  "upstream": "https://github.com/distribution/distribution",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "container image registry:3.0.0 as so-dockerregistry, salt state registry",
+  "debian_guess": "docker-registry",
+  "other_install": "docker image registry:3",
+  "heavy": false,
+  "commands": [
+   "registry"
+  ]
+ },
+ {
+  "name": "Docker Engine",
+  "what": "Container runtime that runs all Security Onion services.",
+  "upstream": "https://www.docker.com/",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "packages docker-ce and docker-ce-cli, salt state docker",
+  "debian_guess": "docker.io",
+  "other_install": "Docker apt repository https://download.docker.com/linux/debian",
+  "heavy": false,
+  "commands": [
+   "docker",
+   "dockerd"
+  ]
+ },
+ {
+  "name": "Salt",
+  "what": "Configuration management system that installs and controls every node.",
+  "upstream": "https://saltproject.io/",
+  "licence": "Apache-2.0",
+  "type": "service",
+  "native_how": "packages salt-master and salt-minion, salt state salt",
+  "debian_guess": "",
+  "other_install": "Salt apt repository https://packages.broadcom.com/artifactory/saltproject-deb/",
+  "heavy": false,
+  "commands": [
+   "salt",
+   "salt-call",
+   "salt-key",
+   "salt-master",
+   "salt-minion"
+  ]
+ },
+ {
+  "name": "OpenCanary (Intrusion Detection Honeypot)",
+  "what": "Honeypot node that imitates services such as SSH, HTTP, FTP, MySQL, SMB and VNC and alerts on any contact.",
+  "upstream": "https://github.com/thinkst/opencanary",
+  "licence": "BSD-3-Clause",
+  "type": "service",
+  "native_how": "container image ghcr.io/security-onion-solutions/so-idh:2.4.211, salt state idh (OpenCanary 0.9.6)",
+  "debian_guess": "",
+  "other_install": "pip opencanary; docker image thinkst/opencanary",
+  "heavy": false,
+  "commands": [
+   "opencanaryd"
+  ]
+ },
+ {
+  "name": "OpenSCAP with DISA STIG profile",
+  "what": "Applies and checks the STIG hardening profile on nodes (Security Onion Pro).",
+  "upstream": "https://www.open-scap.org/",
+  "licence": "LGPL-2.1-or-later",
+  "type": "tool",
+  "native_how": "packages openscap, openscap-scanner, scap-security-guide, salt state stig",
+  "debian_guess": "openscap-scanner",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "oscap"
+  ]
+ },
+ {
+  "name": "SCAP Security Guide",
+  "what": "Hardening rule content used by OpenSCAP.",
+  "upstream": "https://github.com/ComplianceAsCode/content",
+  "licence": "BSD-3-Clause",
+  "type": "ruleset",
+  "native_how": "package scap-security-guide, salt state stig",
+  "debian_guess": "ssg-debian",
+  "other_install": "https://github.com/ComplianceAsCode/content/releases",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Community ID",
+  "what": "Standard flow hash that links the same connection across Zeek, Suricata and other logs.",
+  "upstream": "https://github.com/corelight/community-id-spec",
+  "licence": "unknown",
+  "type": "tool",
+  "native_how": "built into Zeek and Suricata, switched on by default",
+  "debian_guess": "",
+  "other_install": "pip communityid",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Tcpreplay",
+  "what": "Replays captured traffic onto the monitoring interface for testing.",
+  "upstream": "https://tcpreplay.appneta.com/",
+  "licence": "GPL-3.0-only",
+  "type": "tool",
+  "native_how": "container image so-tcpreplay, salt state tcpreplay; used by so-tcpreplay and so-test",
+  "debian_guess": "tcpreplay",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "tcpreplay"
+  ]
+ },
+ {
+  "name": "Security Onion sample captures",
+  "what": "Sample packet captures replayed by so-test.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion-image",
+  "licence": "unknown",
+  "type": "ruleset",
+  "native_how": "securityonion-samples packages inside container image so-tcpreplay",
+  "debian_guess": "",
+  "other_install": "docker image ghcr.io/security-onion-solutions/so-tcpreplay:2.4.211",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "pcapfix",
+  "what": "Repairs damaged packet capture files; used by so-import-pcap.",
+  "upstream": "https://github.com/Rup0rt/pcapfix",
+  "licence": "GPL-3.0-only",
+  "type": "tool",
+  "native_how": "inside container image so-pcaptools (1.1.7)",
+  "debian_guess": "pcapfix",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "pcapfix"
+  ]
+ },
+ {
+  "name": "capinfos",
+  "what": "Prints statistics about a packet capture file; part of Wireshark, used by so-import-pcap.",
+  "upstream": "https://www.wireshark.org/docs/man-pages/capinfos.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "tool",
+  "native_how": "inside container image so-pcaptools",
+  "debian_guess": "wireshark-common",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "capinfos"
+  ]
+ },
+ {
+  "name": "evtx (pyevtx-rs)",
+  "what": "Fast parser for Windows event log files, used by so-import-evtx.",
+  "upstream": "https://github.com/omerbenamram/evtx",
+  "licence": "Apache-2.0 OR MIT",
+  "type": "tool",
+  "native_how": "pip package evtx inside container image so-pcaptools",
+  "debian_guess": "",
+  "other_install": "pip evtx; https://github.com/omerbenamram/evtx/releases",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "evtx2es",
+  "what": "Loads Windows event log files into Elasticsearch, used by so-import-evtx.",
+  "upstream": "https://github.com/sumeshi/evtx2es",
+  "licence": "MIT",
+  "type": "tool",
+  "native_how": "pip package evtx2es inside container image so-pcaptools",
+  "debian_guess": "",
+  "other_install": "pip evtx2es",
+  "heavy": false,
+  "commands": [
+   "evtx2es"
+  ]
+ },
+ {
+  "name": "Wireshark",
+  "what": "Graphical packet analyser on the Security Onion Desktop.",
+  "upstream": "https://www.wireshark.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "wireshark",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "wireshark"
+  ]
+ },
+ {
+  "name": "NetworkMiner",
+  "what": "Network forensics tool that extracts files, hosts and credentials from captures.",
+  "upstream": "https://www.netresec.com/?page=networkminer",
+  "licence": "GPL-2.0-only",
+  "type": "tool",
+  "native_how": "package securityonion-networkminer, salt state desktop.packages",
+  "debian_guess": "",
+  "other_install": "https://www.netresec.com/?page=networkminer (zip, needs mono)",
+  "heavy": false,
+  "commands": [
+   "networkminer"
+  ]
+ },
+ {
+  "name": "dsniff",
+  "what": "Set of tools for sniffing passwords and intercepting traffic on a network.",
+  "upstream": "https://www.monkey.org/~dugsong/dsniff/",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "dsniff",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "dsniff",
+   "arpspoof",
+   "dnsspoof",
+   "filesnarf",
+   "macof",
+   "mailsnarf",
+   "msgsnarf",
+   "sshmitm",
+   "sshow",
+   "tcpkill",
+   "tcpnice",
+   "urlsnarf",
+   "webmitm",
+   "webspy"
+  ]
+ },
+ {
+  "name": "tcpdump",
+  "what": "Command-line packet capture and display tool.",
+  "upstream": "https://www.tcpdump.org/",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "package tcpdump, salt states common.packages and desktop.packages",
+  "debian_guess": "tcpdump",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "tcpdump"
+  ]
+ },
+ {
+  "name": "tcpflow",
+  "what": "Rebuilds TCP streams from traffic or a capture and saves each one to a file.",
+  "upstream": "https://github.com/simsong/tcpflow",
+  "licence": "GPL-3.0-only",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "tcpflow",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "tcpflow"
+  ]
+ },
+ {
+  "name": "mtr",
+  "what": "Combined ping and traceroute for diagnosing network paths.",
+  "upstream": "https://www.bitwizard.nl/mtr/",
+  "licence": "GPL-2.0-only",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "mtr-tiny",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "mtr"
+  ]
+ },
+ {
+  "name": "whois",
+  "what": "Looks up domain and address registration records.",
+  "upstream": "https://github.com/rfc1036/whois",
+  "licence": "GPL-2.0-or-later",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "whois",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "whois"
+  ]
+ },
+ {
+  "name": "PuTTY",
+  "what": "Graphical SSH, telnet and serial client.",
+  "upstream": "https://www.chiark.greenend.org.uk/~sgtatham/putty/",
+  "licence": "MIT",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "putty",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "putty"
+  ]
+ },
+ {
+  "name": "Chromium",
+  "what": "Web browser of the desktop, used to open the console.",
+  "upstream": "https://www.chromium.org/",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "chromium",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "chromium"
+  ]
+ },
+ {
+  "name": "flashrom",
+  "what": "Reads, checks and writes firmware flash chips.",
+  "upstream": "https://www.flashrom.org/",
+  "licence": "GPL-2.0-or-later",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "flashrom",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "flashrom"
+  ]
+ },
+ {
+  "name": "tpm2-tools",
+  "what": "Commands for working with the TPM 2.0 security chip.",
+  "upstream": "https://github.com/tpm2-software/tpm2-tools",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "desktop package, salt state desktop.packages",
+  "debian_guess": "tpm2-tools",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "tpm2"
+  ]
+ },
+ {
+  "name": "jq",
+  "what": "Command-line JSON processor recommended for reading Security Onion logs.",
+  "upstream": "https://jqlang.org/",
+  "licence": "MIT",
+  "type": "tool",
+  "native_how": "package jq, salt state common.packages",
+  "debian_guess": "jq",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "jq"
+  ]
+ },
+ {
+  "name": "Ncat",
+  "what": "Network connection tool from the Nmap project.",
+  "upstream": "https://nmap.org/ncat/",
+  "licence": "LicenseRef-NPSL",
+  "type": "tool",
+  "native_how": "package nmap-ncat, salt state common.packages",
+  "debian_guess": "ncat",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "ncat"
+  ]
+ },
+ {
+  "name": "capa",
+  "what": "Finds what a program is able to do by matching its code against behaviour rules.",
+  "upstream": "https://github.com/mandiant/capa",
+  "licence": "Apache-2.0",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend (rules and signatures 9.2.1)",
+  "debian_guess": "",
+  "other_install": "pip flare-capa; https://github.com/mandiant/capa/releases",
+  "heavy": false,
+  "commands": [
+   "capa"
+  ]
+ },
+ {
+  "name": "FLOSS",
+  "what": "Extracts hidden and obfuscated strings from malware.",
+  "upstream": "https://github.com/mandiant/flare-floss",
+  "licence": "Apache-2.0",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend",
+  "debian_guess": "",
+  "other_install": "pip flare-floss; https://github.com/mandiant/flare-floss/releases",
+  "heavy": false,
+  "commands": [
+   "floss"
+  ]
+ },
+ {
+  "name": "John the Ripper (jumbo)",
+  "what": "Password cracker used to open encrypted documents and archives during file scanning.",
+  "upstream": "https://www.openwall.com/john/",
+  "licence": "GPL-2.0-or-later",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend (built from git)",
+  "debian_guess": "john",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "john"
+  ]
+ },
+ {
+  "name": "ExifTool",
+  "what": "Reads metadata from files of many types.",
+  "upstream": "https://exiftool.org/",
+  "licence": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend (12.60)",
+  "debian_guess": "libimage-exiftool-perl",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "exiftool"
+  ]
+ },
+ {
+  "name": "Binwalk",
+  "what": "Finds files and code embedded in firmware and other binaries.",
+  "upstream": "https://github.com/ReFirmLabs/binwalk",
+  "licence": "MIT",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend",
+  "debian_guess": "binwalk",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "binwalk"
+  ]
+ },
+ {
+  "name": "Tesseract OCR",
+  "what": "Reads text out of images.",
+  "upstream": "https://github.com/tesseract-ocr/tesseract",
+  "licence": "Apache-2.0",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend",
+  "debian_guess": "tesseract-ocr",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "tesseract"
+  ]
+ },
+ {
+  "name": "UPX",
+  "what": "Packs and unpacks compressed executables; used to unpack samples.",
+  "upstream": "https://upx.github.io/",
+  "licence": "GPL-2.0-or-later",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend",
+  "debian_guess": "upx-ucl",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "upx"
+  ]
+ },
+ {
+  "name": "7-Zip",
+  "what": "Archive tool used to unpack disk images, installers and archives.",
+  "upstream": "https://7-zip.org/",
+  "licence": "LGPL-2.1-or-later",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend (7zz 24.09)",
+  "debian_guess": "7zip",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "7zz"
+  ]
+ },
+ {
+  "name": "UnRAR",
+  "what": "Unpacks RAR archives.",
+  "upstream": "https://www.rarlab.com/",
+  "licence": "LicenseRef-UnRAR",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend",
+  "debian_guess": "unrar",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "unrar"
+  ]
+ },
+ {
+  "name": "antiword",
+  "what": "Extracts text from old Microsoft Word files.",
+  "upstream": "http://www.winfield.demon.nl/",
+  "licence": "GPL-2.0-or-later",
+  "type": "tool",
+  "native_how": "inside container image so-strelka-backend",
+  "debian_guess": "antiword",
+  "other_install": "",
+  "heavy": false,
+  "commands": [
+   "antiword"
+  ]
+ },
+ {
+  "name": "capa rules",
+  "what": "Rule collection that describes program capabilities for capa.",
+  "upstream": "https://github.com/mandiant/capa-rules",
+  "licence": "Apache-2.0",
+  "type": "ruleset",
+  "native_how": "inside container image so-strelka-backend (/etc/capa/rules, 9.2.1)",
+  "debian_guess": "",
+  "other_install": "https://github.com/mandiant/capa-rules/releases",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: ja3",
+  "what": "Fingerprints TLS clients and servers.",
+  "upstream": "https://github.com/salesforce/ja3",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/salesforce/ja3",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: ja4",
+  "what": "Newer JA4+ fingerprints for TLS, HTTP, SSH and TCP; JA4 is BSD, the other JA4+ methods use the FoxIO licence.",
+  "upstream": "https://github.com/FoxIO-LLC/ja4",
+  "licence": "BSD-3-Clause AND LicenseRef-FoxIO-1.1",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/FoxIO-LLC/ja4",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: hassh",
+  "what": "Fingerprints SSH clients and servers.",
+  "upstream": "https://github.com/corelight/hassh",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/corelight/hassh",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: bzar",
+  "what": "Detects ATT&CK techniques in SMB and DCE-RPC traffic.",
+  "upstream": "https://github.com/mmguero-dev/bzar",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/mmguero-dev/bzar",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-bacnet",
+  "what": "Parses the BACnet building automation protocol.",
+  "upstream": "https://github.com/cisagov/icsnpp-bacnet",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-bacnet",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-bsap",
+  "what": "Parses the BSAP industrial control protocol.",
+  "upstream": "https://github.com/cisagov/icsnpp-bsap",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-bsap",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-ethercat",
+  "what": "Parses the EtherCAT industrial protocol.",
+  "upstream": "https://github.com/cisagov/icsnpp-ethercat",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-ethercat",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-enip",
+  "what": "Parses the EtherNet/IP and CIP industrial protocols.",
+  "upstream": "https://github.com/cisagov/icsnpp-enip",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-enip",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-opcua-binary",
+  "what": "Parses the OPC UA binary industrial protocol.",
+  "upstream": "https://github.com/cisagov/icsnpp-opcua-binary",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-opcua-binary",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-dnp3",
+  "what": "Adds detailed logging for the DNP3 industrial protocol.",
+  "upstream": "https://github.com/cisagov/icsnpp-dnp3",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-dnp3",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-modbus",
+  "what": "Adds detailed logging for the Modbus industrial protocol.",
+  "upstream": "https://github.com/cisagov/icsnpp-modbus",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-modbus",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: icsnpp-s7comm",
+  "what": "Parses the Siemens S7comm industrial protocol.",
+  "upstream": "https://github.com/cisagov/icsnpp-s7comm",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/cisagov/icsnpp-s7comm",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: zeek-plugin-profinet",
+  "what": "Parses the Profinet industrial protocol.",
+  "upstream": "https://github.com/mmguero-dev/zeek-plugin-profinet",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/mmguero-dev/zeek-plugin-profinet",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: zeek-plugin-tds",
+  "what": "Parses the TDS protocol used by Microsoft SQL Server.",
+  "upstream": "https://github.com/mmguero-dev/zeek-plugin-tds",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/mmguero-dev/zeek-plugin-tds",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: zeek-spicy-wireguard",
+  "what": "Detects and logs WireGuard VPN traffic.",
+  "upstream": "https://github.com/corelight/zeek-spicy-wireguard",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/corelight/zeek-spicy-wireguard",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: zeek-spicy-stun",
+  "what": "Parses STUN traffic used by voice and video calls.",
+  "upstream": "https://github.com/corelight/zeek-spicy-stun",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/corelight/zeek-spicy-stun",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: zeek-spicy-ipsec",
+  "what": "Detects and logs IPsec VPN traffic.",
+  "upstream": "https://github.com/corelight/zeek-spicy-ipsec",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/corelight/zeek-spicy-ipsec",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: zeek-spicy-openvpn",
+  "what": "Detects and logs OpenVPN traffic.",
+  "upstream": "https://github.com/corelight/zeek-spicy-openvpn",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/corelight/zeek-spicy-openvpn",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: oui-logging",
+  "what": "Adds the network card manufacturer to connection logs.",
+  "upstream": "https://github.com/iamckn/oui-logging",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/iamckn/oui-logging",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek package: bro-http2",
+  "what": "Parses HTTP/2 traffic.",
+  "upstream": "https://github.com/Security-Onion-Solutions/bro-http2",
+  "licence": "unknown",
+  "type": "tool",
+  "native_how": "Zeek package installed with zkg inside container image so-zeek",
+  "debian_guess": "",
+  "other_install": "zkg install https://github.com/Security-Onion-Solutions/bro-http2",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Zeek script: cve-2020-0601",
+  "what": "Detects certificates that try to exploit the Windows CryptoAPI flaw CVE-2020-0601.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion",
+  "licence": "BSD-3-Clause",
+  "type": "tool",
+  "native_how": "salt/zeek/policy/cve-2020-0601",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Security Onion Zeek policy scripts",
+  "what": "Zeek scripts for intelligence matching, file extraction, capture filters and Community ID in extra logs.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/zeek/policy (intel, securityonion/bpfconf, file-extraction, community-id-extended)",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: Elasticsearch",
+  "what": "Searches an Elasticsearch server for an observable.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/elasticsearch",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/elasticsearch, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: EmailRep",
+  "what": "Checks the reputation of an email address with EmailRep.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/emailrep",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/emailrep, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: GreyNoise",
+  "what": "Checks an IP address with GreyNoise.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/greynoise",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/greynoise, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: Local File",
+  "what": "Looks up an observable in local CSV files.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/localfile",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/localfile, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: MalwareBazaar",
+  "what": "Checks a file hash with MalwareBazaar.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/malwarebazaar",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/malwarebazaar, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: Team Cymru Malware Hash Registry",
+  "what": "Checks a file hash with the Team Cymru registry.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/malwarehashregistry",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/malwarehashregistry, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: AlienVault OTX",
+  "what": "Checks a domain, hash, IP address or URL with AlienVault OTX.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/otx",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/otx, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: Pulsedive",
+  "what": "Looks up an observable in Pulsedive.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/pulsedive",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/pulsedive, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: Spamhaus",
+  "what": "Checks an IP address with Spamhaus.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/spamhaus",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/spamhaus, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: Sublime",
+  "what": "Analyses an email file with Sublime Security.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/sublime",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/sublime, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: ThreatFox",
+  "what": "Checks a domain, hash or IP address with ThreatFox.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/threatfox",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/threatfox, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: URLhaus",
+  "what": "Checks a URL with URLhaus.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/urlhaus",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/urlhaus, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: urlscan.io",
+  "what": "Submits a URL to urlscan.io.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/urlscan",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/urlscan, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: VirusTotal",
+  "what": "Checks a domain, hash, IP address or URL with VirusTotal.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/virustotal",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/virustotal, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "Observable analyzer: WHOIS lookup",
+  "what": "Looks up domain registration data over RDAP.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/whoislookup",
+  "licence": "Elastic-2.0",
+  "type": "tool",
+  "native_how": "salt/sensoroni/files/analyzers/whoislookup, run by the so-sensoroni container",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion",
+  "heavy": false,
+  "commands": []
+ },
+ {
+  "name": "so-config-backup",
+  "what": "Backs up the Security Onion configuration to a dated tar file and keeps the last seven.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/backup/tools/sbin/so-config-backup.jinja",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/backup/tools/sbin/so-config-backup.jinja, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-config-backup"
+  ]
+ },
+ {
+  "name": "so-bpf-compile",
+  "what": "Compiles a packet filter expression into the form Stenographer needs.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-bpf-compile",
+  "licence": "Apache-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-bpf-compile, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-bpf-compile"
+  ]
+ },
+ {
+  "name": "so-checkin",
+  "what": "Applies the full configuration to this node now.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-checkin",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-checkin, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-checkin"
+  ]
+ },
+ {
+  "name": "so-common",
+  "what": "Shared shell functions used by the other so-* scripts, not run directly.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-common",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-common, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-common"
+  ]
+ },
+ {
+  "name": "so-common-status-check",
+  "what": "Records whether the node needs a restart and whether FIPS and disk encryption are on.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-common-status-check",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-common-status-check, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-common-status-check"
+  ]
+ },
+ {
+  "name": "so-docker-prune",
+  "what": "Removes old Security Onion container images.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-docker-prune",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-docker-prune, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-docker-prune"
+  ]
+ },
+ {
+  "name": "so-image-common",
+  "what": "Shared functions for downloading and verifying container images, not run directly.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-image-common",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-image-common, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-image-common"
+  ]
+ },
+ {
+  "name": "so-image-pull",
+  "what": "Downloads and verifies one or more Security Onion container images.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-image-pull",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-image-pull, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-image-pull"
+  ]
+ },
+ {
+  "name": "so-ip-update",
+  "what": "Changes the manager's recorded IP address after its management address changed.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-ip-update",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-ip-update, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-ip-update"
+  ]
+ },
+ {
+  "name": "so-log-check",
+  "what": "Searches recent logs of all containers for errors.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-log-check",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-log-check, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-log-check"
+  ]
+ },
+ {
+  "name": "so-luks-tpm-regen",
+  "what": "Repairs automatic disk unlocking with the TPM when the installer did not set it up.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-luks-tpm-regen",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-luks-tpm-regen, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-luks-tpm-regen"
+  ]
+ },
+ {
+  "name": "so-monitor-add",
+  "what": "Adds a network interface to the monitoring bond.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-monitor-add",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-monitor-add, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-monitor-add"
+  ]
+ },
+ {
+  "name": "so-nsm-clear",
+  "what": "Deletes the collected network monitoring data (Zeek, Suricata and similar) on a node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-nsm-clear",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-nsm-clear, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nsm-clear"
+  ]
+ },
+ {
+  "name": "so-pcap-import",
+  "what": "Alias that runs so-import-pcap.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-pcap-import",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-pcap-import, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-pcap-import"
+  ]
+ },
+ {
+  "name": "so-restart",
+  "what": "Restarts one named Security Onion component.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-restart"
+  ]
+ },
+ {
+  "name": "so-salt-start",
+  "what": "Starts the Salt service on the node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-salt-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-salt-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-salt-start"
+  ]
+ },
+ {
+  "name": "so-salt-stop",
+  "what": "Stops the Salt service on the node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-salt-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-salt-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-salt-stop"
+  ]
+ },
+ {
+  "name": "so-sensor-clean",
+  "what": "Deletes the oldest sensor data when the disk is nearly full.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-sensor-clean",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-sensor-clean, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-sensor-clean"
+  ]
+ },
+ {
+  "name": "so-ssh-harden",
+  "what": "Removes weak algorithms from the SSH server settings.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-ssh-harden",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-ssh-harden, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-ssh-harden"
+  ]
+ },
+ {
+  "name": "so-start",
+  "what": "Starts one named component, or all of them.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-start"
+  ]
+ },
+ {
+  "name": "so-status",
+  "what": "Shows whether every expected container on the node is running.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-status",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-status, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-status"
+  ]
+ },
+ {
+  "name": "so-stop",
+  "what": "Stops one named Security Onion component.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-stop"
+  ]
+ },
+ {
+  "name": "so-tcpreplay-restart",
+  "what": "Restarts the Tcpreplay container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-tcpreplay-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-tcpreplay-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-tcpreplay-restart"
+  ]
+ },
+ {
+  "name": "so-tcpreplay-start",
+  "what": "Starts the Tcpreplay container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-tcpreplay-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-tcpreplay-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-tcpreplay-start"
+  ]
+ },
+ {
+  "name": "so-tcpreplay-stop",
+  "what": "Stops the Tcpreplay container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-tcpreplay-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-tcpreplay-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-tcpreplay-stop"
+  ]
+ },
+ {
+  "name": "so-test",
+  "what": "Replays sample traffic and a sample log to check that alerts appear.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-test",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin/so-test, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-test"
+  ]
+ },
+ {
+  "name": "so-desktop-install",
+  "what": "Installs the Security Onion Desktop environment on an Oracle Linux machine.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-desktop-install",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin_jinja/so-desktop-install, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-desktop-install"
+  ]
+ },
+ {
+  "name": "so-import-evtx",
+  "what": "Imports Windows event log files for analysis in the console.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-import-evtx",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin_jinja/so-import-evtx, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-import-evtx"
+  ]
+ },
+ {
+  "name": "so-import-pcap",
+  "what": "Imports packet capture files and runs Suricata and Zeek over them.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-import-pcap",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin_jinja/so-import-pcap, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-import-pcap"
+  ]
+ },
+ {
+  "name": "so-raid-status",
+  "what": "Checks the RAID state on Security Onion hardware appliances.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-raid-status",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin_jinja/so-raid-status, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-raid-status"
+  ]
+ },
+ {
+  "name": "so-salt-emit-vm-deployment-status-event",
+  "what": "Sends virtual machine deployment progress to the Salt event bus.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-salt-emit-vm-deployment-status-event",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin_jinja/so-salt-emit-vm-deployment-status-event, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-salt-emit-vm-deployment-status-event"
+  ]
+ },
+ {
+  "name": "so-salt-minion-check",
+  "what": "Restarts the Salt minion service if it has stopped applying states.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-salt-minion-check",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin_jinja/so-salt-minion-check, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-salt-minion-check"
+  ]
+ },
+ {
+  "name": "so-tcpreplay",
+  "what": "Replays packet capture samples to the monitoring interface.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-tcpreplay",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/common/tools/sbin_jinja/so-tcpreplay, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-tcpreplay"
+  ]
+ },
+ {
+  "name": "so-elastalert-create",
+  "what": "Asks questions and writes a new ElastAlert rule.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elastalert/tools/sbin/so-elastalert-create",
+  "licence": "GPL-3.0-or-later",
+  "type": "command",
+  "native_how": "salt/elastalert/tools/sbin/so-elastalert-create, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastalert-create"
+  ]
+ },
+ {
+  "name": "so-elastalert-restart",
+  "what": "Restarts ElastAlert 2.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elastalert/tools/sbin/so-elastalert-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elastalert/tools/sbin/so-elastalert-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastalert-restart"
+  ]
+ },
+ {
+  "name": "so-elastalert-start",
+  "what": "Starts ElastAlert 2.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elastalert/tools/sbin/so-elastalert-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elastalert/tools/sbin/so-elastalert-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastalert-start"
+  ]
+ },
+ {
+  "name": "so-elastalert-stop",
+  "what": "Stops ElastAlert 2.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elastalert/tools/sbin/so-elastalert-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elastalert/tools/sbin/so-elastalert-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastalert-stop"
+  ]
+ },
+ {
+  "name": "so-elastalert-test",
+  "what": "Tests an ElastAlert rule without entering the container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elastalert/tools/sbin/so-elastalert-test",
+  "licence": "GPL-3.0-or-later",
+  "type": "command",
+  "native_how": "salt/elastalert/tools/sbin/so-elastalert-test, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastalert-test"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-inspect",
+  "what": "Shows the active Elastic Agent configuration of the node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticagent/tools/sbin_jinja/so-elastic-agent-inspect",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticagent/tools/sbin_jinja/so-elastic-agent-inspect, installed by Salt and salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-inspect",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-inspect"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-restart",
+  "what": "Restarts the Elastic Agent container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticagent/tools/sbin_jinja/so-elastic-agent-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticagent/tools/sbin_jinja/so-elastic-agent-restart, installed by Salt and salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-restart",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-restart"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-start",
+  "what": "Starts the Elastic Agent container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticagent/tools/sbin_jinja/so-elastic-agent-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticagent/tools/sbin_jinja/so-elastic-agent-start, installed by Salt and salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-start",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-start"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-status",
+  "what": "Shows the state of the Elastic Agent on the node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticagent/tools/sbin_jinja/so-elastic-agent-status",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticagent/tools/sbin_jinja/so-elastic-agent-status, installed by Salt and salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-status",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-status"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-stop",
+  "what": "Stops the Elastic Agent container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticagent/tools/sbin_jinja/so-elastic-agent-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticagent/tools/sbin_jinja/so-elastic-agent-stop, installed by Salt and salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-stop",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-stop"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-version",
+  "what": "Shows the Elastic Agent version on the node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticagent/tools/sbin_jinja/so-elastic-agent-version",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticagent/tools/sbin_jinja/so-elastic-agent-version, installed by Salt and salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-version",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-version"
+  ]
+ },
+ {
+  "name": "so-elastic-defend-manage-filters.py",
+  "what": "Creates and updates Elastic Defend event filters from rule files.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-defend-manage-filters.py",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-defend-manage-filters.py, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-defend-manage-filters.py"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-agent-policy-delete",
+  "what": "Deletes a Fleet agent policy by ID.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-agent-policy-delete",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-agent-policy-delete, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-agent-policy-delete"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-agent-policy-list",
+  "what": "Lists the Fleet agent policies.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-agent-policy-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-agent-policy-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-agent-policy-list"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-agent-policy-view",
+  "what": "Shows one Fleet agent policy.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-agent-policy-view",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-agent-policy-view, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-agent-policy-view"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-common",
+  "what": "Shared functions for the Fleet scripts, not run directly.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-common",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-common, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-common"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-data-streams-list",
+  "what": "Lists the Fleet data streams.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-data-streams-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-data-streams-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-data-streams-list"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-bulk-delete",
+  "what": "Deletes all integration policies of one agent policy.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-bulk-delete",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-bulk-delete, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-integration-policy-bulk-delete"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-delete",
+  "what": "Deletes one Fleet integration policy.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-delete",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-delete, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-integration-policy-delete"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-elastic-defend",
+  "what": "Creates or updates the Elastic Defend integration policy.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-elastic-defend",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-elastic-defend, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-integration-policy-elastic-defend"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-elastic-fleet-server",
+  "what": "Updates the integration policies of the Fleet Server nodes.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-elastic-fleet-server",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-elastic-fleet-server, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-integration-policy-elastic-fleet-server"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-list",
+  "what": "Lists the Fleet integration policies.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-integration-policy-list"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-integration-policy-load",
+  "what": "Loads all default Fleet integration policies.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-load",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-integration-policy-load, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-integration-policy-load"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-package-list",
+  "what": "Lists the available Fleet integration packages.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-package-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-package-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-package-list"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-restart",
+  "what": "Restarts Elastic Fleet.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-restart"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-start",
+  "what": "Starts Elastic Fleet.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-start"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-stop",
+  "what": "Stops Elastic Fleet.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin/so-elastic-fleet-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin/so-elastic-fleet-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-stop"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-gen-installers",
+  "what": "Builds the Elastic Agent installers for endpoints.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-gen-installers",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-gen-installers, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-gen-installers"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-grid-upgrade",
+  "what": "Upgrades the Elastic Agent on the grid nodes.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-grid-upgrade",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-agent-grid-upgrade, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-grid-upgrade"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-artifacts-url-update",
+  "what": "Updates the address from which agents download their files.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-artifacts-url-update",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-artifacts-url-update, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-artifacts-url-update"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-es-url-update",
+  "what": "Updates the Elasticsearch addresses in the Fleet output.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-es-url-update",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-es-url-update, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-es-url-update"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-integration-upgrade",
+  "what": "Upgrades the integrations in the Fleet agent policies.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-integration-upgrade",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-integration-upgrade, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-integration-upgrade"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-optional-integrations-load",
+  "what": "Installs and updates the optional Fleet integration packages.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-optional-integrations-load",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-optional-integrations-load, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-optional-integrations-load"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-outputs-update",
+  "what": "Updates the Logstash or Kafka output that agents send to.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-outputs-update",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-outputs-update, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-outputs-update"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-package-load",
+  "what": "Installs the default Fleet integration packages.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-package-load",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-package-load, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-package-load"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-package-upgrade",
+  "what": "Upgrades the default Fleet integration packages.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-package-upgrade",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-package-upgrade, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-package-upgrade"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-setup",
+  "what": "Sets up Elastic Fleet for the first time.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-setup",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-setup, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-setup"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-urls-update",
+  "what": "Updates the Fleet Server addresses that agents connect to.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-urls-update",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-elastic-fleet-urls-update, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-urls-update"
+  ]
+ },
+ {
+  "name": "so-kafka-fleet-output-policy",
+  "what": "Creates or updates the Fleet output that sends logs to Kafka.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticfleet/tools/sbin_jinja/so-kafka-fleet-output-policy",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticfleet/tools/sbin_jinja/so-kafka-fleet-output-policy, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kafka-fleet-output-policy"
+  ]
+ },
+ {
+  "name": "so-elastic-clear",
+  "what": "Deletes the Security Onion data stored in Elasticsearch.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elastic-clear",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elastic-clear, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-clear"
+  ]
+ },
+ {
+  "name": "so-elastic-diagnose",
+  "what": "Lists errors and warnings from the Elastic component logs.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elastic-diagnose",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elastic-diagnose, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-diagnose"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-component-templates-list",
+  "what": "Lists the Elasticsearch component templates or shows one.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-component-templates-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-component-templates-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-component-templates-list"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-lifecycle-status",
+  "what": "Shows the lifecycle stage of the indices.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-lifecycle-status",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-lifecycle-status, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-lifecycle-status"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-policy-delete",
+  "what": "Deletes an index lifecycle policy.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-policy-delete",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-policy-delete, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-policy-delete"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-policy-view",
+  "what": "Shows index lifecycle policies.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-policy-view",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-policy-view, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-policy-view"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-restart",
+  "what": "Restarts index lifecycle management.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-restart"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-start",
+  "what": "Starts index lifecycle management.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-start"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-status",
+  "what": "Shows whether index lifecycle management is running.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-status",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-status, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-status"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-stop",
+  "what": "Stops index lifecycle management.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-ilm-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-stop"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-index-templates-list",
+  "what": "Lists the index templates or shows one.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-index-templates-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-index-templates-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-index-templates-list"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-indices-delete",
+  "what": "Runs the clean-up of old indices, making sure only one copy runs.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-indices-delete",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-indices-delete, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-indices-delete"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-indices-growth",
+  "what": "Reports how fast the indices are growing.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-indices-growth",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-indices-growth, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-indices-growth"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-indices-list",
+  "what": "Lists all indices with size and state.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-indices-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-indices-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-indices-list"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-indices-rw",
+  "what": "Removes the read-only block from all indices.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-indices-rw",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-indices-rw, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-indices-rw"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-pipeline-stats",
+  "what": "Shows statistics of the ingest pipelines.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-pipeline-stats",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-pipeline-stats, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-pipeline-stats"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-pipeline-view",
+  "what": "Shows the content of the ingest pipelines.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-pipeline-view",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-pipeline-view, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-pipeline-view"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-pipelines",
+  "what": "Loads the ingest pipelines into Elasticsearch.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-pipelines",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-pipelines, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-pipelines"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-pipelines-list",
+  "what": "Lists the ingest pipelines.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-pipelines-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-pipelines-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-pipelines-list"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-query",
+  "what": "Sends a request to the local Elasticsearch server.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-query",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-query, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-query"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-restart",
+  "what": "Restarts Elasticsearch.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-restart"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-retention-estimate",
+  "what": "Estimates how many days of data the cluster can keep.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-retention-estimate",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-retention-estimate, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-retention-estimate"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-roles-load",
+  "what": "Loads the user roles into Elasticsearch.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-roles-load",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-roles-load, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-roles-load"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-shards-list",
+  "what": "Lists the index shards.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-shards-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-shards-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-shards-list"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-start",
+  "what": "Starts Elasticsearch.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-start"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-stop",
+  "what": "Stops Elasticsearch.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-stop"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-template-remove",
+  "what": "Deletes an index template.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-template-remove",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-template-remove, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-template-remove"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-template-view",
+  "what": "Shows the content of index templates.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-template-view",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-template-view, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-template-view"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-templates-list",
+  "what": "Lists the legacy index templates.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-templates-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-templates-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-templates-list"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-troubleshoot",
+  "what": "Checks the health of the cluster and explains problems.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-troubleshoot",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-troubleshoot, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-troubleshoot"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-wait",
+  "what": "Waits until Elasticsearch is ready.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elasticsearch-wait",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-elasticsearch-wait, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-wait"
+  ]
+ },
+ {
+  "name": "so-index-list",
+  "what": "Lists all indices with size and state.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-index-list",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin/so-index-list, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-index-list"
+  ]
+ },
+ {
+  "name": "so-catrust",
+  "what": "Copies the trusted certificate store out of the Elasticsearch image and adds the local certificate authority.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-catrust",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-catrust, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-catrust"
+  ]
+ },
+ {
+  "name": "so-elastic-restart",
+  "what": "Restarts all Elastic components.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elastic-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elastic-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-restart"
+  ]
+ },
+ {
+  "name": "so-elastic-start",
+  "what": "Starts all Elastic components.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elastic-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elastic-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-start"
+  ]
+ },
+ {
+  "name": "so-elastic-stop",
+  "what": "Stops all Elastic components.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elastic-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elastic-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-stop"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-cluster-settings",
+  "what": "Applies cluster-wide Elasticsearch settings.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-cluster-settings",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-cluster-settings, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-cluster-settings"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-cluster-space-total",
+  "what": "Calculates the disk space available to the cluster.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-cluster-space-total",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-cluster-space-total, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-cluster-space-total"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-cluster-space-used",
+  "what": "Calculates the disk space used by the cluster.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-cluster-space-used",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-cluster-space-used, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-cluster-space-used"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-ilm-policy-load",
+  "what": "Loads the index lifecycle policies.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-ilm-policy-load",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-ilm-policy-load, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-ilm-policy-load"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-indices-delete-delete",
+  "what": "Deletes the oldest indices while disk use is over the limit; called by so-elasticsearch-indices-delete.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-indices-delete-delete",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-indices-delete-delete, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-indices-delete-delete"
+  ]
+ },
+ {
+  "name": "so-elasticsearch-templates-load",
+  "what": "Loads the index and component templates.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-templates-load",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/elasticsearch/tools/sbin_jinja/so-elasticsearch-templates-load, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticsearch-templates-load"
+  ]
+ },
+ {
+  "name": "so-nvme-raid1.sh",
+  "what": "Builds a mirrored array from two NVMe drives and mounts it at /nsm.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/hypervisor/tools/sbin/so-nvme-raid1.sh",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/hypervisor/tools/sbin/so-nvme-raid1.sh, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nvme-raid1.sh"
+  ]
+ },
+ {
+  "name": "so-qcow2-network-predictable",
+  "what": "Makes network interface names predictable inside a virtual machine image.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/hypervisor/tools/sbin/so-qcow2-network-predictable",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/hypervisor/tools/sbin/so-qcow2-network-predictable, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-qcow2-network-predictable"
+  ]
+ },
+ {
+  "name": "so-wait-cloud-init",
+  "what": "Waits for a new virtual machine to finish its first setup.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/hypervisor/tools/sbin/so-wait-cloud-init",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/hypervisor/tools/sbin/so-wait-cloud-init, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-wait-cloud-init"
+  ]
+ },
+ {
+  "name": "so-kvm-create-volume",
+  "what": "Creates a disk volume and attaches it to a virtual machine.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/hypervisor/tools/sbin_jinja/so-kvm-create-volume",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/hypervisor/tools/sbin_jinja/so-kvm-create-volume, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kvm-create-volume"
+  ]
+ },
+ {
+  "name": "so-kvm-modify-hardware",
+  "what": "Changes the processors, memory and PCI devices of a virtual machine.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/hypervisor/tools/sbin_jinja/so-kvm-modify-hardware",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/hypervisor/tools/sbin_jinja/so-kvm-modify-hardware, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kvm-modify-hardware"
+  ]
+ },
+ {
+  "name": "so-qcow2-modify-network",
+  "what": "Changes the network settings inside a virtual machine image.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/hypervisor/tools/sbin_jinja/so-qcow2-modify-network",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/hypervisor/tools/sbin_jinja/so-qcow2-modify-network, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-qcow2-modify-network"
+  ]
+ },
+ {
+  "name": "so-idh-restart",
+  "what": "Restarts the honeypot.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/idh/tools/sbin/so-idh-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/idh/tools/sbin/so-idh-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-idh-restart"
+  ]
+ },
+ {
+  "name": "so-idh-start",
+  "what": "Starts the honeypot.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/idh/tools/sbin/so-idh-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/idh/tools/sbin/so-idh-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-idh-start"
+  ]
+ },
+ {
+  "name": "so-idh-stop",
+  "what": "Stops the honeypot.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/idh/tools/sbin/so-idh-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/idh/tools/sbin/so-idh-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-idh-stop"
+  ]
+ },
+ {
+  "name": "so-influxdb-manage",
+  "what": "Manages InfluxDB users, dashboards, templates and buckets.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/influxdb/tools/sbin/so-influxdb-manage",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/influxdb/tools/sbin/so-influxdb-manage, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-influxdb-manage"
+  ]
+ },
+ {
+  "name": "so-influxdb-restart",
+  "what": "Restarts InfluxDB.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/influxdb/tools/sbin/so-influxdb-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/influxdb/tools/sbin/so-influxdb-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-influxdb-restart"
+  ]
+ },
+ {
+  "name": "so-influxdb-start",
+  "what": "Starts InfluxDB.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/influxdb/tools/sbin/so-influxdb-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/influxdb/tools/sbin/so-influxdb-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-influxdb-start"
+  ]
+ },
+ {
+  "name": "so-influxdb-stop",
+  "what": "Stops InfluxDB.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/influxdb/tools/sbin/so-influxdb-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/influxdb/tools/sbin/so-influxdb-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-influxdb-stop"
+  ]
+ },
+ {
+  "name": "so-kafka-cli",
+  "what": "Runs the Kafka command-line scripts inside the container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kafka/tools/sbin/so-kafka-cli",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kafka/tools/sbin/so-kafka-cli, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kafka-cli"
+  ]
+ },
+ {
+  "name": "so-kafka-config-update",
+  "what": "Lists Kafka topics and increases the partition count of a topic.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kafka/tools/sbin/so-kafka-config-update",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kafka/tools/sbin/so-kafka-config-update, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kafka-config-update"
+  ]
+ },
+ {
+  "name": "so-kafka-trust",
+  "what": "Creates the certificate trust store for Kafka.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kafka/tools/sbin_jinja/so-kafka-trust",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kafka/tools/sbin_jinja/so-kafka-trust, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kafka-trust"
+  ]
+ },
+ {
+  "name": "so-kibana-api-check",
+  "what": "Waits until the Kibana API is ready.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin/so-kibana-api-check",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin/so-kibana-api-check, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-api-check"
+  ]
+ },
+ {
+  "name": "so-kibana-restart",
+  "what": "Restarts Kibana.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin/so-kibana-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin/so-kibana-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-restart"
+  ]
+ },
+ {
+  "name": "so-kibana-savedobjects-defaults",
+  "what": "Restores the default Kibana dashboards and saved objects.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin/so-kibana-savedobjects-defaults",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin/so-kibana-savedobjects-defaults, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-savedobjects-defaults"
+  ]
+ },
+ {
+  "name": "so-kibana-start",
+  "what": "Starts Kibana.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin/so-kibana-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin/so-kibana-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-start"
+  ]
+ },
+ {
+  "name": "so-kibana-stop",
+  "what": "Stops Kibana.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin/so-kibana-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin/so-kibana-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-stop"
+  ]
+ },
+ {
+  "name": "so-kibana-config-export",
+  "what": "Exports the Kibana saved objects to a file.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin_jinja/so-kibana-config-export",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin_jinja/so-kibana-config-export, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-config-export"
+  ]
+ },
+ {
+  "name": "so-kibana-config-load",
+  "what": "Imports the Kibana saved objects.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin_jinja/so-kibana-config-load",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin_jinja/so-kibana-config-load, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-config-load"
+  ]
+ },
+ {
+  "name": "so-kibana-space-defaults",
+  "what": "Sets up the default Kibana space and hides unused features.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/kibana/tools/sbin_jinja/so-kibana-space-defaults",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/kibana/tools/sbin_jinja/so-kibana-space-defaults, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-kibana-space-defaults"
+  ]
+ },
+ {
+  "name": "common-rotate",
+  "what": "Rotates the Security Onion log files now.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logrotate/tools/sbin/common-rotate",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logrotate/tools/sbin/common-rotate, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "common-rotate"
+  ]
+ },
+ {
+  "name": "so-logstash-events",
+  "what": "Shows event counts for the Logstash pipelines.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-events",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-events, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-events"
+  ]
+ },
+ {
+  "name": "so-logstash-flow-stats",
+  "what": "Shows Logstash throughput statistics.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-flow-stats",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-flow-stats, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-flow-stats"
+  ]
+ },
+ {
+  "name": "so-logstash-health",
+  "what": "Shows the Logstash health report.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-health",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-health, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-health"
+  ]
+ },
+ {
+  "name": "so-logstash-jvm-stats",
+  "what": "Shows the Java memory statistics of Logstash.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-jvm-stats",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-jvm-stats, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-jvm-stats"
+  ]
+ },
+ {
+  "name": "so-logstash-pipeline-stats",
+  "what": "Shows statistics of the Logstash pipelines.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-pipeline-stats",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-pipeline-stats, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-pipeline-stats"
+  ]
+ },
+ {
+  "name": "so-logstash-restart",
+  "what": "Restarts Logstash.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-restart"
+  ]
+ },
+ {
+  "name": "so-logstash-start",
+  "what": "Starts Logstash.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-start"
+  ]
+ },
+ {
+  "name": "so-logstash-stop",
+  "what": "Stops Logstash.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logstash/tools/sbin/so-logstash-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/logstash/tools/sbin/so-logstash-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-logstash-stop"
+  ]
+ },
+ {
+  "name": "so-allow",
+  "what": "Only prints a note that points to the console Configuration page and so-firewall.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-allow",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-allow, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-allow"
+  ]
+ },
+ {
+  "name": "so-client",
+  "what": "Manages API clients and their permissions.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-client",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-client, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-client"
+  ]
+ },
+ {
+  "name": "so-deny",
+  "what": "Removes an address from the firewall access lists by role.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-deny",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-deny, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-deny"
+  ]
+ },
+ {
+  "name": "so-docker-refresh",
+  "what": "Downloads the current container images again to the manager.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-docker-refresh",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-docker-refresh, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-docker-refresh"
+  ]
+ },
+ {
+  "name": "so-elastic-auth-password-reset",
+  "what": "Resets the password of an internal Elastic user.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-elastic-auth-password-reset",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-elastic-auth-password-reset, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-auth-password-reset"
+  ]
+ },
+ {
+  "name": "so-elasticagent-status",
+  "what": "Shows how many enrolled agents are online, offline or in error.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-elasticagent-status",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-elasticagent-status, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elasticagent-status"
+  ]
+ },
+ {
+  "name": "so-firewall",
+  "what": "Adds hosts and ports to the firewall configuration and applies it.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-firewall",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-firewall, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-firewall"
+  ]
+ },
+ {
+  "name": "so-firewall-minion",
+  "what": "Opens the manager firewall for a new node by role and address.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-firewall-minion",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-firewall-minion, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-firewall-minion"
+  ]
+ },
+ {
+  "name": "so-minion",
+  "what": "Manages grid nodes: list, add, reject, delete, restart and test.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-minion",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-minion, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-minion"
+  ]
+ },
+ {
+  "name": "so-repo-sync",
+  "what": "Mirrors the Security Onion package repository to the manager.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-repo-sync",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-repo-sync, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-repo-sync"
+  ]
+ },
+ {
+  "name": "so-saltstack-update",
+  "what": "Updates the Salt configuration on the manager from git.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-saltstack-update",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-saltstack-update, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-saltstack-update"
+  ]
+ },
+ {
+  "name": "so-user",
+  "what": "Manages console users, passwords and roles.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-user",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-user, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-user"
+  ]
+ },
+ {
+  "name": "so-yaml.py",
+  "what": "Reads and edits values in YAML files.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-yaml.py",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/so-yaml.py, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-yaml.py"
+  ]
+ },
+ {
+  "name": "soup",
+  "what": "Security Onion UPdater: updates the whole deployment to the latest release.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/soup",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/soup, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "soup"
+  ]
+ },
+ {
+  "name": "soupto3",
+  "what": "Checks readiness and starts the upgrade from version 2.4 to version 3.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/soupto3",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin/soupto3, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "soupto3"
+  ]
+ },
+ {
+  "name": "so-elastic-agent-monitor",
+  "what": "Logs endpoint agents that have been offline too long.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin_jinja/so-elastic-agent-monitor",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin_jinja/so-elastic-agent-monitor, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-agent-monitor"
+  ]
+ },
+ {
+  "name": "so-elastic-fleet-reset",
+  "what": "Deletes the Fleet installation and sets it up again.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin_jinja/so-elastic-fleet-reset",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin_jinja/so-elastic-fleet-reset, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-elastic-fleet-reset"
+  ]
+ },
+ {
+  "name": "so-salt-cloud",
+  "what": "Creates and configures Security Onion virtual machines on a hypervisor node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin_jinja/so-salt-cloud",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/manager/tools/sbin_jinja/so-salt-cloud, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-salt-cloud"
+  ]
+ },
+ {
+  "name": "so-nginx-restart",
+  "what": "Restarts nginx.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/nginx/tools/sbin/so-nginx-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/nginx/tools/sbin/so-nginx-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nginx-restart"
+  ]
+ },
+ {
+  "name": "so-nginx-start",
+  "what": "Starts nginx.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/nginx/tools/sbin/so-nginx-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/nginx/tools/sbin/so-nginx-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nginx-start"
+  ]
+ },
+ {
+  "name": "so-nginx-stop",
+  "what": "Stops nginx.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/nginx/tools/sbin/so-nginx-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/nginx/tools/sbin/so-nginx-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nginx-stop"
+  ]
+ },
+ {
+  "name": "so-pcap-export",
+  "what": "Exports packets that match a Stenographer query to a capture file.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/pcap/tools/sbin/so-pcap-export",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/pcap/tools/sbin/so-pcap-export, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-pcap-export"
+  ]
+ },
+ {
+  "name": "so-pcap-restart",
+  "what": "Restarts the packet capture container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/pcap/tools/sbin/so-pcap-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/pcap/tools/sbin/so-pcap-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-pcap-restart"
+  ]
+ },
+ {
+  "name": "so-pcap-start",
+  "what": "Starts the packet capture container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/pcap/tools/sbin/so-pcap-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/pcap/tools/sbin/so-pcap-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-pcap-start"
+  ]
+ },
+ {
+  "name": "so-pcap-stop",
+  "what": "Stops the packet capture container.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/pcap/tools/sbin/so-pcap-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/pcap/tools/sbin/so-pcap-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-pcap-stop"
+  ]
+ },
+ {
+  "name": "so-redis-restart",
+  "what": "Restarts Redis.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/redis/tools/sbin/so-redis-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/redis/tools/sbin/so-redis-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-redis-restart"
+  ]
+ },
+ {
+  "name": "so-redis-start",
+  "what": "Starts Redis.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/redis/tools/sbin/so-redis-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/redis/tools/sbin/so-redis-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-redis-start"
+  ]
+ },
+ {
+  "name": "so-redis-stop",
+  "what": "Stops Redis.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/redis/tools/sbin/so-redis-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/redis/tools/sbin/so-redis-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-redis-stop"
+  ]
+ },
+ {
+  "name": "so-redis-count",
+  "what": "Shows how many events are waiting in the Redis queue.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/redis/tools/sbin_jinja/so-redis-count",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/redis/tools/sbin_jinja/so-redis-count, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-redis-count"
+  ]
+ },
+ {
+  "name": "so-combine-bond",
+  "what": "Sets the channel count on every interface of the monitoring bond.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/sensor/tools/sbin_jinja/so-combine-bond",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/sensor/tools/sbin_jinja/so-combine-bond, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-combine-bond"
+  ]
+ },
+ {
+  "name": "so-sensoroni-restart",
+  "what": "Restarts Sensoroni.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/sensoroni/tools/sbin/so-sensoroni-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/sensoroni/tools/sbin/so-sensoroni-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-sensoroni-restart"
+  ]
+ },
+ {
+  "name": "so-sensoroni-start",
+  "what": "Starts Sensoroni.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/sensoroni/tools/sbin/so-sensoroni-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/sensoroni/tools/sbin/so-sensoroni-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-sensoroni-start"
+  ]
+ },
+ {
+  "name": "so-sensoroni-stop",
+  "what": "Stops Sensoroni.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/sensoroni/tools/sbin/so-sensoroni-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/sensoroni/tools/sbin/so-sensoroni-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-sensoroni-stop"
+  ]
+ },
+ {
+  "name": "so-detections-runtime-status",
+  "what": "Reports ElastAlert rules that failed in the last minutes.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/soc/tools/sbin/so-detections-runtime-status",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/soc/tools/sbin/so-detections-runtime-status, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-detections-runtime-status"
+  ]
+ },
+ {
+  "name": "so-soc-restart",
+  "what": "Restarts the Security Onion Console.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/soc/tools/sbin/so-soc-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/soc/tools/sbin/so-soc-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-soc-restart"
+  ]
+ },
+ {
+  "name": "so-soc-start",
+  "what": "Starts the Security Onion Console.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/soc/tools/sbin/so-soc-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/soc/tools/sbin/so-soc-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-soc-start"
+  ]
+ },
+ {
+  "name": "so-soc-stop",
+  "what": "Stops the Security Onion Console.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/soc/tools/sbin/so-soc-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/soc/tools/sbin/so-soc-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-soc-stop"
+  ]
+ },
+ {
+  "name": "so-nsm-cleanup",
+  "what": "Wipes the NVMe devices and volumes used for /nsm.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/storage/tools/sbin/so-nsm-cleanup",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/storage/tools/sbin/so-nsm-cleanup, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nsm-cleanup"
+  ]
+ },
+ {
+  "name": "so-nsm-mount-nvme",
+  "what": "Prepares NVMe drives and mounts them at /nsm.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/storage/tools/sbin/so-nsm-mount-nvme",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/storage/tools/sbin/so-nsm-mount-nvme, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nsm-mount-nvme"
+  ]
+ },
+ {
+  "name": "so-nsm-mount-virtio",
+  "what": "Prepares the virtual disk /dev/vdb and mounts it at /nsm.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/storage/tools/sbin/so-nsm-mount-virtio",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/storage/tools/sbin/so-nsm-mount-virtio, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-nsm-mount-virtio"
+  ]
+ },
+ {
+  "name": "so-strelka-restart",
+  "what": "Restarts the Strelka containers.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/strelka/tools/sbin/so-strelka-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/strelka/tools/sbin/so-strelka-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-strelka-restart"
+  ]
+ },
+ {
+  "name": "so-strelka-start",
+  "what": "Starts the Strelka containers.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/strelka/tools/sbin/so-strelka-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/strelka/tools/sbin/so-strelka-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-strelka-start"
+  ]
+ },
+ {
+  "name": "so-strelka-stop",
+  "what": "Stops the Strelka containers.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/strelka/tools/sbin/so-strelka-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/strelka/tools/sbin/so-strelka-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-strelka-stop"
+  ]
+ },
+ {
+  "name": "so-suricata-eve-clean",
+  "what": "Deletes old Suricata event files.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/suricata/cron/so-suricata-eve-clean",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/suricata/cron/so-suricata-eve-clean, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-suricata-eve-clean"
+  ]
+ },
+ {
+  "name": "so-suricata-rulestats",
+  "what": "Records how many Suricata rules loaded or failed.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/suricata/cron/so-suricata-rulestats",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/suricata/cron/so-suricata-rulestats, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-suricata-rulestats"
+  ]
+ },
+ {
+  "name": "so-suricata-reload-rules",
+  "what": "Makes Suricata load its rules again without a restart.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/suricata/tools/sbin/so-suricata-reload-rules",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/suricata/tools/sbin/so-suricata-reload-rules, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-suricata-reload-rules"
+  ]
+ },
+ {
+  "name": "so-suricata-restart",
+  "what": "Restarts Suricata.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/suricata/tools/sbin/so-suricata-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/suricata/tools/sbin/so-suricata-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-suricata-restart"
+  ]
+ },
+ {
+  "name": "so-suricata-start",
+  "what": "Starts Suricata.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/suricata/tools/sbin/so-suricata-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/suricata/tools/sbin/so-suricata-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-suricata-start"
+  ]
+ },
+ {
+  "name": "so-suricata-stop",
+  "what": "Stops Suricata.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/suricata/tools/sbin/so-suricata-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/suricata/tools/sbin/so-suricata-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-suricata-stop"
+  ]
+ },
+ {
+  "name": "so-suricata-testrule",
+  "what": "Runs a custom Suricata rule against a capture file.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/suricata/tools/sbin_jinja/so-suricata-testrule",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/suricata/tools/sbin_jinja/so-suricata-testrule, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-suricata-testrule"
+  ]
+ },
+ {
+  "name": "so-telegraf-restart",
+  "what": "Restarts Telegraf.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/telegraf/tools/sbin/so-telegraf-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/telegraf/tools/sbin/so-telegraf-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-telegraf-restart"
+  ]
+ },
+ {
+  "name": "so-telegraf-start",
+  "what": "Starts Telegraf.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/telegraf/tools/sbin/so-telegraf-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/telegraf/tools/sbin/so-telegraf-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-telegraf-start"
+  ]
+ },
+ {
+  "name": "so-telegraf-stop",
+  "what": "Stops Telegraf.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/telegraf/tools/sbin/so-telegraf-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/telegraf/tools/sbin/so-telegraf-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-telegraf-stop"
+  ]
+ },
+ {
+  "name": "so-zeek-restart",
+  "what": "Restarts Zeek.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/zeek/tools/sbin/so-zeek-restart",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/zeek/tools/sbin/so-zeek-restart, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-zeek-restart"
+  ]
+ },
+ {
+  "name": "so-zeek-start",
+  "what": "Starts Zeek.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/zeek/tools/sbin/so-zeek-start",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/zeek/tools/sbin/so-zeek-start, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-zeek-start"
+  ]
+ },
+ {
+  "name": "so-zeek-stats",
+  "what": "Shows Zeek throughput and packet loss.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/zeek/tools/sbin/so-zeek-stats",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/zeek/tools/sbin/so-zeek-stats, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-zeek-stats"
+  ]
+ },
+ {
+  "name": "so-zeek-stop",
+  "what": "Stops Zeek.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/zeek/tools/sbin/so-zeek-stop",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "salt/zeek/tools/sbin/so-zeek-stop, installed by Salt",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-zeek-stop"
+  ]
+ },
+ {
+  "name": "so-preflight",
+  "what": "Checks before installation that the needed sites can be reached.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/setup/so-preflight",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "setup/so-preflight, run from the installer folder",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-preflight"
+  ]
+ },
+ {
+  "name": "so-setup",
+  "what": "Setup wizard that installs a Security Onion node.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/setup/so-setup",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "setup/so-setup, run from the installer folder",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-setup"
+  ]
+ },
+ {
+  "name": "so-verify",
+  "what": "Checks the setup log for errors after installation.",
+  "upstream": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/setup/so-verify",
+  "licence": "Elastic-2.0",
+  "type": "command",
+  "native_how": "setup/so-verify, run from the installer folder",
+  "debian_guess": "",
+  "other_install": "git https://github.com/Security-Onion-Solutions/securityonion (works only inside a Security Onion installation)",
+  "heavy": false,
+  "commands": [
+   "so-verify"
+  ]
+ }
+]

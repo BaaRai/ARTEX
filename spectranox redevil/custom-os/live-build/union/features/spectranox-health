@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Three quiet checks: is this system running inside another computer, is the stick it started from failing,
+and will the computer still accept future versions (Secure Boot certificates)."""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+EFI = "/sys/firmware/efi/efivars"
+NEW_CERTIFICATES = (b"Microsoft UEFI CA 2023", b"Windows UEFI CA 2023")
+
+
+def virtual():
+    done = run(["systemd-detect-virt", "--vm"], 10)
+    kind = done.stdout.strip()
+    return kind if done.returncode == 0 and kind and kind != "none" else ""
+
+
+def start_disk():
+    """The names of the disk (and its parts) the live system runs from: ('sdb', 'sdb1'), or ()."""
+    source = run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"], 10).stdout.strip()
+    if not source.startswith("/dev/"):
+        return ()
+    rows = run(["lsblk", "-s", "-n", "-r", "-o", "NAME", source], 10).stdout.split()
+    return tuple(rows) or (os.path.basename(source),)
+
+
+def disk_errors(text, disks):
+    """How many lines of the system's log tell of read errors of the start disk."""
+    names = "|".join(re.escape(d) for d in disks)
+    dev = re.compile(rf"(I/O error|critical medium error|Unrecovered read error).*\b(dev )?({names})\b"
+                     rf"|Buffer I/O error on dev ({names})\b") if names else None
+    return sum(1 for row in text.splitlines()
+               if re.search(r"SQUASHFS error|squashfs: .*(error|unable to read)", row, re.I) or dev and dev.search(row))
+
+
+def secure_boot():
+    """'off', 'ready', 'old' (the newer certificates are missing) or 'unknown'."""
+    state = glob.glob(EFI + "/SecureBoot-*")
+    if not state:
+        return "off" if not os.path.isdir(EFI) else "unknown"
+    try:
+        with open(state[0], "rb") as fh:
+            if fh.read()[-1:] != b"\x01":
+                return "off"
+        with open(glob.glob(EFI + "/db-d719b2cb*")[0], "rb") as fh:
+            data = fh.read()
+    except (OSError, IndexError):
+        return "unknown"
+    return "ready" if NEW_CERTIFICATES[0] in data else "old"
+
+
+def findings():
+    out = []
+    if virtual():
+        out.append(("virtual", "Running inside another computer", "This system runs in a virtual machine. The computer around "
+                    "it, and whoever controls that, can see everything you do here."))
+    disks = start_disk()
+    if disks and disk_errors(run(["journalctl", "-k", "-b", "-o", "cat", "--no-pager"], 30).stdout, disks):
+        out.append(("disk", "The start stick is failing", "The stick or disc this system runs from has read errors. Save "
+                    "your files and make a new stick soon."))
+    if secure_boot() == "old":
+        out.append(("secureboot", "This computer needs new start certificates", "Secure Boot is on, but this computer does "
+                    "not know the newer certificates yet. Future versions may not start. Install the newest firmware "
+                    "(BIOS or UEFI) from the maker of the computer."))
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Look for things that make this computer less safe or about to fail.")
+    p.add_argument("--notify", action="store_true", help="show what is found as a message on the screen, each only once")
+    a = p.parse_args()
+    found = findings()
+    if a.notify:
+        folder = os.environ.get("XDG_RUNTIME_DIR", "")
+        for key, title, text in found:
+            mark = os.path.join(folder, "spectranox-health-" + key)
+            if folder and os.path.exists(mark):
+                continue
+            if run(["notify-send", "-a", "Spectranox", "-i", "dialog-warning", "-u", "critical" if key == "disk" else "normal",
+                    title, text], 10).returncode == 0 and folder:
+                open(mark, "w").close()
+        return 0
+    for _, title, text in found:
+        say(f"[ ! ] {title}. {text}")
+    if not found:
+        say("[ok]  Nothing was found.")
+    if secure_boot() == "unknown":
+        say("Whether future versions will start (Secure Boot) could not be checked.")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    guarded(main)

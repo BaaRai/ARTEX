@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Shares files from this computer directly, through Tor, without a company in between. The other person
+opens the address in Tor Browser. Works through the OnionShare program."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+CLEANER = "spectranox-clean-file"
+
+
+def command(a):
+    cmd = ["onionshare-cli"]
+    if a.action == "receive":
+        folder = os.path.abspath(os.path.expanduser(a.folder))
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        cmd += ["--receive", "--data-dir", folder]
+    elif a.action == "website":
+        cmd += ["--website"]
+    elif a.action == "chat":
+        cmd += ["--chat"]
+    elif a.keep_open:
+        cmd += ["--no-autostop-sharing"]
+    if a.minutes:
+        cmd += ["--auto-stop-timer", str(a.minutes * 60)]
+    if a.qr:
+        cmd += ["--qr"]
+    return cmd + [os.path.abspath(f) for f in getattr(a, "files", [])]
+
+
+class Reader:
+    """Turns what OnionShare prints into plain sentences. Nothing else of it is shown."""
+
+    def __init__(self, action):
+        self.action, self.address, self.key, self.last, self.shown = action, "", "", "", False
+
+    def line(self, row):
+        row = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", row).strip()
+        self.last = row or self.last
+        pct = re.search(r"Connecting to the Tor network: (\d+)%", row)
+        if pct:
+            progress(min(99, int(pct.group(1))), "connecting to Tor")
+            return
+        found = re.search(r"http://[a-z2-7]{56}\.onion\S*", row)
+        if found:
+            self.address = found.group(0)
+        key = re.match(r"Private key:\s*([A-Z2-7]{52})$", row)
+        if key:
+            self.key = key.group(1)
+        if re.search(r"Press Ctrl\+?-?C to stop", row, re.I) and self.address and not self.shown:
+            self.shown = True
+            progress(100, "ready")
+            say()
+            say("Give this address to the other person:")
+            say("  " + self.address)
+            if self.key:
+                say("and this key, best in another way than the address (Tor Browser asks for it):")
+                say("  " + self.key)
+            say()
+            say("They open it in Tor Browser. Keep this window open. Press Ctrl+C to stop.")
+        elif self.shown and re.search(r"[█▀▄]", row):
+            say(row)
+        elif self.shown and re.search(r"100(\.0)?%|Stopped because|Total.*sent|Received", row, re.I):
+            say("Something was received." if self.action == "receive" else "The files were fetched.")
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Share files directly from this computer, through Tor. "
+                                "The other person needs only Tor Browser.")
+    sub = p.add_subparsers(dest="action", required=True)
+    s = sub.add_parser("send", help="let somebody fetch files from you")
+    s.add_argument("files", nargs="+")
+    s.add_argument("--keep-open", action="store_true", help="go on after the files were fetched once")
+    s.add_argument("--clean-first", action="store_true", help="share copies without hidden details (place, camera, writer)")
+    r = sub.add_parser("receive", help="let somebody give files to you")
+    r.add_argument("--folder", default="~/Received", help="where the files go (~/Received)")
+    w = sub.add_parser("website", help="show a folder with web pages")
+    w.add_argument("files", nargs=1, metavar="folder")
+    sub.add_parser("chat", help="open a chat room that keeps nothing")
+    for one in sub.choices.values():
+        one.add_argument("--minutes", type=int, default=0, help="stop by itself after so many minutes")
+        one.add_argument("--qr", action="store_true", help="also show the address as a picture for a phone")
+    a = p.parse_args()
+    if os.geteuid() == 0:
+        raise Stop("Start this from your own account, without sudo.")
+    if not have("onionshare-cli"):
+        raise Stop('The sharing program is missing on this computer. Install it with "sudo apt install onionshare".')
+    for name in getattr(a, "files", []):
+        if not os.path.exists(name):
+            raise Stop(f"{name} is not here.")
+    made = []
+    if a.action == "send" and a.clean_first:
+        cleaner = os.path.join(os.path.dirname(os.path.abspath(__file__)), CLEANER)
+        for number, name in enumerate(a.files):
+            progress(100 * number / len(a.files), "taking hidden details out")
+            base, ext = os.path.splitext(os.path.abspath(name))
+            out = base + ".cleaned" + ext
+            if os.path.isdir(name) or os.path.exists(out) or run([sys.executable, cleaner, "clean", name], 900).returncode:
+                for item in made:
+                    os.unlink(item)
+                raise Stop(f"{name} could not be cleaned, so nothing was shared. "
+                           f'Type "{CLEANER} clean" with its name to see why.')
+            made.append(out)
+        progress(100, "cleaned")
+        a.files = made
+    elif a.action == "send":
+        say("Photos and documents can hold hidden details such as a place or a name. "
+            "To take them out, stop now and add --clean-first.")
+    reader = Reader(a.action)
+    progress(1, "connecting to Tor")
+    proc = None
+    try:
+        proc = subprocess.Popen(command(a), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env=dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8"))
+        rest = b""
+        while True:
+            part = proc.stdout.read1(4096)
+            if not part:
+                break
+            rest += part
+            *rows, rest = re.split(rb"[\r\n]", rest)
+            for row in rows:
+                reader.line(row.decode("utf-8", "replace"))
+        code = proc.wait()
+    except KeyboardInterrupt:
+        proc.wait(30)
+        say("\nStopped. The address does not work any more.")
+        return 0
+    finally:
+        if proc and proc.poll() is None:
+            proc.terminate()
+        for item in made:
+            if os.path.exists(item):
+                os.unlink(item)
+    if not reader.shown:
+        raise Stop('Sharing could not be started. Type "spectranox-tor status" to see whether Tor works here.',
+                   f"{code} {reader.last}")
+    say("Sharing has ended. The address does not work any more.")
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

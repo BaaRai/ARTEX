@@ -1,0 +1,12 @@
+collection   mirrors          tools  in image  package  recipe  feature  cannot
+pentest      kali               763       417      344       0        0       2
+pentest-2    parrot             173       171        2       0        0       0
+malware      remnux             278        72       41     135        0      30
+lab          fedora-lab         135        73       52       6        0       4
+audit        backbox            125       105       17       2        0       1
+privacy      tails              185        69       64       4       39       9
+isolation    qubes               92         0        1       0       54      37
+monitoring   security-onion     336        21       18      58       49     190
+system       arch               204        47       69      17        0      71
+all, each tool once            1888       612      570     220      142     344
+recipes: {'recipe proven': 220, 'recipe not working': 128, 'package under another name': 7, 'recipe failed the engine proof': 2} | file: D:\artex\spectranox redevil\custom-os\llm\arsenal\tools.json 665 KB

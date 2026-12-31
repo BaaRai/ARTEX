@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Gives network cards a made-up hardware address, so that a network cannot recognise this computer.
+
+The first half of the address (the maker of the card) stays, so the card does not stand out; the second
+half is random. The system runs this by itself for every card before the card is used (a udev rule). If the
+address of a card cannot be changed while this is on, the card is kept off rather than used with its real one.
+"""
+import argparse
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+SYS = "/sys/class/net"
+DONE = "/run/spectranox/mac"
+
+
+def read(path):
+    try:
+        with open(path, encoding="ascii", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def address(card):
+    return read(f"{SYS}/{card}/address").lower()
+
+
+def real_cards():
+    """Cards that are hardware (they have a device), with an Ethernet kind of address."""
+    try:
+        names = sorted(os.listdir(SYS))
+    except OSError:
+        return []
+    return [n for n in names if os.path.exists(f"{SYS}/{n}/device") and read(f"{SYS}/{n}/type") == "1"
+            and re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", address(n))]
+
+
+def made_up(old, rng=random.SystemRandom()):
+    head = old.split(":")[:3]
+    while True:
+        new = ":".join(head + [f"{rng.randrange(256):02x}" for _ in range(3)])
+        if new != old and new[9:] not in ("00:00:00", "ff:ff:ff"):
+            return new
+
+
+def change(card):
+    """True when the card really has another address afterwards. Up to three tries. The card ends as it
+    began: on when it was on, off when it was off."""
+    old = address(card)
+    was_up = bool(int(read(f"{SYS}/{card}/flags") or "0", 16) & 1)
+    for _ in range(3):
+        new = made_up(old)
+        run(["ip", "link", "set", "dev", card, "down"], 10)
+        run(["ip", "link", "set", "dev", card, "address", new], 10)
+        if address(card) == new:
+            if was_up:
+                run(["ip", "link", "set", "dev", card, "up"], 10)
+            return True
+    return False
+
+
+def keep_off(card):
+    """The card is taken away from its driver, so nothing can switch it on with its real address."""
+    run(["ip", "link", "set", "dev", card, "down"], 10)
+    device = os.path.realpath(f"{SYS}/{card}/device")
+    try:
+        with open(f"{device}/driver/unbind", "w", encoding="ascii") as fh:
+            fh.write(os.path.basename(device))
+    except OSError as exc:
+        keep_detail("card_not_released", f"{card}: {exc}")
+    return not os.path.exists(f"{SYS}/{card}") or not int(read(f"{SYS}/{card}/flags") or "0", 16) & 1
+
+
+def from_system(index):
+    """Called by the system for a card that has just appeared."""
+    if not chosen("mac"):
+        return 0
+    try:
+        card = socket.if_indextoname(index)
+    except OSError:
+        return 0
+    mark = f"{DONE}/{index}"
+    if card not in real_cards() or os.path.exists(mark):
+        return 0
+    if change(card):
+        os.makedirs(DONE, exist_ok=True)
+        with open(mark, "w", encoding="ascii"):
+            pass
+        return 0
+    keep_off(card)
+    keep_detail("card_kept_off", card)
+    os.makedirs(DONE, exist_ok=True)
+    with open(f"{DONE}/kept-off", "a", encoding="ascii") as fh:
+        fh.write(card + "\n")
+    return 1
+
+
+def save(on):
+    data = choices()
+    data["mac"] = on
+    os.makedirs(os.path.dirname(CHOICES), exist_ok=True)
+    with open(CHOICES + ".new", "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    os.replace(CHOICES + ".new", CHOICES)
+
+
+def permanent(card):
+    found = re.search(r"permaddr (\S+)", run(["ip", "-o", "link", "show", "dev", card], 10).stdout)
+    return found.group(1).lower() if found else ""
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Hide the real hardware address of your network cards.")
+    p.add_argument("action", choices=["status", "on", "off", "new", "apply"], nargs="?", default="status",
+                   help="on/off: at every start; new: another address right now; status: what is in use")
+    p.add_argument("card", nargs="?", default="", help="one network card (with new)")
+    p.add_argument("--index", type=int, default=0, help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if a.action == "apply":
+        need_root("apply")
+        if a.index:
+            return from_system(a.index)
+        return max([from_system(socket.if_nametoindex(c)) for c in real_cards()] or [0])
+    cards = real_cards()
+    if a.action == "status":
+        say("Made-up addresses at every start: " + ("ON" if chosen("mac") else "OFF"))
+        for card in cards:
+            real = permanent(card)
+            say(f"  {card}: {address(card)}  " + ("(made up; the real one is hidden)" if real and real != address(card)
+                                                  else "(the real one)" if real
+                                                  else "(this card uses its own address)"))
+        off = read(f"{DONE}/kept-off").split()
+        if off:
+            say("Kept off, because the address could not be changed: " + ", ".join(sorted(set(off))))
+        if not cards:
+            say("  No network card was found.")
+        return 0
+    need_root(a.action)
+    if a.action in ("on", "off"):
+        save(a.action == "on")
+        say("From the next start on, every network card gets a made-up address before it is used."
+            if a.action == "on" else "From the next start on, network cards use their real address.")
+        if a.action == "on":
+            say('For another address right now, type "sudo spectranox-mac new".')
+        return 0
+    if a.card and a.card not in cards:
+        raise Stop("There is no network card with that name. "
+                   + (f"Cards here: {', '.join(cards)}." if cards else "No network card was found."))
+    failed, alone = [], []
+    for number, card in enumerate([a.card] if a.card else cards):
+        progress(100 * number / max(1, len(cards)), f"changing the address of {card}")
+        joined = run(["nmcli", "-g", "GENERAL.STATE", "device", "show", card], 20).stdout.startswith("100")
+        if joined:
+            run(["nmcli", "device", "disconnect", card], 20)
+        if not change(card):
+            failed.append(card)
+        for _ in range(15 if joined else 0):           # the card needs a moment until it has contact again
+            time.sleep(2)
+            progress(100 * number / max(1, len(cards)), f"connecting {card} again")
+            if run(["nmcli", "device", "connect", card], 60).returncode == 0:
+                break
+        else:
+            alone += [card] if joined else []
+    progress(100, "done")
+    if failed:
+        raise Stop("The address of this card could not be changed; it still uses its real one: " + ", ".join(failed))
+    if alone:
+        say("Not connected again yet, choose the network once more: " + ", ".join(alone))
+    say("Done. Your network cards have new addresses." if cards else "No network card was found.")
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

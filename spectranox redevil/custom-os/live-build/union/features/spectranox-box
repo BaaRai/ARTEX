@@ -1,0 +1,1772 @@
+#!/usr/bin/python3 -I
+"""spectranox-box: keep work apart in boxes.
+
+Every box is a bubblewrap sandbox: read-only system, its own home folder, its own
+/tmp, its own process list, and no view of the real home folder, the real screen
+or the session services. A box with a network gets a private one from pasta, so
+it cannot reach services listening on this computer itself.
+
+All boxes share one kernel. This is weaker than separate virtual machines, and
+`help` says so. Settings live beside, never inside, the folder a box can write to.
+"""
+import argparse
+import contextlib
+import ctypes
+import fcntl
+import getpass
+import ipaddress
+import json
+import mimetypes
+import os
+import pty
+import re
+import resource
+import secrets
+import select
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import traceback
+import tty
+import zlib
+
+COLOURS = {
+    "red": ("31", "#c62828"), "orange": ("38;5;208", "#ef6c00"),
+    "yellow": ("33", "#f9a825"), "green": ("32", "#2e7d32"),
+    "blue": ("34", "#1565c0"), "purple": ("35", "#6a1b9a"),
+    "grey": ("90", "#616161"),
+}
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,30}")
+BOX_HOME = "/home/user"
+BOX_DNS = "169.254.1.1"
+BOX_PATH = "/home/user/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
+# Folders of the system's own services: a box has no business reading them.
+HIDDEN = ("/etc/spectranox", "/etc/NetworkManager", "/opt/artex", "/opt/astrarex-ai")
+MAX_PIXELS = 100_000_000
+MAX_PAGES = 5000
+IDLE_LIMIT = 120
+
+HELP = """\
+spectranox-box - keep different kinds of work apart
+
+A box is a closed space on this computer. A program in a box sees the system
+read-only and has its own home folder. It cannot see your real files.
+
+Make and use boxes
+  create NAME [--no-network] [--colour COLOUR]   make a box
+  list                                           show all boxes
+  run NAME                                       open a command line in a box
+  run NAME -- COMMAND...                         run a program in a box
+  check NAME                                     tell about one box
+  pause NAME / continue NAME                     hold a box still, and let it go on
+  stop NAME                                      close everything running in a box
+  note NAME [WORDS...]                           write a note about a box, or clear it
+  colour NAME COLOUR                             give a box another colour
+  clone NAME NEWNAME                             make a second box from a first
+  remove NAME [--yes]                            delete a box and all its files
+      Colours: red, orange, yellow, green, blue, purple, grey
+
+One-time boxes (everything in them is gone when the program ends)
+  throwaway [--no-network] -- COMMAND...         run a program once
+  open-safely FILE                               look at a file, without network
+  open-safely https://ADDRESS                    look at a web page
+
+Move things
+  copy FILE --to NAME                            put a copy in the box's Incoming folder
+  copy FILE --from NAME                          fetch a file into your Incoming folder
+  move FILE --to NAME                            the same as copy, then delete the original
+  copy-text --to NAME | --from NAME              carry copied text to or from a box window
+
+Make clean copies of files you do not trust
+  convert-pdf FILE [--dpi NUMBER]                a new PDF made of pictures of the pages
+  convert-image FILE                             a new PNG made of the bare dots
+
+Network of a box
+  network NAME on                                the box can reach the network
+  network NAME off                               the box cannot reach the network
+  network NAME only ADDRESS[:PORT]...            allow these addresses and nothing else
+
+Keep secret keys in a box without network
+  sign FILE --with NAME                          sign a file with the key in the box
+  decrypt FILE --with NAME                       open an encrypted file with that key
+
+Keep a box safe
+  backup NAME --to FILE                          save a box in one locked file
+  restore FILE [--name NEWNAME]                  bring a saved box back
+
+Programs with windows open in one window of their own with the colour of the box.
+Add --window or --no-window after run or throwaway to choose this yourself.
+
+Good to know: all boxes share the heart of this one system. They stop everyday
+trouble, but they are not as strong as separate virtual computers. For very
+dangerous files use a separate computer.
+"""
+
+
+class Plain(Exception):
+    """A failure told to the user in one plain sentence."""
+
+
+class Stopped(BaseException):
+    """Somebody asked this box to close."""
+
+
+# ---------------------------------------------------------------- talking
+
+def say(text):
+    print(text, flush=True)
+
+
+def show(text):
+    """Text that came from a file name or a box: nothing in it may steer the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+class Progress:
+    """One line that keeps moving, so a wait never looks stuck."""
+
+    def __init__(self, what):
+        self.what, self.last, self.shown = what, 0.0, -1
+        self.live = sys.stderr.isatty()
+
+    def update(self, done, total, unit=""):
+        percent = min(100, int(done * 100 / total)) if total else 100
+        now = time.monotonic()
+        if self.live and (now - self.last > 0.1 or percent == 100):
+            self.last = now
+            sys.stderr.write(f"\r{self.what}: {percent}%{unit}   ")
+            sys.stderr.flush()
+        elif not self.live and (self.shown < 0 or percent - self.shown >= 25):
+            self.shown = percent
+            sys.stderr.write(f"{self.what}: {percent}%{unit}\n")
+            sys.stderr.flush()
+
+    def end(self):
+        if self.live:
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()
+
+
+def confirm(question):
+    if not sys.stdin.isatty():
+        raise Plain("This needs your yes, so please run it in a terminal window.")
+    try:
+        return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def need(program, package):
+    found = shutil.which(program, path="/usr/bin:/bin:/usr/sbin:/sbin")
+    if not found:
+        raise Plain(f"The program {program} is missing. Install it with: sudo apt install {package}")
+    return found
+
+
+# ---------------------------------------------------------------- stored boxes
+
+def data_dir():
+    base = os.environ.get("XDG_DATA_HOME", "")
+    if not base.startswith("/"):
+        base = os.path.join(os.path.expanduser("~"), ".local/share")
+    return os.path.join(base, "spectranox", "boxes")
+
+
+def check_name(name):
+    if not NAME_RE.fullmatch(name or ""):
+        raise Plain("A box name may only use letters, numbers and hyphens, starts with a letter "
+                    "or number, and has at most 31 characters.")
+    return name
+
+
+class Box:
+    def __init__(self, name):
+        self.name = check_name(name)
+        self.dir = os.path.join(data_dir(), name)
+        self.home = os.path.join(self.dir, "home")
+        self.settings_file = os.path.join(self.dir, "box.json")
+        self.running_dir = os.path.join(self.dir, "running")
+        self.colour, self.network, self.allow, self.note = "blue", True, [], ""
+
+    @classmethod
+    def load(cls, name):
+        box = cls(name)
+        if not os.path.isdir(box.dir):
+            raise Plain(f"There is no box called {name}. See your boxes with: spectranox-box list")
+        try:
+            with open(box.settings_file, encoding="utf-8") as f:
+                box.apply(json.load(f))
+        except (OSError, ValueError, TypeError, AttributeError):
+            raise Plain(f"The settings of box {name} are damaged, so it was not opened.") from None
+        return box
+
+    def apply(self, data):
+        # Unknown or missing values must never turn into "network on".
+        colour, network, allow = data["colour"] if "colour" in data else "grey", data.get("network"), data.get("allow", [])
+        self.colour = colour if colour in COLOURS else "grey"
+        self.network = network is True
+        if not isinstance(allow, list):
+            raise ValueError
+        self.allow = [a for a in allow if parse_address(a)]
+        if network is True and allow and not self.allow:
+            self.network = False
+        self.note = show(data.get("note", ""))[:200]
+
+    def as_dict(self):
+        return {"colour": self.colour, "network": self.network, "allow": self.allow, "note": self.note}
+
+    def save(self):
+        fd, temp = tempfile.mkstemp(dir=self.dir, prefix=".box-")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self.as_dict(), f)
+        os.replace(temp, self.settings_file)
+
+    def make(self, empty=False):
+        os.makedirs(data_dir(), mode=0o700, exist_ok=True)
+        os.chmod(data_dir(), 0o700)
+        try:
+            os.mkdir(self.dir, 0o700)
+        except FileExistsError:
+            raise Plain(f"There is already a box called {self.name}.") from None
+        os.mkdir(self.home, 0o700)
+        if not empty:
+            os.mkdir(os.path.join(self.home, "Incoming"), 0o700)
+        os.mkdir(self.running_dir, 0o700)
+        self.save()
+
+    def running(self):
+        """Live sessions of this box; records left by a crash are cleared."""
+        found = []
+        with contextlib.suppress(FileNotFoundError):
+            for entry in os.listdir(self.running_dir):
+                path = os.path.join(self.running_dir, entry)
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        record = json.load(f)
+                    if start_time(record["pid"]) != record["start"]:
+                        raise ValueError
+                    found.append(record)
+                except (OSError, ValueError, KeyError, TypeError):
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+        return found
+
+    def state(self):
+        sessions = self.running()
+        if not sessions:
+            return "closed"
+        inside = [p for r in sessions for p in processes_below(r["pid"])]
+        held = [p for p in inside if process_field(p, 0) in ("T", "t")]
+        return "paused" if held else "open"
+
+    def label(self):
+        code = COLOURS[self.colour][0]
+        return f"\033[{code}m{self.name}\033[0m" if sys.stdout.isatty() else self.name
+
+    def network_words(self):
+        if not self.network:
+            return "no network"
+        return "only " + ", ".join(self.allow) if self.allow else "network"
+
+
+def process_field(pid, number):
+    """One field of a process's state, counted after its name; None when it is gone."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()[number]
+    except (OSError, IndexError):
+        return None
+
+
+def start_time(pid):
+    """Start time of a process, so a reused process number is not mistaken for it."""
+    return process_field(pid, 19)
+
+
+def processes_below(top):
+    """Everything started by one session, except the program that shows its window."""
+    children = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            children.setdefault(process_field(entry, 1), []).append(entry)
+    found, look = [], [str(top)]
+    while look:
+        for pid in children.get(look.pop(), []):
+            with contextlib.suppress(OSError):
+                if os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "Xephyr":
+                    continue
+            found.append(int(pid))
+            look.append(pid)
+    return found
+
+
+# ---------------------------------------------------------------- network rules
+
+def parse_address(text):
+    """ADDRESS[:PORT] -> (host, port or None), or None when it is not one."""
+    if not isinstance(text, str):
+        return None
+    host, port = text, None
+    m = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?", text)
+    if m:
+        host, port = m.group(1), m.group(2)
+    elif text.count(":") == 1:
+        host, port = text.split(":")
+        if not re.fullmatch(r"[0-9]{1,5}", port):
+            return None
+    if port is not None:
+        port = int(port)
+        if not 1 <= port <= 65535:
+            return None
+    try:
+        return str(ipaddress.ip_network(host, strict=False)), port
+    except ValueError:
+        pass
+    labels = host.rstrip(".").split(".")
+    good = all(re.fullmatch(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?", part) for part in labels)
+    if not good or len(host) > 253 or re.fullmatch(r"[0-9.]+", host):
+        return None
+    return host.lower(), port
+
+
+def resolve(host):
+    try:
+        return [str(ipaddress.ip_network(host))]
+    except ValueError:
+        pass
+    try:
+        found = {info[4][0].split("%")[0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
+        raise Plain(f"The address {host} could not be found, so the box was not started.") from None
+    return sorted(found)
+
+
+def firewall_rules(allow, lookup=resolve):
+    lines = ["table inet box {", " chain output {",
+             "  type filter hook output priority 0; policy drop;",
+             '  oifname "lo" accept',
+             "  ct state established,related accept",
+             f"  ip daddr {BOX_DNS} udp dport 53 accept",
+             f"  ip daddr {BOX_DNS} tcp dport 53 accept",
+             "  icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept"]
+    for item in allow:
+        host, port = parse_address(item)
+        for address in lookup(host):
+            family = "ip6" if ":" in address else "ip"
+            if port:
+                lines.append(f"  {family} daddr {address} meta l4proto {{ tcp, udp }} th dport {port} accept")
+            else:
+                lines.append(f"  {family} daddr {address} accept")
+    return "\n".join(lines + [" }", "}", ""])
+
+
+# ---------------------------------------------------------------- building the sandbox
+
+class Launch:
+    """What one start of a box needs."""
+
+    def __init__(self, name, command, *, colour="red", home=None, network=False, allow=(),
+                 files=(), binds=(), strict=False, box=None):
+        self.name, self.command, self.colour = name, list(command), colour
+        self.home, self.network, self.allow = home, network, list(allow)
+        self.files, self.binds, self.strict, self.box = list(files), list(binds), strict, box
+        self.display = None       # number of the box's own screen
+        self.screen = None        # the program that shows it
+        self.workdir = BOX_HOME
+
+
+def bwrap_command(launch, runtime, own_terminal, *, uid=None, exists=os.path.exists,
+                  islink=os.path.islink, readlink=os.readlink):
+    """The complete bubblewrap command line. `runtime` holds the small made-up files."""
+    uid = os.getuid() if uid is None else uid
+    a = ["/usr/bin/bwrap", "--unshare-user", "--uid", str(uid), "--gid", str(uid),
+         "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-cgroup-try",
+         "--hostname", launch.name, "--die-with-parent", "--cap-drop", "ALL"]
+    if not launch.network:
+        a.append("--unshare-net")
+    if launch.strict:
+        a.append("--disable-userns")
+    if not own_terminal:
+        a.append("--new-session")
+    a += ["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"]
+    for path in ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"):
+        if islink(path):
+            a += ["--symlink", readlink(path), path]
+        elif exists(path):
+            a += ["--ro-bind", path, path]
+    if exists("/opt"):
+        a += ["--ro-bind", "/opt", "/opt"]
+    real_home = os.path.realpath(os.path.expanduser("~"))
+    if real_home.startswith(("/opt/", "/usr/", "/etc/")):
+        a += ["--tmpfs", real_home]
+    for path in HIDDEN:
+        if exists(path):
+            a += ["--tmpfs", path]
+    a += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
+          "--perms", "0700", "--dir", f"/run/user/{uid}",
+          "--dir", "/var", "--symlink", "../run", "/var/run", "--tmpfs", "/var/tmp"]
+    if exists("/var/cache/fontconfig"):
+        a += ["--ro-bind", "/var/cache/fontconfig", "/var/cache/fontconfig"]
+    for made in ("passwd", "group", "machine-id"):
+        if exists("/etc/" + made):
+            a += ["--ro-bind", os.path.join(runtime, made), "/etc/" + made]
+    if launch.network:
+        # resolv.conf is often a link into /run, which is empty in a box.
+        target = "/etc/resolv.conf"
+        if islink(target):
+            target = os.path.normpath(os.path.join("/etc", readlink(target)))
+        a += ["--ro-bind", os.path.join(runtime, "resolv.conf"), target]
+    a += ["--bind", launch.home, BOX_HOME] if launch.home else ["--tmpfs", BOX_HOME]
+    for source, target in launch.binds:
+        a += ["--bind", source, target]
+    for source, target in launch.files:
+        a += ["--ro-bind", source, target]
+    env = {"HOME": BOX_HOME, "USER": "user", "LOGNAME": "user", "SHELL": "/bin/bash",
+           "PATH": BOX_PATH, "XDG_RUNTIME_DIR": f"/run/user/{uid}", "GPG_TTY": "/dev/tty",
+           "SPECTRANOX_BOX": launch.name}
+    for keep in ("TERM", "COLORTERM", "LANG", "LANGUAGE", "LC_ALL", "TZ"):
+        if os.environ.get(keep):
+            env[keep] = os.environ[keep]
+    if launch.display is not None:
+        a += ["--ro-bind", f"/tmp/.X11-unix/X{launch.display}", f"/tmp/.X11-unix/X{launch.display}",
+              "--ro-bind", os.path.join(runtime, "screen-key"), "/run/screen-key",
+              "--ro-bind", os.path.join(runtime, "bus"), "/run/box-bus"]
+        # No graphics card in a box, so programs draw in software and in X only.
+        env.update(DISPLAY=f":{launch.display}", XAUTHORITY="/run/screen-key", GDK_BACKEND="x11",
+                   QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1", NO_AT_BRIDGE="1")
+    a.append("--clearenv")
+    for key, value in env.items():
+        a += ["--setenv", key, value]
+    return a + ["--chdir", launch.workdir, "--"] + launch.command
+
+
+def network_command(inner, runtime, filtered):
+    """Put a private network around the sandbox. The rules are loaded before the box
+    starts and belong to the outer side, so nothing in the box can change them."""
+    script = ': > "$1/net-ready"; '
+    if filtered:
+        script += '/usr/sbin/nft -f "$1/rules" 2>/dev/null || exit 1; '
+    script += ': > "$1/started"; shift; exec "$@"'
+    return ["/usr/bin/pasta", "--config-net", "--quiet", "-t", "none", "-u", "none", "-T", "none",
+            "-U", "none", "--no-map-gw", "--dns-forward", BOX_DNS, "--",
+            "/bin/sh", "-c", script, "sh", runtime] + inner
+
+
+def write_runtime(launch, runtime):
+    uid = os.getuid()
+
+    def put(name, text):
+        with open(os.path.join(runtime, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    put("passwd", f"root:x:0:0:root:/root:/usr/sbin/nologin\nuser:x:{uid}:{uid}:user:{BOX_HOME}:/bin/bash\n"
+                  "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n")
+    put("group", f"root:x:0:\nuser:x:{uid}:\nnogroup:x:65534:\n")
+    put("machine-id", secrets.token_hex(16) + "\n")
+    if launch.network:
+        put("resolv.conf", f"nameserver {BOX_DNS}\n")
+        if launch.allow:
+            put("rules", firewall_rules(launch.allow))
+
+
+@contextlib.contextmanager
+def runtime_folder():
+    base = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not (base.startswith("/") and os.access(base, os.W_OK)):
+        base = "/tmp"
+    path = tempfile.mkdtemp(prefix="spectranox-box-", dir=base)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def check_ready(launch):
+    need("bwrap", "bubblewrap")
+    if launch.network:
+        need("pasta", "passt")
+        if launch.allow:
+            need("nft", "nftables")
+    test = subprocess.run(["/usr/bin/bwrap", "--unshare-all", "--ro-bind", "/", "/", "/usr/bin/true"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if test.returncode:
+        raise Plain("This system does not let programs make closed boxes at the moment, so nothing was started.")
+
+
+def check_command(launch):
+    program = launch.command[0]
+    if "/" in program:
+        return
+    places = BOX_PATH.split(":")[1:]
+    if launch.home:
+        places.append(os.path.join(launch.home, ".local/bin"))
+    if not shutil.which(program, path=":".join(places)):
+        raise Plain(f"There is no program called {show(program)} in this box.")
+
+
+def die_with_parent():
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+
+
+def tight_limits():
+    die_with_parent()
+    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+@contextlib.contextmanager
+def prepared(launch, own_terminal, window=False):
+    """Everything around one start: made-up files, own screen, record, clean-up."""
+    check_ready(launch)
+    check_command(launch)
+    with runtime_folder() as runtime:
+        write_runtime(launch, runtime)
+        with (box_screen(launch, runtime) if window else contextlib.nullcontext()):
+            command = bwrap_command(launch, runtime, own_terminal)
+            if launch.network:
+                command = network_command(command, runtime, bool(launch.allow))
+            with running_record(launch, runtime):
+                yield command, runtime
+
+
+@contextlib.contextmanager
+def running_record(launch, runtime):
+    if not launch.box:
+        yield
+        return
+    os.makedirs(launch.box.running_dir, mode=0o700, exist_ok=True)
+    path = os.path.join(launch.box.running_dir, str(os.getpid()))
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"pid": os.getpid(), "start": start_time(os.getpid()), "display": launch.display,
+                   "key": os.path.join(runtime, "screen-key"), "program": launch.command[0]}, f)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+def end_process(process):
+    if process.poll() is None:
+        process.kill()
+        process.wait()
+
+
+def network_failed(launch, runtime):
+    if not launch.network or os.path.exists(os.path.join(runtime, "started")):
+        return
+    if os.path.exists(os.path.join(runtime, "net-ready")):
+        raise Plain("The network rules of this box could not be set, so it was not started.")
+    raise Plain("The network for this box could not be made, so it was not started.")
+
+
+def run_launch(launch, *, window=False, quiet=False, stdout=None):
+    """Run a box in the foreground and give back the exit code of its program."""
+    # The box never gets the real terminal: a program could type into it.
+    own_terminal = not window and sys.stdin.isatty() and (stdout is not None or sys.stdout.isatty())
+    with prepared(launch, own_terminal, window) as (command, runtime):
+        if own_terminal:
+            code = run_in_terminal(command, stdout)
+        else:
+            process = subprocess.Popen(
+                command, preexec_fn=die_with_parent, stdout=stdout,
+                stdin=subprocess.DEVNULL if window else None,
+                stderr=subprocess.DEVNULL if quiet else None)
+            try:
+                code = None
+                while code is None:
+                    try:
+                        code = process.wait(0.3 if window else None)
+                    except subprocess.TimeoutExpired:
+                        if launch.screen.poll() is not None:
+                            return 0    # the user closed the window, so the box ends
+                # A program often notices the closed window first and complains.
+                if window and code and launch.screen.poll() is not None:
+                    return 0
+            finally:
+                end_process(process)
+        if code:
+            network_failed(launch, runtime)
+    return code if code >= 0 else 128 - code
+
+
+def run_in_terminal(command, stdout=None):
+    """Give the box a terminal of its own and carry the keys and the text across."""
+    ready_r, ready_w = os.pipe()
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            os.close(ready_w)
+            os.read(ready_r, 1)
+            die_with_parent()
+            if stdout is not None:
+                os.dup2(stdout.fileno(), 1)
+            os.closerange(3, 256)
+            os.execv(command[0], command)
+        finally:
+            os._exit(127)
+    os.close(ready_r)
+
+    def resize(*_):
+        with contextlib.suppress(OSError):
+            size = fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8)
+            fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+
+    resize()
+    os.close(ready_w)
+    old_handler = signal.signal(signal.SIGWINCH, resize)
+    old_mode = termios.tcgetattr(0)
+    status = None
+    try:
+        tty.setraw(0)
+        watch = [0, master]
+        while True:
+            ready, _, _ = select.select(watch, [], [])
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                write_all(1 if stdout is None else 2, data)
+            if 0 in ready:
+                data = os.read(0, 4096)
+                if data:
+                    write_all(master, data)
+                else:
+                    watch.remove(0)
+        status = os.waitpid(pid, 0)[1]
+    finally:
+        termios.tcsetattr(0, termios.TCSAFLUSH, old_mode)
+        signal.signal(signal.SIGWINCH, old_handler)
+        if status is None:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        os.close(master)
+    return os.waitstatus_to_exitcode(status)
+
+
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+# ---------------------------------------------------------------- windows
+
+def screen_key_file(path):
+    """A key file for one screen only. Without it nobody can draw there or read keys."""
+    def field(data):
+        return struct.pack(">H", len(data)) + data
+    with open(path, "wb") as f:
+        f.write(struct.pack(">H", 0xFFFF) + field(b"") + field(b"") +
+                field(b"MIT-MAGIC-COOKIE-1") + field(secrets.token_bytes(16)))
+
+
+def bus_folder(path):
+    """A message bus with only the settings stores and the maker of small previews. The desktop's own helpers
+    (file portals, network drives) are useless in a box and make programs start slowly."""
+    os.mkdir(path)
+    with open(os.path.join(path, "session.conf"), "w", encoding="utf-8") as f:
+        f.write("<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>"
+                "<servicedir>/run/box-bus</servicedir><policy context=\"default\">"
+                "<allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/>"
+                "<allow own=\"*\"/></policy></busconfig>\n")
+    services = "/usr/share/dbus-1/services"
+    with contextlib.suppress(OSError):
+        for service in os.listdir(services):
+            if service.startswith(("org.xfce.Xfconf", "org.xfce.Tumbler", "ca.desrt.dconf")):
+                shutil.copyfile(os.path.join(services, service), os.path.join(path, service))
+
+
+def screen_size():
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        out = subprocess.run(["xdpyinfo"], capture_output=True, text=True, timeout=5).stdout
+        m = re.search(r"dimensions:\s+(\d+)x(\d+)", out)
+        if m:
+            return max(640, int(m[1]) * 8 // 10), max(480, int(m[2]) * 8 // 10)
+    return 1100, 700
+
+
+@contextlib.contextmanager
+def box_screen(launch, runtime):
+    """A screen inside a window. The box draws there and never touches the real one,
+    so it cannot read your keys or take pictures of other windows."""
+    if not os.environ.get("DISPLAY"):
+        raise Plain("This program needs a window, and there is no desktop here to open one on.")
+    xephyr = need("Xephyr", "xserver-xephyr")
+    key = os.path.join(runtime, "screen-key")
+    screen_key_file(key)
+    bus_folder(os.path.join(runtime, "bus"))
+    width, height = screen_size()
+    read_end, write_end = os.pipe()
+    server = subprocess.Popen(
+        [xephyr, "-displayfd", str(write_end), "-auth", key, "-nolisten", "tcp", "-br", "-noreset", "-resizeable",
+         "-no-host-grab", "-screen", f"{width}x{height}", "-title", f"Box {launch.name} ({launch.colour})"],
+        pass_fds=[write_end], preexec_fn=die_with_parent, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.close(write_end)
+    try:
+        ready, _, _ = select.select([read_end], [], [], 20)
+        number = os.read(read_end, 16).strip() if ready else b""
+        if not number.isdigit():
+            raise Plain("The window for this box could not be opened.")
+        launch.display, launch.screen = int(number), server
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["xsetroot", "-solid", COLOURS[launch.colour][1]], timeout=5,
+                           env=dict(os.environ, DISPLAY=f":{launch.display}", XAUTHORITY=key),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        launch.command = window_session(launch.command)
+        yield
+    finally:
+        os.close(read_end)
+        end_process(server)
+
+
+def window_session(command, which=shutil.which):
+    """Start a small window manager beside the program. Its margins keep a border in
+    the box's colour in view, also when a program fills the window."""
+    script = 'exec "$@" 2>&3 3>&-'
+    if which("xfwm4"):
+        script = "xfwm4 --compositor=off 3>&- & " + script
+        if which("xfconf-query"):
+            script = ("for s in top bottom left right; do xfconf-query -c xfwm4 -p /general/margin_$s "
+                      "-n -t int -s 8 >&2; done; ") + script
+    session = ["/bin/sh", "-c", script, "sh"] + command
+    if which("dbus-run-session"):
+        session = ["dbus-run-session", "--config-file=/run/box-bus/session.conf", "--"] + session
+    # Only the program itself may write messages; its helpers stay quiet.
+    return ["/bin/sh", "-c", 'exec 3>&2 2>/dev/null; exec "$@"', "sh"] + session
+
+
+def desktop_entries():
+    folder = "/usr/share/applications"
+    with contextlib.suppress(OSError):
+        for entry in sorted(os.listdir(folder)):
+            if entry.endswith(".desktop"):
+                values = read_desktop(os.path.join(folder, entry))
+                if values:
+                    yield values
+
+
+def read_desktop(path):
+    values, inside = {}, False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("["):
+                    inside = line == "[Desktop Entry]"
+                elif inside and "=" in line:
+                    key, value = line.split("=", 1)
+                    values.setdefault(key.strip(), value.strip())
+    except OSError:
+        return {}
+    return values
+
+
+def exec_words(values):
+    try:
+        words = shlex.split(values.get("Exec", ""))
+    except ValueError:
+        return []
+    return [w for w in words if not re.fullmatch(r"%[A-Za-z]", w)]
+
+
+def wants_window(command):
+    program = os.path.basename(command[0])
+    for values in desktop_entries():
+        words = exec_words(values)
+        if words and os.path.basename(words[0]) == program and program not in ("sh", "bash", "env", "python3"):
+            return values.get("Terminal", "false").lower() != "true"
+    return False
+
+
+# ---------------------------------------------------------------- opening files
+
+TEXT_TYPES = ("application/json", "application/xml", "application/x-sh", "application/javascript",
+              "application/x-python", "application/sql")
+VIEWERS = (("application/pdf", ("atril", "evince", "okular")),
+           ("image/", ("ristretto", "eog")),
+           ("video/", ("parole", "vlc", "mpv")), ("audio/", ("parole", "vlc", "mpv")),
+           ("text/", ("mousepad", "gedit")))
+
+
+def viewer_for(filename, which=shutil.which):
+    """The program for a file, judged by its name alone: the file itself is not read
+    outside the box."""
+    kind = mimetypes.guess_type(filename)[0] or "text/plain"
+    if kind in TEXT_TYPES:
+        kind = "text/plain"
+    if kind != "text/html":
+        for start, programs in VIEWERS:
+            if kind.startswith(start):
+                for program in programs:
+                    if which(program):
+                        return [program]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        entry = subprocess.run(["xdg-mime", "query", "default", kind], capture_output=True, text=True,
+                               timeout=10).stdout.strip()
+        if entry and "/" not in entry:
+            words = exec_words(read_desktop("/usr/share/applications/" + entry))
+            # "Open safely" is itself in the list of programs that open files.
+            if words and which(words[0]) and os.path.basename(words[0]) != "spectranox-box":
+                return words
+    raise Plain("There is no program on this computer that opens this kind of file.")
+
+
+def real_file(path):
+    full = os.path.realpath(os.path.expanduser(path))
+    if not os.path.exists(full):
+        raise Plain(f"There is no file called {show(os.path.basename(path) or path)}.")
+    if not os.path.isfile(full):
+        raise Plain(f"{show(os.path.basename(path) or path)} is not an ordinary file.")
+    if not os.access(full, os.R_OK):
+        raise Plain(f"You are not allowed to read {show(os.path.basename(path))}.")
+    return full
+
+
+def file_in_box(full, stem):
+    """A fixed name inside the box; only a harmless ending is kept from the real one."""
+    ending = os.path.splitext(full)[1].lower()
+    return stem + (ending if re.fullmatch(r"\.[a-z0-9]{1,5}", ending) else "")
+
+
+def new_file_beside(full, ending, folder=None):
+    """Create a new file next to the original and never write over an old one."""
+    folder = folder or os.path.dirname(full)
+    stem, last = os.path.splitext(os.path.splitext(os.path.basename(full))[0] + ending)
+    for number in range(1, 1000):
+        path = os.path.join(folder, f"{stem}{'' if number == 1 else '-' + str(number)}{last}")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            return path, os.fdopen(fd, "wb")
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+    raise Plain("The new file could not be written next to the original.")
+
+
+@contextlib.contextmanager
+def keep_only_if_finished(path, handle):
+    try:
+        with handle:
+            yield handle
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
+
+
+# ---------------------------------------------------------------- clean copies
+
+class Pipe:
+    """Reads a converter's output and gives up when it stays silent for too long."""
+
+    def __init__(self, process, idle=IDLE_LIMIT):
+        self.fd, self.idle, self.data = process.stdout.fileno(), idle, b""
+
+    def fill(self):
+        ready, _, _ = select.select([self.fd], [], [], self.idle)
+        if not ready:
+            raise Plain("The file took too long to read, so it was given up.")
+        piece = os.read(self.fd, 1 << 20)
+        self.data += piece
+        return bool(piece)
+
+    def exact(self, size):
+        parts, have = [self.data], len(self.data)
+        while have < size:
+            self.data = b""
+            if not self.fill():
+                raise Plain("This file is damaged or not what its name says, so no clean copy was made.")
+            parts.append(self.data)
+            have += len(self.data)
+        joined = b"".join(parts)
+        self.data = joined[size:]
+        return joined[:size]
+
+    def line(self, limit=100):
+        while b"\n" not in self.data:
+            if len(self.data) > limit or not self.fill():
+                if not self.data:
+                    return None
+                raise Plain("This file is damaged or not what its name says, so no clean copy was made.")
+        line, self.data = self.data.split(b"\n", 1)
+        return line
+
+
+def picture_size(width, height):
+    if not (0 < width <= 40000 and 0 < height <= 40000 and width * height <= MAX_PIXELS):
+        raise Plain("A picture in this file is too large, so no clean copy was made.")
+    return width, height
+
+
+def read_ppm(pipe):
+    """The next page as (width, height, bare dots), or None after the last."""
+    first = pipe.line()
+    if first is None:
+        return None
+    size = pipe.line() or b""
+    depth = pipe.line()
+    m = re.fullmatch(rb"(\d{1,6}) (\d{1,6})", size)
+    if first != b"P6" or not m or depth != b"255":
+        raise Plain("This file is damaged or not what its name says, so no clean copy was made.")
+    width, height = picture_size(int(m[1]), int(m[2]))
+    return width, height, pipe.exact(width * height * 3)
+
+
+def read_pam(pipe):
+    header = {}
+    if pipe.line() != b"P7":
+        raise Plain("This file is not a picture that can be read, so no clean copy was made.")
+    for _ in range(20):
+        line = pipe.line() or b""
+        if line == b"ENDHDR":
+            break
+        key, _, value = line.partition(b" ")
+        header[key] = value
+    if header.get(b"MAXVAL") != b"255" or header.get(b"DEPTH") != b"4" or not all(
+            re.fullmatch(rb"\d{1,6}", header.get(k, b"")) for k in (b"WIDTH", b"HEIGHT")):
+        raise Plain("This file is damaged or not what its name says, so no clean copy was made.")
+    width, height = picture_size(int(header[b"WIDTH"]), int(header[b"HEIGHT"]))
+    return width, height, pipe.exact(width * height * 4)
+
+
+class PdfWriter:
+    """The smallest PDF that holds one picture per page. Only bare dots go in."""
+
+    def __init__(self, out, dpi):
+        self.out, self.dpi, self.places, self.pages, self.at = out, dpi, {}, [], 0
+        self.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+
+    def write(self, data):
+        self.out.write(data)
+        self.at += len(data)
+
+    def thing(self, number, head, stream=None):
+        self.places[number] = self.at
+        self.write(b"%d 0 obj\n" % number + head)
+        if stream is not None:
+            self.write(b"\nstream\n" + stream + b"\nendstream")
+        self.write(b"\nendobj\n")
+
+    def page(self, width, height, dots):
+        base = 3 + 3 * len(self.pages)
+        w, h = width * 72 / self.dpi, height * 72 / self.dpi
+        packed = zlib.compress(dots, 6)
+        self.thing(base, b"<</Type/XObject/Subtype/Image/Width %d/Height %d/ColorSpace/DeviceRGB"
+                         b"/BitsPerComponent 8/Filter/FlateDecode/Length %d>>" % (width, height, len(packed)), packed)
+        draw = b"q %.2f 0 0 %.2f 0 0 cm /P Do Q" % (w, h)
+        self.thing(base + 1, b"<</Length %d>>" % len(draw), draw)
+        self.thing(base + 2, b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %.2f %.2f]/Contents %d 0 R"
+                             b"/Resources<</XObject<</P %d 0 R>>>>>>" % (w, h, base + 1, base))
+        self.pages.append(base + 2)
+
+    def finish(self):
+        self.thing(1, b"<</Type/Catalog/Pages 2 0 R>>")
+        self.thing(2, b"<</Type/Pages/Count %d/Kids[%s]>>" % (
+            len(self.pages), b" ".join(b"%d 0 R" % p for p in self.pages)))
+        start, count = self.at, len(self.places) + 1
+        self.write(b"xref\n0 %d\n0000000000 65535 f \n" % count)
+        for number in range(1, count):
+            self.write(b"%010d 00000 n \n" % self.places[number])
+        self.write(b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (count, start))
+
+
+def write_png(out, width, height, dots):
+    def chunk(kind, data):
+        out.write(struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data)))
+    out.write(b"\x89PNG\r\n\x1a\n")
+    chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+    packer, row = zlib.compressobj(6), width * 4
+    for y in range(height):
+        data = packer.compress(b"\0" + dots[y * row:(y + 1) * row])
+        if data:
+            chunk(b"IDAT", data)
+    chunk(b"IDAT", packer.flush())
+    chunk(b"IEND", b"")
+
+
+@contextlib.contextmanager
+def converter(command, full, inside):
+    """Run a converter on one file in a one-time box without network."""
+    launch = Launch("converter", command, files=[(full, inside)], strict=True)
+    with prepared(launch, False) as (line, _):
+        process = subprocess.Popen(line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, preexec_fn=tight_limits)
+        try:
+            yield process, Pipe(process)
+        finally:
+            end_process(process)
+            process.stdout.close()
+
+
+def do_convert_pdf(args):
+    need("pdftoppm", "poppler-utils")
+    need("pdfinfo", "poppler-utils")
+    if not 50 <= args.dpi <= 400:
+        raise Plain("The number after --dpi must be between 50 and 400.")
+    full, inside = real_file(args.file), "/run/in/document.pdf"
+    with converter(["pdfinfo", inside], full, inside) as (process, pipe):
+        text = b""
+        while len(text) < 100_000 and pipe.fill():
+            text, pipe.data = text + pipe.data, b""
+    m = re.search(rb"^Pages:\s+(\d{1,6})\s*$", text, re.M)
+    if not m or not int(m[1]):
+        raise Plain("This is not a PDF that can be read, or it is locked with a password.")
+    total = int(m[1])
+    if total > MAX_PAGES:
+        raise Plain(f"This PDF has more than {MAX_PAGES} pages, which is too many to convert.")
+    path, handle = new_file_beside(full, "-clean.pdf")
+    progress = Progress("Making a clean copy")
+    with keep_only_if_finished(path, handle) as out:
+        pdf = PdfWriter(out, args.dpi)
+        progress.update(0, total, f" (page 0 of {total})")
+        with converter(["pdftoppm", "-r", str(args.dpi), inside], full, inside) as (process, pipe):
+            while (page := read_ppm(pipe)) is not None:
+                if len(pdf.pages) >= total:
+                    raise Plain("This file is damaged or not what its name says, so no clean copy was made.")
+                pdf.page(*page)
+                progress.update(len(pdf.pages), total, f" (page {len(pdf.pages)} of {total})")
+        progress.end()
+        if len(pdf.pages) != total:
+            raise Plain("Some pages could not be read, so no clean copy was made.")
+        pdf.finish()
+    say(f"Clean copy made: {show(os.path.basename(path))} ({total} page{'s' if total != 1 else ''}). "
+        "It holds pictures only, so its text cannot be selected.")
+    return 0
+
+
+def do_convert_image(args):
+    tool = shutil.which("magick") or shutil.which("convert")
+    if not tool:
+        need("convert", "imagemagick")
+    full = real_file(args.file)
+    inside = "/run/in/" + file_in_box(full, "picture")
+    say("Making a clean copy of the picture...")
+    command = [tool, inside + "[0]", "-auto-orient", "-colorspace", "sRGB", "-type", "TrueColorAlpha",
+               "-alpha", "set", "-depth", "8", "pam:-"]
+    with converter(command, full, inside) as (_, pipe):
+        width, height, dots = read_pam(pipe)
+    path, handle = new_file_beside(full, "-clean.png")
+    with keep_only_if_finished(path, handle) as out:
+        write_png(out, width, height, dots)
+    say(f"Clean copy made: {show(os.path.basename(path))}. Hidden details such as place and camera are gone.")
+    return 0
+
+
+# ---------------------------------------------------------------- copying
+
+OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def open_folder(path, parent=None, make=False):
+    """Open a folder without ever following a link: a box may have planted one."""
+    if make:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path, 0o700, dir_fd=parent)
+    try:
+        return os.open(path, OPEN_DIR, dir_fd=parent)
+    except OSError:
+        raise Plain("The Incoming folder is not an ordinary folder, so nothing was copied.") from None
+
+
+def box_path_parts(text):
+    """A place inside a box's home folder, as plain steps."""
+    if text.startswith(BOX_HOME + "/"):
+        text = text[len(BOX_HOME) + 1:]
+    elif text.startswith("~/"):
+        text = text[2:]
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    if text.startswith("/") or ".." in parts or not parts:
+        raise Plain("Give the place of the file inside the box, for example Documents/letter.txt.")
+    return parts
+
+
+def safe_filename(name):
+    clean = "".join(c if c.isprintable() and c != "/" else "_" for c in name)
+    clean = clean.lstrip("-") or "file"
+    return "file" if clean in (".", "..") else clean
+
+
+def free_name(folder, name):
+    stem, ending = os.path.splitext(name)
+    for number in range(1, 10000):
+        candidate = name if number == 1 else f"{stem}-{number}{ending}"
+        try:
+            os.stat(candidate, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            return candidate
+    raise Plain("There are too many files with this name already.")
+
+
+class Copier:
+    def __init__(self, keep_programs):
+        self.keep_programs, self.done, self.total, self.skipped = keep_programs, 0, 0, 0
+        self.progress = Progress("Copying")
+
+    def measure(self, parent, name, depth=0):
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode):
+                self.total += info.st_size
+            elif stat.S_ISDIR(info.st_mode) and depth < 60:
+                fd = os.open(name, OPEN_DIR, dir_fd=parent)
+                try:
+                    for entry in os.listdir(fd):
+                        self.measure(fd, entry, depth + 1)
+                finally:
+                    os.close(fd)
+        except OSError:
+            pass
+
+    def copy(self, parent, name, target, new_name, depth=0):
+        try:
+            source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+        except OSError:
+            self.skipped += 1
+            return
+        try:
+            info = os.fstat(source)
+            if stat.S_ISDIR(info.st_mode) and depth < 60:
+                os.mkdir(new_name, 0o700, dir_fd=target)
+                inner = os.open(new_name, OPEN_DIR, dir_fd=target)
+                try:
+                    for entry in os.listdir(source):
+                        self.copy(source, entry, inner, free_name(inner, safe_filename(entry)), depth + 1)
+                finally:
+                    os.close(inner)
+            elif stat.S_ISREG(info.st_mode):
+                mode = 0o700 if self.keep_programs and info.st_mode & 0o100 else 0o600
+                out = os.open(new_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              mode, dir_fd=target)
+                try:
+                    while piece := os.read(source, 1 << 20):
+                        write_all(out, piece)
+                        self.done += len(piece)
+                        self.progress.update(self.done, max(self.total, self.done))
+                    os.fsync(out)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(new_name, dir_fd=target)
+                    raise
+                finally:
+                    os.close(out)
+            else:
+                self.skipped += 1
+        finally:
+            os.close(source)
+
+
+def do_copy(args):
+    moving = args.action == "move"
+    if not args.to and not getattr(args, "source_box", None):
+        raise Plain(f"Say which box, for example: spectranox-box {args.action} FILE --to NAME")
+    open_fds = []
+
+    def keep(fd):
+        open_fds.append(fd)
+        return fd
+
+    try:
+        if args.source_box:
+            source_box = Box.load(args.source_box)
+            parts = box_path_parts(args.file)
+            parent = keep(open_folder(source_box.home))
+            for step in parts[:-1]:
+                try:
+                    parent = keep(os.open(step, OPEN_DIR, dir_fd=parent))
+                except OSError:
+                    raise Plain(f"There is no such file in box {source_box.name}.") from None
+            name, full = parts[-1], None
+        else:
+            given = os.path.abspath(os.path.expanduser(args.file))
+            if moving and os.path.islink(given):
+                raise Plain("This is only a link to a file. Please move the file itself.")
+            full = os.path.realpath(given)
+            if full == "/" or not os.path.lexists(full):
+                raise Plain(f"There is no file called {show(os.path.basename(args.file) or args.file)}.")
+            parent = keep(os.open(os.path.dirname(full), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC))
+            name = os.path.basename(full)
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except OSError:
+            raise Plain(f"There is no such file in box {args.source_box}.") from None
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            raise Plain("Only ordinary files and folders can be copied.")
+        if args.to:
+            target_box = Box.load(args.to)
+            place, words = target_box.home, f"box {target_box.name}, folder Incoming"
+        else:
+            place, words = os.path.expanduser("~"), f"your folder Incoming/{source_box.name}"
+        if full and (os.path.realpath(place) + "/").startswith(full + "/"):
+            raise Plain("This folder contains the box itself, so it cannot be copied into it.")
+        folder = keep(open_folder("Incoming", keep(open_folder(os.path.realpath(place))), make=True))
+        if not args.to:
+            folder = keep(open_folder(source_box.name, folder, make=True))
+        copier = Copier(keep_programs=bool(args.to and not args.source_box))
+        copier.measure(parent, name)
+        room = os.fstatvfs(folder)
+        if copier.total > room.f_bavail * room.f_frsize:
+            raise Plain("There is not enough free space for this copy.")
+        new_name = free_name(folder, safe_filename(name))
+        try:
+            copier.copy(parent, name, folder, new_name)
+        except OSError:
+            raise Plain("The copy could not be finished. The original is unchanged.") from None
+        finally:
+            copier.progress.end()
+        try:
+            os.stat(new_name, dir_fd=folder, follow_symlinks=False)
+        except OSError:
+            raise Plain(f"You are not allowed to read {show(name)}.") from None
+        if moving:
+            if copier.skipped:
+                raise Plain("Some things in this folder could not be copied, so the original was kept.")
+            try:
+                shutil.rmtree(full) if stat.S_ISDIR(info.st_mode) else os.unlink(full)
+            except OSError:
+                raise Plain("The copy is made, but the original could not be deleted.") from None
+        say(f"{'Moved' if moving else 'Copied'} {show(new_name)} to {words}.")
+        if copier.skipped:
+            say(f"Left out: {copier.skipped} link(s) or special file(s).")
+    finally:
+        for fd in open_fds:
+            os.close(fd)
+    return 0
+
+
+def do_copy_text(args):
+    if bool(args.to) == bool(args.source_box):
+        raise Plain("Say one box: copy-text --to NAME or copy-text --from NAME")
+    xclip = need("xclip", "xclip")
+    if not os.environ.get("DISPLAY"):
+        raise Plain("There is no desktop here, so there is no copied text.")
+    box = Box.load(args.to or args.source_box)
+    session = next((r for r in box.running() if r.get("display") is not None), None)
+    if not session:
+        raise Plain(f"Box {box.name} has no open window.")
+    inside = dict(os.environ, DISPLAY=f":{session['display']}", XAUTHORITY=session["key"])
+    take, give = (dict(os.environ), inside) if args.to else (inside, dict(os.environ))
+    try:
+        text = subprocess.run([xclip, "-selection", "clipboard", "-o"], env=take, timeout=5,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    except subprocess.TimeoutExpired:
+        text = b""
+    if not text:
+        raise Plain("There is no copied text to carry over.")
+    if len(text) > 1_000_000:
+        raise Plain("The copied text is too long to carry over.")
+    # Control characters could act as commands when pasted into a terminal.
+    clean = "".join(c for c in text.decode("utf-8", "replace") if c.isprintable() or c in "\n\t")
+    subprocess.run([xclip, "-selection", "clipboard", "-i"], env=give, input=clean.encode(), timeout=5,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    say(f"Text carried {'to' if args.to else 'from'} box {box.name}. Paste it there now."
+        if args.to else f"Text carried from box {box.name}. You can paste it now.")
+    return 0
+
+
+# ---------------------------------------------------------------- box commands
+
+def do_create(args):
+    box = Box(args.name)
+    box.colour, box.network = args.colour, not args.no_network
+    box.make()
+    say(f"Box {box.label()} is ready ({box.colour}, {box.network_words()}). "
+        f"Open it with: spectranox-box run {box.name}")
+    return 0
+
+
+def do_list(_args):
+    try:
+        names = sorted(n for n in os.listdir(data_dir()) if NAME_RE.fullmatch(n))
+    except FileNotFoundError:
+        names = []
+    if not names:
+        say("You have no boxes yet. Make one with: spectranox-box create NAME")
+        return 0
+    for name in names:
+        try:
+            box = Box.load(name)
+        except Plain:
+            say(f"{name:<20} settings are damaged")
+            continue
+        padding = " " * max(1, 20 - len(name))
+        say(f"{box.label()}{padding}{box.colour:<8} {box.state():<8} {box.network_words()}"
+            + (f"  - {box.note}" if box.note else ""))
+    return 0
+
+
+def do_check(args):
+    box = Box.load(args.name)
+    say(f"Box {box.label()} is {box.state()} ({box.colour}, {box.network_words()}).")
+    for record in box.running():
+        say(f"  running: {show(record.get('program', ''))}")
+    if box.note:
+        say(f"  note: {box.note}")
+    return 0
+
+
+def do_note(args):
+    box = Box.load(args.name)
+    box.note = show(" ".join(args.words))[:200]
+    box.save()
+    say(f"Note {'saved' if box.note else 'cleared'} for box {box.name}.")
+    return 0
+
+
+def do_colour(args):
+    box = Box.load(args.name)
+    box.colour = args.colour
+    box.save()
+    say(f"Box {box.label()} is {box.colour} now. Windows that are already open keep the old colour.")
+    return 0
+
+
+def do_pause(args):
+    box = Box.load(args.name)
+    sessions = box.running()
+    if not sessions:
+        raise Plain(f"Nothing is running in box {box.name}.")
+    hold = args.action == "pause"
+    for _ in range(3 if hold else 1):     # a program may start another one meanwhile
+        for record in sessions:
+            for pid in processes_below(record["pid"]):
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGSTOP if hold else signal.SIGCONT)
+    say(f"Box {box.name} is held still. Let it go on with: spectranox-box continue {box.name}"
+        if hold else f"Box {box.name} goes on.")
+    return 0
+
+
+def pick_window(args, command):
+    return args.window if args.window is not None else wants_window(command)
+
+
+def do_run(args):
+    box = Box.load(args.name)
+    command = args.command or ["/bin/bash"]
+    launch = Launch(box.name, command, colour=box.colour, home=box.home, network=box.network,
+                    allow=box.allow, box=box)
+    window = bool(args.command) and pick_window(args, command)
+    if not args.command and sys.stdin.isatty():
+        say(f"You are now in box {box.label()} ({box.network_words()}). Type exit to leave.")
+    return run_launch(launch, window=window)
+
+
+def do_throwaway(args):
+    if not args.command:
+        raise Plain("Say what to run, for example: spectranox-box throwaway -- firefox-esr")
+    launch = Launch("throwaway", args.command, network=not args.no_network)
+    return run_launch(launch, window=pick_window(args, args.command))
+
+
+def do_open_safely(args):
+    if re.match(r"https?://", args.file, re.I):
+        browser = next((b for b in ("firefox-esr", "firefox", "chromium") if shutil.which(b)), None)
+        if not browser:
+            raise Plain("There is no web browser on this computer that can be used for this.")
+        say("Opening the page in a one-time box. Everything in it is gone when you close it.\n"
+            "The first start can take a little while.")
+        return run_launch(Launch("throwaway", [browser, args.file], network=True), window=True, quiet=True)
+    full = real_file(args.file)
+    name = os.path.basename(full)
+    inside = f"{BOX_HOME}/{name}"
+    launch = Launch("throwaway", viewer_for(name) + [inside], files=[(full, inside)])
+    # Not strict: picture viewers put their own inner box around the reading of a file.
+    say(f"Opening {show(name)} in a one-time box without network. Changes to it are not kept.\n"
+        "The first start can take a little while. Close the window when you are done.")
+    code = run_launch(launch, window=True, quiet=True)
+    if code:
+        raise Plain("The program that shows this file ended with a fault.")
+    return 0
+
+
+def do_stop(args):
+    box = Box.load(args.name)
+    sessions = box.running()
+    if not sessions:
+        say(f"Nothing is running in box {box.name}.")
+        return 0
+    for record in sessions:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(record["pid"], signal.SIGTERM)
+    for _ in range(50):
+        if not box.running():
+            say(f"Box {box.name} is closed.")
+            return 0
+        time.sleep(0.1)
+    raise Plain(f"Box {box.name} did not close.")
+
+
+def must_be_closed(box, what):
+    if box.running():
+        raise Plain(f"Box {box.name} is open. Close it first with: spectranox-box stop {box.name}, then {what}.")
+
+
+def delete_folder(box):
+    try:
+        # A program in the box may have locked folders; os.walk does not follow links.
+        for place, folders, _ in os.walk(box.dir):
+            for folder in folders:
+                path = os.path.join(place, folder)
+                if not os.path.islink(path):
+                    os.chmod(path, 0o700)
+        shutil.rmtree(box.dir)
+    except OSError:
+        raise Plain(f"Box {box.name} could not be deleted completely.") from None
+
+
+def do_remove(args):
+    box = Box(args.name)
+    if not os.path.isdir(box.dir):
+        Box.load(args.name)
+    must_be_closed(box, "remove it")
+    if not args.yes and not confirm(f"Delete box {box.name} and every file in it? This cannot be undone."):
+        say("Nothing was deleted.")
+        return 1
+    delete_folder(box)
+    say(f"Box {box.name} is deleted.")
+    return 0
+
+
+def do_clone(args):
+    source, new = Box.load(args.name), Box(args.new_name)
+    must_be_closed(source, "clone it")
+    new.apply(source.as_dict())
+    new.make(empty=True)
+    say(f"Copying box {source.name}...")
+    # The copy runs in a box as well, so links planted in the first box lead nowhere.
+    launch = Launch("clone", ["cp", "-a", "/run/old/.", BOX_HOME + "/"], home=new.home,
+                    files=[(source.home, "/run/old")], strict=True)
+    try:
+        if run_launch(launch, quiet=True):
+            raise Plain("The box could not be copied.")
+    except BaseException:
+        delete_folder(new)
+        raise
+    say(f"Box {new.label()} is a copy of {source.name} ({new.network_words()}).")
+    return 0
+
+
+def do_network(args):
+    box = Box.load(args.name)
+    if args.state == "only":
+        if not args.addresses:
+            raise Plain("Say which addresses are allowed, for example: "
+                        f"spectranox-box network {box.name} only example.com:443")
+        for item in args.addresses:
+            if not parse_address(item):
+                raise Plain(f"{show(item)} is not an address. Good examples: example.com, 10.0.0.5:22, 10.0.0.0/24")
+        box.network, box.allow = True, args.addresses
+        result = "can now reach only: " + ", ".join(box.allow)
+    elif args.addresses:
+        raise Plain("Addresses can only follow the word only.")
+    else:
+        box.network, box.allow = args.state == "on", []
+        result = "can now use the network" if box.network else "has no network now"
+    box.save()
+    say(f"Box {box.name} {result}.")
+    if box.running():
+        say("Programs that are already open keep the old setting. "
+            f"Close them with: spectranox-box stop {box.name}")
+    return 0
+
+
+# ---------------------------------------------------------------- keys in a box
+
+def key_box(name):
+    box = Box.load(name)
+    if box.network:
+        raise Plain(f"Box {box.name} has a network, so it is not a safe place for keys. "
+                    f"Cut it first with: spectranox-box network {box.name} off")
+    must_be_closed(box, "try again")
+    return box
+
+
+def use_key(args, gpg_words, question, out_path_ending, strip=()):
+    box, full = key_box(args.box), real_file(args.file)
+    name = os.path.basename(full)
+    if not confirm(question.format(box=box.name, file=show(name))):
+        say("Nothing was done.")
+        return None
+    inside = "/run/in/file"
+    launch = Launch(box.name, ["gpg", "--quiet", "--pinentry-mode", "loopback", "--output", "-"] +
+                    gpg_words + [inside], colour=box.colour, home=box.home, files=[(full, inside)], box=box)
+    stem, ending = os.path.splitext(name)
+    base = stem if ending.lower() in strip else name
+    # The ending is added to the whole name, so nothing is cut off here.
+    path, handle = new_file_beside(os.path.join(os.path.dirname(full), base + ".x"), out_path_ending)
+    with keep_only_if_finished(path, handle) as out:
+        if run_launch(launch, stdout=out) or not os.path.getsize(path):
+            raise Plain(f"Box {box.name} could not do this with the keys it has.")
+    return path
+
+
+def do_sign(args):
+    path = use_key(args, ["--armor", "--detach-sign"], "Let box {box} sign {file}?", ".asc")
+    if path:
+        say(f"Signature made: {show(os.path.basename(path))}")
+    return 0 if path else 1
+
+
+def do_decrypt(args):
+    path = use_key(args, ["--decrypt"], "Let box {box} open {file}?", "", strip=(".gpg", ".pgp", ".asc"))
+    if path:
+        say(f"Opened file saved as: {show(os.path.basename(path))}")
+    return 0 if path else 1
+
+
+# ---------------------------------------------------------------- backup
+
+GPG = ["gpg", "--batch", "--quiet", "--no-symkey-cache", "--pinentry-mode", "loopback"]
+
+
+@contextlib.contextmanager
+def password_pipe(password):
+    read_end, write_end = os.pipe()
+    os.write(write_end, password.encode() + b"\n")
+    os.close(write_end)
+    try:
+        yield read_end
+    finally:
+        os.close(read_end)
+
+
+def do_backup(args):
+    need("gpg", "gnupg")
+    box = Box.load(args.name)
+    must_be_closed(box, "make the backup")
+    target = os.path.abspath(os.path.expanduser(args.to))
+    password = getpass.getpass("Choose a password for the backup: ")
+    if len(password) < 8:
+        raise Plain("Please use at least 8 characters for the password.")
+    if getpass.getpass("Type it again: ") != password:
+        raise Plain("The two passwords are not the same.")
+    total = sum(os.lstat(os.path.join(d, f)).st_size for d, _, files in os.walk(box.home) for f in files)
+    try:
+        handle = os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
+    except FileExistsError:
+        raise Plain("There is already a file with that name. Choose another one.") from None
+    except OSError:
+        raise Plain("The backup cannot be written there.") from None
+    launch = Launch("backup", ["tar", "-C", BOX_HOME, "-cf", "-", "."], home=box.home, strict=True)
+    progress, done = Progress("Saving"), 0
+    with keep_only_if_finished(target, handle) as out, password_pipe(password) as secret, \
+            prepared(launch, False) as (line, _):
+        lock = subprocess.Popen(GPG + ["--passphrase-fd", str(secret), "--cipher-algo", "AES256", "--symmetric"],
+                                stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL, pass_fds=[secret])
+        tar = subprocess.Popen(line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
+        try:
+            lock.stdin.write(json.dumps(dict(box.as_dict(), name=box.name, box_backup=1)).encode() + b"\n")
+            while piece := tar.stdout.read(1 << 20):
+                lock.stdin.write(piece)
+                done += len(piece)
+                progress.update(done, max(total, done))
+            lock.stdin.close()
+            bad = tar.wait() or lock.wait()
+        except BrokenPipeError:
+            bad = True
+        finally:
+            progress.end()
+            end_process(tar)
+            end_process(lock)
+        if bad:
+            raise Plain("The backup could not be finished.")
+    say(f"Box {box.name} is saved in {show(os.path.basename(target))}. Without the password nobody can open it.")
+    return 0
+
+
+def do_restore(args):
+    need("gpg", "gnupg")
+    full = real_file(args.file)
+    if args.name:
+        check_name(args.name)
+    password = getpass.getpass("Password of the backup: ")
+    size, progress, box = os.path.getsize(full), Progress("Restoring"), None
+    with password_pipe(password) as secret, open(full, "rb") as source:
+        lock = subprocess.Popen(GPG + ["--passphrase-fd", str(secret), "--decrypt"], stdin=source,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=[secret])
+        try:
+            try:
+                head = json.loads(lock.stdout.readline(100_000))
+                if head["box_backup"] != 1:
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                raise Plain("The password is wrong, or this file is not a saved box.") from None
+            new = Box(args.name or str(head.get("name")))
+            new.apply(head)
+            new.make(empty=True)
+            box = new
+            launch = Launch("restore", ["tar", "-C", BOX_HOME, "--no-same-owner", "-xf", "-"],
+                            home=box.home, strict=True)
+            with prepared(launch, False) as (line, _):
+                tar = subprocess.Popen(line, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
+                try:
+                    while piece := lock.stdout.read(1 << 20):
+                        tar.stdin.write(piece)
+                        progress.update(source.tell(), size)
+                    tar.stdin.close()
+                    bad = tar.wait() or lock.wait()
+                except BrokenPipeError:
+                    bad = True
+                finally:
+                    progress.end()
+                    end_process(tar)
+            # gpg reports a changed file only at the end, so nothing is kept before that.
+            if bad:
+                raise Plain("The saved box is damaged, so nothing was restored.")
+        except BaseException:
+            if box:
+                delete_folder(box)
+            raise
+        finally:
+            end_process(lock)
+    say(f"Box {box.label()} is back ({box.network_words()}).")
+    return 0
+
+
+# ---------------------------------------------------------------- command line
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Plain("That command was not understood. See all commands with: spectranox-box help")
+
+
+def build_parser():
+    parser = Parser(prog="spectranox-box", add_help=False, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True, parser_class=Parser)
+
+    def action(name, function, *words):
+        p = actions.add_parser(name, add_help=False, allow_abbrev=False)
+        p.set_defaults(function=function)
+        for word in words:
+            p.add_argument(word)
+        return p
+
+    def window_choice(p):
+        p.add_argument("--window", dest="window", action="store_true", default=None)
+        p.add_argument("--no-window", dest="window", action="store_false")
+
+    p = action("create", do_create, "name")
+    p.add_argument("--no-network", action="store_true")
+    p.add_argument("--colour", "--color", choices=list(COLOURS), default="blue")
+    action("list", do_list)
+    window_choice(action("run", do_run, "name"))
+    p = action("throwaway", do_throwaway)
+    p.add_argument("--no-network", action="store_true")
+    window_choice(p)
+    action("open-safely", do_open_safely, "file")
+    p = action("copy", do_copy, "file")
+    p.add_argument("--to")
+    p.add_argument("--from", dest="source_box")
+    p = action("move", do_copy, "file")
+    p.add_argument("--to", required=True)
+    p.set_defaults(source_box=None)
+    p = action("copy-text", do_copy_text)
+    p.add_argument("--to")
+    p.add_argument("--from", dest="source_box")
+    action("convert-pdf", do_convert_pdf, "file").add_argument("--dpi", type=int, default=150)
+    action("convert-image", do_convert_image, "file")
+    action("remove", do_remove, "name").add_argument("--yes", action="store_true")
+    action("stop", do_stop, "name")
+    action("check", do_check, "name")
+    action("pause", do_pause, "name")
+    action("continue", do_pause, "name")
+    action("note", do_note, "name").add_argument("words", nargs="*")
+    for word in ("colour", "color"):
+        action(word, do_colour, "name").add_argument("colour", choices=list(COLOURS))
+    action("clone", do_clone, "name", "new_name")
+    for word in ("network", "firewall"):    # firewall: an older name that keeps working
+        p = action(word, do_network, "name")
+        p.add_argument("state", choices=["on", "off", "only"])
+        p.add_argument("addresses", nargs="*")
+    action("sign", do_sign, "file").add_argument("--with", dest="box", required=True)
+    action("decrypt", do_decrypt, "file").add_argument("--with", dest="box", required=True)
+    action("backup", do_backup, "name").add_argument("--to", required=True)
+    action("restore", do_restore, "file").add_argument("--name")
+    return parser
+
+
+def parse(argv):
+    """Everything after the first -- belongs to the program in the box, untouched."""
+    command = []
+    if argv and argv[0] in ("run", "throwaway") and "--" in argv:
+        cut = argv.index("--")
+        argv, command = argv[:cut], argv[cut + 1:]
+        if not command:
+            raise Plain("Say what to run after the two hyphens, for example: -- firefox-esr")
+    args = build_parser().parse_args(argv)
+    args.command = command
+    return args
+
+
+def stop_signal(*_):
+    raise Stopped
+
+
+def tell_failure(text):
+    print(text, file=sys.stderr, flush=True)
+    # Started from the file manager there is no terminal to read this in.
+    if not sys.stderr.isatty() and os.environ.get("DISPLAY") and shutil.which("notify-send"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["notify-send", "Boxes", text], timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def keep_details():
+    with contextlib.suppress(OSError):
+        folder = os.path.join(os.path.expanduser("~"), ".local/state/spectranox")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(folder, "box.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc() + "\n")
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        sys.stdout.write(HELP)
+        return 0
+    signal.signal(signal.SIGTERM, stop_signal)
+    signal.signal(signal.SIGHUP, stop_signal)
+    try:
+        args = parse(argv)
+        if os.geteuid() == 0:
+            raise Plain("Please use boxes as your normal user, without sudo: a box started by the "
+                        "administrator would protect less.")
+        return args.function(args)
+    except Plain as problem:
+        tell_failure(str(problem))
+        return 2
+    except Stopped:
+        return 143
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
+    except BrokenPipeError:
+        with contextlib.suppress(OSError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        return 141
+    except Exception:
+        keep_details()
+        tell_failure("Something went wrong, so this was stopped.")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

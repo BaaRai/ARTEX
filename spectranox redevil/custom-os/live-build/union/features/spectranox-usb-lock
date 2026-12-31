@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""While the screen is locked, USB devices that are plugged in are not switched on. What was already plugged in
+keeps working. When the screen is unlocked, new devices work as usual, also those plugged in meanwhile.
+The system runs this as a service; it needs no extra program, the kernel itself does the refusing."""
+import argparse
+import glob
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+BUS = "/sys/bus/usb/devices"
+STATE = "/run/spectranox/usb-lock"
+RULE = "type='signal',interface='org.xfce.ScreenSaver',member='ActiveChanged'"
+
+
+def put(path, text):
+    try:
+        with open(path, "w", encoding="ascii") as fh:
+            fh.write(text)
+        return True
+    except OSError:
+        return False
+
+
+def read(path):
+    try:
+        with open(path, encoding="ascii") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def refuse_new(refuse):
+    """Begin or end refusing. Gives back how many devices plugged in meanwhile were switched on."""
+    for hub in glob.glob(BUS + "/usb*"):
+        put(hub + "/authorized_default", "0" if refuse else "1")
+    woken = 0
+    if not refuse:
+        for device in sorted(glob.glob(BUS + "/*")):
+            if read(device + "/authorized") == "0":
+                woken += put(device + "/authorized", "1")
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    put(STATE, "closed\n" if refuse else "open\n")
+    return woken
+
+
+def person_at_screen():
+    """The account of the person at the screen, or None."""
+    session = run(["loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value"], 10).stdout.strip()
+    if not session:
+        return None
+    uid = run(["loginctl", "show-session", session, "-p", "User", "--value"], 10).stdout.strip()
+    try:
+        who = pwd.getpwuid(int(uid))
+    except (ValueError, KeyError):
+        return None
+    return who if who.pw_uid >= 1000 and os.path.exists(f"/run/user/{who.pw_uid}/bus") else None
+
+
+def answers(rows):
+    """True / False for every "the screen was locked / unlocked" in what dbus-monitor prints."""
+    waiting = False
+    for row in rows:
+        if "member=ActiveChanged" in row:
+            waiting = True
+        elif waiting and row.strip().startswith("boolean"):
+            waiting = False
+            yield row.strip().endswith("true")
+
+
+def serve():
+    need_root("serve")
+
+    def stop(*_):
+        refuse_new(False)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    refuse_new(False)
+    while True:
+        who = person_at_screen()
+        if who is None:
+            time.sleep(5)
+            continue
+        bus = ["setpriv", f"--reuid={who.pw_uid}", f"--regid={who.pw_gid}", "--init-groups", "env",
+               f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{who.pw_uid}/bus"]
+        proc = subprocess.Popen(bus + ["stdbuf", "-oL", "dbus-monitor", "--session", RULE], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+        # Somebody may have locked the screen before this began to listen.
+        now = run(bus + ["xfce4-screensaver-command", "--query"], 15).stdout
+        refuse_new(bool(re.search(r"is active", now)))
+        for locked in answers(proc.stdout):
+            refuse_new(locked)
+        proc.wait()
+        refuse_new(False)                         # the session has ended
+        time.sleep(3)
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Refuse new USB devices while the screen is locked. Switch it on "
+                                'with "sudo spectranox-privacy set usb-lock on".')
+    p.add_argument("action", nargs="?", default="status", choices=["status", "serve", "open"],
+                   help="open: accept USB devices again right now")
+    a = p.parse_args()
+    if a.action == "serve":
+        return serve()
+    if a.action == "open":
+        need_root("open")
+        refuse_new(False)
+        say("New USB devices are accepted.")
+        return 0
+    state = read(STATE)
+    say("USB protection while the screen is locked: " + ("ON" if chosen("usb_lock") else "OFF"))
+    if state:
+        say("Right now new USB devices are " + ("refused." if state == "closed" else "accepted."))
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Copies the live system you are running to another stick, and checks the copy. Your encrypted storage is NOT
+copied (spectranox-storage backup does that). Everything on the other stick is deleted."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+BLOCK = 4 * 1024 * 1024
+
+
+def disks():
+    done = run(["lsblk", "-J", "-b", "-p", "-o", "NAME,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,MOUNTPOINTS,RO"], 30)
+    try:
+        return json.loads(done.stdout)["blockdevices"]
+    except (ValueError, KeyError):
+        return []
+
+
+def used(item):
+    return any(m for m in item.get("mountpoints") or [] if m) or item.get("type") in ("crypt", "lvm") \
+        or any(used(c) for c in item.get("children") or [])
+
+
+def names(item):
+    return [item["name"]] + [n for c in item.get("children") or [] for n in names(c)]
+
+
+def source_disk():
+    """The device the live system lies on: the whole stick, or the disc drive."""
+    source = run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"], 10).stdout.strip()
+    for item in disks():
+        if source and source in names(item):
+            return item["name"]
+    return ""
+
+
+def system_size(path):
+    """How many bytes at the beginning belong to the system: the disc image and the small start part that stands
+    right behind it. Parts further back (your storage) do not count. 0 when there is no system there."""
+    with open(path, "rb") as fh:
+        head = fh.read(512)
+        fh.seek(32768)
+        volume = fh.read(2048)
+    if volume[1:6] != b"CD001":
+        return 0
+    end = struct.unpack("<I", volume[80:84])[0] * 2048
+    if head[510:512] == b"\x55\xaa":
+        for number in range(4):
+            entry = head[446 + 16 * number:462 + 16 * number]
+            start, count = struct.unpack("<II", entry[8:16])
+            start, stop = start * 512, (start + count) * 512
+            # 0xEF or 1: a small start part. The storage (kind 0x83) can stand just as close behind it.
+            if count and entry[4] != 0x83 and start <= end + 2**20 and stop <= end + 64 * 2**20:
+                end = max(end, stop)
+        for number in range(4):                       # never read into the storage
+            entry = head[446 + 16 * number:462 + 16 * number]
+            start = struct.unpack("<I", entry[8:12])[0] * 512
+            if entry[4] == 0x83 and start:
+                end = min(end, start)
+    return end
+
+
+def targets(source):
+    out = []
+    for item in disks():
+        if item["type"] == "disk" and item["name"] != source and not item.get("ro") \
+                and (item.get("tran") == "usb" or item.get("rm") or item.get("hotplug")):
+            out.append(item)
+    return out
+
+
+def words(item):
+    return f"{item['name']}  {int(item['size']) / 1e9:.0f} GB  {(item.get('model') or '').strip()}".rstrip()
+
+
+def forget_other_parts(target, size):
+    """The table of parts that came along still names the storage of the first stick: take such lines out."""
+    with open(target, "r+b") as fh:
+        head = bytearray(fh.read(512))
+        for number in range(4):
+            at = 446 + 16 * number
+            start, count = struct.unpack("<II", head[at + 8:at + 16])
+            if count and (start + count) * 512 > size:
+                head[at:at + 16] = bytes(16)
+        fh.seek(0)
+        fh.write(head)
+        fh.flush()
+        os.fsync(fh.fileno())
+    return bytes(head)
+
+
+def copy(source, target, size):
+    digest, done = hashlib.sha256(), 0
+    with open(source, "rb") as src, open(target, "r+b", buffering=0) as dst:
+        dst.seek(0, 2)
+        end = dst.tell()
+        while done < size:
+            data = src.read(min(BLOCK, size - done))
+            if not data:
+                raise Stop("The start stick could not be read to the end. The copy cannot be used.")
+            if done == 0:                             # the first sector is written last: a broken copy never starts
+                first, data_out = data[:512], bytes(512) + data[512:]
+            else:
+                data_out = data
+            dst.seek(done)
+            view = memoryview(data_out)
+            while view:
+                view = view[dst.write(view):]
+            digest.update(data_out)
+            done += len(data)
+            if done % (16 * BLOCK) == 0:
+                os.fsync(dst.fileno())
+            progress(min(60, 60 * done / size), "copying")
+        # An old table of parts at the very end of the stick would confuse other computers.
+        if end - size > 2**20:
+            dst.seek(end - 34 * 512)
+            dst.write(bytes(34 * 512))
+        os.fsync(dst.fileno())
+    return first, digest.hexdigest()
+
+
+def check(target, size, wanted):
+    digest, done = hashlib.sha256(), 0
+    fd = os.open(target, os.O_RDONLY)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)     # read the stick itself, not the memory
+        while done < size:
+            data = os.read(fd, min(BLOCK, size - done))
+            if not data:
+                return False
+            digest.update(data)
+            done += len(data)
+            progress(60 + 39 * done / size, "checking the copy")
+    finally:
+        os.close(fd)
+    return digest.hexdigest() == wanted
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Copy the live system you are running to another stick. "
+                                "Everything on the other stick is deleted.")
+    p.add_argument("stick", nargs="?", default="", help="the other stick, for example /dev/sdb (without it: show the sticks)")
+    p.add_argument("--even-built-in", action="store_true", help="also allow a disk that is not a stick")
+    p.add_argument("--yes", action="store_true", help="do not ask first")
+    p.add_argument("--source", default="", help=argparse.SUPPRESS)
+    a = p.parse_args()
+    source = a.source or source_disk()
+    if not a.stick:
+        found = targets(source)
+        say("Sticks the system can be copied to:" if found else "No other stick was found. Plug one in.")
+        for item in found:
+            say("  " + words(item) + ("   (in use)" if used(item) else ""))
+        return 0
+    need_root(a.stick)
+    if not source:
+        raise Stop("This system was not started from a stick or disc, so it cannot be copied this way.")
+    item = next((d for d in disks() if d["name"] == a.stick), None)
+    if item is None or not stat.S_ISBLK(os.stat(a.stick).st_mode):
+        raise Stop("There is no such stick. " f'Type "{NAME}" to see the sticks. Name the whole stick, not a part of it.')
+    if a.stick == source:
+        raise Stop("That is the stick this system runs from.")
+    if not a.even_built_in and item not in targets(source):
+        raise Stop("That is not a stick but a disk of this computer. It was not touched.")
+    if used(item):
+        raise Stop("That stick is in use. Close its windows and take it out safely, then plug it in again.")
+    size = system_size(source)
+    if not size:
+        raise Stop("The system on the start stick was not recognised, so it was not copied.")
+    if int(item["size"]) < size + 2**20:
+        raise Stop(f"That stick is too small. It needs at least {size / 1e9:.1f} GB.")
+    say(f"Everything on this stick will be deleted for good: {words(item)}")
+    if not a.yes and not ask("Go on?", "delete"):
+        say("Nothing was changed.")
+        return 0
+    try:
+        first, wanted = copy(source, a.stick, size)
+        good = check(a.stick, size, wanted)
+        if good:
+            with open(a.stick, "r+b") as fh:
+                fh.write(first)
+            forget_other_parts(a.stick, size)
+    except OSError as exc:
+        raise Stop("The stick could not be written to the end. It may be broken; try another one.", repr(exc))
+    if not good:
+        raise Stop("The copy is not the same as the original. The stick may be broken; try another one.")
+    run(["partprobe", a.stick], 30)
+    progress(100, "done")
+    say("The copy was checked and is good. You can start a computer with this stick.")
+    say('For an encrypted storage on it, type "sudo spectranox-storage create --disk ' + a.stick + '".')
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

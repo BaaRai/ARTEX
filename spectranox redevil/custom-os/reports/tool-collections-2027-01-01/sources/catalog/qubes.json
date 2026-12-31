@@ -1,0 +1,1274 @@
+[
+ {
+  "name": "Qubes compartments (qubes)",
+  "what": "Splits work into separate virtual machines so a break-in in one does not reach the others.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/system/architecture.html",
+  "licence": "GPL-2.0-only",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Xen type-1 hypervisor. Each qube is a Xen virtual machine with its own kernel; dom0 runs the desktop and management and has no network.",
+  "portable": "partly",
+  "stand_in": "KVM virtual machines with libvirt give each compartment its own kernel, but the desktop, network and USB drivers of the Debian host stay in the trusted base, so one host kernel hole breaks everything. Containers, bubblewrap or firejail share the one kernel and are clearly weaker. The same isolation is not possible without a separate hypervisor.",
+  "commands": []
+ },
+ {
+  "name": "Qube types (app, template, standalone, disposable, service)",
+  "what": "Different kinds of virtual machines for daily work, software installation, one-time use and system services.",
+  "upstream": "https://doc.qubes-os.org/en/latest/introduction/intro.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Classes in qubesd (AppVM, TemplateVM, StandaloneVM, DispVM, AdminVM); behaviour differs by which disk volumes are kept after shutdown.",
+  "portable": "partly",
+  "stand_in": "Profiles for libvirt domains stored as metadata: template (writable base), app (overlay plus private disk), disposable (overlay removed at stop).",
+  "commands": []
+ },
+ {
+  "name": "Templates",
+  "what": "One system image serves many qubes, so software is installed and updated once.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/templates/templates.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Each qube gets the template root disk (xvda) read-only through a snapshot, a private disk (xvdb, holds /home, /usr/local and /rw), and a volatile disk (xvdc) that is thrown away. Fedora, Debian and minimal templates are official; Whonix, Arch, Gentoo and others are community templates.",
+  "portable": "yes",
+  "stand_in": "qcow2 base image with one overlay per machine (qemu-img create -b) recreated at each start, plus a private data disk. For containers: a read-only podman image with a named volume for /home.",
+  "commands": []
+ },
+ {
+  "name": "Disposable qubes",
+  "what": "Opens a file, link or program in a throw-away virtual machine that is deleted when closed.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-use-disposables.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "DispVM started from a disposable template with volatile disks; removed when the first program ends. Release 4.3 can keep some preloaded in the background.",
+  "portable": "partly",
+  "stand_in": "KVM guest from a read-only image with qemu -snapshot (or libvirt transient domain) and a paused, preloaded copy for speed: strong isolation from the host files, though the host kernel stays trusted. Quick weaker form: bubblewrap, firejail --private or podman run --rm with no network and only the one file passed in.",
+  "commands": [
+   "qvm-open-in-dvm"
+  ]
+ },
+ {
+  "name": "qrexec (remote calls between qubes)",
+  "what": "Lets one qube ask another to do a named job, only if a policy allows it.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/services/qrexec.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qrexec-daemon in dom0 and qrexec-agent in each qube talk over vchan (Xen shared memory). Services are named files in /etc/qubes-rpc; policy files in /etc/qubes/policy.d decide allow, ask or deny.",
+  "portable": "partly",
+  "stand_in": "Small policy daemon on the host that carries calls over virtio-vsock (KVM) or unix sockets (containers), with allow/ask/deny rules and a dialog. The logic can be the same; the host daemon is then part of a much larger trusted base than dom0.",
+  "commands": [
+   "qrexec-client-vm",
+   "qrexec-client",
+   "qrexec-policy-graph"
+  ]
+ },
+ {
+  "name": "Admin API",
+  "what": "Lets a chosen qube manage other qubes without full dom0 access.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/services/admin-api.html",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qubesd answers admin.* qrexec calls, and each call is checked against the qrexec policy.",
+  "portable": "partly",
+  "stand_in": "libvirt with polkit rules per user and action; it cannot give a guest the same finely limited rights without a policy proxy in front of the libvirt socket.",
+  "commands": [
+   "qubesd-query"
+  ]
+ },
+ {
+  "name": "Qubes GUI (coloured windows)",
+  "what": "Shows windows of all qubes on one desktop with a coloured border that names the qube.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/system/gui.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qubes-gui agent in the qube sends window contents over vchan with Xen shared memory to qubes-guid in dom0 or the GUI qube, which draws them and lets the window manager colour the frame. A qube cannot see other windows or key presses.",
+  "portable": "partly",
+  "stand_in": "waypipe over vsock or SSH, or xpra seamless windows from a KVM guest, with a title or frame colour set by the host compositor. For plain programs a separate Wayland socket through security-context. X11 on the host gives no protection between programs, so Wayland or a nested server is needed.",
+  "commands": [
+   "qvm-start-daemon",
+   "qvm-xkill"
+  ]
+ },
+ {
+  "name": "GUI domain (sys-gui)",
+  "what": "Moves the desktop out of dom0 into its own qube.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/advanced-topics/gui-domain.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "A qube with GUI and management rights, set up with Salt formulas; hybrid, GPU passthrough and VNC forms exist.",
+  "portable": "no",
+  "stand_in": "No equal: on a single-kernel Debian system the desktop runs on the host itself. A VM with GPU passthrough could hold the desktop, but this is a different product design.",
+  "commands": []
+ },
+ {
+  "name": "Audio for qubes",
+  "what": "Plays and records sound for qubes; the microphone must be attached by the user.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/system/audio.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "PulseAudio or PipeWire module in the qube sends raw samples over vchan to a daemon in dom0 or an audio qube.",
+  "portable": "yes",
+  "stand_in": "virtio-sound or SPICE audio for KVM guests with recording switched off by default; for containers a PipeWire socket with a permission rule that blocks capture.",
+  "commands": []
+ },
+ {
+  "name": "Global clipboard",
+  "what": "Copies text between qubes with special keys so only the chosen qube gets it.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-copy-and-paste-text.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Ctrl+Shift+C moves the qube clipboard to a global one held by qubes-guid; Ctrl+Shift+V gives it to the target and clears it. Policy qubes.ClipboardPaste applies and a tray widget shows the state.",
+  "portable": "yes",
+  "stand_in": "Turn automatic clipboard sharing off in SPICE or waypipe and bind host hot keys to a script that moves text by wl-paste or virsh/guest agent into the chosen guest and then clears it.",
+  "commands": [
+   "qui-clipboard"
+  ]
+ },
+ {
+  "name": "Copy or move files between qubes",
+  "what": "Sends files to another qube after the user picks the target.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-copy-and-move-files.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qfile-agent streams files over the qubes.Filecopy qrexec service; a small unpacker in the target puts them in ~/QubesIncoming/<source>. File manager menu entries exist for Nautilus, Caja, Thunar, PCManFM-Qt and KDE.",
+  "portable": "yes",
+  "stand_in": "Script that streams a tar over vsock or SSH into ~/Incoming/<source> of the target machine, with a host dialog that asks for permission. Avoid shared folders, because they keep a lasting link between machines.",
+  "commands": [
+   "qvm-copy",
+   "qvm-move",
+   "qvm-copy-to-vm",
+   "qvm-move-to-vm"
+  ]
+ },
+ {
+  "name": "qvm-copy-from-vm",
+  "what": "Copies files from a qube into dom0.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-linux/blob/HEAD/doc/tools/qvm-copy-from-vm.rst",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Dom0 tool that receives files from a qube over qrexec.",
+  "portable": "yes",
+  "stand_in": "Host script that pulls one named file with virt-copy-out or over vsock into a quarantine folder.",
+  "commands": [
+   "qvm-copy-from-vm"
+  ]
+ },
+ {
+  "name": "Open in another qube",
+  "what": "Opens a file or link in a different or disposable qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-agent-linux/blob/HEAD/doc/vm-tools/qvm-open-in-vm.rst",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Services qubes.OpenInVM and qubes.OpenURL send the file or address; for files the edited copy is sent back.",
+  "portable": "yes",
+  "stand_in": "URL and file handler (xdg-open .desktop entry) that starts or reuses a guest, copies the file in, opens it and copies changes back.",
+  "commands": [
+   "qvm-open-in-vm",
+   "qvm-open-in-dvm"
+  ]
+ },
+ {
+  "name": "sys-net",
+  "what": "Keeps network cards and their drivers in a separate qube.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/system/networking.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Service qube with the network PCI devices passed through (VT-d IOMMU); other qubes reach it with Xen netfront/netback, routed and with NAT at each hop.",
+  "portable": "partly",
+  "stand_in": "KVM guest with the network card given by VFIO passthrough and the host using it as a router. Needs an IOMMU and a card that can be reset; laptop Wi-Fi often makes trouble. A network namespace alone does not protect the host from a driver bug.",
+  "commands": []
+ },
+ {
+  "name": "sys-firewall and qubes-firewall",
+  "what": "Applies firewall rules for each qube outside that qube.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/security-in-qubes/firewall.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Rules are kept in dom0 firewall.xml, passed through QubesDB, and set by the qubes-firewall service with nftables in the net qube. If the service is stopped, a newly started qube gets no traffic.",
+  "portable": "yes",
+  "stand_in": "nftables on the host bridge or in a small router guest with one chain per machine (libvirt nwfilter can also do it), default drop until rules are loaded. The guest cannot change them; the host kernel does the filtering unless a router guest is used.",
+  "commands": [
+   "qvm-firewall"
+  ]
+ },
+ {
+  "name": "sys-usb (USB qube)",
+  "what": "Keeps USB controllers and unknown USB devices away from the main system.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/advanced-topics/usb-qubes.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Service qube with the USB controllers passed through by PCI; dom0 hides them at boot. Single devices are forwarded over qrexec.",
+  "portable": "partly",
+  "stand_in": "KVM guest with the USB controller by VFIO, if the machine has a spare controller in its own IOMMU group. Without that, USBGuard on the host blocks unknown devices but the host kernel still reads the device description.",
+  "commands": []
+ },
+ {
+  "name": "USB device attach (qubes-usb-proxy)",
+  "what": "Gives one USB device to one chosen qube.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-usb-proxy",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "USB/IP protocol carried over qrexec: usbip-host driver in the USB qube, vhci-hcd virtual controller in the target.",
+  "portable": "partly",
+  "stand_in": "virsh attach-device with a USB hostdev, or usbip over vsock from a USB guest. Direct host attach means the host kernel handles the device first.",
+  "commands": [
+   "qvm-usb"
+  ]
+ },
+ {
+  "name": "USB keyboard and mouse proxy",
+  "what": "Passes keyboard, mouse or tablet events from the USB qube to the desktop.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-input-proxy",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "input-proxy-sender in the USB qube, input-proxy-receiver in dom0, which filters event types and creates a virtual device with uinput; policy service qubes.InputMouse and similar.",
+  "portable": "partly",
+  "stand_in": "Useful only with a USB guest: send evdev events over vsock and create a uinput device on the host with a filter.",
+  "commands": []
+ },
+ {
+  "name": "Device manager command",
+  "what": "Lists, attaches and assigns block, USB and PCI devices to qubes.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-device.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt. qvm-block, qvm-usb and qvm-pci are aliases. Since 4.3 devices can be assigned by identity.",
+  "portable": "yes",
+  "stand_in": "Wrapper over virsh attach-disk, attach-device and VFIO with a saved list of allowed devices.",
+  "commands": [
+   "qvm-device",
+   "qvm-block",
+   "qvm-usb",
+   "qvm-pci"
+  ]
+ },
+ {
+  "name": "PCI passthrough with strict reset",
+  "what": "Gives a PCI device to one qube and refuses devices that cannot be cleaned between uses.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-use-pci-devices.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Xen PCI passthrough with IOMMU; the device must support reset unless no-strict-reset is set; the PCI configuration space is limited unless permissive is set.",
+  "portable": "partly",
+  "stand_in": "VFIO with driverctl or vfio-pci ids; check /sys/bus/pci/devices/*/reset and the IOMMU group before attaching.",
+  "commands": [
+   "qvm-pci"
+  ]
+ },
+ {
+  "name": "Qubes CTAP proxy (formerly U2F proxy)",
+  "what": "Uses a security key for web login without giving the browser access to USB.",
+  "upstream": "https://github.com/QubesOS/qubes-app-u2f",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Virtual HID token in the browser qube forwards CTAP messages over qrexec (services ctap.* / u2f.*) to the USB qube with the real key; policy can limit which qube may use which key.",
+  "portable": "partly",
+  "stand_in": "Virtual uhid FIDO device in the guest that relays CTAP over vsock to a host program using python3-fido2, with a confirmation dialog; qemu also has a u2f-passthru device.",
+  "commands": [
+   "qctap-proxy",
+   "qctap-client-pin",
+   "qctap-get-assertion",
+   "qctap-get-info",
+   "qctap-make-credential"
+  ]
+ },
+ {
+  "name": "Video companion",
+  "what": "Shares a webcam or a screen with another qube.",
+  "upstream": "https://github.com/QubesOS/qubes-video-companion",
+  "licence": "MIT",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Sends video frames over qrexec with GStreamer from the sharing qube to a virtual camera (v4l2loopback) in the target.",
+  "portable": "yes",
+  "stand_in": "GStreamer pipeline over vsock into v4l2loopback in the guest, started only after a host dialog.",
+  "commands": [
+   "qubes-video-companion"
+  ]
+ },
+ {
+  "name": "Block device attach",
+  "what": "Gives a disk, partition or disc drive to one qube.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-use-block-storage-devices.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Xen block backend and frontend (blkback, blkfront) from the qube that has the disk.",
+  "portable": "yes",
+  "stand_in": "virsh attach-disk with a host block device; mark untrusted disks noauto with udisks rules so the host never mounts them.",
+  "commands": [
+   "qvm-block"
+  ]
+ },
+ {
+  "name": "Split GPG",
+  "what": "Keeps GPG private keys in an offline qube; other qubes only ask it to sign or decrypt.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-split-gpg",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qubes-gpg-client sends the request over the qubes.Gpg qrexec service to the key qube, which asks the user and remembers consent for a time (5 minutes by default).",
+  "portable": "partly",
+  "stand_in": "Key kept in an offline KVM guest or under a separate user in a bubblewrap sandbox with no network, reached through a filter program on a unix socket or vsock that asks before each use. With the separate-user form a host kernel or root break-in gets the key; a smart card or TPM key is better there.",
+  "commands": [
+   "qubes-gpg-client",
+   "qubes-gpg-client-wrapper",
+   "qubes-gpg-import-key"
+  ]
+ },
+ {
+  "name": "Split GPG-2",
+  "what": "Newer split of GnuPG where only the key agent runs in the trusted qube.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-split-gpg2",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "A strict Python filter in front of gpg-agent serves the qubes.Gpg2 service; the normal gpg program in the client uses it as its agent.",
+  "portable": "partly",
+  "stand_in": "gpg-agent extra socket (restricted mode) forwarded over vsock or SSH from a key guest, with a filter in front. Works with ordinary GnuPG.",
+  "commands": [
+   "split-gpg2-client"
+  ]
+ },
+ {
+  "name": "Qubes GPG Sign",
+  "what": "Very small service that only signs data with a chosen key.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-gpg-sign",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Services qubes.GpgBinarySign, qubes.GpgArmorSign and qubes.GpgClearSign; the key fingerprint is the call argument, so policy can allow single keys.",
+  "portable": "yes",
+  "stand_in": "systemd socket unit under a key-holding user that runs gpg --detach-sign for one allowed fingerprint.",
+  "commands": []
+ },
+ {
+  "name": "Split SSH",
+  "what": "Keeps SSH private keys in an offline qube.",
+  "upstream": "https://forum.qubes-os.org/t/19060",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Community guide, not an official package: socat carries the ssh-agent socket over a custom qrexec service to the key qube.",
+  "portable": "partly",
+  "stand_in": "ssh-agent (with ssh-add -c to ask each time) in an offline guest or under another user, its socket forwarded with socat over vsock. A hardware key (ed25519-sk) gives similar protection with less work.",
+  "commands": []
+ },
+ {
+  "name": "PDF converter",
+  "what": "Turns an untrusted PDF into a safe one made from pictures of its pages.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-pdf-converter",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "A disposable qube renders each page to plain RGB pixels; the calling qube builds a new PDF from them, with optional text recognition by Tesseract.",
+  "portable": "yes",
+  "stand_in": "Dangerzone works the same way with containers; or render with pdftoppm inside a throw-away KVM guest or bubblewrap with no network and rebuild with img2pdf and ocrmypdf outside. A container shares the kernel, so prefer the guest for hostile files.",
+  "commands": [
+   "qvm-convert-pdf"
+  ]
+ },
+ {
+  "name": "File converter (Office and video)",
+  "what": "Converts Office documents and videos to safe copies.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-pdf-converter",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qvm-convert-file handles DOC, DOCX, ODT, XLSX, ODS, PPTX and ODP with LibreOffice and videos with FFmpeg in a disposable qube; video goes back as raw frames without sound.",
+  "portable": "yes",
+  "stand_in": "Same sandbox as the PDF converter with soffice --headless and ffmpeg inside.",
+  "commands": [
+   "qvm-convert-file"
+  ]
+ },
+ {
+  "name": "Image converter",
+  "what": "Turns an untrusted picture into a clean new one.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-img-converter",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "A disposable qube decodes the picture to RGBA pixels; the calling qube writes a new image from them.",
+  "portable": "yes",
+  "stand_in": "ImageMagick or ffmpeg in a no-network sandbox writes raw RGBA to a pipe; a trusted step outside encodes a new PNG with a fixed size check.",
+  "commands": [
+   "qvm-convert-img"
+  ]
+ },
+ {
+  "name": "Thunderbird attachments add-on",
+  "what": "Opens email attachments in a disposable qube from inside Thunderbird.",
+  "upstream": "https://github.com/QubesOS/qubes-app-thunderbird",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Thunderbird extension that calls qvm-open-in-dvm and qvm-copy.",
+  "portable": "yes",
+  "stand_in": "Thunderbird extension with a native messaging helper that calls the sandbox opener.",
+  "commands": []
+ },
+ {
+  "name": "Anti Evil Maid",
+  "what": "Shows whether someone changed the boot files while the computer was unattended.",
+  "upstream": "https://github.com/QubesOS/qubes-antievilmaid",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "TPM 1.2 and Intel TXT (tboot) measure the boot chain; a secret sealed to those values is shown only if nothing changed. Needs legacy boot.",
+  "portable": "partly",
+  "stand_in": "UEFI Secure Boot with own keys, a TPM 2.0 sealed LUKS key (systemd-cryptenroll --tpm2-pcrs or clevis) and a TOTP code shown at boot (tpm2-totp). Different mechanism, same purpose on modern computers.",
+  "commands": []
+ },
+ {
+  "name": "YubiKey and NitroKey login",
+  "what": "Uses a hardware key to unlock the Qubes login or lock screen.",
+  "upstream": "https://github.com/QubesOS/qubes-app-yubikey",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "PAM module script yk-auth in dom0 asks the USB qube for the challenge-response answer.",
+  "portable": "yes",
+  "stand_in": "libpam-u2f or libpam-yubico in the login and lock screen PAM files.",
+  "commands": [
+   "yk-auth"
+  ]
+ },
+ {
+  "name": "Whonix integration",
+  "what": "Sends the traffic of chosen qubes through Tor with a gateway qube and a workstation qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-addon-whonix",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Templates whonix-gateway and whonix-workstation; the add-on sets sys-whonix as network qube, tag anon-vm, the disposable template, and leaves the setting empty rather than risk a leak. Updates can go through Tor.",
+  "portable": "yes",
+  "stand_in": "Run the official Whonix KVM images: the gateway guest with Tor and a workstation guest on an isolated libvirt network that has no other way out.",
+  "commands": []
+ },
+ {
+  "name": "Updates proxy",
+  "what": "Lets templates without network download updates only.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-install-software.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "tinyproxy in a net qube, reached through the qubes.UpdatesProxy qrexec service on local port 8082.",
+  "portable": "yes",
+  "stand_in": "apt-cacher-ng or tinyproxy with an allow list on the host, reachable from isolated guests by vsock or a host-only port.",
+  "commands": []
+ },
+ {
+  "name": "Dom0 secure updates",
+  "what": "Updates the trusted base although it has no network.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/services/dom0-secure-updates.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qubes-dom0-update makes an UpdateVM download the packages; dom0 receives the files over qrexec and checks RPM signatures before installing.",
+  "portable": "partly",
+  "stand_in": "Not needed in the same form, because a Debian host is online; an offline variant is apt-offline or a guest that downloads .deb files, with apt checking the signatures on the host.",
+  "commands": [
+   "qubes-dom0-update"
+  ]
+ },
+ {
+  "name": "Qubes update tools",
+  "what": "Updates dom0 and all templates from one place.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-update.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qubes-update-gui and qubes-vm-update run an update agent in each template over qrexec; the tray widget tells about updates.",
+  "portable": "yes",
+  "stand_in": "Script that starts each template guest, runs apt-get full-upgrade by guest agent or vsock, and shuts it down; plus the host apt.",
+  "commands": [
+   "qubes-update-gui",
+   "qubes-vm-update",
+   "qui-updates"
+  ]
+ },
+ {
+  "name": "Qubes backup and restore",
+  "what": "Makes one encrypted backup of chosen qubes and restores it on any Qubes computer.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-back-up-restore-and-migrate.html",
+  "licence": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Writes a tar with pieces encrypted and integrity protected by scrypt; can be written into any qube; tools qvm-backup and qvm-backup-restore and two windows.",
+  "portable": "yes",
+  "stand_in": "borgbackup (encrypted, checked) of machine XML and qcow2 disks after a snapshot, with restore through virsh define.",
+  "commands": [
+   "qvm-backup",
+   "qvm-backup-restore",
+   "qubes-backup",
+   "qubes-backup-restore"
+  ]
+ },
+ {
+  "name": "Volume revert",
+  "what": "Puts a qube disk back to the state before its last shutdown.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/advanced-topics/volume-backup-revert.html",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Storage pools keep a number of snapshots (revisions_to_keep) as LVM thin, Btrfs or file copies.",
+  "portable": "yes",
+  "stand_in": "qcow2 or LVM thin or Btrfs snapshot taken at each shutdown with a fixed number kept.",
+  "commands": [
+   "qvm-volume"
+  ]
+ },
+ {
+  "name": "Storage pools",
+  "what": "Keeps qube disks on different drives or storage types.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-pool.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt. Drivers include LVM thin and file-reflink.",
+  "portable": "yes",
+  "stand_in": "libvirt storage pools (virsh pool-define-as) on directories, LVM or Btrfs.",
+  "commands": [
+   "qvm-pool"
+  ]
+ },
+ {
+  "name": "Salt management",
+  "what": "Sets up and changes many qubes from written configuration files.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/advanced-topics/salt.html",
+  "licence": "GPL-2.0-only",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qubesctl runs Salt states from /srv in dom0; for other qubes a disposable management qube applies them over qrexec so dom0 does not read qube answers.",
+  "portable": "yes",
+  "stand_in": "Ansible with the community.libvirt modules, applied from the host; Salt itself is not in Debian 13.",
+  "commands": [
+   "qubesctl"
+  ]
+ },
+ {
+  "name": "Ansible for Qubes",
+  "what": "Ansible modules and a connection type to manage qubes.",
+  "upstream": "https://github.com/QubesOS/qubes-ansible",
+  "licence": "GPL-3.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Modules use the Admin API; the connection plugin uses qrexec in place of SSH.",
+  "portable": "yes",
+  "stand_in": "ansible with the community.libvirt collection.",
+  "commands": []
+ },
+ {
+  "name": "Qubes memory balancing (qmemman)",
+  "what": "Moves free memory between running qubes.",
+  "upstream": "https://doc.qubes-os.org/en/latest/developer/services/qmemman.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Each qube reports use with meminfo-writer through xenstore; the qmemman daemon in dom0 changes Xen balloon sizes.",
+  "portable": "yes",
+  "stand_in": "virtio-balloon with free page reporting plus kernel same-page merging, or a small daemon that calls virsh setmem.",
+  "commands": []
+ },
+ {
+  "name": "QubesDB",
+  "what": "Small settings store shared between dom0 and each qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-qubesdb",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "A daemon on each side keeps a key-value tree in step over vchan.",
+  "portable": "yes",
+  "stand_in": "QEMU fw_cfg entries, libvirt metadata or the QEMU guest agent for passing settings into a guest.",
+  "commands": [
+   "qubesdb-read",
+   "qubesdb-write",
+   "qubesdb-list",
+   "qubesdb-rm",
+   "qubesdb-multiread",
+   "qubesdb-watch"
+  ]
+ },
+ {
+  "name": "bind-dirs",
+  "what": "Keeps chosen system files of a template-based qube after shutdown.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/advanced-topics/bind-dirs.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Script at qube start bind-mounts paths listed in /rw/config/qubes-bind-dirs.d from the private disk.",
+  "portable": "yes",
+  "stand_in": "systemd mount units or a small script with a list of paths, bind-mounted from the data disk.",
+  "commands": []
+ },
+ {
+  "name": "Passwordless root in qubes",
+  "what": "Programs in a qube can become root without a password because the qube itself is the security border.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/security-in-qubes/vm-sudo.html",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Package qubes-core-agent-passwordless-root installs sudo and polkit rules; leaving it out turns the behaviour off.",
+  "portable": "no",
+  "stand_in": "Do not copy this to a normal Debian host, where root is the main border. It is fine only inside a virtual machine guest.",
+  "commands": []
+ },
+ {
+  "name": "Qubes Windows Tools",
+  "what": "Makes Windows qubes work with file copy, clipboard and windows.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/templates/windows/qubes-windows-tools.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Xen drivers and Qubes agents for Windows (qrexec, GUI, private disk).",
+  "portable": "partly",
+  "stand_in": "virtio-win drivers with the QEMU and SPICE guest agents; seamless single windows need RDP RemoteApp (for example with FreeRDP).",
+  "commands": []
+ },
+ {
+  "name": "qvm-create-windows-qube",
+  "what": "Creates ready Windows qubes automatically.",
+  "upstream": "https://github.com/QubesOS/qvm-create-windows-qube",
+  "licence": "MIT",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Script that builds an answer file and installs Windows without questions, then the Qubes tools.",
+  "portable": "yes",
+  "stand_in": "virt-install --unattended (libosinfo) or an autounattend.xml ISO with virtio drivers.",
+  "commands": [
+   "qvm-create-windows-qube"
+  ]
+ },
+ {
+  "name": "Minimal templates",
+  "what": "Very small template systems for service qubes.",
+  "upstream": "https://doc.qubes-os.org/en/latest/user/templates/minimal-templates.html",
+  "licence": "unknown",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Fedora, Debian and Gentoo templates with few packages.",
+  "portable": "yes",
+  "stand_in": "mmdebstrap --variant=minbase images as guest or container base.",
+  "commands": []
+ },
+ {
+  "name": "Snap support helper",
+  "what": "Keeps snaps installed in an app qube.",
+  "upstream": "https://github.com/QubesOS/qubes-app-linux-snapd-helper",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "bind-dirs rule for /var/lib/snapd and /snap plus a service that recreates mount units.",
+  "portable": "yes",
+  "stand_in": "Persist /var/lib/snapd on the data disk; not needed on an installed system.",
+  "commands": []
+ },
+ {
+  "name": "Shut down idle qubes",
+  "what": "Stops a qube that has had no open window for 15 minutes.",
+  "upstream": "https://github.com/QubesOS/qubes-app-shutdown-idle",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Service shutdown-idle in the qube checks for visible windows and powers off.",
+  "portable": "yes",
+  "stand_in": "Guest user service that checks for open windows and calls poweroff.",
+  "commands": []
+ },
+ {
+  "name": "Notification proxy",
+  "what": "Shows notifications from qubes safely on the main desktop.",
+  "upstream": "https://github.com/QubesOS/qubes-notification-proxy",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Agent takes org.freedesktop.Notifications in the qube and sends cleaned messages over the qubes.Notifications qrexec service.",
+  "portable": "yes",
+  "stand_in": "Guest agent that forwards plain text only over vsock to a host program that adds the machine name.",
+  "commands": []
+ },
+ {
+  "name": "Screenshot helper",
+  "what": "Saves a screenshot into a chosen qube and not dom0.",
+  "upstream": "https://github.com/QubesOS/qubes-screenshot-helper",
+  "licence": "ISC",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Desktop entry for the Xfce screenshot program that calls qvm-move-to-chosen-vm.",
+  "portable": "yes",
+  "stand_in": "Screenshot action that sends the file with the copy tool above.",
+  "commands": []
+ },
+ {
+  "name": "Disk password tool",
+  "what": "Window for changing the disk encryption password.",
+  "upstream": "https://github.com/QubesOS/qubes-disk-password-gui",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "GTK program around cryptsetup.",
+  "portable": "yes",
+  "stand_in": "cryptsetup luksChangeKey behind a small window; GNOME Disks can also change it.",
+  "commands": []
+ },
+ {
+  "name": "Remote support",
+  "what": "Lets a helper connect to the computer over an onion service after the user agrees.",
+  "upstream": "https://github.com/QubesOS/qubes-remote-support",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Dom0 scripts started by the user that set up SSH and an x2go desktop server reached over a Tor onion service; a wormhole code is used to exchange the connection details.",
+  "portable": "yes",
+  "stand_in": "SSH or VNC over a temporary Tor onion service with client authorisation, stopped when the window closes.",
+  "commands": [
+   "qubes-remote-support-gui",
+   "qubes-remote-support-receiver-start",
+   "qubes-remote-support-receiver-stop",
+   "qubes-remote-support-receiver-status"
+  ]
+ },
+ {
+  "name": "In-place upgrade tool",
+  "what": "Upgrades Qubes OS to the next release.",
+  "upstream": "https://github.com/QubesOS/qubes-dist-upgrade",
+  "licence": "GPL-2.0-only",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Shell scripts in stages for dom0, templates and settings.",
+  "portable": "yes",
+  "stand_in": "Normal Debian release upgrade with apt; a script can run it in the guests too.",
+  "commands": [
+   "qubes-dist-upgrade"
+  ]
+ },
+ {
+  "name": "Qube Manager",
+  "what": "Main window that lists, starts, stops and edits qubes.",
+  "upstream": "https://github.com/QubesOS/qubes-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (Qt) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "virt-manager, or a GTK front end over libvirt with colour labels.",
+  "commands": [
+   "qubes-qube-manager"
+  ]
+ },
+ {
+  "name": "Qube Settings",
+  "what": "Window for one qube: memory, network, firewall, devices, applications and services.",
+  "upstream": "https://github.com/QubesOS/qubes-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (Qt) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "virt-manager details page plus own pages for firewall and shared applications.",
+  "commands": [
+   "qubes-vm-settings"
+  ]
+ },
+ {
+  "name": "Qubes Template Manager",
+  "what": "Window for installing, updating and removing templates.",
+  "upstream": "https://github.com/QubesOS/qubes-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (Qt) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "List of signed base images with download, check and replace buttons.",
+  "commands": [
+   "qvm-template-gui",
+   "qubes-template-manager"
+  ]
+ },
+ {
+  "name": "Clone qube window",
+  "what": "Copies a qube from a small window.",
+  "upstream": "https://github.com/QubesOS/qubes-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (Qt) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "virt-manager clone or virt-clone.",
+  "commands": [
+   "qubes-vm-clone"
+  ]
+ },
+ {
+  "name": "Boot from device window",
+  "what": "Starts a standalone qube from an ISO or disk.",
+  "upstream": "https://github.com/QubesOS/qubes-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (Qt) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "virt-install or virsh change-media with a one-time boot order.",
+  "commands": [
+   "qubes-vm-boot-from-device"
+  ]
+ },
+ {
+  "name": "Qubes log viewer",
+  "what": "Shows log files of qubes.",
+  "upstream": "https://github.com/QubesOS/qubes-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (Qt) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "Viewer for /var/log/libvirt/qemu and guest serial logs.",
+  "commands": [
+   "qubes-log-viewer"
+  ]
+ },
+ {
+  "name": "Qubes Global Config",
+  "what": "One window for defaults, updates, USB, split GPG, clipboard, file copy, URL and device rules.",
+  "upstream": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (GTK) in dom0 or the GUI qube that uses the Admin API and policy files.",
+  "portable": "yes",
+  "stand_in": "Settings window that edits the policy files of the call broker.",
+  "commands": [
+   "qubes-global-config"
+  ]
+ },
+ {
+  "name": "Create New Qube",
+  "what": "Window for making a new qube with network and application choices.",
+  "upstream": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (GTK) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "Simple wizard over virt-install or an overlay create script.",
+  "commands": [
+   "qubes-new-qube"
+  ]
+ },
+ {
+  "name": "Qubes Policy Editor",
+  "what": "Text editor that checks qrexec policy files before saving.",
+  "upstream": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (GTK) in dom0 or the GUI qube that uses the Admin API and policy files.",
+  "portable": "yes",
+  "stand_in": "Editor with a syntax check for the broker rules.",
+  "commands": [
+   "qubes-policy-editor-gui"
+  ]
+ },
+ {
+  "name": "Qubes Domains widget",
+  "what": "Tray icon that lists running qubes with memory use and quick actions.",
+  "upstream": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (GTK) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "Panel widget reading libvirt events.",
+  "commands": [
+   "qui-domains"
+  ]
+ },
+ {
+  "name": "Qubes Devices widget",
+  "what": "Tray icon for giving devices to qubes.",
+  "upstream": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (GTK) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "Panel widget over virsh nodedev-list and attach-device.",
+  "commands": [
+   "qui-devices"
+  ]
+ },
+ {
+  "name": "Disk space widget",
+  "what": "Tray warning when storage is nearly full.",
+  "upstream": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python program (GTK) in dom0 or the GUI qube that uses the Admin API.",
+  "portable": "yes",
+  "stand_in": "Panel widget that watches df and virsh pool-info.",
+  "commands": [
+   "qui-disk-space"
+  ]
+ },
+ {
+  "name": "Qubes application menu",
+  "what": "Menu that groups programs by qube.",
+  "upstream": "https://github.com/QubesOS/qubes-desktop-linux-menu",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "GTK menu; program lists come from each template by the qubes.GetAppmenus service and qvm-appmenus.",
+  "portable": "yes",
+  "stand_in": "Export .desktop files from guests by agent and create host entries that start the program inside the guest.",
+  "commands": [
+   "qvm-appmenus",
+   "qvm-sync-appmenus"
+  ]
+ },
+ {
+  "name": "qvm-ls",
+  "what": "Lists qubes and details about them.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-ls.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh list --all with chosen columns.",
+  "commands": [
+   "qvm-ls"
+  ]
+ },
+ {
+  "name": "qvm-create",
+  "what": "Creates a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-create.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virt-install, or qemu-img create -b plus virsh define.",
+  "commands": [
+   "qvm-create"
+  ]
+ },
+ {
+  "name": "qvm-clone",
+  "what": "Copies a qube with its disks.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-clone.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virt-clone.",
+  "commands": [
+   "qvm-clone"
+  ]
+ },
+ {
+  "name": "qvm-remove",
+  "what": "Deletes a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-remove.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh undefine --remove-all-storage.",
+  "commands": [
+   "qvm-remove"
+  ]
+ },
+ {
+  "name": "qvm-start",
+  "what": "Starts a qube, optionally from an ISO or disk.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-start.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh start.",
+  "commands": [
+   "qvm-start"
+  ]
+ },
+ {
+  "name": "qvm-shutdown",
+  "what": "Shuts a qube down cleanly.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-shutdown.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh shutdown.",
+  "commands": [
+   "qvm-shutdown"
+  ]
+ },
+ {
+  "name": "qvm-kill",
+  "what": "Stops a qube at once.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-kill.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh destroy.",
+  "commands": [
+   "qvm-kill"
+  ]
+ },
+ {
+  "name": "qvm-pause",
+  "what": "Pauses a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-pause.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh suspend.",
+  "commands": [
+   "qvm-pause"
+  ]
+ },
+ {
+  "name": "qvm-unpause",
+  "what": "Continues a paused qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-unpause.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh resume.",
+  "commands": [
+   "qvm-unpause"
+  ]
+ },
+ {
+  "name": "qvm-check",
+  "what": "Tells whether a qube exists or is running.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-check.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh domstate.",
+  "commands": [
+   "qvm-check"
+  ]
+ },
+ {
+  "name": "qvm-prefs",
+  "what": "Shows and changes settings of a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-prefs.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh edit, virt-xml and own metadata.",
+  "commands": [
+   "qvm-prefs"
+  ]
+ },
+ {
+  "name": "qubes-prefs",
+  "what": "Shows and changes settings for the whole system.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qubes-prefs.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "Own configuration file for defaults.",
+  "commands": [
+   "qubes-prefs"
+  ]
+ },
+ {
+  "name": "qvm-run",
+  "what": "Runs a command inside a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-run.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Uses qrexec (qubes.VMShell or qubes.VMExec) and starts the GUI daemon if needed.",
+  "portable": "yes",
+  "stand_in": "QEMU guest agent guest-exec or SSH over vsock; for containers podman exec.",
+  "commands": [
+   "qvm-run"
+  ]
+ },
+ {
+  "name": "qvm-service",
+  "what": "Turns predefined services on or off for a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-service.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "Flag file passed into the guest and systemd ConditionPathExists.",
+  "commands": [
+   "qvm-service"
+  ]
+ },
+ {
+  "name": "qvm-features",
+  "what": "Reads and sets feature flags of a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-features.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "libvirt domain metadata.",
+  "commands": [
+   "qvm-features"
+  ]
+ },
+ {
+  "name": "qvm-tags",
+  "what": "Reads and sets tags used by policies.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-tags.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "libvirt domain metadata.",
+  "commands": [
+   "qvm-tags"
+  ]
+ },
+ {
+  "name": "qvm-notes",
+  "what": "Stores a free text note about a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-notes.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python command in dom0 that calls the Qubes Admin API: qubesd keeps the state (qubes.xml) and drives Xen through libvirt.",
+  "portable": "yes",
+  "stand_in": "virsh desc.",
+  "commands": [
+   "qvm-notes"
+  ]
+ },
+ {
+  "name": "qvm-template",
+  "what": "Searches, downloads, installs and removes templates.",
+  "upstream": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-template.rst",
+  "licence": "LGPL-2.1-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qvm-template downloads RPM template files through the UpdateVM, checks their signature and imports the disk.",
+  "portable": "yes",
+  "stand_in": "Script that downloads signed images, checks them with sqv or gpgv and registers them.",
+  "commands": [
+   "qvm-template"
+  ]
+ },
+ {
+  "name": "qvm-run-vm",
+  "what": "Runs a command in another qube from inside a qube.",
+  "upstream": "https://github.com/QubesOS/qubes-core-agent-linux/blob/HEAD/doc/vm-tools/qvm-run-vm.rst",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "qrexec service call checked by policy.",
+  "portable": "partly",
+  "stand_in": "Call through the host broker over vsock with an allow rule.",
+  "commands": [
+   "qvm-run-vm"
+  ]
+ },
+ {
+  "name": "qrexec policy tools",
+  "what": "Check, draw and edit the rules for calls between qubes.",
+  "upstream": "https://github.com/QubesOS/qubes-core-qrexec",
+  "licence": "GPL-2.0-or-later",
+  "type": "feature",
+  "debian_pkg": "",
+  "mechanism": "Python tools that parse /etc/qubes/policy.d.",
+  "portable": "yes",
+  "stand_in": "Lint and list commands for the broker rule files.",
+  "commands": [
+   "qubes-policy",
+   "qubes-policy-editor",
+   "qubes-policy-lint",
+   "qrexec-policy-graph"
+  ]
+ },
+ {
+  "name": "Xen hypervisor",
+  "what": "Small hypervisor that runs below every operating system on the computer.",
+  "upstream": "https://xenproject.org/",
+  "licence": "GPL-2.0-only",
+  "type": "package",
+  "debian_pkg": "xen-hypervisor-4.20-amd64",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "xl"
+  ]
+ },
+ {
+  "name": "libvirt",
+  "what": "Service that starts and controls virtual machines.",
+  "upstream": "https://libvirt.org/",
+  "licence": "LGPL-2.1-or-later",
+  "type": "package",
+  "debian_pkg": "libvirt-daemon-system",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "virsh"
+  ]
+ },
+ {
+  "name": "scrypt",
+  "what": "Password-based file encryption tool that Qubes backups use.",
+  "upstream": "https://www.tarsnap.com/scrypt.html",
+  "licence": "BSD-2-Clause",
+  "type": "package",
+  "debian_pkg": "scrypt",
+  "mechanism": "",
+  "portable": "yes",
+  "stand_in": "",
+  "commands": [
+   "scrypt"
+  ]
+ }
+]

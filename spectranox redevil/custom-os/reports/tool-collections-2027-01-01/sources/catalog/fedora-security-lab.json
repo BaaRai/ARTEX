@@ -1,0 +1,3798 @@
+[
+ {
+  "name": "afftools",
+  "what": "Utilities for afflib.",
+  "upstream": "https://github.com/sshock/AFFLIBv3",
+  "licence": "LicenseRef-Callaway-BSD-with-advertising",
+  "native_pkg": "afftools",
+  "debian_guess": "afflib-tools",
+  "category": "Forensics",
+  "commands": [
+   "affcat",
+   "affcompare",
+   "affconvert",
+   "affcopy",
+   "affcrypto",
+   "affdiskprint",
+   "affinfo",
+   "affix",
+   "affrecover",
+   "affsegment",
+   "affsign",
+   "affstats",
+   "affuse",
+   "affverify",
+   "affxml"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "aide",
+  "what": "Intrusion detection environment.",
+  "upstream": "https://github.com/aide/aide",
+  "licence": "GPL-2.0-or-later AND (LGPL-3.0-or-later OR GPL-2.0-or-later)",
+  "native_pkg": "aide",
+  "debian_guess": "aide",
+  "category": "Intrusion Detection",
+  "commands": [
+   "aide"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "aircrack-ng",
+  "what": "Tools for auditing 802.11 (wireless) networks.",
+  "upstream": "https://github.com/aircrack-ng/aircrack-ng",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "aircrack-ng",
+  "debian_guess": "aircrack-ng",
+  "category": "Wireless",
+  "commands": [
+   "airbase-ng",
+   "aircrack-ng",
+   "airdecap-ng",
+   "airdecloak-ng",
+   "aireplay-ng",
+   "airmon-ng",
+   "airodump-ng",
+   "airodump-ng-oui-update",
+   "airolib-ng",
+   "airserv-ng",
+   "airtun-ng",
+   "airventriloquist-ng",
+   "besside-ng",
+   "besside-ng-crawler",
+   "buddy-ng",
+   "easside-ng",
+   "ivstools",
+   "kstats",
+   "makeivs-ng",
+   "packetforge-ng",
+   "tkiptun-ng",
+   "wesside-ng",
+   "wpaclean"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "airsnort",
+  "what": "Wireless LAN (WLAN) tool which recovers encryption keys.",
+  "upstream": "http://airsnort.shmoo.com/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "airsnort",
+  "debian_guess": "airsnort",
+  "category": "Wireless",
+  "commands": [
+   "airsnort",
+   "decrypt",
+   "gencases",
+   "orinoco_hopper"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "argus",
+  "what": "Network transaction audit tool.",
+  "upstream": "http://qosient.com/argus",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "argus",
+  "debian_guess": "argus-server",
+  "category": "Reconnaissance",
+  "commands": [
+   "argus",
+   "argus-extip",
+   "argus-lsof",
+   "argus-snmp",
+   "argus-vmstat",
+   "argusbug",
+   "argusclientbug"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "argus-clients",
+  "what": "Client tools for argus network audit.",
+  "upstream": "http://qosient.com/argus",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "argus-clients",
+  "debian_guess": "argus-client",
+  "category": "Reconnaissance",
+  "commands": [
+   "ra",
+   "rabins",
+   "racluster",
+   "raconvert",
+   "racount",
+   "radark",
+   "radecode",
+   "radium",
+   "radump",
+   "raevent",
+   "rafilteraddr",
+   "ragraph",
+   "ragrep",
+   "rahisto",
+   "rahosts",
+   "ralabel",
+   "ranonymize",
+   "rapath",
+   "rapolicy",
+   "raports",
+   "rarpwatch",
+   "raservices",
+   "rasort",
+   "rasplit",
+   "rastream",
+   "rastrip",
+   "ratemplate",
+   "ratimerange",
+   "rauserdata"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "arp-scan",
+  "what": "Scanning and fingerprinting tool.",
+  "upstream": "https://github.com/royhills/arp-scan",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "arp-scan",
+  "debian_guess": "arp-scan",
+  "category": "Reconnaissance",
+  "commands": [
+   "arp-fingerprint",
+   "arp-scan",
+   "get-iab",
+   "get-oui"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ArpON",
+  "what": "ARP handler inspection.",
+  "upstream": "http://arpon.sourceforge.net/",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "ArpON",
+  "debian_guess": "arpon",
+  "category": "Reconnaissance",
+  "commands": [
+   "arpon"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "bannergrab",
+  "what": "A banner grabbing tool.",
+  "upstream": "http://sourceforge.net/projects/bannergrab",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "bannergrab",
+  "debian_guess": "bannergrab",
+  "category": "Reconnaissance",
+  "commands": [
+   "bannergrab"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "binwalk",
+  "what": "Firmware analysis tool.",
+  "upstream": "https://github.com/ReFirmLabs/binwalk",
+  "licence": "(0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR BSL-1.0) AND (Apache-2.0 OR MIT) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND BSL-1.0 AND ISC AND MIT AND (MIT OR Apache-2.0) AND (MIT OR Zlib OR Apache-2.0) AND (MPL-2.0) AND (Unlicense OR MIT) AND (Zlib OR Apache-2.0 OR MIT)",
+  "native_pkg": "binwalk",
+  "debian_guess": "binwalk",
+  "category": "Forensics",
+  "commands": [
+   "binwalk"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "bkhive",
+  "what": "Dump the syskey bootkey from a Windows system hive.",
+  "upstream": "http://ophcrack.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "bkhive",
+  "debian_guess": "bkhive",
+  "category": "Reconnaissance",
+  "commands": [
+   "bkhive"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "bmon",
+  "what": "Bandwidth monitor and rate estimator.",
+  "upstream": "https://github.com/Jafaral/bmon",
+  "licence": "BSD-2-Clause AND MIT",
+  "native_pkg": "bmon",
+  "debian_guess": "bmon",
+  "category": "",
+  "commands": [
+   "bmon"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "bonesi",
+  "what": "The DDoS Botnet Simulator.",
+  "upstream": "https://github.com/Markus-Go/bonesi",
+  "licence": "Apache-2.0",
+  "native_pkg": "bonesi",
+  "debian_guess": "bonesi",
+  "category": "General",
+  "commands": [
+   "bonesi"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "bro",
+  "what": "A Network Intrusion Detection System and Analysis Framework.",
+  "upstream": "http://bro.org",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "bro",
+  "debian_guess": "zeek",
+  "category": "Reconnaissance",
+  "commands": [
+   "bro",
+   "bro-cut"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "captcp",
+  "what": "TCP Analyzer for PCAP Files.",
+  "upstream": "http://research.protocollabs.com/captcp/",
+  "licence": "GPL-3.0-only AND MIT",
+  "native_pkg": "captcp",
+  "debian_guess": "captcp",
+  "category": "Network Statistics",
+  "commands": [
+   "captcp"
+  ],
+  "current": false,
+  "last_release": "Fedora 29",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "chkrootkit",
+  "what": "Tool to locally check for signs of a rootkit.",
+  "upstream": "http://www.chkrootkit.org",
+  "licence": "BSD-2-Clause AND GPL-2.0-or-later",
+  "native_pkg": "chkrootkit",
+  "debian_guess": "chkrootkit",
+  "category": "Intrusion Detection",
+  "commands": [
+   "chkrootkit"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ciphertest",
+  "what": "An SSL cipher checker.",
+  "upstream": "https://github.com/OpenSecurityResearch/ciphertest",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "ciphertest",
+  "debian_guess": "ciphertest",
+  "category": "",
+  "commands": [
+   "ciphertest"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "cmospwd",
+  "what": "BIOS password cracker utility.",
+  "upstream": "http://www.cgsecurity.org/wiki/CmosPwd",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "cmospwd",
+  "debian_guess": "cmospwd",
+  "category": "Forensics",
+  "commands": [
+   "cmospwd"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "cowpatty",
+  "what": "WPA password cracker.",
+  "upstream": "https://www.willhackforsushi.com/?page_id=50",
+  "licence": "BSD-3-Clause AND GPL-2.0-only",
+  "native_pkg": "cowpatty",
+  "debian_guess": "cowpatty",
+  "category": "Wireless",
+  "commands": [
+   "cowpatty",
+   "genpmk"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dc3dd",
+  "what": "Patched version of GNU dd for use in computer forensics.",
+  "upstream": "http://sourceforge.net/projects/dc3dd/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "dc3dd",
+  "debian_guess": "dc3dd",
+  "category": "Forensics",
+  "commands": [
+   "dc3dd"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dcfldd",
+  "what": "Improved dd, useful for forensics and security.",
+  "upstream": "https://github.com/resurrecting-open-source-projects/dcfldd",
+  "licence": "GPL-2.0-or-later AND LicenseRef-Callaway-BSD AND LicenseRef-Callaway-Copyright-only",
+  "native_pkg": "dcfldd",
+  "debian_guess": "dcfldd",
+  "category": "",
+  "commands": [
+   "dcfldd"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ddrescue",
+  "what": "Data recovery tool trying hard to rescue data in case of read errors.",
+  "upstream": "http://www.gnu.org/software/ddrescue/ddrescue.html",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "ddrescue",
+  "debian_guess": "gddrescue",
+  "category": "Forensics",
+  "commands": [
+   "ddrescue",
+   "ddrescuelog"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "default-editor",
+  "what": "Metapackage for DNF group.",
+  "upstream": "https://www.nano-editor.org",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "default-editor",
+  "debian_guess": "nano",
+  "category": "",
+  "commands": [],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dhcping",
+  "what": "DHCP daemon ping program.",
+  "upstream": "http://www.mavetju.org/unix/general.php",
+  "licence": "MIT",
+  "native_pkg": "dhcping",
+  "debian_guess": "dhcping",
+  "category": "Reconnaissance",
+  "commands": [
+   "dhcping"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dislocker",
+  "what": "Utility to access BitLocker encrypted volumes.",
+  "upstream": "https://github.com/Aorimn/dislocker",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "dislocker",
+  "debian_guess": "dislocker",
+  "category": "",
+  "commands": [
+   "dislocker-bek",
+   "dislocker-file",
+   "dislocker-find",
+   "dislocker-metadata"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dnsenum",
+  "what": "A tool to enumerate DNS info about domains.",
+  "upstream": "https://github.com/SparrowOchon/dnsenum2",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "dnsenum",
+  "debian_guess": "dnsenum",
+  "category": "Reconnaissance",
+  "commands": [
+   "dnsenum"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dnsmap",
+  "what": "Sub-domains bruteforcer.",
+  "upstream": "https://github.com/resurrecting-open-source-projects/dnsmap",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "dnsmap",
+  "debian_guess": "dnsmap",
+  "category": "Reconnaissance",
+  "commands": [
+   "dnsmap",
+   "dnsmap-bulk"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dnstop",
+  "what": "Displays information about DNS traffic on your network.",
+  "upstream": "http://dns.measurement-factory.com/tools/dnstop/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "dnstop",
+  "debian_guess": "dnstop",
+  "category": "General",
+  "commands": [
+   "dnstop"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dnstracer",
+  "what": "Trace DNS queries to the source.",
+  "upstream": "http://www.mavetju.org/unix/dnstracer.php",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "dnstracer",
+  "debian_guess": "dnstracer",
+  "category": "General",
+  "commands": [
+   "dnstracer"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "driftnet",
+  "what": "Network image sniffer.",
+  "upstream": "http://www.ex-parrot.com/~chris/driftnet/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "driftnet",
+  "debian_guess": "driftnet",
+  "category": "Forensics",
+  "commands": [
+   "driftnet"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "dsniff",
+  "what": "Tools for network auditing and penetration testing.",
+  "upstream": "https://www.monkey.org/~dugsong/dsniff/",
+  "licence": "BSD-3-Clause AND BSD-4-Clause-UC AND ISC AND LicenseRef-Fedora-Public-Domain AND MIT",
+  "native_pkg": "dsniff",
+  "debian_guess": "dsniff",
+  "category": "Reconnaissance",
+  "commands": [
+   "arpspoof",
+   "dnsspoof",
+   "dsniff",
+   "filesnarf",
+   "macof",
+   "mailsnarf",
+   "msgsnarf",
+   "sshmitm",
+   "sshow",
+   "tcpkill",
+   "tcpnice",
+   "urlsnarf",
+   "webmitm",
+   "webspy"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "echoping",
+  "what": "TCP performance test to measure response time of network hosts.",
+  "upstream": "http://echoping.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "echoping",
+  "debian_guess": "echoping",
+  "category": "Reconnaissance",
+  "commands": [
+   "echoping"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "etherape",
+  "what": "Graphical network monitor for Unix.",
+  "upstream": "http://etherape.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "etherape",
+  "debian_guess": "etherape",
+  "category": "Reconnaissance",
+  "commands": [
+   "etherape"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ettercap",
+  "what": "Network traffic sniffer/analyser, NCURSES interface version.",
+  "upstream": "http://ettercap.sourceforge.net",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "ettercap",
+  "debian_guess": "ettercap-text-only",
+  "category": "Reconnaissance",
+  "commands": [
+   "ettercap",
+   "ettercap-pkexec",
+   "etterfilter",
+   "etterlog"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ettercap-gtk",
+  "what": "GTK graphical interface for the ettercap network sniffer.",
+  "upstream": "http://ettercap.sourceforge.net",
+  "licence": "unknown",
+  "native_pkg": "ettercap-gtk",
+  "debian_guess": "ettercap-graphical",
+  "category": "Reconnaissance",
+  "commands": [],
+  "current": false,
+  "last_release": "Fedora 20",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ewftools",
+  "what": "Utilities for the Expert Witness Compression Format (EWF).",
+  "upstream": "http://sourceforge.net/projects/libewf/",
+  "licence": "LGPL-3.0-or-later",
+  "native_pkg": "ewftools",
+  "debian_guess": "ewf-tools",
+  "category": "",
+  "commands": [
+   "ewfacquire",
+   "ewfacquirestream",
+   "ewfdebug",
+   "ewfexport",
+   "ewfinfo",
+   "ewfmount",
+   "ewfrecover",
+   "ewfverify"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "examiner",
+  "what": "Utility to disassemble and comment foreign executable binaries.",
+  "upstream": "http://www.academicunderground.org/examiner",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "examiner",
+  "debian_guess": "examiner",
+  "category": "Forensics",
+  "commands": [
+   "examiner"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "extundelete",
+  "what": "Utility to recover deleted files from ext3 and ext4 filesystem.",
+  "upstream": "https://extundelete.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "extundelete",
+  "debian_guess": "extundelete",
+  "category": "",
+  "commands": [
+   "extundelete"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "firewalk",
+  "what": "Active reconnaissance network security tool.",
+  "upstream": "http://www.packetfactory.net/projects/firewalk/",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "firewalk",
+  "debian_guess": "firewalk",
+  "category": "Reconnaissance",
+  "commands": [
+   "firewalk"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "firstaidkit-gui",
+  "what": "FirstAidKit GUI.",
+  "upstream": "http://firstaidkit.fedorahosted.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "firstaidkit-gui",
+  "debian_guess": "",
+  "category": "Forensics",
+  "commands": [],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "firstaidkit-plugin-all",
+  "what": "All firstaidkit plugins, and the gui.",
+  "upstream": "http://firstaidkit.fedorahosted.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "firstaidkit-plugin-all",
+  "debian_guess": "",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "flawfinder",
+  "what": "Examines C/C++ source code for security flaws.",
+  "upstream": "http://www.dwheeler.com/flawfinder/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "flawfinder",
+  "debian_guess": "flawfinder",
+  "category": "Code Analysis",
+  "commands": [
+   "flawfinder"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "foremost",
+  "what": "Recover files by \"carving\" them from a raw disk.",
+  "upstream": "http://foremost.sf.net",
+  "licence": "LicenseRef-Fedora-Public-Domain",
+  "native_pkg": "foremost",
+  "debian_guess": "foremost",
+  "category": "Forensics",
+  "commands": [
+   "foremost"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "fpdns",
+  "what": "Fingerprint DNS servers.",
+  "upstream": "https://github.com/kirei/fpdns",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "fpdns",
+  "debian_guess": "fpdns",
+  "category": "",
+  "commands": [
+   "fpdns"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "fping",
+  "what": "Scriptable, parallelized ping-like utility.",
+  "upstream": "https://www.fping.org/",
+  "licence": "BSD-4.3TAHOE",
+  "native_pkg": "fping",
+  "debian_guess": "fping",
+  "category": "Reconnaissance",
+  "commands": [
+   "fping"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "goaccess",
+  "what": "Real-time web log analyzer and interactive viewer.",
+  "upstream": "https://goaccess.io/",
+  "licence": "MIT AND BSD-1-Clause AND Apache-2.0 AND ISC AND LicenseRef-Fedora-Public-Domain",
+  "native_pkg": "goaccess",
+  "debian_guess": "goaccess",
+  "category": "Network Statistics",
+  "commands": [
+   "goaccess"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "gparted",
+  "what": "Gnome Partition Editor.",
+  "upstream": "https://gparted.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "gparted",
+  "debian_guess": "gparted",
+  "category": "Forensics",
+  "commands": [
+   "gparted"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "halberd",
+  "what": "Tool to discover HTTP load balancers.",
+  "upstream": "http://halberd.superadditive.com",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "halberd",
+  "debian_guess": "halberd",
+  "category": "Web Application Testing",
+  "commands": [
+   "halberd"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "hans",
+  "what": "IP over ICMP tunneling solution.",
+  "upstream": "http://code.gerade.org/hans/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "hans",
+  "debian_guess": "hans",
+  "category": "",
+  "commands": [
+   "hans"
+  ],
+  "current": false,
+  "last_release": "Fedora 37",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "hexedit",
+  "what": "A hexadecimal file viewer and editor.",
+  "upstream": "http://rigaux.org/hexedit.html",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "hexedit",
+  "debian_guess": "hexedit",
+  "category": "",
+  "commands": [
+   "hexedit"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "hfsutils",
+  "what": "Tools for reading and writing Macintosh HFS volumes.",
+  "upstream": "http://www.mars.org/home/rob/proj/hfs/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "hfsutils",
+  "debian_guess": "hfsutils",
+  "category": "Forensics",
+  "commands": [
+   "hattrib",
+   "hcd",
+   "hcopy",
+   "hdel",
+   "hdir",
+   "hformat",
+   "hfs",
+   "hfsck",
+   "hfssh",
+   "hls",
+   "hmkdir",
+   "hmount",
+   "hpwd",
+   "hrename",
+   "hrmdir",
+   "humount",
+   "hvol"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "honeyd",
+  "what": "Honeypot daemon.",
+  "upstream": "http://www.honeyd.org/",
+  "licence": "GPL-2.0-or-later AND LicenseRef-Callaway-BSD",
+  "native_pkg": "honeyd",
+  "debian_guess": "honeyd",
+  "category": "",
+  "commands": [
+   "farpd",
+   "honeyd",
+   "honeydctl",
+   "honeydstats",
+   "hsniff"
+  ],
+  "current": false,
+  "last_release": "Fedora 20",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "horst",
+  "what": "A highly optimized radio scanning tool.",
+  "upstream": "http://br1.einfach.org/tech/horst/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "horst",
+  "debian_guess": "horst",
+  "category": "Wireless",
+  "commands": [
+   "horst"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "hping3",
+  "what": "TCP/IP stack auditing and much more.",
+  "upstream": "http://www.hping.org/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "hping3",
+  "debian_guess": "hping3",
+  "category": "Reconnaissance",
+  "commands": [
+   "hping",
+   "hping2",
+   "hping3"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ht",
+  "what": "File editor/viewer/analyzer for executables.",
+  "upstream": "https://hte.sourceforge.net/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "ht",
+  "debian_guess": "ht",
+  "category": "Forensics",
+  "commands": [
+   "hte"
+  ],
+  "current": false,
+  "last_release": "Fedora 39",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "htop",
+  "what": "Interactive process viewer.",
+  "upstream": "https://htop.dev/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "htop",
+  "debian_guess": "htop",
+  "category": "System Statistics",
+  "commands": [
+   "htop"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "httpd-tools",
+  "what": "Tools for use with the Apache HTTP Server.",
+  "upstream": "https://httpd.apache.org/",
+  "licence": "Apache-2.0 AND (BSD-3-Clause AND metamail AND HPND-sell-variant AND Spencer-94)",
+  "native_pkg": "httpd-tools",
+  "debian_guess": "apache2-utils",
+  "category": "Stress Testing",
+  "commands": [
+   "ab",
+   "htdbm",
+   "htdigest",
+   "htpasswd",
+   "httxt2dbm",
+   "logresolve"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "httpie",
+  "what": "A Curl-like tool for humans.",
+  "upstream": "https://httpie.org/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "httpie",
+  "debian_guess": "httpie",
+  "category": "Reconnaissance",
+  "commands": [
+   "http",
+   "httpie",
+   "https"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "httping",
+  "what": "Ping alike tool for http requests.",
+  "upstream": "https://github.com/folkertvanheusden/HTTPing/",
+  "licence": "GPL-1.0-or-later AND OpenSSL",
+  "native_pkg": "httping",
+  "debian_guess": "httping",
+  "category": "Web Application Testing",
+  "commands": [
+   "httping"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "httpress",
+  "what": "HTTP stress & benchmark utility.",
+  "upstream": "https://bitbucket.org/yarosla/httpress",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "httpress",
+  "debian_guess": "httpress",
+  "category": "Network Statistics",
+  "commands": [
+   "httpress"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "httpry",
+  "what": "A specialized packet sniffer designed for displaying and logging HTTP traffic.",
+  "upstream": "http://dumpsterventures.com/jason/httpry/",
+  "licence": "GPL-2.0-only AND BSD-3-Clause",
+  "native_pkg": "httpry",
+  "debian_guess": "httpry",
+  "category": "Reconnaissance",
+  "commands": [
+   "httpry"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "httrack",
+  "what": "Website copier and offline browser.",
+  "upstream": "https://github.com/xroche/httrack/",
+  "licence": "GPL-3.0-or-later AND BSD-3-Clause",
+  "native_pkg": "httrack",
+  "debian_guess": "httrack",
+  "category": "Reconnaissance",
+  "commands": [
+   "htsserver",
+   "httrack",
+   "proxytrack",
+   "webhttrack"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "hunt",
+  "what": "Tool for demonstrating well known weaknesses in the TCP/IP protocol suite.",
+  "upstream": "http://lin.fsid.cvut.cz/~kra/index.html",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "hunt",
+  "debian_guess": "hunt",
+  "category": "Reconnaissance",
+  "commands": [
+   "hunt"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "hydra",
+  "what": "Very fast network log-on cracker.",
+  "upstream": "https://github.com/vanhauser-thc/thc-hydra",
+  "licence": "AGPL-3.0-only",
+  "native_pkg": "hydra",
+  "debian_guess": "hydra",
+  "category": "Password Tools",
+  "commands": [
+   "dpl4hydra.sh",
+   "hydra",
+   "hydra-wizard.sh",
+   "pw-inspector"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "iftop",
+  "what": "Command line tool that displays bandwidth usage on an interface.",
+  "upstream": "http://www.ex-parrot.com/~pdw/iftop/",
+  "licence": "GPL-2.0-or-later AND BSD-4-Clause-UC",
+  "native_pkg": "iftop",
+  "debian_guess": "iftop",
+  "category": "Network Statistics",
+  "commands": [
+   "iftop"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ike-scan",
+  "what": "IKE protocol tool to discover, fingerprint and test IPsec VPN servers.",
+  "upstream": "https://github.com/royhills/ike-scan",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "ike-scan",
+  "debian_guess": "ike-scan",
+  "category": "",
+  "commands": [
+   "ike-scan",
+   "psk-crack"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "inception",
+  "what": "A fireWire physical memory manipulation tool.",
+  "upstream": "http://www.breaknenter.org/projects/inception/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "inception",
+  "debian_guess": "inception",
+  "category": "Reconnaissance",
+  "commands": [
+   "incept"
+  ],
+  "current": false,
+  "last_release": "Fedora 30",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "inxi",
+  "what": "A full featured system information script.",
+  "upstream": "https://smxi.org/docs/inxi.htm",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "inxi",
+  "debian_guess": "inxi",
+  "category": "",
+  "commands": [
+   "inxi"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "iperf",
+  "what": "Measurement tool for TCP/UDP bandwidth performance.",
+  "upstream": "http://sourceforge.net/projects/iperf2",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "iperf",
+  "debian_guess": "iperf",
+  "category": "Network Statistics",
+  "commands": [
+   "iperf"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "iptraf-ng",
+  "what": "A console-based network monitoring utility.",
+  "upstream": "https://github.com/iptraf-ng/iptraf-ng/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "iptraf-ng",
+  "debian_guess": "iptraf-ng",
+  "category": "Network Statistics",
+  "commands": [
+   "iptraf-ng"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "irssi",
+  "what": "Modular text mode IRC client with Perl scripting.",
+  "upstream": "http://irssi.org/",
+  "licence": "gpl-2.0-or-later AND gpl-2.0-only AND gfdl-1.1-or-later AND licenseref-fedora-public-domain AND hpnd-markus-kuhn",
+  "native_pkg": "irssi",
+  "debian_guess": "irssi",
+  "category": "General",
+  "commands": [
+   "botti",
+   "irssi"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "john",
+  "what": "John the Ripper password cracker.",
+  "upstream": "https://www.openwall.com/john",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "john",
+  "debian_guess": "john",
+  "category": "Password Tools",
+  "commands": [
+   "john",
+   "mailer",
+   "unafs",
+   "unique",
+   "unshadow"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "kismet",
+  "what": "WLAN detector, sniffer and IDS.",
+  "upstream": "http://www.kismetwireless.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "kismet",
+  "debian_guess": "kismet",
+  "category": "Wireless",
+  "commands": [
+   "kismet",
+   "kismet_cap_antsdr_droneid",
+   "kismet_cap_catsniffer_zigbee",
+   "kismet_cap_cell_at",
+   "kismet_cap_cell_diag",
+   "kismet_cap_freaklabs_zigbee",
+   "kismet_cap_hak5_wifi_coconut",
+   "kismet_cap_kismetdb",
+   "kismet_cap_linux_bluetooth",
+   "kismet_cap_linux_wifi",
+   "kismet_cap_lorapipe",
+   "kismet_cap_mm8108_halow",
+   "kismet_cap_nrf_51822",
+   "kismet_cap_nrf_52840",
+   "kismet_cap_nrf_mousejack",
+   "kismet_cap_nxp_kw41z",
+   "kismet_cap_pcapfile",
+   "kismet_cap_radiacode_usb",
+   "kismet_cap_rz_killerbee",
+   "kismet_cap_sdr_rtl433",
+   "kismet_cap_sdr_rtladsb",
+   "kismet_cap_sdr_rtlais",
+   "kismet_cap_sdr_rtlaisadsb",
+   "kismet_cap_serial_radview",
+   "kismet_cap_sniffle_ble",
+   "kismet_cap_ti_cc_2531",
+   "kismet_cap_ti_cc_2540",
+   "kismet_cap_usbwifi",
+   "kismet_cap_wch_ble_analyzer_pro",
+   "kismet_discovery",
+   "kismet_server",
+   "kismet_usbserial",
+   "kismetdb_clean",
+   "kismetdb_dump_devices",
+   "kismetdb_statistics",
+   "kismetdb_strip_packets",
+   "kismetdb_to_atlog",
+   "kismetdb_to_celllog",
+   "kismetdb_to_cellndjson",
+   "kismetdb_to_gpx",
+   "kismetdb_to_hdlc",
+   "kismetdb_to_kml",
+   "kismetdb_to_pcap",
+   "kismetdb_to_wiglecsv"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "kismon",
+  "what": "A simple GUI client for kismet.",
+  "upstream": "https://www.salecker.org/software/kismon.html",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "kismon",
+  "debian_guess": "kismon",
+  "category": "",
+  "commands": [
+   "kismon"
+  ],
+  "current": false,
+  "last_release": "Fedora 39",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "labrea",
+  "what": "Tarpit (slow to a crawl) worms and port scanners.",
+  "upstream": "http://sourceforge.net/projects/labrea/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "labrea",
+  "debian_guess": "labrea",
+  "category": "Intrusion Detection",
+  "commands": [
+   "labrea"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "lbd",
+  "what": "A DNS/HTTP load balancing detector.",
+  "upstream": "https://github.com/craig/ge.mine.nu/tree/master/lbd",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "lbd",
+  "debian_guess": "lbd",
+  "category": "Web Application Testing",
+  "commands": [
+   "lbd"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "lnav",
+  "what": "Curses-based tool for viewing and analyzing log files.",
+  "upstream": "http://lnav.org",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "lnav",
+  "debian_guess": "lnav",
+  "category": "Network Statistics",
+  "commands": [
+   "lnav"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "lynis",
+  "what": "Security and system auditing tool.",
+  "upstream": "https://cisofy.com/lynis/",
+  "licence": "GPL-3.0-only",
+  "native_pkg": "lynis",
+  "debian_guess": "lynis",
+  "category": "Reconnaissance",
+  "commands": [
+   "lynis"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "macchanger",
+  "what": "An utility for viewing/manipulating the MAC address of network interfaces.",
+  "upstream": "https://github.com/alobbs/macchanger",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "macchanger",
+  "debian_guess": "macchanger",
+  "category": "General",
+  "commands": [
+   "macchanger"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "masscan",
+  "what": "This is an Internet-scale port scanner.",
+  "upstream": "https://github.com/robertdavidgraham/masscan",
+  "licence": "AGPL-3.0-only",
+  "native_pkg": "masscan",
+  "debian_guess": "masscan",
+  "category": "Reconnaissance",
+  "commands": [
+   "masscan"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "mausezahn",
+  "what": "A fast versatile packet generator.",
+  "upstream": "http://www.perihel.at/sec/mz/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "mausezahn",
+  "debian_guess": "netsniff-ng",
+  "category": "Reconnaissance",
+  "commands": [
+   "mausezahn"
+  ],
+  "current": false,
+  "last_release": "Fedora 20",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "mc",
+  "what": "User-friendly text console file manager and visual shell.",
+  "upstream": "https://midnight-commander.org/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "mc",
+  "debian_guess": "mc",
+  "category": "General",
+  "commands": [
+   "mc",
+   "mcdiff",
+   "mcedit",
+   "mcview"
+  ],
+  "current": false,
+  "last_release": "Fedora 31",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "mcabber",
+  "what": "Console Jabber instant messaging client.",
+  "upstream": "https://mcabber.com",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "mcabber",
+  "debian_guess": "mcabber",
+  "category": "",
+  "commands": [
+   "mcabber"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "medusa",
+  "what": "Speedy, parallel, and modular, login brute-forcer.",
+  "upstream": "http://www.foofus.net/jmk/medusa/medusa.html",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "medusa",
+  "debian_guess": "medusa",
+  "category": "Password Tools",
+  "commands": [
+   "medusa"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "mtr",
+  "what": "Network diagnostic tool combining 'traceroute' and 'ping'.",
+  "upstream": "https://www.bitwizard.nl/mtr/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "mtr",
+  "debian_guess": "mtr",
+  "category": "Reconnaissance",
+  "commands": [
+   "mtr",
+   "mtr-packet"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "mutt",
+  "what": "A text mode mail user agent.",
+  "upstream": "http://www.mutt.org",
+  "licence": "GPL-2.0-or-later AND LicenseRef-Fedora-Public-Domain",
+  "native_pkg": "mutt",
+  "debian_guess": "mutt",
+  "category": "",
+  "commands": [
+   "mutt",
+   "mutt_pgpring",
+   "pgpewrap",
+   "smime_keys"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nano",
+  "what": "A small text editor.",
+  "upstream": "https://www.nano-editor.org",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "nano",
+  "debian_guess": "nano",
+  "category": "General",
+  "commands": [
+   "nano",
+   "rnano"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nbtscan",
+  "what": "Tool to gather NetBIOS info from Windows networks.",
+  "upstream": "https://github.com/resurrecting-open-source-projects/nbtscan",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "nbtscan",
+  "debian_guess": "nbtscan",
+  "category": "Reconnaissance",
+  "commands": [
+   "nbtscan"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nc6",
+  "what": "Netcat with IPv6 Support.",
+  "upstream": "http://www.deepspace6.net/projects/netcat6.html",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "nc6",
+  "debian_guess": "netcat6",
+  "category": "",
+  "commands": [
+   "nc6"
+  ],
+  "current": false,
+  "last_release": "Fedora 24",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ncrack",
+  "what": "A high-speed network auth cracking tool.",
+  "upstream": "http://nmap.org/ncrack/",
+  "licence": "LicenseRef-Callaway-GPLv2-with-exceptions",
+  "native_pkg": "ncrack",
+  "debian_guess": "ncrack",
+  "category": "Password Tools",
+  "commands": [
+   "ncrack"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nebula",
+  "what": "A scalable overlay networking tool with a focus on performance, simplicity and security.",
+  "upstream": "https://github.com/slackhq/nebula",
+  "licence": "Apache-2.0 AND BSD-2-Clause-Views AND BSD-3-Clause AND GPL-2.0-only AND ISC AND MIT AND Zlib",
+  "native_pkg": "nebula",
+  "debian_guess": "nebula",
+  "category": "",
+  "commands": [
+   "nebula",
+   "nebula-cert",
+   "nebula-service"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "net-snmp",
+  "what": "A collection of SNMP protocol tools and libraries.",
+  "upstream": "http://net-snmp.sourceforge.net/",
+  "licence": "MIT-CMU AND BSD-3-Clause AND MIT",
+  "native_pkg": "net-snmp",
+  "debian_guess": "snmpd",
+  "category": "",
+  "commands": [
+   "agentxtrap",
+   "net-snmp-create-v3-user",
+   "snmpconf",
+   "snmpd",
+   "snmptrapd"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "net-snmp-utils",
+  "what": "Network management utilities using SNMP, from the NET-SNMP project.",
+  "upstream": "http://net-snmp.sourceforge.net/",
+  "licence": "MIT-CMU AND BSD-3-Clause AND MIT",
+  "native_pkg": "net-snmp-utils",
+  "debian_guess": "snmp",
+  "category": "",
+  "commands": [
+   "encode_keychange",
+   "snmpbulkget",
+   "snmpbulkwalk",
+   "snmpd",
+   "snmpdelta",
+   "snmpdf",
+   "snmpget",
+   "snmpgetnext",
+   "snmpinform",
+   "snmpnetstat",
+   "snmpping",
+   "snmpps",
+   "snmpset",
+   "snmpstatus",
+   "snmptable",
+   "snmptest",
+   "snmptls",
+   "snmptranslate",
+   "snmptrap",
+   "snmptrapd",
+   "snmpusm",
+   "snmpvacm",
+   "snmpwalk"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "netactview",
+  "what": "Graphical network connections viewer for Linux.",
+  "upstream": "http://netactview.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "netactview",
+  "debian_guess": "netactview",
+  "category": "Network Statistics",
+  "commands": [
+   "netactview"
+  ],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nethogs",
+  "what": "A tool resembling top for network traffic.",
+  "upstream": "https://github.com/raboof/nethogs/",
+  "licence": "GPL-1.0-or-later",
+  "native_pkg": "nethogs",
+  "debian_guess": "nethogs",
+  "category": "Network Statistics",
+  "commands": [
+   "nethogs"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "netsed",
+  "what": "Tool to modify network packets.",
+  "upstream": "http://silicone.homelinux.org/projects/netsed/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "netsed",
+  "debian_guess": "netsed",
+  "category": "General",
+  "commands": [
+   "netsed"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "netsniff-ng",
+  "what": "Packet sniffing beast.",
+  "upstream": "http://netsniff-ng.org/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "netsniff-ng",
+  "debian_guess": "netsniff-ng",
+  "category": "Reconnaissance",
+  "commands": [
+   "astraceroute",
+   "bpfc",
+   "curvetun",
+   "flowtop",
+   "ifpps",
+   "mausezahn",
+   "netsniff-ng",
+   "trafgen"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nfspy",
+  "what": "An ID-spoofing NFS client.",
+  "upstream": "https://github.com/bonsaiviking/NfSpy",
+  "licence": "MIT",
+  "native_pkg": "nfspy",
+  "debian_guess": "nfspy",
+  "category": "Reconnaissance",
+  "commands": [
+   "nfspy",
+   "nfspysh"
+  ],
+  "current": false,
+  "last_release": "Fedora 31",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nfswatch",
+  "what": "An NFS traffic monitoring tool.",
+  "upstream": "http://nfswatch.sourceforge.net",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "nfswatch",
+  "debian_guess": "nfswatch",
+  "category": "Network Statistics",
+  "commands": [
+   "nfslogsum",
+   "nfswatch"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ngrep",
+  "what": "Network layer grep tool.",
+  "upstream": "https://github.com/jpr5/ngrep",
+  "licence": "unknown",
+  "native_pkg": "ngrep",
+  "debian_guess": "ngrep",
+  "category": "",
+  "commands": [
+   "ngrep"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nicstat",
+  "what": "CLI utility that prints out network statistics for all network interface.",
+  "upstream": "http://sourceforge.net/projects/nicstat",
+  "licence": "Artistic-2.0",
+  "native_pkg": "nicstat",
+  "debian_guess": "nicstat",
+  "category": "Network Statistics",
+  "commands": [
+   "nicstat"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nikto",
+  "what": "Web server scanner.",
+  "upstream": "https://www.cirt.net/Nikto2",
+  "licence": "GPL-2.0-or-later AND LicenseRef-Callaway-Redistributable-no-modification-permitted",
+  "native_pkg": "nikto",
+  "debian_guess": "nikto",
+  "category": "Web Application Testing",
+  "commands": [
+   "nikto",
+   "nikto-replay"
+  ],
+  "current": false,
+  "last_release": "Fedora 41",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nload",
+  "what": "A tool can monitor network traffic and bandwidth usage in real time.",
+  "upstream": "http://www.roland-riegel.de/nload/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "nload",
+  "debian_guess": "nload",
+  "category": "Network Statistics",
+  "commands": [
+   "nload"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nmap",
+  "what": "Network exploration tool and security scanner.",
+  "upstream": "http://nmap.org/",
+  "licence": "LicenseRef-Nmap",
+  "native_pkg": "nmap",
+  "debian_guess": "nmap",
+  "category": "Reconnaissance",
+  "commands": [
+   "nmap",
+   "nping"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nmap-frontend",
+  "what": "The GTK+ front end for nmap.",
+  "upstream": "http://nmap.org/",
+  "licence": "LicenseRef-Nmap",
+  "native_pkg": "nmap-frontend",
+  "debian_guess": "zenmap",
+  "category": "Reconnaissance",
+  "commands": [
+   "nmapfe",
+   "xnmap",
+   "zenmap",
+   "zenmap-root"
+  ],
+  "current": false,
+  "last_release": "Fedora 29",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nmap-ncat",
+  "what": "Nmap's Netcat replacement.",
+  "upstream": "http://nmap.org/",
+  "licence": "LicenseRef-Nmap",
+  "native_pkg": "nmap-ncat",
+  "debian_guess": "ncat",
+  "category": "",
+  "commands": [
+   "nc",
+   "ncat"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nmbscan",
+  "what": "NMB/SMB network scanner.",
+  "upstream": "http://nmbscan.g76r.eu/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "nmbscan",
+  "debian_guess": "nmbscan",
+  "category": "Reconnaissance",
+  "commands": [
+   "nmbscan"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ntfs-3g",
+  "what": "Linux NTFS userspace driver.",
+  "upstream": "https://github.com/tuxera/ntfs-3g",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "ntfs-3g",
+  "debian_guess": "ntfs-3g",
+  "category": "",
+  "commands": [
+   "lowntfs-3g",
+   "mount.lowntfs-3g",
+   "mount.ntfs",
+   "mount.ntfs-3g",
+   "mount.ntfs-fuse",
+   "ntfs-3g",
+   "ntfs-3g-mount",
+   "ntfs-3g.probe",
+   "ntfsmount"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ntfsprogs",
+  "what": "NTFS filesystem libraries and utilities.",
+  "upstream": "https://github.com/tuxera/ntfs-3g",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "ntfsprogs",
+  "debian_guess": "ntfs-3g",
+  "category": "",
+  "commands": [
+   "fsck.ntfs",
+   "mkfs.ntfs",
+   "mkntfs",
+   "ntfscat",
+   "ntfsck",
+   "ntfsclone",
+   "ntfscluster",
+   "ntfscmp",
+   "ntfscp",
+   "ntfsdecrypt",
+   "ntfsdump_logfile",
+   "ntfsfallocate",
+   "ntfsfix",
+   "ntfsinfo",
+   "ntfslabel",
+   "ntfsls",
+   "ntfsmftalloc",
+   "ntfsmove",
+   "ntfsrecover",
+   "ntfsresize",
+   "ntfssecaudit",
+   "ntfstruncate",
+   "ntfsundelete",
+   "ntfsusermap",
+   "ntfswipe"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ntop",
+  "what": "A network traffic probe similar to the UNIX top command.",
+  "upstream": "http://www.ntop.org",
+  "licence": "GPL-2.0-or-later AND LGPL-3.0-or-later AND (MIT OR GPL-2.0-only) AND Apache-2.0 AND LicenseRef-Callaway-CC-BY-SA",
+  "native_pkg": "ntop",
+  "debian_guess": "ntopng",
+  "category": "Network Statistics",
+  "commands": [
+   "ntop"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ntp",
+  "what": "The NTP daemon and utilities.",
+  "upstream": "http://www.ntp.org",
+  "licence": "MIT AND LicenseRef-Callaway-BSD AND LicenseRef-Callaway-BSD-with-advertising",
+  "native_pkg": "ntp",
+  "debian_guess": "ntpsec",
+  "category": "General",
+  "commands": [
+   "ntp-keygen",
+   "ntpd",
+   "ntpdc",
+   "ntpq",
+   "ntptime",
+   "tickadj"
+  ],
+  "current": false,
+  "last_release": "Fedora 37",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ntpsec",
+  "what": "NTP daemon and utilities.",
+  "upstream": "https://www.ntpsec.org/",
+  "licence": "NTP AND BSD-2-Clause AND BSD-3-Clause AND BSD-4-Clause AND ISC AND Apache-2.0 AND Beerware",
+  "native_pkg": "ntpsec",
+  "debian_guess": "ntpsec",
+  "category": "General",
+  "commands": [
+   "ntpd",
+   "ntpdate",
+   "ntpdig",
+   "ntpfrob",
+   "ntpkeygen",
+   "ntpleapfetch",
+   "ntplogtemp",
+   "ntpmon",
+   "ntpq",
+   "ntpsnmpd",
+   "ntpsweep",
+   "ntptime",
+   "ntptrace",
+   "ntpviz",
+   "ntpwait"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "nwipe",
+  "what": "Securely erase disks using a variety of recognized methods.",
+  "upstream": "https://github.com/martijnvanbrummelen/nwipe",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "nwipe",
+  "debian_guess": "nwipe",
+  "category": "Forensics",
+  "commands": [
+   "nwipe"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "onesixtyone",
+  "what": "Fast SNMP scanner.",
+  "upstream": "https://github.com/trailofbits/onesixtyone/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "onesixtyone",
+  "debian_guess": "onesixtyone",
+  "category": "Reconnaissance",
+  "commands": [
+   "onesixtyone"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "openscap-content-sectool",
+  "what": "Sectool content.",
+  "upstream": "http://www.open-scap.org/",
+  "licence": "LGPL-2.0-or-later",
+  "native_pkg": "openscap-content-sectool",
+  "debian_guess": "",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "Fedora 29",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "openscap-scanner",
+  "what": "OpenSCAP Scanner Tool (oscap).",
+  "upstream": "http://www.open-scap.org/",
+  "licence": "LGPL-2.1-or-later",
+  "native_pkg": "openscap-scanner",
+  "debian_guess": "openscap-scanner",
+  "category": "",
+  "commands": [
+   "oscap",
+   "oscap-chroot"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "openssh",
+  "what": "An open source implementation of SSH protocol version 2.",
+  "upstream": "http://www.openssh.com/portable.html",
+  "licence": "BSD-3-Clause AND BSD-2-Clause AND ISC AND SSH-OpenSSH AND ssh-keyscan AND snprintf AND LicenseRef-Fedora-Public-Domain AND X11-distribute-modifications-variant",
+  "native_pkg": "openssh",
+  "debian_guess": "openssh-client",
+  "category": "General",
+  "commands": [
+   "ssh-keygen"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "openvas-cli",
+  "what": "Command-line tool to drive OpenVAS Manager.",
+  "upstream": "http://www.openvas.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "openvas-cli",
+  "debian_guess": "gvm-tools",
+  "category": "",
+  "commands": [
+   "check_omp",
+   "omp",
+   "omp-dialog"
+  ],
+  "current": false,
+  "last_release": "Fedora 30",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "openvas-client",
+  "what": "Client component of Open Vulnerability Assessment (OpenVAS) Scanner.",
+  "upstream": "http://www.openvas.org",
+  "licence": "GPL-2.0-only AND GPL-2.0-or-later",
+  "native_pkg": "openvas-client",
+  "debian_guess": "",
+  "category": "Reconnaissance",
+  "commands": [
+   "OpenVAS-Client",
+   "openvas-client"
+  ],
+  "current": false,
+  "last_release": "Fedora 19",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "openvas-gsa",
+  "what": "Greenbone Security Assistant (GSA) is GUI to the OpenVAS.",
+  "upstream": "http://www.openvas.org",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "openvas-gsa",
+  "debian_guess": "gsad",
+  "category": "",
+  "commands": [
+   "gsad"
+  ],
+  "current": false,
+  "last_release": "Fedora 30",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "openvas-scanner",
+  "what": "Open Vulnerability Assessment (OpenVAS) Scanner.",
+  "upstream": "http://www.openvas.org",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "openvas-scanner",
+  "debian_guess": "openvas-scanner",
+  "category": "",
+  "commands": [
+   "greenbone-nvt-sync",
+   "openvas",
+   "openvas-nasl",
+   "openvas-nasl-lint",
+   "openvas-nvt-sync-cron"
+  ],
+  "current": false,
+  "last_release": "Fedora 30",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ophcrack",
+  "what": "Free Windows password cracker based on rainbow tables.",
+  "upstream": "https://ophcrack.sourceforge.io",
+  "licence": "LicenseRef-Callaway-GPLv2+-with-exceptions",
+  "native_pkg": "ophcrack",
+  "debian_guess": "ophcrack",
+  "category": "Password Tools",
+  "commands": [
+   "ophcrack"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "p0f",
+  "what": "Versatile passive OS fingerprinting tool.",
+  "upstream": "http://lcamtuf.coredump.cx/p0f.shtml",
+  "licence": "LGPL-2.0-or-later",
+  "native_pkg": "p0f",
+  "debian_guess": "p0f",
+  "category": "Reconnaissance",
+  "commands": [
+   "p0f",
+   "p0f-client",
+   "p0f-sendsyn",
+   "p0f-sendsyn6"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "packETH",
+  "what": "A GUI packet generator tool.",
+  "upstream": "https://github.com/jemcek/packETH",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "packETH",
+  "debian_guess": "packeth",
+  "category": "Reconnaissance",
+  "commands": [
+   "packETH"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pads",
+  "what": "Passive Asset Detection System.",
+  "upstream": "http://passive.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "pads",
+  "debian_guess": "pads",
+  "category": "Intrusion Detection",
+  "commands": [
+   "pads",
+   "pads-report"
+  ],
+  "current": false,
+  "last_release": "Fedora 44",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "paris-traceroute",
+  "what": "A network diagnosis and measurement tool.",
+  "upstream": "https://github.com/libparistraceroute/libparistraceroute",
+  "licence": "LGPL-3.0-only",
+  "native_pkg": "paris-traceroute",
+  "debian_guess": "paris-traceroute",
+  "category": "Reconnaissance",
+  "commands": [
+   "paris-ping",
+   "paris-traceroute"
+  ],
+  "current": false,
+  "last_release": "Fedora 37",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pcapdiff",
+  "what": "Compares packet captures, detects forged, dropped or mangled packets.",
+  "upstream": "http://www.eff.org/testyourisp/pcapdiff/",
+  "licence": "GPL-2.0-or-later AND GPL-3.0-or-later",
+  "native_pkg": "pcapdiff",
+  "debian_guess": "pcapdiff",
+  "category": "",
+  "commands": [
+   "pcapdiff",
+   "printpackets"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pcapfix",
+  "what": "A tool for repairing corrupted pcap files.",
+  "upstream": "http://f00l.de/pcapfix",
+  "licence": "GPL-3.0-only",
+  "native_pkg": "pcapfix",
+  "debian_guess": "pcapfix",
+  "category": "",
+  "commands": [
+   "pcapfix"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pcp-system-tools",
+  "what": "Performance Co-Pilot (PCP) System and Monitoring Tools.",
+  "upstream": "https://pcp.io",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "pcp-system-tools",
+  "debian_guess": "pcp",
+  "category": "",
+  "commands": [
+   "pcp2csv",
+   "pmiostat",
+   "pmrep"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pdfcrack",
+  "what": "A Password Recovery Tool for PDF files.",
+  "upstream": "http://pdfcrack.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "pdfcrack",
+  "debian_guess": "pdfcrack",
+  "category": "Forensics",
+  "commands": [
+   "pdfcrack"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "picviz-gui",
+  "what": "Graphical frontend for picviz.",
+  "upstream": "http://www.wallinfire.net/picviz",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "picviz-gui",
+  "debian_guess": "picviz-gui",
+  "category": "",
+  "commands": [
+   "picviz-gui"
+  ],
+  "current": false,
+  "last_release": "Fedora 20",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "powertop",
+  "what": "Power consumption monitor.",
+  "upstream": "http://01.org/powertop/",
+  "licence": "gpl-2.0-only AND lgpl-2.1-only AND isc",
+  "native_pkg": "powertop",
+  "debian_guess": "powertop",
+  "category": "",
+  "commands": [
+   "powertop"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "prelude-lml",
+  "what": "Log analyzer sensor with IDMEF output.",
+  "upstream": "https://www.prelude-siem.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "prelude-lml",
+  "debian_guess": "prelude-lml",
+  "category": "",
+  "commands": [
+   "prelude-lml"
+  ],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "prelude-manager",
+  "what": "Bus communicator for Prelude modules and other IDMEF agents.",
+  "upstream": "https://www.prelude-siem.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "prelude-manager",
+  "debian_guess": "prelude-manager",
+  "category": "",
+  "commands": [
+   "prelude-manager"
+  ],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "prewikka",
+  "what": "Graphical front-end analysis console for IDMEF.",
+  "upstream": "https://www.prelude-siem.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "prewikka",
+  "debian_guess": "prewikka",
+  "category": "",
+  "commands": [],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "proxychains",
+  "what": "Provides proxy support to any application.",
+  "upstream": "http://proxychains.sourceforge.net",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "proxychains",
+  "debian_guess": "proxychains4",
+  "category": "General",
+  "commands": [
+   "proxychains",
+   "proxyresolv"
+  ],
+  "current": false,
+  "last_release": "Fedora 28",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "proxychains-ng",
+  "what": "Redirect connections through proxy servers.",
+  "upstream": "https://github.com/rofl0r/proxychains-ng",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "proxychains-ng",
+  "debian_guess": "proxychains4",
+  "category": "General",
+  "commands": [
+   "proxychains",
+   "proxychains4",
+   "proxychains4-daemon"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "psad",
+  "what": "Port Scan Attack Detector (psad) watches for suspect traffic.",
+  "upstream": "https://www.cipherdyne.org/psad/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "psad",
+  "debian_guess": "psad",
+  "category": "Intrusion Detection",
+  "commands": [
+   "fwcheck_psad",
+   "nf2csv",
+   "psad"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pscan",
+  "what": "Limited problem scanner for C source files.",
+  "upstream": "http://deployingradius.com/pscan/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "pscan",
+  "debian_guess": "pscan",
+  "category": "Code Analysis",
+  "commands": [
+   "pscan"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pwgen",
+  "what": "Automatic password generation.",
+  "upstream": "http://sf.net/projects/pwgen",
+  "licence": "GPL-1.0-or-later",
+  "native_pkg": "pwgen",
+  "debian_guess": "pwgen",
+  "category": "Password Tools",
+  "commands": [
+   "pwgen"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "pyrit",
+  "what": "A GPGPU-driven WPA/WPA2-PSK key cracker.",
+  "upstream": "http://code.google.com/p/pyrit/",
+  "licence": "LicenseRef-Callaway-GPLv3+-with-exceptions",
+  "native_pkg": "pyrit",
+  "debian_guess": "pyrit",
+  "category": "Reconnaissance",
+  "commands": [
+   "pyrit"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "python3-scapy",
+  "what": "Interactive packet manipulation tool and network scanner.",
+  "upstream": "https://scapy.net/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "python3-scapy",
+  "debian_guess": "python3-scapy",
+  "category": "Reconnaissance",
+  "commands": [
+   "scapy",
+   "scapy3"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "raddump",
+  "what": "RADIUS packets interpreter.",
+  "upstream": "http://sourceforge.net/projects/raddump",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "raddump",
+  "debian_guess": "raddump",
+  "category": "Reconnaissance",
+  "commands": [
+   "raddump"
+  ],
+  "current": false,
+  "last_release": "Fedora 41",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ratproxy",
+  "what": "A passive web application security assessment tool.",
+  "upstream": "http://code.google.com/p/ratproxy/",
+  "licence": "Apache-2.0",
+  "native_pkg": "ratproxy",
+  "debian_guess": "ratproxy",
+  "category": "Web Application Testing",
+  "commands": [
+   "ratproxy",
+   "ratproxy-report"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "rats",
+  "what": "Rough Auditing Tool for Security.",
+  "upstream": "https://code.google.com/p/rough-auditing-tool-for-security/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "rats",
+  "debian_guess": "rats",
+  "category": "Code Analysis",
+  "commands": [
+   "rats"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "reaver",
+  "what": "Brute force attack against Wifi Protected Setup.",
+  "upstream": "https://github.com/t6x/reaver-wps-fork-t6x",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "reaver",
+  "debian_guess": "reaver",
+  "category": "",
+  "commands": [
+   "reaver",
+   "wash"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "rkhunter",
+  "what": "A host-based tool to scan for rootkits, backdoors and local exploits.",
+  "upstream": "http://rkhunter.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "rkhunter",
+  "debian_guess": "rkhunter",
+  "category": "Intrusion Detection",
+  "commands": [
+   "rkhunter"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "safecopy",
+  "what": "Safe copying of files and partitions.",
+  "upstream": "http://safecopy.sourceforge.net/",
+  "licence": "GPL-1.0-or-later",
+  "native_pkg": "safecopy",
+  "debian_guess": "safecopy",
+  "category": "Forensics",
+  "commands": [
+   "safecopy"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "samdump2",
+  "what": "Retrieves syskey and extracts hashes from Windows 2k/NT/XP/Vista SAM.",
+  "upstream": "http://sourceforge.net/projects/ophcrack/files/samdump2",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "samdump2",
+  "debian_guess": "samdump2",
+  "category": "Reconnaissance",
+  "commands": [
+   "samdump2"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "scalpel",
+  "what": "Fast file carver working on disk images.",
+  "upstream": "https://github.com/sleuthkit/scalpel",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "scalpel",
+  "debian_guess": "scalpel",
+  "category": "Forensics",
+  "commands": [
+   "libscalpel_test",
+   "scalpel"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "scamper",
+  "what": "A network measurement tool.",
+  "upstream": "http://www.caida.org/tools/measurement/scamper/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "scamper",
+  "debian_guess": "scamper",
+  "category": "Network Statistics",
+  "commands": [
+   "sc_ally",
+   "sc_analysis_dump",
+   "sc_attach",
+   "sc_ipiddump",
+   "sc_speedtrap",
+   "sc_tracediff",
+   "sc_warts2json",
+   "sc_warts2pcap",
+   "sc_warts2text",
+   "sc_wartscat",
+   "sc_wartsdump",
+   "sc_wartsfix",
+   "scamper"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "scanmem",
+  "what": "Memory scanner.",
+  "upstream": "https://github.com/scanmem/scanmem",
+  "licence": "GPL-3.0-or-later AND LGPL-3.0-or-later",
+  "native_pkg": "scanmem",
+  "debian_guess": "scanmem",
+  "category": "Forensics",
+  "commands": [
+   "scanmem"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "scap-security-guide",
+  "what": "Security guidance and baselines in SCAP formats.",
+  "upstream": "https://github.com/ComplianceAsCode/content/",
+  "licence": "BSD-3-Clause",
+  "native_pkg": "scap-security-guide",
+  "debian_guess": "ssg-base",
+  "category": "",
+  "commands": [],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "scapy",
+  "what": "Interactive packet manipulation tool and network scanner.",
+  "upstream": "http://www.secdev.org/projects/scapy/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "scapy",
+  "debian_guess": "python3-scapy",
+  "category": "Reconnaissance",
+  "commands": [
+   "UTscapy",
+   "scapy"
+  ],
+  "current": false,
+  "last_release": "Fedora 28",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "screen",
+  "what": "A screen manager that supports multiple logins on one terminal.",
+  "upstream": "http://www.gnu.org/software/screen",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "screen",
+  "debian_guess": "screen",
+  "category": "",
+  "commands": [
+   "screen"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "scrub",
+  "what": "Disk scrubbing program.",
+  "upstream": "https://github.com/chaos/scrub/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "scrub",
+  "debian_guess": "scrub",
+  "category": "Forensics",
+  "commands": [
+   "scrub"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sectool-gui",
+  "what": "GUI for sectool - security audit system and intrusion detection system.",
+  "upstream": "https://fedorahosted.org/sectool",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "sectool-gui",
+  "debian_guess": "",
+  "category": "Forensics",
+  "commands": [
+   "sectool-gui"
+  ],
+  "current": false,
+  "last_release": "Fedora 24",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "security-menus",
+  "what": "Menu Structure for the Fedora Security Lab.",
+  "upstream": "https://pagure.io/security-lab",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "security-menus",
+  "debian_guess": "",
+  "category": "",
+  "commands": [],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group + fedora-kiwi-descriptions"
+ },
+ {
+  "name": "setools-gui",
+  "what": "Policy analysis graphical tools for SELinux.",
+  "upstream": "https://github.com/SELinuxProject/setools/wiki",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "setools-gui",
+  "debian_guess": "setools-gui",
+  "category": "",
+  "commands": [
+   "apol"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "siege",
+  "what": "HTTP regression testing and benchmarking utility.",
+  "upstream": "http://www.joedog.org/JoeDog/Siege",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "siege",
+  "debian_guess": "siege",
+  "category": "Stress Testing",
+  "commands": [
+   "bombardment",
+   "siege",
+   "siege.config",
+   "siege2csv.pl"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sing",
+  "what": "Sends fully customized ICMP packets from command line.",
+  "upstream": "https://sourceforge.net/projects/sing/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "sing",
+  "debian_guess": "sing",
+  "category": "Reconnaissance",
+  "commands": [
+   "sing"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sipp",
+  "what": "SIP test tool / traffic generator.",
+  "upstream": "https://github.com/SIPp/sipp",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "sipp",
+  "debian_guess": "sip-tester",
+  "category": "VoIP",
+  "commands": [
+   "sipp"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sipsak",
+  "what": "SIP swiss army knife.",
+  "upstream": "https://github.com/nils-ohlmeier/sipsak",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "sipsak",
+  "debian_guess": "sipsak",
+  "category": "VoIP",
+  "commands": [
+   "sipsak"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "skipfish",
+  "what": "Web application security scanner.",
+  "upstream": "http://code.google.com/p/skipfish/",
+  "licence": "Apache-2.0 AND LicenseRef-Callaway-BSD AND LGPL-3.0-only",
+  "native_pkg": "skipfish",
+  "debian_guess": "skipfish",
+  "category": "Web Application Testing",
+  "commands": [
+   "sfscandiff",
+   "skipfish"
+  ],
+  "current": false,
+  "last_release": "Fedora 33",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sleuthkit",
+  "what": "The Sleuth Kit (TSK).",
+  "upstream": "https://www.sleuthkit.org",
+  "licence": "CPL-1.0 AND IPL-1.0 AND GPL-2.0-or-later",
+  "native_pkg": "sleuthkit",
+  "debian_guess": "sleuthkit",
+  "category": "",
+  "commands": [
+   "blkcalc",
+   "blkcat",
+   "blkls",
+   "blkstat",
+   "ffind",
+   "fiwalk",
+   "fls",
+   "fsstat",
+   "hfind",
+   "icat",
+   "ifind",
+   "ils",
+   "img_cat",
+   "img_stat",
+   "istat",
+   "jcat",
+   "jls",
+   "jpeg_extract",
+   "mactime",
+   "mmcat",
+   "mmls",
+   "mmstat",
+   "pstat",
+   "sigfind",
+   "sorter",
+   "srch_strings",
+   "tsk_comparedir",
+   "tsk_gettimes",
+   "tsk_imageinfo",
+   "tsk_loaddb",
+   "tsk_recover",
+   "usnjls"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "slowhttptest",
+  "what": "An Application Layer DoS attack simulator.",
+  "upstream": "https://github.com/shekyan/slowhttptest",
+  "licence": "Apache-2.0",
+  "native_pkg": "slowhttptest",
+  "debian_guess": "slowhttptest",
+  "category": "Reconnaissance",
+  "commands": [
+   "slowhttptest"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "snmpcheck",
+  "what": "An utility to get information via SNMP protocols.",
+  "upstream": "https://www.nothink.org/codes/snmpcheck/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "snmpcheck",
+  "debian_guess": "snmpcheck",
+  "category": "Reconnaissance",
+  "commands": [
+   "snmpcheck"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "socat",
+  "what": "Bidirectional data relay between two data channels ('netcat++').",
+  "upstream": "http://www.dest-unreach.org/socat/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "socat",
+  "debian_guess": "socat",
+  "category": "Reconnaissance",
+  "commands": [
+   "filan",
+   "procan",
+   "socat",
+   "socat-broker.sh",
+   "socat-chain.sh",
+   "socat-mux.sh",
+   "socat1"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sockperf",
+  "what": "Network benchmarking utility for testing latency and throughput.",
+  "upstream": "https://github.com/Mellanox/sockperf",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "sockperf",
+  "debian_guess": "sockperf",
+  "category": "Network Statistics",
+  "commands": [
+   "sockperf"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "splint",
+  "what": "An implementation of the lint program.",
+  "upstream": "http://www.splint.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "splint",
+  "debian_guess": "splint",
+  "category": "Code Analysis",
+  "commands": [
+   "splint"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sqlninja",
+  "what": "A tool for SQL server injection and takeover.",
+  "upstream": "http://sqlninja.sourceforge.net/index.html",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "sqlninja",
+  "debian_guess": "sqlninja",
+  "category": "Web Application Testing",
+  "commands": [
+   "sqlninja"
+  ],
+  "current": false,
+  "last_release": "Fedora 41",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "srm",
+  "what": "Secure file deletion.",
+  "upstream": "http://srm.sourceforge.net/",
+  "licence": "MIT",
+  "native_pkg": "srm",
+  "debian_guess": "secure-delete",
+  "category": "Forensics",
+  "commands": [
+   "fill_test",
+   "srm"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sshscan",
+  "what": "Scans networks for SSH servers and reports their versions.",
+  "upstream": "",
+  "licence": "unknown",
+  "native_pkg": "sshscan",
+  "debian_guess": "scanssh",
+  "category": "Reconnaissance",
+  "commands": [],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "ssldump",
+  "what": "SSL/TLS network protocol analyzer.",
+  "upstream": "https://github.com/adulau/ssldump",
+  "licence": "BSD-4-Clause AND BSD-2-Clause",
+  "native_pkg": "ssldump",
+  "debian_guess": "ssldump",
+  "category": "Reconnaissance",
+  "commands": [
+   "ssldump"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sslscan",
+  "what": "Security assessment tool for SSL/TLS.",
+  "upstream": "https://github.com/rbsec/sslscan/",
+  "licence": "LicenseRef-Callaway-GPLv3+-with-exceptions",
+  "native_pkg": "sslscan",
+  "debian_guess": "sslscan",
+  "category": "Reconnaissance",
+  "commands": [
+   "sslscan"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sslsplit",
+  "what": "Transparent and scalable SSL/TLS interception.",
+  "upstream": "http://www.roe.ch/SSLsplit",
+  "licence": "BSD-2-Clause",
+  "native_pkg": "sslsplit",
+  "debian_guess": "sslsplit",
+  "category": "Reconnaissance",
+  "commands": [
+   "sslsplit"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sslstrip",
+  "what": "Tool that provides a demonstration of HTTPS stripping attacks.",
+  "upstream": "http://www.thoughtcrime.org/software/sslstrip/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "sslstrip",
+  "debian_guess": "sslstrip",
+  "category": "General",
+  "commands": [
+   "sslstrip"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "subnetcalc",
+  "what": "IPv4/IPv6 Subnet Calculator.",
+  "upstream": "https://www.nntb.no/~dreibh/subnetcalc/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "subnetcalc",
+  "debian_guess": "subnetcalc",
+  "category": "Reconnaissance",
+  "commands": [
+   "subnetcalc"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sucrack",
+  "what": "A su cracker.",
+  "upstream": "http://www.leidecker.info/projects/sucrack.shtml",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "sucrack",
+  "debian_guess": "sucrack",
+  "category": "Password Tools",
+  "commands": [
+   "sucrack"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "swaks",
+  "what": "Command-line SMTP transaction tester.",
+  "upstream": "http://www.jetmore.org/john/code/swaks",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "swaks",
+  "debian_guess": "swaks",
+  "category": "Reconnaissance",
+  "commands": [
+   "swaks"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "sysstat",
+  "what": "Collection of performance monitoring tools for Linux.",
+  "upstream": "https://sysstat.github.io",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "sysstat",
+  "debian_guess": "sysstat",
+  "category": "System Statistics",
+  "commands": [
+   "cifsiostat",
+   "iostat",
+   "mpstat",
+   "pidstat",
+   "sadf",
+   "sar",
+   "tapestat"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpcopy",
+  "what": "Online request replication tool.",
+  "upstream": "https://github.com/wangbin579/tcpcopy",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "tcpcopy",
+  "debian_guess": "tcpcopy",
+  "category": "Reconnaissance",
+  "commands": [
+   "intercept",
+   "tcpcopy"
+  ],
+  "current": false,
+  "last_release": "Fedora 28",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpcrypt",
+  "what": "Opportunistically encrypt TCP connections.",
+  "upstream": "http://tcpcrypt.org/",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "tcpcrypt",
+  "debian_guess": "tcpcrypt",
+  "category": "",
+  "commands": [
+   "tcnetstat",
+   "tcpcryptd",
+   "tcpcryptd-firewall",
+   "tcs"
+  ],
+  "current": false,
+  "last_release": "Fedora 36",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpdump",
+  "what": "A network traffic monitoring tool.",
+  "upstream": "http://www.tcpdump.org",
+  "licence": "BSD-2-Clause AND BSD-3-Clause AND BSD-4-Clause AND BSD-4-Clause-UC AND ISC AND NTP",
+  "native_pkg": "tcpdump",
+  "debian_guess": "tcpdump",
+  "category": "Reconnaissance",
+  "commands": [
+   "tcpdump",
+   "tcpslice"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpflow",
+  "what": "Network traffic recorder.",
+  "upstream": "https://github.com/simsong/tcpflow",
+  "licence": "GPL-1.0-or-later",
+  "native_pkg": "tcpflow",
+  "debian_guess": "tcpflow",
+  "category": "Reconnaissance",
+  "commands": [
+   "tcpflow"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpick",
+  "what": "TCP stream sniffer, tracker and capturer.",
+  "upstream": "http://tcpick.sourceforge.net/",
+  "licence": "GPL-2.0-or-later AND BSD-3-Clause AND LGPL-2.1-or-later",
+  "native_pkg": "tcpick",
+  "debian_guess": "tcpick",
+  "category": "Reconnaissance",
+  "commands": [
+   "tcpick"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpjunk",
+  "what": "TCP protocols testing tool.",
+  "upstream": "http://code.google.com/p/tcpjunk/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "tcpjunk",
+  "debian_guess": "tcpjunk",
+  "category": "Reconnaissance",
+  "commands": [
+   "tcpjunk"
+  ],
+  "current": false,
+  "last_release": "Fedora 37",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpreen",
+  "what": "A TCP/IP re-engineering and monitoring program.",
+  "upstream": "http://www.remlab.net/tcpreen/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "tcpreen",
+  "debian_guess": "tcpreen",
+  "category": "Reconnaissance",
+  "commands": [
+   "tcpreen"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpreplay",
+  "what": "Replay captured network traffic.",
+  "upstream": "http://tcpreplay.appneta.com/",
+  "licence": "GPL-3.0-only",
+  "native_pkg": "tcpreplay",
+  "debian_guess": "tcpreplay",
+  "category": "Reconnaissance",
+  "commands": [
+   "tcpbridge",
+   "tcpcapinfo",
+   "tcpliveplay",
+   "tcpprep",
+   "tcpreplay",
+   "tcpreplay-edit",
+   "tcprewrite"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcptrack",
+  "what": "Displays information about tcp connections on a network interface.",
+  "upstream": "https://github.com/bchretien/tcptrack",
+  "licence": "LicenseRef-Callaway-LGPLv2+",
+  "native_pkg": "tcptrack",
+  "debian_guess": "tcptrack",
+  "category": "Network Statistics",
+  "commands": [
+   "tcptrack"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tcpxtract",
+  "what": "Tool for extracting files from network traffic.",
+  "upstream": "http://tcpxtract.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "tcpxtract",
+  "debian_guess": "tcpxtract",
+  "category": "Reconnaissance",
+  "commands": [
+   "tcpxtract"
+  ],
+  "current": false,
+  "last_release": "Fedora 40",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "telnet",
+  "what": "The client program for the Telnet remote login protocol.",
+  "upstream": "http://web.archive.org/web/20070819111735/www.hcs.harvard.edu/~dholland/computers/old-netkit.html",
+  "licence": "BSD-3-Clause AND BSD-4-Clause AND BSD-4-Clause-UC",
+  "native_pkg": "telnet",
+  "debian_guess": "telnet",
+  "category": "General",
+  "commands": [
+   "telnet"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "testdisk",
+  "what": "Tool to check and undelete partition, PhotoRec recovers lost files.",
+  "upstream": "https://www.cgsecurity.org/wiki/TestDisk",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "testdisk",
+  "debian_guess": "testdisk",
+  "category": "Forensics",
+  "commands": [
+   "fidentify",
+   "photorec",
+   "testdisk"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "thc-ipv6",
+  "what": "Toolkit for attacking the IPv6 protocol suite.",
+  "upstream": "https://github.com/vanhauser-thc/thc-ipv6",
+  "licence": "LicenseRef-Callaway-AGPLv3-with-exceptions",
+  "native_pkg": "thc-ipv6",
+  "debian_guess": "thc-ipv6",
+  "category": "",
+  "commands": [
+   "6to4test.sh",
+   "address6",
+   "alive2map.sh",
+   "alive6",
+   "axfr-reverse.sh",
+   "axfr.sh",
+   "connect6",
+   "connsplit6",
+   "connsplit6.sh",
+   "covert_send6",
+   "covert_send6d",
+   "create_network_map.sh",
+   "denial6",
+   "detect-new-ip6",
+   "detect_sniffer6",
+   "dnsdict6",
+   "dnsrevenum6",
+   "dnsrevenum6.sh",
+   "dnssecwalk",
+   "dnssecwalk.sh",
+   "dos-new-ip6",
+   "dos_mld6.sh",
+   "dump_dhcp6",
+   "dump_router6",
+   "exploit6",
+   "extract_hosts6.sh",
+   "extract_networks6.sh",
+   "fake_advertise6",
+   "fake_dhcps6",
+   "fake_dns6d",
+   "fake_dnsupdate6",
+   "fake_mipv6",
+   "fake_mld26",
+   "fake_mld6",
+   "fake_mldrouter6",
+   "fake_pim6",
+   "fake_router26",
+   "fake_router6",
+   "fake_solicitate6",
+   "firewall6",
+   "flood_advertise6",
+   "flood_dhcpc6",
+   "flood_mld26",
+   "flood_mld6",
+   "flood_mldrouter6",
+   "flood_redir6",
+   "flood_router26",
+   "flood_router6",
+   "flood_rs6",
+   "flood_solicitate6",
+   "flood_unreach6",
+   "four2six",
+   "fragmentation6",
+   "fragrouter6",
+   "fragrouter6.sh",
+   "fuzz_dhcpc6",
+   "fuzz_dhcps6",
+   "fuzz_ip6",
+   "grep6.pl",
+   "implementation6",
+   "implementation6d",
+   "inject_alive6",
+   "inverse_lookup6",
+   "kill_router6",
+   "local_discovery6.sh",
+   "ndpexhaust26",
+   "ndpexhaust6",
+   "node_query6",
+   "parasite6",
+   "passive_discovery6",
+   "randicmp6",
+   "redir6",
+   "redirsniff6",
+   "rsmurf6",
+   "sendpees6",
+   "sendpeesmp6",
+   "six2four.sh",
+   "smurf6",
+   "thc-ipv6-setup.sh",
+   "thcping6",
+   "thcsyn6",
+   "toobig6",
+   "toobigsniff6",
+   "trace6",
+   "trace62list.sh"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tlssled",
+  "what": "An evaluation tool for SSL/TLS (HTTPS) web server implementations.",
+  "upstream": "http://www.taddong.com/en/lab.html",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "tlssled",
+  "debian_guess": "tlssled",
+  "category": "Reconnaissance",
+  "commands": [
+   "tlssled"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "trafshow",
+  "what": "A tool for real-time network traffic visualization.",
+  "upstream": "http://hubbitus.net.ru/trafshow/",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "trafshow",
+  "debian_guess": "trafshow",
+  "category": "Network Statistics",
+  "commands": [
+   "trafshow"
+  ],
+  "current": false,
+  "last_release": "Fedora 37",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "tripwire",
+  "what": "IDS (Intrusion Detection System).",
+  "upstream": "https://github.com/Tripwire/tripwire-open-source/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "tripwire",
+  "debian_guess": "tripwire",
+  "category": "Intrusion Detection",
+  "commands": [
+   "siggen",
+   "tripwire",
+   "tripwire-setup-keyfiles",
+   "twadmin",
+   "twprint"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "unhide",
+  "what": "Tool to find hidden processes and TCP/UDP ports from rootkits.",
+  "upstream": "http://www.unhide-forensics.info/",
+  "licence": "GPL-3.0-or-later AND MIT",
+  "native_pkg": "unhide",
+  "debian_guess": "unhide",
+  "category": "Forensics",
+  "commands": [
+   "unhide",
+   "unhide-tcp",
+   "unhide_rb"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "unicornscan",
+  "what": "Scalable, accurate, flexible and efficient network probing.",
+  "upstream": "http://www.unicornscan.org/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "unicornscan",
+  "debian_guess": "unicornscan",
+  "category": "Reconnaissance",
+  "commands": [
+   "fantaip",
+   "unibrow",
+   "unicfgtst",
+   "unicornscan",
+   "us"
+  ],
+  "current": false,
+  "last_release": "Fedora 40",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "uperf",
+  "what": "Network performance tool with modelling and replay support.",
+  "upstream": "http://www.uperf.org/",
+  "licence": "GPL-3.0-only",
+  "native_pkg": "uperf",
+  "debian_guess": "uperf",
+  "category": "Network Statistics",
+  "commands": [
+   "uperf"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "usbsniff",
+  "what": "USB traffic capture and replay tools.",
+  "upstream": "https://github.com/vdudouyt/usbsniff",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "usbsniff",
+  "debian_guess": "usbsniff",
+  "category": "",
+  "commands": [
+   "usb_capture",
+   "usb_detach",
+   "usb_replay",
+   "usb_reset"
+  ],
+  "current": false,
+  "last_release": "Fedora 45",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "vim-enhanced",
+  "what": "A version of the VIM editor which includes recent enhancements.",
+  "upstream": "https://www.vim.org/",
+  "licence": "Vim AND LGPL-2.1-or-later AND MIT AND GPL-1.0-only AND (GPL-2.0-only OR Vim) AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND GPL-2.0-or-later AND GPL-3.0-or-later AND OPUBL-1.0 AND Apache-2.0 WITH Swift-exception",
+  "native_pkg": "vim-enhanced",
+  "debian_guess": "vim",
+  "category": "",
+  "commands": [
+   "rvim",
+   "vim",
+   "vimdiff",
+   "vimtutor"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "vnstat",
+  "what": "Console-based network traffic monitor.",
+  "upstream": "http://humdi.net/vnstat/",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "vnstat",
+  "debian_guess": "vnstat",
+  "category": "Network Statistics",
+  "commands": [
+   "vnstat",
+   "vnstatd"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wavemon",
+  "what": "Ncurses-based monitoring application for wireless network devices.",
+  "upstream": "https://github.com/uoaerg/wavemon",
+  "licence": "GPL-3.0-or-later AND ISC",
+  "native_pkg": "wavemon",
+  "debian_guess": "wavemon",
+  "category": "Wireless",
+  "commands": [
+   "wavemon"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wbox",
+  "what": "HTTP testing tool and configuration-less HTTP server.",
+  "upstream": "http://www.hping.org/wbox/",
+  "licence": "LicenseRef-Callaway-BSD",
+  "native_pkg": "wbox",
+  "debian_guess": "wbox",
+  "category": "Reconnaissance",
+  "commands": [
+   "wbox"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "weplab",
+  "what": "Analyzing WEP encryption security on wireless networks.",
+  "upstream": "http://weplab.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "weplab",
+  "debian_guess": "weplab",
+  "category": "Wireless",
+  "commands": [
+   "weplab"
+  ],
+  "current": false,
+  "last_release": "Fedora 32",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wget",
+  "what": "A utility for retrieving files using the HTTP or FTP protocols.",
+  "upstream": "http://www.gnu.org/software/wget/",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "wget",
+  "debian_guess": "wget",
+  "category": "General",
+  "commands": [
+   "wget"
+  ],
+  "current": false,
+  "last_release": "Fedora 39",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wget2-wget",
+  "what": "Wget2 shim to provide wget.",
+  "upstream": "https://gitlab.com/gnuwget/wget2",
+  "licence": "GPL-3.0-or-later AND LGPL-3.0-or-later AND GFDL-1.3-or-later",
+  "native_pkg": "wget2-wget",
+  "debian_guess": "wget",
+  "category": "General",
+  "commands": [
+   "wget"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "whois",
+  "what": "Improved WHOIS client.",
+  "upstream": "https://www.linux.it/~md/software/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "whois",
+  "debian_guess": "whois",
+  "category": "Reconnaissance",
+  "commands": [
+   "whois",
+   "whois.md"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wipe",
+  "what": "Secure file erasing tool.",
+  "upstream": "http://abaababa.ouvaton.org/wipe/",
+  "licence": "GPL-1.0-or-later",
+  "native_pkg": "wipe",
+  "debian_guess": "wipe",
+  "category": "Forensics",
+  "commands": [
+   "wipe"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wireshark",
+  "what": "Network traffic analyzer.",
+  "upstream": "https://www.wireshark.org/",
+  "licence": "BSD-1-Clause AND BSD-2-Clause AND BSD-3-Clause AND MIT AND GPL-2.0-or-later AND LGPL-2.0-or-later AND Zlib AND ISC AND (BSD-3-Clause OR GPL-2.0-only) AND (GPL-2.0-or-later AND Zlib)",
+  "native_pkg": "wireshark",
+  "debian_guess": "wireshark",
+  "category": "Reconnaissance",
+  "commands": [
+   "wireshark"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wireshark-cli",
+  "what": "Network traffic analyzer.",
+  "upstream": "https://www.wireshark.org/",
+  "licence": "BSD-1-Clause AND BSD-2-Clause AND BSD-3-Clause AND MIT AND GPL-2.0-or-later AND LGPL-2.0-or-later AND Zlib AND ISC AND (BSD-3-Clause OR GPL-2.0-only) AND (GPL-2.0-or-later AND Zlib)",
+  "native_pkg": "wireshark-cli",
+  "debian_guess": "tshark",
+  "category": "",
+  "commands": [
+   "capinfos",
+   "captype",
+   "dftest",
+   "dumpcap",
+   "editcap",
+   "mergecap",
+   "mmdbresolve",
+   "randpkt",
+   "rawshark",
+   "reordercap",
+   "sdjournal",
+   "sharkd",
+   "text2pcap",
+   "tshark"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wireshark-gnome",
+  "what": "Gnome desktop integration for wireshark.",
+  "upstream": "http://www.wireshark.org/",
+  "licence": "GPL-1.0-or-later",
+  "native_pkg": "wireshark-gnome",
+  "debian_guess": "wireshark",
+  "category": "Reconnaissance",
+  "commands": [
+   "wireshark"
+  ],
+  "current": false,
+  "last_release": "Fedora 20",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "wireshark-gtk",
+  "what": "GTK graphical interface for the Wireshark network traffic analyzer.",
+  "upstream": "https://www.wireshark.org/",
+  "licence": "unknown",
+  "native_pkg": "wireshark-gtk",
+  "debian_guess": "wireshark",
+  "category": "Reconnaissance",
+  "commands": [],
+  "current": false,
+  "last_release": "Fedora 28",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "xmount",
+  "what": "A on-the-fly convert for multiple hard disk image types.",
+  "upstream": "https://www.sits.lu/xmount",
+  "licence": "GPL-3.0-or-later",
+  "native_pkg": "xmount",
+  "debian_guess": "xmount",
+  "category": "Forensics",
+  "commands": [
+   "xmount"
+  ],
+  "current": false,
+  "last_release": "Fedora 28",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "xprobe2",
+  "what": "Xprobe2 is an active operating system fingerprinting tool.",
+  "upstream": "http://www.sys-security.com/index.php?page=xprobe",
+  "licence": "GPL-2.0-only",
+  "native_pkg": "xprobe2",
+  "debian_guess": "xprobe",
+  "category": "Reconnaissance",
+  "commands": [
+   "xprobe2"
+  ],
+  "current": false,
+  "last_release": "Fedora 23",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "yersinia",
+  "what": "Network protocols tester and attacker.",
+  "upstream": "http://www.yersinia.net/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "yersinia",
+  "debian_guess": "yersinia",
+  "category": "Reconnaissance",
+  "commands": [
+   "yersinia"
+  ],
+  "current": false,
+  "last_release": "Fedora 42",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "yum-utils",
+  "what": "Utilities based around the yum package manager.",
+  "upstream": "http://yum.baseurl.org/download/yum-utils/",
+  "licence": "GPL-2.0-or-later",
+  "native_pkg": "yum-utils",
+  "debian_guess": "",
+  "category": "",
+  "commands": [
+   "debuginfo-install",
+   "find-repos-of-install",
+   "needs-restarting",
+   "package-cleanup",
+   "repo-graph",
+   "repo-rss",
+   "repoclosure",
+   "repodiff",
+   "repomanage",
+   "repoquery",
+   "reposync",
+   "repotrack",
+   "show-changed-rco",
+   "show-installed",
+   "verifytree",
+   "yum-builddep",
+   "yum-complete-transaction",
+   "yum-config-manager",
+   "yum-debug-dump",
+   "yum-debug-restore",
+   "yum-groups-manager",
+   "yumdb",
+   "yumdownloader"
+  ],
+  "current": false,
+  "last_release": "Fedora 21",
+  "source": "security-lab group (fedora-comps)"
+ },
+ {
+  "name": "zmap",
+  "what": "Network scanner for Internet-wide network studies.",
+  "upstream": "https://zmap.io",
+  "licence": "Apache-2.0",
+  "native_pkg": "zmap",
+  "debian_guess": "zmap",
+  "category": "Reconnaissance",
+  "commands": [
+   "zblocklist",
+   "ziterate",
+   "zmap",
+   "ztee"
+  ],
+  "current": true,
+  "last_release": "Fedora 46",
+  "source": "security-lab group (fedora-comps)"
+ }
+]

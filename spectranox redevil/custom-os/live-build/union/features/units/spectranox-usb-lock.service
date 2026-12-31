@@ -1,0 +1,13 @@
+[Unit]
+Description=Spectranox USB protection while the screen is locked
+After=display-manager.service
+
+[Service]
+Type=simple
+ExecCondition=/usr/local/bin/spectranox-privacy is usb-lock
+ExecStart=/usr/local/bin/spectranox-usb-lock serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

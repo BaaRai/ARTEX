@@ -288,4 +288,13 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 [[ "$bad" -eq 0 ]] || exit 1
 
+# The tool collections: the engine spectranox-arsenal, its tool list, and the commands of
+# live-build/union/features. A step of its own (apply-union-tools.sh), run from here so that it is
+# in every image and signed with the rest.
+if [[ -f "$LB_DIR/scripts/apply-union-tools.sh" ]]; then
+  SPECTRANOX_LLM_DIR="$LLM_DIR" SPECTRANOX_UNION_DIR="$LB_DIR/union" \
+    bash <(sed 's/\r$//' "$LB_DIR/scripts/apply-union-tools.sh") "${ROOT:-/}" \
+    || { echo "  [control] ERROR: the tool collections could not be installed" >&2; exit 1; }
+fi
+
 echo "  [control] installed (${#INSTALLED[@]} files, ${shims} scope shims)"

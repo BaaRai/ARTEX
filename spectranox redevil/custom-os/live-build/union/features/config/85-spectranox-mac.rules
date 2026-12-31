@@ -1,0 +1,3 @@
+# A made-up address for every network card before it is used, when the person chose it (spectranox-mac).
+# By number, not by name: the card may just be getting its final name.
+ACTION=="add", SUBSYSTEM=="net", TEST=="device", RUN+="/usr/local/bin/spectranox-mac apply --index $attr{ifindex}"

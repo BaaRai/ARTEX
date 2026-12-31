@@ -1,0 +1,123 @@
+zeek-8.0	ok	20s	382MB	binary	done: fetched: start it with zeek, zeek-cut
+security-onion-zeek-policy-scripts	ok	17s	79MB	git	done: fetched: start it with zeek-securityonion
+zeek-package--bzar	ok	9s	1MB	git	done: fetched: start it with zeek-bzar
+zeek-package--hassh	ok	9s	4MB	git	done: fetched: start it with zeek-hassh
+zeek-package--icsnpp-bacnet	ok	22s	10MB	git	done: fetched: start it with zeek-icsnpp-bacnet
+zeek-package--icsnpp-bsap	ok	21s	6MB	git	done: fetched: start it with zeek-icsnpp-bsap
+zeek-package--icsnpp-dnp3	ok	9s	1MB	git	done: fetched: start it with zeek-icsnpp-dnp3
+zeek-package--icsnpp-enip	ok	20s	3MB	git	done: fetched: start it with zeek-icsnpp-enip
+zeek-package--icsnpp-ethercat	ok	19s	25MB	git	done: fetched: start it with zeek-icsnpp-ethercat
+zeek-package--icsnpp-modbus	ok	9s	1MB	git	done: fetched: start it with zeek-icsnpp-modbus
+zeek-package--icsnpp-opcua-binary	ok	41s	10MB	git	done: fetched: start it with zeek-icsnpp-opcua-binary
+zeek-package--icsnpp-s7comm	ok	22s	3MB	git	done: fetched: start it with zeek-icsnpp-s7comm
+zeek-package--ja3	ok	9s	1MB	git	done: fetched: start it with zeek-ja3
+zeek-package--ja4	ok	28s	26MB	git	done: fetched: start it with zeek-ja4
+zeek-package--oui-logging	ok	9s	2MB	git	done: fetched: start it with zeek-oui-logging
+zeek-package--zeek-plugin-profinet	ok	20s	2MB	git	done: fetched: start it with zeek-profinet
+zeek-package--zeek-plugin-tds	ok	27s	2MB	git	done: fetched: start it with zeek-tds
+zeek-package--zeek-spicy-ipsec	ok	84s	40MB	git	done: fetched: start it with zeek-ipsec
+zeek-package--zeek-spicy-openvpn	ok	51s	26MB	git	done: fetched: start it with zeek-openvpn
+zeek-package--zeek-spicy-stun	ok	32s	23MB	git	done: fetched: start it with zeek-stun
+zeek-package--zeek-spicy-wireguard	ok	29s	12MB	git	done: fetched: start it with zeek-wireguard
+zeek-script--cve-2020-0601	ok	18s	78MB	git	done: fetched: start it with zeek-cve-2020-0601
+1768.py	ok	11s	1MB	git	done: fetched: start it with 1768.py
+aidebug	ok	30s	172MB	pip	done: fetched: start it with aidebug
+alpm-db	ok	64s	16MB	git	done: fetched: start it with alpm-db-desc, alpm-db-files
+alpm-mtree	ok	61s	14MB	git	done: fetched: start it with alpm-mtree
+alpm-repo-db	ok	63s	16MB	git	done: fetched: start it with alpm-repo-desc, alpm-repo-files
+alpm-srcinfo	ok	72s	15MB	git	done: fetched: start it with alpm-srcinfo
+anomy	ok	8s	1MB	script	done: fetched: start it with anomy
+apparmor-extra-profiles	ok	10s	1MB	git	done: fetched
+att-ck-navigator	ok	15s	93MB	git	done: fetched: start it with attack-navigator
+backbox-anonymous	ok	2s	1MB	binary	done: fetched: start it with anonymous
+base64dump.py	ok	0s	1MB	script	done: fetched: start it with base64dump.py
+binee--binary-emulation-environment	ok	25s	7MB	git	done: fetched: start it with binee
+bitwarden-cli	ok	6s	147MB	binary	done: fetched: start it with bw
+box-js	ok	6s	57MB	npm	done: fetched: start it with box-export, box-js
+capa	ok	5s	46MB	binary	done: fetched: start it with capa
+chepy	ok	39s	158MB	pip	done: fetched: start it with chepy
+cilantro	ok	6s	83MB	binary	done: fetched: start it with cilantro
+cobalt-strike-configuration-extractor--csce--and-parser	ok	2s	15MB	pip	done: fetched: start it with csce, list-cs-settings
+cs-analyze-processdump.py	ok	0s	1MB	script	done: fetched: start it with cs-analyze-processdump.py
+cs-extract-key.py	ok	14s	33MB	git	done: fetched: start it with cs-extract-key.py
+cut-bytes.py	ok	0s	1MB	script	done: fetched: start it with cut-bytes.py
+debloat	ok	3s	18MB	pip	done: fetched: start it with debloat, debloat-gui
+decompyle++	ok	58s	1MB	git	done: fetched: start it with pycdas, pycdc
+disitool.py	ok	0s	1MB	script	done: fetched: start it with disitool.py
+dllcharacteristics.py	ok	0s	1MB	script	done: fetched: start it with dllcharacteristics.py
+dnsresolver.py	ok	0s	1MB	script	done: fetched: start it with dnsresolver.py
+dotnetfile	ok	3s	16MB	pip	done: fetched: start it with dotnetfile_disassemble, dotnetfile_dump, dotnetfile_dump.py
+elastalert-2	ok	71s	583MB	pip	done: fetched: start it with elastalert, elastalert-create-index, elastalert-test-rule
+etl-parser	ok	33s	227MB	git	done: fetched: start it with etl2pcap, etl2xml
+evtx--pyevtx-rs	ok	2s	19MB	pip	done: fetched
+ex-pe-xor.py	ok	0s	1MB	script	done: fetched: start it with ex-pe-xor.py
+fakedns	ok	0s	1MB	script	done: fetched: start it with fakedns.py
+file-magic.py	ok	12s	1MB	git	done: fetched: start it with file-magic.py
+format-bytes.py	ok	11s	1MB	git	done: fetched: start it with format-bytes.py
+ghidrassistmcp	ok	12s	12MB	git	done: fetched: start it with ghidrassistmcp-enable
+gopass	ok	48s	606MB	go	done: fetched: start it with gopass
+guided-analysis-playbooks	ok	39s	1112MB	git	done: fetched
+hfsutils	ok	17s	4MB	git	done: fetched: start it with hattrib, hcd, hcopy, hdel, hdir, hformat, hfsck, hls, hmkdir, hmount, hpwd, hrename, hrmdir, humount, hvol
+ilspy	ok	1s	11MB	binary	done: fetched: start it with ilspycmd
+ioc-parser	ok	32s	63MB	git	done: fetched: start it with iocp
+javascript-deobfuscator	ok	2s	6MB	npm	done: fetched: start it with js-deobfuscator
+js-beautifier	ok	2s	16MB	pip	done: fetched: start it with editorconfig, js-beautify
+jstillery	ok	16s	40MB	git	done: fetched: start it with jstillery
+magika	ok	11s	206MB	pip	done: fetched: start it with magika
+malwoverview	ok	10s	45MB	pip	done: fetched: start it with malwoverview
+mermaid-viewer	ok	10s	4MB	git	done: fetched: start it with mermaid-view
+monitor-network	ok	0s	1MB	script	done: fetched: start it with monitor-network
+msoffcrypto-crack.py	ok	0s	1MB	script	done: fetched: start it with msoffcrypto-crack.py
+myip	ok	0s	1MB	script	done: fetched: start it with myip
+myjson-transform.py	ok	0s	1MB	script	done: fetched: start it with myjson-transform.py
+nmbscan	ok	11s	1MB	git	done: fetched: start it with nmbscan
+numbers-to-string.py	ok	0s	1MB	script	done: fetched: start it with numbers-to-string.py
+observable-analyzer--elasticsearch	ok	20s	99MB	git	done: fetched: start it with analyze-elasticsearch
+observable-analyzer--greynoise	ok	20s	99MB	git	done: fetched: start it with analyze-greynoise
+observable-analyzer--malwarebazaar	ok	21s	99MB	git	done: fetched: start it with analyze-malwarebazaar
+observable-analyzer--spamhaus	ok	23s	98MB	git	done: fetched: start it with analyze-spamhaus
+observable-analyzer--team-cymru-malware-hash-registry	ok	25s	100MB	git	done: fetched: start it with analyze-malwarehashregistry
+observable-analyzer--urlhaus	ok	22s	99MB	git	done: fetched: start it with analyze-urlhaus
+observable-analyzer--virustotal	ok	22s	99MB	git	done: fetched: start it with analyze-virustotal
+oledump.py	ok	0s	1MB	script	done: fetched: start it with oledump.py
+opencanary--intrusion-detection-honeypot	ok	30s	125MB	git	done: fetched: start it with opencanaryd
+origamindee	ok	2s	3MB	gem	done: fetched: start it with pdfcop, pdfdecompress, pdfdecrypt, pdfextract
+pcode2code	ok	6s	39MB	pip	done: fetched: start it with pcode2code
+pdfid.py	ok	2s	1MB	script	done: fetched: start it with pdfid.py
+pdnstool	ok	2s	1MB	gem	done: fetched: start it with pdnstool
+pecheck.py	ok	0s	1MB	script	done: fetched: start it with pecheck.py
+peepdf-3	ok	33s	184MB	pip	done: fetched: start it with peepdf
+pgadmin	ok	69s	634MB	binary	done: fetched: start it with pgadmin4, pgadmin4-cli
+portex	ok	10s	10MB	binary	done: fetched: start it with portex
+qiling	ok	29s	378MB	git	done: fetched: start it with qltool
+r2mcp	ok	12s	8MB	git	done: fetched: start it with r2mcp, r2mcp-svc
+rats	ok	13s	7MB	git	done: fetched: start it with rats
+redress	ok	1s	10MB	binary	done: fetched: start it with redress
+remnux-mcp-server	ok	6s	48MB	npm	done: fetched: start it with remnux-mcp-server
+restrict-egress	ok	1s	1MB	script	done: fetched: start it with restrict-egress
+salt	ok	10s	236MB	binary	done: fetched: start it with salt, salt-call, salt-key, salt-master, salt-minion
+security-onion-mcp-server	ok	19s	61MB	git	done: fetched: start it with security-onion-mcp-server
+security-onion-suricata-filter-and-extraction-rules	ok	17s	78MB	git	done: fetched
+sets.py	ok	0s	1MB	script	done: fetched: start it with sets.py
+sigmahq-rule-packages	ok	1s	7MB	binary	done: fetched: start it with sigmahq-rule-packages
+signsrch	ok	4s	4MB	binary	done: fetched: start it with signsrch
+speakeasy	ok	8s	87MB	pip	done: fetched: start it with speakeasy
+stpyv8	ok	4s	112MB	pip	done: fetched
+strelka	ok	42s	217MB	git	done: fetched: start it with strelka-fileshot, strelka-filestream, strelka-frontend, strelka-manager, strelka-oneshot
+telegraf	ok	9s	333MB	binary	done: fetched: start it with telegraf
+translate.py	ok	21s	1MB	script	done: fetched: start it with translate.py
+uncompyle6	ok	4s	21MB	pip	done: fetched: start it with uncompyle6
+unxor	ok	21s	1MB	script	done: fetched: start it with unxor.py
+visual-studio-code	ok	38s	965MB	binary	done: fetched: start it with code
+volatility-framework	ok	25s	241MB	pip	done: fetched: start it with vol3, volshell3
+x64dbg-automate-mcp--opencode-skills	ok	92s	666MB	git	done: fetched: start it with x64dbg-automate-mcp
+xlmmacrodeobfuscator	ok	7s	46MB	pip	done: fetched: start it with xlmdeobfuscator
+xor-kpa.py	ok	21s	1MB	script	done: fetched: start it with xor-kpa.py
+xorsearch	ok	22s	3MB	binary	done: fetched: start it with xorsearch
+xorstrings	ok	2s	1MB	binary	done: fetched: start it with xorstrings
+yara-forge-rules	ok	2s	8MB	binary	done: fetched: start it with yara-forge
+yara-x	ok	2s	28MB	binary	done: fetched: start it with yr
+arch-wiki-lite	ok	14s	22MB	git	done: fetched: start it with wiki-search
+osquery--osquery-manager	FAIL	7s	0MB	binary	NOT DONE: That did not work because of a problem on this computer. Try again.
+pyinstaller-extractor	ok	21s	1MB	script	done: fetched: start it with pyinstxtractor.py
+#END

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lock Screen
+Comment=Lock the screen, and make sure it is really locked
+Exec=spectranox-lock
+Icon=system-lock-screen
+Terminal=false
+Categories=System;X-Spectranox;

@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""A browser that goes AROUND the cover, only for signing in to a Wi-Fi network (hotel, cafe, airport).
+
+The rest of the computer stays covered. The browser gets a small network of its own that leads straight
+to the real network card, a name look-up server given by that network, an empty profile and no view of
+your files. Everything it kept is gone when it is closed. Everything in its window is red.
+"""
+import argparse
+import fcntl
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+SPACE = "sx-open"                    # the browser's own network
+OUTER, INNER = "sxopen0", "sxopen1"  # the two ends of the cable between it and the computer
+NET, HOST_IP, OPEN_IP = "10.200.77.0/30", "10.200.77.1", "10.200.77.2"
+TABLE = "7077"
+VPN = re.compile(r"^(tun|wg|tap|ppp|.*vpn)")
+FORWARD = "/proc/sys/net/ipv4/ip_forward"
+
+USER_JS = """
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.startup.homepage", "file:///home/sx-open/start.html");
+user_pref("browser.startup.page", 1);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("toolkit.telemetry.unified", false);
+user_pref("app.normandy.enabled", false);
+user_pref("app.update.enabled", false);
+user_pref("extensions.update.enabled", false);
+user_pref("browser.safebrowsing.malware.enabled", false);
+user_pref("browser.safebrowsing.phishing.enabled", false);
+user_pref("browser.search.suggest.enabled", false);
+user_pref("browser.urlbar.suggest.searches", false);
+user_pref("browser.newtabpage.enabled", false);
+user_pref("network.trr.mode", 5);
+user_pref("network.proxy.type", 0);
+user_pref("network.dns.disablePrefetch", true);
+user_pref("network.prefetch-next", false);
+user_pref("network.http.speculative-parallel-limit", 0);
+user_pref("media.peerconnection.enabled", false);
+user_pref("geo.enabled", false);
+user_pref("signon.rememberSignons", false);
+user_pref("dom.security.https_only_mode", false);
+user_pref("dom.security.https_first", false);
+"""
+CHROME_CSS = """
+#navigator-toolbox, #nav-bar, #TabsToolbar, #titlebar, #PersonalToolbar {
+  background: #b00000 !important; color: #ffffff !important; }
+.tab-background[selected] { background: #7a0000 !important; }
+.tab-label, .toolbarbutton-1 { color: #ffffff !important; fill: #ffffff !important; }
+"""
+START_PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><title>NOT COVERED</title>
+<style>body{margin:0;background:#b00000;color:#fff;font:20px/1.5 sans-serif}main{max-width:40em;margin:8vh auto;
+padding:0 1em}h1{font-size:44px}a{display:inline-block;background:#fff;color:#b00000;padding:.6em 1.2em;
+border-radius:6px;font-weight:bold;text-decoration:none}</style><main><h1>This browser is NOT covered</h1>
+<p>Use it only to sign in to the Wi-Fi or network you are using. The websites you open here, and the people who
+run this network, can see who you are.</p><p>Close this window as soon as you are signed in.</p>
+<p><a href="http://detectportal.firefox.com/success.txt">Open the sign-in page of this network</a></p>
+<p>If you see the word "success" there, you are already signed in, or this network needs no sign-in.</p></main></html>
+"""
+
+
+def ok(cmd, timeout=20):
+    done = run(cmd, timeout)
+    if done.returncode != 0:
+        raise Stop("The open way to the network could not be prepared. Nothing was opened. "
+                   "Check that you are connected to a network and try again.",
+                   f"{' '.join(cmd)}: {done.returncode} {done.stderr.strip()}")
+    return done.stdout
+
+
+def find_way(routes, wanted=""):
+    """(card, gateway) of the real way out, never a VPN. *routes* is `ip -4 route show default`."""
+    for line in routes.splitlines():
+        dev = re.search(r"\bdev (\S+)", line)
+        via = re.search(r"\bvia (\S+)", line)
+        if dev and via and not VPN.match(dev.group(1)) and wanted in ("", dev.group(1)):
+            return dev.group(1), via.group(1)
+    return "", ""
+
+
+def find_dns(card, gateway):
+    """The look-up server this network gave. Under the cover the system's own setting names Tor, so the
+    network manager is asked. Last resort: the router, which usually answers look-ups."""
+    out = run(["nmcli", "-g", "IP4.DNS", "device", "show", card], 10).stdout
+    for word in re.split(r"[\s|]+", out):
+        try:
+            address = ipaddress.IPv4Address(word)
+        except ValueError:
+            continue
+        if not address.is_loopback:
+            return str(address)
+    return gateway
+
+
+def rules(card, dns):
+    """The firewall rules, each as (table, chain, rule). They stand before the cover's own rules and touch
+    only this browser's cable: web connections and look-ups at the one server go out, nothing comes in."""
+    est = ["-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"]
+    return [
+        ("filter", "INPUT", ["-i", OUTER, "-j", "DROP"]),
+        ("filter", "FORWARD", ["-i", OUTER, "-j", "DROP"]),
+        ("filter", "FORWARD", ["-i", card, "-o", OUTER] + est + ["-j", "ACCEPT"]),
+        ("filter", "FORWARD", ["-i", OUTER, "-o", card, "-p", "udp", "-d", dns, "--dport", "53", "-j", "ACCEPT"]),
+        ("filter", "FORWARD", ["-i", OUTER, "-o", card, "-p", "tcp", "-j", "ACCEPT"]),
+        ("nat", "POSTROUTING", ["-s", NET, "-o", card, "-j", "MASQUERADE"]),
+    ]   # each is put in at the top, so the last ones are looked at first
+
+
+def open_way(card, gateway, dns):
+    os.makedirs(f"/etc/netns/{SPACE}", exist_ok=True)
+    with open(f"/etc/netns/{SPACE}/resolv.conf", "w", encoding="utf-8") as fh:
+        fh.write(f"nameserver {dns}\n")
+    ok(["ip", "netns", "add", SPACE])
+    ok(["ip", "link", "add", OUTER, "type", "veth", "peer", "name", INNER, "netns", SPACE])
+    ok(["ip", "addr", "add", HOST_IP + "/30", "dev", OUTER])
+    ok(["ip", "link", "set", OUTER, "up"])
+    inside = ["ip", "-n", SPACE]
+    ok(inside + ["addr", "add", OPEN_IP + "/30", "dev", INNER])
+    ok(inside + ["link", "set", INNER, "up"])
+    ok(inside + ["link", "set", "lo", "up"])
+    ok(inside + ["route", "add", "default", "via", HOST_IP])
+    # Its traffic takes the real card even when a VPN is the computer's normal way out.
+    ok(["ip", "route", "replace", "default", "via", gateway, "dev", card, "onlink", "table", TABLE])
+    ok(["ip", "rule", "add", "iif", OUTER, "lookup", TABLE, "priority", "777"])
+    for table, chain, rule in rules(card, dns):
+        ok(["iptables", "-w", "-t", table, "-I", chain, "1"] + rule)
+    with open(FORWARD, encoding="ascii") as fh:
+        before = fh.read().strip()
+    notes = {"card": card, "dns": dns, "forward": before}
+    os.makedirs("/run/spectranox", exist_ok=True)
+    with open(NOTES, "w", encoding="utf-8") as fh:
+        json.dump(notes, fh)
+    if before != "1":
+        with open(FORWARD, "w", encoding="ascii") as fh:
+            fh.write("1")
+
+
+NOTES = "/run/spectranox/unsafe-browser.json"
+
+
+def close_way():
+    """Take everything away again. Works also after a crash: what is not there is simply skipped."""
+    pids = run(["ip", "netns", "pids", SPACE]).stdout.split()
+    for pid in pids:
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+    try:
+        with open(NOTES, encoding="utf-8") as fh:
+            notes = json.load(fh)
+    except (OSError, ValueError):
+        notes = {}
+    if notes:
+        for table, chain, rule in rules(notes["card"], notes["dns"]):
+            run(["iptables", "-w", "-t", table, "-D", chain] + rule)
+        if notes.get("forward") == "0":
+            with open(FORWARD, "w", encoding="ascii") as fh:
+                fh.write("0")
+        os.unlink(NOTES)
+    run(["ip", "rule", "del", "iif", OUTER, "lookup", TABLE])
+    run(["ip", "route", "flush", "table", TABLE])
+    run(["ip", "link", "del", OUTER])
+    run(["ip", "netns", "del", SPACE])
+    shutil.rmtree(f"/etc/netns/{SPACE}", ignore_errors=True)
+    try:
+        os.rmdir("/etc/netns")                    # only when nothing else is in it
+    except OSError:
+        pass
+    return SPACE not in run(["ip", "netns", "list"]).stdout
+
+
+def person():
+    """The person who asked (never root: a browser is not run as root)."""
+    for key in ("SUDO_UID", "PKEXEC_UID"):
+        if os.environ.get(key, "").isdigit() and int(os.environ[key]) >= 1000:
+            return pwd.getpwuid(int(os.environ[key]))
+    raise Stop('Start this from your own account, not as root: type "sudo spectranox-unsafe-browser".')
+
+
+def fill_home(folder, who):
+    profile = os.path.join(folder, "profile")
+    os.makedirs(os.path.join(profile, "chrome"))
+    for name, text in (("start.html", START_PAGE), ("profile/user.js", USER_JS),
+                       ("profile/chrome/userChrome.css", CHROME_CSS)):
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    cookie = os.environ.get("XAUTHORITY") or os.path.join(who.pw_dir, ".Xauthority")
+    try:
+        # The file is opened with the person's own rights: root must not be led to somebody else's file.
+        found = run(["setpriv", f"--reuid={who.pw_uid}", f"--regid={who.pw_gid}", "--clear-groups",
+                     "xauth", "-f", cookie, "nlist"], 10).stdout
+        with open(os.path.join(folder, "xcookie"), "w", encoding="utf-8"):
+            pass
+        run(["xauth", "-f", os.path.join(folder, "xcookie"), "nmerge", "-"], 10, input=found)
+    except OSError:
+        pass
+    for base, dirs, files in os.walk(folder):
+        for item in [base] + [os.path.join(base, f) for f in files]:
+            os.chown(item, who.pw_uid, who.pw_gid)
+
+
+def browser_command(folder, who, browser):
+    """The browser in its own network, with an empty home folder, as the person, without other rights."""
+    here = "/home/sx-open"
+    return ["ip", "netns", "exec", SPACE, "bwrap", "--dev-bind", "/", "/", "--tmpfs", "/home", "--tmpfs", "/root",
+            "--tmpfs", "/media", "--tmpfs", "/mnt", "--tmpfs", "/run/user", "--tmpfs", "/tmp",
+            "--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix", "--bind", folder, here, "--unshare-pid",
+            "--proc", "/proc", "--die-with-parent", "--chdir", here,
+            "--clearenv", "--setenv", "HOME", here, "--setenv", "PATH", "/usr/bin:/bin",
+            "--setenv", "DISPLAY", os.environ.get("DISPLAY") or ":0", "--setenv", "XAUTHORITY", here + "/xcookie",
+            "--setenv", "LANG", os.environ.get("LANG") or "C.UTF-8", "--setenv", "MOZ_CRASHREPORTER_DISABLE", "1",
+            "setpriv", f"--reuid={who.pw_uid}", f"--regid={who.pw_gid}", "--clear-groups", "--inh-caps=-all",
+            "--bounding-set=-all", "--", browser, "--no-remote", "--new-instance", "--name", "spectranox-unsafe-browser",
+            "--class", "spectranox-unsafe-browser", "--profile", here + "/profile"]
+
+
+TEST = ("import socket,sys\n"
+        "try: a=socket.getaddrinfo('detectportal.firefox.com',80,socket.AF_INET,socket.SOCK_STREAM)[0][4]\n"
+        "except OSError: sys.exit(3)\n"
+        "try: s=socket.create_connection(a,8)\n"
+        "except OSError: sys.exit(4)\n"
+        "s.sendall(b'GET /success.txt HTTP/1.0\\r\\nHost: detectportal.firefox.com\\r\\n\\r\\n')\n"
+        "sys.exit(0 if s.recv(64).startswith(b'HTTP/') else 5)\n")
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="A red browser that goes around the cover, only for signing in "
+                                "to a Wi-Fi network such as in a hotel or cafe. The rest of the computer stays covered.")
+    p.add_argument("--test", action="store_true", help="only check that the open way to the network works")
+    p.add_argument("--clean", action="store_true", help="take away what an interrupted run left behind")
+    p.add_argument("--card", default="", metavar="NAME", help="the network card to use (normally found by itself)")
+    p.add_argument("--yes", action="store_true", help="do not ask first")
+    a = p.parse_args()
+    need_root("--test" if a.test else "--clean" if a.clean else "")
+    if a.card and not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", a.card):
+        raise Stop("That is not the name of a network card.")
+    os.makedirs("/run/spectranox", exist_ok=True)
+    lock = open("/run/spectranox/unsafe-browser.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise Stop("The open browser is already running. Close it first.")
+    if a.clean:
+        if not close_way():
+            raise Stop("Something is still in the way. Restart the computer to clear it.")
+        say("Done. Nothing of the open browser is left.")
+        return 0
+    if not chosen("unsafe_browser", True):
+        raise Stop("The open browser is switched off on this computer. "
+                   'To allow it, type "sudo spectranox-privacy set open-browser on".')
+    if os.path.exists("/run/spectranox/doomsday.locked") or os.path.exists("/etc/spectranox/doomsday.armed"):
+        raise Stop("This computer is locked away from every network, so the open browser stays closed too.")
+    who = None if a.test else person()
+    browser = next((b for b in ("firefox-esr", "firefox") if have(b)), "")
+    for program in ("ip", "iptables", "bwrap", "setpriv"):
+        if not have(program):
+            raise Stop("A part this needs is missing on this computer. Nothing was opened.", f"missing {program}")
+    if not browser and not a.test:
+        raise Stop("No browser that can be used for this was found on this computer.")
+    card, gateway = find_way(run(["ip", "-4", "route", "show", "default"]).stdout, a.card)
+    if not card:
+        raise Stop("You are not connected to a network yet. Connect to the Wi-Fi or plug in the cable first.")
+
+    if not a.test:
+        say(red("THIS BROWSER IS NOT COVERED"))
+        say("Websites, and the people who run this network, can see who you are and what you open in it.")
+        say("Use it only to sign in to this network. Everything else on the computer stays as it is.")
+        if not a.yes and not ask("Open it?"):
+            say("Nothing was opened.")
+            return 0
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    close_way()
+    folder = ""
+    try:
+        progress(20, "preparing the open way to the network")
+        open_way(card, gateway, find_dns(card, gateway))
+        if a.test:
+            progress(60, "trying it")
+            code = run(["ip", "netns", "exec", SPACE, sys.executable, "-I", "-c", TEST], 40).returncode
+            progress(100, "done")
+            if code == 3:
+                raise Stop("The network was reached, but names of websites are not looked up there.")
+            if code != 0:
+                raise Stop("Nothing answered through the open way. The network may have no internet.")
+            say("The open way works: a website answered through it. It is closed again now.")
+            return 0
+        folder = tempfile.mkdtemp(prefix="sx-open-", dir="/dev/shm")
+        fill_home(folder, who)
+        progress(100, "opening the browser")
+        done = subprocess.run(browser_command(folder, who, browser), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
+        if done.returncode not in (0, 130, 137, 143):
+            raise Stop("The browser could not be opened.", f"{done.returncode} {done.stderr[-1500:]}")
+        return 0
+    finally:
+        gone = close_way()
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+        if not a.test:
+            say("The open browser is closed. Nothing it saved was kept." if gone else
+                'Part of the open way is still there. Type "sudo spectranox-unsafe-browser --clean".')
+
+
+if __name__ == "__main__":
+    guarded(main)

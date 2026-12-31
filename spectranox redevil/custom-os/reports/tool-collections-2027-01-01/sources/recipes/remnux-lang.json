@@ -1,0 +1,1278 @@
+[
+ {
+  "name": "box-js",
+  "desc": "Analyze suspicious JavaScript scripts.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/CapacitorSet/box-js",
+  "licence": "MIT",
+  "route": "npm",
+  "npm": "box-js@1.9.29",
+  "apt_deps": [],
+  "commands": {
+   "box-js": "box-js",
+   "box-export": "box-export"
+  },
+  "check": "box-js --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 57,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "javascript-deobfuscator",
+  "desc": "Deobfuscate JavaScript by removing common obfuscation techniques such as string arrays and proxy functions.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/ben-sb/javascript-deobfuscator",
+  "licence": "Apache-2.0",
+  "route": "npm",
+  "npm": "js-deobfuscator@1.1.7",
+  "apt_deps": [],
+  "commands": {
+   "js-deobfuscator": "js-deobfuscator"
+  },
+  "check": "js-deobfuscator --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 6,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "jstillery",
+  "desc": "Deobfuscate JavaScript scripts using AST and Partial Evaluation techniques.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/mindedsecurity/jstillery",
+  "licence": "GPL-3.0",
+  "route": "git",
+  "git": "https://github.com/mindedsecurity/JStillery.git",
+  "git_ref": "512e9af2a54eb4592bf6fa6ac8483ceeb5726b03",
+  "build": [
+   "npm install --omit=dev --no-audit --no-fund"
+  ],
+  "interpreter": "node",
+  "apt_deps": [],
+  "commands": {
+   "jstillery": "src/jstillery_cli.js"
+  },
+  "check": "jstillery -h",
+  "check_rc": [
+   1
+  ],
+  "size_mb": 40,
+  "verified": "ok 2027-01-01",
+  "note": "Prints its help with -h and then exits with 1 by design. Old project; its dependencies are not version-pinned upstream."
+ },
+ {
+  "name": "opencode",
+  "desc": "Open-source AI coding agent for the terminal.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://opencode.ai",
+  "licence": "Apache-2.0",
+  "route": "npm",
+  "npm": "opencode-ai@1.19.6",
+  "apt_deps": [],
+  "commands": {
+   "opencode": "node_modules/opencode-linux-x64/bin/opencode"
+  },
+  "check": "opencode --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 412,
+  "verified": "ok 2027-01-01",
+  "note": "npm 12 blocks this package's install script, so the usual node_modules/.bin/opencode refuses to start; the command therefore points straight at the real program that npm also downloads. x86-64 only. Needs an AI service set up by the user."
+ },
+ {
+  "name": "remnux-mcp-server",
+  "desc": "MCP server for using the REMnux malware analysis toolkit via AI assistants.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/remnux-mcp-server",
+  "licence": "GPL-3.0",
+  "route": "npm",
+  "npm": "@remnux/mcp-server@0.1.89",
+  "apt_deps": [],
+  "commands": {
+   "remnux-mcp-server": "remnux-mcp-server"
+  },
+  "check": "remnux-mcp-server --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 48,
+  "verified": "ok 2027-01-01",
+  "note": "Lets an AI assistant run analysis tools on this machine; keep it local."
+ },
+ {
+  "name": "webcrack",
+  "desc": "Deobfuscate, unminify, and unpack bundled JavaScript, including scripts protected with obfuscator.io.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/j4k0xb/webcrack",
+  "licence": "MIT",
+  "route": "npm",
+  "npm": "webcrack@2.16.0",
+  "apt_deps": [],
+  "commands": {
+   "webcrack": "webcrack"
+  },
+  "check": "webcrack --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 40,
+  "verified": "ok 2027-01-01",
+  "note": "npm 12 blocks the install script of isolated-vm, but its ready-made build loads without it (checked)."
+ },
+ {
+  "name": "aidebug",
+  "desc": "AI-assisted malware reverse-engineering debugger with ATT&CK, YARA, IOC, JSON, and analyst report output.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/anpa1200/AIDebug",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "1200km-aidebug[ai]==3.0.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "aidebug": "aidebug"
+  },
+  "check": "aidebug --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 172,
+  "verified": "ok 2027-01-01",
+  "note": "The AI features need the user's own AI service key."
+ },
+ {
+  "name": "apkid",
+  "desc": "Identify compilers, packers, and obfuscators used to protect Android APK and DEX files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/rednaga/APKiD",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "apkid==3.2.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "apkid": "apkid"
+  },
+  "check": "apkid --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 37,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "autoit-ripper",
+  "desc": "Extract AutoIt scripts embedded in PE binaries.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/nazywam/AutoIt-Ripper",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "autoit-ripper==1.2.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "autoit-ripper": "autoit-ripper"
+  },
+  "check": "autoit-ripper --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 15,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "balbuzard",
+  "desc": "Extract and deobfuscate patterns from suspicious files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/digitalsleuth/balbuzard",
+  "licence": "BSD-2-Clause",
+  "route": "pip",
+  "pip": "balbuzard-3==1.0.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "balbuzard": "balbuzard",
+   "bbcrack": "bbcrack",
+   "bbharvest": "bbharvest",
+   "bbtrans": "bbtrans"
+  },
+  "check": "balbuzard --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 17,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "chepy",
+  "desc": "Decode and otherwise analyze data using this command-line tool and Python library.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/securisec/chepy",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "chepy[extras]==7.2.0",
+  "pip_extra": [
+   "standard-pipes==3.13.0"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "chepy": "chepy"
+  },
+  "check": "chepy --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 158,
+  "verified": "ok 2027-01-01",
+  "note": "standard-pipes gives back the 'pipes' module that Python 3.13+ no longer has."
+ },
+ {
+  "name": "cobalt-strike-configuration-extractor--csce--and-parser",
+  "desc": "Analyze Cobalt Strike beacons.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/strozfriedberg/cobaltstrike-config-extractor",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "libcsce==0.1.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "csce": "csce",
+   "list-cs-settings": "list-cs-settings"
+  },
+  "check": "csce --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 15,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "dc3-mwcp",
+  "desc": "Parsing configuration information from malware.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/Defense-Cyber-Crime-Center/DC3-mwcp",
+  "licence": "LicenseRef-Public-Domain AND MIT",
+  "route": "pip",
+  "pip": "mwcp==3.16.1",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "mwcp": "mwcp"
+  },
+  "check": "mwcp --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 280,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "debloat",
+  "desc": "Remove junk contents from bloated Windows executables.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/Squiblydoo/debloat",
+  "licence": "BSD-3-Clause",
+  "route": "pip",
+  "pip": "debloat==1.7.1",
+  "pip_extra": [],
+  "apt_deps": [
+   "python3-tk"
+  ],
+  "commands": {
+   "debloat": "debloat",
+   "debloat-gui": "debloat-gui"
+  },
+  "check": "debloat --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 18,
+  "verified": "ok 2027-01-01",
+  "note": "debloat-gui needs a display; it was not started."
+ },
+ {
+  "name": "dissect",
+  "desc": "Perform a variety of forensics and incident response tasks using this DFIR framework and toolset.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/fox-it/dissect",
+  "licence": "AGPL-3.0",
+  "route": "git",
+  "git": "https://github.com/fox-it/dissect.git",
+  "git_ref": "4beb282bca5fecb2675fd6c32ecf259e1e1b4146",
+  "build": [
+   "python3 -m venv ../uv",
+   "../uv/bin/pip install uv==0.14.0",
+   "UV_PYTHON_INSTALL_DIR=$PWD/../python ../uv/bin/uv python install --no-bin 3.13.18",
+   "UV_PYTHON_INSTALL_DIR=$PWD/../python ../uv/bin/uv venv --clear --managed-python --python 3.13.18 ../venv",
+   "UV_NO_CACHE=1 ../uv/bin/uv pip install --python ../venv/bin/python dissect==3.22 acquire==3.22 maxminddb==3.3.0"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "acquire": "venv/bin/acquire",
+   "target-query": "venv/bin/target-query",
+   "target-shell": "venv/bin/target-shell",
+   "target-fs": "venv/bin/target-fs",
+   "target-reg": "venv/bin/target-reg",
+   "target-dump": "venv/bin/target-dump",
+   "target-dd": "venv/bin/target-dd",
+   "target-mount": "venv/bin/target-mount",
+   "rdump": "venv/bin/rdump",
+   "rgeoip": "venv/bin/rgeoip"
+  },
+  "check": "target-query --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 263,
+  "verified": "ok 2027-01-01",
+  "note": "The clone is only the anchor; the packages come from PyPI. The build fetches its own Python 3.13 with uv (PyPI) from the python-build-standalone releases on GitHub, because the system's Python 3.14 is too new for it."
+ },
+ {
+  "name": "dnfile",
+  "desc": "Analyze static properties of .NET files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/malwarefrank/dnfile",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "dnfile==0.18.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {},
+  "check": "venv/bin/python -c 'import dnfile; print(dnfile.__version__)'",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 15,
+  "verified": "ok 2027-01-01",
+  "note": "Python library only, no command. Use it with /opt/spectranox-tools/dnfile/venv/bin/python. The check path is inside the tool folder."
+ },
+ {
+  "name": "dotnetfile",
+  "desc": "Analyze static properties of .NET files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/pan-unit42/dotnetfile",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "dotnetfile==0.2.10",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "dotnetfile_dump": "dotnetfile_dump",
+   "dotnetfile_disassemble": "dotnetfile_disassemble",
+   "dotnetfile_dump.py": "dotnetfile_dump"
+  },
+  "check": "dotnetfile_dump --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 16,
+  "verified": "ok 2027-01-01",
+  "note": "REMnux adds dotnetfile_dump.py by hand; the package now ships it as dotnetfile_dump, so the old name points there."
+ },
+ {
+  "name": "etl-parser",
+  "desc": "Parse Windows Event Trace Log (ETL) files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/airbus-cert/etl-parser",
+  "licence": "Apache-2.0",
+  "route": "git",
+  "git": "https://github.com/airbus-cert/etl-parser.git",
+  "git_ref": "e9ad559f8ba2cd192a1c6be2011f514dad46c3a2",
+  "build": [
+   "printf '%s' '\n\n@declare(guid=guid(\"2a576b87-09a7-520e-c21a-4942f0271d67\"), event_id=1101, version=1)\nclass Microsoft_Antimalware_Scan_Interface_1101_1(Etw):\n    pattern = Struct(\"session\" / Int64ul, \"scanStatus\" / Int8ul, \"scanResult\" / Int32ul, \"appname\" / WString, \"contentname\" / WString, \"contentsize\" / Int32ul, \"originalsize\" / Int32ul, \"content\" / Bytes(lambda this: this.contentsize), \"hash\" / Bytes(16), \"contentFiltered\" / Int8ul)\n' >> etl/parsers/etw/Microsoft_Antimalware_Scan_Interface.py",
+   "python3 -m venv ../venv",
+   "../venv/bin/pip install construct==2.10.70 .",
+   "../venv/bin/python -c 'import etl.parsers.etw.Microsoft_Antimalware_Scan_Interface'"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "etl2xml": "venv/bin/etl2xml",
+   "etl2pcap": "venv/bin/etl2pcap"
+  },
+  "check": "etl2xml --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 227,
+  "verified": "ok 2027-01-01",
+  "note": "Includes the small addition REMnux makes so that AMSI event 1101 version 1 is read."
+ },
+ {
+  "name": "fakemail",
+  "desc": "Intercept and examine SMTP email activity with this fake SMTP server.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://hg.sr.ht/~olly/fakemail",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "fakemail==0.1.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "fakemail": "fakemail"
+  },
+  "check": "fakemail --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 30,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "fakenet-ng",
+  "desc": "Emulate common network services and interact with malware.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/mandiant/flare-fakenet-ng",
+  "licence": "Apache-2.0",
+  "route": "git",
+  "git": "https://github.com/mandiant/flare-fakenet-ng.git",
+  "git_ref": "82c01b00f8da2f29fc4ae77c6f5546bb26dd8904",
+  "build": [
+   "python3 -m venv ../venv",
+   "../venv/bin/pip install ."
+  ],
+  "apt_deps": [
+   "libnetfilter-queue-dev",
+   "libnfnetlink-dev",
+   "iptables",
+   "build-essential",
+   "python3-dev",
+   "libssl-dev",
+   "libffi-dev"
+  ],
+  "commands": {
+   "fakenet": "venv/bin/fakenet",
+   "ftpbench": "venv/bin/ftpbench"
+  },
+  "check": "fakenet --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 18,
+  "verified": "needs-apt: libnetfilter-queue-dev libnfnetlink-dev",
+  "note": "Not proven: one part (netfilterqueue) does not compile without the listed header packages; everything before it built. Needs root; it changes the machine's network rules while it runs."
+ },
+ {
+  "name": "floss",
+  "desc": "Extract and deobfuscate strings from PE executables.",
+  "from": [
+   "remnux",
+   "security-onion"
+  ],
+  "home": "https://github.com/mandiant/flare-floss",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "flare-floss==3.1.1",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "floss": "floss"
+  },
+  "check": "floss --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 134,
+  "verified": "ok 2027-01-01",
+  "note": "Kept at 3.1.1, the version REMnux pins (3.2.0 exists)."
+ },
+ {
+  "name": "frida",
+  "desc": "Trace the execution of a process to analyze its behavior.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://frida.re",
+  "licence": "LGPL-2.0-or-later WITH WxWindows-exception-3.1",
+  "route": "pip",
+  "pip": "frida-tools==14.13.2",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "frida": "frida",
+   "frida-ps": "frida-ps",
+   "frida-trace": "frida-trace",
+   "frida-discover": "frida-discover",
+   "frida-ls-devices": "frida-ls-devices",
+   "frida-kill": "frida-kill",
+   "frida-apk": "frida-apk",
+   "frida-compile": "frida-compile",
+   "frida-create": "frida-create",
+   "frida-itrace": "frida-itrace",
+   "frida-join": "frida-join",
+   "frida-ls": "frida-ls",
+   "frida-pull": "frida-pull",
+   "frida-push": "frida-push",
+   "frida-rm": "frida-rm",
+   "frida-pm": "frida-pm",
+   "frida-strace": "frida-strace"
+  },
+  "check": "frida --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 193,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "ioc-parser",
+  "desc": "Extract IOCs from security report PDFs.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/buffer/ioc_parser",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/buffer/ioc_parser.git",
+  "git_ref": "c06acb081d610f927e01d0f5b39bcf69a5fc4f1e",
+  "build": [
+   "python3 -m venv ../venv",
+   "../venv/bin/pip install ."
+  ],
+  "apt_deps": [],
+  "commands": {
+   "iocp": "venv/bin/iocp"
+  },
+  "check": "iocp --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 63,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "js-beautifier",
+  "desc": "Reformat JavaScript scripts for easier analysis.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://beautifier.io/",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "jsbeautifier==2.1.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "js-beautify": "js-beautify",
+   "editorconfig": "editorconfig"
+  },
+  "check": "js-beautify --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 16,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "magika",
+  "desc": "Identify file type using signatures.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://google.github.io/magika",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "magika==1.0.3",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "magika": "magika"
+  },
+  "check": "magika --version",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 206,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "malchive",
+  "desc": "Perform static analysis of various aspects of malicious code.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/MITRECND/malchive",
+  "licence": "Apache-2.0",
+  "route": "git",
+  "git": "https://github.com/MITRECND/malchive.git",
+  "git_ref": "ec0f355ceaef0e1311ad3e079d9512f95a341c32",
+  "build": [
+   "python3 -m venv ../venv",
+   "../venv/bin/pip install yara-python==4.5.4 ."
+  ],
+  "apt_deps": [],
+  "commands": {
+   "maldec-apollo": "venv/bin/maldec-apollo",
+   "maldisc-cobaltstrike_beacon": "venv/bin/maldisc-cobaltstrike_beacon",
+   "malutil-aplibdumper": "venv/bin/malutil-aplibdumper",
+   "malutil-dotnetdumper": "venv/bin/malutil-dotnetdumper",
+   "malutil-hashes": "venv/bin/malutil-hashes",
+   "malutil-peresources": "venv/bin/malutil-peresources",
+   "malutil-superstrings": "venv/bin/malutil-superstrings",
+   "maldec-cobaltstrike_payload": "venv/bin/maldec-cobaltstrike_payload",
+   "maldisc-meterpreter_reverse_shell": "venv/bin/maldisc-meterpreter_reverse_shell",
+   "malutil-b64dump": "venv/bin/malutil-b64dump",
+   "malutil-entropycalc": "venv/bin/malutil-entropycalc",
+   "malutil-hiddencab": "venv/bin/malutil-hiddencab",
+   "malutil-petimestamp": "venv/bin/malutil-petimestamp",
+   "malutil-vtinspect": "venv/bin/malutil-vtinspect",
+   "maldec-pivy": "venv/bin/maldec-pivy",
+   "maldisc-shadowpad": "venv/bin/maldisc-shadowpad",
+   "malutil-brute_xor": "venv/bin/malutil-brute_xor",
+   "malutil-findapihash": "venv/bin/malutil-findapihash",
+   "malutil-killaslr": "venv/bin/malutil-killaslr",
+   "malutil-reverse_bytes": "venv/bin/malutil-reverse_bytes",
+   "malutil-xor": "venv/bin/malutil-xor",
+   "maldec-rzstreet_dumper": "venv/bin/maldec-rzstreet_dumper",
+   "maldisc-spivy": "venv/bin/maldisc-spivy",
+   "malutil-byteflip": "venv/bin/malutil-byteflip",
+   "malutil-genrsa": "venv/bin/malutil-genrsa",
+   "malutil-negate": "venv/bin/malutil-negate",
+   "malutil-rotate": "venv/bin/malutil-rotate",
+   "malutil-xor-pairwise": "venv/bin/malutil-xor-pairwise",
+   "maldec-sunburst": "venv/bin/maldec-sunburst",
+   "malutil-add": "venv/bin/malutil-add",
+   "malutil-cobaltstrike_malleable_restore": "venv/bin/malutil-cobaltstrike_malleable_restore",
+   "malutil-gensig": "venv/bin/malutil-gensig",
+   "malutil-pecarver": "venv/bin/malutil-pecarver",
+   "malutil-ssl_cert": "venv/bin/malutil-ssl_cert",
+   "maldec-sunburst_dga": "venv/bin/maldec-sunburst_dga",
+   "malutil-apihash": "venv/bin/malutil-apihash",
+   "malutil-comguidtoyara": "venv/bin/malutil-comguidtoyara",
+   "malutil-guid_recovery": "venv/bin/malutil-guid_recovery",
+   "malutil-pepdb": "venv/bin/malutil-pepdb",
+   "malutil-sub": "venv/bin/malutil-sub"
+  },
+  "check": "malutil-aplibdumper --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 108,
+  "verified": "ok 2027-01-01",
+  "note": "yara-python is added because two commands need it and the project does not list it. malutil-vtinspect needs the user's own VirusTotal key."
+ },
+ {
+  "name": "malwoverview",
+  "desc": "Query public repositories of malware data (e.g., VirusTotal, HybridAnalysis).",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/alexandreborges/malwoverview",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "malwoverview==8.2.0",
+  "pip_extra": [],
+  "apt_deps": [
+   "libmagic1t64"
+  ],
+  "commands": {
+   "malwoverview": "malwoverview"
+  },
+  "check": "malwoverview --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 45,
+  "verified": "ok 2027-01-01",
+  "note": "Online look-ups need the user's own service keys in ~/.malwapi.conf."
+ },
+ {
+  "name": "msg-extractor",
+  "desc": "Extract emails and attachments from MSG files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/TeamMsgExtractor/msg-extractor",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "extract-msg==0.60.2",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "extract_msg": "extract_msg"
+  },
+  "check": "extract_msg --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 47,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "pcode2code",
+  "desc": "Decompile VBA macro p-code from Microsoft Office documents.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/Big5-sec/pcode2code",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "pcode2code==0.1.1",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "pcode2code": "pcode2code"
+  },
+  "check": "pcode2code --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 39,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "pe-tree",
+  "desc": "Examine contents and structure of PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/blackberry/pe_tree",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "pe_tree==1.0.30",
+  "pip_extra": [],
+  "apt_deps": [
+   "libgl1",
+   "libglu1-mesa",
+   "libxcb-xinerama0"
+  ],
+  "commands": {
+   "pe-tree": "pe-tree"
+  },
+  "check": "pe-tree --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 253,
+  "verified": "ok 2027-01-01",
+  "note": "Graphical program, needs a display. Only --help was run."
+ },
+ {
+  "name": "peepdf-3",
+  "desc": "Examine elements of the PDF file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/digitalsleuth/peepdf-3",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "peepdf-3==6.0.3",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "peepdf": "peepdf"
+  },
+  "check": "peepdf --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 184,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "peframe",
+  "desc": "Statically analyze PE and Microsoft Office files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/digitalsleuth/peframe",
+  "licence": "GPL-3.0",
+  "route": "git",
+  "git": "https://github.com/digitalsleuth/peframe.git",
+  "git_ref": "37cc1d1d0de627b7a3af28f4e0cfe98b6a1ae5ec",
+  "build": [
+   "python3 -m venv ../venv",
+   "../venv/bin/pip install pefile==2024.8.26 requests==2.34.2 python-magic==0.4.27 yara-python==4.5.4 oletools==0.60.2 cryptography==51.0.1",
+   "../venv/bin/pip install --no-deps ."
+  ],
+  "apt_deps": [
+   "libmagic1t64"
+  ],
+  "commands": {
+   "peframe": "venv/bin/peframe"
+  },
+  "check": "peframe --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 60,
+  "verified": "ok 2027-01-01",
+  "note": "Installed without the old PyPI 'readline' package, which no longer compiles; Python's own readline is used."
+ },
+ {
+  "name": "pyinstxtractor-ng",
+  "desc": "Extract contents of PyInstaller-generated executables without requiring a matching Python version.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/pyinstxtractor/pyinstxtractor-ng",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "pyinstxtractor-ng==2026.7.3",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "pyinstxtractor-ng": "pyinstxtractor-ng"
+  },
+  "check": "pyinstxtractor-ng --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 27,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "qiling",
+  "desc": "Emulate code execution of PE files, shellcode, etc. for a variety of OS and hardware platforms.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.qiling.io",
+  "licence": "GPL-2.0",
+  "route": "git",
+  "git": "https://github.com/qilingframework/qiling.git",
+  "git_ref": "86c927cb329993b14e2586e04d1dd7a90deee5fb",
+  "build": [
+   "python3 -m venv ../uv",
+   "../uv/bin/pip install uv==0.14.0",
+   "UV_PYTHON_INSTALL_DIR=$PWD/../python ../uv/bin/uv python install --no-bin 3.12.16",
+   "UV_PYTHON_INSTALL_DIR=$PWD/../python ../uv/bin/uv venv --clear --managed-python --python 3.12.16 ../venv",
+   "UV_NO_CACHE=1 ../uv/bin/uv pip install --python ../venv/bin/python qiling==1.4.6 'setuptools==80.10.2'"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "qltool": "venv/bin/qltool"
+  },
+  "check": "qltool --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 378,
+  "verified": "ok 2027-01-01",
+  "note": "Needs Windows system files (rootfs) from the user to emulate Windows programs. The clone is only the anchor; the package comes from PyPI. The build fetches its own Python 3.12 with uv (PyPI) from the python-build-standalone releases on GitHub, because the system's Python 3.14 is too new for it."
+ },
+ {
+  "name": "r2pipe",
+  "desc": "Examine binary files, including disassembling and debugging.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://rada.re/n/r2pipe.html",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "r2pipe==2.1.0",
+  "pip_extra": [],
+  "apt_deps": [
+   "radare2"
+  ],
+  "commands": {},
+  "check": "venv/bin/python -c 'import r2pipe; print(r2pipe.version())'",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 14,
+  "verified": "ok 2027-01-01",
+  "note": "Python library only, no command. Use it with /opt/spectranox-tools/r2pipe/venv/bin/python. The check path is inside the tool folder."
+ },
+ {
+  "name": "speakeasy",
+  "desc": "Emulate code execution, including shellcode, Windows drivers, and Windows PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/mandiant/speakeasy",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "speakeasy-emulator==1.5.11",
+  "pip_extra": [
+   "setuptools==80.10.2"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "speakeasy": "speakeasy"
+  },
+  "check": "speakeasy --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 87,
+  "verified": "ok 2027-01-01",
+  "note": "Kept at the version REMnux pins (2.2.0 exists). setuptools below 81 gives back distutils/pkg_resources. The two REMnux example scripts emu_exe.py and emu_dll.py are not included; the speakeasy command does the same work."
+ },
+ {
+  "name": "thug",
+  "desc": "Examine suspicious website using this low-interaction honeyclient.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/buffer/thug",
+  "licence": "GPL-2.0",
+  "route": "git",
+  "git": "https://github.com/buffer/thug",
+  "git_ref": "376acd064b8ed642966b92989a5a9e589b388a08",
+  "build": [
+   "git clone https://github.com/buffer/libemu.git ../libemu && git -C ../libemu checkout -q bf443cb08546db92f572b45738a5bb20259c7cad",
+   "cd ../libemu && autoreconf -v -i && ./configure --prefix=$PWD/../emu && make && make install",
+   "python3 -m venv ../venv",
+   "CFLAGS=-I$PWD/../emu/include LDFLAGS=\"-L$PWD/../emu/lib -Wl,-rpath,$PWD/../emu/lib\" ../venv/bin/pip install thug==6.22"
+  ],
+  "apt_deps": [
+   "autoconf",
+   "automake",
+   "libtool",
+   "pkg-config",
+   "build-essential",
+   "python3-dev",
+   "libmagic1t64"
+  ],
+  "commands": {
+   "thug": "venv/bin/thug"
+  },
+  "check": "thug --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 60,
+  "verified": "needs-apt: autoconf automake libtool",
+  "note": "Not proven: pylibemu needs the libemu library, which the package source does not have, so the build makes it from its author's GitHub inside the tool folder. Try the build once the listed packages are present."
+ },
+ {
+  "name": "uncompyle6",
+  "desc": "Python cross-version bytecode decompiler for Python 1.0 through 3.8.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/rocky/python-uncompyle6",
+  "licence": "GPL-3.0",
+  "route": "pip",
+  "pip": "uncompyle6==3.9.3",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "uncompyle6": "uncompyle6"
+  },
+  "check": "uncompyle6 --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 21,
+  "verified": "ok 2027-01-01",
+  "note": "Reads Python bytecode up to Python 3.8 only."
+ },
+ {
+  "name": "unfurl",
+  "desc": "Deconstruct and decode data from a URL.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/obsidianforensics/unfurl",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "dfir-unfurl==20261124",
+  "pip_extra": [
+   "flask==3.1.3",
+   "flask-cors==6.1.0",
+   "flask-restx==1.3.2"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "unfurl": "unfurl",
+   "unfurl_app": "unfurl_app"
+  },
+  "check": "unfurl --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 171,
+  "verified": "ok 2027-01-01",
+  "note": "unfurl_app has no help option: it starts a local web page straight away. In the test copy it loaded and then stopped because that copy cannot resolve its host name, so only the unfurl command is proven."
+ },
+ {
+  "name": "vivisect",
+  "desc": "Statically examine and emulate binary files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/vivisect/vivisect",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "vivisect[gui]==1.3.2",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "vivbin": "vivbin",
+   "vdbbin": "vdbbin"
+  },
+  "check": "vivbin --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 500,
+  "verified": "ok 2027-01-01",
+  "note": "The graphical windows need a display; only --help was run."
+ },
+ {
+  "name": "volatility-framework",
+  "desc": "Memory forensics tool and framework.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/volatilityfoundation/volatility3",
+  "licence": "LicenseRef-Volatility",
+  "route": "pip",
+  "pip": "volatility3==2.28.2",
+  "pip_extra": [
+   "yara-python==4.5.4",
+   "pycryptodome==4.8.1",
+   "pyarrow==27.0.0"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "vol3": "vol",
+   "volshell3": "volshell"
+  },
+  "check": "vol3 --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 241,
+  "verified": "ok 2027-01-01",
+  "note": "Downloads Windows symbol files on first use."
+ },
+ {
+  "name": "xlmmacrodeobfuscator",
+  "desc": "Deobfuscate XLM macros (also known as Excel 4.0 macros) from Microsoft Office files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/DissectMalware/XLMMacroDeobfuscator",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "xlmmacrodeobfuscator==0.2.7",
+  "pip_extra": [
+   "setuptools==80.10.2"
+  ],
+  "apt_deps": [],
+  "commands": {
+   "xlmdeobfuscator": "xlmdeobfuscator"
+  },
+  "check": "xlmdeobfuscator --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 46,
+  "verified": "ok 2027-01-01",
+  "note": "setuptools below 81 gives back distutils. The helper script runxlrd2.py is installed without execute permission, so it is not offered as a command; run it with venv/bin/python venv/bin/runxlrd2.py."
+ },
+ {
+  "name": "xortool",
+  "desc": "Analyze XOR-encoded data.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/hellman/xortool",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "xortool==1.1.0",
+  "pip_extra": [],
+  "apt_deps": [],
+  "commands": {
+   "xortool": "xortool"
+  },
+  "check": "xortool --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 14,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "origamindee",
+  "desc": "Parse, modify, generate PDF files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/mindee/origamindee",
+  "licence": "LGPL-3.0",
+  "route": "gem",
+  "gem": "origamindee",
+  "gem_version": "4.0.2",
+  "apt_deps": [],
+  "commands": {
+   "pdfcop": "pdfcop",
+   "pdfdecompress": "pdfdecompress",
+   "pdfdecrypt": "pdfdecrypt",
+   "pdfextract": "pdfextract"
+  },
+  "check": "pdfcop --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 3,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "pdnstool",
+  "desc": "Query passive DNS databases for DNS data.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/chrislee35/passivedns-client",
+  "licence": "MIT",
+  "route": "gem",
+  "gem": "passivedns-client",
+  "gem_version": "3.0.0",
+  "apt_deps": [],
+  "commands": {
+   "pdnstool": "pdnstool"
+  },
+  "check": "pdnstool --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "ok 2027-01-01",
+  "note": "Passive DNS services need the user's own accounts. sqlite3 gem (optional, needs libsqlite3-dev) is not installed."
+ },
+ {
+  "name": "pedump",
+  "desc": "Statically analyze PE files and extract their components (e.g., resources).",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/zed-0xff/pedump",
+  "licence": "MIT",
+  "route": "gem",
+  "gem": "pedump",
+  "gem_version": "0.7.6",
+  "apt_deps": [],
+  "commands": {
+   "pedump": "pedump"
+  },
+  "check": "pedump --help",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 4,
+  "verified": "ok 2027-01-01",
+  "note": ""
+ },
+ {
+  "name": "shellcode2exe.bat",
+  "desc": "Convert 32 and 64-bit shellcode to a Windows executable file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/repnz/shellcode2exe",
+  "licence": "unknown",
+  "route": "git",
+  "git": "https://github.com/repnz/shellcode2exe.git",
+  "git_ref": "d18ac26e8ba6dc042a88aec90c5a29b4a1b68f50",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' 'cd /opt/spectranox-tools/shellcode2exe.bat/src && exec wine cmd /c shellcode2exe.bat \"$@\"' > ../run.sh && chmod 755 ../run.sh"
+  ],
+  "apt_deps": [
+   "wine"
+  ],
+  "commands": {
+   "shellcode2exe.bat": "run.sh"
+  },
+  "check": "shellcode2exe.bat",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 1,
+  "verified": "needs-apt: wine",
+  "note": "The project states no licence, so do not ship it inside the image. Not proven: wine is not in the test copy. Windows batch file run through wine; ships GoLink.exe and yasm.exe as ready-made Windows programs."
+ },
+ {
+  "name": "yara-rules",
+  "desc": "Scan a file with YARA rules to identify capabilities and behaviors (packer detection, anti-debug, networking).",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/Yara-Rules/rules",
+  "licence": "GPL-2.0",
+  "route": "git",
+  "git": "https://github.com/Yara-Rules/rules.git",
+  "git_ref": "0f93570194a80d2f2032869055808b0ddcdfb360",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' '[ $# -ge 1 ] || { echo \"usage: yara-rules FILE\"; exit 2; }' 'exec yara -w /opt/spectranox-tools/yara-rules/src/index.yar \"$@\"' > ../run.sh && chmod 755 ../run.sh"
+  ],
+  "apt_deps": [
+   "yara"
+  ],
+  "commands": {
+   "yara-rules": "run.sh"
+  },
+  "check": "yara-rules /opt/spectranox-tools/yara-rules/src/README.md",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 13,
+  "verified": "ok 2027-01-01",
+  "note": "The check loads the whole rule set against the project's own README, which proves that all rules compile and load. Rules are from an unmaintained collection."
+ }
+]

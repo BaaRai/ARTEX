@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Deletes files so that they cannot be brought back, by writing over them first, and can write over the
+free room of a disk where files deleted in the normal way still lie. Says plainly where this cannot work:
+memory sticks, cards and SSDs keep old copies that no program can reach."""
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+BLOCK = 4 * 1024 * 1024
+NEVER = ("/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/media", "/mnt", "/opt", "/proc", "/root",
+         "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var")
+SYSTEM = ("/bin/", "/boot/", "/dev/", "/etc/", "/lib/", "/lib64/", "/proc/", "/run/live/", "/sbin/", "/sys/", "/usr/")
+
+
+def mount_of(path):
+    """(kind, device) of the file system that holds *path*."""
+    out = run(["findmnt", "-n", "-o", "FSTYPE,SOURCE", "-T", path], 10).stdout.split()
+    return (out[0], out[1]) if len(out) >= 2 else ("", "")
+
+
+def medium(path):
+    """'memory', 'flash', 'copying', 'unknown' or 'disk': how far writing over a file can be trusted there."""
+    kind, device = mount_of(path)
+    if kind in ("tmpfs", "ramfs"):
+        return "memory"
+    if kind in ("overlay", "btrfs", "zfs", "bcachefs", "f2fs"):
+        return "copying"
+    if not device.startswith("/dev/"):
+        return "unknown"
+    spins = run(["lsblk", "-s", "-n", "-r", "-o", "TYPE,ROTA,RM", device], 10).stdout.split("\n")
+    disks = [row.split() for row in spins if row.startswith("disk ")]
+    if not disks:
+        return "unknown"
+    return "disk" if all(d[1] == "1" and d[2] == "0" for d in disks) else "flash"
+
+
+HONEST = {
+    "flash": "This is a memory stick, a card or an SSD. Such a device keeps old copies in places no program can reach, "
+             "so parts of the file could still be found with special tools. Only keeping your files on an encrypted "
+             "disk protects against that.",
+    "copying": "This place writes changes to a new spot instead of over the old one, so parts of the file could still be "
+               "found with special tools. Only keeping your files on an encrypted disk protects against that.",
+    "unknown": "It could not be found out what kind of disk this is, so it cannot be promised that nothing can be brought back.",
+    "memory": "These files are only in the computer's memory. They are gone for good when it is switched off.",
+    "disk": "",
+}
+
+
+def refuse(path):
+    """Why this may not be erased, or ''."""
+    real = os.path.realpath(path)
+    if real in NEVER or real == os.path.realpath(os.path.expanduser("~")) or re.fullmatch(r"/(home|media|mnt)/[^/]+", real):
+        return "it is a main folder of the computer"
+    if (real + "/").startswith(SYSTEM):
+        return "it belongs to the system"
+    if os.path.ismount(real):
+        return "it is a whole disk"
+    return ""
+
+
+def gather(names, folders):
+    files, dirs, skipped = [], [], []
+    for name in names:
+        name = name.rstrip("/") or "/"
+        if not os.path.lexists(name):
+            skipped.append((name, "it is not here"))
+            continue
+        if os.path.islink(name):
+            skipped.append((name, "it only points to another file"))
+            continue
+        why = refuse(name)
+        if why:
+            skipped.append((name, why))
+        elif os.path.isdir(name):
+            if not folders:
+                skipped.append((name, "it is a folder; add --folder to erase everything in it"))
+                continue
+            home = os.lstat(name).st_dev
+            for base, inner, items in os.walk(name, topdown=True):
+                for d in list(inner):
+                    full = os.path.join(base, d)
+                    if not os.path.islink(full) and os.lstat(full).st_dev != home:
+                        inner.remove(d)
+                        skipped.append((full, "it is another disk"))
+                    elif os.path.islink(full):
+                        items.append(d)
+                files += [os.path.join(base, f) for f in items]
+                dirs.append(base)
+        else:
+            files.append(name)
+    return files, dirs, skipped
+
+
+def overwrite(path, tell=lambda done: None):
+    """Write over one file with random data, cut it to nothing, give it another name, delete it."""
+    before = os.lstat(path)
+    if stat.S_ISREG(before.st_mode) and before.st_nlink > 1:
+        raise Stop("it has a second name somewhere else, and erasing would destroy that one too")
+    if stat.S_ISREG(before.st_mode):
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+        try:
+            now = os.fstat(fd)
+            if (now.st_ino, now.st_dev) != (before.st_ino, before.st_dev) or now.st_nlink > 1:
+                raise Stop("it was changed by another program at the same moment")
+            # The last block is filled up too: the end of an older file can lie behind the end of this one.
+            size = (now.st_size + 4095) // 4096 * 4096
+            done = 0
+            while done < size:
+                part = os.write(fd, secrets.token_bytes(min(BLOCK, size - done)))
+                done += part
+                tell(part)
+            os.fsync(fd)
+            os.ftruncate(fd, 0)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    new = os.path.join(os.path.dirname(os.path.abspath(path)), secrets.token_hex(8))
+    os.rename(path, new)
+    os.unlink(new)
+
+
+def erase(a):
+    files, dirs, skipped = gather(a.names, a.folder)
+    if files or dirs:
+        kinds = {medium(os.path.dirname(os.path.abspath(f)) or "/") for f in files[:200]} or {"disk"}
+        for kind in sorted(kinds):
+            if HONEST[kind]:
+                say("Please note: " + HONEST[kind])
+        what = f"{len(files)} file{'' if len(files) == 1 else 's'}" + (f" and {len(dirs)} folder{'' if len(dirs) == 1 else 's'}" if dirs else "")
+        if not a.yes and not ask(f"{what} will be destroyed and cannot be brought back.", "erase"):
+            say("Nothing was erased.")
+            return 0
+    total = sum(os.lstat(f).st_size for f in files) or 1
+    state = {"done": 0, "name": ""}
+
+    def tell(part):
+        state["done"] += part
+        progress(min(99, 100 * state["done"] / total), "erasing " + state["name"])
+
+    good = 0
+    for path in files:
+        state["name"] = os.path.basename(path)
+        try:
+            overwrite(path, tell)
+            good += 1
+        except Stop as why:
+            skipped.append((path, why.text))
+        except PermissionError:
+            skipped.append((path, "you may not change it"))
+        except OSError as exc:
+            keep_detail("not_erased", f"{path}: {exc}")
+            skipped.append((path, "it could not be written over"))
+    for folder in sorted(dirs, key=len, reverse=True):
+        try:
+            new = os.path.join(os.path.dirname(os.path.abspath(folder)), secrets.token_hex(8))
+            if not os.listdir(folder):
+                os.rename(folder, new)
+                os.rmdir(new)
+        except OSError:
+            skipped.append((folder, "it could not be removed"))
+    if files:
+        progress(100, "done")
+        say(f"Erased: {good} of {len(files)}.")
+    for name, why in skipped:
+        say(f"NOT erased: {name}: {why}.")
+    return 1 if skipped else 0
+
+
+def free_room(a):
+    if len(a.names) != 1 or not os.path.isdir(a.names[0]):
+        raise Stop("Name one folder on the disk whose free room is to be written over.")
+    folder = a.names[0]
+    kind = medium(folder)
+    if kind == "memory" or (kind == "copying" and mount_of(folder)[0] == "overlay"):
+        raise Stop("This place is only in the computer's memory. It is empty after the computer is switched off.")
+    if HONEST[kind]:
+        say("Please note: " + HONEST[kind])
+    if not os.access(folder, os.W_OK):
+        raise Stop("You may not write in that folder.")
+    room = shutil.disk_usage(folder).free
+    say(f"About {room // 2**20} MB of free room will be written over. This can take long. Your files are not touched.")
+    if not a.yes and not ask("The disk is completely full for a moment at the end. Save your work first."):
+        say("Nothing was done.")
+        return 0
+    spare = os.path.join(folder, ".spectranox-erase-" + secrets.token_hex(4))
+    made, done, full = [], 0, False
+    try:
+        while not full:
+            made.append(f"{spare}-{len(made)}")
+            fd = os.open(made[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                size, step = 0, BLOCK
+                while size < 2 * 2**30:           # more than one file: some disks take no bigger ones
+                    try:
+                        part = os.write(fd, bytes(step))
+                    except OSError as exc:
+                        if exc.errno not in (28, 122):      # 28, 122: no room left, which is what is wanted
+                            raise
+                        if step == 512:
+                            full = True
+                            break
+                        step //= 2                # the last corners are filled with smaller pieces
+                        continue
+                    size += part
+                    done += part
+                    progress(min(99, 100 * done / max(1, room)), "writing over the free room")
+                    if step == BLOCK and size % (64 * 2**20) == 0:
+                        os.fsync(fd)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    except OSError as exc:
+        keep_detail("free_room", exc)
+        raise Stop("The free room could not be written over completely.")
+    finally:
+        for name in made:
+            try:
+                os.unlink(name)
+            except OSError:
+                pass
+    progress(100, "done")
+    say(f"Done. {done // 2**20} MB of free room were written over. The names of deleted files can still be found"
+        + ("." if os.geteuid() == 0 else ", and a small part of the disk that is kept for the system was not reached."))
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Destroy files so that they cannot be brought back.")
+    p.add_argument("names", nargs="+", help="files to destroy (with --free-room: one folder on the disk)")
+    p.add_argument("--folder", action="store_true", help="also destroy folders with everything in them")
+    p.add_argument("--free-room", action="store_true",
+                   help="write over the free room of the disk, where files deleted earlier may still lie")
+    p.add_argument("--yes", action="store_true", help="do not ask first")
+    a = p.parse_args()
+    return free_room(a) if a.free_room else erase(a)
+
+
+if __name__ == "__main__":
+    guarded(main)

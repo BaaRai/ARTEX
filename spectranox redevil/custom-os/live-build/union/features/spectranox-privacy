@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""The privacy choices of this computer in one place, and the part that puts them in force at every start,
+before any network is used. Without a word it opens a small menu."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+RUN = "/run/spectranox"
+OFFLINE = RUN + "/offline"                     # while this is there the network services do not start
+NM_CONF = "/run/NetworkManager/conf.d/90-spectranox-privacy.conf"
+NETWORK = ["NetworkManager.service", "wpa_supplicant.service", "ModemManager.service", "networking.service",
+           "dhcpcd.service"]
+OTHER_RADIOS = ("bluetooth", "nfc", "gps", "fm", "uwb", "wimax")
+# the word a person types: (key, normal value, what it means, the service that belongs to it)
+ITEMS = {
+    "card-address": ("mac", False, "Give network cards a made-up address at every start", ""),
+    "hide-name": ("hide_name", False, "Do not tell networks the name of this computer", ""),
+    "no-network": ("offline", False, "Stay away from every network", ""),
+    "other-radios": ("radios", True, "Bluetooth and other radios (Wi-Fi is not meant)", ""),
+    "open-browser": ("unsafe_browser", True, "Allow the red browser for Wi-Fi sign-in pages", ""),
+    "wipe-memory": ("wipe_memory", False, "Wipe the memory when the computer is switched off",
+                    "spectranox-wipe-memory.service"),
+    "watch-stick": ("stick_watch", False, "Switch off at once when the start stick is pulled out",
+                    "spectranox-stick-watch.service"),
+    "usb-lock": ("usb_lock", False, "Refuse new USB devices while the screen is locked", "spectranox-usb-lock.service"),
+}
+PRIVATE = {"mac": True, "hide_name": True, "radios": False, "wipe_memory": True, "stick_watch": True, "usb_lock": True}
+NORMAL = {key: normal for key, normal, _, _ in ITEMS.values()}
+
+
+def value(word):
+    key, normal, _, _ = ITEMS[word]
+    if key == "offline" and "spectranox.offline" in boot_options():
+        return True
+    if key == "radios" and "spectranox.private" in boot_options():
+        return False
+    return chosen(key, normal)
+
+
+def save(changes):
+    data = choices()
+    data.update(changes)
+    os.makedirs(os.path.dirname(CHOICES), exist_ok=True)
+    with open(CHOICES + ".new", "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(CHOICES + ".new", 0o644)
+    os.replace(CHOICES + ".new", CHOICES)
+
+
+def in_force(now):
+    """Put the choices in force. *now*: the computer is already running, so its services are told as well."""
+    os.makedirs(RUN, exist_ok=True)
+    os.makedirs(os.path.dirname(NM_CONF), exist_ok=True)
+    if value("hide-name"):
+        with open(NM_CONF, "w", encoding="ascii") as fh:
+            fh.write("[connection-90-spectranox-privacy]\nipv4.dhcp-send-hostname=0\nipv6.dhcp-send-hostname=0\n"
+                     "ipv6.ip6-privacy=2\n")
+    elif os.path.exists(NM_CONF):
+        os.unlink(NM_CONF)
+    if value("no-network"):
+        with open(OFFLINE, "w", encoding="ascii"):
+            pass
+        run(["rfkill", "block", "all"], 10)
+        if now:
+            for unit in NETWORK:                    # one by one: a list with one unknown name stops none of them
+                run(["systemctl", "stop", unit], 60)
+        for card in os.listdir("/sys/class/net"):
+            if os.path.exists(f"/sys/class/net/{card}/device"):
+                run(["ip", "link", "set", "dev", card, "down"], 10)
+    elif os.path.exists(OFFLINE):
+        os.unlink(OFFLINE)
+        for radio in ("wlan", "wwan"):
+            run(["rfkill", "unblock", radio], 10)
+        run(["systemctl", "start", "NetworkManager.service"], 60)
+    elif now:
+        run(["nmcli", "general", "reload", "conf"], 10)
+    if not value("other-radios"):
+        for radio in OTHER_RADIOS:
+            run(["rfkill", "block", radio], 10)
+    elif now and not value("no-network"):
+        for radio in OTHER_RADIOS:
+            run(["rfkill", "unblock", radio], 10)
+    if now:
+        for word, (_, _, _, unit) in ITEMS.items():
+            if unit:
+                run(["systemctl", "restart" if value(word) else "stop", unit], 60)
+
+
+def network_is_off():
+    """True when no network service runs and no real card is on."""
+    if any(run(["systemctl", "is-active", unit], 10).stdout.strip() == "active" for unit in NETWORK):
+        return False
+    for card in os.listdir("/sys/class/net"):
+        if os.path.exists(f"/sys/class/net/{card}/device"):
+            with open(f"/sys/class/net/{card}/flags", encoding="ascii") as fh:
+                if int(fh.read(), 16) & 1:
+                    return False
+    return True
+
+
+def show():
+    if "spectranox.private" in boot_options():
+        say("The computer was started in private mode, so the protections are on whatever was chosen.")
+    for number, (word, (_, _, text, _)) in enumerate(ITEMS.items(), 1):
+        say(f"  {number}  {'ON ' if value(word) else 'off'}  {text}  ({word})")
+
+
+def kept():
+    if "boot=live" not in boot_options():
+        return True
+    upper = re.search(r"upperdir=([^,\s]+)", run(["findmnt", "-n", "-o", "OPTIONS", "/"], 10).stdout)
+    return bool(upper and "/persistence/" in upper.group(1))
+
+
+def after(changes):
+    if changes.get("mac"):
+        say("Made-up card addresses begin with the next start. For one right now: \"sudo spectranox-mac new\".")
+    if not kept():
+        say("This live system forgets these choices at the next restart unless it has a storage "
+            '("sudo spectranox-storage create"). Instead you can pick the private start in the start menu.')
+
+
+def change(changes):
+    save(changes)
+    progress(50, "putting it in force")
+    in_force(True)
+    progress(100, "done")
+    if value("no-network") and not network_is_off():
+        raise Stop("The network could NOT be switched off completely. Pull out the cable, or type "
+                   '"sudo protocol lockdown".')
+
+
+def menu():
+    need_root()
+    while True:
+        say()
+        say("Your privacy choices")
+        show()
+        say("  p  Everything for privacy on        n  Back to normal        q  Done")
+        try:
+            word = input("Type a number to change it: ").strip().lower()
+        except EOFError:
+            return 0
+        if word in ("q", ""):
+            return 0
+        if word == "p":
+            changes = PRIVATE
+        elif word == "n":
+            changes = NORMAL
+        elif word.isdigit() and 1 <= int(word) <= len(ITEMS):
+            name = list(ITEMS)[int(word) - 1]
+            changes = {ITEMS[name][0]: not value(name)}
+        else:
+            say("Type one of the numbers or letters shown.")
+            continue
+        change(changes)
+        after(changes)
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Your privacy choices in one place.",
+                                epilog="Choices: " + ", ".join(ITEMS))
+    p.add_argument("action", nargs="?", default="menu",
+                   choices=["menu", "show", "set", "private", "normal", "apply", "is"],
+                   help="show; set CHOICE on|off; private: everything for privacy on; normal: back to normal")
+    p.add_argument("choice", nargs="?", default="")
+    p.add_argument("onoff", nargs="?", default="", choices=["", "on", "off"])
+    a = p.parse_args()
+    if a.action == "is":                       # for the services: status 0 = yes
+        return 0 if a.choice in ITEMS and value(a.choice) else 1
+    if a.action == "show" or a.action == "menu" and not sys.stdin.isatty():
+        show()
+        return 0
+    if a.action == "menu":
+        return menu()
+    need_root(a.action)
+    if a.action == "apply":
+        in_force(False)
+        return 0
+    if a.action == "set":
+        if a.choice not in ITEMS or not a.onoff:
+            raise Stop("Say what to change and on or off, for example "
+                       f'"sudo {NAME} set card-address on". You can change: ' + ", ".join(ITEMS) + ".")
+        changes = {ITEMS[a.choice][0]: a.onoff == "on"}
+    else:
+        changes = PRIVATE if a.action == "private" else NORMAL
+    change(changes)
+    show()
+    after(changes)
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

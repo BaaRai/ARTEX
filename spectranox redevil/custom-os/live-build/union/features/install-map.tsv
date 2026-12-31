@@ -1,0 +1,43 @@
+# What goes where: source (in this folder) <TAB> place in the system <TAB> rights. Owner root:root.
+# Then switch on:  systemctl enable spectranox-privacy spectranox-wipe-memory spectranox-stick-watch spectranox-usb-lock spectranox-more-software
+#                  systemctl --global enable spectranox-health.timer
+# (Each service looks at the person's choice itself and does nothing while it is off.)
+# Start menu, one more live entry "Private start": the normal live options plus
+#   nopersistence noswap noautomount spectranox.private init_on_free=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none spec_store_bypass_disable=on
+# spectranox.offline as a start option keeps every network off.
+# Needs: busybox bubblewrap iptables iproute2 cryptsetup fdisk rsync tor torsocks curl mat2 onionshare-cli snowflake-client obfs4proxy xauth dbus-bin
+spectranox-clean-file	/usr/local/bin/spectranox-clean-file	755
+spectranox-copy-stick	/usr/local/bin/spectranox-copy-stick	755
+spectranox-erase	/usr/local/bin/spectranox-erase	755
+spectranox-harden	/usr/local/bin/spectranox-harden	755
+spectranox-health	/usr/local/bin/spectranox-health	755
+spectranox-lock	/usr/local/bin/spectranox-lock	755
+spectranox-mac	/usr/local/bin/spectranox-mac	755
+spectranox-more-software	/usr/local/bin/spectranox-more-software	755
+spectranox-open-safely.desktop	/usr/local/bin/spectranox-open-safely.desktop	755
+spectranox-privacy	/usr/local/bin/spectranox-privacy	755
+spectranox-share	/usr/local/bin/spectranox-share	755
+spectranox-stick-watch	/usr/local/bin/spectranox-stick-watch	755
+spectranox-storage	/usr/local/bin/spectranox-storage	755
+spectranox-time	/usr/local/bin/spectranox-time	755
+spectranox-tor	/usr/local/bin/spectranox-tor	755
+spectranox-unsafe-browser	/usr/local/bin/spectranox-unsafe-browser	755
+spectranox-usb-lock	/usr/local/bin/spectranox-usb-lock	755
+spectranox-wipe-memory	/usr/local/bin/spectranox-wipe-memory	755
+units\spectranox-health.service	/etc/systemd/user/spectranox-health.service	644
+units\spectranox-health.timer	/etc/systemd/user/spectranox-health.timer	644
+units\spectranox-more-software.service	/etc/systemd/system/spectranox-more-software.service	644
+units\spectranox-privacy.service	/etc/systemd/system/spectranox-privacy.service	644
+units\spectranox-stick-watch.service	/etc/systemd/system/spectranox-stick-watch.service	644
+units\spectranox-usb-lock.service	/etc/systemd/system/spectranox-usb-lock.service	644
+units\spectranox-wipe-memory.service	/etc/systemd/system/spectranox-wipe-memory.service	644
+config/50-spectranox-offline.conf	/etc/systemd/system/NetworkManager.service.d/50-spectranox-offline.conf	644
+config/50-spectranox-offline.conf	/etc/systemd/system/networking.service.d/50-spectranox-offline.conf	644
+config/50-spectranox-offline.conf	/etc/systemd/system/ModemManager.service.d/50-spectranox-offline.conf	644
+config/50-spectranox-offline.conf	/etc/systemd/system/wpa_supplicant.service.d/50-spectranox-offline.conf	644
+config/50-spectranox-offline.conf	/etc/systemd/system/dhcpcd.service.d/50-spectranox-offline.conf	644
+config/85-spectranox-mac.rules	/etc/udev/rules.d/85-spectranox-mac.rules	644
+config/spectranox-stick-watch-sleep	/usr/lib/systemd/system-sleep/spectranox-stick-watch	755
+config/spectranox-lock.desktop	/usr/share/applications/spectranox-lock.desktop	644
+config/spectranox-privacy.desktop	/usr/share/applications/spectranox-privacy.desktop	644
+config/spectranox-unsafe-browser.desktop	/usr/share/applications/spectranox-unsafe-browser.desktop	644

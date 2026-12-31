@@ -1,0 +1,15 @@
+[Unit]
+Description=Spectranox memory wipe (ready for the switch-off)
+After=local-fs.target
+ConditionPathExists=/usr/bin/busybox
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/local/bin/spectranox-privacy is wipe-memory
+ExecStart=/usr/local/bin/spectranox-wipe-memory prepare
+# Stopped by a person: do not wipe. Stopped because the computer switches off: stay ready.
+ExecStop=/bin/sh -c 'systemctl is-system-running | grep -q stopping || /usr/local/bin/spectranox-wipe-memory cancel'
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""Encrypted storage on the start stick (or another stick), so that a live system keeps your files, settings
+and programs. Makes it, shows it, copies it to a second stick and changes its passphrase."""
+import argparse
+import getpass
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+LABEL = "persistence"             # the name the start of a live system looks for
+OPEN_NAME = "spectranox-storage-new"
+KEPT = "/run/live/persistence"
+EVERYTHING = "/ union\n"
+CHOSEN = """/home union
+/etc/spectranox union
+/etc/NetworkManager/system-connections bind
+/var/lib/spectranox-software bind
+"""
+SHORTEST = 10                     # letters of a passphrase
+SMALLEST = 256 * 10**6            # bytes: less is of no use
+
+
+def rows(device="", columns="NAME,TYPE,SIZE,FSTYPE,LABEL,PARTTYPE,MOUNTPOINT,PKNAME,RM,HOTPLUG,MODEL"):
+    done = run(["lsblk", "-J", "-b", "-p", "-o", columns] + ([device] if device else []), 30)
+    try:
+        flat, todo = [], json.loads(done.stdout)["blockdevices"]
+        while todo:
+            item = todo.pop(0)
+            todo = item.pop("children", []) + todo
+            flat.append(item)
+        return flat
+    except (ValueError, KeyError):
+        return []
+
+
+def is_block(path):
+    import stat
+    try:
+        return stat.S_ISBLK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def start_disk():
+    source = run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"], 10).stdout.strip()
+    if not source.startswith("/dev/"):
+        return ""
+    for row in run(["lsblk", "-s", "-n", "-r", "-p", "-o", "NAME,TYPE", source], 10).stdout.splitlines():
+        name, kind = (row.split() + [""])[:2]
+        if kind == "disk":
+            return name
+    return ""
+
+
+def storage_label(device):
+    """The label in the head of an encrypted part, read straight from the disk. '' when it is something else."""
+    try:
+        with open(device, "rb") as fh:
+            head = fh.read(72)
+    except OSError:
+        return ""
+    if head[:8] != b"LUKS\xba\xbe\x00\x02":
+        return ""
+    return head[24:72].split(b"\0")[0].decode("utf-8", "replace")
+
+
+def storages(disk=""):
+    """Every encrypted part of a disk that carries the label of a storage."""
+    return [r for r in rows(disk) if r.get("type") in ("part", "disk", "loop") and storage_label(r["name"]) == LABEL]
+
+
+def image_end(disk):
+    """Where the disc image of the live system ends on this stick, in sectors of 512. 0 when there is none."""
+    with open(disk, "rb") as fh:
+        fh.seek(32768)
+        volume = fh.read(84)
+    return struct.unpack("<I", volume[80:84])[0] * 4 if volume[1:6] == b"CD001" else 0
+
+
+def close_new():
+    """Close what was opened. Another program may still be looking at it for a moment, so it is tried again."""
+    for _ in range(20):
+        run(["cryptsetup", "close", OPEN_NAME], 60)
+        if not os.path.exists("/dev/mapper/" + OPEN_NAME):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def size_words(size):
+    size = int(size)
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size // 10**6} MB"
+
+
+def new_passphrase(text="Choose a passphrase for the storage"):
+    if not sys.stdin.isatty():
+        first = sys.stdin.readline().rstrip("\n")
+        second = first
+    else:
+        say(f"{text}. Five or more words that do not belong together are strong and easy to keep in mind. "
+            "Nobody can help you when it is forgotten.")
+        first = getpass.getpass("Passphrase (nothing is shown while you type): ")
+        second = getpass.getpass("The same once more: ")
+    if first != second:
+        raise Stop("The two were not the same. Nothing was changed.")
+    if len(first) < SHORTEST:
+        raise Stop(f"That is too short: use at least {SHORTEST} letters. Nothing was changed.")
+    return first
+
+
+def passphrase(text):
+    return getpass.getpass(text + ": ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+
+
+def need(cmd, text, timeout=600, **more):
+    done = run(cmd, timeout, **more)
+    if done.returncode != 0:
+        raise Stop(text, f"{' '.join(cmd)}: {done.returncode} {done.stderr.strip()}")
+    return done.stdout
+
+
+def in_use(device):
+    return [r["name"] for r in rows(device) if r.get("mountpoint") or r.get("type") in ("crypt", "lvm", "raid1")]
+
+
+def add_part(disk):
+    """A new part in the free room at the end of the stick. The parts that are there are not touched."""
+    before = {r["name"] for r in rows(disk)}
+    free = run(["sfdisk", "--list-free", "--bytes", "-q", disk], 30).stdout
+    sizes = [(int(s), int(b)) for s, b in re.findall(r"^\s*(\d+)\s+\d+\s+\d+\s+(\d+)\s*$", free, re.M)]
+    best = max(sizes, key=lambda x: x[1], default=(0, 0))
+    if best[1] < SMALLEST:
+        raise Stop("There is no free room left at the end of this stick. Use a bigger stick, or a second one "
+                   'with --part and the name of a part of it, for example --part /dev/sdb1.')
+    # The end of the disc image can reach past the last part in the table. It must not be written over.
+    start = (max(best[0], image_end(disk)) + 2047) // 2048 * 2048
+    end = best[0] + best[1] // 512
+    need(["sfdisk", "--append", "--no-reread", "--no-tell-kernel", "--wipe", "never", "-q", disk],
+         "The new part could not be made. The stick is as it was.", input=f"start={start}, size={end - start}, type=L\n")
+    if run(["partx", "-u", disk], 30).returncode != 0:
+        run(["partprobe", disk], 30)
+    run(["udevadm", "settle"], 30)
+    for _ in range(20):
+        new = [r["name"] for r in rows(disk) if r["name"] not in before and r["type"] == "part"]
+        if new and os.path.exists(new[0]):
+            return new[0]
+        time.sleep(0.5)
+    raise Stop("The new part was made, but the system does not see it yet. Restart the computer, then type "
+               f'"sudo {NAME} create" with --part and its name.')
+
+
+def nothing_left_open():
+    if os.path.exists("/dev/mapper/" + OPEN_NAME) and not close_new():
+        raise Stop("A storage from an earlier try is still open. Restart the computer, then try again.")
+
+
+def create(a):
+    need_root("create")
+    nothing_left_open()
+    if a.part and a.disk:
+        raise Stop("Name either a whole stick or one part of a stick, not both.")
+    if a.part:
+        if not is_block(a.part):
+            raise Stop("There is no such part of a disk.")
+        kind = rows(a.part)[:1]
+        if kind and kind[0]["type"] == "disk" and len(rows(a.part)) > 1:
+            raise Stop("That is a whole stick with parts on it. Name one part, or use --disk to use its free room.")
+        target = a.part
+        if in_use(target):
+            raise Stop("That part is in use right now. Close it first.")
+        what = kind[0] if kind else {"size": 0}
+        say(f"Everything on {target} ({size_words(what.get('size') or 0)}"
+            + (f', named "{what["label"]}"' if what.get("label") else "") + ") will be deleted for good.")
+        word = "delete"
+    else:
+        disk = a.disk or start_disk()
+        if not disk:
+            raise Stop("This system was not started from a stick. Name one with --disk, for example --disk /dev/sdb.")
+        if not is_block(disk):
+            raise Stop("There is no such stick.")
+        if a.disk and any(r["name"] == disk and r["type"] not in ("disk", "loop") for r in rows(disk)):
+            raise Stop("That is a part of a stick, not a whole one. Use --part for it.")
+        if storages(disk):
+            raise Stop("There is already a storage on this stick.")
+        target = ""
+        say(f"The free room at the end of {disk} becomes your encrypted storage. What is on the stick already stays.")
+        word = "yes"
+    if not a.yes and not ask("Go on?", word):
+        say("Nothing was changed.")
+        return 0
+    secret = new_passphrase()
+    progress(10, "making room")
+    if not target:
+        target = add_part(disk)
+    progress(30, "encrypting (this can take a minute)")
+    # At most 256 MB for the key work: it must also open on a computer with little memory, during its start.
+    need(["cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", "--label", LABEL, "--pbkdf-memory", "262144",
+          "--key-file", "-", target], "The storage could not be encrypted.", input=secret)
+    need(["cryptsetup", "open", "--key-file", "-", target, OPEN_NAME], "The new storage could not be opened.", input=secret)
+    folder = tempfile.mkdtemp(prefix="sx-storage-", dir="/run")
+    try:
+        progress(60, "preparing the storage")
+        need(["mkfs.ext4", "-q", "-L", LABEL, "/dev/mapper/" + OPEN_NAME], "The storage could not be prepared.")
+        need(["mount", "/dev/mapper/" + OPEN_NAME, folder], "The storage could not be prepared.")
+        with open(folder + "/persistence.conf", "w", encoding="ascii") as fh:
+            fh.write(EVERYTHING if a.keep == "everything" else CHOSEN)
+        os.chmod(folder + "/persistence.conf", 0o600)
+        progress(90, "finishing")
+        run(["sync"], 300)
+    finally:
+        run(["umount", folder], 60)
+        closed = close_new()
+        os.rmdir(folder)
+    if not closed:
+        raise Stop("The storage could not be closed properly. Restart the computer before you pull the stick out.")
+    progress(100, "done")
+    say("The encrypted storage is ready. To use it, restart and choose the line with \"Encrypted persistence\" in the "
+        "start menu. The computer then asks for your passphrase.")
+    say("It keeps " + ("everything you change: files, settings and programs." if a.keep == "everything" else
+                       "your home folder, your Wi-Fi networks, your privacy choices and your list of added programs."))
+    return 0
+
+
+def opened_storage():
+    """(folder, device) of the storage the running system uses, or ('', '')."""
+    for row in run(["findmnt", "-r", "-n", "-o", "TARGET,SOURCE,FSTYPE"], 10).stdout.splitlines():
+        part = row.split()
+        if len(part) >= 2 and part[0].startswith(KEPT + "/") and os.path.exists(part[0] + "/persistence.conf"):
+            return part[0], part[1]
+    return "", ""
+
+
+def status():
+    folder, _ = opened_storage()
+    if folder:
+        room = shutil.disk_usage(folder)
+        say(f"This system keeps your things in a storage: {size_words(room.used)} used, {size_words(room.free)} free.")
+    elif "boot=live" in boot_options():
+        say("This live system keeps nothing: everything is forgotten when it is switched off.")
+    else:
+        say("This system is installed on the disk, so it keeps everything by itself.")
+    if os.geteuid() == 0:
+        for item in storages():
+            say(f"  Encrypted storage: {item['name']} ({size_words(item['size'])})")
+    return 0
+
+
+def one_storage(name):
+    found = storages()
+    if name:
+        found = [s for s in found if s["name"] == name]
+    if not found:
+        raise Stop("No encrypted storage was found" + (" there." if name else ". Plug in the stick that has it."))
+    if len(found) > 1:
+        raise Stop("There is more than one storage. Say which one: " + ", ".join(s["name"] for s in found))
+    return found[0]["name"]
+
+
+def change(a):
+    need_root("passphrase")
+    device = one_storage(a.name)
+    old = passphrase("The passphrase that is used now")
+    new = new_passphrase("Choose the new passphrase")
+    progress(30, "changing the passphrase")
+    ends = []
+    for text in (old, new):
+        out, into = os.pipe()
+        os.write(into, text.encode())
+        os.close(into)
+        ends.append(out)
+    done = run(["cryptsetup", "luksChangeKey", "--batch-mode", "--pbkdf-memory", "262144", "--key-file", f"/dev/fd/{ends[0]}",
+                device, f"/dev/fd/{ends[1]}"], 300, pass_fds=ends)
+    for end in ends:
+        os.close(end)
+    if done.returncode == 2:
+        raise Stop("The old passphrase was not right. Nothing was changed.")
+    if done.returncode != 0:
+        raise Stop("The passphrase could not be changed. The old one still works.", done.stderr)
+    progress(100, "done")
+    say("The passphrase was changed. The old one does not open the storage any more.")
+    return 0
+
+
+def backup(a):
+    """Copy the storage in use to the storage of a second stick."""
+    need_root("backup")
+    nothing_left_open()
+    source, source_device = opened_storage()
+    if a.source:
+        source, source_device = a.source, ""
+    if not source or not os.path.isfile(source + "/persistence.conf"):
+        raise Stop("This system runs without a storage, so there is nothing to copy.")
+    others = [s["name"] for s in storages()]
+    inner = run(["lsblk", "-s", "-n", "-r", "-p", "-o", "NAME", source_device], 10).stdout.split() if source_device else []
+    others = [o for o in others if o not in inner]
+    if a.name:
+        others = [o for o in others if o == a.name]
+    if not others:
+        raise Stop("No second storage was found. Plug in the second stick and make a storage on it first: "
+                   f'type "sudo {NAME} create --disk" with the name of that stick.')
+    if len(others) > 1:
+        raise Stop("There is more than one other storage. Say which one: " + ", ".join(others))
+    say(f"The storage on {others[0]} becomes an exact copy. Files that are only there are deleted there.")
+    if not a.yes and not ask("Go on?"):
+        say("Nothing was copied.")
+        return 0
+    secret = passphrase("Passphrase of the second storage")
+    done = run(["cryptsetup", "open", "--key-file", "-", others[0], OPEN_NAME], 120, input=secret)
+    if done.returncode != 0:
+        raise Stop("The second storage could not be opened. Was the passphrase right?", done.stderr)
+    folder = tempfile.mkdtemp(prefix="sx-storage-", dir="/run")
+    try:
+        need(["mount", "/dev/mapper/" + OPEN_NAME, folder], "The second storage could not be opened.")
+        used = shutil.disk_usage(source).used
+        if used > shutil.disk_usage(folder).total * 0.95:
+            raise Stop("The second storage is too small for the copy. Nothing was copied.")
+        proc = subprocess.Popen(["rsync", "-aHAX", "--delete", "--numeric-ids", "--exclude=/work/*", "--exclude=/lost+found",
+                                 "--info=progress2", "--no-inc-recursive", source + "/", folder + "/"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        rest = b""
+        while True:
+            part = proc.stdout.read1(4096)
+            if not part:
+                break
+            rest = (rest + part)[-400:]
+            pct = re.findall(rb"(\d+)%", rest)
+            if pct:
+                progress(min(99, int(pct[-1])), "copying")
+        said = proc.stderr.read().decode("utf-8", "replace")
+        # 24: files that vanished while copying, which is normal on a system that is running.
+        if proc.wait() not in (0, 24):
+            raise Stop("The copy is not complete. Try again; what was copied already is kept.", said[-1500:])
+        progress(99, "writing the last part to the stick")
+        run(["sync"], 1800)
+    finally:
+        run(["umount", folder], 120)
+        closed = close_new()
+        os.rmdir(folder)
+    if not closed:
+        raise Stop("The storage could not be closed properly. Restart the computer before you pull the stick out.")
+    progress(100, "done")
+    say("The copy is complete. Keep the second stick in another place.")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Encrypted storage for a live system that runs from a stick.")
+    sub = p.add_subparsers(dest="action")
+    sub.add_parser("status", help="is there a storage, and how full is it")
+    c = sub.add_parser("create", help="make one in the free room of the start stick")
+    c.add_argument("--disk", default="", help="use the free room of this stick instead, for example /dev/sdb")
+    c.add_argument("--part", default="", help="use this part of a stick; everything on it is deleted")
+    c.add_argument("--keep", choices=["everything", "chosen"], default="everything",
+                   help="chosen: only the home folder, Wi-Fi networks, privacy choices and the list of added programs")
+    c.add_argument("--yes", action="store_true", help="do not ask first")
+    b = sub.add_parser("backup", help="copy the storage to the storage of a second stick")
+    b.add_argument("name", nargs="?", default="", help="the second storage, when there are several")
+    b.add_argument("--yes", action="store_true", help="do not ask first")
+    b.add_argument("--source", default="", help=argparse.SUPPRESS)
+    c = sub.add_parser("passphrase", help="change the passphrase")
+    c.add_argument("name", nargs="?", default="")
+    a = p.parse_args()
+    if a.action in ("create", "backup", "passphrase"):
+        for program in ("cryptsetup", "lsblk", "sfdisk", "mkfs.ext4", "rsync"):
+            if not have(program):
+                raise Stop("A part this needs is missing on this computer. Nothing was changed.", "missing " + program)
+    return {"create": create, "backup": backup, "passphrase": change}.get(a.action, lambda _: status())(a)
+
+
+if __name__ == "__main__":
+    guarded(main)

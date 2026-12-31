@@ -1,0 +1,101 @@
+accept-all-ips	ok	0s	1MB	script	done: fetched: start it with accept-all-ips
+alpm-buildinfo	ok	64s	14MB	git	done: fetched: start it with alpm-buildinfo
+alpm-lint	ok	67s	15MB	git	done: fetched: start it with alpm-lint
+alpm-pkginfo	ok	58s	14MB	git	done: fetched: start it with alpm-pkginfo
+alpm-soname	ok	68s	15MB	git	done: fetched: start it with alpm-soname
+androidprojectcreator	ok	3s	6MB	binary	done: fetched: start it with AndroidProjectCreator
+apkid	ok	3s	37MB	pip	done: fetched: start it with apkid
+arch-wiki-docs	ok	6s	243MB	binary	done: fetched: start it with arch-wiki-docs
+archlinux-userland-fs-cmp	ok	59s	9MB	git	done: fetched: start it with archlinux-userland-fs-cmp
+autoit-ripper	ok	3s	15MB	pip	done: fetched: start it with autoit-ripper
+balbuzard	ok	19s	17MB	pip	done: fetched: start it with balbuzard, bbcrack, bbharvest, bbtrans
+bearparser	ok	118s	1MB	git	done: fetched: start it with bearcommander
+bitwarden	ok	36s	392MB	binary	done: fetched: start it with bitwarden-desktop
+bkhive	ok	12s	1MB	git	done: fetched: start it with bkhive
+brxor.py	ok	1s	1MB	script	done: fetched: start it with brxor.py
+capa-rules	ok	10s	11MB	git	done: fetched
+chipass	ok	5s	76MB	binary	done: fetched: start it with ChiPass
+clamui	FAIL	11s	0MB	binary	NOT DONE: The step "install what the tool needs" did not work. Check the internet connection and try again.
+community-id	ok	2s	14MB	pip	done: fetched: start it with community-id
+cs-decrypt-metadata.py	ok	14s	34MB	git	done: fetched: start it with cs-decrypt-metadata.py
+cs-parse-traffic.py	ok	16s	48MB	git	done: fetched: start it with cs-parse-traffic.py
+dc3-mwcp	ok	49s	280MB	pip	done: fetched: start it with mwcp
+decode-vbe.py	ok	0s	1MB	script	done: fetched: start it with decode-vbe.py
+delta-chat--suggested-flatpak	ok	16s	337MB	binary	done: fetched: start it with deltachat-desktop
+dissect	ok	23s	260MB	git	done: fetched: start it with acquire, rdump, rgeoip, target-dd, target-dump, target-fs, target-mount, target-query, target-reg, target-shell
+dnfile	ok	3s	15MB	pip	done: fetched
+dotnet-runtime-3-1	ok	3s	74MB	binary	done: fetched: start it with dotnet3
+drozer	ok	19s	152MB	pip	done: fetched: start it with drozer
+emldump.py	ok	0s	1MB	script	done: fetched: start it with emldump.py
+evilclippy	ok	15s	1MB	git	done: fetched: start it with evilclippy
+evtx2es	ok	8s	43MB	pip	done: fetched: start it with evtx2es, evtx2json
+f3	ok	9s	2MB	git	done: fetched: start it with f3read, f3write
+fakemail	ok	10s	30MB	pip	done: fetched: start it with fakemail
+floss	ok	32s	134MB	pip	done: fetched: start it with floss
+frida	ok	12s	193MB	pip	done: fetched: start it with frida, frida-apk, frida-compile, frida-create, frida-discover, frida-itrace, frida-join, frida-kill, frida-ls, frida-ls-devices, fr
+gootloaderautojsdecode.py	ok	0s	1MB	script	done: fetched: start it with gootloader-decode
+goresym	ok	1s	6MB	binary	done: fetched: start it with GoReSym
+hex-to-bin.py	ok	0s	1MB	script	done: fetched: start it with hex-to-bin.py
+httpry	ok	12s	2MB	git	done: fetched: start it with httpry
+inspircd-3	ok	110s	52MB	git	done: fetched: start it with inspircd
+java-idx-parser	ok	0s	1MB	script	done: fetched: start it with idx_parser.py
+jolokia	ok	1s	1MB	script	done: fetched: start it with jolokia
+js-unshroud	ok	37s	471MB	git	done: fetched: start it with js_unshroud
+libemu	ok	22s	6MB	git	done: fetched: start it with sctest
+malchive	ok	45s	108MB	git	done: fetched: start it with maldec-apollo, maldec-cobaltstrike_payload, maldec-pivy, maldec-rzstreet_dumper, maldec-sunburst, maldec-sunburst_dga, maldisc-coba
+manalyze	ok	1s	9MB	binary	done: fetched: start it with manalyze
+mitre-att-ck-enterprise-data	ok	6s	54MB	script	done: fetched: start it with mitre-att-ck-enterprise-data
+msg-extractor	ok	11s	47MB	pip	done: fetched: start it with extract_msg
+msoffice-crypt	ok	20s	3MB	git	done: fetched: start it with msoffice-crypt
+myjson-filter.py	ok	0s	1MB	script	done: fetched: start it with myjson-filter.py
+mynic	ok	0s	1MB	script	done: fetched: start it with mynic
+nomorexor.py	ok	0s	1MB	script	done: fetched: start it with nomorexor.py
+observable-analyzer--alienvault-otx	ok	22s	99MB	git	done: fetched: start it with analyze-otx
+observable-analyzer--emailrep	ok	21s	99MB	git	done: fetched: start it with analyze-emailrep
+observable-analyzer--local-file	ok	21s	99MB	git	done: fetched: start it with analyze-localfile
+observable-analyzer--pulsedive	ok	22s	99MB	git	done: fetched: start it with analyze-pulsedive
+observable-analyzer--sublime	ok	26s	99MB	git	done: fetched: start it with analyze-sublime
+observable-analyzer--threatfox	ok	34s	99MB	git	done: fetched: start it with analyze-threatfox
+observable-analyzer--urlscan.io	ok	20s	99MB	git	done: fetched: start it with analyze-urlscan
+observable-analyzer--whois-lookup	ok	23s	104MB	git	done: fetched: start it with analyze-whoislookup
+onedump.py	ok	0s	1MB	script	done: fetched: start it with onedump.py
+opencode	ok	34s	412MB	npm	done: fetched: start it with opencode
+ory-kratos	ok	2s	55MB	binary	done: fetched: start it with kratos
+pcapdiff	ok	11s	1MB	git	done: fetched: start it with pcapdiff, printpackets
+pdf-parser.py	ok	1s	1MB	script	done: fetched: start it with pdf-parser.py
+pdftool.py	ok	0s	1MB	script	done: fetched: start it with pdftool.py
+pe-tree	ok	29s	253MB	pip	done: fetched: start it with pe-tree
+pedump	ok	2s	4MB	gem	done: fetched: start it with pedump
+peframe	ok	31s	60MB	git	done: fetched: start it with peframe
+polarproxy	ok	8s	72MB	binary	done: fetched: start it with polarproxy
+procmonmcp	ok	25s	92MB	git	done: fetched: start it with procmon-mcp
+pyinstxtractor-ng	ok	19s	27MB	pip	done: fetched: start it with pyinstxtractor-ng
+r2decomp	FAIL	86s	0MB	git	NOT DONE: it was fetched but did not start, so it was taken away again
+r2pipe	ok	2s	14MB	pip	done: fetched
+re-search.py	ok	1s	1MB	script	done: fetched: start it with re-search.py
+reextra.py	ok	0s	1MB	script	done: fetched: start it with reextra.py
+repro-get	ok	1s	11MB	binary	done: fetched: start it with repro-get
+rtfdump.py	ok	0s	1MB	script	done: fetched: start it with rtfdump.py
+sandfly-processdecloak	ok	23s	3MB	go	done: fetched: start it with sandfly-processdecloak
+security-onion-sigma-rules--securityonion-resources	ok	48s	302MB	git	done: fetched
+security-onion-yara-rules--securityonion-yara	ok	12s	55MB	git	done: fetched
+shcode2exe	ok	1s	1MB	script	done: fetched: start it with shcode2exe.py
+signal-desktop--suggested-flatpak	ok	47s	355MB	git	done: fetched: start it with signal-desktop
+sortcanon.py	ok	0s	1MB	script	done: fetched: start it with sortcanon.py
+spidermonkey--patched	FAIL	4s	0MB	binary	NOT DONE: it was fetched but did not start, so it was taken away again
+strdeob.pl	FAIL	1s	0MB	script	NOT DONE: it was fetched but did not start, so it was taken away again
+strings.py	ok	1s	1MB	script	done: fetched: start it with strings.py
+texteditor.py	ok	0s	1MB	script	done: fetched: start it with texteditor.py
+trid	ok	7s	11MB	binary	done: fetched: start it with trid, tridupdate
+unfurl	ok	15s	171MB	pip	done: fetched: start it with unfurl, unfurl_app
+vault	ok	20s	536MB	binary	done: fetched: start it with vault
+vivisect	ok	23s	500MB	pip	done: fetched: start it with vdbbin, vivbin
+webcrack	ok	5s	40MB	npm	done: fetched: start it with webcrack
+x64dbg-documentation	FAIL	9s	0MB	git	NOT DONE: it was fetched but did not start, so it was taken away again
+xmldump.py	ok	1s	1MB	script	done: fetched: start it with xmldump.py
+xorbruteforcer.py	ok	0s	1MB	script	done: fetched: start it with xorbruteforcer.py
+xorsearch.py	ok	0s	1MB	script	done: fetched: start it with xorsearch.py
+xortool	ok	6s	14MB	pip	done: fetched: start it with xortool
+yara-rules	ok	10s	13MB	git	done: fetched: start it with yara-rules
+zipdump.py	ok	1s	1MB	script	done: fetched: start it with zipdump.py
+#END

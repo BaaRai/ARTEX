@@ -1,0 +1,1141 @@
+[
+ {
+  "name": "alpm-buildinfo",
+  "desc": "A CLI for writing and parsing of ALPM BUILDINFO files.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-buildinfo/index.html",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "bb0a3b37435cbc0192f2951989f6ebed950b76b6",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-buildinfo --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-buildinfo": "bin/alpm-buildinfo"
+  },
+  "check": "alpm-buildinfo --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 14
+ },
+ {
+  "name": "alpm-db",
+  "desc": "Command line interfaces for the handling of alpm-db structures.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-db/",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "3585bcedc5f24e587afab06e300a987161ce0700",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-db --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-db-desc": "bin/alpm-db-desc",
+   "alpm-db-files": "bin/alpm-db-files"
+  },
+  "check": "alpm-db-desc --help && alpm-db-files --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 16
+ },
+ {
+  "name": "alpm-lint",
+  "desc": "Linting of ALPM packaging related files and projects.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-lint/",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "9bdf6bc9f8aa959a60ce394bfc1f8fb0bde79951",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-lint --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-lint": "bin/alpm-lint"
+  },
+  "check": "alpm-lint --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 15
+ },
+ {
+  "name": "alpm-mtree",
+  "desc": "A CLI for parsing of ALPM MTREE files.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-mtree/index.html",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "6c26ced2ca490759948b77791ba3b0211945e08b",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-mtree --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-mtree": "bin/alpm-mtree"
+  },
+  "check": "alpm-mtree --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 14
+ },
+ {
+  "name": "alpm-pkginfo",
+  "desc": "A CLI for writing and parsing of ALPM PKGINFO files.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-pkginfo/index.html",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "ef4d41bff6a438d45d366097912f2658934a2edc",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-pkginfo --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-pkginfo": "bin/alpm-pkginfo"
+  },
+  "check": "alpm-pkginfo --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 14
+ },
+ {
+  "name": "alpm-repo-db",
+  "desc": "Command line interfaces for the handling of alpm-repo-db files.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-repo-db/",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "809834bdd786118cdab921e4e1e9264bf27a4698",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-repo-db --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-repo-desc": "bin/alpm-repo-desc",
+   "alpm-repo-files": "bin/alpm-repo-files"
+  },
+  "check": "alpm-repo-desc --help && alpm-repo-files --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 16
+ },
+ {
+  "name": "alpm-soname",
+  "desc": "A CLI for looking up soname data in an ALPM context.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-soname/index.html",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "58584af31e852a409e8cb1ef4e635df61f62b709",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-soname --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-soname": "bin/alpm-soname"
+  },
+  "check": "alpm-soname --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 15
+ },
+ {
+  "name": "alpm-srcinfo",
+  "desc": "A CLI for parsing and validation of ALPM SRCINFO files.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://alpm.archlinux.page/alpm-srcinfo/index.html",
+  "licence": "(Apache-2.0 OR MIT) AND CC-BY-SA-4.0",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/alpm/alpm.git",
+  "git_ref": "10357184d43a847f02c5b933f0fe205c09dadb60",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path alpm-srcinfo --features cli --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "alpm-srcinfo": "bin/alpm-srcinfo"
+  },
+  "check": "alpm-srcinfo --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Works on Arch package files and metadata, also on this system. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs a few GB free and some minutes.",
+  "size_mb": 15
+ },
+ {
+  "name": "apparmor-extra-profiles",
+  "desc": "Extra confinement profiles from Debian.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://wiki.debian.org/AppArmor",
+  "licence": "GPL-2.0-or-later",
+  "route": "git",
+  "git": "https://salsa.debian.org/apparmor-team/apparmor-profiles-extra.git",
+  "git_ref": "66ec90c6ccbd815975ce7f10be3df6b46f2494d4",
+  "build": [
+   "mkdir -p ../inc/local && touch ../inc/local/usr.bin.irssi ../inc/local/usr.sbin.apt-cacher-ng"
+  ],
+  "commands": {},
+  "check": "for f in src/profiles/usr.*; do apparmor_parser -I \"$PWD/inc\" -Q -K \"$f\" || exit 1; done",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Rules, not a program: version 1.37 holds profiles for irssi and apt-cacher-ng only. The check reads them with the parser without loading them. To use them, copy them to /etc/apparmor.d, create empty files of the same names in /etc/apparmor.d/local, and run apparmor_parser -r. A larger set of trial profiles is the package apparmor-profiles in our source.",
+  "size_mb": 1
+ },
+ {
+  "name": "arch-audit",
+  "desc": "Lists installed Arch packages that have known security problems.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/arch-audit",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: checks the pacman database of an installed Arch system; there is no such database here (debsecan does this job for Debian packages)"
+ },
+ {
+  "name": "arch-audit-gtk",
+  "desc": "Arch Linux Security Update Notifications.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/kpcyrd/arch-audit-gtk",
+  "licence": "GPL-3.0-only",
+  "route": "none",
+  "verified": "skipped: tray notifier for Arch package updates; only meaningful on an installed Arch system"
+ },
+ {
+  "name": "arch-rebuild-order",
+  "desc": "CLI tool to determine the rebuild order of provided package(s).",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/arch-rebuild-order",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: works on the synced pacman repositories of an Arch packager machine; no use on a Debian-based system"
+ },
+ {
+  "name": "arch-release-promotion",
+  "desc": "Promote official releases with signatures and additional artifacts.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/arch-release-promotion",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: release tool for Arch Linux's own GitLab projects; needs Arch staff access"
+ },
+ {
+  "name": "arch-repro-status",
+  "desc": "Check the reproducibility status of your Arch Linux packages.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/arch-repro-status",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: reads the list of installed Arch packages; nothing to read on a Debian-based system"
+ },
+ {
+  "name": "arch-signoff",
+  "desc": "Sign off Arch Linux testing packages.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/arch-signoff",
+  "licence": "ISC",
+  "route": "none",
+  "verified": "skipped: needs an Arch Linux developer/tester account to sign off Arch testing packages"
+ },
+ {
+  "name": "arch-wiki-docs",
+  "desc": "Pages from Arch Wiki optimized for offline browsing.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/lahwaacz/arch-wiki-docs",
+  "licence": "GFDL-1.3-or-later",
+  "route": "binary",
+  "url": "https://archive.archlinux.org/packages/a/arch-wiki-docs/arch-wiki-docs-20261101-1-any.pkg.tar.zst",
+  "sha256": "6ed9e37d3eed615cb6d2d13cb58cde2ab9003d1eb7e0254fe3562910bf90b69a",
+  "unpack": "tar",
+  "entry": "usr/share/doc/arch-wiki/html/en/Main_page.html",
+  "interpreter": "",
+  "commands": {},
+  "check": "test -s usr/share/doc/arch-wiki/html/en/Main_page.html",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Web pages to read, not a program: open usr/share/doc/arch-wiki/html/en/Main_page.html in the tool folder with the browser. The check only tests that the page is there. Needs zstd to unpack (in the image).",
+  "size_mb": 243
+ },
+ {
+  "name": "arch-wiki-lite",
+  "desc": "Arch Wiki without HTML. 1/9 as big, easily searched & viewable on console.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/grawlinson/arch-wiki-lite",
+  "licence": "GPL-2.0-or-later AND GFDL-1.3-or-later",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/grawlinson/arch-wiki-lite.git",
+  "git_ref": "b87bada8c48378c5c48d7e10f9d54a6d2f01867d",
+  "build": [
+   "curl -fsSL -o ../wiki.tar.zst https://archive.archlinux.org/packages/a/arch-wiki-lite/arch-wiki-lite-20261101-1-any.pkg.tar.zst && echo \"4ffd143bf762efb7d3107157a37091c42d3da67a07bd4bba93d119d07fbe9250  ../wiki.tar.zst\" | sha256sum -c -",
+   "mkdir -p ../data && tar xf ../wiki.tar.zst -C ../data usr/share/doc/arch-wiki && rm ../wiki.tar.zst",
+   "sed -i \"s#/usr/share/doc/arch-wiki#$(realpath ..)/data/usr/share/doc/arch-wiki#; s#/etc/dialog.d/#$(realpath .)/#\" wiki-search wiki-search-html"
+  ],
+  "commands": {
+   "wiki-search": "src/wiki-search"
+  },
+  "check": "PAGER=cat wiki_width=80 wiki-search pacman | head -5 | grep -q .",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "dialog"
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "dialog is optional (without it a plain numbered list is shown).",
+  "size_mb": 22
+ },
+ {
+  "name": "archinstall",
+  "desc": "Just another guided/automated Arch Linux installer with a twist.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/archlinux/archinstall",
+  "licence": "GPL-3.0-only",
+  "route": "none",
+  "verified": "skipped: installer for Arch Linux; partitions disks and runs only from the Arch install medium"
+ },
+ {
+  "name": "archiso",
+  "desc": "Tools for creating Arch Linux live and install iso images.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/archiso",
+  "licence": "GPL-3.0-or-later",
+  "route": "git",
+  "git": "https://gitlab.archlinux.org/archlinux/archiso.git",
+  "git_ref": "8e3ead17e1e5cfde503534d23be918b8787d3dd3",
+  "commands": {
+   "mkarchiso": "src/archiso/mkarchiso",
+   "run_archiso": "src/scripts/run_archiso.sh"
+  },
+  "check": "mkarchiso -h && run_archiso -h",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "pacman-package-manager",
+   "arch-install-scripts",
+   "xorriso",
+   "mtools",
+   "dosfstools",
+   "squashfs-tools"
+  ],
+  "verified": "needs-apt: pacman-package-manager arch-install-scripts",
+  "note": "The programs and their help text ran in the test copy; building an image needs pacman and pacstrap from the packages named. The project supports building only on Arch and says other systems may work; no image was built.",
+  "size_mb": 4
+ },
+ {
+  "name": "archivetools",
+  "desc": "Arch Linux Archive Tools.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/archivetools",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: server scripts that run Arch Linux's own package archive"
+ },
+ {
+  "name": "archlinux-contrib",
+  "desc": "Collection of contrib scripts used in Arch Linux.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/archlinux/contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: helper scripts for Arch package maintainers; work on Arch repositories and an installed Arch system"
+ },
+ {
+  "name": "archlinux-repro",
+  "desc": "Tools to reproduce Arch Linux packages.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/archlinux/archlinux-repro",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/archlinux/archlinux-repro.git",
+  "git_ref": "50083a9f7fefb2f99a89ed36328564105deec381",
+  "build": [
+   "make repro"
+  ],
+  "commands": {
+   "repro": "src/repro",
+   "buildinfo": "src/buildinfo"
+  },
+  "check": "repro -h",
+  "check_rc": [
+   0,
+   1
+  ],
+  "apt_deps": [
+   "systemd-container",
+   "m4",
+   "asciidoc-base",
+   "diffoscope"
+  ],
+  "verified": "needs-apt: systemd-container",
+  "note": "Only the help text ran. Rebuilding a package needs systemd-nspawn (package systemd-container).",
+  "size_mb": 1
+ },
+ {
+  "name": "archlinux-userland-fs-cmp",
+  "desc": "Forensic tool to read all installed packages from a mounted Arch Linux drive and compare the filesystem to a trusted source.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/kpcyrd/archlinux-userland-fs-cmp",
+  "licence": "GPL-3.0-or-later",
+  "route": "git",
+  "git": "https://github.com/kpcyrd/archlinux-userland-fs-cmp.git",
+  "git_ref": "c48d5a4bb12c873379fdff4fa95e141833bfe6a7",
+  "build": [
+   "mkdir -p ../.rust/tc && cd ../.rust && for x in \"rustc rustc e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed\" \"cargo cargo 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e\" \"rust-std rust-std-x86_64-unknown-linux-gnu 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4\"; do set -- $x; f=$1-1.101.0-x86_64-unknown-linux-gnu; curl -fsSL -o c.tar.xz https://static.rust-lang.org/dist/2026-12-24/$f.tar.xz && echo \"$3  c.tar.xz\" | sha256sum -c - && tar xJf c.tar.xz -C tc --strip-components=2 $f/$2 && rm c.tar.xz || exit 1; done",
+   "PATH=\"$(realpath ..)/.rust/tc/bin:$PATH\" CARGO_HOME=\"$(realpath ..)/.rust/cargo\" cargo install --locked --path . --root ..",
+   "rm -rf ../.rust target"
+  ],
+  "commands": {
+   "archlinux-userland-fs-cmp": "bin/archlinux-userland-fs-cmp"
+  },
+  "check": "archlinux-userland-fs-cmp --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Useful here for examining a mounted Arch disk. The build fetches the official Rust compiler (pinned) into the tool folder and removes it afterwards; needs about 1.5 GB free while building.",
+  "size_mb": 9
+ },
+ {
+  "name": "argus-clients",
+  "desc": "Client tools for argus network audit.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "http://qosient.com/argus",
+  "licence": "GPL-2.0-or-later",
+  "route": "git",
+  "git": "https://github.com/openargus/clients.git",
+  "git_ref": "62f56ac870ae01c978218bfaa590ebc2b162a4ec",
+  "build": [
+   "./configure --prefix=\"$(realpath ..)\"",
+   "make",
+   "make install"
+  ],
+  "commands": {
+   "ra": "bin/ra",
+   "rabins": "bin/rabins",
+   "racluster": "bin/racluster",
+   "racount": "bin/racount",
+   "ramanage": "bin/ramanage",
+   "ranonymize": "bin/ranonymize",
+   "rasort": "bin/rasort",
+   "rastream": "bin/rastream"
+  },
+  "check": "ra -h",
+  "check_rc": [
+   0,
+   1
+  ],
+  "apt_deps": [
+   "bison",
+   "flex",
+   "libpcap-dev",
+   "libncurses-dev",
+   "libreadline-dev",
+   "zlib1g-dev"
+  ],
+  "verified": "needs-apt: bison libpcap-dev libreadline-dev",
+  "note": "Version 5.0.4. The build lines have NOT been run, because bison and the libpcap headers are missing; the command names are read from its Makefile (more are built in examples/). Goes with the package argus-server in our source."
+ },
+ {
+  "name": "aurpublish",
+  "desc": "PKGBUILD management/upload framework for the Arch User Repository.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/eli-schwartz/aurpublish",
+  "licence": "GPL-2.0-only",
+  "route": "git",
+  "git": "https://github.com/eli-schwartz/aurpublish.git",
+  "git_ref": "3b978be48dde74eae86dff49d55ae29bb4a217ec",
+  "build": [
+   "make aurpublish PREFIX=\"$(realpath ..)\" HOOKSDIR=\"$(realpath .)\""
+  ],
+  "commands": {
+   "aurpublish": "src/aurpublish"
+  },
+  "check": "aurpublish --help",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "makepkg"
+  ],
+  "verified": "needs-apt: makepkg",
+  "note": "The help text ran. Its git hooks call makepkg, which is a package in our source. Publishing needs an AUR account.",
+  "size_mb": 1
+ },
+ {
+  "name": "authenticator",
+  "desc": "Simple application for generating two-factor authentication (2FA) codes.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://apps.gnome.org/Authenticator/",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "flatpak": "com.belmoussaoui.Authenticator",
+  "apt_deps": [
+   "flatpak"
+  ],
+  "verified": "skipped: only offered as a Flatpak (com.belmoussaoui.Authenticator); needs the flatpak package and a Flatpak route in the engine",
+  "note": "Offered ready-made only as a Flatpak: with the package flatpak from our source, 'flatpak install flathub com.belmoussaoui.Authenticator' (that it is on Flathub was checked, it was not installed). The engine has no Flatpak route yet. Similar programs that our source has as packages: numberstation, otpclient."
+ },
+ {
+  "name": "backbox-anonymous",
+  "desc": "BackBox anonymous mode.",
+  "from": [
+   "backbox"
+  ],
+  "home": "https://launchpad.net/~backbox/+archive/ubuntu/ten",
+  "licence": "unknown",
+  "route": "binary",
+  "url": "https://launchpad.net/~backbox/+archive/ubuntu/ten/+sourcefiles/backbox-anonymous/10.0.0/backbox-anonymous_10.0.0.tar.xz",
+  "sha256": "967f89853e2d8262c10502a8a7b9ea9c733418d56ab216eb75c91fda16fe8990",
+  "unpack": "tar",
+  "entry": "backbox-anonymous-10.0.0/usr/sbin/anonymous",
+  "interpreter": "sh",
+  "apt_deps": [
+   "tor",
+   "macchanger",
+   "bleachbit",
+   "psmisc",
+   "xauth",
+   "iptables",
+   "wamerican"
+  ],
+  "commands": {
+   "anonymous": "backbox-anonymous-10.0.0/usr/sbin/anonymous"
+  },
+  "check": "anonymous",
+  "check_rc": [
+   3
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Only the usage text was run (exit 3 is its normal answer without start/stop/status). DANGER: 'anonymous start/stop' deletes all firewall rules, stops programs, and changes host name and MAC address; do not use it together with this system's own 'spectranox opsec' cover. Needs the torrc lines it prints.",
+  "size_mb": 1
+ },
+ {
+  "name": "bitwarden",
+  "desc": "A secure and free password manager for all of your devices.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/bitwarden/clients/tree/main/apps/desktop",
+  "licence": "GPL-3.0-only",
+  "route": "binary",
+  "url": "https://github.com/bitwarden/clients/releases/download/desktop-v2026.11.2/oss-bitwarden_2026.11.2_x64.tar.gz",
+  "sha256": "6a371eafbd7842d2ff6c921ef2ba2419845c0847601242f0bbb810afc618f7cc",
+  "unpack": "tar",
+  "entry": "bitwarden",
+  "interpreter": "",
+  "commands": {
+   "bitwarden-desktop": "bitwarden"
+  },
+  "check": "timeout 20 xvfb-run -a bitwarden-desktop --no-sandbox",
+  "check_rc": [
+   124
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Graphical program (Electron), needs a display. It has no --version; the check starts it on a virtual screen and 124 means it was still running when stopped; its login window was also looked at in a screenshot. --no-sandbox is only needed when started as root.",
+  "size_mb": 392
+ },
+ {
+  "name": "bitwarden-cli",
+  "desc": "The command line vault.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/bitwarden/clients",
+  "licence": "GPL-3.0-only",
+  "route": "binary",
+  "url": "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-oss-linux-2026.11.2.zip",
+  "sha256": "c03ed7f6612a39e9850b53db9154358e301679a162b06f31acd428be3fa6bd88",
+  "unpack": "zip",
+  "entry": "bw",
+  "interpreter": "",
+  "commands": {
+   "bw": "bw"
+  },
+  "check": "bw --version",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Official GPL-only (oss) build. The npm package @bitwarden/cli@2026.11.2 was tried first and does not start (its dependency core-js/proposals/array-buffer-base64 is missing).",
+  "size_mb": 147
+ },
+ {
+  "name": "bkhive",
+  "desc": "Dump the syskey bootkey from a Windows system hive.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "http://ophcrack.sourceforge.net/",
+  "licence": "GPL-2.0-or-later",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/bkhive.git",
+  "git_ref": "2308d68088c7757a9c5d682e5f9d0bbde5d6f609",
+  "build": [
+   "curl -fsSL -O https://src.fedoraproject.org/repo/pkgs/bkhive/bkhive-1.1.1.tar.gz/bb5e076f3051c60331a7831b6c11719d/bkhive-1.1.1.tar.gz && echo \"3f5f85b507d56c09944b394c94551fa27d6fc5ca21ec033e4ebd98ac47417e68  bkhive-1.1.1.tar.gz\" | sha256sum -c - && tar xzf bkhive-1.1.1.tar.gz",
+   "cd bkhive-1.1.1 && make && install -Dm755 bkhive ../../bin/bkhive"
+  ],
+  "commands": {
+   "bkhive": "bin/bkhive"
+  },
+  "check": "bkhive",
+  "check_rc": [
+   0,
+   1,
+   255
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "The author's download page no longer offers 1.1.1; this is Fedora's stored copy. samdump2 (already in the image) reads the SYSTEM hive by itself, so bkhive is only needed for old instructions.",
+  "size_mb": 1
+ },
+ {
+  "name": "booster",
+  "desc": "Fast and secure initramfs generator.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/anatol/booster",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: builds the boot image (initramfs) of an Arch system; part of the boot chain, this system uses initramfs-tools"
+ },
+ {
+  "name": "checkupdates",
+  "desc": "Lists pending pacman updates without changing the system database.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/pacman/pacman-contrib",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: lists pending pacman updates of an installed Arch system; nothing to list here"
+ },
+ {
+  "name": "chipass",
+  "desc": "A cross-platform password manager for people with extremely high demands on secure personal data management.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://chipass.org",
+  "licence": "GPL-2.0-only OR GPL-3.0-only",
+  "route": "binary",
+  "url": "https://codeberg.org/ChiPass/ChiPass/releases/download/v2026.11.2/ChiPass-2026.11.2-Linux-x86_64.zip",
+  "sha256": "bdadd3d97f09c307be00cff5fd994e711e953641f1bb3beb9d0165751faaf45c",
+  "unpack": "zip",
+  "entry": "ChiPass",
+  "interpreter": "",
+  "commands": {
+   "ChiPass": "ChiPass"
+  },
+  "check": "ChiPass cli --version",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "One official program for everything: 'ChiPass' opens the window, 'ChiPass cli ...' is ChiPass-cli, 'ChiPass cr-recovery ...' is ChiPass-cr-recovery. The hidden .portable file next to it makes it keep settings in the tool folder; delete it so each user gets ~/.config/ChiPass. The sha256 matches the project's SHA256SUMS.",
+  "size_mb": 76
+ },
+ {
+  "name": "clamui",
+  "desc": "Modern GUI for ClamAV antivirus.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://clamui.com/",
+  "licence": "MIT",
+  "route": "binary",
+  "url": "https://github.com/linx-systems/clamui/releases/download/v0.7.0/ClamUI-0.7.0-x86_64.AppImage",
+  "sha256": "d69989e9a09719f3538255b684445f7058b292225eeab347108cf0996035824e",
+  "unpack": "none",
+  "entry": "ClamUI.AppImage",
+  "interpreter": "env APPIMAGE_EXTRACT_AND_RUN=1",
+  "commands": {
+   "clamui": "ClamUI.AppImage"
+  },
+  "check": "clamui --help",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "clamav"
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Graphical, needs a display; its window was opened and looked at on a virtual screen. It needs the package clamav and a downloaded virus database to scan (no scan was run). At first start it offers to install its own 'privileged helper' package for saving system-wide ClamAV settings; that part was not installed or tested. The sha256 matches the project's SHA256SUMS. Runs unpacked on every start because of APPIMAGE_EXTRACT_AND_RUN.",
+  "size_mb": 102
+ },
+ {
+  "name": "cockpit-pacman",
+  "desc": "Cockpit plugin for Arch Linux package management using alpm.rs.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/pfeifferj/cockpit-pacman",
+  "licence": "GPL-3.0-only",
+  "route": "none",
+  "verified": "skipped: Cockpit page for managing pacman packages of an Arch system; the package source has cockpit-packagekit for this system"
+ },
+ {
+  "name": "collision",
+  "desc": "GUI tool to generate, compare and verify MD5, SHA-1, SHA-256, SHA-512, Blake3, CRC32 and Adler32 hashes.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://apps.gnome.org/Collision/",
+  "licence": "BSD-2-Clause",
+  "route": "none",
+  "flatpak": "dev.geopjr.Collision",
+  "apt_deps": [
+   "flatpak"
+  ],
+  "verified": "skipped: only offered as a Flatpak (dev.geopjr.Collision); needs the flatpak package and a Flatpak route in the engine",
+  "note": "Offered ready-made only as a Flatpak: with the package flatpak from our source, 'flatpak install flathub dev.geopjr.Collision' (that it is on Flathub was checked, it was not installed). The engine has no Flatpak route yet. gtkhash, already in the image, does the same job."
+ },
+ {
+  "name": "deepin-screensaver",
+  "desc": "Deepin screensaver viewer and tools.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/linuxdeepin/deepin-screensaver",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: part of the Deepin desktop session, needs Deepin libraries and services"
+ },
+ {
+  "name": "delta-chat--suggested-flatpak",
+  "desc": "Messenger that works without a phone number; Tails suggests it but does not ship it.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://delta.chat/",
+  "licence": "GPL-3.0-or-later",
+  "route": "binary",
+  "url": "https://download.delta.chat/desktop/v2.73.1/deltachat-desktop-2.73.1.tar.gz",
+  "sha256": "6f07499c71d4cb9524dcc0bf8e2800e81062f3c47ede87a80713ddb00b9df74f",
+  "unpack": "tar",
+  "entry": "deltachat-desktop-2.73.1/deltachat-desktop",
+  "interpreter": "",
+  "commands": {
+   "deltachat-desktop": "deltachat-desktop-2.73.1/deltachat-desktop"
+  },
+  "check": "deltachat-desktop --no-sandbox --version",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Official build from the project's download server instead of the Flatpak (chat.delta.desktop on Flathub). Graphical, needs a display. --no-sandbox is only needed when started as root.",
+  "size_mb": 337
+ },
+ {
+  "name": "devtools",
+  "desc": "Tools for Arch Linux package maintainers.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/devtools",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: build-server and release scripts for Arch package maintainers; need Arch build roots and Arch staff access"
+ },
+ {
+  "name": "drozer",
+  "desc": "Security testing framework for Android.",
+  "from": [
+   "backbox"
+  ],
+  "home": "https://github.com/ReversecLabs/drozer",
+  "licence": "BSD-3-Clause",
+  "route": "pip",
+  "pip": "drozer==3.1.0",
+  "commands": {
+   "drozer": "drozer"
+  },
+  "check": "drozer --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "The phone side needs the drozer agent app from the project releases; it connects over adb (already in the image).",
+  "size_mb": 152
+ },
+ {
+  "name": "expac",
+  "desc": "Alpm data (pacman database) extraction utility.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/falconindy/expac",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/falconindy/expac.git",
+  "git_ref": "b50caaff6323231493d30f59719d78128d4dec6a",
+  "build": [
+   "meson setup build",
+   "ninja -C build"
+  ],
+  "commands": {
+   "expac": "src/build/expac"
+  },
+  "check": "expac --help",
+  "check_rc": [
+   0,
+   1
+  ],
+  "apt_deps": [
+   "libalpm-dev",
+   "meson",
+   "ninja-build",
+   "pkgconf"
+  ],
+  "verified": "needs-apt: libalpm-dev meson",
+  "note": "The build has NOT been run. Reads a pacman database or Arch package files."
+ },
+ {
+  "name": "f3",
+  "desc": "Tests whether a USB stick really has the size it claims.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://fight-flash-fraud.readthedocs.io/en/stable/",
+  "licence": "GPL-3.0-only",
+  "route": "git",
+  "git": "https://github.com/AltraMayor/f3.git",
+  "git_ref": "67b8a5d546cbe41b0072c2e62aefe165e4675b61",
+  "build": [
+   "make"
+  ],
+  "commands": {
+   "f3read": "src/build/f3read",
+   "f3write": "src/build/f3write"
+  },
+  "check": "f3read --help && f3write --help",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "f3probe, f3brew and f3fix need libudev-dev and libparted-dev: with those installed run 'make extra' too. The package f3-cli in our source is a different program (Forgejo), not this one.",
+  "size_mb": 2
+ },
+ {
+  "name": "gopass",
+  "desc": "The slightly more awesome standard unix password manager for teams.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/gopasspw/gopass",
+  "licence": "MIT",
+  "route": "go",
+  "go": "github.com/gopasspw/gopass@v1.18.3",
+  "commands": {
+   "gopass": "gopass"
+  },
+  "check": "gopass --version",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Most of the size is the gopath download cache, which may be deleted after the build. Uses gnupg (already in the image).",
+  "size_mb": 606
+ },
+ {
+  "name": "hash-o-matic",
+  "desc": "Simple hash validator allowing to compare two files, generate the checksum of a file and verify if a hash matches a file.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://apps.kde.org/hashomatic/",
+  "licence": "LGPL-2.1-or-later",
+  "route": "none",
+  "verified": "skipped: no ready-made Linux build from the project (not on Flathub); building it needs the KDE 6 development packages",
+  "note": "Source: https://invent.kde.org/utilities/hash-o-matic (v1.0.1). gtkhash, already in the image, does the same job."
+ },
+ {
+  "name": "hfsutils",
+  "desc": "Tools for reading and writing Macintosh HFS volumes.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "http://www.mars.org/home/rob/proj/hfs/",
+  "licence": "GPL-2.0-or-later",
+  "route": "git",
+  "git": "https://src.fedoraproject.org/rpms/hfsutils.git",
+  "git_ref": "8fe66a9c2fb70500d291e871b669d1c097c437d2",
+  "build": [
+   "curl -fsSL -O ftp://ftp.mars.org/pub/hfs/hfsutils-3.2.6.tar.gz && echo \"bc9d22d6d252b920ec9cdf18e00b7655a6189b3f34f42e58d5bb152957289840  hfsutils-3.2.6.tar.gz\" | sha256sum -c - && tar xzf hfsutils-3.2.6.tar.gz",
+   "cd hfsutils-3.2.6 && for p in errno largefile configure-c99 include-c99; do patch -p1 < \"../hfsutils-3.2.6-$p.patch\" || exit 1; done",
+   "cd hfsutils-3.2.6 && CFLAGS=\"-O2 -std=gnu17 -Wno-implicit-int -D_FILE_OFFSET_BITS=64\" ./configure --without-tcl --without-tk && make && make hfsck/hfsck",
+   "mkdir -p ../bin ../man/man1 && cd hfsutils-3.2.6 && make BINDEST=\"$(realpath ../../bin)\" MANDEST=\"$(realpath ../../man)\" install && install -m755 hfsck/hfsck ../../bin/"
+  ],
+  "commands": {
+   "hattrib": "bin/hattrib",
+   "hcd": "bin/hcd",
+   "hcopy": "bin/hcopy",
+   "hdel": "bin/hdel",
+   "hdir": "bin/hdir",
+   "hformat": "bin/hformat",
+   "hfsck": "bin/hfsck",
+   "hls": "bin/hls",
+   "hmkdir": "bin/hmkdir",
+   "hmount": "bin/hmount",
+   "hpwd": "bin/hpwd",
+   "hrename": "bin/hrename",
+   "hrmdir": "bin/hrmdir",
+   "humount": "bin/humount",
+   "hvol": "bin/hvol"
+  },
+  "check": "hls --version; hformat --version; test -x \"$(command -v hfsck)\"",
+  "check_rc": [
+   0
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Author's own source (1998) with the fixes Fedora keeps for it. The Tcl shell parts (hfs, hfssh, xhfs) are left out; they need tcl-dev and tk-dev. The sha256 is of the file from the author's FTP server.",
+  "size_mb": 4
+ },
+ {
+  "name": "hplip",
+  "desc": "Drivers and tools for HP printers and scanners.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://developers.hp.com/hp-linux-imaging-and-printing",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "verified": "skipped: printer driver that must be installed into the system folders of the print service (CUPS), so it cannot live in a tool folder; our package source has no hplip package",
+  "note": "Source 3.26.10 is at https://sourceforge.net/projects/hplip/. It would have to be built as a package of our own; it needs libcups2-dev, libsane-dev, libusb-1.0-0-dev, libdbus-1-dev and libjpeg-dev."
+ },
+ {
+  "name": "httpry",
+  "desc": "A specialized packet sniffer designed for displaying and logging HTTP traffic.",
+  "from": [
+   "fedora-lab"
+  ],
+  "home": "http://dumpsterventures.com/jason/httpry/",
+  "licence": "GPL-2.0-only AND BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/jbittel/httpry.git",
+  "git_ref": "7cdad9d158cfd0d8be34c84aa5355bec07c73bb7",
+  "build": [
+   "make"
+  ],
+  "commands": {
+   "httpry": "src/httpry"
+  },
+  "check": "httpry -h",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "libpcap-dev"
+  ],
+  "verified": "ok 2027-01-01",
+  "note": "Built after the package install had added libpcap-dev. Last changed by its author in 2014.",
+  "size_mb": 2
+ },
+ {
+  "name": "hwdetect",
+  "desc": "Hardware detection script with loading modules and mkinitcpio.conf.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://archlinux.org/packages/extra/any/hwdetect/",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: writes module lists for mkinitcpio on Arch; part of the Arch boot setup"
+ },
+ {
+  "name": "informant",
+  "desc": "An Arch Linux News reader and pacman hook.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/bradford-smith94/informant",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: pacman hook that stops an Arch update until Arch news is read"
+ },
+ {
+  "name": "karere--suggested-flatpak",
+  "desc": "Messenger that uses the same WhatsApp account as the phone; Tails suggests it but does not ship it.",
+  "from": [
+   "tails"
+  ],
+  "home": "https://github.com/tobagin/karere",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "flatpak": "io.github.tobagin.karere",
+  "apt_deps": [
+   "flatpak"
+  ],
+  "verified": "skipped: only offered as a Flatpak (io.github.tobagin.karere); needs the flatpak package and a Flatpak route in the engine",
+  "note": "Offered ready-made only as a Flatpak: with the package flatpak from our source, 'flatpak install flathub io.github.tobagin.karere' (that it is on Flathub was checked, it was not installed). The engine has no Flatpak route yet. Similar package in our source: wasistlos."
+ },
+ {
+  "name": "keepsecret",
+  "desc": "Password manager.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://apps.kde.org/keepsecret/",
+  "licence": "GPL-2.0-or-later",
+  "route": "none",
+  "flatpak": "org.kde.keepsecret",
+  "apt_deps": [
+   "flatpak"
+  ],
+  "verified": "skipped: only offered as a Flatpak (org.kde.keepsecret); needs the flatpak package and a Flatpak route in the engine",
+  "note": "Offered ready-made only as a Flatpak: with the package flatpak from our source, 'flatpak install flathub org.kde.keepsecret' (that it is on Flathub was checked, it was not installed). The engine has no Flatpak route yet."
+ },
+ {
+  "name": "kernel-modules-hook",
+  "desc": "Keeps your system fully functional after a kernel upgrade.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/saber-nyan/kernel-modules-hook",
+  "licence": "Unlicense",
+  "route": "none",
+  "verified": "skipped: pacman hook that keeps old kernel modules after an Arch kernel update"
+ },
+ {
+  "name": "key-rack",
+  "desc": "Password manager for GNOME.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.gnome.org/World/key-rack",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "flatpak": "app.drey.KeyRack",
+  "apt_deps": [
+   "flatpak"
+  ],
+  "verified": "skipped: only offered as a Flatpak (app.drey.KeyRack); needs the flatpak package and a Flatpak route in the engine",
+  "note": "Offered ready-made only as a Flatpak: with the package flatpak from our source, 'flatpak install flathub app.drey.KeyRack' (that it is on Flathub was checked, it was not installed). The engine has no Flatpak route yet."
+ },
+ {
+  "name": "linux-hardened",
+  "desc": "Linux kernel with extra security settings and patches.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://github.com/anthraxx/linux-hardened",
+  "licence": "GPL-2.0-only",
+  "route": "none",
+  "verified": "skipped: a kernel, not a tool; Arch kernel build, cannot be used as an on-demand install here"
+ },
+ {
+  "name": "mkarchiso",
+  "desc": "Builds an Arch live and installation ISO image.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/archiso",
+  "licence": "GPL-3.0-or-later",
+  "route": "none",
+  "verified": "skipped: it is a command of archiso and comes with the archiso recipe"
+ },
+ {
+  "name": "mkinitcpio",
+  "desc": "Creates the start-up (initramfs) image used at boot.",
+  "from": [
+   "arch"
+  ],
+  "home": "https://gitlab.archlinux.org/archlinux/mkinitcpio/mkinitcpio",
+  "licence": "GPL-2.0-only",
+  "route": "none",
+  "verified": "skipped: Arch's own boot image (initramfs) builder; this system uses initramfs-tools"
+ }
+]

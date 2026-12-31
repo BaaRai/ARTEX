@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Stricter settings for the heart of the system, switched on and off as one. Off by default: some security
+testing tools (debuggers, tracers, exploit practice) need the normal settings."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+SYSCTL = "/etc/sysctl.d/98-spectranox-harden.conf"
+MODPROBE = "/etc/modprobe.d/spectranox-harden.conf"
+SETTINGS = {   # name: (value, does it need a restart to go back?)
+    "kernel.kptr_restrict": ("2", False), "kernel.dmesg_restrict": ("1", False),
+    "kernel.kexec_load_disabled": ("1", True), "kernel.unprivileged_bpf_disabled": ("1", True),
+    "net.core.bpf_jit_harden": ("2", False), "kernel.yama.ptrace_scope": ("2", False),
+    "dev.tty.ldisc_autoload": ("0", False), "vm.unprivileged_userfaultfd": ("0", False),
+    "vm.mmap_rnd_bits": ("32", False), "vm.mmap_rnd_compat_bits": ("16", False),
+    "fs.protected_fifos": ("2", False), "fs.protected_regular": ("2", False),
+    "fs.protected_symlinks": ("1", False), "fs.protected_hardlinks": ("1", False), "fs.suid_dumpable": ("0", False),
+}
+# Rarely needed and often attacked. Left alone on purpose: Bluetooth, SCTP and IPsec, which testing tools and VPNs use.
+MODULES = ("dccp", "rds", "tipc", "n-hdlc", "rxrpc", "algif_aead", "act_pedit", "xt_TEE", "ax25", "netrom", "x25", "rose",
+           "decnet", "econet", "af_802154", "ipx", "appletalk", "psnap", "p8023", "llc", "can-bcm", "mei", "mei-me",
+           "firewire-core", "firewire-ohci", "firewire-sbp2", "vivid")
+# For the start menu entry (the boot loader), not something a running system can change.
+START = "init_on_free=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none spec_store_bypass_disable=on"
+
+
+def value(name):
+    try:
+        with open("/proc/sys/" + name.replace(".", "/"), encoding="ascii") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Stricter settings for the heart of the system.")
+    p.add_argument("action", choices=["status", "on", "off", "start-options"], nargs="?", default="status")
+    a = p.parse_args()
+    if a.action == "start-options":
+        say(START)
+        return 0
+    if a.action == "on":
+        need_root("on")
+        with open(SYSCTL, "w", encoding="ascii") as fh:
+            fh.write("# Written by spectranox-harden. Take away with: spectranox-harden off\n")
+            fh.writelines(f"{k} = {v[0]}\n" for k, v in SETTINGS.items())
+        with open(MODPROBE, "w", encoding="ascii") as fh:
+            fh.write("# Written by spectranox-harden. Take away with: spectranox-harden off\n")
+            fh.writelines(f"install {m} /bin/false\n" for m in MODULES)
+        before = {k: value(k) for k in SETTINGS}
+        for name, (want, _) in SETTINGS.items():
+            if value(name):
+                run(["sysctl", "-q", "-w", f"{name}={want}"], 10)
+        os.makedirs("/run/spectranox", exist_ok=True)
+        if not os.path.exists("/run/spectranox/harden-before.json"):
+            with open("/run/spectranox/harden-before.json", "w", encoding="ascii") as fh:
+                json.dump(before, fh)
+        say("Stricter settings are on, now and after every restart.")
+        say("Debuggers and tracers now work only with sudo. Rarely used kinds of network and FireWire are closed.")
+    elif a.action == "off":
+        need_root("off")
+        for path in (SYSCTL, MODPROBE):
+            if os.path.exists(path):
+                os.unlink(path)
+        try:
+            with open("/run/spectranox/harden-before.json", encoding="ascii") as fh:
+                before = json.load(fh)
+            os.unlink("/run/spectranox/harden-before.json")
+        except (OSError, ValueError):
+            before = {}
+        for name, (_, sticky) in SETTINGS.items():
+            if before.get(name) and not sticky:
+                run(["sysctl", "-q", "-w", f"{name}={before[name]}"], 10)
+        say("The normal settings are back. A few of them come back only after the next restart.")
+        return 0
+    known = {k: v[0] for k, v in SETTINGS.items() if value(k)}
+    good = [k for k, want in known.items() if value(k).lstrip("-").isdigit() and int(value(k)) >= int(want)
+            or value(k) == want]
+    if a.action == "status":
+        say("Stricter settings: " + ("ON" if os.path.exists(SYSCTL) else "OFF"))
+    say(f"In force right now: {len(good)} of {len(known)}.")
+    wiped = "init_on_free=1" in boot_options()
+    say("Memory is wiped as soon as a program gives it back: " + ("yes." if wiped else "no (chosen when the computer starts)."))
+    return 0
+
+
+if __name__ == "__main__":
+    guarded(main)

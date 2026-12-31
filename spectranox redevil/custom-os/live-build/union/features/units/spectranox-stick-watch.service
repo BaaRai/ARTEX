@@ -1,0 +1,16 @@
+[Unit]
+Description=Spectranox start stick watch (switches off when it is pulled out)
+After=local-fs.target spectranox-wipe-memory.service
+ConditionKernelCommandLine=boot=live
+
+[Service]
+Type=simple
+ExecCondition=/usr/local/bin/spectranox-privacy is watch-stick
+ExecStart=/usr/local/bin/spectranox-stick-watch serve
+Restart=on-failure
+RestartSec=2
+LimitMEMLOCK=infinity
+OOMScoreAdjust=-1000
+
+[Install]
+WantedBy=multi-user.target

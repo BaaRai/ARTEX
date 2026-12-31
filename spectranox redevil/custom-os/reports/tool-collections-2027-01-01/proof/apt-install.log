@@ -1,0 +1,9 @@
+[19:58:28] wanted 1770: main 1523, extras 186
+[19:58:47] main set resolves: 1530 packages, dropped 1
+[20:07:57] download exit 0, 7525 MB
+[20:32:57] install exit 100
+[20:40:11] repair exit 0
+[20:41:05] extras: testing one by one
+[20:45:26] extras accepted 179, refused 7
+[21:44:06] extras installed
+[21:45:05] DONE; not clean: 9; /dev/loop2         80067 65614     14437  82% /work

@@ -1,0 +1,8 @@
+packages before 4223, after 6513, new 2290
+commands before 5662, after 8115, new 2453
+wanted but not installed: 72
+new start links: 15; new autostart/cron: 42; new setuid: 7
+added on disk (MB, without package files kept): 35590
+files that differ from their package (config files left out): 1057
+lost-write lines in the kernel log: 21
+CHECKED

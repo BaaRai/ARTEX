@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Open safely (one-time box)
+Comment=Look at this file in a closed box without network, which is gone afterwards
+Exec=/usr/local/bin/spectranox-box open-safely %f
+Icon=security-high
+Terminal=false
+NoDisplay=true
+Categories=Utility;Security;
+MimeType=application/pdf;image/png;image/jpeg;image/gif;image/webp;image/tiff;image/bmp;image/svg+xml;text/plain;text/html;video/mp4;video/x-matroska;audio/mpeg;audio/ogg;

@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""Helps to connect to Tor: checks each step, says in plain words what is in the way, and sets up bridges
+(secret ways in, for places where Tor is blocked). Also starts a program on a Tor path of its own."""
+import argparse
+import binascii
+import calendar
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# ---- the same small helpers stand in every program of this folder, so that each works alone -------
+NAME = os.path.basename(__file__)
+if NAME.endswith(".py"):
+    NAME = NAME[:-3]
+CHOICES = "/etc/spectranox/privacy.json"       # what the person chose with spectranox-privacy
+
+
+class Stop(Exception):
+    """Ends the program with one plain sentence for the person (and the detail for the root log)."""
+
+    def __init__(self, text, detail=""):
+        super().__init__(text)
+        self.text, self.detail = text, detail
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def red(text):
+    return f"\033[1;97;41m {text} \033[0m" if sys.stdout.isatty() else text
+
+
+def progress(pct, note):
+    pct = max(0, min(100, int(pct)))
+    if sys.stdout.isatty():
+        print(f"\r\033[K[{'#' * (pct // 5):<20}] {pct:3d}%  {note}", end="\n" if pct == 100 else "", flush=True)
+    elif getattr(progress, "last", None) != (pct // 10, note):
+        progress.last = (pct // 10, note)
+        print(f"{pct:3d}%  {note}", flush=True)
+
+
+def keep_detail(code, detail):
+    """The detail of a fault goes to the root-only log of the system and nowhere else."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "spectranox_guard", "/usr/local/lib/spectranox/spectranox_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.detail_log(NAME, code, str(detail)[:2000])
+    except Exception:
+        pass
+
+
+def run(cmd, timeout=60, **more):
+    """Run a command and give back its result. A command that is missing or hangs never raises."""
+    more.setdefault("stdin", None if "input" in more else subprocess.DEVNULL)
+    if more["stdin"] is None:
+        del more["stdin"]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{type(exc).__name__}: {exc}")
+
+
+def have(program):
+    return shutil.which(program) is not None
+
+
+def need_root(rest=""):
+    if os.geteuid() != 0:
+        raise Stop(f'This needs administrator rights. Type "sudo {NAME}{" " + rest if rest else ""}".')
+
+
+def ask(question, word="yes"):
+    """True only when the person types the word. No keyboard means no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f'{question} Type "{word}" to go on: ').strip().lower() == word.lower()
+    except EOFError:
+        return False
+
+
+def choices():
+    try:
+        with open(CHOICES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot_options():
+    try:
+        with open("/proc/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split()
+    except OSError:
+        return []
+
+
+def chosen(key, default=False):
+    """A choice: the start option spectranox.private turns the protections on, whatever was saved."""
+    if "spectranox.private" in boot_options() and key in (
+            "mac", "hide_name", "wipe_memory", "stick_watch", "usb_lock"):
+        return True
+    value = choices().get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def guarded(main):
+    try:
+        code = main()
+    except Stop as stop:
+        if sys.stdout.isatty():
+            print("\r\033[K", end="")
+        print(stop.text, file=sys.stderr, flush=True)
+        if stop.detail:
+            keep_detail("stopped", stop.detail)
+        code = 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        code = 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        code = 0
+    except Exception as exc:
+        keep_detail("fault", f"{type(exc).__name__}: {exc}")
+        print("Something went wrong and this could not be finished. Restart the computer and try again.",
+              file=sys.stderr)
+        code = 1
+    sys.exit(code or 0)
+# ---------------------------------------------------------------------------------------------------
+
+CONTROL = ("127.0.0.1", 9051)
+CONTROL_SOCKET = "/run/tor/control"
+COOKIES = ("/run/tor/control.authcookie", "/var/lib/tor/control_auth_cookie")
+SOCKS_PORT = 9050
+TORRC = "/etc/tor/torrc"
+# A file of its own, outside torrc.d: the cover (spectranox opsec) looks for torrc.d in Tor's settings to
+# tell whether its own part is read, so nothing here may look like it.
+BRIDGES = "/etc/tor/spectranox-bridges.conf"
+INCLUDE = f"%include {BRIDGES}"
+# The public snowflake settings, as the Tor Project publishes them for Tor's own programs.
+SNOWFLAKE = (
+    'snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=app.datapacket.com,www.datapacket.com ice=stun:stun.epygi.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.mixvoip.com:3478,stun:stun.telnyx.com:3478,stun:stun.hot-chilli.net:3478,stun:stun.fitauto.ru:3478,stun:stun.m-online.net:3478 utls-imitate=hellorandomizedalpn',
+    'snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=app.datapacket.com,www.datapacket.com ice=stun:stun.epygi.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.mixvoip.com:3478,stun:stun.telnyx.com:3478,stun:stun.hot-chilli.net:3478,stun:stun.fitauto.ru:3478,stun:stun.m-online.net:3478 utls-imitate=hellorandomizedalpn',
+)
+HELPERS = {"obfs4": ("obfs4proxy", "lyrebird"), "snowflake": ("snowflake-client",), "webtunnel": ("webtunnel-client", "lyrebird")}
+BRIDGE = re.compile(r"^(?:Bridge\s+)?((?:(obfs4|snowflake|webtunnel)\s+)?(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:]+\]):\d{1,5}"
+                    r"(?:\s+[0-9A-Fa-f]{40})?(?:\s+[A-Za-z0-9_-]+=[^\s\"#]+)*)\s*$")
+
+
+class Control:
+    """Tor's own question line. Only asks; the only orders ever given are SIGNAL NEWNYM."""
+
+    def __init__(self):
+        self.sock = None
+        for kind, where in ((socket.AF_INET, CONTROL), (getattr(socket, "AF_UNIX", None), CONTROL_SOCKET)):
+            try:
+                sock = socket.socket(kind, socket.SOCK_STREAM)
+                sock.settimeout(8)
+                sock.connect(where)
+            except (OSError, TypeError):
+                continue
+            self.sock, self.file = sock, sock.makefile("r", encoding="utf-8", errors="replace")
+            if self._login():
+                return
+            self.sock = None
+
+    def _login(self):
+        for path in COOKIES:
+            try:
+                with open(path, "rb") as fh:
+                    if self.order("AUTHENTICATE " + binascii.hexlify(fh.read(64)).decode())[0]:
+                        return True
+            except OSError:
+                continue
+        return False
+
+    def order(self, line):
+        """(accepted, lines of the answer)"""
+        try:
+            self.sock.sendall(line.encode() + b"\r\n")
+            lines = []
+            while True:
+                got = self.file.readline()
+                if not got:
+                    return False, lines
+                lines.append(got.rstrip("\r\n"))
+                if len(got) > 3 and got[3] == " ":
+                    return got.startswith("250"), lines
+        except OSError:
+            return False, []
+
+    def ask(self, key):
+        good, lines = self.order("GETINFO " + key)
+        for line in lines if good else []:
+            if line[4:].startswith(key + "="):
+                return line[5 + len(key):]
+        return ""
+
+
+def port_open(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), 2).close()
+        return True
+    except OSError:
+        return False
+
+
+def phase(control):
+    """(percent, tag, warning) of Tor's start."""
+    line = control.ask("status/bootstrap-phase")
+    pct = re.search(r"PROGRESS=(\d+)", line)
+    tag = re.search(r"TAG=(\S+)", line)
+    warn = re.search(r'WARNING="([^"]*)"', line)
+    return int(pct.group(1)) if pct else 0, tag.group(1) if tag else "", warn.group(1) if warn else ""
+
+
+def clock_fault(control, now=None):
+    """How the clock stands against the times Tor's own list of relays is good for: '', 'behind' or 'ahead'."""
+    now = time.time() if now is None else now
+    times = []
+    for key in ("consensus/valid-after", "consensus/valid-until"):
+        try:
+            times.append(calendar.timegm(time.strptime(control.ask(key).strip('"'), "%Y-%m-%d %H:%M:%S")))
+        except ValueError:
+            return ""
+    return "behind" if now < times[0] - 3600 else "ahead" if now > times[1] + 86400 else ""
+
+
+def bridge_lines():
+    try:
+        with open(BRIDGES, encoding="utf-8") as fh:
+            return [line.strip()[7:] for line in fh if line.startswith("Bridge ")]
+    except OSError:
+        return []
+
+
+def included():
+    try:
+        with open(TORRC, encoding="utf-8") as fh:
+            return any(line.strip() == INCLUDE for line in fh)
+    except OSError:
+        return False
+
+
+def outside():
+    """The answer of Tor's own check page through Tor: True, False or None (no answer)."""
+    got = run(["curl", "-s", "-m", "25", "--proxy", f"socks5h://127.0.0.1:{SOCKS_PORT}",
+               "https://check.torproject.org/api/ip"], 30).stdout
+    try:
+        return bool(json.loads(got).get("IsTor"))
+    except (ValueError, AttributeError):
+        return None
+
+
+def line(good, text):
+    say(("  [ok]  " if good else "  [ ! ] ") + text)
+    return good
+
+
+def status():
+    if not have("tor"):
+        raise Stop('Tor is not installed on this computer. Install it with "sudo apt install tor".')
+    net = bool(run(["ip", "-4", "route", "show", "default"]).stdout.strip())
+    line(net, "A network is connected." if net else "No network is connected. Connect to Wi-Fi or plug in the cable.")
+    running = port_open(SOCKS_PORT)
+    line(running, "Tor is running." if running else 'Tor is not running. Start it with "sudo spectranox-tor connect".')
+    if bridge_lines():
+        say(f"        Bridges are in use ({len(bridge_lines())}).")
+    if not running:
+        return 1
+    control = Control()
+    if control.sock:
+        pct, _tag, _warn = phase(control)
+        line(pct == 100, "Tor has found its way into its network." if pct == 100 else f"Tor is still connecting ({pct}%).")
+        fault = clock_fault(control)
+        if fault:
+            line(False, f'The clock of this computer is {fault}. Set it with "sudo spectranox-time set".')
+    elif os.geteuid() != 0:
+        say('        For more detail, type "sudo spectranox-tor status".')
+    seen = outside()
+    line(bool(seen), "A website was reached through Tor, and it saw Tor and not you." if seen else
+         "No website could be reached through Tor.")
+    say()
+    say("Tor works for programs that use it. " 'To send ALL programs through Tor, type "sudo spectranox opsec on".'
+        if seen else 'For help step by step, type "sudo spectranox-tor connect".')
+    return 0 if seen else 1
+
+
+def restart():
+    done = run(["systemctl", "restart", "tor@default.service"], 60)
+    if done.returncode != 0:
+        raise Stop("Tor could not be started on this computer.", done.stderr)
+
+
+def connect(wait):
+    need_root("connect")
+    if not have("tor"):
+        raise Stop('Tor is not installed on this computer. Install it with "sudo apt install tor".')
+    if not run(["ip", "-4", "route", "show", "default"]).stdout.strip():
+        raise Stop("No network is connected. Connect to Wi-Fi or plug in the cable, then try again.")
+    if not port_open(SOCKS_PORT):
+        progress(1, "starting Tor")
+        restart()
+    return follow(wait)
+
+
+def follow(wait):
+    end, best, tag, warn, control = time.time() + wait, 0, "", "", None
+    while time.time() < end:
+        if control is None or control.sock is None:
+            control = Control()
+        if control.sock:
+            pct, tag, warn = phase(control)
+            best = max(best, pct)
+            progress(min(best, 99), "Tor is connecting")
+            if pct == 100:
+                progress(100, "connected")
+                say("Tor is connected.")
+                say('To send ALL programs through Tor, type "sudo spectranox opsec on".')
+                return 0
+        time.sleep(1)
+    raise Stop(advice(best, control), f"stuck at {best} {tag} {warn}")
+
+
+def advice(pct, control):
+    say()
+    if control is None or not control.sock:
+        return "Tor did not start in time. Restart the computer and try again."
+    fault = clock_fault(control)
+    text = ["Tor could not connect. What you can do, in this order:"]
+    if fault:
+        text.append(f'  * The clock of this computer is {fault}. Type "sudo spectranox-time set".')
+    text += ["  * In a hotel, cafe or airport: sign in to the network first. "
+             'Type "sudo spectranox-unsafe-browser".',
+             '  * Check the clock and the date. Type "spectranox-time check --direct".']
+    if bridge_lines():
+        text.append('  * The bridges may no longer work. Ask for new ones, or type "sudo spectranox-tor bridge snowflake".')
+    else:
+        text.append("  * This network may block Tor. Use a hidden way in: "
+                    'type "sudo spectranox-tor bridge snowflake".')
+    if pct >= 50:
+        text.append("  * Tor came more than half way. The network may only be slow: try once more.")
+    return "\n".join(text)
+
+
+def parse_bridges(text):
+    found = []
+    for raw in text.splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        hit = BRIDGE.match(raw)
+        if not hit:
+            raise Stop("One of the lines is not a bridge. Copy the whole line exactly as you were given it, for example: "
+                       "obfs4 192.0.2.10:443 0123... cert=... iat-mode=0")
+        found.append((hit.group(2) or "", hit.group(1)))
+    if not found:
+        raise Stop("No bridge was given.")
+    return found
+
+
+def bridge_settings(bridges):
+    out = ["# Bridges chosen with spectranox-tor.", "UseBridges 1"]
+    for kind in sorted({k for k, _ in bridges if k}):
+        helper = next((shutil.which(h) for h in HELPERS[kind] if have(h)), "")
+        if not helper:
+            raise Stop(f"The helper program for {kind} bridges is missing on this computer. "
+                       "Ask for another kind of bridge.")
+        out.append(f"ClientTransportPlugin {kind} exec {helper}")
+    return "\n".join(out + ["Bridge " + b for _, b in bridges]) + "\n"
+
+
+def bridge(words):
+    if not words or words == ["show"]:
+        lines = bridge_lines()
+        say("No bridges are in use." if not lines else "Bridges in use:")
+        for item in lines:
+            say("  " + item[:60] + ("..." if len(item) > 60 else ""))
+        return 0
+    need_root("bridge " + words[0])
+    if words == ["off"]:
+        if os.path.exists(BRIDGES):
+            os.unlink(BRIDGES)
+        with open(TORRC, encoding="utf-8") as fh:
+            body = fh.read()
+        with open(TORRC, "w", encoding="utf-8") as fh:
+            fh.write("".join(x for x in body.splitlines(True) if x.strip() != INCLUDE))
+        restart()
+        say("Bridges are off. Tor connects in the normal way again.")
+        return 0
+    if words == ["snowflake"]:
+        text = "\n".join(SNOWFLAKE)
+    elif words == ["add"]:
+        if sys.stdin.isatty():
+            say("Paste your bridge lines, then press Enter on an empty line.")
+        rows = []
+        for row in sys.stdin:
+            if not row.strip():
+                break
+            rows.append(row)
+        text = "\n".join(rows)
+    else:
+        text = " ".join(words)
+    settings = bridge_settings(parse_bridges(text))
+    old = open(BRIDGES, encoding="utf-8").read() if os.path.exists(BRIDGES) else None
+    with open(BRIDGES, "w", encoding="utf-8") as fh:
+        fh.write(settings)
+    os.chmod(BRIDGES, 0o644)
+    if not included():
+        with open(TORRC, "a", encoding="utf-8") as fh:
+            fh.write("\n" + INCLUDE + "\n")
+    checked = run(["tor", "--defaults-torrc", "/usr/share/tor/tor-service-defaults-torrc", "-f", TORRC,
+                   "--verify-config"], 30)
+    if checked.returncode != 0:
+        with open(BRIDGES, "w", encoding="utf-8") as fh:
+            fh.write(old or "# No bridges.\n")
+        raise Stop("Tor does not accept this bridge. Nothing was changed.", checked.stdout[-1500:])
+    say("The bridge is saved. Tor uses it from now on.")
+    progress(1, "starting Tor again")
+    restart()
+    return follow(120)
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Connect to Tor, with help when something is in the way.")
+    sub = p.add_subparsers(dest="action")
+    sub.add_parser("status", help="check each step and say what is in the way")
+    c = sub.add_parser("connect", help="start Tor and wait until it is connected")
+    c.add_argument("--wait", type=int, default=90, help="how many seconds to wait (90)")
+    b = sub.add_parser("bridge", help="hidden ways in: show, snowflake, add, off, or a bridge line")
+    b.add_argument("words", nargs="*")
+    r = sub.add_parser("run", help="start one program through Tor, on a path no other program shares")
+    r.add_argument("command", nargs=argparse.REMAINDER)
+    a = p.parse_args()
+    if a.action == "connect":
+        return connect(max(10, a.wait))
+    if a.action == "bridge":
+        return bridge(a.words)
+    if a.action == "run":
+        if not a.command:
+            raise Stop('Say which program to start, for example "spectranox-tor run curl https://example.org".')
+        if not have("torsocks"):
+            raise Stop("A part this needs is missing on this computer.", "missing torsocks")
+        if not have(a.command[0]):
+            raise Stop("There is no program with that name on this computer.")
+        if not port_open(SOCKS_PORT):
+            raise Stop('Tor is not running. Type "sudo spectranox-tor connect" first. The program was not started.')
+        sys.stdout.flush()
+        os.execvp("torsocks", ["torsocks", "--isolate"] + a.command)
+    return status()
+
+
+if __name__ == "__main__":
+    guarded(main)

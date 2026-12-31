@@ -1,0 +1,10 @@
+kali-linux-default: 0 new; 
+kali-linux-large: 195 new; 
+kali-linux-everything: 1565 new; 
+kali-linux-labs: 5 new; 
+kali-tools-top10: 0 new; 
+   4223 /dwork/analysis/installed.txt
+  74100 /dwork/analysis/available.txt
+   5662 /dwork/analysis/commands.txt
+  83985 total
+DONE

@@ -1,0 +1,378 @@
+[
+ {
+  "name": "Tor-only firewall",
+  "what": "Blocks every Internet connection that does not go through Tor.",
+  "status": "already-there",
+  "spectranox": "sudo spectranox opsec on (llm/spectranox_opsec_switch.py)",
+  "differs": "Off until the person turns it on, and off again after a restart; Tails has it from the first second. The rules reach every program of the computer, but they are not loaded early at start.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine): switched on, answered COVERED with all 8 checks ok (firewall closed, Tor connected, names through Tor, nothing goes out directly), and switched off again."
+ },
+ {
+  "name": "DNS through Tor",
+  "what": "Sends all name lookups through Tor so the network provider does not see them.",
+  "status": "already-there",
+  "spectranox": "sudo spectranox opsec on (llm/spectranox_opsec_switch.py)",
+  "differs": "Only while the cover is on.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine): switched on, answered COVERED with all 8 checks ok (firewall closed, Tor connected, names through Tor, nothing goes out directly), and switched off again."
+ },
+ {
+  "name": "Transparent Tor proxy for the desktop user",
+  "what": "Programs that know nothing about Tor still go through it.",
+  "status": "already-there",
+  "spectranox": "sudo spectranox opsec on (llm/spectranox_opsec_switch.py)",
+  "differs": "Only while the cover is on. Covers all accounts, not only the desktop user.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine): switched on, answered COVERED with all 8 checks ok (firewall closed, Tor connected, names through Tor, nothing goes out directly), and switched off again."
+ },
+ {
+  "name": "Tor stream isolation",
+  "what": "Different programs use different Tor circuits so their activity is harder to link.",
+  "status": "built-now",
+  "spectranox": "spectranox-tor run PROGRAM (live-build/union/features/spectranox-tor)",
+  "differs": "A program gets a Tor path of its own only when it is started this way; Tails does it for its programs by itself.",
+  "checked": "Real Tor in a container: connect from 25% to 100%, status with all four points ok, bridge text checks. REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): under the cover, status all ok and 'run curl' came out through Tor on another address than the system's own. Not tested: a real connection through a bridge (snowflake, obfs4)."
+ },
+ {
+  "name": "Tor Connection",
+  "what": "Assistant that helps the user connect to Tor, choose bridges, hide Tor use and fix the clock or a captive portal.",
+  "status": "built-now",
+  "spectranox": "spectranox-tor status / connect / bridge (live-build/union/features/spectranox-tor)",
+  "differs": "Works in a terminal, not in a window. Cannot fetch new bridges by itself (the person pastes them; snowflake is built in). It does not open by itself when a network connects.",
+  "checked": "Real Tor in a container: connect from 25% to 100%, status with all four points ok, bridge text checks. REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): under the cover, status all ok and 'run curl' came out through Tor on another address than the system's own. Not tested: a real connection through a bridge (snowflake, obfs4)."
+ },
+ {
+  "name": "Tor control port filter (onion-grater)",
+  "what": "Lets programs use only the safe Tor control commands they need.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Not built. The control port is protected by Tor's own cookie file (readable by root and the Tor group only); there is no filter that allows single commands per program. Porting it safely needs the desktop programs that would use it.",
+  "checked": "not checked"
+ },
+ {
+  "name": "Tor status indicator",
+  "what": "Shows in the top bar whether Tor is connected.",
+  "status": "already-there",
+  "spectranox": "Cover light in the top bar (live-build/home-ui/spectranox-shell.py) reading /run/spectranox/opsec-indicator.json",
+  "differs": "Shows whether the whole computer is covered, not how far Tor has started.",
+  "checked": "read the source; not run by me on a started system"
+ },
+ {
+  "name": "Unsafe Browser",
+  "what": "Separate red browser without Tor, meant only for signing in to captive portals.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-unsafe-browser (live-build/union/features/spectranox-unsafe-browser)",
+  "differs": "Same idea: own network, throw-away profile, red window, home folder hidden. No AppArmor profile of its own, and the rest of the system is visible read/write as far as the person's own rights go. Any website can be opened in it, as in Tails. Once a page is open, only the red bars show that it is not covered.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): with the real cover on (COVERED, all 8 checks ok), --test reached a website directly while the cover stayed closed; the red window opened on the desktop (looked at the picture: red bars, red warning page), a web page loaded in it, it ran as the person without rights and could not see the home folder. In the test copy: the firewall rules after it were the same as before. Not tested: a real Wi-Fi sign-in page; closing with the window button and the clean-up after that in the test machine (clean-up was seen after an ended run in the test copy)."
+ },
+ {
+  "name": "MAC address anonymization",
+  "what": "Gives network cards a random hardware address before they are used.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-privacy set card-address on; sudo spectranox-mac new (live-build/union/features/spectranox-mac, config/85-spectranox-mac.rules)",
+  "differs": "Off unless chosen or started in private mode. The drivers are not held back until the choice; the address is changed by a rule at the moment the card appears. A card whose address cannot be changed is taken from its driver and stays off.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): at start eth0 had a made-up address (real one only as permanent address), network worked; 'new' changed it and connected again. Not tested: real Wi-Fi cards; a card that refuses the change (only as a unit test)."
+ },
+ {
+  "name": "Memory erasure at shutdown",
+  "what": "Overwrites most of the memory when the computer is shut down, against cold boot attacks.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-privacy set wipe-memory on (live-build/union/features/spectranox-wipe-memory, units/spectranox-wipe-memory.service) and the start option init_on_free=1",
+  "differs": "Fills the free memory with zeros on top of what init_on_free=1 does. Memory the kernel itself keeps to the end is not wiped (the same in Tails). Off unless chosen or started in private mode.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): a marker written 3,276,800 times into memory was found 3,276,800 times in the memory picture before, 0 times after, for a normal switch-off and for a pulled stick, both for shared memory and for the in-memory changes of a live system without storage; restart also works. Only 1.5 GB of memory; not tested on real hardware or with a large memory (it stops after 120 seconds)."
+ },
+ {
+  "name": "Emergency shutdown when the USB stick is pulled out",
+  "what": "Removing the Tails stick at once stops the computer and erases memory.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-privacy set watch-stick on (live-build/union/features/spectranox-stick-watch, units/spectranox-stick-watch.service)",
+  "differs": "Holds the switch-off program in memory by itself instead of with memlockd. Not useful on an installed system.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): the USB drive with the live system was taken away: memory wiped and power off after about 4 seconds. Not tested: real USB sticks, sleep and wake-up."
+ },
+ {
+  "name": "Amnesia (nothing kept after shutdown)",
+  "what": "The system forgets everything at shutdown and does not touch the computer disks.",
+  "status": "already-there",
+  "spectranox": "Every live start without persistence; the forensic entry adds noswap noautomount",
+  "differs": "The normal live entry has no nopersistence and does not forbid swap on the computer's disks; a private start entry (nopersistence noswap noautomount init_on_free=1 spectranox.private) is proposed for the start menu.",
+  "checked": "read the start menu of the run 41 image"
+ },
+ {
+  "name": "Persistent Storage",
+  "what": "Optional encrypted area on the USB stick for chosen files and settings.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-storage create / status / passphrase (live-build/union/features/spectranox-storage); the start menu entry for encrypted persistence was there already",
+  "differs": "Terminal, not a window. Two ways to keep things (everything, or a fixed choice of folders) instead of a switch per program. The passphrase is asked during the start, not on a welcome screen.",
+  "checked": "On stick pictures (loop devices) with a table of parts like the real image: made in the free room, opened with the passphrase, right label and settings file, existing storage recognised, wrong passphrase refused, passphrase changed. NOT tested: that the start of the system asks for the passphrase and opens it (needs one more real boot; the test machine could not be started any more for lack of memory on the PC)."
+ },
+ {
+  "name": "Back up Persistent Storage",
+  "what": "Copies the encrypted storage to a second Tails stick.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-storage backup",
+  "differs": "The second stick needs a storage of its own first.",
+  "checked": "Between two storages on stick pictures: files, links and special marks were the same afterwards, wrong passphrase refused. Not run from a live system that was started with a storage."
+ },
+ {
+  "name": "Additional Software",
+  "what": "Installs the user-chosen Debian packages again at every start.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-more-software add NAME (live-build/union/features/spectranox-more-software, units/spectranox-more-software.service)",
+  "differs": "Remembers only what is added with this command; it does not notice programs installed another way. With the storage that keeps everything, every installed program stays anyway.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): added a small program, removed it, switched the network off, 'apply' installed it again from the kept package. Not tested: the service doing it by itself at a start."
+ },
+ {
+  "name": "Flatpak apps with hardened permissions",
+  "what": "Lets the user add Flathub apps through Tor with fewer permissions than the app asks for.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Not built: flatpak is not in the system and this task must not add packages. The existing tool compartments (distrobox/podman) are another thing.",
+  "checked": "checked that flatpak is missing in the test copy"
+ },
+ {
+  "name": "Welcome Screen",
+  "what": "First screen where the user sets language, keyboard, admin password, MAC and offline choices and unlocks storage.",
+  "status": "partly",
+  "spectranox": "sudo spectranox-privacy (menu) (live-build/union/features/spectranox-privacy)",
+  "differs": "A menu after sign-in, not a screen before it. Choices about network cards count from the next start. Language, keyboard and the storage passphrase are not in it.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): private start option switched the protections on; the setting that hides the name was in the network manager's configuration in force; no-network stopped the network service, it could not be started again, the card was down; switching back brought the network back. Not tested: Bluetooth and other radios (the machine has none); what the network really receives as a name was not recorded."
+ },
+ {
+  "name": "Offline mode",
+  "what": "Starts the system with all networking switched off.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-privacy set no-network on, or the start option spectranox.offline (live-build/union/features/config/50-spectranox-offline.conf); for a stronger cut: sudo protocol lockdown",
+  "differs": "The network drivers are loaded; the network services do not start, radios are blocked and cards are down. root can switch them on again.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): private start option switched the protections on; the setting that hides the name was in the network manager's configuration in force; no-network stopped the network service, it could not be started again, the card was down; switching back brought the network back. Not tested: Bluetooth and other radios (the machine has none); what the network really receives as a name was not recorded."
+ },
+ {
+  "name": "No administrator password by default",
+  "what": "The user cannot get root rights unless a password was set at start.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Left out on purpose: this is a system for security testing and many of its tools need administrator rights. The live account has a known password, which is weaker than in Tails.",
+  "checked": "read the live start scripts of the test copy"
+ },
+ {
+  "name": "Tails Cloner",
+  "what": "Copies the running system to another USB stick or upgrades one.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-copy-stick /dev/sdX (live-build/union/features/spectranox-copy-stick)",
+  "differs": "Always deletes everything on the other stick; it cannot renew only the system and keep the storage there.",
+  "checked": "From one stick picture to another: the copy was checked byte for byte against the original, the storage part was left out, a disk that is not a stick was refused. Not tested: starting a computer from a copied real stick."
+ },
+ {
+  "name": "Tails Upgrader",
+  "what": "Downloads and installs small signed upgrades of the live system.",
+  "status": "partly",
+  "spectranox": "spectranox-update (llm/spectranox_update.py)",
+  "differs": "Fetches signed updates of Spectranox's own parts. It does not replace the whole live system on a stick.",
+  "checked": "read the source; not run by me on a started system"
+ },
+ {
+  "name": "Security check",
+  "what": "Tells the user about security problems that no release has fixed yet.",
+  "status": "partly",
+  "spectranox": "Notices from the control service (live-build/home-ui/spectranox-notifier.py) and spectranox-update",
+  "differs": "Messages come from the vendor over the normal network, not over Tor unless the cover is on.",
+  "checked": "read the source; not run by me on a started system"
+ },
+ {
+  "name": "WhisperBack",
+  "what": "Sends an encrypted, anonymous problem report to the developers.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Needs a mail server of the vendor that receives encrypted reports, which does not exist. A sender without a receiver was not built.",
+  "checked": "not checked"
+ },
+ {
+  "name": "Safe time synchronization",
+  "what": "Sets the clock without trusting an open time server.",
+  "status": "built-now",
+  "spectranox": "spectranox-time check, sudo spectranox-time set (live-build/union/features/spectranox-time)",
+  "differs": "Started by the person, not by itself after Tor connects. The websites are other ones than in Tails.",
+  "checked": "Asked real websites directly and through real Tor (check). REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): check under the cover. 'set' ran as root with a right clock, so nothing had to be changed; moving a wrong clock was not tested."
+ },
+ {
+  "name": "Kernel hardening",
+  "what": "Kernel start options and settings that make attacks harder.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-harden on; start options: spectranox-harden start-options (live-build/union/features/spectranox-harden)",
+  "differs": "Off by default because debuggers and exploit practice need the normal settings. Without mce=0, mds=full,nosmt (halves the processor) and slub_debug=FZ. The start options must be put in the start menu.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): on: 15 of 15 settings in force; off: normal settings back. Not tested: the start options other than init_on_free=1; blocked modules were not tried one by one."
+ },
+ {
+  "name": "Risky kernel modules blocked",
+  "what": "Stops loading of drivers that are rarely needed and often attacked.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-harden on",
+  "differs": "Bluetooth, SCTP and IPsec modules stay usable because testing tools and VPNs need them.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): on: 15 of 15 settings in force; off: normal settings back. Not tested: the start options other than init_on_free=1; blocked modules were not tried one by one."
+ },
+ {
+  "name": "Wireless devices start state",
+  "what": "Only Wi-Fi and mobile broadband are on at start; Bluetooth and other radios are off.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-privacy set other-radios off",
+  "differs": "Other radios are on unless chosen or started in private mode.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): private start option switched the protections on; the setting that hides the name was in the network manager's configuration in force; no-network stopped the network service, it could not be started again, the card was down; switching back brought the network back. Not tested: Bluetooth and other radios (the machine has none); what the network really receives as a name was not recorded."
+ },
+ {
+  "name": "Application isolation with AppArmor",
+  "what": "Limits what files each important program can read.",
+  "status": "partly",
+  "spectranox": "AppArmor is installed with the profiles of the packages (tor, evolution, browsers and others)",
+  "differs": "Spectranox adds no profiles of its own for browser, documents and sharing.",
+  "checked": "listed the profile folder of the test copy; what is enforced was not checked"
+ },
+ {
+  "name": "Tor Browser as a sandboxed Flatpak",
+  "what": "Runs Tor Browser in its own file and network view and opens files through a safe picker.",
+  "status": "partly",
+  "spectranox": "torbrowser-launcher, firejail and bubblewrap are in the system",
+  "differs": "Tor Browser is not shut in by default: it sees the person's files as far as its own protection allows.",
+  "checked": "checked that the programs are in the test copy; not started"
+ },
+ {
+  "name": "USB protection while locked",
+  "what": "New USB devices are not accepted while the screen is locked.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-privacy set usb-lock on (live-build/union/features/spectranox-usb-lock, units/spectranox-usb-lock.service)",
+  "differs": "Uses the kernel's own switch instead of USBGuard. Also refuses a keyboard that is plugged in while the screen is locked. Devices plugged in meanwhile are switched on after unlocking.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): after locking the kernel's switch for new devices was 0 on both USB hubs, after unlocking with the password 1 again. Not tested: plugging in a real device while locked."
+ },
+ {
+  "name": "Screen locker",
+  "what": "Locks the screen even though the user has no password.",
+  "status": "built-now",
+  "spectranox": "spectranox-lock, spectranox-lock --password (live-build/union/features/spectranox-lock)",
+  "differs": "The menu's own Lock Screen does not lock in run 41 and should call this command. A live system starts with a known password; the person has to choose an own one.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): the picture shows the lock window; unlocking with the password works. Found on the way: in run 41 the menu's Lock Screen (xflock4) locks NOTHING, because locking is switched off in the shipped screen saver settings."
+ },
+ {
+  "name": "Unlock VeraCrypt Volumes",
+  "what": "Opens VeraCrypt disks and container files from a simple window.",
+  "status": "already-there",
+  "spectranox": "zuluMount and zuluCrypt windows",
+  "differs": "Another program, the same kind of disks.",
+  "checked": "checked that the programs are in the test copy; no VeraCrypt disk was opened"
+ },
+ {
+  "name": "Time zone hidden as UTC",
+  "what": "The system clock stays in UTC so programs do not leak the real time zone, while the top bar can show local time.",
+  "status": "already-there",
+  "spectranox": "The system clock is set to Etc/UTC unless changed in Settings > Date and time",
+  "differs": "When the person picks a time zone, the whole system uses it and programs can see it; Tails changes only the clock in the bar.",
+  "checked": "read the time zone of the test copy and the Settings source"
+ },
+ {
+  "name": "DHCP host name hidden",
+  "what": "Does not tell the local network the computer name.",
+  "status": "built-now",
+  "spectranox": "sudo spectranox-privacy set hide-name on",
+  "differs": "Off unless chosen or started in private mode.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): private start option switched the protections on; the setting that hides the name was in the network manager's configuration in force; no-network stopped the network service, it could not be started again, the card was down; switching back brought the network back. Not tested: Bluetooth and other radios (the machine has none); what the network really receives as a name was not recorded."
+ },
+ {
+  "name": "IPv6 closed",
+  "what": "IPv6 is off to avoid leaks around Tor.",
+  "status": "already-there",
+  "spectranox": "sudo spectranox opsec on (llm/spectranox_opsec_switch.py)",
+  "differs": "Only while the cover is on.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine): switched on, answered COVERED with all 8 checks ok (firewall closed, Tor connected, names through Tor, nothing goes out directly), and switched off again."
+ },
+ {
+  "name": "Virtual machine warning",
+  "what": "Warns that the host system and virtual machine program can watch everything.",
+  "status": "built-now",
+  "spectranox": "spectranox-health (live-build/union/features/spectranox-health, units/spectranox-health.timer)",
+  "differs": "The same warning.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): the virtual machine warning was printed. Stick errors and Secure Boot only with made-up log lines and files (unit tests). The message on the desktop was not tested."
+ },
+ {
+  "name": "Random seed kept across starts",
+  "what": "Gives the random number generator good input even on a read-only system.",
+  "status": "partly",
+  "spectranox": "systemd-random-seed on an installed system and on a live system with storage",
+  "differs": "A live stick without storage keeps no seed. The kernel then relies on the processor and on timing.",
+  "checked": "not checked"
+ },
+ {
+  "name": "Cleartext settings storage",
+  "what": "Optionally remembers language and keyboard before the encrypted storage is opened.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "The start stick is a read-only disc image without a writable part before the storage is opened. The start menu entries (private start) take its place.",
+  "checked": "read the table of parts of the run 41 image"
+ },
+ {
+  "name": "Boot medium error warning",
+  "what": "Tells the user when the USB stick is failing.",
+  "status": "built-now",
+  "spectranox": "spectranox-health and units/spectranox-health.timer",
+  "differs": "Looks every ten minutes instead of at once.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): the virtual machine warning was printed. Stick errors and Secure Boot only with made-up log lines and files (unit tests). The message on the desktop was not tested."
+ },
+ {
+  "name": "Secure Boot certificate check",
+  "what": "Warns when the computer firmware needs action to keep starting future versions.",
+  "status": "built-now",
+  "spectranox": "spectranox-health",
+  "differs": "Looks only for the newer Microsoft certificate; does not install anything.",
+  "checked": "REAL BOOT (run 41 image in a VirtualBox test machine, 1.5 GB, with these programs laid over it): the virtual machine warning was printed. Stick errors and Secure Boot only with made-up log lines and files (unit tests). The message on the desktop was not tested."
+ },
+ {
+  "name": "Offline documentation",
+  "what": "The full Tails user guide is on the stick.",
+  "status": "partly",
+  "spectranox": "--help of every command; the tool teacher (spectranox teach)",
+  "differs": "There is no complete user guide in the system.",
+  "checked": "not checked"
+ },
+ {
+  "name": "About Tails",
+  "what": "Shows the version and can check for upgrades.",
+  "status": "already-there",
+  "spectranox": "Settings > About, Settings > Updates",
+  "differs": "",
+  "checked": "read the source; not run by me on a started system"
+ },
+ {
+  "name": "Private defaults for bundled apps",
+  "what": "Mail, chat, keys and SSH come preset so they leak less.",
+  "status": "partly",
+  "spectranox": "Metadata cleaning (spectranox-clean-file), sharing through Tor (spectranox-share)",
+  "differs": "Mail, chat and SSH programs come with their normal settings; only the cover sends them through Tor.",
+  "checked": "not checked"
+ },
+ {
+  "name": "Screen keyboard",
+  "what": "On-screen keyboard that avoids hardware keyloggers.",
+  "status": "already-there",
+  "spectranox": "onboard",
+  "differs": "It does not open by itself.",
+  "checked": "checked that the program is in the test copy; not started"
+ },
+ {
+  "name": "Metadata cleaning (mat2)",
+  "what": "Takes hidden details out of files.",
+  "status": "built-now",
+  "spectranox": "spectranox-clean-file show|clean (live-build/union/features/spectranox-clean-file)",
+  "differs": "Tails offers it in the file manager's right-click menu; here it is a command.",
+  "checked": "In the test copy: a photo with a writer's name and a camera; both gone in the cleaned copy (checked with exiftool), original untouched, unknown kinds refused."
+ },
+ {
+  "name": "Secure deletion",
+  "what": "Writes over files before deleting them and wipes free room.",
+  "status": "built-now",
+  "spectranox": "spectranox-erase (live-build/union/features/spectranox-erase)",
+  "differs": "Says plainly that it cannot be promised on sticks and SSDs; Tails dropped this feature for that reason.",
+  "checked": "In the test copy on a small disk picture: 5000 marks before, 0 after, for a file, a folder and the free room; links and second names left alone; system folders refused (unit test)."
+ },
+ {
+  "name": "Sharing files through Tor (OnionShare)",
+  "what": "Shares files directly from the computer.",
+  "status": "built-now",
+  "spectranox": "spectranox-share send|receive|website|chat (live-build/union/features/spectranox-share)",
+  "differs": "OnionShare starts a Tor of its own; with the cover on that is Tor inside Tor, which is slower and was not tested.",
+  "checked": "Real run over the Tor network in a container: a photo was cleaned, shared, fetched through a second Tor with the key, and arrived without the writer's name. Receive, website and chat were not run."
+ }
+]

@@ -1,0 +1,2164 @@
+[
+ {
+  "name": "strelka",
+  "desc": "Real-time file scanning system that analyses files taken from network traffic; runs as frontend, backend, filestream, manager and Redis coordinator/gatekeeper.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/target/strelka",
+  "licence": "Apache-2.0",
+  "route": "git",
+  "git": "https://github.com/target/strelka.git",
+  "git_ref": "6aa4c1f60733b3be99ffded91f58fe48f2d6e00b",
+  "build": [
+   "for c in frontend filestream fileshot manager oneshot; do CGO_ENABLED=1 GOFLAGS=-modcacherw GOPATH=/opt/spectranox-tools/strelka/gopath GOCACHE=/opt/spectranox-tools/strelka/gocache go build -o ../bin/strelka-$c ./src/go/cmd/strelka-$c || exit 1; done",
+   "GOPATH=/opt/spectranox-tools/strelka/gopath GOCACHE=/opt/spectranox-tools/strelka/gocache go clean -cache -modcache"
+  ],
+  "entry": "bin/strelka-frontend",
+  "interpreter": "",
+  "commands": {
+   "strelka-frontend": "bin/strelka-frontend",
+   "strelka-filestream": "bin/strelka-filestream",
+   "strelka-fileshot": "bin/strelka-fileshot",
+   "strelka-manager": "bin/strelka-manager",
+   "strelka-oneshot": "bin/strelka-oneshot"
+  },
+  "check": "strelka-oneshot --help",
+  "check_rc": [
+   0,
+   2
+  ],
+  "apt_deps": [
+   "golang-go",
+   "gcc"
+  ],
+  "note": "Only the Go programs (frontend, clients, manager; release v1.0.3) are built. The part that really scans files, the Python backend, needs about a hundred libraries and is only supported as a container: ghcr.io/security-onion-solutions/so-strelka-backend:2.4.211; it also needs Redis (in our system). Without that backend the programs start but scan nothing.",
+  "type": "service",
+  "verified": "ok 2027-01-01",
+  "size_mb": 217
+ },
+ {
+  "name": "elasticsearch",
+  "desc": "Search engine that stores and indexes all Security Onion logs, alerts and cases.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.elastic.co/elasticsearch",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "docker.elastic.co/elasticsearch/elasticsearch (Security Onion 2.4.211 uses its own ghcr.io/security-onion-solutions/so-elasticsearch:9.0.8)",
+  "type": "service"
+ },
+ {
+  "name": "logstash",
+  "desc": "Pipeline that receives, transforms and forwards logs to Elasticsearch.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.elastic.co/logstash",
+  "licence": "Apache-2.0 AND Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "docker.elastic.co/logstash/logstash; Official container image: ghcr.io/security-onion-solutions/so-logstash:2.4.211",
+  "type": "service"
+ },
+ {
+  "name": "kibana",
+  "desc": "Web interface for searching and visualising data in Elasticsearch.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.elastic.co/kibana",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "docker.elastic.co/kibana/kibana; Official container image: ghcr.io/security-onion-solutions/so-kibana:2.4.211",
+  "type": "service"
+ },
+ {
+  "name": "elastic-agent",
+  "desc": "Endpoint and node agent that collects logs and metrics and carries Elastic Defend and osquery.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.elastic.co/elastic-agent",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: it only sends data to an Elasticsearch and Fleet server, which this system does not run",
+  "note": "docker.elastic.co/elastic-agent/elastic-agent; Official container image: ghcr.io/security-onion-solutions/so-elastic-agent:2.4.211. The vendor also has a normal Linux package (elastic-agent, artifacts.elastic.co/packages/9.x/apt), not tried here.",
+  "type": "service"
+ },
+ {
+  "name": "elastic-fleet-server",
+  "desc": "Central server that enrols Elastic Agents and sends them their policies.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.elastic.co/guide/en/fleet/current/fleet-server.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "Runs inside docker.elastic.co/elastic-agent/elastic-agent and needs Elasticsearch and Kibana; Official container image: ghcr.io/security-onion-solutions/so-elastic-agent:2.4.211",
+  "type": "service"
+ },
+ {
+  "name": "elastic-package-registry",
+  "desc": "Local copy of the Elastic integration packages served to Fleet.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/elastic/package-registry",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "docker.elastic.co/package-registry/distribution; Official container image: ghcr.io/security-onion-solutions/so-elastic-fleet-package-registry:2.4.211. Only useful with Fleet.",
+  "type": "service"
+ },
+ {
+  "name": "elastic-agent-builder",
+  "desc": "Builds the Security Onion Elastic Agent installers for Windows, Linux and macOS.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-image",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: it only builds Security Onion's own Elastic Agent installers and needs a running Fleet server",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-elastic-agent-builder:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "elastic-defend",
+  "desc": "Endpoint protection and telemetry integration (EDR) delivered through Elastic Agent.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.elastic.co/integrations/endpoint",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: a part that Fleet pushes into Elastic Agent; needs Elasticsearch, Kibana and Fleet",
+  "note": "No image of its own. Not installable alone.",
+  "type": "service"
+ },
+ {
+  "name": "osquery--osquery-manager",
+  "desc": "Queries operating system state on endpoints with SQL, managed from Kibana.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://osquery.io/",
+  "licence": "Apache-2.0 OR GPL-2.0-only",
+  "route": "binary",
+  "url": "https://github.com/osquery/osquery/releases/download/5.24.1/osquery-5.24.1_1.linux_x86_64.tar.gz",
+  "sha256": "31435ee69c43449eba612d0f3df3f2bccfe59805ab9a14fadc550bdc34814f2e",
+  "unpack": "tar",
+  "entry": "opt/osquery/bin/osqueryd",
+  "interpreter": "",
+  "commands": {
+   "osqueryi": "opt/osquery/bin/osqueryd",
+   "osqueryd": "opt/osquery/bin/osqueryd",
+   "osqueryctl": "opt/osquery/bin/osqueryctl"
+  },
+  "check": "osqueryi --version",
+  "check_rc": [
+   0
+  ],
+  "note": "osqueryi must be a link named osqueryi to osqueryd (the program looks at its own name); a wrapper would need: osqueryd -S. The Kibana part of osquery-manager is not included. osqueryctl expects a system service and was not tried.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 281
+ },
+ {
+  "name": "sysmon--integration",
+  "desc": "Windows service that logs process, network and file events, which Security Onion collects through Elastic Agent.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon",
+  "licence": "LicenseRef-Proprietary",
+  "route": "none",
+  "verified": "skipped: Sysmon is a Windows program under a Microsoft licence that does not allow passing it on",
+  "note": "Security Onion does not ship it either; it only collects its log. Files with the .evtx ending can be read here with evtx2es (evtx2json).",
+  "type": "service"
+ },
+ {
+  "name": "elastic-integrations--default-set",
+  "desc": "Fleet packages loaded by default to collect logs: elastic_agent, elasticsearch, endpoint, fleet_server, filestream, http_endpoint, httpjson, log, osquery_manager, redis, system, tcp, udp, windows, win",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.elastic.co/integrations",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: settings packages loaded into Fleet; needs Elasticsearch, Kibana and Fleet",
+  "note": "docker.elastic.co/package-registry/distribution",
+  "type": "tool"
+ },
+ {
+  "name": "sublime-platform--integration",
+  "desc": "Optional Elastic Fleet input that pulls email security alerts from a Sublime Security server.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://sublime.security/",
+  "licence": "unknown",
+  "route": "none",
+  "verified": "skipped: a connector for Elastic Fleet; the Sublime email server is a separate multi-container server",
+  "note": "Needs Fleet plus a Sublime Platform account or server.",
+  "type": "service"
+ },
+ {
+  "name": "apache-kafka",
+  "desc": "Optional message queue that replaces Redis for resilient log transport (Security Onion Pro).",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://kafka.apache.org/",
+  "licence": "Apache-2.0",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "apache/kafka; Official container image: ghcr.io/security-onion-solutions/so-kafka:2.4.211. A small client for any Kafka server is in our package source: kcat.",
+  "type": "service"
+ },
+ {
+  "name": "jolokia",
+  "desc": "JMX-to-HTTP agent added to Kafka so that Telegraf can read its metrics.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://jolokia.org/",
+  "licence": "Apache-2.0",
+  "route": "script",
+  "url": "https://github.com/jolokia/jolokia/releases/download/v2.7.0/jolokia-agent-jvm-2.7.0-javaagent.jar",
+  "sha256": "fc0d2e17489edbb73b9414a0dedc0cedf7a31aedb80310920984a85b0ee4a25a",
+  "entry": "jolokia-agent-jvm.jar",
+  "interpreter": "java -jar",
+  "commands": {
+   "jolokia": "jolokia-agent-jvm.jar"
+  },
+  "check": "jolokia --help",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "default-jre-headless"
+  ],
+  "note": "Attaches to a running Java program and serves its measurements over HTTP.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 1
+ },
+ {
+  "name": "influxdb",
+  "desc": "Time-series database with dashboards for the health metrics of the grid.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.influxdata.com/",
+  "licence": "MIT",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "influxdb:2.7.12; Official container image: ghcr.io/security-onion-solutions/so-influxdb:2.4.211",
+  "type": "service"
+ },
+ {
+  "name": "telegraf",
+  "desc": "Agent that collects system and service metrics and sends them to InfluxDB.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.influxdata.com/time-series-platform/telegraf/",
+  "licence": "MIT",
+  "route": "binary",
+  "url": "https://dl.influxdata.com/telegraf/releases/telegraf-1.41.0_linux_amd64.tar.gz",
+  "sha256": "8e10ad9f5e9fec08050bdefb435fb34618cc86fde6d0fabb0eae1ace3192ccdd",
+  "unpack": "tar",
+  "entry": "telegraf-1.41.0/usr/bin/telegraf",
+  "interpreter": "",
+  "commands": {
+   "telegraf": "telegraf-1.41.0/usr/bin/telegraf"
+  },
+  "check": "telegraf --version",
+  "check_rc": [
+   0
+  ],
+  "note": "Can write to a file instead of InfluxDB: telegraf --config FILE with [[outputs.file]].",
+  "type": "service",
+  "verified": "ok 2027-01-01",
+  "size_mb": 333
+ },
+ {
+  "name": "security-onion-console--soc",
+  "desc": "Web console for alerts, hunting, cases, detections, packet capture and grid administration.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-soc",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: server component, needs more than 2 GB memory; runs as the vendor's container",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211. Needs Elasticsearch, Kratos and InfluxDB next to it. Source: https://github.com/Security-Onion-Solutions/securityonion-soc (Elastic-2.0).",
+  "type": "service"
+ },
+ {
+  "name": "soc-alerts",
+  "desc": "Console page that lists and groups alerts and lets an analyst acknowledge or escalate them.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/alerts.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the alerts page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-dashboards",
+  "desc": "Console page with ready-made dashboards for each type of log data.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/dashboards.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the dashboards page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-hunt",
+  "desc": "Console page for threat hunting with focused queries over all logs.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/hunt.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the hunting page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-cases",
+  "desc": "Console page for case management with comments, attachments and observables.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/cases.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the cases page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-detections",
+  "desc": "Console page for managing Suricata, Sigma and YARA rules and their tuning.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/detections.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the detections page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-pcap",
+  "desc": "Console page that fetches and displays packet capture for a connection.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/pcap.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the packet capture page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-grid",
+  "desc": "Console page that shows the state of every node in the deployment.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/grid.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the grid page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-configuration",
+  "desc": "Console page for changing the settings of the whole deployment.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/configuration.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: the configuration page of the Security Onion web console, not a program of its own; the console needs Elasticsearch",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "onion-ai-assistant",
+  "desc": "Chat assistant in the console that can query grid data through a chosen language model (Security Onion Pro).",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/assistant.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: part of the Security Onion web console and needs a paid Security Onion Pro licence key",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "soc-reports",
+  "desc": "PDF reports and data exports from the console (Security Onion Pro).",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/reports.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: part of the Security Onion web console and needs a paid Security Onion Pro licence key",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
+  "type": "tool"
+ },
+ {
+  "name": "security-onion-mcp-server",
+  "desc": "Lets an AI platform query alerts, playbooks and events of a grid over the Model Context Protocol (needs a Security Onion Pro licence).",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-mcp",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion-mcp.git",
+  "git_ref": "1a7bc5c3ec81e108cc858ed00656507192e61605",
+  "build": [
+   "python3 -m venv ../venv",
+   "../venv/bin/pip install 'requests==2.32.5' 'python-dotenv==1.2.1' 'mcp==1.26.0'"
+  ],
+  "entry": "src/security_onion_server.py",
+  "interpreter": "/opt/spectranox-tools/security-onion-mcp-server/venv/bin/python",
+  "commands": {
+   "security-onion-mcp-server": "src/security_onion_server.py"
+  },
+  "check": "cd /opt/spectranox-tools/security-onion-mcp-server/src && /opt/spectranox-tools/security-onion-mcp-server/venv/bin/python -c 'import security_onion_server'",
+  "check_rc": [
+   0
+  ],
+  "note": "The server program loads; it was not run against anything. It only works with a Security Onion Pro server and its API key (SO_API_ENDPOINT, SO_CLIENT_ID, SO_CLIENT_SECRET). Must be started inside its src folder.",
+  "type": "service",
+  "verified": "ok 2027-01-01",
+  "size_mb": 61
+ },
+ {
+  "name": "security-onion-hypervisor",
+  "desc": "Runs Security Onion nodes as KVM virtual machines on one host (Security Onion Pro).",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://docs.securityonion.net/en/2.4/hypervisor.html",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: needs a paid Security Onion Pro licence and only manages Security Onion's own virtual machines",
+  "note": "For plain virtual machines our package source has libvirt-daemon-system, virtinst and virt-manager.",
+  "type": "service"
+ },
+ {
+  "name": "sensoroni",
+  "desc": "Agent on each node that runs jobs for the console, such as packet capture lookups and observable analyzers.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-soc",
+  "licence": "Elastic-2.0",
+  "route": "none",
+  "verified": "skipped: it only runs jobs handed out by the Security Onion web console, which this system does not run",
+  "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211 (the sensoroni program is inside). Its two jobs can be done directly: packet lookup with stenographer (stenoread), observable look-ups with the observable-analyzer recipes.",
+  "type": "service"
+ },
+ {
+  "name": "guided-analysis-playbooks",
+  "desc": "Investigation questions and queries attached to each detection, shown in the console; the old separate Playbook web app is no longer shipped.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-resources-playbooks",
+  "licence": "LicenseRef-Mixed",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion-resources-playbooks.git",
+  "git_ref": "7df209db57d25cb1e041e979960c834140a4a1a2",
+  "build": [],
+  "commands": {},
+  "check": "test -d /opt/spectranox-tools/guided-analysis-playbooks/src/securityonion-normalized",
+  "check_rc": [
+   0
+  ],
+  "note": "115,102 small YAML files, more than 1 GB on disk (in the final test all data was downloaded and checked with git, but only part of the files was written out, to spare the disk): offer on demand only, never put into the image. Questions for an analyst, one file per detection rule; readable without the console. Each file has the licence of the rule it belongs to (GPL-2.0, BSD and others).",
+  "type": "ruleset",
+  "verified": "ok 2027-01-01",
+  "size_mb": 1112
+ },
+ {
+  "name": "elastalert-2",
+  "desc": "Runs Sigma-derived rules against Elasticsearch and raises alerts or notifications.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/jertel/elastalert2",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "elastalert2==2.32.0",
+  "pip_extra": [
+   "requests-ntlm2==6.6.0"
+  ],
+  "commands": {
+   "elastalert": "elastalert",
+   "elastalert-create-index": "elastalert-create-index",
+   "elastalert-test-rule": "elastalert-test-rule"
+  },
+  "check": "elastalert --help",
+  "check_rc": [
+   0
+  ],
+  "note": "requests-ntlm2 must be held at 6.6.0: with 7.x the program crashes at start. The program starts, but it needs an Elasticsearch server to watch; without one it does nothing. Its three commands were run with --help only. Large (about 580 MB) because it brings many alert services.",
+  "type": "service",
+  "verified": "ok 2027-01-01",
+  "size_mb": 583
+ },
+ {
+  "name": "sigma",
+  "desc": "Generic rule format for log detections, converted to ElastAlert rules by the console.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://sigmahq.io/",
+  "licence": "LicenseRef-Mixed",
+  "route": "apt",
+  "apt": "sigma-cli",
+  "commands": {
+   "sigma": "sigma"
+  },
+  "check": "sigma version",
+  "check_rc": [
+   0
+  ],
+  "verified": "in-source",
+  "note": "Package sigma-cli 4.2.0 in our source. Not installed in the test copy when checked. A converter for a target system is added with: sigma plugin install elasticsearch",
+  "type": "tool"
+ },
+ {
+  "name": "sigmahq-rule-packages",
+  "desc": "Community Sigma rules; the \"core\" and \"emerging_threats_addon\" packages are enabled by default.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/SigmaHQ/sigma",
+  "licence": "LicenseRef-DRL-1.1",
+  "route": "binary",
+  "url": "https://github.com/SigmaHQ/sigma/releases/download/r2026-07-01/sigma_core.zip",
+  "sha256": "45ccbd62cbf0d7ccca6f44eaa010f86bb24f082b5411c5e22c71907e7770ee46",
+  "unpack": "zip",
+  "entry": "rules",
+  "interpreter": "",
+  "commands": {},
+  "check": "test -d /opt/spectranox-tools/sigmahq-rule-packages/rules",
+  "check_rc": [
+   0
+  ],
+  "note": "Rule files, no command; use with sigma (package sigma-cli). This is the \"core\" package. The second default package is https://github.com/SigmaHQ/sigma/releases/download/r2026-07-01/sigma_emerging_threats_addon.zip sha256 3f38ea7c174c7ceffbbf48548d00fbf413bf1dda45b3896cfcd60b5ce4b38f0a (downloaded and checked, not unpacked).",
+  "type": "ruleset",
+  "verified": "ok 2027-01-01",
+  "size_mb": 7
+ },
+ {
+  "name": "security-onion-sigma-rules--securityonion-resources",
+  "desc": "Sigma rules and detection summaries maintained by Security Onion.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-resources",
+  "licence": "LicenseRef-Mixed",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion-resources.git",
+  "git_ref": "aab008e6912901e933fc69c2f3128d552a22eef3",
+  "build": [],
+  "commands": {},
+  "check": "test -d /opt/spectranox-tools/security-onion-sigma-rules--securityonion-resources/src/sigma",
+  "check_rc": [
+   0
+  ],
+  "note": "29 Sigma rule files in src/sigma plus detection summaries, no command. Use with sigma (package sigma-cli).",
+  "type": "ruleset",
+  "verified": "ok 2027-01-01",
+  "size_mb": 302
+ },
+ {
+  "name": "security-onion-yara-rules--securityonion-yara",
+  "desc": "YARA signatures loaded into Strelka by default.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-yara",
+  "licence": "LicenseRef-DRL-1.1",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion-yara.git",
+  "git_ref": "ff1d898bc64bd7bd93203113a018fef78b64fc79",
+  "build": [],
+  "commands": {},
+  "check": "test -d /opt/spectranox-tools/security-onion-yara-rules--securityonion-yara/src/yara",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "yara"
+  ],
+  "note": "622 rule files (a copy of the signature-base project), no command. Use: yara FILE.yar TARGET. Some rules use outside variables (filename, filepath) that plain yara must be given with -d. Antivirus programs can report these files as malware because they contain malware text patterns.",
+  "type": "ruleset",
+  "verified": "ok 2027-01-01",
+  "size_mb": 55
+ },
+ {
+  "name": "emerging-threats-open--et-open",
+  "desc": "Free Suricata rule set for malware, exploits and suspicious traffic, enabled by default.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://rules.emergingthreats.net/",
+  "licence": "LicenseRef-BSD",
+  "route": "apt",
+  "apt": "suricata-update",
+  "commands": {
+   "suricata-update": "suricata-update"
+  },
+  "check": "suricata-update --version",
+  "check_rc": [
+   0
+  ],
+  "verified": "in-source",
+  "note": "The rules are not in a package: suricata-update (1.3.8 in our source) downloads this rule set, which is its default source, when run. The rules change every day, so no fixed checksum is possible. Needs the package suricata to use them.",
+  "type": "ruleset"
+ },
+ {
+  "name": "emerging-threats-pro--etpro",
+  "desc": "Paid Proofpoint Suricata rule set, used when a licence key is entered.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.proofpoint.com/us/threat-insight/et-pro-ruleset",
+  "licence": "LicenseRef-Proprietary",
+  "route": "none",
+  "verified": "skipped: paid rule set, needs a Proofpoint licence key",
+  "note": "With a key: suricata-update enable-source et/pro secret-code=KEY (package suricata-update).",
+  "type": "ruleset"
+ },
+ {
+  "name": "abuse.ch-ssl-blacklist-rules",
+  "desc": "Suricata rules that match TLS certificates used by malware servers; present but off by default.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://sslbl.abuse.ch/",
+  "licence": "CC0-1.0",
+  "route": "apt",
+  "apt": "suricata-update",
+  "commands": {
+   "suricata-update": "suricata-update"
+  },
+  "check": "suricata-update --version",
+  "check_rc": [
+   0
+  ],
+  "verified": "in-source",
+  "note": "Rules are downloaded by suricata-update: suricata-update update-sources; suricata-update enable-source sslbl/ssl-fp-blacklist; suricata-update. The list changes often, so no fixed checksum. Download itself not tried here.",
+  "type": "ruleset"
+ },
+ {
+  "name": "security-onion-suricata-filter-and-extraction-rules",
+  "desc": "Rules for filtering metadata and extracting files when Suricata is the metadata engine; off by default.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/suricata/files/so_extraction.rules' '/salt/suricata/files/so_filters.rules' '/LICENSE'"
+  ],
+  "commands": {},
+  "check": "test -s /opt/spectranox-tools/security-onion-suricata-filter-and-extraction-rules/src/salt/suricata/files/so_extraction.rules",
+  "check_rc": [
+   0
+  ],
+  "note": "Two rule files, no command. so_filters.rules holds only commented examples. File extraction also needs file-store switched on in suricata.yaml. Use: suricata -S FILE -r capture.pcap. Not loaded in Suricata here because the suricata package was not installed yet.",
+  "type": "ruleset",
+  "verified": "ok 2027-01-01",
+  "size_mb": 78
+ },
+ {
+  "name": "att-ck-navigator",
+  "desc": "Browser tool for viewing and annotating the MITRE ATT&CK matrix, used to show detection coverage.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/mitre-attack/attack-navigator",
+  "licence": "Apache-2.0",
+  "route": "git",
+  "git": "https://github.com/mitre-attack/attack-navigator.git",
+  "git_ref": "cd10b4de7365c05f956334df4e562eadd9c9068a",
+  "build": [
+   "sed -i -E 's#<base href=[^>]*>#<base href=\"/\">#; s#<script[^>]*googletagmanager[^>]*></script>##' index.html && ! grep -qE 'googletagmanager|mitre-attack.github.io' index.html",
+   "printf '%s\\n' '#!/bin/bash' 'if [ \"$1\" = --help ]; then echo \"Usage: attack-navigator [port]   opens a local web page, default port 4200\"; exit 0; fi' 'echo \"Open http://127.0.0.1:${1:-4200}/ in the browser. Stop with Ctrl+C.\"' 'exec python3 -m http.server --bind 127.0.0.1 --directory /opt/spectranox-tools/att-ck-navigator/src \"${1:-4200}\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "attack-navigator": "run"
+  },
+  "check": "attack-navigator --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Uses the ready-built page from the project's own gh-pages branch, so no npm build. That page is made for MITRE's website: it points back there and loads Google Analytics; the first build line removes both so the local copy really is local. The page loads the ATT&CK data from the internet unless assets/config.json points to the mitre-att-ck-enterprise-data file. The command only listens on this computer.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 93
+ },
+ {
+  "name": "mitre-att-ck-enterprise-data",
+  "desc": "Catalogue of attacker techniques loaded into the Navigator.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/mitre-attack/attack-stix-data",
+  "licence": "LicenseRef-MITRE-ATTACK-Terms",
+  "route": "script",
+  "url": "https://github.com/mitre-attack/attack-stix-data/releases/download/v20.2/enterprise-attack.json",
+  "sha256": "3c1241303e9bac247574e1754c37cb0c21358b322fa95e6475c454c279b0a577",
+  "entry": "enterprise-attack.json",
+  "interpreter": "",
+  "commands": {},
+  "check": "jq -e '.objects|length>1000' /opt/spectranox-tools/mitre-att-ck-enterprise-data/enterprise-attack.json",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "jq"
+  ],
+  "note": "Data file (ATT&CK v20.2), no command. MITRE allows use and copying when its copyright notice is kept.",
+  "type": "ruleset",
+  "verified": "ok 2027-01-01",
+  "size_mb": 54
+ },
+ {
+  "name": "ory-kratos",
+  "desc": "Identity service that handles console logins and multi-factor authentication.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/ory/kratos",
+  "licence": "Apache-2.0",
+  "route": "binary",
+  "url": "https://github.com/ory/kratos/releases/download/v26.2.0/kratos_26.2.0-linux_sqlite_64bit.tar.gz",
+  "sha256": "c80113f2c861b2fbd80290697d1380000111e297716018617423cca7f2e7e668",
+  "unpack": "tar",
+  "entry": "kratos",
+  "interpreter": "",
+  "commands": {
+   "kratos": "kratos"
+  },
+  "check": "kratos version",
+  "check_rc": [
+   0
+  ],
+  "note": "Sign-in server; needs its own settings file to serve anything. Only the version command was run.",
+  "type": "service",
+  "verified": "ok 2027-01-01",
+  "size_mb": 55
+ },
+ {
+  "name": "salt",
+  "desc": "Configuration management system that installs and controls every node.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://saltproject.io/",
+  "licence": "Apache-2.0",
+  "route": "binary",
+  "url": "https://github.com/saltstack/salt/releases/download/v3008.7/salt-3008.7-onedir-linux-x86_64.tar.xz",
+  "sha256": "7899e9eeb3827ad8dd5551c969c1811b26ba12c021ef4a0bfc8d395c76241a54",
+  "unpack": "tar",
+  "entry": "salt/salt-call",
+  "interpreter": "",
+  "commands": {
+   "salt": "salt/salt",
+   "salt-call": "salt/salt-call",
+   "salt-key": "salt/salt-key",
+   "salt-master": "salt/salt-master",
+   "salt-minion": "salt/salt-minion"
+  },
+  "check": "salt-call --version",
+  "check_rc": [
+   0
+  ],
+  "note": "The vendor's self-contained build with its own Python; it does not touch the system Python. Services must stay off until the user sets them up.",
+  "type": "service",
+  "verified": "ok 2027-01-01",
+  "size_mb": 237
+ },
+ {
+  "name": "opencanary--intrusion-detection-honeypot",
+  "desc": "Honeypot node that imitates services such as SSH, HTTP, FTP, MySQL, SMB and VNC and alerts on any contact.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/thinkst/opencanary",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/thinkst/opencanary.git",
+  "git_ref": "fb12e4fefbdb1b9acd1e5561a2614f827ab639ff",
+  "build": [
+   "python3 -m venv ../venv && ../venv/bin/pip install opencanary==0.9.10",
+   "printf '%s\\n' '#!/bin/bash' 'export PATH=/opt/spectranox-tools/opencanary--intrusion-detection-honeypot/venv/bin:$PATH' 'exec /opt/spectranox-tools/opencanary--intrusion-detection-honeypot/venv/bin/opencanaryd \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "opencanaryd": "run"
+  },
+  "check": "opencanaryd --version",
+  "check_rc": [
+   0
+  ],
+  "note": "Version 0.9.10 from PyPI (Security Onion uses 0.9.6). Not the plain pip route because its start script fails when started through a link; the wrapper fixes that. First run: opencanaryd --copyconfig, edit /etc/opencanaryd/opencanary.conf, then opencanaryd --start. It opens fake services on the network: must stay off until the user starts it.",
+  "type": "service",
+  "verified": "ok 2027-01-01",
+  "size_mb": 125
+ },
+ {
+  "name": "community-id",
+  "desc": "Standard flow hash that links the same connection across Zeek, Suricata and other logs.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/corelight/pycommunityid",
+  "licence": "BSD-3-Clause",
+  "route": "pip",
+  "pip": "communityid==1.5.0",
+  "commands": {
+   "community-id": "community-id"
+  },
+  "check": "community-id --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Zeek and Suricata already have Community ID built in; this is the stand-alone calculator.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 14
+ },
+ {
+  "name": "security-onion-sample-captures",
+  "desc": "Sample packet captures replayed by so-test.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion-image",
+  "licence": "unknown",
+  "route": "none",
+  "verified": "skipped: the capture files are other people's sample and malware traffic with no licence stated, so we do not repack them",
+  "note": "Inside ghcr.io/security-onion-solutions/so-tcpreplay:2.4.211 (/opt/samples). Built from the securityonion-samples packages of the Security Onion archive on launchpad.net/~securityonion. Not downloaded here.",
+  "type": "ruleset"
+ },
+ {
+  "name": "evtx--pyevtx-rs",
+  "desc": "Fast parser for Windows event log files, used by so-import-evtx.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/omerbenamram/pyevtx-rs",
+  "licence": "Apache-2.0 OR MIT",
+  "route": "pip",
+  "pip": "evtx==0.19.0",
+  "commands": {},
+  "check": "/opt/spectranox-tools/evtx--pyevtx-rs/venv/bin/python -c \"import evtx; evtx.PyEvtxParser\"",
+  "check_rc": [
+   0
+  ],
+  "note": "A Python library, it has no command. For a command use evtx2es (evtx2json), which uses this library.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 19
+ },
+ {
+  "name": "evtx2es",
+  "desc": "Loads Windows event log files into Elasticsearch, used by so-import-evtx.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/sumeshi/evtx2es",
+  "licence": "MIT",
+  "route": "pip",
+  "pip": "evtx2es==1.15.3",
+  "commands": {
+   "evtx2es": "evtx2es",
+   "evtx2json": "evtx2json"
+  },
+  "check": "evtx2json --help",
+  "check_rc": [
+   0
+  ],
+  "note": "evtx2json turns a Windows event log into JSON with no server. evtx2es needs an Elasticsearch server.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 43
+ },
+ {
+  "name": "networkminer",
+  "desc": "Network forensics tool that extracts files, hosts and credentials from captures.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://www.netresec.com/?page=networkminer",
+  "licence": "GPL-2.0-only",
+  "route": "binary",
+  "url": "https://www.netresec.com/?download=NetworkMiner",
+  "sha256": "daceec649fb4fe59b11e4a9e4ecd5f51c1dd37824280dfbeac67bec27b6b6d60",
+  "unpack": "zip",
+  "entry": "NetworkMiner_3-2/NetworkMiner.exe",
+  "interpreter": "mono",
+  "commands": {
+   "networkminer": "NetworkMiner_3-2/NetworkMiner.exe"
+  },
+  "check": "networkminer --help",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "mono-runtime",
+   "libmono-system-windows-forms4.0-cil"
+  ],
+  "verified": "needs-apt: mono-runtime libmono-system-windows-forms4.0-cil",
+  "note": "Download and unpacking worked (version 3.2), the program itself was NOT started because mono is missing. Needs a display. The address always gives the newest version, so the checksum will change. Another list has the same program as network-miner-free-edition: keep one.",
+  "type": "tool"
+ },
+ {
+  "name": "capa-rules",
+  "desc": "Rule collection that describes program capabilities for capa.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/mandiant/capa-rules",
+  "licence": "Apache-2.0",
+  "route": "git",
+  "git": "https://github.com/mandiant/capa-rules.git",
+  "git_ref": "805f9eaccfb6a4e1ddffc809d71d1e2b5ccc15e5",
+  "build": [],
+  "commands": {},
+  "check": "test -d /opt/spectranox-tools/capa-rules/src/anti-analysis",
+  "check_rc": [
+   0
+  ],
+  "note": "Release v10.0.0, 1,057 rule files, no command. Use: capa -r /opt/spectranox-tools/capa-rules/src FILE. Must match the main version of capa.",
+  "type": "ruleset",
+  "verified": "ok 2027-01-01",
+  "size_mb": 11
+ },
+ {
+  "name": "zeek-package--ja3",
+  "desc": "Fingerprints TLS clients and servers.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/salesforce/ja3",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/salesforce/ja3.git",
+  "git_ref": "502cc6395811c54743b0561419d61900a6df3ff7",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--ja3/src/zeek' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-ja3": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--ja3/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Only scripts. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 1
+ },
+ {
+  "name": "zeek-package--ja4",
+  "desc": "Newer JA4+ fingerprints for TLS, HTTP, SSH and TCP; JA4 is BSD, the other JA4+ methods use the FoxIO licence.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/FoxIO-LLC/ja4",
+  "licence": "BSD-3-Clause AND LicenseRef-FoxIO-1.1",
+  "route": "git",
+  "git": "https://github.com/FoxIO-LLC/ja4.git",
+  "git_ref": "a2329114f111e517c6014eac59e91ceb63113fcd",
+  "build": [
+   "cd zeek && /opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && cd build && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--ja4/src/zeek/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--ja4/src/zeek/build/scripts' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-ja4": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--ja4/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed. Licence: JA4 itself is BSD, the other JA4+ methods are under the FoxIO licence (no commercial resale of the method).",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 26
+ },
+ {
+  "name": "zeek-package--hassh",
+  "desc": "Fingerprints SSH clients and servers.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/corelight/hassh",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/corelight/hassh.git",
+  "git_ref": "8280c8d1c70b6b8a419e9733230740e395d744fb",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--hassh/src/scripts' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-hassh": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--hassh/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Only scripts. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 4
+ },
+ {
+  "name": "zeek-package--bzar",
+  "desc": "Detects ATT&CK techniques in SMB and DCE-RPC traffic.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/mmguero-dev/bzar",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/mmguero-dev/bzar.git",
+  "git_ref": "2b6bb1dc95d4ab1c3d6c9dd70f59628c359797e2",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--bzar/src/scripts' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-bzar": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--bzar/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Only scripts. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 1
+ },
+ {
+  "name": "zeek-package--icsnpp-bacnet",
+  "desc": "Parses the BACnet building automation protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-bacnet",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-bacnet.git",
+  "git_ref": "72d1572ec170e16e0676de7f07d903f63b87ba31",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--icsnpp-bacnet/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-bacnet/src/build/scripts/icsnpp/bacnet' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-bacnet": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-bacnet/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 10
+ },
+ {
+  "name": "zeek-package--icsnpp-bsap",
+  "desc": "Parses the BSAP industrial control protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-bsap",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-bsap.git",
+  "git_ref": "888b83622b99090903182934a02c1920e2bede50",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--icsnpp-bsap/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-bsap/src/build/scripts/icsnpp/bsap' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-bsap": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-bsap/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 6
+ },
+ {
+  "name": "zeek-package--icsnpp-ethercat",
+  "desc": "Parses the EtherCAT industrial protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-ethercat",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-ethercat.git",
+  "git_ref": "a7126b3c66adfefcfff61d4a073c128c5d17c8da",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--icsnpp-ethercat/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-ethercat/src/build/scripts/icsnpp/ethercat' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-ethercat": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-ethercat/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 25
+ },
+ {
+  "name": "zeek-package--icsnpp-enip",
+  "desc": "Parses the EtherNet/IP and CIP industrial protocols.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-enip",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-enip.git",
+  "git_ref": "4d39b084c5c7ff7610e67566ed440cc30d7e00d7",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--icsnpp-enip/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-enip/src/build/scripts/icsnpp/enip' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-enip": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-enip/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 3
+ },
+ {
+  "name": "zeek-package--icsnpp-opcua-binary",
+  "desc": "Parses the OPC UA binary industrial protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-opcua-binary",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-opcua-binary.git",
+  "git_ref": "867f4e539c4704f205377e9bbb173c1dc8d8b953",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--icsnpp-opcua-binary/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-opcua-binary/src/build/scripts/icsnpp/opcua-binary' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-opcua-binary": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-opcua-binary/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 10
+ },
+ {
+  "name": "zeek-package--icsnpp-dnp3",
+  "desc": "Adds detailed logging for the DNP3 industrial protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-dnp3",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-dnp3.git",
+  "git_ref": "b31dbadeceb1cbcda16aef89c650559cd177dd7e",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-dnp3/src/scripts' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-dnp3": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-dnp3/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Only scripts. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 1
+ },
+ {
+  "name": "zeek-package--icsnpp-modbus",
+  "desc": "Adds detailed logging for the Modbus industrial protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-modbus",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-modbus.git",
+  "git_ref": "6dd3dab173169e454a73925d0426d3c019104852",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-modbus/src/scripts' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-modbus": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-modbus/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Only scripts. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 1
+ },
+ {
+  "name": "zeek-package--icsnpp-s7comm",
+  "desc": "Parses the Siemens S7comm industrial protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/cisagov/icsnpp-s7comm",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/cisagov/icsnpp-s7comm.git",
+  "git_ref": "102a35c8f967f20640bd2427bb28a7c609b37493",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--icsnpp-s7comm/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--icsnpp-s7comm/src/build/scripts/icsnpp/s7comm' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-icsnpp-s7comm": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--icsnpp-s7comm/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 3
+ },
+ {
+  "name": "zeek-package--zeek-plugin-profinet",
+  "desc": "Parses the Profinet industrial protocol.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/mmguero-dev/zeek-plugin-profinet",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/mmguero-dev/zeek-plugin-profinet.git",
+  "git_ref": "977f8be907d648d8bb45c9d3dd2aa1701c3cfa5d",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--zeek-plugin-profinet/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--zeek-plugin-profinet/src/build/scripts/PROFINET' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-profinet": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--zeek-plugin-profinet/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 2
+ },
+ {
+  "name": "zeek-package--zeek-plugin-tds",
+  "desc": "Parses the TDS protocol used by Microsoft SQL Server.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/mmguero-dev/zeek-plugin-tds",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/mmguero-dev/zeek-plugin-tds.git",
+  "git_ref": "9ffc62cc66dc99ddc473919c92c6ee1810160c8e",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--zeek-plugin-tds/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--zeek-plugin-tds/src/build/scripts/TDS' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-tds": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--zeek-plugin-tds/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 2
+ },
+ {
+  "name": "zeek-package--zeek-spicy-wireguard",
+  "desc": "Detects and logs WireGuard VPN traffic.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/corelight/zeek-spicy-wireguard",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/corelight/zeek-spicy-wireguard.git",
+  "git_ref": "c235fe2a692d0b3865d5997c0b248eaf47ec5a71",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c 'mkdir -p build && cd build && SPICYZ=$(command -v spicyz) cmake .. && cmake --build .'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--zeek-spicy-wireguard/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--zeek-spicy-wireguard/src/analyzer' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-wireguard": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--zeek-spicy-wireguard/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 12
+ },
+ {
+  "name": "zeek-package--zeek-spicy-stun",
+  "desc": "Parses STUN traffic used by voice and video calls.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/corelight/zeek-spicy-stun",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/corelight/zeek-spicy-stun.git",
+  "git_ref": "9d44d900727e94589925458c95fab85f1744a61e",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c 'mkdir -p build && cd build && SPICYZ=$(command -v spicyz) cmake .. && cmake --build .'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--zeek-spicy-stun/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--zeek-spicy-stun/src/analyzer' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-stun": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--zeek-spicy-stun/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 23
+ },
+ {
+  "name": "zeek-package--zeek-spicy-ipsec",
+  "desc": "Detects and logs IPsec VPN traffic.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/corelight/zeek-spicy-ipsec",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/corelight/zeek-spicy-ipsec.git",
+  "git_ref": "b659153a699c2d0ef5f9bdce5e3e42729f775371",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c 'mkdir -p build && cd build && SPICYZ=$(command -v spicyz) cmake .. && cmake --build .'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--zeek-spicy-ipsec/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--zeek-spicy-ipsec/src/analyzer' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-ipsec": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--zeek-spicy-ipsec/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 40
+ },
+ {
+  "name": "zeek-package--zeek-spicy-openvpn",
+  "desc": "Detects and logs OpenVPN traffic.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/corelight/zeek-spicy-openvpn",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/corelight/zeek-spicy-openvpn.git",
+  "git_ref": "ed37fbd723a9cf0c68f563d3c1e872b2c8b34a91",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c 'mkdir -p build && cd build && SPICYZ=$(command -v spicyz) cmake .. && cmake --build .'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--zeek-spicy-openvpn/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--zeek-spicy-openvpn/src/analyzer' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-openvpn": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--zeek-spicy-openvpn/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 26
+ },
+ {
+  "name": "zeek-package--oui-logging",
+  "desc": "Adds the network card manufacturer to connection logs.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/iamckn/oui-logging",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/iamckn/oui-logging.git",
+  "git_ref": "2a4f824580d2bbb33694205cb264c82588738140",
+  "build": [
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--oui-logging/src/scripts' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-oui-logging": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--oui-logging/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Only scripts. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 2
+ },
+ {
+  "name": "zeek-package--bro-http2",
+  "desc": "Parses HTTP/2 traffic.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/bro-http2",
+  "licence": "unknown",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/bro-http2.git",
+  "git_ref": "61584200cdde36df6506e4db4e4e6616a6e242b4",
+  "build": [
+   "/opt/spectranox-tools/zeek-8.0/zeek-build bash -c './configure && make'",
+   "printf '%s\\n' '#!/bin/bash' 'export ZEEK_PLUGIN_PATH=/opt/spectranox-tools/zeek-package--bro-http2/src/build${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-package--bro-http2/src/build/scripts' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-http2": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-package--bro-http2/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Add-on for Zeek; needs the recipe zeek-8.0 first (the zeek in our package source cannot be installed). Compiled against Zeek 8.0.12; must be built again when zeek-8.0 changes. Use: COMMAND -r capture.pcap. The check loads Zeek with the add-on and tests that all its scripts are accepted; no traffic was analysed. Without the two packages the build stops; with their files unpacked beside it, the add-on did build and load.",
+  "type": "tool",
+  "verified": "needs-apt: libnghttp2-dev libbrotli-dev",
+  "apt_deps": [
+   "libnghttp2-dev",
+   "libbrotli-dev"
+  ]
+ },
+ {
+  "name": "zeek-script--cve-2020-0601",
+  "desc": "Detects certificates that try to exploit the Windows CryptoAPI flaw CVE-2020-0601.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion",
+  "licence": "BSD-3-Clause",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/zeek/policy/cve-2020-0601/'",
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/zeek-script--cve-2020-0601/src/salt/zeek/policy/cve-2020-0601' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-cve-2020-0601": "run"
+  },
+  "check": "/opt/spectranox-tools/zeek-script--cve-2020-0601/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Needs the recipe zeek-8.0. Use: zeek-cve-2020-0601 -r capture.pcap. Script check only, no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 78
+ },
+ {
+  "name": "security-onion-zeek-policy-scripts",
+  "desc": "Zeek scripts for intelligence matching, file extraction, capture filters and Community ID in extra logs.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/zeek/policy/' '/salt/zeek/defaults.yaml'",
+   "mkdir -p ../scripts && cp -r salt/zeek/policy/securityonion/community-id-extended.zeek salt/zeek/policy/securityonion/apt1 salt/zeek/policy/securityonion/file-extraction salt/zeek/policy/intel ../scripts/",
+   "sed -i 's#/opt/zeek/share/zeek/policy/intel/intel.dat#/opt/spectranox-tools/security-onion-zeek-policy-scripts/scripts/intel/intel.dat#' ../scripts/intel/__load__.zeek",
+   "python3 -c \"import re,yaml; m=yaml.safe_load(open('salt/zeek/defaults.yaml'))['zeek']['file_extraction']; f='../scripts/file-extraction/extract.zeek'; s=open(f).read(); a=s.index('= {')+3; b=s.index('};',a); t=',\\n'.join('        [\\x22%s\\x22] = \\x22%s\\x22'%kv for d in m for kv in d.items()); s=s[:a]+'\\n'+t+'\\n'+s[b:]; open(f,'w').write(s.replace('/nsm/zeek/extracted/','./extract_files/'))\"",
+   "printf '%s\\n' '#!/bin/bash' 'exec /opt/spectranox-tools/zeek-8.0/bin/zeek \"$@\" /opt/spectranox-tools/security-onion-zeek-policy-scripts/scripts/community-id-extended.zeek /opt/spectranox-tools/security-onion-zeek-policy-scripts/scripts/apt1 /opt/spectranox-tools/security-onion-zeek-policy-scripts/scripts/intel /opt/spectranox-tools/security-onion-zeek-policy-scripts/scripts/file-extraction' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "zeek-securityonion": "run"
+  },
+  "check": "/opt/spectranox-tools/security-onion-zeek-policy-scripts/run -a",
+  "check_rc": [
+   0
+  ],
+  "needs_recipe": "zeek-8.0",
+  "note": "Needs the recipe zeek-8.0. Scripts for Community ID in more logs, the APT1 list, own intelligence list (scripts/intel/intel.dat) and file extraction to ./extract_files. The file list was a Salt template and is filled in with Security Onion's own default list. Left out: bpfconf and the old .bro files, which only work inside Security Onion. Script check only, no traffic was analysed.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 79
+ },
+ {
+  "name": "observable-analyzer--elasticsearch",
+  "desc": "Searches an Elasticsearch server for an observable.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/elasticsearch",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/elasticsearch/*.py' '/salt/sensoroni/files/analyzers/elasticsearch/*.json' '/salt/sensoroni/files/analyzers/elasticsearch/*.yaml' '/salt/sensoroni/files/analyzers/elasticsearch/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/elasticsearch/elasticsearch.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--elasticsearch/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--elasticsearch/venv/bin/python /opt/spectranox-tools/observable-analyzer--elasticsearch/src/salt/sensoroni/files/analyzers/elasticsearch/elasticsearch.py -c /opt/spectranox-tools/observable-analyzer--elasticsearch/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-elasticsearch": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--elasticsearch/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--elasticsearch/config.yaml. Needs an Elasticsearch server. Use: analyze-elasticsearch '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--emailrep",
+  "desc": "Checks the reputation of an email address with EmailRep.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/emailrep",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/emailrep/*.py' '/salt/sensoroni/files/analyzers/emailrep/*.json' '/salt/sensoroni/files/analyzers/emailrep/*.yaml' '/salt/sensoroni/files/analyzers/emailrep/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/emailrep/emailrep.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--emailrep/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--emailrep/venv/bin/python /opt/spectranox-tools/observable-analyzer--emailrep/src/salt/sensoroni/files/analyzers/emailrep/emailrep.py -c /opt/spectranox-tools/observable-analyzer--emailrep/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-emailrep": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--emailrep/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--emailrep/config.yaml. Key needed. Use: analyze-emailrep '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--greynoise",
+  "desc": "Checks an IP address with GreyNoise.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/greynoise",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/greynoise/*.py' '/salt/sensoroni/files/analyzers/greynoise/*.json' '/salt/sensoroni/files/analyzers/greynoise/*.yaml' '/salt/sensoroni/files/analyzers/greynoise/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/greynoise/greynoise.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--greynoise/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--greynoise/venv/bin/python /opt/spectranox-tools/observable-analyzer--greynoise/src/salt/sensoroni/files/analyzers/greynoise/greynoise.py -c /opt/spectranox-tools/observable-analyzer--greynoise/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-greynoise": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--greynoise/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--greynoise/config.yaml. Works without a key. Use: analyze-greynoise '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--local-file",
+  "desc": "Looks up an observable in local CSV files.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/localfile",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/localfile/*.py' '/salt/sensoroni/files/analyzers/localfile/*.json' '/salt/sensoroni/files/analyzers/localfile/*.yaml' '/salt/sensoroni/files/analyzers/localfile/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/localfile/localfile.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--local-file/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--local-file/venv/bin/python /opt/spectranox-tools/observable-analyzer--local-file/src/salt/sensoroni/files/analyzers/localfile/localfile.py -c /opt/spectranox-tools/observable-analyzer--local-file/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-localfile": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--local-file/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--local-file/config.yaml. No network, no key; set file_path to a CSV file. Use: analyze-localfile '{\"artifactType\":\"ip\",\"value\":\"...\"}'. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--malwarebazaar",
+  "desc": "Checks a file hash with MalwareBazaar.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/malwarebazaar",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/malwarebazaar/*.py' '/salt/sensoroni/files/analyzers/malwarebazaar/*.json' '/salt/sensoroni/files/analyzers/malwarebazaar/*.yaml' '/salt/sensoroni/files/analyzers/malwarebazaar/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/malwarebazaar/malwarebazaar.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--malwarebazaar/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--malwarebazaar/venv/bin/python /opt/spectranox-tools/observable-analyzer--malwarebazaar/src/salt/sensoroni/files/analyzers/malwarebazaar/malwarebazaar.py -c /opt/spectranox-tools/observable-analyzer--malwarebazaar/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-malwarebazaar": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--malwarebazaar/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--malwarebazaar/config.yaml. Key needed. Use: analyze-malwarebazaar '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--team-cymru-malware-hash-registry",
+  "desc": "Checks a file hash with the Team Cymru registry.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/malwarehashregistry",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/malwarehashregistry/*.py' '/salt/sensoroni/files/analyzers/malwarehashregistry/*.json' '/salt/sensoroni/files/analyzers/malwarehashregistry/*.yaml' '/salt/sensoroni/files/analyzers/malwarehashregistry/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'python-whois==0.9.6'",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--team-cymru-malware-hash-registry/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--team-cymru-malware-hash-registry/venv/bin/python /opt/spectranox-tools/observable-analyzer--team-cymru-malware-hash-registry/src/salt/sensoroni/files/analyzers/malwarehashregistry/malwarehashregistry.py \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-malwarehashregistry": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--team-cymru-malware-hash-registry/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Works without a key. Use: analyze-malwarehashregistry '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 100
+ },
+ {
+  "name": "observable-analyzer--alienvault-otx",
+  "desc": "Checks a domain, hash, IP address or URL with AlienVault OTX.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/otx",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/otx/*.py' '/salt/sensoroni/files/analyzers/otx/*.json' '/salt/sensoroni/files/analyzers/otx/*.yaml' '/salt/sensoroni/files/analyzers/otx/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/otx/otx.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--alienvault-otx/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--alienvault-otx/venv/bin/python /opt/spectranox-tools/observable-analyzer--alienvault-otx/src/salt/sensoroni/files/analyzers/otx/otx.py -c /opt/spectranox-tools/observable-analyzer--alienvault-otx/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-otx": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--alienvault-otx/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--alienvault-otx/config.yaml. Key needed. Use: analyze-otx '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--pulsedive",
+  "desc": "Looks up an observable in Pulsedive.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/pulsedive",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/pulsedive/*.py' '/salt/sensoroni/files/analyzers/pulsedive/*.json' '/salt/sensoroni/files/analyzers/pulsedive/*.yaml' '/salt/sensoroni/files/analyzers/pulsedive/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/pulsedive/pulsedive.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--pulsedive/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--pulsedive/venv/bin/python /opt/spectranox-tools/observable-analyzer--pulsedive/src/salt/sensoroni/files/analyzers/pulsedive/pulsedive.py -c /opt/spectranox-tools/observable-analyzer--pulsedive/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-pulsedive": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--pulsedive/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--pulsedive/config.yaml. Key needed. Use: analyze-pulsedive '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--spamhaus",
+  "desc": "Checks an IP address with Spamhaus.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/spamhaus",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/spamhaus/*.py' '/salt/sensoroni/files/analyzers/spamhaus/*.json' '/salt/sensoroni/files/analyzers/spamhaus/*.yaml' '/salt/sensoroni/files/analyzers/spamhaus/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'dnspython==2.8.0' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/spamhaus/spamhaus.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--spamhaus/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--spamhaus/venv/bin/python /opt/spectranox-tools/observable-analyzer--spamhaus/src/salt/sensoroni/files/analyzers/spamhaus/spamhaus.py -c /opt/spectranox-tools/observable-analyzer--spamhaus/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-spamhaus": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--spamhaus/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--spamhaus/config.yaml. Works without a key. Use: analyze-spamhaus '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 98
+ },
+ {
+  "name": "observable-analyzer--sublime",
+  "desc": "Analyses an email file with Sublime Security.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/sublime",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/sublime/*.py' '/salt/sensoroni/files/analyzers/sublime/*.json' '/salt/sensoroni/files/analyzers/sublime/*.yaml' '/salt/sensoroni/files/analyzers/sublime/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/sublime/sublime.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--sublime/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--sublime/venv/bin/python /opt/spectranox-tools/observable-analyzer--sublime/src/salt/sensoroni/files/analyzers/sublime/sublime.py -c /opt/spectranox-tools/observable-analyzer--sublime/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-sublime": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--sublime/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--sublime/config.yaml. Key needed. Use: analyze-sublime '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--threatfox",
+  "desc": "Checks a domain, hash or IP address with ThreatFox.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/threatfox",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/threatfox/*.py' '/salt/sensoroni/files/analyzers/threatfox/*.json' '/salt/sensoroni/files/analyzers/threatfox/*.yaml' '/salt/sensoroni/files/analyzers/threatfox/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/threatfox/threatfox.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--threatfox/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--threatfox/venv/bin/python /opt/spectranox-tools/observable-analyzer--threatfox/src/salt/sensoroni/files/analyzers/threatfox/threatfox.py -c /opt/spectranox-tools/observable-analyzer--threatfox/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-threatfox": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--threatfox/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--threatfox/config.yaml. Key needed. Use: analyze-threatfox '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--urlhaus",
+  "desc": "Checks a URL with URLhaus.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/urlhaus",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/urlhaus/*.py' '/salt/sensoroni/files/analyzers/urlhaus/*.json' '/salt/sensoroni/files/analyzers/urlhaus/*.yaml' '/salt/sensoroni/files/analyzers/urlhaus/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/urlhaus/urlhaus.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--urlhaus/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--urlhaus/venv/bin/python /opt/spectranox-tools/observable-analyzer--urlhaus/src/salt/sensoroni/files/analyzers/urlhaus/urlhaus.py -c /opt/spectranox-tools/observable-analyzer--urlhaus/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-urlhaus": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--urlhaus/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--urlhaus/config.yaml. Key needed. Use: analyze-urlhaus '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--urlscan.io",
+  "desc": "Submits a URL to urlscan.io.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/urlscan",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/urlscan/*.py' '/salt/sensoroni/files/analyzers/urlscan/*.json' '/salt/sensoroni/files/analyzers/urlscan/*.yaml' '/salt/sensoroni/files/analyzers/urlscan/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/urlscan/urlscan.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--urlscan.io/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--urlscan.io/venv/bin/python /opt/spectranox-tools/observable-analyzer--urlscan.io/src/salt/sensoroni/files/analyzers/urlscan/urlscan.py -c /opt/spectranox-tools/observable-analyzer--urlscan.io/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-urlscan": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--urlscan.io/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--urlscan.io/config.yaml. Key needed; the URL you submit becomes public unless visibility is changed. Use: analyze-urlscan '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--virustotal",
+  "desc": "Checks a domain, hash, IP address or URL with VirusTotal.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/virustotal",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/virustotal/*.py' '/salt/sensoroni/files/analyzers/virustotal/*.json' '/salt/sensoroni/files/analyzers/virustotal/*.yaml' '/salt/sensoroni/files/analyzers/virustotal/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'PyYAML==6.0.3'",
+   "perl -pe 's/\\{\\{.*?,\\s*\\x27?([^\\x27,}]*?)\\x27?\\)\\s*\\}\\}/$1/; s/^(nameservers|file_path):\\s*$/$1: []\\n/' salt/sensoroni/files/analyzers/virustotal/virustotal.yaml > ../config.yaml",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--virustotal/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--virustotal/venv/bin/python /opt/spectranox-tools/observable-analyzer--virustotal/src/salt/sensoroni/files/analyzers/virustotal/virustotal.py -c /opt/spectranox-tools/observable-analyzer--virustotal/config.yaml \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-virustotal": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--virustotal/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Settings: /opt/spectranox-tools/observable-analyzer--virustotal/config.yaml. Key needed. Use: analyze-virustotal '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Its own unit tests passed with the network cut off; no real look-up was made.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 99
+ },
+ {
+  "name": "observable-analyzer--whois-lookup",
+  "desc": "Looks up domain registration data over RDAP.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://github.com/Security-Onion-Solutions/securityonion/tree/2.4.211-20260407/salt/sensoroni/files/analyzers/whoislookup",
+  "licence": "Elastic-2.0",
+  "route": "git",
+  "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
+  "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
+  "build": [
+   "git sparse-checkout set --no-cone '/salt/sensoroni/files/analyzers/whoislookup/*.py' '/salt/sensoroni/files/analyzers/whoislookup/*.json' '/salt/sensoroni/files/analyzers/whoislookup/*.yaml' '/salt/sensoroni/files/analyzers/whoislookup/*.csv' '/salt/sensoroni/files/analyzers/helpers.py' '/LICENSE'",
+   "python3 -m venv ../venv && ../venv/bin/pip install 'requests==2.32.5' 'whoisit==4.1.0'",
+   "printf '%s\\n' '#!/bin/bash' 'export PYTHONPATH=/opt/spectranox-tools/observable-analyzer--whois-lookup/src/salt/sensoroni/files/analyzers PYTHONDONTWRITEBYTECODE=1' 'exec /opt/spectranox-tools/observable-analyzer--whois-lookup/venv/bin/python /opt/spectranox-tools/observable-analyzer--whois-lookup/src/salt/sensoroni/files/analyzers/whoislookup/whoislookup.py \"$@\"' > ../run && chmod +x ../run"
+  ],
+  "entry": "run",
+  "interpreter": "bash",
+  "commands": {
+   "analyze-whoislookup": "run"
+  },
+  "check": "/opt/spectranox-tools/observable-analyzer--whois-lookup/run --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Works without a key. Use: analyze-whoislookup '{\"artifactType\":\"ip\",\"value\":\"...\"}'. Sends the value to an outside service, so it is not private. All 15 analyzers come from one 78 MB repository; installing them in one shared folder would save space. Only --help and 7 of its 10 own unit tests passed: the other 3 need the internet, which was cut off for the test.",
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 104
+ },
+ {
+  "name": "zeek-8.0",
+  "desc": "Watches network traffic and writes a log line for every connection, name look-up, web request and file.",
+  "from": [
+   "security-onion"
+  ],
+  "home": "https://zeek.org/",
+  "licence": "BSD-3-Clause",
+  "route": "binary",
+  "url": "https://download.opensuse.org/repositories/security:/zeek/Debian_Testing/amd64/zeek-8.0-core_8.0.12-0_amd64.deb",
+  "sha256": "b7d2950070cb5d56f575f29e9260398208d9b16c3e813d5d579f355182060a2c",
+  "unpack": "none",
+  "entry": "bin/zeek",
+  "interpreter": "bash",
+  "commands": {
+   "zeek": "bin/zeek",
+   "zeek-cut": "bin/zeek-cut"
+  },
+  "check": "zeek --version",
+  "check_rc": [
+   0
+  ],
+  "apt_deps": [
+   "g++",
+   "make",
+   "git",
+   "zstd",
+   "xz-utils"
+  ],
+  "type": "tool",
+  "verified": "ok 2027-01-01",
+  "size_mb": 382,
+  "extra_entry": true,
+  "extra_files": [
+   {
+    "url": "https://download.opensuse.org/repositories/security:/zeek/Debian_Testing/amd64/zeek-8.0-core-dev_8.0.12-0_amd64.deb",
+    "sha256": "dc66a85b38720228fb9b0c96249885d4ed23b26bb6c4a8b9491331a6d4a8ce93"
+   },
+   {
+    "url": "https://download.opensuse.org/repositories/security:/zeek/Debian_Testing/amd64/libbroker-8.0-dev_8.0.12-0_amd64.deb",
+    "sha256": "da7ffdb9cca4732ad468c747aa1814eb5e7946c780ffb87de6a3a0894ed76eab"
+   },
+   {
+    "url": "https://download.opensuse.org/repositories/security:/zeek/Debian_Testing/amd64/zeek-8.0-spicy-dev_8.0.12-0_amd64.deb",
+    "sha256": "d265f5a40cdc48d570ee6bfb6d277cb4abb8c17f57be8a5ed76e7463b8325982"
+   },
+   {
+    "url": "https://www.tcpdump.org/release/libpcap-1.11.1.tar.gz",
+    "sha256": "7985b1d20ff82c1e384115038046e0b15034648c6f45c92e08601d4ee1b369ed"
+   }
+  ],
+  "files": {
+   "bin/zeek": "#!/bin/bash\nZ=/opt/spectranox-tools/zeek-8.0/root/opt/zeek\nexport ZEEKPATH=\"${ZEEKPATH:-.:$Z/share/zeek:$Z/share/zeek/policy:$Z/share/zeek/site:$Z/share/zeek/builtin-plugins}\"\nexport ZEEK_PLUGIN_PATH=\"$Z/lib/zeek/plugins${ZEEK_PLUGIN_PATH:+:$ZEEK_PLUGIN_PATH}\"\nexec \"$Z/bin/zeek\" \"$@\"\n",
+   "zeek-build": "#!/bin/bash\n# Runs a build command with this Zeek visible at /opt/zeek (its compiled-in place), inside a private\n# mount view, so nothing outside the tool folder is changed. Needs root.\nT=/opt/spectranox-tools/zeek-8.0\nif [ \"$1\" != \"--inside\" ]; then exec unshare -m --propagation private \"$0\" --inside \"$PWD\" \"$@\"; fi\nshift; D=\"$1\"; shift\nset -e\nmount -t tmpfs tmpfs /mnt; mkdir /mnt/st; mount --bind /opt/spectranox-tools /mnt/st\nmount -t tmpfs tmpfs /opt; mkdir /opt/spectranox-tools /opt/zeek\nmount --bind /mnt/st /opt/spectranox-tools; mount --bind $T/root/opt/zeek /opt/zeek\ncd \"$D\"; export PATH=$T/venv/bin:/opt/zeek/bin:$PATH CPATH=$T/deps/include LIBRARY_PATH=$T/deps/lib CMAKE_PREFIX_PATH=$T/deps:/opt/zeek CMAKE_POLICY_VERSION_MINIMUM=3.5\nexec \"$@\"\n",
+   "bin/zeek-cut": "#!/bin/bash\nexec /opt/spectranox-tools/zeek-8.0/root/opt/zeek/bin/zeek-cut \"$@\"\n"
+  },
+  "build": [
+   "cd /opt/spectranox-tools/zeek-8.0 && mkdir -p root bin deps/include deps/lib && for d in dl/*.deb; do ar p $d data.tar.xz | tar xJ -C root; done",
+   "cd /opt/spectranox-tools/zeek-8.0 && tar xzf dl/libpcap-1.11.1.tar.gz -C deps/include --strip-components=1 libpcap-1.11.1/pcap.h libpcap-1.11.1/pcap && ln -sf /lib/x86_64-linux-gnu/libpcap.so.0.8 deps/lib/libpcap.so",
+   "cd /opt/spectranox-tools/zeek-8.0 && python3 -m venv venv && venv/bin/pip install cmake==4.0.3"
+  ],
+  "note": "NOT on the work list, added because 23 entries need it: zeek 5.1.1-0kali3 in our package source wants libc6 older than 2.38 and cannot be installed on this system. This is the Zeek project's own Debian-testing build. It needs more than the plain binary route: put url and extra_files into dl/, write the three scripts in \"files\" (executable), then run \"build\". The server keeps only the newest build, so these addresses will stop working when 8.0.13 comes out: keep a copy of the files. Checksums were taken from the vendor's package list; its signature was not checked. zeekctl is not included. zeek-build shows Zeek at /opt/zeek in a private view while compiling, so it needs root."
+ }
+]

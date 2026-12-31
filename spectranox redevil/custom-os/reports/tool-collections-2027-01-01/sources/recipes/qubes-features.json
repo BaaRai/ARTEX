@@ -1,0 +1,757 @@
+[
+ {
+  "name": "Qubes compartments (qubes)",
+  "what": "Splits work into separate virtual machines so a break-in in one does not reach the others.",
+  "status": "built-now",
+  "spectranox": "spectranox-box create NAME / run NAME -- COMMAND",
+  "differs": "All boxes share one kernel, so a hole in the kernel opens every box; separate virtual machines do not have this weakness. Before this there was only distrobox, which shares the home folder and is not a protection, plus plain podman and firejail.",
+  "checked": "in the copy of the OS, as a normal user: a box could not see the real home folder, had no special rights, could not write to the system, and with a network could not reach a service on this computer (test_spectranox_box.py)"
+ },
+ {
+  "name": "Qube types (app, template, standalone, disposable, service)",
+  "what": "Different kinds of virtual machines for daily work, software installation, one-time use and system services.",
+  "status": "partly",
+  "spectranox": "spectranox-box create / throwaway",
+  "differs": "Two kinds only: lasting boxes and one-time boxes. No templates of their own (every box uses the installed system, read-only) and no service boxes.",
+  "checked": "in the copy of the OS, as a normal user: both kinds were run (test_spectranox_box.py)"
+ },
+ {
+  "name": "Templates",
+  "what": "One system image serves many qubes, so software is installed and updated once.",
+  "status": "partly",
+  "spectranox": "every spectranox-box uses the one installed system read-only",
+  "differs": "Install a program once and all boxes have it, but there is only one system for all; a different one per box needs podman or distrobox.",
+  "checked": "in the copy of the OS, as a normal user: writing to /usr and /etc from a box was refused (test_spectranox_box.py)"
+ },
+ {
+  "name": "Disposable qubes",
+  "what": "Opens a file, link or program in a throw-away virtual machine that is deleted when closed.",
+  "status": "built-now",
+  "spectranox": "spectranox-box throwaway -- COMMAND; spectranox-box open-safely FILE or https://ADDRESS",
+  "differs": "All boxes share one kernel, so a hole in the kernel opens every box; separate virtual machines do not have this weakness. The box lives in memory only, so nothing is left on the disk.",
+  "checked": "in the copy of the OS, as a normal user: nothing was left in the home folder; a PDF, a picture, a text file and a web page were opened on a virtual screen and the pictures looked at (test_spectranox_box.py)"
+ },
+ {
+  "name": "qrexec (remote calls between qubes)",
+  "what": "Lets one qube ask another to do a named job, only if a policy allows it.",
+  "status": "partly",
+  "spectranox": "spectranox-box sign / decrypt / copy --from A --to B",
+  "differs": "No general way for one box to ask another. Only these fixed jobs, always started by the user outside the boxes.",
+  "checked": "in the copy of the OS, as a normal user: sign, decrypt and copying between two boxes (test_spectranox_box.py)",
+  "needs": "a small go-between service with rules"
+ },
+ {
+  "name": "Admin API",
+  "what": "Lets a chosen qube manage other qubes without full dom0 access.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "A box can never manage other boxes; only the user outside can.",
+  "checked": "not checked",
+  "needs": "a go-between service with rules"
+ },
+ {
+  "name": "Qubes GUI (coloured windows)",
+  "what": "Shows windows of all qubes on one desktop with a coloured border that names the qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box run NAME -- PROGRAM (automatic for programs with windows, or --window)",
+  "differs": "All programs of one start sit in one window with a coloured border and the box name in the title, not as separate windows on the desktop. No sound and no graphics card. The box cannot read keys or pictures of the real screen.",
+  "checked": "in the copy of the OS on a virtual screen: green and red borders and titles looked at in screenshots; a screen without the key was refused"
+ },
+ {
+  "name": "GUI domain (sys-gui)",
+  "what": "Moves the desktop out of dom0 into its own qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "The desktop runs on the main system itself.",
+  "checked": "not checked",
+  "needs": "a different product design"
+ },
+ {
+  "name": "Audio for qubes",
+  "what": "Plays and records sound for qubes; the microphone must be attached by the user.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Boxes have no sound and no microphone at all.",
+  "checked": "not checked",
+  "needs": "a filter in front of the sound service"
+ },
+ {
+  "name": "Global clipboard",
+  "what": "Copies text between qubes with special keys so only the chosen qube gets it.",
+  "status": "built-now",
+  "spectranox": "spectranox-box copy-text --to NAME / --from NAME",
+  "differs": "A command instead of a key combination, plain text only. Boxes can never read the copied text of the desktop by themselves.",
+  "checked": "in the copy of the OS on a virtual screen: text carried in both directions"
+ },
+ {
+  "name": "Copy or move files between qubes",
+  "what": "Sends files to another qube after the user picks the target.",
+  "status": "built-now",
+  "spectranox": "spectranox-box copy FILE --to NAME; move FILE --to NAME; copy FILE --from A --to B",
+  "differs": "The user outside names the target; a box cannot send by itself. Links inside folders are left out.",
+  "checked": "in the copy of the OS, as a normal user: files, folders, name clashes and planted links (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-copy-from-vm",
+  "what": "Copies files from a qube into dom0.",
+  "status": "built-now",
+  "spectranox": "spectranox-box copy FILE --from NAME",
+  "differs": "Arrives in the own folder Incoming/NAME, never runnable, with harmless file names.",
+  "checked": "in the copy of the OS, as a normal user: planted links, pipes and ../ were refused (test_spectranox_box.py)"
+ },
+ {
+  "name": "Open in another qube",
+  "what": "Opens a file or link in a different or disposable qube.",
+  "status": "partly",
+  "spectranox": "spectranox-box open-safely FILE or https://ADDRESS; menu entry 'Open safely'",
+  "differs": "Opens in a one-time box only. Changes are not brought back. For a lasting box: copy the file in, then run the program there.",
+  "checked": "in the copy of the OS, as a normal user: PDF, picture, text and web page looked at in screenshots; the menu entry was not checked"
+ },
+ {
+  "name": "sys-net",
+  "what": "Keeps network cards and their drivers in a separate qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Network cards and their drivers stay in the main system.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines, and hardware that can hand a card over"
+ },
+ {
+  "name": "sys-firewall and qubes-firewall",
+  "what": "Applies firewall rules for each qube outside that qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box network NAME on|off; network NAME only ADDRESS[:PORT]...",
+  "differs": "Rules sit outside the box and cannot be changed from inside, but on the same kernel. Only 'allow these' lists; names are looked up when the box starts. Name look-ups stay open, so a box limited to some addresses could still leak small data that way.",
+  "checked": "in the copy of the OS, as a normal user: only example.com:443 answered, its port 80 and another website did not; changing the rules from inside was refused (test_spectranox_box.py)"
+ },
+ {
+  "name": "sys-usb (USB qube)",
+  "what": "Keeps USB controllers and unknown USB devices away from the main system.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "USB devices are read by the main system. Boxes never see them.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines; or usbguard to block unknown devices, which is a weaker replacement"
+ },
+ {
+  "name": "USB device attach (qubes-usb-proxy)",
+  "what": "Gives one USB device to one chosen qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Needs virtual machines. The system has no program for them today. Boxes never see such devices.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "USB keyboard and mouse proxy",
+  "what": "Passes keyboard, mouse or tablet events from the USB qube to the desktop.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Needs virtual machines. The system has no program for them today. Boxes never see such devices.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "Device manager command",
+  "what": "Lists, attaches and assigns block, USB and PCI devices to qubes.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Devices cannot be given to a box. Files from a stick can be copied in with: spectranox-box copy.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "PCI passthrough with strict reset",
+  "what": "Gives a PCI device to one qube and refuses devices that cannot be cleaned between uses.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Needs virtual machines. The system has no program for them today. Boxes never see such devices.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "Qubes CTAP proxy (formerly U2F proxy)",
+  "what": "Uses a security key for web login without giving the browser access to USB.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Boxes cannot use security keys, cameras or the screen of the desktop.",
+  "checked": "not checked",
+  "needs": "a helper of its own for each kind of device"
+ },
+ {
+  "name": "Video companion",
+  "what": "Shares a webcam or a screen with another qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Boxes cannot use security keys, cameras or the screen of the desktop.",
+  "checked": "not checked",
+  "needs": "a helper of its own for each kind of device"
+ },
+ {
+  "name": "Block device attach",
+  "what": "Gives a disk, partition or disc drive to one qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Devices cannot be given to a box. Files from a stick can be copied in with: spectranox-box copy.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "Split GPG",
+  "what": "Keeps GPG private keys in an offline qube; other qubes only ask it to sign or decrypt.",
+  "status": "built-now",
+  "spectranox": "spectranox-box sign FILE --with NAME; decrypt FILE --with NAME",
+  "differs": "Works on files. It does not plug into mail programs. Asks every time; the keys sit in a box without network, on the same kernel.",
+  "checked": "in the copy of the OS, as a normal user: a key was made in a box, a signature was checked with ordinary gpg outside, an encrypted file was opened, a box with a network was refused (test_spectranox_box.py)"
+ },
+ {
+  "name": "Split GPG-2",
+  "what": "Newer split of GnuPG where only the key agent runs in the trusted qube.",
+  "status": "partly",
+  "spectranox": "spectranox-box sign / decrypt",
+  "differs": "Not usable by ordinary gpg or mail programs outside the box.",
+  "checked": "same check as Split GPG",
+  "needs": "a filter in front of the key service"
+ },
+ {
+  "name": "Qubes GPG Sign",
+  "what": "Very small service that only signs data with a chosen key.",
+  "status": "built-now",
+  "spectranox": "spectranox-box sign FILE --with NAME",
+  "differs": "Makes a separate signature file and asks before each use.",
+  "checked": "in the copy of the OS, as a normal user: signature checked with ordinary gpg outside (test_spectranox_box.py)"
+ },
+ {
+  "name": "Split SSH",
+  "what": "Keeps SSH private keys in an offline qube.",
+  "status": "partly",
+  "spectranox": "spectranox-box create servers; run servers -- ssh HOST",
+  "differs": "The key is kept away from the rest of the system, but the box that holds it has a network. Asking an offline box for each use is not built.",
+  "checked": "not checked",
+  "needs": "a filter in front of ssh-agent"
+ },
+ {
+  "name": "PDF converter",
+  "what": "Turns an untrusted PDF into a safe one made from pictures of its pages.",
+  "status": "built-now",
+  "spectranox": "spectranox-box convert-pdf FILE",
+  "differs": "Same idea: pages become bare dots in a closed box without network and a new PDF is made outside. The original is kept. Text can no longer be selected.",
+  "checked": "in the copy of the OS, as a normal user: page count, colours, a damaged file; one real page compared by eye with the original (test_spectranox_box.py)"
+ },
+ {
+  "name": "File converter (Office and video)",
+  "what": "Converts Office documents and videos to safe copies.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Only PDF and pictures. An Office file can be looked at in a one-time box if an Office program is installed (none is).",
+  "checked": "not checked",
+  "needs": "libreoffice for Office files"
+ },
+ {
+  "name": "Image converter",
+  "what": "Turns an untrusted picture into a clean new one.",
+  "status": "built-now",
+  "spectranox": "spectranox-box convert-image FILE",
+  "differs": "First picture only for moving pictures. The result is always PNG.",
+  "checked": "in the copy of the OS, as a normal user: size kept, hidden data gone, a false picture refused (test_spectranox_box.py)"
+ },
+ {
+  "name": "Thunderbird attachments add-on",
+  "what": "Opens email attachments in a disposable qube from inside Thunderbird.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Save the attachment, then use: spectranox-box open-safely.",
+  "checked": "not checked",
+  "needs": "the mail program and an add-on for it"
+ },
+ {
+  "name": "Anti Evil Maid",
+  "what": "Shows whether someone changed the boot files while the computer was unattended.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Nothing warns about changed start files with the help of the computer's security chip.",
+  "checked": "not checked",
+  "needs": "tpm2-tools and changes to how the system starts"
+ },
+ {
+  "name": "YubiKey and NitroKey login",
+  "what": "Uses a hardware key to unlock the Qubes login or lock screen.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "The sign-in part for hardware keys is not installed.",
+  "checked": "not checked",
+  "needs": "libpam-u2f and a settings screen"
+ },
+ {
+  "name": "Whonix integration",
+  "what": "Sends the traffic of chosen qubes through Tor with a gateway qube and a workstation qube.",
+  "status": "partly",
+  "spectranox": "sudo spectranox opsec on",
+  "differs": "Sends the whole computer through Tor, not chosen boxes. No separate gateway computer.",
+  "checked": "command seen in the OS; not run here, and boxes together with it were not checked"
+ },
+ {
+  "name": "Updates proxy",
+  "what": "Lets templates without network download updates only.",
+  "status": "already-there",
+  "spectranox": "sudo apt update (boxes hold no system of their own)",
+  "differs": "Not needed: boxes use the main system read-only, so there is nothing in them to update.",
+  "checked": "not checked"
+ },
+ {
+  "name": "Dom0 secure updates",
+  "what": "Updates the trusted base although it has no network.",
+  "status": "partly",
+  "spectranox": "sudo spectranox-update apply; sudo apt full-upgrade",
+  "differs": "The main system has a network and fetches its own signed updates.",
+  "checked": "help text of the command read in the OS"
+ },
+ {
+  "name": "Qubes update tools",
+  "what": "Updates dom0 and all templates from one place.",
+  "status": "already-there",
+  "spectranox": "spectranox-update check / apply",
+  "differs": "One system to update instead of many.",
+  "checked": "help text of the command read in the OS"
+ },
+ {
+  "name": "Qubes backup and restore",
+  "what": "Makes one encrypted backup of chosen qubes and restores it on any Qubes computer.",
+  "status": "built-now",
+  "spectranox": "spectranox-box backup NAME --to FILE; restore FILE [--name NEWNAME]",
+  "differs": "One box at a time, locked with a password.",
+  "checked": "in the copy of the OS, as a normal user: saved, brought back under a new name; wrong password and cut-off file refused (test_spectranox_box.py)"
+ },
+ {
+  "name": "Volume revert",
+  "what": "Puts a qube disk back to the state before its last shutdown.",
+  "status": "partly",
+  "spectranox": "spectranox-box clone NAME NEWNAME before a risky step",
+  "differs": "No automatic older versions; the copy is made by hand.",
+  "checked": "in the copy of the OS, as a normal user: clone (test_spectranox_box.py)"
+ },
+ {
+  "name": "Storage pools",
+  "what": "Keeps qube disks on different drives or storage types.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "All boxes are in the home folder.",
+  "checked": "not checked",
+  "needs": "a setting for the folder of a box"
+ },
+ {
+  "name": "Salt management",
+  "what": "Sets up and changes many qubes from written configuration files.",
+  "status": "partly",
+  "spectranox": "shell scripts with spectranox-box commands",
+  "differs": "All commands can be used in scripts, but there is no management program with it.",
+  "checked": "in the copy of the OS, as a normal user: commands run one after another by the tests (test_spectranox_box.py)"
+ },
+ {
+  "name": "Ansible for Qubes",
+  "what": "Ansible modules and a connection type to manage qubes.",
+  "status": "partly",
+  "spectranox": "shell scripts with spectranox-box commands",
+  "differs": "All commands can be used in scripts, but there is no management program with it.",
+  "checked": "in the copy of the OS, as a normal user: commands run one after another by the tests (test_spectranox_box.py)"
+ },
+ {
+  "name": "Qubes memory balancing (qmemman)",
+  "what": "Moves free memory between running qubes.",
+  "status": "already-there",
+  "spectranox": "nothing to do",
+  "differs": "Boxes are ordinary programs and share the memory by themselves. There is no upper limit per box.",
+  "checked": "not checked"
+ },
+ {
+  "name": "QubesDB",
+  "what": "Small settings store shared between dom0 and each qube.",
+  "status": "partly",
+  "spectranox": "",
+  "differs": "A box is only told its own name (SPECTRANOX_BOX). No shared store, on purpose.",
+  "checked": "command line of the box read by the tests (test_spectranox_box.py)"
+ },
+ {
+  "name": "bind-dirs",
+  "what": "Keeps chosen system files of a template-based qube after shutdown.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Only the home folder of a box is kept; system files cannot be changed for one box.",
+  "checked": "not checked",
+  "needs": "a list of extra folders per box"
+ },
+ {
+  "name": "Passwordless root in qubes",
+  "what": "Programs in a qube can become root without a password because the qube itself is the security border.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Left out on purpose: nobody can become administrator inside a box.",
+  "checked": "in the copy of the OS, as a normal user: the rights of a program in a box were all empty (test_spectranox_box.py)"
+ },
+ {
+  "name": "Qubes Windows Tools",
+  "what": "Makes Windows qubes work with file copy, clipboard and windows.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Needs virtual machines. The system has no program for them today.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "qvm-create-windows-qube",
+  "what": "Creates ready Windows qubes automatically.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Needs virtual machines. The system has no program for them today.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "Minimal templates",
+  "what": "Very small template systems for service qubes.",
+  "status": "partly",
+  "spectranox": "podman run IMAGE",
+  "differs": "Small systems are available as podman containers, not as boxes.",
+  "checked": "podman is in the OS; not run here"
+ },
+ {
+  "name": "Snap support helper",
+  "what": "Keeps snaps installed in an app qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Snap is not part of the system.",
+  "checked": "not checked",
+  "needs": "snapd, not advised"
+ },
+ {
+  "name": "Shut down idle qubes",
+  "what": "Stops a qube that has had no open window for 15 minutes.",
+  "status": "partly",
+  "spectranox": "a box closes when its program ends",
+  "differs": "No clock for idle boxes. A box that is not in use takes no memory at all.",
+  "checked": "in the copy of the OS, as a normal user: no process was left after stop or after the window was closed (test_spectranox_box.py)"
+ },
+ {
+  "name": "Notification proxy",
+  "what": "Shows notifications from qubes safely on the main desktop.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Notes from programs in a box are not shown on the desktop.",
+  "checked": "not checked",
+  "needs": "a filter for notes"
+ },
+ {
+  "name": "Screenshot helper",
+  "what": "Saves a screenshot into a chosen qube and not dom0.",
+  "status": "partly",
+  "spectranox": "xfce4-screenshooter, then spectranox-box move FILE --to NAME",
+  "differs": "Two steps instead of one.",
+  "checked": "move was run (test_spectranox_box.py)"
+ },
+ {
+  "name": "Disk password tool",
+  "what": "Window for changing the disk encryption password.",
+  "status": "partly",
+  "spectranox": "gnome-disks; sudo cryptsetup luksChangeKey DEVICE",
+  "differs": "Ordinary programs, not a window made for this.",
+  "checked": "both programs are in the OS; not run"
+ },
+ {
+  "name": "Remote support",
+  "what": "Lets a helper connect to the computer over an onion service after the user agrees.",
+  "status": "partly",
+  "spectranox": "spectranox remote",
+  "differs": "Lets the owner steer the AI of the computer from the website. It is not a helper's view of the screen over Tor.",
+  "checked": "command seen in the OS; not run"
+ },
+ {
+  "name": "In-place upgrade tool",
+  "what": "Upgrades Qubes OS to the next release.",
+  "status": "already-there",
+  "spectranox": "sudo spectranox-update apply",
+  "differs": "The system's own update.",
+  "checked": "help text of the command read in the OS"
+ },
+ {
+  "name": "Qube Manager",
+  "what": "Main window that lists, starts, stops and edits qubes.",
+  "status": "partly",
+  "spectranox": "spectranox-box list / create / network / clone / stop",
+  "differs": "Commands only, no window or panel symbol.",
+  "checked": "in the copy of the OS, as a normal user: the commands (test_spectranox_box.py)",
+  "needs": "a window in the home screen"
+ },
+ {
+  "name": "Qube Settings",
+  "what": "Window for one qube: memory, network, firewall, devices, applications and services.",
+  "status": "partly",
+  "spectranox": "spectranox-box list / create / network / clone / stop",
+  "differs": "Commands only, no window or panel symbol.",
+  "checked": "in the copy of the OS, as a normal user: the commands (test_spectranox_box.py)",
+  "needs": "a window in the home screen"
+ },
+ {
+  "name": "Qubes Template Manager",
+  "what": "Window for installing, updating and removing templates.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "There are no templates; podman has its own images.",
+  "checked": "not checked",
+  "needs": "own signed system images"
+ },
+ {
+  "name": "Clone qube window",
+  "what": "Copies a qube from a small window.",
+  "status": "partly",
+  "spectranox": "spectranox-box list / create / network / clone / stop",
+  "differs": "Commands only, no window or panel symbol.",
+  "checked": "in the copy of the OS, as a normal user: the commands (test_spectranox_box.py)",
+  "needs": "a window in the home screen"
+ },
+ {
+  "name": "Boot from device window",
+  "what": "Starts a standalone qube from an ISO or disk.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Needs virtual machines. The system has no program for them today.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "Qubes log viewer",
+  "what": "Shows log files of qubes.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Boxes keep no log of what ran in them.",
+  "checked": "not checked",
+  "needs": "a log per box"
+ },
+ {
+  "name": "Qubes Global Config",
+  "what": "One window for defaults, updates, USB, split GPG, clipboard, file copy, URL and device rules.",
+  "status": "partly",
+  "spectranox": "spectranox-box list / create / network / clone / stop",
+  "differs": "Commands only, no window or panel symbol.",
+  "checked": "in the copy of the OS, as a normal user: the commands (test_spectranox_box.py)",
+  "needs": "a window in the home screen"
+ },
+ {
+  "name": "Create New Qube",
+  "what": "Window for making a new qube with network and application choices.",
+  "status": "partly",
+  "spectranox": "spectranox-box list / create / network / clone / stop",
+  "differs": "Commands only, no window or panel symbol.",
+  "checked": "in the copy of the OS, as a normal user: the commands (test_spectranox_box.py)",
+  "needs": "a window in the home screen"
+ },
+ {
+  "name": "Qubes Policy Editor",
+  "what": "Text editor that checks qrexec policy files before saving.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "There are no rules for calls between boxes, because boxes cannot call each other.",
+  "checked": "not checked",
+  "needs": "a go-between service with rules"
+ },
+ {
+  "name": "Qubes Domains widget",
+  "what": "Tray icon that lists running qubes with memory use and quick actions.",
+  "status": "partly",
+  "spectranox": "spectranox-box list / create / network / clone / stop",
+  "differs": "Commands only, no window or panel symbol.",
+  "checked": "in the copy of the OS, as a normal user: the commands (test_spectranox_box.py)",
+  "needs": "a window in the home screen"
+ },
+ {
+  "name": "Qubes Devices widget",
+  "what": "Tray icon for giving devices to qubes.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Boxes cannot be given devices.",
+  "checked": "not checked",
+  "needs": "qemu-system-x86, libvirt and a computer that allows virtual machines"
+ },
+ {
+  "name": "Disk space widget",
+  "what": "Tray warning when storage is nearly full.",
+  "status": "partly",
+  "spectranox": "df -h",
+  "differs": "Copying checks the free space first; there is no warning symbol.",
+  "checked": "not checked with a full disk"
+ },
+ {
+  "name": "Qubes application menu",
+  "what": "Menu that groups programs by qube.",
+  "status": "partly",
+  "spectranox": "menu entry 'Open safely' for files",
+  "differs": "Programs are not listed per box in the menu.",
+  "checked": "not checked",
+  "needs": "menu entries per box"
+ },
+ {
+  "name": "qvm-ls",
+  "what": "Lists qubes and details about them.",
+  "status": "built-now",
+  "spectranox": "spectranox-box list",
+  "differs": "Name, colour, open or closed, network. No memory or disk use.",
+  "checked": "in the copy of the OS, as a normal user: list (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-create",
+  "what": "Creates a qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box create NAME [--no-network] [--colour COLOUR]",
+  "differs": "No choice of system or memory.",
+  "checked": "in the copy of the OS, as a normal user: create, wrong names refused (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-clone",
+  "what": "Copies a qube with its disks.",
+  "status": "built-now",
+  "spectranox": "spectranox-box clone NAME NEWNAME",
+  "differs": "The box must be closed.",
+  "checked": "in the copy of the OS, as a normal user: clone with links and folders (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-remove",
+  "what": "Deletes a qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box remove NAME",
+  "differs": "Asks first, except with --yes. Files are deleted, not wiped.",
+  "checked": "in the copy of the OS, as a normal user: yes, no, open box, locked folders (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-start",
+  "what": "Starts a qube, optionally from an ISO or disk.",
+  "status": "built-now",
+  "spectranox": "spectranox-box run NAME",
+  "differs": "A box starts together with its first program.",
+  "checked": "in the copy of the OS, as a normal user: run (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-shutdown",
+  "what": "Shuts a qube down cleanly.",
+  "status": "partly",
+  "spectranox": "spectranox-box stop NAME",
+  "differs": "Programs are closed at once, so save first.",
+  "checked": "in the copy of the OS, as a normal user: stop, with and without network (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-kill",
+  "what": "Stops a qube at once.",
+  "status": "built-now",
+  "spectranox": "spectranox-box stop NAME",
+  "differs": "Same command as shutting down.",
+  "checked": "in the copy of the OS, as a normal user: no process was left (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-pause",
+  "what": "Pauses a qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box pause NAME / continue NAME",
+  "differs": "The programs are held still by signals, not a whole computer; their memory stays in use.",
+  "checked": "in the copy of the OS, as a normal user: a paused box was shown as paused, went on, and could be stopped while paused (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-unpause",
+  "what": "Continues a paused qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box pause NAME / continue NAME",
+  "differs": "The programs are held still by signals, not a whole computer; their memory stays in use.",
+  "checked": "in the copy of the OS, as a normal user: a paused box was shown as paused, went on, and could be stopped while paused (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-check",
+  "what": "Tells whether a qube exists or is running.",
+  "status": "built-now",
+  "spectranox": "spectranox-box check NAME",
+  "differs": "Exit code 0 when the box exists, 2 when not; whether it is open is told in words.",
+  "checked": "in the copy of the OS, as a normal user: open, closed, paused, missing box (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-prefs",
+  "what": "Shows and changes settings of a qube.",
+  "status": "partly",
+  "spectranox": "spectranox-box check / network / colour / note",
+  "differs": "Network, colour and note can be changed; there is no memory or processor limit.",
+  "checked": "in the copy of the OS, as a normal user: network, colour and note (test_spectranox_box.py)"
+ },
+ {
+  "name": "qubes-prefs",
+  "what": "Shows and changes settings for the whole system.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "There are no settings for all boxes together.",
+  "checked": "not checked",
+  "needs": "a settings file for defaults"
+ },
+ {
+  "name": "qvm-run",
+  "what": "Runs a command inside a qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box run NAME -- COMMAND",
+  "differs": "Gives back the exit code of the command. Each start is separate: two programs started apart share files but do not see each other.",
+  "checked": "in the copy of the OS, as a normal user: exit codes, a real terminal, a missing program (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-service",
+  "what": "Turns predefined services on or off for a qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Boxes run no services of their own.",
+  "checked": "not checked",
+  "needs": "own settings per box"
+ },
+ {
+  "name": "qvm-features",
+  "what": "Reads and sets feature flags of a qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "Boxes run no services of their own.",
+  "checked": "not checked",
+  "needs": "own settings per box"
+ },
+ {
+  "name": "qvm-tags",
+  "what": "Reads and sets tags used by policies.",
+  "status": "partly",
+  "spectranox": "spectranox-box note NAME WORDS...",
+  "differs": "A note for people; no rules can use it.",
+  "checked": "in the copy of the OS, as a normal user: note (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-notes",
+  "what": "Stores a free text note about a qube.",
+  "status": "built-now",
+  "spectranox": "spectranox-box note NAME WORDS...",
+  "differs": "One line, at most 200 characters.",
+  "checked": "in the copy of the OS, as a normal user: note (test_spectranox_box.py)"
+ },
+ {
+  "name": "qvm-template",
+  "what": "Searches, downloads, installs and removes templates.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "There are no templates; podman has its own images.",
+  "checked": "not checked",
+  "needs": "own signed system images"
+ },
+ {
+  "name": "qvm-run-vm",
+  "what": "Runs a command in another qube from inside a qube.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "On purpose: a box cannot start anything in another box.",
+  "checked": "not checked",
+  "needs": "a go-between service with rules"
+ },
+ {
+  "name": "qrexec policy tools",
+  "what": "Check, draw and edit the rules for calls between qubes.",
+  "status": "not-possible",
+  "spectranox": "",
+  "differs": "There are no rules for calls between boxes, because boxes cannot call each other.",
+  "checked": "not checked",
+  "needs": "a go-between service with rules"
+ }
+]

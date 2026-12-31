@@ -1,0 +1,7 @@
+/usr/bin/doas
+/usr/bin/ksu.mit
+/usr/bin/tcptraceroute.mt
+/usr/lib/cargo/bin/su
+/usr/lib/cargo/bin/sudo
+/usr/lib/obsidian/chrome-sandbox
+/usr/libexec/lxc/lxc-user-nic

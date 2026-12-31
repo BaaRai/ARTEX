@@ -1,0 +1,1539 @@
+[
+ {
+  "name": "network-miner-free-edition",
+  "desc": "Examine network traffic and carve PCAP capture files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.netresec.com/",
+  "licence": "GPL-2.0",
+  "route": "binary",
+  "url": "https://download.netresec.com/networkminer/NetworkMiner_3-2.zip",
+  "sha256": "daceec649fb4fe59b11e4a9e4ecd5f51c1dd37824280dfbeac67bec27b6b6d60",
+  "unpack": "zip",
+  "entry": "NetworkMiner_3-2/NetworkMiner.exe",
+  "interpreter": "mono",
+  "apt_deps": [
+   "mono-runtime",
+   "mono-libraries"
+  ],
+  "build": [],
+  "commands": {
+   "networkminer": "NetworkMiner_3-2/NetworkMiner.exe"
+  },
+  "check": "command -v mono && test -s /opt/spectranox-tools/network-miner-free-edition/NetworkMiner_3-2/NetworkMiner.exe",
+  "check_rc": [
+   0
+  ],
+  "note": "Windows .NET window program run with Mono; needs a display and has no --help, so the check only proves the file and Mono are there. It writes extracted files into its own folder (AssembledFiles), which an ordinary user cannot write to.",
+  "size_mb": 13.0,
+  "verified": "needs-apt: mono-runtime mono-libraries"
+ },
+ {
+  "name": "nomorexor.py",
+  "desc": "Help guess a file's 256-byte XOR by using frequency analysis.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/digitalsleuth/NoMoreXOR",
+  "licence": "unknown",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/digitalsleuth/NoMoreXOR/541b514d31e3c74eba005e666c6b5093e487f235/nomorexor.py",
+  "sha256": "597fccfa5983f50bd50539e1d451e32144e4adf9027a577125263d4e28b402c5",
+  "unpack": "none",
+  "entry": "nomorexor.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-yara"
+  ],
+  "commands": {
+   "nomorexor.py": "nomorexor.py"
+  },
+  "check": "nomorexor.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "numbers-to-string.py",
+  "desc": "Translate number sequences into ASCII characters.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/12/12/update-numbers-to-string-py-version-0-0-11/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/numbers-to-string.py",
+  "sha256": "332822ca13b283da92f399ac407ab0a99ab18df32e5996cee9386be54ba8a225",
+  "unpack": "none",
+  "entry": "numbers-to-string.py",
+  "interpreter": "python3 -W ignore",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "numbers-to-string.py": "numbers-to-string.py"
+  },
+  "check": "numbers-to-string.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "SyntaxWarnings from old regex/escape text are silenced with -W ignore.",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "oledump.py",
+  "desc": "Analyze OLE2 Structured Storage files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/programs/oledump-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/oledump.py",
+  "sha256": "9a18a2b5ab877be8d86d218b8933933ce2be9dfd3cdcb1d971da5e27765b73eb",
+  "unpack": "none",
+  "entry": "oledump.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-olefile",
+   "python3-pyzipper",
+   "python3-yara"
+  ],
+  "build": [],
+  "commands": {
+   "oledump.py": "oledump.py"
+  },
+  "check": "oledump.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "The optional oledump plugins are not included (REMnux does not install them either); they are in the author's repository.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "onedump.py",
+  "desc": "Extract and analyze embedded files from OneNote documents.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2023/01/22/new-tool-onedump-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/Beta/439d2168ea1967f3c0836616d390405cadd07690/onedump.py",
+  "sha256": "67ddd82068c08ba1e873f96956f43f1d2c64cf7b67156e657e5822a849e08144",
+  "unpack": "none",
+  "entry": "onedump.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper"
+  ],
+  "build": [],
+  "commands": {
+   "onedump.py": "onedump.py"
+  },
+  "check": "onedump.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "From the author's Beta repository.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "pdf-parser.py",
+  "desc": "Examine elements of the PDF file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/programs/pdf-tools/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/pdf-parser.py",
+  "sha256": "a9fa2faa25e88ab0293543d14aa168ff21fc9fd25a0a8ad657b0dad3171214ac",
+  "unpack": "none",
+  "entry": "pdf-parser.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper",
+   "python3-yara"
+  ],
+  "build": [
+   "curl -fsSL -o pdfid.ini 'https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/pdfid.ini' && echo 'ded2e1b4191c8e1914ee53481e32cedc238ad4e16b209ed1cc734896cd8b94cd  pdfid.ini' | sha256sum -c -"
+  ],
+  "commands": {
+   "pdf-parser.py": "pdf-parser.py"
+  },
+  "check": "pdf-parser.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Prints a notice that it was not tested by its author with Python 3.14; it still runs.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "pdfid.py",
+  "desc": "Identify suspicious elements of the PDF file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/programs/pdf-tools/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/pdfid.py",
+  "sha256": "e958a01f1c2596470f27d3c308061b85d7059ff476a58d74f1957a71b4f1248f",
+  "unpack": "none",
+  "entry": "pdfid.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper"
+  ],
+  "build": [
+   "curl -fsSL -o pdfid.ini 'https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/pdfid.ini' && echo 'ded2e1b4191c8e1914ee53481e32cedc238ad4e16b209ed1cc734896cd8b94cd  pdfid.ini' | sha256sum -c -",
+   "curl -fsSL -o plugin_embeddedfile.py 'https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/plugin_embeddedfile.py' && echo 'af5bf0c5fb44612d9e8f75af24791f7403b5b3847ed8eb58448fb3a58aef6cd7  plugin_embeddedfile.py' | sha256sum -c -",
+   "curl -fsSL -o plugin_nameobfuscation.py 'https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/plugin_nameobfuscation.py' && echo '3097f900eaca41669f551fd43c99be1e17666db1aac1ec8f0e04d1796795d61e  plugin_nameobfuscation.py' | sha256sum -c -",
+   "curl -fsSL -o plugin_triage.py 'https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/plugin_triage.py' && echo 'c6e6145f6cf9b28594d85d11d1681cd9c7db9a8d85938ba78f4905396ca9f85c  plugin_triage.py' | sha256sum -c -"
+  ],
+  "commands": {
+   "pdfid.py": "pdfid.py"
+  },
+  "check": "pdfid.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Comes with the same three plugins and pdfid.ini that REMnux installs.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "pdftool.py",
+  "desc": "Analyze PDF files to identify incremental updates to the document.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/01/31/new-tool-pdftool-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/pdftool.py",
+  "sha256": "8e0fcd2f1eee00eb02a45448d8557f1531e885891a7c93f3272ee8acd47c6fca",
+  "unpack": "none",
+  "entry": "pdftool.py",
+  "interpreter": "python3",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "pdftool.py": "pdftool.py"
+  },
+  "check": "pdftool.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "pecheck.py",
+  "desc": "Analyze static properties of PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/03/15/pecheck-py-version-0-7-10/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/pecheck.py",
+  "sha256": "c65cf107e42d2f7470a6b589ec0890f8009f1b252c640dbd366a0530bcffc097",
+  "unpack": "none",
+  "entry": "pecheck.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pefile",
+   "python3-pyzipper",
+   "python3-yara"
+  ],
+  "build": [],
+  "commands": {
+   "pecheck.py": "pecheck.py"
+  },
+  "check": "pecheck.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "pgadmin",
+  "desc": "PostgreSQL administration desktop application.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.pgadmin.org/",
+  "licence": "PostgreSQL",
+  "route": "binary",
+  "url": "https://files.pythonhosted.org/packages/c2/bb/850e3bad3a6717e578456477c5f4bb292d43a8e3ff4f849e4e8ed6782374/pgadmin4-9.20-py3-none-any.whl",
+  "sha256": "86a5f4646af424c4e5d05e32afeb3b9673bce58bd8b565157707ff53d693f3e7",
+  "unpack": "none",
+  "entry": "pgadmin4-9.20-py3-none-any.whl",
+  "interpreter": "",
+  "apt_deps": [
+   "python3-venv"
+  ],
+  "build": [
+   "python3 -m venv venv && venv/bin/pip install ./pgadmin4-9.20-py3-none-any.whl && rm ./pgadmin4-9.20-py3-none-any.whl",
+   "D=$(venv/bin/python3 -c 'import importlib.util as u;print(u.find_spec(\"pgadmin4\").submodule_search_locations[0])') && printf 'import os\\nSERVER_MODE = False\\nDATA_DIR = os.path.join(os.path.expanduser(\"~\"), \".pgadmin\")\\n' > \"$D/config_local.py\""
+  ],
+  "commands": {
+   "pgadmin4": "venv/bin/pgadmin4",
+   "pgadmin4-cli": "venv/bin/pgadmin4-cli"
+  },
+  "check": "pgadmin4-cli --help",
+  "check_rc": [
+   0
+  ],
+  "note": "The project's Python package instead of its apt repository (that one has no build for this system). config_local.py puts it in desktop mode with its data in ~/.pgadmin; start pgadmin4, then open http://127.0.0.1:5050 in the browser. Not installed by default on REMnux either.",
+  "size_mb": 633.7,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "polarproxy",
+  "desc": "Intercept and decrypt TLS traffic.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.netresec.com/",
+  "licence": "CC-BY-ND-4.0",
+  "route": "binary",
+  "url": "https://download.netresec.com/polarproxy/PolarProxy_2.0.2_linux-x64.tar.gz",
+  "sha256": "d5edfceebfd6aa5991a0ff832fa1a558d083398569d0f380aa22637efb14d89a",
+  "unpack": "tar",
+  "entry": "PolarProxy",
+  "interpreter": "",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "polarproxy": "PolarProxy"
+  },
+  "check": "polarproxy --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Self-contained .NET program. Free version has a daily traffic limit; licence CC-BY-ND allows passing it on unchanged only. install-polarproxy-service.sh in the folder is not run.",
+  "size_mb": 71.8,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "portex",
+  "desc": "Statically analyze PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/katjahahn/PortEx",
+  "licence": "Apache-2.0",
+  "route": "binary",
+  "url": "https://github.com/struppigel/PortEx/releases/download/v6.0.0/PortexAnalyzer.jar",
+  "sha256": "c3daa18ceaa44dd4f101b56126e57147a1eddf8c8c8fa58c98f0641cf2113d4f",
+  "unpack": "none",
+  "entry": "PortexAnalyzer.jar",
+  "interpreter": "java -jar",
+  "apt_deps": [
+   "default-jre"
+  ],
+  "build": [],
+  "commands": {
+   "portex": "PortexAnalyzer.jar"
+  },
+  "check": "portex --help",
+  "check_rc": [
+   0
+  ],
+  "note": "REMnux packages 5.0.7 in its own PPA; this is the project's own release 6.0.0 (the project moved to github.com/struppigel/PortEx).",
+  "size_mb": 9.7,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "procmonmcp",
+  "desc": "MCP server that lets AI assistants analyze Process Monitor (Procmon) XML captures.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/JameZUK/ProcmonMCP",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/JameZUK/ProcmonMCP.git",
+  "git_ref": "3e2b86f84e5e074f9986759108c992644e579c2c",
+  "build": [
+   "python3 -m venv ../venv && ../venv/bin/pip install 'mcp[cli]==2.4.1' psutil==7.2.2 lxml==6.2.1",
+   "mkdir -p ../bin && printf '%s\\n' '#!/bin/sh' 'cd \"$(dirname \"$(readlink -f \"$0\")\")/../src\" && exec ../venv/bin/python3 -m procmon_mcp \"$@\"' > ../bin/procmon-mcp && chmod 755 ../bin/procmon-mcp"
+  ],
+  "entry": "bin/procmon-mcp",
+  "interpreter": "",
+  "apt_deps": [
+   "python3-venv"
+  ],
+  "commands": {
+   "procmon-mcp": "bin/procmon-mcp"
+  },
+  "check": "procmon-mcp --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Reads Process Monitor captures saved as XML (not .PML). It changes into its own folder first, so give full paths.",
+  "size_mb": 91.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "pyinstaller-extractor",
+  "desc": "Extract contents of a PyInstaller-generated PE files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/extremecoders-re/pyinstxtractor",
+  "licence": "GPL-3.0",
+  "route": "script",
+  "url": "https://github.com/extremecoders-re/pyinstxtractor/raw/9f005ddf2222f2c3cd2eac1115ff5d6c4f357800/pyinstxtractor.py",
+  "sha256": "e90a782c5759e81b79f874579aee09959e3d5545adea96b37ebca015d19fed58",
+  "unpack": "none",
+  "entry": "pyinstxtractor.py",
+  "interpreter": "python3",
+  "apt_deps": [],
+  "commands": {
+   "pyinstxtractor.py": "pyinstxtractor.py"
+  },
+  "check": "pyinstxtractor.py | grep -q Usage",
+  "check_rc": [
+   0
+  ],
+  "note": "It has no --help; without a file it prints its usage. Full extraction of the inner archive works best when the Python version matches the one the program was packed with.",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "pylingual",
+  "desc": "Decompiles Python 3.9+ bytecode to source code using transformer models.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/syssec-utd/PyLingual",
+  "licence": "GPL-3.0",
+  "route": "none",
+  "commands": {},
+  "check": "",
+  "check_rc": [
+   0
+  ],
+  "verified": "skipped: runs as a container image",
+  "size_mb": 0,
+  "note": "container image: remnux/pylingual"
+ },
+ {
+  "name": "r2decomp",
+  "desc": "Decompile the function behind a capa match using radare2 and the Ghidra decompiler.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/lennyzeltser/r2decomp",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/lennyzeltser/r2decomp.git",
+  "git_ref": "771df8326aa1ad123eef9f56b81ec5f00663defa",
+  "build": [
+   "cd .. && curl -fsSL -o r2ghidra.tar.xz 'https://github.com/radareorg/r2ghidra/releases/download/6.0.6/r2ghidra-6.0.6.tar.xz' && echo '6ea9e3dc2daf2feb2da138bb2970976499fbdb34c34be0d8b954b0c151ede6a8  r2ghidra.tar.xz' | sha256sum -c - && tar xf r2ghidra.tar.xz",
+   "export XDG_DATA_HOME=\"$(dirname \"$PWD\")/data\" && cd ../r2ghidra-6.0.6 && ./configure && make -j4 && make user-install",
+   "cd .. && rm -rf r2ghidra-6.0.6 r2ghidra.tar.xz",
+   "mkdir -p ../bin && printf '%s\\n' '#!/bin/sh' 'T=\"$(dirname \"$(readlink -f \"$0\")\")/..\"' 'XDG_DATA_HOME=\"$(cd \"$T\" && pwd)/data\" exec python3 \"$T/src/r2decomp.py\" \"$@\"' > ../bin/r2decomp && chmod 755 ../bin/r2decomp"
+  ],
+  "entry": "bin/r2decomp",
+  "interpreter": "",
+  "apt_deps": [
+   "radare2",
+   "libradare2-dev",
+   "g++",
+   "make",
+   "pkgconf"
+  ],
+  "commands": {
+   "r2decomp": "bin/r2decomp"
+  },
+  "check": "r2decomp --help && r2decomp doctor && XDG_DATA_HOME=/opt/spectranox-tools/r2decomp/data r2 -q -N -a x86 -b 64 -e scr.color=0 -c \"wx 554889e5b82a0000005dc3;af;pdg\" malloc://64 2>&1 | tee /dev/stderr | grep -q \"return 0x2a\"",
+  "check_rc": [
+   0
+  ],
+  "note": "Needs the Ghidra decompiler plugin of radare2 (r2ghidra), which the package source does not have: the build lines compile it (about 5 minutes) into the tool folder only. The check really decompiles an 11-byte built-in sample. Must be rebuilt after a radare2 upgrade. Works on results from capa.",
+  "size_mb": 34.2,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "r2mcp",
+  "desc": "Model Context Protocol server that lets AI agents drive radare2 to open binaries, analyze code, decompile functions, and find vulnerabilities. Pre-configured for OpenCode as the radare2 MCP server.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/radareorg/radare2-mcp",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/radareorg/radare2-mcp.git",
+  "git_ref": "26a3b439c5d3b4ebf5322e3a340cc59f88715e95",
+  "build": [
+   "./configure",
+   "make",
+   "mkdir -p ../bin && install -m 755 src/r2mcp svc/r2mcp-svc ../bin/"
+  ],
+  "entry": "bin/r2mcp",
+  "interpreter": "",
+  "apt_deps": [
+   "radare2",
+   "libradare2-dev",
+   "gcc",
+   "make",
+   "pkgconf"
+  ],
+  "commands": {
+   "r2mcp": "bin/r2mcp",
+   "r2mcp-svc": "bin/r2mcp-svc"
+  },
+  "check": "r2mcp -h && r2mcp -v",
+  "check_rc": [
+   0
+  ],
+  "note": "Version 1.8.4 built from source: REMnux uses 1.8.8, but 1.8.8 does not compile against the system's radare2 6.0.5 and its ready-made .deb does not start with it. Never use its \"make install\": it ignores the prefix and writes to /usr/local. Must be rebuilt after a radare2 upgrade.",
+  "size_mb": 7.2,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "re-search.py",
+  "desc": "Search files using regular expressions from a built-in library or custom patterns.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2023/04/03/update-re-search-py-version-0-0-22/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/re-search.py",
+  "sha256": "292be9721ac7ccd1aff1f66d595b8057f47b4af1bdb33b4ceae9f5aa485b8d63",
+  "unpack": "none",
+  "entry": "re-search.py",
+  "interpreter": "python3 -W ignore",
+  "apt_deps": [],
+  "build": [
+   "curl -fsSL -o reextra.py 'https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/reextra.py' && echo 'b275098b6b67b12bad459732f52e5fb69cbc2348526a073fbaeca8587260d2b2  reextra.py' | sha256sum -c -"
+  ],
+  "commands": {
+   "re-search.py": "re-search.py"
+  },
+  "check": "re-search.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Needs the module reextra.py next to it (fetched by the build line). SyntaxWarnings from old regex/escape text are silenced with -W ignore.",
+  "size_mb": 0.2,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "redress",
+  "desc": "Analyze stripped Go binaries to recover symbols, types, source structure, and integrate with Radare2.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/goretk/redress",
+  "licence": "AGPL-3.0",
+  "route": "binary",
+  "url": "https://github.com/goretk/redress/releases/download/v1.2.54/redress-v1.2.54-linux-amd64.tar.gz",
+  "sha256": "276b4c4f303ce197c80c4a485523c72219651292c8a3cb8b6b2fd20488106491",
+  "unpack": "tar",
+  "entry": "redress-v1.2.54/redress",
+  "interpreter": "",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "redress": "redress-v1.2.54/redress"
+  },
+  "check": "redress --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Same version as REMnux; newer releases exist upstream (v1.2.110). radare2 is only needed for its r2 plugin mode.",
+  "size_mb": 9.8,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "reextra.py",
+  "desc": "Helper module with extra regular expressions and a \"sensible text\" filter, used by re-search.py and strings.py.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/reextra.py",
+  "sha256": "b275098b6b67b12bad459732f52e5fb69cbc2348526a073fbaeca8587260d2b2",
+  "unpack": "none",
+  "entry": "reextra.py",
+  "interpreter": "python3",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "reextra.py": "reextra.py"
+  },
+  "check": "reextra.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "A helper module for re-search.py and strings.py, not a program: started alone it prints nothing and exits 0. Both of those recipes fetch their own copy.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "remnux-installer",
+  "desc": "Install and update the REMnux distro.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/remnux-installer.sh",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "none",
+  "commands": {},
+  "check": "",
+  "check_rc": [
+   0
+  ],
+  "size_mb": 0,
+  "verified": "skipped: it would turn this system into REMnux (its \"install\" and \"upgrade\" commands rewrite system settings and package sources); it has no other use",
+  "note": "Upstream script: https://github.com/REMnux/distro/raw/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/remnux-installer.sh (sha256 c1e2dbc7191c4c3382deea2c5ecc40d729c271b7d6b8897caa5cbeb7e3e7d203). Not installed."
+ },
+ {
+  "name": "restrict-egress",
+  "desc": "Allows outgoing network connections only to a list of names and addresses you choose, and blocks everything else.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/restrict-egress",
+  "licence": "MIT",
+  "route": "script",
+  "url": "https://github.com/REMnux/distro/raw/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/restrict-egress",
+  "sha256": "1f3f2662f80ac8f2c1a58740f4e68549d1b1fd0fd80ef974d81bd7c06d0440f3",
+  "unpack": "none",
+  "entry": "restrict-egress",
+  "interpreter": "python3",
+  "apt_deps": [
+   "nftables",
+   "dnsmasq-base"
+  ],
+  "commands": {
+   "restrict-egress": "restrict-egress"
+  },
+  "check": "restrict-egress --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Only started with --help. \"on\" and \"apply\" put a default-deny outgoing firewall (nftables) in place and change DNS routing, so it can clash with the system's own firewall, cover mode and Tor; \"on\" also installs system services that point at the program's path. Turn it off before removing the tool.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "retdec",
+  "desc": "Decompiles PE, ELF and other machine code for several architectures.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/avast/retdec",
+  "licence": "MIT",
+  "route": "none",
+  "commands": {},
+  "check": "",
+  "check_rc": [
+   0
+  ],
+  "verified": "skipped: runs as a container image",
+  "size_mb": 0,
+  "note": "container image: remnux/retdec"
+ },
+ {
+  "name": "rtfdump.py",
+  "desc": "Analyze a suspicious RTF file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2018/12/10/update-rtfdump-py-version-0-0-9/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/rtfdump.py",
+  "sha256": "3c57fa8192bc0d3179ae750b8d79240173ec6c68fcb50df7a29762e03cac875d",
+  "unpack": "none",
+  "entry": "rtfdump.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper",
+   "python3-yara"
+  ],
+  "build": [],
+  "commands": {
+   "rtfdump.py": "rtfdump.py"
+  },
+  "check": "rtfdump.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "sandfly-processdecloak",
+  "desc": "Find hidden processes on the local Linux system.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/sandflysecurity/sandfly-processdecloak",
+  "licence": "MIT",
+  "route": "go",
+  "go": "github.com/sandflysecurity/sandfly-processdecloak@v1.0.6",
+  "apt_deps": [
+   "golang-go"
+  ],
+  "commands": {
+   "sandfly-processdecloak": "sandfly-processdecloak"
+  },
+  "check": "sandfly-processdecloak -h",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 2.8,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "scdbg",
+  "desc": "Analyze shellcode by emulating its execution.",
+  "from": [
+   "remnux"
+  ],
+  "home": "http://sandsprite.com/blogs/index.php?uid=7&pid=152",
+  "licence": "unknown",
+  "route": "binary",
+  "url": "https://launchpad.net/~remnux/+archive/ubuntu/stable/+sourcefiles/scdbg/20191016-noble1/scdbg_20191016-noble1.tar.xz",
+  "sha256": "4e499852f7e108740d7b45589d166fe95bfbe134c61509c0a9dcae6e9fe55d05",
+  "unpack": "tar",
+  "entry": "scdbg-20191016-noble/scdbg/scdbg.exe",
+  "interpreter": "wine",
+  "apt_deps": [
+   "wine"
+  ],
+  "build": [],
+  "commands": {
+   "scdbg": "scdbg-20191016-noble/scdbg/gui_launcher.exe",
+   "scdbgc": "scdbg-20191016-noble/scdbg/scdbg.exe"
+  },
+  "check": "scdbgc -h",
+  "check_rc": [
+   0
+  ],
+  "note": "32-bit Windows programs (scdbg = window, scdbgc = console), run with Wine. The file is the source package REMnux publishes; the author's own zip has no fixed version. scdbg.exe is UPX-packed, so virus scanners may complain.",
+  "size_mb": 2.6,
+  "verified": "needs-apt: wine"
+ },
+ {
+  "name": "sets.py",
+  "desc": "Perform set operations on lines or bytes in text files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2017/03/05/new-tool-sets-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/sets.py",
+  "sha256": "eb514fe393e92f8a4ff75b9738408d49868741ac7ef212eda83a75e3482e5148",
+  "unpack": "none",
+  "entry": "sets.py",
+  "interpreter": "python3 -W ignore",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "sets.py": "sets.py"
+  },
+  "check": "sets.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "SyntaxWarnings from old regex/escape text are silenced with -W ignore.",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "shcode2exe",
+  "desc": "Convert 32 and 64-bit shellcode to a Windows executable file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/accidentalrebel/shcode2exe",
+  "licence": "GPL-3.0",
+  "route": "script",
+  "url": "https://github.com/accidentalrebel/shcode2exe/raw/6eaf442c6c3613f9fb9d10b0188358e6dd528722/shcode2exe.py",
+  "sha256": "4a1e9e34fe6f8926210872e842cee5dcbe1e401e25669c8d3746f12a82b9ecf3",
+  "unpack": "none",
+  "entry": "shcode2exe.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "nasm",
+   "binutils"
+  ],
+  "commands": {
+   "shcode2exe.py": "shcode2exe.py"
+  },
+  "check": "shcode2exe.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "The system ld supports both Windows formats it uses (i386pe, i386pep). Writes its work files next to the input file.",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "signsrch",
+  "desc": "Find patterns of common encryption, compression, or encoding algorithms.",
+  "from": [
+   "remnux"
+  ],
+  "home": "http://aluigi.altervista.org/mytoolz.htm",
+  "licence": "GPL-2.0-or-later",
+  "route": "binary",
+  "url": "https://launchpad.net/~remnux/+archive/ubuntu/stable/+sourcefiles/signsrch/0.2.4-2-noble1/signsrch_0.2.4-2-noble1.tar.xz",
+  "sha256": "38aa55d86cee085e22b3f5fa22a7dc17fdb96ae4bb7bd21f6e705b2155c9175e",
+  "unpack": "tar",
+  "entry": "signsrch-0.2.4-noble/signsrch",
+  "interpreter": "",
+  "apt_deps": [
+   "gcc",
+   "libc6-dev",
+   "make"
+  ],
+  "build": [
+   "cd signsrch-0.2.4-noble && sed -i \"s#/usr/share/signsrch/signsrch.sig#signsrch.sig#\" signsrch.c",
+   "cd signsrch-0.2.4-noble && make CFLAGS=\"-s -O2 -w -std=gnu89 -fcommon\""
+  ],
+  "commands": {
+   "signsrch": "signsrch-0.2.4-noble/signsrch"
+  },
+  "check": "signsrch -l",
+  "check_rc": [
+   0
+  ],
+  "note": "The author's site refuses automatic downloads (403), so the source package REMnux publishes on Launchpad is used. The signature list is read from the tool folder. The check lists the signatures. Its -u option updates over plain http: do not use it.",
+  "size_mb": 3.5,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "sogen",
+  "desc": "Emulates Windows user-mode programs on Linux.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/momo5502/sogen",
+  "licence": "GPL-2.0",
+  "route": "none",
+  "commands": {},
+  "check": "",
+  "check_rc": [
+   0
+  ],
+  "verified": "skipped: runs as a container image",
+  "size_mb": 0,
+  "note": "container image: remnux/sogen"
+ },
+ {
+  "name": "sortcanon.py",
+  "desc": "Sort text files using canonicalization functions built into this tool.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2022/06/18/new-tool-sortcanon-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/sortcanon.py",
+  "sha256": "1c3093546e7ec5f8424a9f03ca6999b2c67d7430c6f264885d4ad47b38786bdd",
+  "unpack": "none",
+  "entry": "sortcanon.py",
+  "interpreter": "python3",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "sortcanon.py": "sortcanon.py"
+  },
+  "check": "sortcanon.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "spidermonkey--patched",
+  "desc": "Execute and deobfuscate JavaScript using a patched version of Mozilla's standalone JavaScript engine.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2018/04/19/update-patched-spidermonkey/",
+  "licence": "MPL-2.0",
+  "route": "binary",
+  "url": "https://didierstevens.com/files/software/js-1.7.0-mod-c.zip",
+  "sha256": "2ccb2f57df706a8ee689c54b18a0ea7bb052ef08ba233f1319119825db32927b",
+  "unpack": "zip",
+  "entry": "js-1.7.0-mod-c/Linux/js-file",
+  "interpreter": "",
+  "apt_deps": [
+   "libc6-i386"
+  ],
+  "build": [],
+  "commands": {
+   "js-file": "js-1.7.0-mod-c/Linux/js-file",
+   "js-patched": "js-1.7.0-mod-c/Linux/js-file",
+   "js-ascii": "js-1.7.0-mod-c/Linux/js-ascii"
+  },
+  "check": "js-file -h; test $? = 2 && js-ascii -h; test $? = 2 && js-patched -e 'print(6*7)' | grep -qx 42",
+  "check_rc": [
+   0
+  ],
+  "note": "32-bit programs from 2007 with no security fixes: use only on samples inside a throw-away machine. Help exits with 2.",
+  "size_mb": 15.2,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "ssview",
+  "desc": "Analyze OLE2 Structured Storage files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://www.mitec.cz/mssv.html",
+  "licence": "LicenseRef-freeware-non-commercial",
+  "route": "binary",
+  "url": "https://www.mitec.cz/files/SSView.zip",
+  "sha256": "e9d05067745a4f114b22dc798c7fa99017302b39bc8798853ed1bfd4c44d27ab",
+  "unpack": "zip",
+  "entry": "SSView.exe",
+  "interpreter": "wine",
+  "apt_deps": [
+   "wine"
+  ],
+  "build": [],
+  "commands": {
+   "ssview": "SSView.exe"
+  },
+  "check": "command -v wine && test -s /opt/spectranox-tools/ssview/SSView.exe",
+  "check_rc": [
+   0
+  ],
+  "note": "32-bit Windows window program, needs Wine and a display, no --help. LICENCE: free only for private, educational and non-commercial use. The download address has no version, so the hash will stop matching when the author updates it.",
+  "size_mb": 4.5,
+  "verified": "needs-apt: wine"
+ },
+ {
+  "name": "stpyv8",
+  "desc": "Python3 and JavaScript interop engine, fork of the original PyV8 project.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/cloudflare/stpyv8",
+  "licence": "Apache-2.0",
+  "route": "pip",
+  "pip": "stpyv8==13.1.201.22",
+  "apt_deps": [
+   "python3-venv"
+  ],
+  "commands": {},
+  "check": "/opt/spectranox-tools/stpyv8/venv/bin/python3 -c \"import STPyV8; c=STPyV8.JSContext(); c.enter(); assert c.eval('6*7')==42; print('ok')\"",
+  "check_rc": [
+   0
+  ],
+  "note": "A Python library, not a program: use it with /opt/spectranox-tools/stpyv8/venv/bin/python3. REMnux pins 12.0.267.14, which has no build for Python 3.14; this newer release from the same project has one (cp314).",
+  "size_mb": 111.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "strdeob.pl",
+  "desc": "Locate and decode stack strings in executable files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/distro/blob/master/files/strdeob.pl",
+  "licence": "unknown",
+  "route": "script",
+  "url": "https://github.com/REMnux/distro/raw/38a6dfc0ceadd634fd746ab1f2ec2f3a6a67ed79/files/strdeob.pl",
+  "sha256": "b395c95be1a5bd0cdce258a8db4a81936aca7d1c9e9f5ca6f5a8c6a4c68eb9c5",
+  "unpack": "none",
+  "entry": "strdeob.pl",
+  "interpreter": "perl",
+  "apt_deps": [
+   "binutils"
+  ],
+  "commands": {
+   "strdeob.pl": "strdeob.pl"
+  },
+  "check": "strdeob.pl | grep -q Usage",
+  "check_rc": [
+   0
+  ],
+  "note": "It passes the file name unquoted to a shell (objdump -D $file): never use it on files whose names were chosen by somebody else; rename the sample first.",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "strings.py",
+  "desc": "Extract ASCII and Unicode strings from binary files with length sorting and filtering.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/12/19/update-strings-py-version-0-0-6/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/strings.py",
+  "sha256": "dedccaf0130aa8f0195bc10d25a31cab1924998b6f6f427cbb78781a65eeb482",
+  "unpack": "none",
+  "entry": "strings.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper",
+   "python3-pefile"
+  ],
+  "build": [
+   "curl -fsSL -o reextra.py 'https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/reextra.py' && echo 'b275098b6b67b12bad459732f52e5fb69cbc2348526a073fbaeca8587260d2b2  reextra.py' | sha256sum -c -"
+  ],
+  "commands": {
+   "strings.py": "strings.py"
+  },
+  "check": "strings.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "reextra.py is fetched beside it for the \"sensical\" filter.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "tcpxtract",
+  "desc": "Extract files from network traffic.",
+  "from": [
+   "remnux"
+  ],
+  "home": "http://tcpxtract.sourceforge.net/",
+  "licence": "GPL-2.0",
+  "route": "binary",
+  "url": "https://downloads.sourceforge.net/project/tcpxtract/tcpxtract/1.0.1/tcpxtract-1.0.1.tar.gz",
+  "sha256": "613aa6be39772b236d89c5ef377c27b10ac44d1c34731105599283862dfc05be",
+  "unpack": "tar",
+  "entry": "bin/tcpxtract",
+  "interpreter": "",
+  "apt_deps": [
+   "gcc",
+   "libc6-dev",
+   "make",
+   "libpcap-dev"
+  ],
+  "build": [
+   "P=$PWD; cd tcpxtract-1.0.1 && ./configure --prefix=\"$P\" --sysconfdir=\"$P/etc\" --build=x86_64-linux-gnu CFLAGS=\"-O2 -w -std=gnu89 -fcommon\"",
+   "P=$PWD; cd tcpxtract-1.0.1 && sed -i \"s#/usr/local/etc/tcpxtract.conf#$P/etc/tcpxtract.conf#\" tcpxtract.c && make && make install"
+  ],
+  "commands": {
+   "tcpxtract": "bin/tcpxtract"
+  },
+  "check": "tcpxtract --help",
+  "check_rc": [
+   1
+  ],
+  "note": "Last release 2005, no longer in Debian. Help exits with 1.",
+  "size_mb": 0.6,
+  "verified": "needs-apt: libpcap-dev"
+ },
+ {
+  "name": "texteditor.py",
+  "desc": "Edit text files from the command line using search-and-replace commands.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2021/07/05/new-tool-texteditor-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/texteditor.py",
+  "sha256": "c5d1578711cbb6f448f50d1e8e78aeff65e6161d0dcb7b8f2b19d7a85607db51",
+  "unpack": "none",
+  "entry": "texteditor.py",
+  "interpreter": "python3",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "texteditor.py": "texteditor.py"
+  },
+  "check": "texteditor.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "thug--docker-image",
+  "desc": "Low-interaction honeyclient for examining suspicious websites.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/buffer/thug",
+  "licence": "GPL-2.0",
+  "route": "none",
+  "commands": {},
+  "check": "",
+  "check_rc": [
+   0
+  ],
+  "verified": "skipped: runs as a container image",
+  "size_mb": 0,
+  "note": "container image: remnux/thug"
+ },
+ {
+  "name": "translate.py",
+  "desc": "Translate bytes according to a Python expression.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/programs/translate/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/translate.py",
+  "sha256": "dabc4b19b1d176d5963d91d845aec9d04823ed2a2808bfd526388382177bf50e",
+  "unpack": "none",
+  "entry": "translate.py",
+  "interpreter": "python3",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "translate.py": "translate.py"
+  },
+  "check": "translate.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "trid",
+  "desc": "Identify file type using signatures.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://mark0.net/soft-trid-e.html",
+  "licence": "LicenseRef-freeware-non-commercial",
+  "route": "binary",
+  "url": "https://mark0.net/download/trid_linux_64.zip",
+  "sha256": "3fb9ccfed650123f7bb5fc5a93ccbfcbc6ff98876cc659c8958c03a582467aa9",
+  "unpack": "zip",
+  "entry": "trid",
+  "interpreter": "",
+  "apt_deps": [
+   "unzip"
+  ],
+  "build": [
+   "curl -fsSL -o tridupdate.zip 'https://mark0.net/download/tridupdate.zip' && echo '3596167b5fa2f4adb3b6ee013c3f111a5c9e3b52f948e70e27423d8e69a1bb12  tridupdate.zip' | sha256sum -c - && unzip -oq tridupdate.zip && rm tridupdate.zip",
+   "sed -i -e 's/\\r$//' -e 's#^\\#!/usr/bin/env python$#\\#!/usr/bin/env python3#' -e 's#http://mark0.net#https://mark0.net#' -e \"s#default=\\\"triddefs.trd\\\"#default=\\\"$PWD/triddefs.trd\\\"#\" tridupdate.py && mv tridupdate.py tridupdate && chmod 755 tridupdate",
+   "./tridupdate"
+  ],
+  "commands": {
+   "trid": "trid",
+   "tridupdate": "tridupdate"
+  },
+  "check": "tridupdate --version && test -s /opt/spectranox-tools/trid/triddefs.trd && { trid -h; test $? = 1; }",
+  "check_rc": [
+   0
+  ],
+  "note": "LICENCE: free for personal / non-commercial use; closed source. The definitions (triddefs.trd) change often, so they cannot be pinned: tridupdate fetches the current ones over https and compares them with the MD5 the site gives. tridupdate must be run as root.",
+  "size_mb": 10.7,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "unxor",
+  "desc": "Deobfuscate XOR'ed files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/tomchop/unxor/",
+  "licence": "Apache-2.0",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/tomchop/unxor/4caf2119e88eec8393cd1fcfd3a4388dc7b5346a/pyunxor/unxor.py",
+  "sha256": "ee032801db92f42ee62fb4cc28d6c333ae6badfd307eec222ff2b8600035d75b",
+  "unpack": "none",
+  "entry": "unxor.py",
+  "interpreter": "python2",
+  "apt_deps": [
+   "python2-minimal",
+   "python2.7"
+  ],
+  "commands": {
+   "unxor.py": "unxor.py"
+  },
+  "check": "unxor.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Python 2 only: with Python 3 the help text works but decoding fails. REMnux itself has it switched off by default.",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "visual-studio-code",
+  "desc": "Powerful source code editor.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://code.visualstudio.com/",
+  "licence": "LicenseRef-Microsoft-VSCode",
+  "route": "binary",
+  "url": "https://update.code.visualstudio.com/1.151.1/linux-x64/stable",
+  "sha256": "c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255",
+  "unpack": "tar",
+  "entry": "VSCode-linux-x64/bin/code",
+  "interpreter": "",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "code": "VSCode-linux-x64/bin/code"
+  },
+  "check": "DONT_PROMPT_WSL_INSTALL=1 code --version --user-data-dir /tmp/.none-vscode",
+  "check_rc": [
+   0
+  ],
+  "note": "LICENCE: Microsoft's own terms, not open source and no passing on, so it may be fetched by the user but not shipped in the image; it also sends usage data. The open build of the same editor (codium) is already in the system, so this recipe is optional. Needs a display; as root it needs --user-data-dir and --no-sandbox.",
+  "size_mb": 964.3,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "x64dbg-automate-mcp--opencode-skills",
+  "desc": "Lets an AI assistant drive the x64dbg debugger on a separate Windows machine: tracing, unpacking, snapshots, decompiling, YARA scans.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/REMnux/x64dbg-skills-opencode",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/REMnux/x64dbg-skills-opencode.git",
+  "git_ref": "83e3762ed1ea2ed46ee667f95be90050c7c52163",
+  "build": [
+   "python3 -m venv ../venv && ../venv/bin/pip install 'x64dbg_automate[mcp]==0.9.2'",
+   "../venv/bin/pip install 'angr[unicorn]==10.0.10' yara-python==4.5.4 lief==1.0.0",
+   "grep -rlZ \"/opt/x64dbg-\" commands skills README.md | xargs -0 sed -i -e \"s#/opt/x64dbg-automate-mcp-deps#$(dirname \"$PWD\")/venv#g\" -e \"s#/opt/x64dbg-skills-opencode#$PWD#g\"",
+   "git clone --quiet https://github.com/x64dbg/yarasigs.git yarasigs && git -C yarasigs checkout --quiet 90656b96057af75a6f636a5d0215c0d56bda8d29 && git -C yarasigs submodule update --init --quiet"
+  ],
+  "entry": "venv/bin/x64dbg-automate-mcp",
+  "interpreter": "",
+  "apt_deps": [
+   "python3-venv",
+   "python3-dev",
+   "gcc",
+   "libc6-dev"
+  ],
+  "commands": {
+   "x64dbg-automate-mcp": "venv/bin/x64dbg-automate-mcp"
+  },
+  "check": "timeout 60 x64dbg-automate-mcp --help && /opt/spectranox-tools/x64dbg-automate-mcp--opencode-skills/venv/bin/python3 -c \"import angr, yara, lief, unicorn, x64dbg_automate; print('modules ok')\" && ! grep -rq \"/opt/x64dbg-\" /opt/spectranox-tools/x64dbg-automate-mcp--opencode-skills/src/commands",
+  "check_rc": [
+   0
+  ],
+  "note": "Drives x64dbg on a separate Windows machine that runs the x64dbg-automate plugin. The assistant command files are in src/commands (their REMnux paths are rewritten to this folder). angr needs a newer psutil than x64dbg-automate asks for, so it is installed second and pip prints a harmless conflict warning. REMnux ships it switched off. The server has no --help text: it starts, waits for an assistant on standard input and ends when that closes.",
+  "size_mb": 665.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "x64dbg-documentation",
+  "desc": "Read the official x64dbg documentation offline, including the command reference and format specifiers.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/x64dbg/docs",
+  "licence": "MIT",
+  "route": "git",
+  "git": "https://github.com/x64dbg/docs.git",
+  "git_ref": "cb62e2be70a144de96849d4c4264da50f99ce708",
+  "build": [
+   "mkdir -p ../bin && printf '%s\\n' '#!/bin/sh' 'D=\"$(dirname \"$(readlink -f \"$0\")\")/../src\"' 'case \"$1\" in' '  -h|--help) echo \"Usage: x64dbg-docs            list the pages\"; echo \"       x64dbg-docs WORD       find pages that mention WORD\"; echo \"       x64dbg-docs PAGE.md    show one page\"; exit 0;;' '  \"\") cd \"$D\" && find . -name \"*.md\" | sort;;' '  *.md) cat \"$D/$1\";;' '  *) cd \"$D\" && grep -rli --include=\"*.md\" -- \"$1\" . | sort;;' 'esac' > ../bin/x64dbg-docs && chmod 755 ../bin/x64dbg-docs"
+  ],
+  "entry": "bin/x64dbg-docs",
+  "interpreter": "",
+  "apt_deps": [],
+  "commands": {
+   "x64dbg-docs": "bin/x64dbg-docs"
+  },
+  "check": "x64dbg-docs --help && x64dbg-docs introduction/Formatting.md | grep -q .",
+  "check_rc": [
+   0
+  ],
+  "note": "Documentation only (REMnux gives no command). The small command x64dbg-docs, made by the build line, lists, searches and shows the pages.",
+  "size_mb": 3.7,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "xmldump.py",
+  "desc": "Extract contents of XML files, in particular OOXML-formatted Microsoft Office documents.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2017/12/18/new-tool-xmldump-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/xmldump.py",
+  "sha256": "713f575d02639b6359e1999de6d18f99c1fac369831c5eaf3f2000feab342a11",
+  "unpack": "none",
+  "entry": "xmldump.py",
+  "interpreter": "python3",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "xmldump.py": "xmldump.py"
+  },
+  "check": "xmldump.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.8,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "xor-kpa.py",
+  "desc": "Implement a XOR known plaintext attack.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2017/06/06/update-xor-kpa-py-version-0-0-5/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/xor-kpa.py",
+  "sha256": "db51d2a64a0ee5673cb933f8a2fb5796e401fb7d46427da2c6d9c9749301af22",
+  "unpack": "none",
+  "entry": "xor-kpa.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper"
+  ],
+  "build": [],
+  "commands": {
+   "xor-kpa.py": "xor-kpa.py"
+  },
+  "check": "xor-kpa.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "xorbruteforcer.py",
+  "desc": "Bruteforce an XOR-encoded file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://eternal-todo.com/category/bruteforcer",
+  "licence": "unknown",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/jesparza/scripts/c9eb446cd3d772386de8dede29a367351f48db9d/xorBruteForcer.py",
+  "sha256": "bec8155440df3e6087babe9bfc457af31f9886262c239aa61bda30b9af22b6b9",
+  "unpack": "none",
+  "entry": "xorbruteforcer.py",
+  "interpreter": "python2",
+  "apt_deps": [
+   "python2-minimal",
+   "python2.7"
+  ],
+  "commands": {
+   "xorbruteforcer.py": "xorbruteforcer.py"
+  },
+  "check": "xorbruteforcer.py",
+  "check_rc": [
+   1
+  ],
+  "note": "Python 2 only. It has no --help: without arguments it prints its usage and exits with 1. REMnux has it switched off by default.",
+  "size_mb": 0.0,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "xorsearch",
+  "desc": "Locate and decode strings obfuscated using common techniques.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/programs/xorsearch/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "binary",
+  "url": "https://github.com/DidierStevens/FalsePositives/raw/4fda1a286e4fbe91c40238b563062953f6358956/XORSearch_V1_11_4.zip",
+  "sha256": "bf20a1d76aad83fc3aabedc6ddc7f96b655dc94bec3fa276a50af6046ebb554c",
+  "unpack": "zip",
+  "entry": "Linux/xorsearch-x64-static",
+  "interpreter": "",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "xorsearch": "Linux/xorsearch-x64-static"
+  },
+  "check": "xorsearch --help",
+  "check_rc": [
+   255
+  ],
+  "note": "Author's own Linux program; the file matches the SHA-256 on the author's page. Help exits with 255. The zip also holds the C source.",
+  "size_mb": 2.9,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "xorsearch.py",
+  "desc": "Search for XOR, ROL, ROT, and SHIFT encoded strings with YARA and regex support.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/08/23/new-tool-xorsearch-py/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/xorsearch.py",
+  "sha256": "bbfe319941456b9becea637a4dae01ec572b68fe2aeea22f29f4ccee7417fc6e",
+  "unpack": "none",
+  "entry": "xorsearch.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper",
+   "python3-yara"
+  ],
+  "build": [],
+  "commands": {
+   "xorsearch.py": "xorsearch.py"
+  },
+  "check": "xorsearch.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "Different program from the C tool \"xorsearch\".",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "xorstrings",
+  "desc": "Search for XOR encoded strings in a file.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2013/04/15/new-tool-xorstrings/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "binary",
+  "url": "https://didierstevens.com/files/software/XORStrings_V0_0_1.zip",
+  "sha256": "5ea7e063a41e38e9e6277f1cd73fcea2aef50c33c44d75c226900314ff84a1b5",
+  "unpack": "zip",
+  "entry": "xorstrings",
+  "interpreter": "",
+  "apt_deps": [
+   "gcc",
+   "libc6-dev"
+  ],
+  "build": [
+   "gcc -O2 -w -std=gnu89 -o xorstrings XORStrings.c"
+  ],
+  "commands": {
+   "xorstrings": "xorstrings"
+  },
+  "check": "xorstrings --help",
+  "check_rc": [
+   255
+  ],
+  "note": "Built from the C source in the author's zip.",
+  "size_mb": 0.1,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "yara-forge-rules",
+  "desc": "Scan files with curated YARA rules from 45+ sources for malware family identification.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://yarahq.github.io/",
+  "licence": "unknown",
+  "route": "binary",
+  "url": "https://github.com/YARAHQ/yara-forge/releases/download/20260201/yara-forge-rules-core.zip",
+  "sha256": "61b1af1ae1d276cc2bbe86118f93f2520786f9678ab4430b1590980dec585bcd",
+  "unpack": "zip",
+  "entry": "packages/core/yara-rules-core.yar",
+  "interpreter": "yara -w",
+  "apt_deps": [
+   "yara"
+  ],
+  "build": [],
+  "commands": {
+   "yara-forge": "packages/core/yara-rules-core.yar"
+  },
+  "check": "yara-forge --help && yarac -w /opt/spectranox-tools/yara-forge-rules/packages/core/yara-rules-core.yar /dev/null",
+  "check_rc": [
+   0
+  ],
+  "note": "Rule file plus a start command (yara-forge FILE). The check compiles all rules. Rules are under many different licences (see each rule). Same dated release as REMnux (2026-02-01); newer ones appear weekly.",
+  "size_mb": 7.4,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "yara-x",
+  "desc": "Scan files using YARA rules, the next generation of YARA written in Rust.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://github.com/VirusTotal/yara-x",
+  "licence": "BSD-3-Clause",
+  "route": "binary",
+  "url": "https://github.com/VirusTotal/yara-x/releases/download/v1.13.0/yara-x-v1.13.0-x86_64-unknown-linux-gnu.gz",
+  "sha256": "b93fb0b87016c60498c26b8a17d2617bbc49f5d5b1a291cde5b09658ce93bb69",
+  "unpack": "tar",
+  "entry": "yr",
+  "interpreter": "",
+  "apt_deps": [],
+  "build": [],
+  "commands": {
+   "yr": "yr"
+  },
+  "check": "yr --version",
+  "check_rc": [
+   0
+  ],
+  "note": "The .gz file is really a tar.gz. Same version as REMnux; upstream is at 1.25.0.",
+  "size_mb": 27.4,
+  "verified": "ok 2027-01-01"
+ },
+ {
+  "name": "zipdump.py",
+  "desc": "Analyze zip-compressed files.",
+  "from": [
+   "remnux"
+  ],
+  "home": "https://blog.didierstevens.com/2020/07/27/update-zipdump-py-version-0-0-20/",
+  "licence": "LicenseRef-Public-Domain",
+  "route": "script",
+  "url": "https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/509683b305a669b5a950b48ba65e7d9a5ee194b0/zipdump.py",
+  "sha256": "8b73c1529e6a1facbf239b19354dc49894f7305656c1a83763e5420e220c31f0",
+  "unpack": "none",
+  "entry": "zipdump.py",
+  "interpreter": "python3",
+  "apt_deps": [
+   "python3-pyzipper",
+   "python3-yara"
+  ],
+  "build": [],
+  "commands": {
+   "zipdump.py": "zipdump.py"
+  },
+  "check": "zipdump.py --help",
+  "check_rc": [
+   0
+  ],
+  "note": "",
+  "size_mb": 0.2,
+  "verified": "ok 2027-01-01"
+ }
+]
