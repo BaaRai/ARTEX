@@ -9,10 +9,10 @@ import (
 	"testing"
 )
 
-func readAimlapiMCP(t *testing.T, d *DB) (transport, rawURL string, env map[string]string, enabled bool, found bool) {
+func readHostedMCP(t *testing.T, d *DB, name string) (transport, rawURL string, env map[string]string, enabled bool, found bool) {
 	t.Helper()
 	var envRaw []byte
-	err := d.QueryRow(`SELECT transport, COALESCE(url,''), env, enabled FROM mcp_servers WHERE name=$1`, aimlapiMCPName).
+	err := d.QueryRow(`SELECT transport, COALESCE(url,''), env, enabled FROM mcp_servers WHERE name=$1`, name).
 		Scan(&transport, &rawURL, &envRaw, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil, false, false
@@ -31,51 +31,15 @@ func TestSeedAimlapiMCP(t *testing.T) {
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
-	origSetting, origHad, err := d.GetSetting(aimlapiMCPSeededSetting)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Snapshot the row as stored (id, encrypted env, timestamps) and its tool
-	// cache, so a run against a configured database gives back exactly what was
-	// there, including the row's absence.
-	var origRow, origTools sql.NullString
-	if err := d.QueryRow(`SELECT row_to_json(m)::text FROM mcp_servers m WHERE name=$1`, aimlapiMCPName).Scan(&origRow); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
-	if origRow.Valid {
-		if err := d.QueryRow(`SELECT json_agg(c)::text FROM mcp_tools_cache c
-JOIN mcp_servers m ON m.id = c.server_id WHERE m.name=$1`, aimlapiMCPName).Scan(&origTools); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() {
-		cleanupExec(t, d, `DELETE FROM mcp_servers WHERE name=$1`, aimlapiMCPName)
-		if origRow.Valid {
-			cleanupExec(t, d, `INSERT INTO mcp_servers SELECT * FROM json_populate_record(NULL::mcp_servers, $1::json)`, origRow.String)
-		}
-		if origTools.Valid {
-			cleanupExec(t, d, `INSERT INTO mcp_tools_cache SELECT * FROM json_populate_recordset(NULL::mcp_tools_cache, $1::json)`, origTools.String)
-		}
-		if origHad {
-			cleanupErr(t, "restore setting", d.SetSetting(aimlapiMCPSeededSetting, origSetting))
-		} else {
-			cleanupExec(t, d, `DELETE FROM settings WHERE key=$1`, aimlapiMCPSeededSetting)
-		}
-		d.Close()
-	})
-
-	reset := func(t *testing.T) {
-		t.Helper()
-		cleanupExec(t, d, `DELETE FROM mcp_servers WHERE name=$1`, aimlapiMCPName)
-		cleanupExec(t, d, `DELETE FROM settings WHERE key=$1`, aimlapiMCPSeededSetting)
-	}
+	t.Cleanup(func() { d.Close() })
+	reset := hostedMCPFixture(t, d, aimlapiMCPName, aimlapiMCPSeededSetting)
 
 	t.Run("seeded disabled with exact host and no key", func(t *testing.T) {
 		reset(t)
 		if err := d.seedBuiltins(); err != nil {
 			t.Fatal(err)
 		}
-		transport, rawURL, env, enabled, found := readAimlapiMCP(t, d)
+		transport, rawURL, env, enabled, found := readHostedMCP(t, d, aimlapiMCPName)
 		if !found {
 			t.Fatal("aimlapi mcp row not seeded")
 		}
@@ -106,7 +70,7 @@ VALUES ($1, 'sse', 'https://example.test/sse', '{"X":"y"}', true)`, aimlapiMCPNa
 		if err := d.seedBuiltins(); err != nil {
 			t.Fatal(err)
 		}
-		transport, rawURL, env, enabled, _ := readAimlapiMCP(t, d)
+		transport, rawURL, env, enabled, _ := readHostedMCP(t, d, aimlapiMCPName)
 		if transport != "sse" || rawURL != "https://example.test/sse" || env["X"] != "y" || !enabled {
 			t.Fatalf("user row clobbered: %q %q %v %v", transport, rawURL, env, enabled)
 		}
@@ -121,7 +85,7 @@ VALUES ($1, 'sse', 'https://example.test/sse', '{"X":"y"}', true)`, aimlapiMCPNa
 		if err := d.seedBuiltins(); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, _, found := readAimlapiMCP(t, d); found {
+		if _, _, _, _, found := readHostedMCP(t, d, aimlapiMCPName); found {
 			t.Fatal("deleted aimlapi mcp row came back")
 		}
 	})
@@ -145,7 +109,7 @@ FOR EACH ROW EXECUTE FUNCTION test_reject_aimlapi_marker();`); err != nil {
 		if err := d.seedAimlapiMCP(); err == nil || !strings.Contains(err.Error(), "write marker") {
 			t.Fatalf("err=%v, want the marker write error", err)
 		}
-		if _, _, _, _, found := readAimlapiMCP(t, d); found {
+		if _, _, _, _, found := readHostedMCP(t, d, aimlapiMCPName); found {
 			t.Fatal("preset row left behind without its marker")
 		}
 	})
