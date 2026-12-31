@@ -279,6 +279,9 @@ type ExecRequest struct {
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// Tunnels replaces the tunnels of the task once the command has ended, an empty
+	// list removes them. Without it, or when the call fails, they stay as they are.
+	Tunnels *[]Tunnel `json:"tunnels,omitempty"`
 	// WorkerMemoryProfile selects the task's worker memory profile; empty means
 	// standard. Heavy is only accepted when configured on the runner.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
@@ -318,6 +321,9 @@ type ExecResponse struct {
 	// which grows whenever its address can change. 0 (an older runner) means
 	// unknown.
 	ProxyRevision int64 `json:"proxy_revision,omitempty"`
+	// TunnelsRouted confirms that the egress proxy uses the Tunnels of the request.
+	// An older runner and the Kubernetes backend do not set it.
+	TunnelsRouted bool `json:"tunnels_routed,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.

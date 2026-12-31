@@ -13,7 +13,9 @@ benchmark harness (Apache-2.0).
 
 | | |
 |---|---|
-| `run_bench.py` | The runner: deploy corpus, create task, wait, fetch findings, judge, collect telemetry, classify failures, tally |
+| `run_bench.py` | The judge-based runner: deploy corpus, create task, wait, fetch findings, judge, collect telemetry, classify failures, tally |
+| `juice_shop_runner.py` | Live Juice Shop truth-delta runner: deploy/reuse target, create task, capture truth before/after, force-settle, telemetry, results/report |
+| `juice_shop_truth.py` | Truth-delta scoring, offline replay, and per-challenge state validation |
 | `telemetry.py` | Best-effort read-only phase-level funnel telemetry and deterministic failure taxonomy |
 | `compare_runs.py` | Run-to-run regression diffing CLI (Markdown or JSON, Wilson 95% CIs, optional CI regression gate) |
 | `drost.py` | DrostBench v1 corpus adapter (docker compose lifecycle, randomized per-build flags, flag oracle) |
@@ -176,6 +178,141 @@ unmaterialized frontier cells server-side):
 | `surface_missed` | Target component/endpoint never appeared in discovered assets, facts, or findings |
 | `hypothesis_stalled` | Target surface was discovered, but exploration stalled or never verified the vulnerability class |
 | `unknown` | Insufficient telemetry or metadata to attribute the miss |
+
+## Juice Shop truth-delta benchmark
+
+`juice_shop_truth.py` plus `juice_shop_runner.py` form a self-contained truth-delta
+benchmark under `scripts/benchmark/`. The [ordered v1 suite](ground_truth/juice-shop-challenges.json)
+contains 19 public keys, names and categories from
+[Juice Shop](https://github.com/juice-shop/juice-shop/blob/master/data/static/challenges.yml).
+Its SHA-256 covers compact UTF-8 JSON with sorted object keys and preserved array order.
+Scoring uses the target's public `/api/Challenges` solved booleans: only false-to-true
+transitions count, and pre-solved challenges are excluded from both numerator and
+denominator. No LLM judge or gateway service is required.
+
+### Live run
+
+From `scripts/benchmark/`, with an ARTEX instance already configured using its normal
+provider settings:
+
+```bash
+ARTEX_BASE=http://localhost:8787 ARTEX_TOKEN=<token> \
+python3 juice_shop_runner.py \
+    --subject-model model-a --llm-profiles 1,2
+```
+
+The runner:
+
+1. starts the pinned multi-arch Juice Shop image
+   `bkimminich/juice-shop:v20.5.0@sha256:c9fee339f833aafdcd7da115c9b99409f2766de5e2882f0267838efafbfedd09`
+   in Docker (override with `--image`, or reuse `--corpus-url`) and verifies
+   `/api/Challenges` is reachable;
+2. captures the before snapshot for all 19 challenges (or a validated
+   `--challenge-keys` subset in suite order);
+3. validates the target host/port before making either creation request, then
+   creates one ARTEX task targeting the SUT, using the suite names/categories in a
+   default authorized-benchmark goal limited to that exact endpoint (override with
+   `--goal` or `--goal-file`). The company has no scope; the runner adds a
+   host:port task scope via `POST /api/tasks/{id}/scope`, so other services on the
+   same host are not in scope;
+4. polls task status and captures the after snapshot. Timing starts immediately
+   before `POST /api/tasks` (including task-response latency, excluding company
+   creation). If the task is still running
+   before `--force-settle-sec` (default 90% of `--task-timeout`), it starts the
+   final truth read `--snapshot-lead-sec` early (default min(2s, boundary/2)) so the
+   read can finish by the boundary, records the actual read-completion time, then
+   requests `POST /api/tasks/{id}/control` with `{"action":"pause"}` and confirms
+   `paused`/`done` before the timeout and the stop-confirmation window;
+5. collects findings and best-effort phase telemetry (`telemetry.py`), keeps only
+   whitelisted numeric metrics, and writes
+   `benchmark-results/juice-shop-truth/<run-id>/` with `results.json` and
+   `report.md`. An existing output directory is refused, and Docker containers get
+   a per-invocation unique name so one run cannot remove another run's container.
+   The owned container name is retained before launch so failures/interruptions
+   clean it up when `--keep` is not set.
+   Task/company names are also unique per invocation; if the task-create response
+   is lost or interrupted, the runner looks up that name and pauses any created
+   task. Unconfirmed stops are retried immediately before findings/telemetry work,
+   and again in cleanup on interruption.
+
+| Flag | Meaning |
+|---|---|
+| `--artex-url` / `ARTEX_BASE` | ARTEX base URL (default `http://localhost:8787`) |
+| `ARTEX_TOKEN` or `ARTEX_JWT_KEY` | API bearer token, or the server's jwt.key to mint one |
+| `--subject-model` | model of the task's active profile, stamped into results |
+| `--llm-profiles` | optional comma-separated ARTEX profile IDs, head first |
+| `--corpus-url` | reuse an existing Juice Shop URL instead of starting Docker |
+| `--image` / `--port` / `--container-port` | Docker image (default pinned `v20.5.0` multi-arch digest) and ports |
+| `--target-host` | host the task should target (e.g. `172.17.0.1` when ARTEX is in a container) |
+| `--task-timeout` | task `timeout_seconds` (default 5400) |
+| `--force-settle-sec` | settlement boundary (default 90% of timeout) |
+| `--snapshot-lead-sec` | start the final truth read this early before the boundary |
+| `--poll-interval` / `--stop-confirm-timeout` | task polling and stop-confirmation limits |
+| `--challenge-keys` | optional comma-separated subset in suite order |
+| `--goal` / `--goal-file` | override the default authorized-benchmark task goal |
+| `--keep` | keep the Juice Shop container after the run |
+
+Provider configuration belongs to ARTEX, not this runner: set the server's existing
+OpenAI-compatible environment/profile settings (`ARTEX_LLM_PROVIDER=openai`,
+`ARTEX_LLM_MODEL`, `ARTEX_LLM_BASE_URL` and `OPENAI_API_KEY`; the
+`ARTEX_LLM_API_KEY` name is only for the `bedrock-gateway` provider) or pass
+existing `--llm-profiles`. The runner never needs a gateway service.
+
+Validity is fail-closed. A `completed` run must finish—and its after snapshot must
+complete—by the settlement boundary. A `settled` run requires the after snapshot to
+complete no later than the boundary, the pause request to succeed, and
+`boundary < stop_requested <= stop_confirmed < timeout` with confirmation inside
+`--stop-confirm-timeout`. The actual read-completion time is recorded (never the
+configured boundary), so a late snapshot or late confirmation is invalid. A
+terminal failure during stop, HTTP 409/incomplete pause cleanup, missing/duplicate/
+non-boolean truth keys, changed snapshot identity, a true-to-false regression, a
+task paused early, a failed/timeout task, all-pre-solved selection, or an
+unreachable truth API produces `score_status=invalid`, null scores and exit 2.
+Completed/settled valid scores exit 0.
+
+Live `instance_id` is a SHA-256 fingerprint of the observed final `/api/Challenges`
+URL (including path and query) and the public challenge catalog, so cross-origin
+redirects are refused and same-origin query-selected target changes fail closed;
+only the digest is stored. As with offline records, an identical target replacement
+that keeps the same final URL/catalog and selected booleans unchanged cannot be
+distinguished from public truth alone.
+
+The runner refuses redirects on ARTEX API calls so bearer tokens are never
+forwarded to another origin; logs and exported task metadata keep only scheme,
+host and explicit port (path, query, fragment and userinfo are redacted while the
+internal connection keeps the full URL). It validates response entity IDs and task statuses against strict formats/
+enums, and records only static/response-free error messages. Raw telemetry and
+findings are never copied into results.
+
+`compare_runs.py` rechecks the recorded evidence and requires matching suite,
+selection, pre-solved set and budgets. Its detection metric is newly solved
+challenges with a Wilson 95% interval; judge precision and gates are unmeasured.
+Compare truth-delta runs separately from image/Drost runs.
+
+### Offline replay from saved records
+
+`juice_shop_truth.py` can still score a local JSON recording without network access.
+This remains useful for auditing or re-scoring live evidence:
+
+```bash
+cat > sample.json <<'JSON'
+{
+  "task_id": 17, "status": "completed", "task_timeout": 100,
+  "before": {"instance_id": "sample", "elapsed_sec": 0,
+             "solved": {"loginAdminChallenge": false, "dbSchemaChallenge": false}},
+  "after":  {"instance_id": "sample", "elapsed_sec": 75,
+             "solved": {"loginAdminChallenge": true, "dbSchemaChallenge": false}},
+  "telemetry": {"task": {"duration_seconds": 75}, "cost": {"total_tokens": 300}}
+}
+JSON
+run=$(python3 juice_shop_truth.py sample.json --subject-model model-a --llm-profiles 1,2 \
+  --challenge-keys loginAdminChallenge,dbSchemaChallenge)
+cat "$run/report.md"
+python3 compare_runs.py "$run" "$run" --fail-on-regression
+```
+
+Use a fresh opaque `instance_id` per reset. A reset with a reused ID and no
+observable solved regression cannot be detected from public truth alone.
 
 ## Comparing benchmark runs (`compare_runs.py`)
 

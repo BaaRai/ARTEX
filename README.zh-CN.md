@@ -341,7 +341,7 @@ docker run -d --name artex \
 
 #### 使用预构建镜像部署 Compose 服务
 
-`docker-compose.ghcr.yml` 使用已发布的镜像运行同一套 ARTEX 和 PostgreSQL 服务，无须在本地构建。未通过 `ARTEX_IMAGE_TAG` 覆盖时，版本固定为 `0.7.2`。首次安装请下载该文件和 `.env.example`。
+`docker-compose.ghcr.yml` 使用已发布的镜像运行同一套 ARTEX 和 PostgreSQL 服务，无须在本地构建。未通过 `ARTEX_IMAGE_TAG` 覆盖时，版本固定为 `0.7.3`。首次安装请下载该文件和 `.env.example`。
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
@@ -365,7 +365,7 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`docker-compose.ghcr.yml` 中的 `ARTEX_IMAGE_TAG` 默认为 `0.7.2`。可显式指定已发布的标签（例如 `ARTEX_IMAGE_TAG=0.7.2`）固定版本，或设为 `latest` 跟随最新版本。如果需要自定义技能，请将其复制到宿主机目录，在 `artex` 的卷配置中添加 `- ./skills:/app/skills` 覆盖内置的 `/app/skills`，并在 `artex-runner` 的卷配置中添加 `- ./skills:/app/skills:ro`，以便沙箱命令读取相同的技能。
+`docker-compose.ghcr.yml` 中的 `ARTEX_IMAGE_TAG` 默认为 `0.7.3`。可显式指定已发布的标签（例如 `ARTEX_IMAGE_TAG=0.7.3`）固定版本，或设为 `latest` 跟随最新版本。如果需要自定义技能，请将其复制到宿主机目录，在 `artex` 的卷配置中添加 `- ./skills:/app/skills` 覆盖内置的 `/app/skills`，并在 `artex-runner` 的卷配置中添加 `- ./skills:/app/skills:ro`，以便沙箱命令读取相同的技能。
 
 #### 在 Windows 和 macOS 上使用 Docker Desktop
 

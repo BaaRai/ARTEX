@@ -926,6 +926,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// node_detail: once a worker has an intent_id/node id, it can look up that node's
 		// full detail (pairs with the review above).
 		t.nodeDetail(),
+		// exports of cloud accounts and Kubernetes clusters, analysed in code (cloud_tools.go).
+		t.ingestCloudSurface(), t.cloudAttackPaths(),
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
@@ -935,6 +937,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		// the tunnels of the task into networks without a direct route (pivot_tools.go).
+		t.registerPivot(), t.listPivots(), t.removePivot(),
+		// exports of an Active Directory, analysed in code (ad_tools.go).
+		t.ingestADSurface(), t.adAttackPaths(),
 		// py_exec: a Python interpreter that keeps its state between calls (py_exec.go).
 		t.pyExec(),
 		// The following tools are still [not given] to workers, reserved for

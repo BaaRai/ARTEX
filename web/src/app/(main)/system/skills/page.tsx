@@ -520,15 +520,16 @@ export default function SkillsPage() {
         toast.success(t("Folder created: {path}", { path: fullPath }));
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: fullPath });
       } else {
-        await api.writeSkillFile(c.skill, fullPath, "");
+        await api.createSkillFile(c.skill, fullPath);
         toast.success(t("File created: {path}", { path: fullPath }));
         dispatch({ type: "selected", selected: { skill: c.skill, path: fullPath } });
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: c.inDir });
       }
-      reload();
     } catch (e) {
       toast.error(t("Create failed: {error}", { error: (e as Error).message }));
     }
+    // Also after a failure: a name that is taken may be missing in an outdated tree.
+    reload();
   }
 
   function cancelCreate() {
@@ -668,6 +669,7 @@ export default function SkillsPage() {
         <Input
           ref={inlineRef}
           className="h-6 flex-1 px-1 py-0 font-mono text-xs"
+          aria-label={creating?.kind === "dir" ? t("Folder name") : t("New file")}
           placeholder={creating?.kind === "dir" ? "folder-name" : "filename.py"}
           value={newEntryName}
           onChange={(e) => dispatch({ type: "inlineCreateNameChanged", name: e.target.value })}
@@ -720,12 +722,13 @@ export default function SkillsPage() {
                 {node.name}
               </span>
               {/* Absolute so a long name can never push the actions out of view */}
-              <span className="absolute inset-y-0 end-1 hidden items-center gap-0.5 rounded bg-muted ps-1 group-hover:flex">
+              <span className="absolute inset-y-0 end-1 hidden items-center gap-0.5 rounded bg-muted ps-1 group-hover:flex group-focus-within:flex">
                 <Button
                   size="icon"
                   variant="ghost"
                   className="size-5"
                   title={t("New file")}
+                  aria-label={t("New file")}
                   onClick={(e) => {
                     e.stopPropagation();
                     startCreate(skill, node.path, "file");
@@ -738,6 +741,7 @@ export default function SkillsPage() {
                   variant="ghost"
                   className="size-5"
                   title={t("New folder")}
+                  aria-label={t("New folder")}
                   onClick={(e) => {
                     e.stopPropagation();
                     startCreate(skill, node.path, "dir");
@@ -750,6 +754,7 @@ export default function SkillsPage() {
                   variant="ghost"
                   className="size-5"
                   title={t("Delete folder")}
+                  aria-label={t("Delete folder")}
                   onClick={(e) => {
                     e.stopPropagation();
                     dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "dir", skill, path: node.path } });
@@ -795,7 +800,7 @@ export default function SkillsPage() {
           </span>
           <span
             className={cn(
-              "absolute inset-y-0 end-1 hidden items-center rounded ps-1 group-hover:flex",
+              "absolute inset-y-0 end-1 hidden items-center rounded ps-1 group-hover:flex group-focus-within:flex",
               isSelected ? "bg-accent" : "bg-muted",
             )}
           >
@@ -804,6 +809,7 @@ export default function SkillsPage() {
               variant="ghost"
               className="size-5"
               title={t("Delete file")}
+              aria-label={t("Delete file")}
               onClick={(e) => {
                 e.stopPropagation();
                 dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "file", skill, path: node.path } });
@@ -948,7 +954,7 @@ export default function SkillsPage() {
                       )}
                       <span
                         className={cn(
-                          "absolute inset-y-0 end-1 hidden items-center gap-0.5 rounded ps-1 group-hover:flex",
+                          "absolute inset-y-0 end-1 hidden items-center gap-0.5 rounded ps-1 group-hover:flex group-focus-within:flex",
                           isSkillSelected ? "bg-accent" : "bg-muted",
                         )}
                       >
@@ -957,6 +963,7 @@ export default function SkillsPage() {
                           variant="ghost"
                           className="size-5"
                           title={t("New file")}
+                          aria-label={t("New file")}
                           onClick={(e) => {
                             e.stopPropagation();
                             startCreate(s.name, "", "file");
@@ -969,6 +976,7 @@ export default function SkillsPage() {
                           variant="ghost"
                           className="size-5"
                           title={t("New folder")}
+                          aria-label={t("New folder")}
                           onClick={(e) => {
                             e.stopPropagation();
                             startCreate(s.name, "", "dir");
@@ -981,6 +989,7 @@ export default function SkillsPage() {
                           variant="ghost"
                           className="size-5"
                           title={t("Delete skill")}
+                          aria-label={t("Delete skill")}
                           onClick={(e) => {
                             e.stopPropagation();
                             dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "skill", skill: s.name } });
@@ -1206,6 +1215,7 @@ export default function SkillsPage() {
               ) : (
                 <Textarea
                   className="flex-1 resize-none font-mono text-xs"
+                  aria-label={`${selected.skill}/${selected.path}`}
                   value={fileContent}
                   onChange={(e) => dispatch({ type: "fileEdited", content: e.target.value })}
                 />
