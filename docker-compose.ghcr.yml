@@ -104,7 +104,7 @@ services:
       ARTEX_LLM_REQUEST_TIMEOUT: ${ARTEX_LLM_REQUEST_TIMEOUT:-}
       ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
       ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
-      # Bounded full-detail worker trace search probe (empty = code default 2048;
+      # Worker trace search probe for summaries and details (default 2048;
       # 0 disables the probe path and keeps the original query).
       ARTEX_TRACE_SEARCH_PROBE_LIMIT: ${ARTEX_TRACE_SEARCH_PROBE_LIMIT:-}
       # Exact host:port list the model-list fetch may reach on private addresses

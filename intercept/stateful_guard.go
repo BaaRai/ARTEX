@@ -5568,6 +5568,51 @@ type wireRequestShape struct {
 // including a method hidden after another HTTP/1.1 token on the same line.
 var wireRawRequestLineRe = regexp.MustCompile(`(?i)(?:^|[[:space:]])([^[:space:]]+)[[:space:]]+[^[:space:]]+[[:space:]]+HTTP/[0-9]+\.[0-9]+`)
 
+// isReadOnlyWireHeaderName reports whether name is a strict HTTP token,
+// rejecting obfuscated header names that rely on AllowAmbiguousFraming.
+func isReadOnlyWireHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c <= 0x20 || c >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// isReadOnlyWAFShape reports whether a waf_differential calibration request is
+// strictly read-only so CompileWAFDifferential can only compile read-only
+// variants with no body and no framing headers.
+func isReadOnlyWAFShape(r wireRequestShape) bool {
+	if r.RawWire != "" || r.Body != "" {
+		return false
+	}
+	upper := strings.ToUpper(strings.TrimSpace(r.Method))
+	if upper != "" && !isReadOnlyHTTPMethod(upper) {
+		return false
+	}
+	if !structuredWireBoundaryVerified(r) {
+		return false
+	}
+	for _, h := range r.Headers {
+		if !isReadOnlyWireHeaderName(h.Name) || strings.ContainsAny(h.Value, "\r\n\x00") {
+			return false
+		}
+		switch strings.ToLower(h.Name) {
+		case "content-length", "transfer-encoding":
+			return false
+		case "x-http-method-override", "x-method-override", "x-http-method":
+			if !isReadOnlyHTTPMethod(h.Value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // structuredWireBoundaryVerified reports whether a structured RawHTTP/RaceHTTP
 // request is safely read-only: no body and no framing header that can hide or
 // smuggle additional request bytes.
@@ -5925,10 +5970,18 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			if err := addShape(*wd.BlockedProbe); err != nil {
 				return action, err
 			}
-			// Compiled variants can carry bodies and chunked framing; require the
-			// mutation lease on the pinned blocked_probe authority.
-			if err := addRequest("AMBIGUOUS", wd.BlockedProbe.URL); err != nil {
-				return action, err
+			// Compiled variants can carry bodies, chunked framing, or mutating
+			// methods unless both calibration shapes are strictly read-only
+			// with no body, no raw_wire, and no framing headers.
+			if !isReadOnlyWAFShape(*wd.BenignBaseline) {
+				if err := addRequest("AMBIGUOUS", wd.BenignBaseline.URL); err != nil {
+					return action, err
+				}
+			}
+			if !isReadOnlyWAFShape(*wd.BenignBaseline) || !isReadOnlyWAFShape(*wd.BlockedProbe) {
+				if err := addRequest("AMBIGUOUS", wd.BlockedProbe.URL); err != nil {
+					return action, err
+				}
 			}
 			return action, nil
 		}
