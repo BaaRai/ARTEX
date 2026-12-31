@@ -735,6 +735,37 @@ export interface ChatAttachment {
   abs?: string; // absolute path (returned for scope=staging uploads; write it into the description before creating the task)
 }
 
+// ApkSummary is the server's offline read of a staged APK (POST /apk/inspect or /apk/fetch).
+export interface ApkSummary {
+  attachment: ChatAttachment;
+  source: "upload" | "mirror";
+  package: string;
+  label?: string;
+  version_name?: string;
+  version_code?: string;
+  min_sdk?: string;
+  target_sdk?: string;
+  sha256: string;
+  size: number;
+  debuggable?: boolean;
+  allow_backup?: boolean;
+  uses_cleartext_traffic?: boolean;
+  components: number;
+  exported: number;
+  permissions: number;
+  frameworks: string[];
+  secrets: number;
+  native_libs: number;
+  split_archive: boolean;
+  signing_schemes: string[];
+  signer_sha256: string[];
+  debug_certificate: boolean;
+  trust_user_certs: boolean;
+  certificate_pins: boolean;
+  suggested_domains: string[];
+  device_configured: boolean;
+}
+
 export interface Activity {
   seq: number;
   intent_id?: string;
@@ -2271,4 +2302,140 @@ export interface AppUser {
   last_login_at?: string;
   has_password: boolean;
   self: boolean;
+}
+
+// ---- Web Shell Manager & C2 Manager (function panels) ----
+
+// WebShell: a shell deployed (or staged) on an authorized target. The exact
+// payload source stays server-side; /webshells/{id}/payload downloads it.
+export interface WebShell {
+  id: number;
+  task_id?: number;
+  name: string;
+  kind: string; // php, jsp, jspx, asp, aspx, cfm, py, js, pl, rb, sh, custom
+  filename: string;
+  localization: string; // path on the target
+  shell_key: string;
+  url: string; // addressable URL once known
+  payload_sha256: string;
+  payload_bytes: number;
+  owner: string; // operator | agent
+  status: string; // deployed | staged | dead
+  command_count: number;
+  last_command_at?: string;
+  last_verified_at?: string;
+  last_verify_ok?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// ShellCommand: one command run through the panel, with its recorded output.
+export interface ShellCommand {
+  id: number;
+  shell_id: number;
+  command: string;
+  output: string;
+  http_status: number;
+  elapsed_ms: number;
+  error: string;
+  created_at: string;
+}
+
+// C2Implant: one implant build; after the first checkin also the beacon record.
+export interface C2Implant {
+  id: number;
+  task_id?: number;
+  name: string;
+  kind: string; // elf, pe, dll, macho, deb, msi, ps1, vbs, jar, js, apk, sh, raw
+  os: string;
+  arch: string;
+  callback_url: string;
+  implant_id: string; // the id the beacon sends
+  implant_key: string;
+  sleep_seconds: number;
+  filename: string;
+  artifact_sha256: string;
+  artifact_bytes: number;
+  build_command: string;
+  build_status: string; // pending | ok | error
+  hostname: string;
+  username: string;
+  remote_os: string;
+  remote_arch: string;
+  context: string;
+  remote_ip: string;
+  status: string; // built | online | stale | dead
+  owner: string;
+  jitter_seconds: number;
+  user_agent: string;
+  expires_at?: string;
+  fallback_url?: string;
+  last_checkin_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// C2Job: a command queued for an implant, with its decoded output.
+export interface C2Job {
+  id: number;
+  implant_id: number;
+  kind: string; // exec | get_file | put_file | sleep | die | relay_add | relay_del
+  command: string;
+  path?: string;
+  state: string; // queued | sent | done | error
+  output: string;
+  error: string;
+  created_at: string;
+  sent_at?: string;
+  done_at?: string;
+}
+
+// C2Event: one activity feed row (checkin, result, build, note).
+export interface C2Event {
+  id: number;
+  implant_id?: number;
+  kind: string;
+  summary: string;
+  detail: string;
+  created_at: string;
+}
+
+// C2Artifact: one buildable payload kind from the catalog.
+export interface C2Artifact {
+  kind: string;
+  os: string;
+  ext: string;
+  filename: string;
+  comment: string;
+}
+
+// C2Listener: one HTTP(S) beacon listener the server runs.
+export interface C2Listener {
+  id: number;
+  name: string;
+  bind: string;
+  port: number;
+  tls: boolean;
+  status: string; // stopped | running | error
+  error: string;
+  checkins: number;
+  created_at: string;
+  updated_at: string;
+}
+
+// ReachCandidate: a suggested callback base for a listener (LAN / public / panel / loopback).
+export interface ReachCandidate {
+  ip: string;
+  kind: string;
+  url: string;
+}
+
+// C2File: one file transfer row (direction in = fetched, out = pushed).
+export interface C2File {
+  id: number;
+  direction: string;
+  path: string;
+  sha256: string;
+  bytes: number;
+  created_at: string;
 }

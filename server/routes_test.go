@@ -27,6 +27,11 @@ var wantPublicRoutes = []string{
 	"POST /api/auth/logout",
 	"GET /api/health",
 	"GET /api/ready",
+	// C2 beacon endpoints: an implant has only its id and key, no session.
+	"GET /api/c2/checkin",
+	"POST /api/c2/result",
+	"GET /api/c2/relay/pull",
+	"POST /api/c2/relay/result",
 }
 
 // Every API route is registered with a permission, and the public ones are

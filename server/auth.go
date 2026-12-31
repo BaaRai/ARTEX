@@ -792,13 +792,17 @@ func isLoopbackHost(host string) bool {
 // the request context for h; without a valid session it answers 401, and 503
 // when the session store cannot be read. /api/auth/*, /api/health and
 // /api/ready are exempt: they get no principal here (requirePerm resolves one
-// for an authenticated route under those paths). The session is only ever
-// the bearer token (extractToken), so a foreign page cannot act with the
-// operator's session through a cookie the browser attaches on its own.
+// for an authenticated route under those paths). The C2 beacon endpoints are
+// exempt too: an implant only knows its id and key, never a session. The
+// session is only ever the bearer token (extractToken), so a foreign page
+// cannot act with the operator's session through a cookie the browser
+// attaches on its own.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
+		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" ||
+			p == "/api/c2/checkin" || p == "/api/c2/result" ||
+			p == "/api/c2/relay/pull" || p == "/api/c2/relay/result" {
 			h.ServeHTTP(w, r)
 			return
 		}

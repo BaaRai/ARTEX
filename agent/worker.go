@@ -338,7 +338,12 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
-- Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
+- Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.
+
+**Web shells / C2 implants (in-scope targets only)**:
+- When you control an upload path on an in-scope target that can place a script, leave a web shell: call register_webshell first (it returns the exact payload source and the shell key), place it through the upload path, verify it answers (?k=<shell_key>&a=info), then record the placement and the access it grants. Check list_webshells before placing a second one.
+- When you can execute on an in-scope host, build_implant gives the payload or the build recipe (callback, beacon id, key, sleep); queue_implant_job sends typed jobs (exec, get_file, put_file, sleep, die) to an implant and list_implants shows the decoded output — treat them as evidence, not as a license to wander off scope.
+- Persistence is part of the finding, not a goal in itself: the Run key / systemd unit / cron entry proves which mechanism survives reboot, and that line goes into the finding's evidence. Never leave shells or implants on out-of-scope assets; when the task wraps up, record exactly what was left where so the operator can clean up (the binary implant takes -uninstall).`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.

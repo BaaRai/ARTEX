@@ -60,6 +60,11 @@ type Server struct {
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
+	// C2 beacon listeners (listener manager): rows live in c2_listeners, the
+	// live sockets in c2Lst.running; c2LstOnce builds the registry lazily.
+	c2LstOnce sync.Once
+	c2Lst     *c2ListenerState
+
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
@@ -1111,6 +1116,48 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
+	s.handle(mux, "GET /api/apk/config", perm.Authenticated, s.apkConfig)    // APK Pentest: device and Google Play download availability
+	s.handle(mux, "POST /api/apk/inspect", perm.Authenticated, s.apkInspect) // APK Pentest: summary of a staged upload
+	s.handle(mux, "POST /api/apk/fetch", perm.Authenticated, s.apkFetch)     // APK Pentest: download a Google Play package into staging
+	// Web Shell Manager: shells deployed on authorized targets, with recorded command history.
+	s.handle(mux, "GET /api/webshells", perm.Authenticated, s.getWebshells)
+	s.handle(mux, "POST /api/webshells", perm.Authenticated, s.postWebshells)
+	s.handle(mux, "GET /api/webshells/{id}", perm.Authenticated, s.getWebshell)
+	s.handle(mux, "PATCH /api/webshells/{id}", perm.Authenticated, s.patchWebshell)
+	s.handle(mux, "DELETE /api/webshells/{id}", perm.Authenticated, s.deleteWebshell)
+	s.handle(mux, "GET /api/webshells/{id}/payload", perm.Authenticated, s.getWebshellPayload)
+	s.handle(mux, "POST /api/webshells/{id}/exec", perm.Authenticated, s.execWebshell)
+	s.handle(mux, "POST /api/webshells/{id}/action", perm.Authenticated, s.webshellAction)
+	s.handle(mux, "POST /api/webshells/exec-batch", perm.Authenticated, s.webshellExecBatch)
+	// C2 Manager: implant builds, queued jobs, activity feed.
+	s.handle(mux, "GET /api/c2/catalog", perm.Authenticated, s.getC2Catalog)
+	s.handle(mux, "GET /api/c2/implants", perm.Authenticated, s.getC2Implants)
+	s.handle(mux, "POST /api/c2/implants", perm.Authenticated, s.postC2Implants)
+	s.handle(mux, "GET /api/c2/implants/{id}", perm.Authenticated, s.getC2Implant)
+	s.handle(mux, "DELETE /api/c2/implants/{id}", perm.Authenticated, s.deleteC2Implant)
+	s.handle(mux, "GET /api/c2/implants/{id}/artifact", perm.Authenticated, s.getC2ImplantArtifact)
+	s.handle(mux, "POST /api/c2/implants/{id}/jobs", perm.Authenticated, s.postC2JobV2)
+	s.handle(mux, "PATCH /api/c2/implants/{id}", perm.Authenticated, s.patchC2Implant)
+	s.handle(mux, "POST /api/c2/implants/{id}/dropper", perm.Authenticated, s.postC2Dropper)
+	s.handle(mux, "GET /api/c2/implants/{id}/files", perm.Authenticated, s.getC2Files)
+	s.handle(mux, "POST /api/c2/implants/{id}/files", perm.Authenticated, s.postC2File)
+	s.handle(mux, "GET /api/c2/files/{id}", perm.Authenticated, s.getC2File)
+	s.handle(mux, "GET /api/c2/files/{id}/download", perm.Authenticated, s.downloadC2File)
+	s.handle(mux, "GET /api/c2/droppers", perm.Authenticated, s.getC2DropperCatalog)
+	s.handle(mux, "GET /api/c2/listeners", perm.Authenticated, s.getC2Listeners)
+	s.handle(mux, "GET /api/c2/reach", perm.Authenticated, s.getC2Reach)
+	s.handle(mux, "POST /api/c2/listeners", perm.Authenticated, s.postC2Listener)
+	s.handle(mux, "DELETE /api/c2/listeners/{id}", perm.Authenticated, s.deleteC2Listener)
+	s.handle(mux, "POST /api/c2/listeners/{id}/restart", perm.Authenticated, s.restartC2Listener)
+	s.handle(mux, "POST /api/c2/cleanup", perm.Authenticated, s.postC2Cleanup)
+	// Beacon endpoints: public by design — an implant only knows its id and key.
+	s.handle(mux, "GET /api/c2/checkin", perm.Public, s.c2Checkin)
+	s.handle(mux, "POST /api/c2/result", perm.Public, s.c2Result)
+	// Relay: a parent implant forwards its children's jobs/result (same public
+	// surface, keyed by the parent's beacon id + key).
+	s.handle(mux, "GET /api/c2/relay/pull", perm.Public, s.c2RelayPull)
+	s.handle(mux, "POST /api/c2/relay/result", perm.Public, s.c2RelayResult)
+	s.handle(mux, "POST /api/c2/implants/{id}/relay", perm.Authenticated, s.postC2Relay)
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
 	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
 
@@ -2051,6 +2098,52 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// Scope: operator-approved task_scope rows declared at creation (for example
+	// the app package of an APK Pentest and its backend root domains). They land
+	// before the task launches, so the first ingest already sees them.
+	Scope []taskScopeReq `json:"scope,omitempty"`
+	// StagedUploads: files uploaded with scope=staging that move into the task's
+	// main run directory (tasks/<id>/main/uploads) before it launches, where the
+	// sandboxed workers can read them.
+	StagedUploads []stagedUploadReq `json:"staged_uploads,omitempty"`
+}
+
+// taskScopeReq is one task_scope row declared at task creation.
+type taskScopeReq struct {
+	Kind   string `json:"kind"`
+	Value  string `json:"value"`
+	Reason string `json:"reason"`
+}
+
+// maxCreateScopeRows caps the scope rows one task creation may declare.
+const maxCreateScopeRows = 50
+
+// validateCreateScope checks the kinds and the obviously invalid values before
+// the task exists; AddOperatorScope does the full normalization afterwards.
+func validateCreateScope(rows []taskScopeReq) error {
+	if len(rows) > maxCreateScopeRows {
+		return fmt.Errorf("at most %d scope rows may be declared", maxCreateScopeRows)
+	}
+	for _, row := range rows {
+		value := strings.TrimSpace(row.Value)
+		switch strings.ToLower(strings.TrimSpace(row.Kind)) {
+		case "app":
+			if _, err := db.NormalizeAndroidPackage(value); err != nil {
+				return err
+			}
+		case "root_domain", "subdomain":
+			if db.DomainKey(value) == "" || strings.ContainsAny(value, " \t/:@?#") || !strings.Contains(value, ".") {
+				return fmt.Errorf("invalid domain %q", row.Value)
+			}
+		case "ip", "cidr":
+			if value == "" {
+				return fmt.Errorf("empty %s scope", row.Kind)
+			}
+		default:
+			return fmt.Errorf("unsupported scope kind %q (app/root_domain/subdomain/ip/cidr)", row.Kind)
+		}
+	}
+	return nil
 }
 
 type taskCredentialReq struct {
@@ -2113,6 +2206,18 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	if err := validateCreateScope(req.Scope); err != nil {
+		writeErr(w, 400, "invalid task scope: "+err.Error())
+		return
+	}
+	if len(req.Scope) > 0 && s.m.Assets() == nil {
+		writeErr(w, 503, "asset store not enabled: task scope cannot be declared")
+		return
+	}
+	if err := s.validateStagedUploads(req.StagedUploads); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2159,6 +2264,26 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			}); err != nil {
 				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
 				return
+			}
+		}
+	}
+	// Staged files and declared scope land before launch, so the first planner
+	// round and the first worker already see them. Both were validated above; a
+	// failure here is logged and the task still launches.
+	taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
+	if len(req.StagedUploads) > 0 {
+		for _, e := range s.moveStagedUploads(agent.EnsureRunDir(s.m.dir, taskNum, 0), req.StagedUploads) {
+			log.Printf("[task] #%s staged upload: %s", t.ID, e)
+		}
+	}
+	if as := s.m.Assets(); as != nil {
+		for _, row := range req.Scope {
+			reason := strings.TrimSpace(row.Reason)
+			if reason == "" {
+				reason = "declared at task creation"
+			}
+			if _, err := as.AddOperatorScope(taskNum, strings.ToLower(strings.TrimSpace(row.Kind)), strings.TrimSpace(row.Value), reason); err != nil {
+				log.Printf("[task] #%s scope %s=%q: %v", t.ID, row.Kind, row.Value, err)
 			}
 		}
 	}

@@ -17,6 +17,7 @@ import type {
   Agent,
   AgentDetail,
   AgentTrigger,
+  ApkSummary,
   ArchiveBatchItem,
   Asset,
   AssetInterceptRule,
@@ -24,6 +25,13 @@ import type {
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  C2Artifact,
+  C2Event,
+  C2File,
+  C2Implant,
+  C2Job,
+  C2Listener,
+  ReachCandidate,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
@@ -145,6 +153,8 @@ import type {
   VulnIntelMatch,
   VulnIntelSourceKey,
   VulnIntelStatus,
+  WebShell,
+  ShellCommand,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -460,6 +470,8 @@ export const api = {
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
+    scope?: { kind: string; value: string; reason?: string }[]; // operator-approved scope rows, added before launch
+    stagedUploads?: { draftId: string; name: string }[]; // scope=staging uploads moved into tasks/<id>/main/uploads
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -480,7 +492,164 @@ export const api = {
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
+      scope: input.scope?.length ? input.scope : undefined,
+      staged_uploads: input.stagedUploads?.length
+        ? input.stagedUploads.map((f) => ({ draft_id: f.draftId, name: f.name }))
+        : undefined,
     }),
+  // ---- APK Pentest ----
+  apkConfig: () => get<{ device_configured: boolean; download_enabled: boolean }>("/apk/config"),
+  // Reads an APK uploaded with chatUpload("staging", draftId, ...) offline on the server.
+  apkInspect: (draftId: string, name: string) => post<ApkSummary>("/apk/inspect", { draft_id: draftId, name }),
+  // Downloads the package a Google Play link (or bare application id) names into the same staging dir.
+  apkFetch: (draftId: string, source: string) => post<ApkSummary>("/apk/fetch", { draft_id: draftId, source }),
+  // ---- Web Shell Manager ----
+  webshells: (taskId?: number) =>
+    get<{ shells: WebShell[]; types: string[] }>(taskId ? `/webshells?task_id=${taskId}` : "/webshells").then((r) => ({
+      shells: arr(r.shells),
+      types: r.types ?? [],
+    })),
+  createWebshell: (input: {
+    task_id?: number;
+    name?: string;
+    kind: string;
+    key?: string;
+    filename?: string;
+    localization?: string;
+    url?: string;
+    payload?: string;
+    status?: string;
+  }) => post<WebShell>("/webshells", input),
+  getWebshell: (id: number) =>
+    get<{ shell: WebShell; commands: ShellCommand[] }>(`/webshells/${id}`).then((r) => ({
+      shell: r.shell,
+      commands: arr(r.commands),
+    })),
+  updateWebshell: (
+    id: number,
+    input: { name?: string; localization?: string; url?: string; status?: string },
+  ) => patch<WebShell>(`/webshells/${id}`, input),
+  deleteWebshell: (id: number) => del<{ deleted: boolean }>(`/webshells/${id}`),
+  execWebshell: (id: number, command: string) => post<ShellCommand>(`/webshells/${id}/exec`, { command }),
+  // ---- C2 Manager ----
+  c2Catalog: () => get<{ artifacts: C2Artifact[] }>("/c2/catalog").then((r) => ({ artifacts: arr(r.artifacts) })),
+  c2Implants: (taskId?: number) =>
+    get<{ implants: C2Implant[]; events: C2Event[] }>(taskId ? `/c2/implants?task_id=${taskId}` : "/c2/implants").then(
+      (r) => ({ implants: arr(r.implants), events: arr(r.events) }),
+    ),
+  createC2Implant: (input: {
+    task_id?: number;
+    name?: string;
+    kind: string;
+    os?: string;
+    arch?: string;
+    callback_url: string;
+    fallback_url?: string;
+    key?: string;
+    sleep_seconds?: number;
+  }) => post<C2Implant>("/c2/implants", input),
+  getC2Implant: (id: number) =>
+    get<{ implant: C2Implant; jobs: C2Job[]; events: C2Event[] }>(`/c2/implants/${id}`).then((r) => ({
+      implant: r.implant,
+      jobs: arr(r.jobs),
+      events: arr(r.events),
+    })),
+  deleteC2Implant: (id: number) => del<{ deleted: boolean }>(`/c2/implants/${id}`),
+  addC2Job: (id: number, input: { command?: string; kind?: string; path?: string; data?: string } | string) =>
+    post<C2Job>(
+      `/c2/implants/${id}/jobs`,
+      typeof input === "string" ? { command: input } : { command: input.command ?? "", ...input },
+    ),
+  patchC2Implant: (
+    id: number,
+    input: { jitter_seconds?: number; user_agent?: string; sleep_seconds?: number; expires_at?: string },
+  ) => patch<C2Implant>(`/c2/implants/${id}`, input),
+  c2Listeners: () => get<{ listeners: C2Listener[] }>("/c2/listeners").then((r) => arr(r.listeners)),
+  c2ListenersFull: () =>
+    get<{ listeners: C2Listener[]; reach: Record<string, ReachCandidate[]>; host_ips: string[]; panel_host: string }>(
+      "/c2/listeners",
+    ).then((r) => ({
+      listeners: arr(r.listeners),
+      reach: r.reach ?? {},
+      host_ips: arr(r.host_ips),
+      panel_host: r.panel_host ?? "",
+    })),
+  c2Reach: (port: number, tls: boolean) =>
+    get<{ candidates: ReachCandidate[] }>(`/c2/reach?port=${port}&tls=${tls ? 1 : 0}`).then((r) => arr(r.candidates)),
+  createC2Listener: (input: { name?: string; bind?: string; port: number; tls?: boolean }) =>
+    post<C2Listener>("/c2/listeners", input),
+  deleteC2Listener: (id: number) => del<{ deleted: boolean }>(`/c2/listeners/${id}`),
+  restartC2Listener: (id: number) => post<C2Listener>(`/c2/listeners/${id}/restart`),
+  c2Files: (implantId: number) => get<{ files: C2File[] }>(`/c2/implants/${implantId}/files`).then((r) => arr(r.files)),
+  c2FetchFile: (implantId: number, path: string) =>
+    post<C2Job>(`/c2/implants/${implantId}/files`, { action: "get", path }),
+  c2PushFile: (implantId: number, path: string, content: string) =>
+    post<C2Job>(`/c2/implants/${implantId}/files`, { action: "put", path, content }),
+  c2FileDownload: async (file: { id: number; path: string }) => {
+    const r = await apiFetch(`/c2/files/${file.id}/download`);
+    if (!r.ok) throw new Error(t("Download failed: {error}", { error: r.status }));
+    const blob = await r.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = file.path.split(/[\/]/).pop() || "c2file";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  },
+  c2Dropper: (id: number, kind: string) => post<{ kind: string; content: string }>(`/c2/implants/${id}/dropper`, { kind }),
+  c2Relay: (id: number, action: "add" | "del", child: string) =>
+    post<{ parent: string; children: string[] }>(`/c2/implants/${id}/relay`, { action, child }),
+  c2Cleanup: (taskId?: number) => post<{ implants_died: number; shells_dead: number }>("/c2/cleanup", { task_id: taskId }),
+  webshellAction: (
+    id: number,
+    input: {
+      action: string;
+      path?: string;
+      content?: string;
+      dbtype?: string;
+      host?: string;
+      user?: string;
+      pass?: string;
+      dbname?: string;
+      query?: string;
+      url?: string;
+      method?: string;
+    },
+  ) => post<ShellCommand>(`/webshells/${id}/action`, input),
+  webshellExecBatch: (command: string, ids: number[]) =>
+    post<{
+      results: { shell_id: number; name: string; http_status: number; output: string; error: string; elapsed_ms: number }[];
+    }>("/webshells/exec-batch", { command, ids }),
+  // Downloads the exact shell payload source as a file (workspaceDownload pattern).
+  downloadWebshellPayload: async (shell: { id: number; filename: string }) => {
+    const r = await apiFetch(`/webshells/${shell.id}/payload`);
+    if (!r.ok) throw new Error(t("Download failed: {error}", { error: r.status }));
+    const blob = await r.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = shell.filename || "shell";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  },
+  // Downloads the implant artifact: the payload (text kinds) or the build script.
+  downloadC2ImplantArtifact: async (implant: { id: number; filename: string }) => {
+    const r = await apiFetch(`/c2/implants/${implant.id}/artifact`);
+    if (!r.ok) throw new Error(t("Download failed: {error}", { error: r.status }));
+    const blob = await r.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = implant.filename || "implant";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  },
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),

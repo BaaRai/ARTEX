@@ -33,6 +33,10 @@ var noTargetTools = strSet(
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "record_coverage",
+	// web shell / C2 records: the tools only store what was placed and render
+	// payloads; the actual placement and beaconing go through Bash/HTTP, which
+	// the gate scans as usual.
+	"register_webshell", "list_webshells", "build_implant", "list_implants", "queue_implant_job",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	// knowledge base: the input is an id, keywords, a tag or a note to store
