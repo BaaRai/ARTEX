@@ -28,7 +28,9 @@ For context telemetry details, see [LLM context size telemetry](context-telemetr
   answer text in `side_question_requests`.
 - With experimental noa compression enabled, ARTEX keeps originals under
   `<data-dir>/noa/<session>`. For a standalone chat, the directory is
-  `<data-dir>/noa/chat-conv-<id>`.
+  `<data-dir>/noa/chat-<session-key>`, where `<session-key>` is the chat's
+  `conversations.session_key` value (or `conv-<id>` for legacy rows created
+  before session keys were added).
 - Backend diagnostics in PostgreSQL (`server_logs`) can include LLM retry or
   failure messages. Provider errors can contain text from an error response.
 
@@ -87,20 +89,26 @@ records or files.
   from the **LLM recording** page, or select **LLM request/response records**
   when deleting the task. This removes rows from `llm_records`. Transcript
   files and activity rows have separate cleanup paths.
-- **Chat request and response records.** Standalone chat rows have a
-  `conv-<id>` session ID and an empty task ID. Filter them by session on the
+- **Chat request and response records.** Standalone chat rows have the chat's
+  `<session-key>` as `session_id` and an empty task ID. Before deleting a
+  standalone chat, look up its effective session key in PostgreSQL:
+  `SELECT COALESCE(NULLIF(session_key, ''), 'conv-' || id) AS session_key FROM conversations WHERE id = <chat-id>;`
+  (newly created chats use a random `conv-<32hex>` key; legacy rows without one
+  fall back to `conv-<id>`). Filter records by that session on the
   **LLM recording** page. They survive chat deletion and task-scoped record
   deletion. A database operator can remove the `llm_records` rows by exact
-  `session_id`.
+  `session_id`. If the chat was already deleted, a database backup from before
+  the deletion may still contain the `id` to `session_key` mapping.
 - **Activity and transcripts.** Deleting a task removes its task activity rows.
   Select **Task files** during task deletion to also remove task transcripts.
   Deleting a standalone chat removes its activity rows and attempts to remove
   command-output spills. Its transcript remains on disk. For manual cleanup,
-  remove the chat's `<data-dir>/transcripts/conv-<id>.jsonl` file and matching
-  sidechain directory if present. For a task whose files were kept, remove its
+  look up `<session-key>` before deleting the chat, then remove
+  `<data-dir>/transcripts/<session-key>.jsonl` and any matching sidechain
+  directory if present. For a task whose files were kept, remove its
   transcript files and directories with the `exp<exploration-id>-` prefix.
 - **Chat workspace.** Deleting a standalone chat keeps its workspace at
-  `<data-dir>/sessions/conv-<id>/`, including attachments in `uploads/`.
+  `<data-dir>/sessions/<session-key>/`, including attachments in `uploads/`.
   After active calls finish, remove individual files or delete that chat's
   workspace to remove all its files.
 - **Side questions.** Deleting the parent task or standalone chat removes its
@@ -123,8 +131,9 @@ records or files.
   may still contain the request-ID mapping. Without that mapping, the live
   tables cannot reliably link the remaining records to a specific chat.
 - **Noa originals.** Task and chat deletion leave the compression archive on
-  disk. Remove the matching session directories under `<data-dir>/noa` to
-  remove those copies.
+  disk. Remove the matching session directories under `<data-dir>/noa` (for
+  standalone chats, `<data-dir>/noa/chat-<session-key>`) to remove those
+  copies.
 - **Usage, context telemetry, and diagnostics.** Task deletion retains the
   usage ledger for historical accounting. A database operator can prune
   context telemetry and diagnostics separately. The logs page's **Clear**

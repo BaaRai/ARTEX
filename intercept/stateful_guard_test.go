@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -1721,6 +1722,161 @@ func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.
 	}
 }
 
+func TestRawHTTPWAFDifferentialReadOnlyAndMutatingClassification(t *testing.T) {
+	t.Parallel()
+
+	// Read-only waf_differential probes (GET/HEAD/OPTIONS/default, no body, no
+	// raw_wire, no framing headers) must succeed without a prior baseline even
+	// while another intent holds an active mutation lease on the host.
+	readOnlyCases := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "get_acl_default",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/","headers":[{"name":"Cookie","value":"sid=abc"}]},"blocked_probe":{"method":"GET","url":"http://app.example.test/admin","headers":[{"name":"Cookie","value":"sid=abc"}]}}}`,
+		},
+		{
+			name:    "empty_method_defaults_to_get",
+			payload: `{"waf_differential":{"benign_baseline":{"url":"http://app.example.test/"},"blocked_probe":{"url":"http://app.example.test/admin"}}}`,
+		},
+		{
+			name:    "head_acl",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"HEAD","url":"http://app.example.test/"},"blocked_probe":{"method":"HEAD","url":"http://app.example.test/admin"}}}`,
+		},
+		{
+			name:    "options_and_get",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"OPTIONS","url":"http://app.example.test/"},"blocked_probe":{"method":"GET","url":"http://app.example.test/admin"}}}`,
+		},
+		{
+			name:    "get_query_hpp_with_content_type_no_body",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/search?q=ok","headers":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}]},"blocked_probe":{"method":"GET","url":"http://app.example.test/search?q=union+select","headers":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}]}}}`,
+		},
+	}
+
+	for _, tc := range readOnlyCases {
+		t.Run("readonly_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewStatefulTargetGuard()
+			// Another intent (101) holds an active mutation lease on the target host,
+			// and no pre-mutation baseline exists for this task.
+			if ok, _ := g.AcquireMutationLease("task-waf-ro", "app.example.test", 101); !ok {
+				t.Fatal("failed to seed active mutation lease")
+			}
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-waf-ro", 202)
+			in := json.RawMessage(tc.payload)
+
+			hosts, mutating := ClassifyHTTPAction("RawHTTP", in, "", "")
+			if mutating || len(hosts) != 1 || hosts[0] != "app.example.test" {
+				t.Fatalf("ClassifyHTTPAction = hosts=%v mutating=%v, want [app.example.test] false", hosts, mutating)
+			}
+			if err := CheckStatefulTool(ctx, "RawHTTP", in, "", ""); err != nil {
+				t.Fatalf("read-only waf_differential rejected under active lease and no baseline: %v", err)
+			}
+			leases := g.LeaseStatuses("task-waf-ro", "app.example.test")
+			if len(leases) != 1 || leases[0].HolderIntentID != 101 {
+				t.Fatalf("read-only waf_differential altered host lease: %+v", leases)
+			}
+			RecordStatefulReadOnly(ctx, "RawHTTP", in, "", "")
+			if !g.HasBaseline("task-waf-ro", "app.example.test") {
+				t.Fatal("read-only waf_differential did not record baseline")
+			}
+		})
+	}
+
+	// Mutating, body-bearing, raw_wire, framed, obfuscated-header, or
+	// method-override waf_differential probes must still require both a
+	// pre-mutation baseline and the host mutation lease.
+	mutatingCases := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "post_blocked_probe",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/search"},"blocked_probe":{"method":"POST","url":"http://app.example.test/search","body":"q=1"}}}`,
+		},
+		{
+			name:    "post_blocked_probe_no_body",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/search"},"blocked_probe":{"method":"POST","url":"http://app.example.test/search"}}}`,
+		},
+		{
+			name:    "post_benign_baseline",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"POST","url":"http://app.example.test/search"},"blocked_probe":{"method":"GET","url":"http://app.example.test/search"}}}`,
+		},
+		{
+			name:    "put_blocked_probe",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/item"},"blocked_probe":{"method":"PUT","url":"http://app.example.test/item"}}}`,
+		},
+		{
+			name:    "get_with_body",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/search"},"blocked_probe":{"method":"GET","url":"http://app.example.test/search","body":"q=union"}}}`,
+		},
+		{
+			name:    "benign_get_with_body",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/search","body":"q=ok"},"blocked_probe":{"method":"GET","url":"http://app.example.test/search"}}}`,
+		},
+		{
+			name:    "get_with_transfer_encoding",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/"},"blocked_probe":{"method":"GET","url":"http://app.example.test/admin","headers":[{"name":"Transfer-Encoding","value":"chunked"}]}}}`,
+		},
+		{
+			name:    "get_with_content_length_zero",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/"},"blocked_probe":{"method":"GET","url":"http://app.example.test/admin","headers":[{"name":"Content-Length","value":"0"}]}}}`,
+		},
+		{
+			name:    "benign_get_with_content_length_zero",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/","headers":[{"name":"Content-Length","value":"0"}]},"blocked_probe":{"method":"GET","url":"http://app.example.test/admin"}}}`,
+		},
+		{
+			name:    "get_with_raw_wire",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/"},"blocked_probe":{"url":"http://app.example.test/admin","raw_wire":"GET /admin HTTP/1.1\r\nHost: app.example.test\r\n\r\n"}}}`,
+		},
+		{
+			name:    "get_with_obfuscated_header_name",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/"},"blocked_probe":{"method":"GET","url":"http://app.example.test/admin","headers":[{"name":"X-Test ","value":"1"}]}}}`,
+		},
+		{
+			name:    "get_with_method_override_delete",
+			payload: `{"waf_differential":{"benign_baseline":{"method":"GET","url":"http://app.example.test/"},"blocked_probe":{"method":"GET","url":"http://app.example.test/admin","headers":[{"name":"X-HTTP-Method-Override","value":"DELETE"}]}}}`,
+		},
+	}
+
+	for _, tc := range mutatingCases {
+		t.Run("mutating_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := json.RawMessage(tc.payload)
+			hosts, mutating := ClassifyHTTPAction("RawHTTP", in, "", "")
+			if !mutating || len(hosts) != 1 || hosts[0] != "app.example.test" {
+				t.Fatalf("ClassifyHTTPAction = hosts=%v mutating=%v, want [app.example.test] true", hosts, mutating)
+			}
+
+			// Without baseline, must fail with pre-mutation baseline required.
+			gNoBase := NewStatefulTargetGuard()
+			ctxNoBase := WithStatefulActor(WithStatefulGuard(context.Background(), gNoBase), "task-waf-mut", 202)
+			if err := CheckStatefulTool(ctxNoBase, "RawHTTP", in, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host app.example.test") {
+				t.Fatalf("without baseline = %v, want pre-mutation baseline required", err)
+			}
+			RecordStatefulReadOnly(ctxNoBase, "RawHTTP", in, "", "")
+			if gNoBase.HasBaseline("task-waf-mut", "app.example.test") {
+				t.Fatal("mutating waf_differential recorded a baseline")
+			}
+
+			// With baseline recorded but another intent holding the lease, must fail with lease conflict.
+			gLeased := NewStatefulTargetGuard()
+			gLeased.RecordBaseline("task-waf-mut", "app.example.test")
+			if ok, _ := gLeased.AcquireMutationLease("task-waf-mut", "app.example.test", 101); !ok {
+				t.Fatal("failed to seed active mutation lease")
+			}
+			ctxLeased := WithStatefulActor(WithStatefulGuard(context.Background(), gLeased), "task-waf-mut", 202)
+			err := CheckStatefulTool(ctxLeased, "RawHTTP", in, "", "")
+			var conflict *LeaseConflictError
+			if !errors.As(err, &conflict) || conflict.HolderIntentID != 101 {
+				t.Fatalf("with active lease = %v, want LeaseConflictError held by 101", err)
+			}
+		})
+	}
+}
+
 // A successful sqlmap direct database connection is not HTTP GET evidence:
 // it must not record the baseline that a later HTTP mutation checks, while a
 // real HTTP read in the same compound command still does.
@@ -2563,5 +2719,48 @@ func TestStatefulGuardEvalMixedOuterAndBodyVarUseKeepsHost(t *testing.T) {
 	if err := CheckStatefulTool(ctx, "Bash", raw, "", ""); err == nil ||
 		!strings.Contains(err.Error(), "10.250.3.41") {
 		t.Fatalf("expected pre-mutation baseline block for 10.250.3.41 on %q, got %v", cmd, err)
+	}
+}
+
+// A variable that is only printed, or sent in a header or a body, names no host
+// that the command changes. The same value in a URL, or on its way to another
+// program, still needs a baseline.
+func TestStatefulGuardIgnoresPrintedAndSentVariables(t *testing.T) {
+	t.Setenv(StatefulGuardEnv, "on")
+	const post = ` -X POST http://10.250.3.13:41300/login`
+	for _, c := range []struct {
+		cmd  string
+		want string // the host whose baseline is missing; empty when the call passes
+	}{
+		{`for h in "10.250.3.13:41300" "localhost:41300" "localhost" "127.0.0.1:41300"; do echo "=== Host: $h"; curl -s -m 10 -H "Host: $h" -o /tmp/r1` + post + `; done`, ""},
+		{`H=localhost:41300; echo "=== Host: $H"; curl -s -m 10 -H "Host: $H"` + post, ""},
+		{`for h in localhost:41300 http://localhost; do printf '%s\n' "$h"; curl -s --header "Host: $h" --data-urlencode "next=$h" -F "u=$h"` + post + `; done`, ""},
+
+		{`for h in localhost:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; curl -s -X POST "http://$h/login"; done`, "localhost"},
+		{`for h in http://localhost:41300; do echo "$h" | xargs curl -X POST; curl -s -H "Host: $h"` + post + `; done`, "localhost"},
+		{`for h in http://localhost:41300; do echo "url=$h" > c; curl -s -H "Host: $h" -K c` + post + `; done`, "localhost"},
+		{`for h in http://localhost:41300; do u=$(echo "$h"); curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "localhost"},
+		{`for h in http://localhost:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; done | xargs curl -X POST`, "localhost"},
+		{`for h in http://localhost:41300; do echo "$h"; curl -s -x "$h" -H "Host: $h"` + post + `; done`, "localhost"},
+		{`echo() { curl -X POST "$1"; }; for h in http://localhost:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; done`, "localhost"},
+		{`for h in http://localhost:41300; do printf -v u %s "$h"; curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "localhost"},
+		{`o=-vu; for h in http://localhost:41300; do printf "$o" %s "$h"; curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "localhost"},
+		{`command exec > c; for h in http://localhost:41300; do echo "url=$h"; done; curl -s -K c` + post, "localhost"},
+		{`export H=http://localhost:41300; echo "$H"; ./post.sh; curl -s` + post, "localhost"},
+		{`curl -s --request-target http://localhost/login` + post, "localhost"},
+		{`curl -s --resolve internal:80:10.250.3.13 -X POST http://internal/login`, "internal"},
+	} {
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		read, _ := json.Marshal(map[string]string{"command": "curl -s http://10.250.3.13:41300/login"})
+		RecordStatefulReadOnly(ctx, "Bash", read, "", "")
+		input, _ := json.Marshal(map[string]string{"command": c.cmd})
+		err := CheckStatefulTool(ctx, "Bash", input, "", "")
+		if c.want == "" && err != nil {
+			t.Errorf("%s: %v, want it to pass", c.cmd, err)
+		}
+		if c.want != "" && (err == nil || !strings.Contains(err.Error(), "baseline required for host "+c.want)) {
+			t.Errorf("%s: %v, want the missing baseline of %s", c.cmd, err, c.want)
+		}
 	}
 }

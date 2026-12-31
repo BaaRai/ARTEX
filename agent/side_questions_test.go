@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
@@ -123,5 +124,27 @@ func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) 
 				t.Fatal("side request replaced main checkpoint")
 			}
 		})
+	}
+}
+
+func TestSideCaptureUsesContextConvIDWithRandomSessionKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const sessionKey = "conv-0123456789abcdef0123456789abcdef"
+	p := &sessionProbe{}
+	bound := sidequestion.Bind(p, sidequestion.Model{Model: "fixture", Streaming: true})
+	store := transcript.NewStore(filepath.Join(dir, "transcripts"))
+	chat := NewChatAgent(bound, "fixture", dir, store, 100000)
+	var snapshots []sidequestion.Snapshot
+	ctx := intercept.WithConvID(t.Context(), 4242)
+	ctx = sidequestion.WithPublisher(ctx, func(s sidequestion.Snapshot) { snapshots = append(snapshots, s) })
+	if _, err := chat.Chat(ctx, "assistant", sessionKey, "hello", 1, time.Minute, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) == 0 {
+		t.Fatal("expected side-question checkpoint for random session key")
+	}
+	if got := snapshots[len(snapshots)-1].Parent.ConversationID; got != 4242 {
+		t.Fatalf("Parent.ConversationID = %d, want 4242", got)
 	}
 }

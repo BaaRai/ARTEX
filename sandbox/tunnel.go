@@ -210,6 +210,9 @@ var errTunnel = errors.New("task tunnel")
 // TunnelFailed reports whether err, an error of DialPanelProxyPinned, says that the
 // listener of a tunnel failed. The answer of the egress proxy has it as text only.
 func TunnelFailed(err error) bool {
+	if err == nil {
+		return false
+	}
 	return strings.Contains(err.Error(), errTunnel.Error()+": ")
 }
 
