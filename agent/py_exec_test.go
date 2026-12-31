@@ -1984,6 +1984,9 @@ func TestPyProcRunReportsSendFailedOnClosedPeer(t *testing.T) {
 // 4. socket.timeout during dial returns a structured timeout without kill(None),
 // 5. lock-wait timeout returns the structured startup error.
 func TestPyExecConnectRedialAndLockTimeout(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("py_exec startup lock test mocks Linux-only memfd_create/SO_PEERCRED")
+	}
 	t.Parallel()
 	py, err := exec.LookPath("python3")
 	if err != nil {
@@ -2221,8 +2224,9 @@ with tempfile.TemporaryDirectory() as td:
     assert not t1.is_alive() and not t2.is_alive(), "concurrent first-open hung"
     assert state["starts"] == 1, f"expected 1 start, got {state['starts']}"
     assert state["killed_pids"] == [], f"unexpected kills: {state['killed_pids']}"
-    assert results["a"][1].get("new") is True, f"a={results['a']}"
-    assert "new" not in results["b"][1], f"b={results['b']}"
+    assert results["a"][1] == {"new": True, "line": '{"exit": 0}', "cut": False}, f"a={results['a']}"
+    assert results["b"][1] == {"line": '{"exit": 0}', "cut": False}, f"b={results['b']}"
+    assert results["a"][2] == b"ok\n" and results["b"][2] == b"ok\n", f"a={results['a']} b={results['b']}"
     assert results["a"][0] is False and results["b"][0] is False
 
 # Case 2: Reset acquires the startup lock before dialing so it never kills a replaced session.
@@ -2252,7 +2256,9 @@ with tempfile.TemporaryDirectory() as td:
     assert state["dial_events"] and state["dial_events"][0][1] is True, f"first dial did not hold lock: {state['dial_events']}"
     assert state["killed_pids"] == [202], f"killed={state['killed_pids']} want [202]"
     assert state["starts"] == 1, f"starts={state['starts']}"
-    assert out["r"][1].get("new") is True, f"r={out['r']}"
+    assert out["r"][1] == {"new": True, "line": '{"exit": 0}', "cut": False}, f"r={out['r']}"
+    assert out["r"][2] == b"ok\n", f"r={out['r']}"
+    assert out["r"][0] is False, f"r={out['r']}"
 
 # Case 3: Non-reset waiter re-dials and reuses a socket created while waiting on the lock.
 with tempfile.TemporaryDirectory() as td:
@@ -2278,7 +2284,9 @@ with tempfile.TemporaryDirectory() as td:
     assert state["starts"] == 0, f"starts={state['starts']}"
     assert state["killed_pids"] == [], f"killed={state['killed_pids']}"
     assert state["unlinks"] == [], f"unlinks={state['unlinks']}"
-    assert "new" not in out["b"][1], f"b={out['b']}"
+    assert out["b"][1] == {"line": '{"exit": 0}', "cut": False}, f"b={out['b']}"
+    assert out["b"][2] == b"ok\n", f"b={out['b']}"
+    assert out["b"][0] is False, f"b={out['b']}"
 
 # Case 4: socket.timeout during dial returns a structured timeout without calling kill(None).
 with tempfile.TemporaryDirectory() as td:
