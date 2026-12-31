@@ -1561,6 +1561,19 @@ func (m *matchState) argvAllowPrefix() ([]string, bool) {
 // possibleArgvDecision; a later rule that matches still decides when it
 // denies, since a deny is stricter than that ask.
 func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
+	return i.match(toolName, input, nil)
+}
+
+// MatchRedacting is Match for a call whose input carries values that must not
+// be quoted back, such as a stored secret restored before matching: rule
+// matching still runs on the full input, but a deny refusal masks redact
+// values (and any substantial fragment of one) in the matched text it names,
+// so the refusal can be recorded and shown without the secret.
+func (i *Interceptor) MatchRedacting(toolName string, input []byte, redact []string) (Decision, bool) {
+	return i.match(toolName, input, redact)
+}
+
+func (i *Interceptor) match(toolName string, input []byte, redact []string) (Decision, bool) {
 	rules, err := i.rules()
 	if err != nil {
 		return storeUnreadableDecision(), true
@@ -1586,7 +1599,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 			// records, and both stay exactly as configured.
 			if r.Action == "deny" {
 				if matched, _ := ruleMatchText(r, &ms); matched != "" {
-					d.Message = appendMatchedText(d.Message, matched)
+					d.Message = appendMatchedText(d.Message, matched, redact)
 				}
 			}
 			if r.Action == "ask" {
@@ -1711,10 +1724,21 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	return dec, ok
 }
 
+// MatchBuiltinRedacting is MatchBuiltin with the matched-text redaction of
+// MatchRedacting.
+func (i *Interceptor) MatchBuiltinRedacting(toolName string, input []byte, redact []string) (Decision, bool) {
+	dec, _, _, ok := i.matchBuiltinCall(toolName, input, redact)
+	return dec, ok
+}
+
 // MatchBuiltinCall is MatchBuiltin returning the matched tool name and input
 // (the inner tool when an ExecuteExtraTool call matched on its unwrapped call)
 // so callers can log the concrete denied call.
 func (i *Interceptor) MatchBuiltinCall(toolName string, input []byte) (Decision, string, []byte, bool) {
+	return i.matchBuiltinCall(toolName, input, nil)
+}
+
+func (i *Interceptor) matchBuiltinCall(toolName string, input []byte, redact []string) (Decision, string, []byte, bool) {
 	i.mu.RLock()
 	loaded := i.cached != nil
 	i.mu.RUnlock()
@@ -1732,19 +1756,19 @@ func (i *Interceptor) MatchBuiltinCall(toolName string, input []byte) (Decision,
 		return storeUnreadableDecision(), toolName, input, true
 	}
 	if innerEnabled {
-		if dec, ok := matchBuiltinRules(rules, innerTool, innerInput); ok {
+		if dec, ok := matchBuiltinRules(rules, innerTool, innerInput, redact); ok {
 			return dec, innerTool, innerInput, true
 		}
 	}
 	if outerEnabled {
-		if dec, ok := matchBuiltinRules(rules, toolName, input); ok {
+		if dec, ok := matchBuiltinRules(rules, toolName, input, redact); ok {
 			return dec, toolName, input, true
 		}
 	}
 	return Decision{}, "", nil, false
 }
 
-func matchBuiltinRules(rules []compiledRule, toolName string, input []byte) (Decision, bool) {
+func matchBuiltinRules(rules []compiledRule, toolName string, input []byte, redact []string) (Decision, bool) {
 	ms := matchState{toolName: toolName, input: input}
 	for idx := range rules {
 		r := rules[idx]
@@ -1756,7 +1780,7 @@ func matchBuiltinRules(rules []compiledRule, toolName string, input []byte) (Dec
 			continue
 		}
 		d := persistenceDecision(r)
-		d.Message = appendMatchedText(d.Message, matched)
+		d.Message = appendMatchedText(d.Message, matched, redact)
 		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
 		return d, true
 	}
@@ -1913,8 +1937,11 @@ func textRuleMatch(r compiledRule, subject, lower string, lowerOK bool) (string,
 
 // appendMatchedText names the matched text in a refusal, bounded so a long
 // match cannot flood the message. The text is the worker's own submitted
-// input, quoted so control characters cannot forge extra lines.
-func appendMatchedText(message, matched string) string {
+// input, quoted so control characters cannot forge extra lines. Values in
+// redact are masked first (see maskMatchedText): they were restored into the
+// input for matching and must not ride back out in the refusal, which is
+// recorded as the audit reason and shown as the block output.
+func appendMatchedText(message, matched string, redact []string) string {
 	if matched == "" {
 		return message
 	}
@@ -1922,7 +1949,57 @@ func appendMatchedText(message, matched string) string {
 	if runes := []rune(matched); len(runes) > maxMatched {
 		matched = string(runes[:maxMatched]) + "..."
 	}
+	matched = maskMatchedText(matched, redact)
 	return message + " (matched " + strconv.Quote(matched) + ")"
+}
+
+// maskedMatchedText is the placeholder a redacted value becomes in a refusal,
+// the same marker the audit copy of the input carries.
+const maskedMatchedText = "__masked__"
+
+// maskMatchedText replaces every redact value in matched with the placeholder.
+// A match that is only a fragment of a redact value (a rule matching part of a
+// stored secret, or a match crossing its boundary) has no whole value to
+// replace, so when matched still shares a substantial fragment with a redact
+// value the whole matched text is masked instead of quoting the fragment.
+func maskMatchedText(matched string, redact []string) string {
+	for _, secret := range redact {
+		if secret != "" {
+			matched = strings.ReplaceAll(matched, secret, maskedMatchedText)
+		}
+	}
+	for _, secret := range redact {
+		if sharesSecretFragment(matched, secret) {
+			return maskedMatchedText
+		}
+	}
+	return matched
+}
+
+// sharesSecretFragment reports whether matched and secret share a fragment long
+// enough to be worth hiding: 8 runes, or half the secret for a shorter one,
+// down to 4. A shorter secret is already replaced whole above, and a fragment
+// under 4 runes of it says nothing.
+func sharesSecretFragment(matched, secret string) bool {
+	secretRunes := []rune(secret)
+	if len(secretRunes) < 4 {
+		return false
+	}
+	gram := min(8, max(4, len(secretRunes)/2))
+	matchedRunes := []rune(matched)
+	if len(matchedRunes) < gram {
+		return len(matchedRunes) >= 4 && strings.Contains(secret, matched)
+	}
+	grams := make(map[string]bool, len(secretRunes))
+	for i := 0; i+gram <= len(secretRunes); i++ {
+		grams[string(secretRunes[i:i+gram])] = true
+	}
+	for i := 0; i+gram <= len(matchedRunes); i++ {
+		if grams[string(matchedRunes[i:i+gram])] {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultMessage(action, name string) string {
