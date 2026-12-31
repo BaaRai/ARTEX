@@ -1178,6 +1178,8 @@ def resolve_target(step, base_url):
 def remap_expected_location(exp_loc, orig_origin, override_origin):
     if not exp_loc or not override_origin or not orig_origin:
         return exp_loc
+    if orig_origin.lower() == override_origin.lower():
+        return exp_loc
     # The prefix is spelled as the server sent it, such as HTTPS://App.example/cb
     n = len(orig_origin)
     if exp_loc[:n].lower() == orig_origin.lower() and exp_loc[n:n + 1] in ("", "/", "?", "#"):

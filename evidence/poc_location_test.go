@@ -14,12 +14,12 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-func locationBundle(t *testing.T, loc string) *PoCBundle {
+func locationBundle(t *testing.T, origin, loc string) *PoCBundle {
 	t.Helper()
 	dir := t.TempDir()
 	f := &db.DBFinding{ID: 1, Name: "Open redirect", VulnClass: "open_redirect", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{
-		makePoCBinding(t, dir, 1, 1, "proof", "GET", "https://app.example/authorize?next=x",
-			"GET /authorize?next=x HTTP/1.1\r\nHost: app.example\r\n\r\n",
+		makePoCBinding(t, dir, 1, 1, "proof", "GET", origin+"/authorize?next=x",
+			"GET /authorize?next=x HTTP/1.1\r\nHost: "+strings.SplitN(origin, "//", 2)[1]+"\r\n\r\n",
 			"HTTP/1.1 302 Found\r\nLocation: "+loc+"\r\n\r\n", 302, "", nil, nil),
 	}}
 	b, err := BuildPoCBundle(f, New(nil, nil, dir), time.Now())
@@ -56,7 +56,7 @@ func TestPoCLocationWithTokenVerdict(t *testing.T) {
 		{"https://evil.example/@user?token=4f9a1c", "https://evil.example/@user"},
 	} {
 		t.Run(tc.loc, func(t *testing.T) {
-			b := locationBundle(t, tc.loc)
+			b := locationBundle(t, "https://app.example", tc.loc)
 			step := b.Steps[0]
 			if step.Expected.LocationPrefix != tc.prefix {
 				t.Errorf("prefix = %q, want %q", step.Expected.LocationPrefix, tc.prefix)
@@ -91,15 +91,18 @@ func TestReproPythonComparesLocationAsSent(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer ts.Close()
-	for _, tc := range []struct{ recorded, unchanged string }{
-		{"https://evil.example/café?token=4f9a1c", "https://evil.example/café?token=4f9a1c"},
+	upper := strings.Replace(ts.URL, "http:", "HTTP:", 1)
+	for _, tc := range []struct{ origin, recorded, unchanged string }{
+		{"https://app.example", "https://evil.example/café?token=4f9a1c", "https://evil.example/café?token=4f9a1c"},
 		// A redirect to the target itself follows --base-url.
-		{"HTTPS://App.example/cb?token=4f9a1c", ts.URL + "/cb?token=4f9a1c"},
-		{"https://app.example?next=home", ts.URL + "?next=home"},
-		{"https://app.example#home", ts.URL + "#home"},
+		{"https://app.example", "HTTPS://App.example/cb?token=4f9a1c", ts.URL + "/cb?token=4f9a1c"},
+		{"https://app.example", "https://app.example?next=home", ts.URL + "?next=home"},
+		{"https://app.example", "https://app.example#home", ts.URL + "#home"},
+		// With the original origin as --base-url nothing is replaced.
+		{ts.URL, upper + "/cb?token=4f9a1c", upper + "/cb?token=4f9a1c"},
 	} {
 		script := filepath.Join(t.TempDir(), "repro.py")
-		if err := os.WriteFile(script, []byte(RenderReproPython(locationBundle(t, tc.recorded))), 0o700); err != nil {
+		if err := os.WriteFile(script, []byte(RenderReproPython(locationBundle(t, tc.origin, tc.recorded))), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		for loc, want := range map[string]int{tc.unchanged: 0, "/login": 1} {
