@@ -1360,7 +1360,7 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 	// in Bash, true&reboot and true|reboot still match via the decoded AST view
 	// where every simple command is separated by "; ".
 	jsonNewline := `(?:^|[^\\])(?:\\\\)*\\[nr]`
-	execCall := `\b(?:system|popen|shell_exec|passthru|execSync|execFile|execFileSync|spawn|spawnSync|os\.exec[lv]p?e?|subprocess\.(?:run|call|check_call|check_output|Popen))\s*\(\s*(?:\[\s*)?(?:\\?["'])`
+	execCall := `\b(?:system|popen|shell_exec|passthru|execSync|execFile|execFileSync|spawn|spawnSync|os\.exec[lv]p?e?|subprocess\.(?:run|call|check_call|check_output|Popen))\s*\(\s*(?:\[\s*)?(?:[bBfFrRuU]{1,2})?(?:\\?["'])`
 	cmdPos := `(?:^|(?i:"(?:command|text|paste)")\s*:\s*"|;|&&|\\u0026\\u0026|\|\||\|(?:&|\\u0026)|(?:[|&]|\\u0026)` + sp + `|\r?\n|` + jsonNewline + `|\$\(|\(|` + "`" + `|\{` + sp + `|\b(?:then|do|else|elif)` + sp + `|` + execCall + `)`
 	optQuote := `(?:` + sp + `(?:\\?["'])?|(?:\\?["']))` + ws + `*`
 	wrappers := []string{
@@ -1368,25 +1368,25 @@ func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
 		dir + `(?:sudo|doas)` + opts(valued(`-[a-zA-Z]*[ugCDhprtTUR]`), valued(`--(?:user|group|chdir|host|prompt|role|type|other-user|chroot|close-from)`), dash, assign) + sp,
 		dir + `env` + opts(valued(`-[a-zA-Z]*[uC]`), valued(`--(?:unset|chdir)`), dash, assign) + sp,
 		dir + `exec` + opts(valued(`-a`), dash) + sp,
-		`command` + opts(`-p`) + sp,
+		`command` + opts(`-p`, `--`) + sp,
 		`eval` + opts(`--`) + optQuote,
 		dir + `xargs` + opts(valued(`-[a-zA-Z]*[aAdEILnPs]`), valued(`--(?:arg-file|delimiter|eof|replace|max-lines|max-args|max-procs|max-chars)`), dash) + sp,
-		dir + `time` + opts(dash) + sp,
+		dir + `time` + opts(valued(`-[a-zA-Z]*[fo]`), valued(`--(?:format|output)`), dash) + sp,
 		dir + `watch` + opts(valued(`-n`), valued(`--interval`), dash) + optQuote,
 		dir + `ionice` + opts(valued(`-[cn]`), dash) + sp,
 		dir + `(?:setsid|nohup)` + opts(dash) + sp,
 		dir + `busybox` + sp,
 		dir + `stdbuf` + opts(valued(`-[ioe]`), dash) + sp,
 		dir + `nice` + opts(valued(`-n`), dash) + sp,
-		dir + `timeout` + opts(valued(`-[ks]`), dash) + sp + `\d[\d.]*[smhd]?` + sp,
+		dir + `timeout` + opts(valued(`-[ks]`), valued(`--(?:signal|kill-after)`), dash) + sp + `\d[\d.]*[smhd]?` + sp,
 		dir + `systemctl` + opts(valued(`-H`), valued(`--host`), dash) + sp,
 		dir + `chroot` + opts(valued(`--(?:userspec|groups)`), dash) + sp + argWord + sp,
 		dir + `nsenter` + opts(valued(`-[a-zA-Z]*[tmuinUpCrwWSG]`), valued(`--(?:target|mount|uts|ipc|net|pid|cgroup|user|root|wd|setuid|setgid)`), dash) + sp,
 		dir + `unshare` + opts(valued(`-[a-zA-Z]*[SR]`), valued(`--(?:setgroups|root|wd|map-user|map-group)`), dash) + sp,
 		dir + `flock` + opts(valued(`-[wE]`), valued(`--(?:wait|conflict-exit-code)`), dash) + sp + argWord + sp,
-		dir + `ssh` + opts(valued(`-[a-zA-Z]*[bcDEeFIiJLlmOopQRSWw]`), dash) + sp + argWord + optQuote,
+		dir + `ssh` + opts(valued(`-[a-zA-Z]*[bcDEeFIiJLlmOopQRSWw]`), dash) + sp + argWord + opts(valued(`-[a-zA-Z]*[bcDEeFIiJLlmOopQRSWw]`), dash) + optQuote,
 		dir + `(?:docker|podman|nerdctl)` + opts(valued(`-H`), valued(`--(?:host|context)`), dash) + sp + `(?:exec|run)` + opts(valued(`-[a-zA-Z]*[euwpv]`), valued(`--(?:env|env-file|user|workdir|entrypoint|name|network|volume)`), dash) + sp + argWord + sp,
-		dir + `kubectl` + opts(valued(`-[nc]`), valued(`--(?:namespace|context|kubeconfig)`), dash) + sp + `exec` + opts(valued(`-[nc]`), valued(`--(?:namespace|container)`), dash) + sp + argWord + opts(`--`) + sp,
+		dir + `kubectl` + opts(valued(`-[nc]`), valued(`--(?:namespace|context|kubeconfig)`), dash) + sp + `exec` + opts(valued(`-[nc]`), valued(`--(?:namespace|container)`), dash) + sp + argWord + opts(valued(`-[nc]`), valued(`--(?:namespace|container)`), dash) + sp,
 		dir + `(?:su|runuser)` + opts(valued(`-[a-zA-Z]*[ugs]`), valued(`--(?:user|group|shell)`), dash) + `(?:` + sp + `-)?(?:` + sp + argWord + `)?` + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
 		dir + `(?:sh|bash|dash|ash|zsh|ksh)` + opts(valued(`[-+][a-zA-Z]*[oO]`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
 	}

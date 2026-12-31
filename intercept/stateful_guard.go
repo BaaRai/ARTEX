@@ -4807,20 +4807,32 @@ func wordIsSingleShellArg(w callWord) bool {
 		case *syntax.SglQuoted:
 			// Single quotes prevent splitting, globbing, and expansion.
 		case *syntax.DblQuoted:
-			for _, qp := range p.Parts {
-				param, ok := qp.(*syntax.ParamExp)
+			multi := false
+			syntax.Walk(p, func(n syntax.Node) bool {
+				if multi {
+					return false
+				}
+				// Command substitutions run in their own subshell and produce one
+				// quoted argument string in the outer word, so do not descend into
+				// their internal parameter expansions (syntax.Walk of the outer
+				// file still inspects them as statements).
+				if _, isCmd := n.(*syntax.CmdSubst); isCmd {
+					return false
+				}
+				param, ok := n.(*syntax.ParamExp)
 				if !ok {
-					continue
+					return true
 				}
-				if param.Param != nil && param.Param.Value == "@" {
+				if (param.Param != nil && param.Param.Value == "@") ||
+					param.Names == syntax.NamesPrefixWords ||
+					(param.Index != nil && arithmIsAtSubscript(param.Index)) {
+					multi = true
 					return false
 				}
-				if param.Names == syntax.NamesPrefixWords {
-					return false
-				}
-				if param.Index != nil && arithmIsAtSubscript(param.Index) {
-					return false
-				}
+				return true
+			})
+			if multi {
+				return false
 			}
 		default:
 			// Unquoted parameter expansion, command/process substitution,
@@ -5054,9 +5066,9 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 				}
 				continue
 			}
-			if tok == "" {
-				// No fixed non-dash prefix: runtime value could be an option
-				// such as -d, -o, or -K.
+			if tok == "" || strings.HasPrefix(tok, "-") {
+				// No fixed non-dash prefix (empty or bare "-" before an expansion
+				// like "-$OPT"): runtime value could be an option such as -d, -o, or -K.
 				sawAmbiguousOptWord = true
 				sawNonBodyStdin = true
 			}

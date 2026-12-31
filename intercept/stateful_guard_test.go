@@ -2280,6 +2280,18 @@ func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
 			mutating: false,
 		},
 		{
+			// Nested multi-word array expansion inside ${VAR:-"${ARR[@]}"} fails closed.
+			cmd:      `ARR=(x http://10.250.3.41/); BODY=; curl -d "${BODY:-"${ARR[@]}"}" http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Bare "-" prefix before expansion ("-$OPT") could become -d at runtime.
+			cmd:      `OPT=d; curl -X POST "-$OPT" -H http://10.250.3.41/ http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
 			// Unknown expanded word without a fixed non-dash prefix before a stripped
 			// option fails closed (OPT=-d shifts -H into body data).
 			cmd:      `OPT=-d; curl -X POST "$OPT" -H http://10.250.3.41/ http://10.250.3.40/`,
@@ -2431,6 +2443,12 @@ func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
 			`chroot /mnt reboot`,
 			`su root -c 'reboot'`,
 			`python3 -c "import os; os.system('reboot')"`,
+			`python3 -c 'import os; os.system(r"reboot")'`,
+			`timeout --signal TERM 10 reboot`,
+			`/usr/bin/time -o /tmp/power-command-time reboot`,
+			`command -- reboot`,
+			`ssh root@host -p 22 reboot`,
+			`kubectl exec pod -c app -- reboot`,
 		}
 		for _, cmd := range mustDeny {
 			raw, _ := json.Marshal(map[string]string{"command": cmd})
