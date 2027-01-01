@@ -360,3 +360,26 @@ test("a filter refresh replaces the list and extends one page at a time", () => 
   const other = sessionsTabReducer(refreshed, { type: "intentFilterChanged", state: "open" });
   assert.equal(sessionsTabReducer(other, load(1, [1], false)).workers.filter.items, null);
 });
+
+test("a filter refresh that drops the selected worker keeps its row", () => {
+  const load = (ids) => ({
+    type: "filteredIntentsLoaded",
+    state: "paused",
+    pages: 1,
+    items: ids.map((id) => row(id, "paused")),
+    hasMore: true,
+  });
+  const s = reduce([
+    { type: "intentFilterChanged", state: "paused" },
+    load([3, 2]),
+    { type: "sessionSelected", id: "2" },
+    load([4, 3]),
+  ]);
+  assert.deepEqual(
+    s.workers.filter.items.map((n) => n.id),
+    ["4", "3"],
+  );
+  assert.equal(s.workers.pinnedIntent.id, "2");
+  // Later refreshes do not lose it again.
+  assert.equal(sessionsTabReducer(s, load([5, 4])).workers.pinnedIntent.id, "2");
+});

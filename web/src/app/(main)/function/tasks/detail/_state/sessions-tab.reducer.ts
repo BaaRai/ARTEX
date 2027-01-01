@@ -103,7 +103,7 @@ export type WorkersState = {
   /** Whole-task intent totals per state; null until known. */
   stateCounts: Record<string, number> | null;
   filter: IntentFilter | null;
-  /** The selected worker, kept when the filter that loaded it is left. */
+  /** The selected worker, kept when the filtered list that loaded it no longer holds it. */
   pinnedIntent: TaskNode | null;
   assets: IntentAsset[];
   /** Names of the folders in the task's workspace folder (main, i<intent id>, …). */
@@ -528,11 +528,14 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       return setSlice(state, "workers", { ...state.workers, filter: { ...filter, pages: filter.pages + 1 } });
     }
     case "filteredIntentsLoaded": {
-      const { filter } = state.workers;
+      const { filter, pinnedIntent } = state.workers;
       // A late response for a filter that is no longer selected.
       if (filter?.state !== action.state) return state;
+      // The selected worker may have left the status or moved past the shown pages.
+      const selected = filter.items?.find((row) => row.id === state.nav.selectedSessionId);
       return setSlice(state, "workers", {
         ...state.workers,
+        pinnedIntent: selected ?? pinnedIntent,
         filter: { ...filter, items: action.items, hasMore: action.hasMore, loadedPages: action.pages },
       });
     }

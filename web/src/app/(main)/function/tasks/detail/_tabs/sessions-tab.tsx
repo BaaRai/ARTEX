@@ -1156,6 +1156,33 @@ export function SessionsTab({
     for (const n of intents) byId.set(n.id, n); // fresh poll wins over older snapshot
     return [...byId.values()].sort((a, b) => Number(b.id) - Number(a.id));
   }, [intents, olderIntents, intentFilter?.items, pinnedIntent]);
+
+  // The selected worker may be in none of the polled lists once its filter moved on.
+  // Refresh its row alone, so its status and controls stay current.
+  const pinnedId =
+    pinnedIntent?.id === selectedSessionId &&
+    ![intents, olderIntents, intentFilter?.items ?? []].some((rows) => rows.some((n) => n.id === selectedSessionId))
+      ? selectedSessionId
+      : null;
+  React.useEffect(() => {
+    if (!pinnedId) return;
+    let active = true;
+    const load = () =>
+      api
+        .intentsPage(taskId, Number(pinnedId) + 1, 1) // the newest row below id + 1 is the row itself
+        .then(({ items: [row] }) => {
+          if (active && row?.id === pinnedId) dispatch({ type: "workersChanged", patch: { pinnedIntent: row } });
+        })
+        .catch(() => {
+          // Polling is best-effort; the next interval retries automatically.
+        });
+    void load();
+    const stopPolling = setVisibleInterval(load, 5000);
+    return () => {
+      active = false;
+      stopPolling();
+    };
+  }, [taskId, pinnedId]);
   const intentAssetsByID = React.useMemo(() => {
     const grouped = new Map<string, IntentAsset[]>();
     for (const asset of intentAssets) {
