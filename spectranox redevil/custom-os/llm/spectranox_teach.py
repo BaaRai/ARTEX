@@ -684,7 +684,7 @@ TEACH: dict[str, dict[str, Any]] = {
     },
     "httpx": {
         "category": "web_security",
-        "aliases": ["probe http", "check live websites", "http probe"],
+        "aliases": ["httpx-toolkit", "probe http", "check live websites", "http probe"],
         "concept": "httpx takes a list of hosts and quickly checks which are live web servers, then reports "
                    "each one's status code, page title, and the technology it runs.",
         "when": "Use it to turn a big list of subdomains into the handful that are actually live websites "
@@ -2665,6 +2665,96 @@ TEACH: dict[str, dict[str, Any]] = {
         "safety": "Reads files and images you point it at; safe. Great for understanding and auditing what "
                   "is inside software.",
         "see_also": ["trufflehog", "gitleaks"],
+    },
+    "fping": {
+        "category": "network_discovery",
+        "aliases": ["fping", "ping sweep", "which hosts are up", "find live hosts"],
+        "concept": "fping is a faster ping that can check many addresses at once. Point it at a whole "
+                   "network range and it quickly tells you which addresses answer — the live hosts worth "
+                   "scanning further.",
+        "when": "Use it at the very start on a local network to find which machines are switched on, before "
+                "a detailed Nmap scan.",
+        "options": [
+            ("-a", "show only the addresses that are alive"),
+            ("-g", "treat the input as a range to generate, e.g. -g 192.168.1.0/24"),
+            ("-q", "quiet: skip the per-host error lines"),
+        ],
+        "examples": [
+            ("Find the live hosts on a network",
+             "fping -a -g 192.168.1.0/24 2>/dev/null",
+             "Pings every address in that range and prints just the ones that answer — your list of live "
+             "machines. Change the range to match your own network."),
+        ],
+        "safety": "A ping sweep is light but visible. Sweep only networks you own or are authorized to test.",
+        "see_also": ["nmap", "arp-scan", "netdiscover"],
+    },
+    "pdfid": {
+        "category": "forensics_stego",
+        "aliases": ["pdfid", "analyse pdf", "analyze pdf", "suspicious pdf", "pdf malware"],
+        "concept": "pdfid scans a PDF and counts the features that malicious PDFs abuse — embedded "
+                   "JavaScript, actions that run when the file opens, launch commands. A quick first triage "
+                   "of whether a PDF is worth worrying about.",
+        "when": "Use it to check a suspicious PDF (for example a phishing attachment) before opening it "
+                "normally.",
+        "options": [
+            ("(file)", "the PDF to inspect"),
+            ("-f", "force it to scan even if the file looks unusual"),
+        ],
+        "examples": [
+            ("Check a PDF for risky features",
+             "pdfid suspicious.pdf",
+             "Lists how many times risky elements appear — look for /JavaScript, /JS, /OpenAction or /Launch "
+             "above zero, which mean the PDF can run code when opened."),
+        ],
+        "safety": "pdfid only reads and counts — it never runs the PDF, so it is safe. Examine real "
+                  "suspicious files in an isolated machine.",
+        "see_also": ["exiftool", "binwalk", "strings"],
+    },
+    "maltego": {
+        "category": "osint",
+        "aliases": ["maltego", "link analysis", "osint graph", "relationship map"],
+        "concept": "Maltego is a visual OSINT tool: you drop in a starting point (a person, domain, email or "
+                   "company) and run 'transforms' that pull in related facts from public sources, drawing "
+                   "them as a graph of connections you can explore.",
+        "when": "Use it to map how things relate — a domain to its subdomains and emails, a person to their "
+                "accounts — in one picture.",
+        "options": [
+            ("(launch)", "run 'maltego' to open the window; sign in with a free account to begin"),
+            ("New Graph", "drop an entity (domain, email, person) onto the canvas"),
+            ("Run transforms", "right-click an entity and run transforms to expand its connections"),
+        ],
+        "examples": [
+            ("Open Maltego",
+             "maltego",
+             "Launches the Maltego window. Sign in (the free Community edition is enough to learn), start a "
+             "new graph, drop a domain on it, then right-click and run transforms to grow the map of what "
+             "is connected to it."),
+        ],
+        "safety": "Maltego gathers public information. Research only people and organisations you are "
+                  "authorized to, and handle what you find responsibly.",
+        "see_also": ["spiderfoot", "theharvester", "crtsh"],
+    },
+    "caido": {
+        "category": "web_proxy",
+        "aliases": ["caido", "modern web proxy", "burp alternative"],
+        "concept": "Caido is a modern intercepting web proxy — a newer, lighter alternative to Burp and ZAP. "
+                   "It sits between your browser and a site so you can read, replay and tamper with "
+                   "requests, through a clean interface.",
+        "when": "Use it for hands-on web testing if you prefer a modern, fast proxy to Burp or ZAP.",
+        "options": [
+            ("(launch)", "start 'caido' and open the address it shows"),
+            ("Intercept", "pause requests to read or edit them before they go"),
+            ("Replay", "resend a request with changes to see how the site responds"),
+        ],
+        "examples": [
+            ("Start Caido",
+             "caido",
+             "Starts Caido and prints the address to open in your browser. Point your browser's proxy at "
+             "Caido, then browse the site you are testing to see its requests appear."),
+        ],
+        "safety": "Caido only shows and edits traffic you generate. Test only sites you own or are "
+                  "authorized to. Install its certificate (in your test browser only) to read https.",
+        "see_also": ["burpsuite", "zaproxy", "mitmproxy"],
     },
 }
 
