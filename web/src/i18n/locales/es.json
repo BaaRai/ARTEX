@@ -1,4 +1,5 @@
 {
+  "No loaded workers with this status. Load older workers to check the rest.": "Ningún worker cargado tiene este estado. Carga los workers anteriores para comprobar el resto.",
   "Exhausted": "Agotado",
   "Filter by status": "Filtrar por estado",
   "No workers with this status.": "No hay workers con este estado.",

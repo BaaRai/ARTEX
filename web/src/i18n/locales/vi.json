@@ -1,4 +1,5 @@
 {
+  "No loaded workers with this status. Load older workers to check the rest.": "Không có worker đã tải nào ở trạng thái này. Hãy tải các worker cũ hơn để kiểm tra phần còn lại.",
   "Exhausted": "Đã cạn",
   "Filter by status": "Lọc theo trạng thái",
   "No workers with this status.": "Không có worker ở trạng thái này.",

@@ -1,4 +1,5 @@
 {
+  "No loaded workers with this status. Load older workers to check the rest.": "已加载的 Worker 中没有此状态。加载更早的 Worker 以检查其余部分。",
   "Exhausted": "已用尽",
   "Filter by status": "按状态筛选",
   "No workers with this status.": "没有此状态的 Worker。",

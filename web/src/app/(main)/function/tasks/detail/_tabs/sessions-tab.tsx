@@ -1260,9 +1260,13 @@ export function SessionsTab({
   // The counts double as an at-a-glance queue breakdown (how many running vs.
   // queued vs. done), which is the main reason to surface the chips at all.
   const [workerStatusFilter, setWorkerStatusFilter] = React.useState<SessionStatus | null>(null);
+  // A deep-linked placeholder has no known status (see Session.synthetic), so it
+  // counts toward All only, never toward a status chip or a status filter.
   const workerStatusCounts = WORKER_STATUS_ORDER.map(
-    (st) => [st, grouped.worker.filter((s) => s.status === st).length] as const,
+    (st) => [st, grouped.worker.filter((s) => !s.synthetic && s.status === st).length] as const,
   ).filter(([, n]) => n > 0);
+  // While older worker pages are unloaded the counts cover the loaded workers only.
+  const workerCountSuffix = intentsHasMore ? "+" : "";
 
   const resolvedActive = sessions.find((s) => s.id === activeId);
   // An explicitly selected main segment the boot has not resolved (a deep link to a
@@ -1670,7 +1674,7 @@ export function SessionsTab({
                 // sessions always stay visible so the task's controls never hide.
                 const visibleItems =
                   role === "worker" && workerStatusFilter
-                    ? items.filter((s) => s.status === workerStatusFilter)
+                    ? items.filter((s) => !s.synthetic && s.status === workerStatusFilter)
                     : items;
                 return (
                   <div key={role} className="flex flex-col gap-0.5">
@@ -1709,6 +1713,7 @@ export function SessionsTab({
                           )}
                         >
                           {t("All")} {grouped.worker.length}
+                          {workerCountSuffix}
                         </button>
                         {workerStatusCounts.map(([st, n]) => (
                           <button
@@ -1724,6 +1729,7 @@ export function SessionsTab({
                             )}
                           >
                             {workerStatusLabel(st)} {n}
+                            {workerCountSuffix}
                           </button>
                         ))}
                       </div>
@@ -1757,7 +1763,11 @@ export function SessionsTab({
                       );
                     })}
                     {role === "worker" && workerStatusFilter && !visibleItems.length && (
-                      <div className="px-2 py-1 text-xs text-muted-foreground">{t("No workers with this status.")}</div>
+                      <div className="px-2 py-1 text-xs text-muted-foreground">
+                        {intentsHasMore
+                          ? t("No loaded workers with this status. Load older workers to check the rest.")
+                          : t("No workers with this status.")}
+                      </div>
                     )}
                     {role === "worker" && intentsHasMore && (
                       <button
