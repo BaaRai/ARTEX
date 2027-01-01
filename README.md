@@ -28,6 +28,13 @@ assets and captured HTTP traffic that prove it.
 
 ---
 
+> **Led and developed by [BaaRai](https://github.com/BaaRai) and 275+ contributors** (3,400+
+> commits since `v0.3.15`). Thanks to [Autumn-27](https://github.com/Autumn-27) for the early
+> `v0.3.15` foundation (457 commits, repository no longer public); modern ARTEX has since been
+> largely rebuilt and expanded here with isolated Docker/Kubernetes sandboxes, Linux Landlock,
+> deterministic Go verifiers, replayable proof bundles, live browser sessions, Stateful Twin, and
+> offline AD, cloud, source, binary, and Android analysis.
+
 ## What ARTEX does
 
 ARTEX is not a chat wrapper around a scanner. It runs a closed exploration loop over two linked
@@ -252,14 +259,10 @@ opening a public issue. Full policy, disclosure timelines, and hardening notes l
 
 ---
 
-## Project history and credits
+## Credits and prior art
 
-ARTEX is actively developed and maintained by [BaaRai](https://github.com/BaaRai) and 275+
-contributors under AGPL-3.0. Originally forked from [Autumn-27](https://github.com/Autumn-27)'s
-early prototype (`v0.3.15`, 457 commits, repository no longer public), the codebase has since been
-largely rebuilt and expanded here (3,400+ commits) with isolated Docker/Kubernetes sandboxes,
-Linux Landlock, deterministic Go verifiers, replayable proof bundles, live browser session sync,
-Stateful Twin, and offline AD, cloud, source, binary, and Android analysis.
+Thank you to the 275+ contributors who helped build and harden ARTEX, and to
+[Autumn-27](https://github.com/Autumn-27) for the original `v0.3.15` prototype that started it.
 
 Prior art: [Cairn](https://github.com/oritera/Cairn) and approval-details UI inspired by
 [AegisHook](https://github.com/RuoJi6/AegisHook).
