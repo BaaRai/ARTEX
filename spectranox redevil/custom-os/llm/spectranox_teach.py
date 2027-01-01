@@ -2631,6 +2631,20 @@ LABS: dict[str, dict[str, Any]] = {
                  "to the john or hashcat lesson to try to crack it. On higher levels this exact input is "
                  "blocked, which is the point: compare Low vs High to see the fix."),
             ],
+            "more": [
+                ("Reflected XSS",
+                 "on the 'XSS (Reflected)' page enter  <script>alert(1)</script>  — a pop-up means the site "
+                 "ran your code; raise the level and watch it get filtered"),
+                ("Command injection",
+                 "on the 'Command Injection' page, after the address type  ; whoami  (so  127.0.0.1; whoami) "
+                 "— the page runs your extra command and shows the server's user"),
+                ("File upload",
+                 "on the 'File Upload' page at Low, upload a tiny .php file, then browse to it — the higher "
+                 "levels check the file type and block it"),
+                ("Brute force",
+                 "the 'Brute Force' login page pairs with the hydra lesson — practise guessing the password "
+                 "against it"),
+            ],
         },
         "safety": "DVWA is deliberately insecure. Run it only on your own machine and never put it on the "
                   "internet. The 127.0.0.1 binding above means only your computer can reach it.",
@@ -2681,6 +2695,20 @@ LABS: dict[str, dict[str, Any]] = {
                  "at Cookies / Local Storage for a 'token' value.",
                  "That long string is your session token. Later challenges are about reading and tampering "
                  "with it."),
+            ],
+            "more": [
+                ("DOM cross-site scripting",
+                 "in the search box at the top paste  <iframe src=\"javascript:alert(`xss`)\">  — a pop-up "
+                 "solves one of the first XSS challenges"),
+                ("Broken access control",
+                 "log in, add items to your basket, then change the basket number in the address bar to "
+                 "another number and see if you can view someone else's basket"),
+                ("Exposed files",
+                 "open  http://localhost:3000/ftp  to see a folder of files left in the open — part of the "
+                 "'sensitive data' challenges"),
+                ("Pick from the scoreboard",
+                 "open the scoreboard and start with any 1-star challenge; each one names exactly what to "
+                 "find"),
             ],
         },
         "safety": "Juice Shop is deliberately vulnerable. Keep it local (the 127.0.0.1 binding) and never "
@@ -2734,6 +2762,17 @@ LABS: dict[str, dict[str, Any]] = {
                  "FROM accounts-- -  and submit.",
                  "The page lists account names and passwords. Compare this with Security Level 5 on the same "
                  "page to see the input being rejected — the same lesson DVWA teaches with its dial."),
+            ],
+            "more": [
+                ("Reflected XSS",
+                 "on a page that echoes your input (such as 'DNS Lookup'), enter  <script>alert(1)</script>  "
+                 "at security level 0 and watch it run"),
+                ("Command injection",
+                 "on the 'DNS Lookup' page, after the host type  ; whoami  at level 0 to run an extra "
+                 "command on the server"),
+                ("Use the built-in hints",
+                 "turn the Hints panel on (top of the page) — Mutillidae gives its own step-by-step guidance "
+                 "for whatever exercise you are on"),
             ],
         },
         "safety": "Deliberately vulnerable — keep it local and off the internet.",
@@ -2927,6 +2966,12 @@ def render_lab(lab: str, os_hint: str = "") -> str:
             lines.append("  " + str(i) + ") " + title_s + tag)
             lines.append("     Do: " + do_s)
             lines.append("     You see: " + see_s)
+            lines.append("")
+        more = walk.get("more") or []
+        if more:
+            lines.append("  More exercises to try on your own:")
+            for name_s, how_s in more:
+                lines.append("   - " + name_s + ": " + how_s)
             lines.append("")
     if entry.get("native"):
         lines.append("Other ways (without Docker):")

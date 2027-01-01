@@ -174,6 +174,13 @@ class LabSetupContent(unittest.TestCase):
         self.assertIn("OR '1'='1", teach.render_lab("dvwa"))
         self.assertIn("OR 1=1", teach.render_lab("juice-shop"))
 
+    def test_core_labs_offer_more_exercises(self):
+        # The three named vuln apps should point beyond the first exercise (XSS, command injection, etc.).
+        for lab in ("dvwa", "juice-shop", "mutillidae"):
+            out = teach.render_lab(lab)
+            self.assertIn("More exercises to try on your own:", out, lab)
+            self.assertIn("XSS", out, lab)
+
     def test_lab_see_also_does_not_call_a_tool_a_lab(self):
         # DVWA cross-references tools (sqlmap/john); the renderer must not list them under "Related labs".
         out = teach.render_lab("dvwa")
