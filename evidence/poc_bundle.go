@@ -1646,6 +1646,14 @@ func RenderReproShell(b *PoCBundle) string {
 		out.WriteString("exit 2\n")
 		return out.String()
 	}
+	// curl refuses --head together with a request body, and with -X HEAD it waits for a response body that never comes.
+	for _, s := range b.Steps {
+		if sanitizeHTTPMethodToken(s.Method) == "HEAD" && (s.BodyBase64 != "" || s.BodyText != "") {
+			fmt.Fprintf(&out, "printf 'Refusing replay: step %d is a HEAD request with a body, which curl cannot replay; use repro.py\\n' >&2\n", s.Index)
+			out.WriteString("exit 2\n")
+			return out.String()
+		}
+	}
 
 	out.WriteString("\n")
 	out.WriteString("OVERRIDE_BASE_URL=${ARTEX_BASE_URL:-}\n")
@@ -1742,7 +1750,7 @@ func RenderReproShell(b *PoCBundle) string {
 		var curlArgs strings.Builder
 		hasBody := step.BodyBase64 != "" || step.BodyText != ""
 		curlArgs.WriteString("curl -sS -i --path-as-is --globoff --max-time \"$TIMEOUT\" ")
-		if method == "HEAD" && !hasBody {
+		if method == "HEAD" {
 			// With -X HEAD curl waits for the body that Content-Length announces.
 			curlArgs.WriteString("--head")
 		} else {
