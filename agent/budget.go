@@ -340,63 +340,51 @@ func budgetEnvProblem(raw string, cost bool) string {
 	want := "write a whole number such as 500000"
 	if cost {
 		want = "write an amount such as 12.50"
-		if parseCostMicros(raw) > 0 || isZeroCost(raw) {
+		zero := strings.Contains(raw, "0") && strings.Trim(raw, "0.") == "" && strings.Count(raw, ".") <= 1
+		if zero || parseCostMicros(raw) > 0 {
 			return ""
 		}
 	} else if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
 		return ""
 	}
-	number, suffix := splitUnitSuffix(raw)
-	whole, frac, _ := strings.Cut(raw, ".")
+	isNumber := func(s string) bool {
+		if strings.IndexFunc(s, func(r rune) bool { return r == '_' || unicode.IsLetter(r) && r != 'e' && r != 'E' }) >= 0 {
+			return false
+		}
+		_, err := strconv.ParseFloat(s, 64)
+		return err == nil || errors.Is(err, strconv.ErrRange)
+	}
+	ungrouped := strings.NewReplacer(",", "", "_", "", " ", "", "'", "").Replace
+	bare := strings.TrimFunc(raw, func(r rune) bool { return unicode.IsLetter(r) || r == ' ' || r == '%' })
+	_, decimals, _ := strings.Cut(raw, ".")
 	var reason string
 	switch {
-	case strings.HasPrefix(raw, "-"):
-		reason = "is negative"
-	case cost && strings.ContainsAny(raw, "$€£¥₹"):
-		reason = "has a currency sign"
-	case cost && strings.Count(raw, ",") == 1 && isDigits(strings.Replace(raw, ",", "", 1)):
-		reason = "uses a comma where the decimal point belongs, or as a separator"
-	case strings.ContainsAny(raw, ",_ '"):
-		reason = "has a separator between the digits"
-	case suffix != "" && isDecimal(number):
-		reason = fmt.Sprintf("ends in %q, and a unit or multiplier is not read", suffix)
-	case isExponent(raw):
+	case isNumber(raw) && strings.HasPrefix(raw, "-"):
+		reason = "has a minus sign"
+	case isNumber(raw) && strings.ContainsAny(raw, "eE"):
 		reason = "uses exponent notation"
-	case !cost && strings.Contains(raw, ".") && isDecimal(raw):
+	case isNumber(raw) && cost && strings.HasPrefix(raw, "+"):
+		reason = "has a plus sign, which is not read in an amount"
+	case isNumber(raw) && !cost && strings.Contains(raw, "."):
 		reason = "has a decimal point, and this limit counts whole units"
-	case cost && strings.Count(raw, ".") > 1:
-		reason = "has more than one decimal point"
-	case cost && isDigits(whole+frac) && len(strings.TrimRight(frac, "0")) > 6:
+	case isNumber(raw) && cost && len(strings.TrimRight(decimals, "0")) > 6:
 		reason = "has more than 6 decimal places"
-	case isDigits(strings.TrimPrefix(whole+frac, "+")):
+	case isNumber(raw):
 		reason = "is too large"
+	case strings.ContainsAny(raw, "$€£¥₹"):
+		reason = "has a currency sign"
+	case bare != raw && isNumber(ungrouped(bare)):
+		reason = fmt.Sprintf("has %q next to the number, and a unit or multiplier is not read", strings.TrimSpace(strings.Replace(raw, bare, "", 1)))
+	case cost && strings.Count(raw, ",") == 1 && isNumber(strings.Replace(raw, ",", ".", 1)):
+		reason = "uses a comma where the decimal point belongs, or as a separator"
+	case ungrouped(raw) != raw && isNumber(ungrouped(raw)):
+		reason = "has a separator between the digits"
+	case strings.Count(raw, ".") > 1 && isNumber(strings.ReplaceAll(raw, ".", "")):
+		reason = "has more than one decimal point"
 	default:
 		reason = "is not a number"
 	}
 	return reason + ": " + want
-}
-
-func isZeroCost(raw string) bool {
-	return strings.Contains(raw, "0") && strings.Trim(raw, "0.") == "" && strings.Count(raw, ".") <= 1
-}
-
-func isDigits(s string) bool {
-	return s != "" && strings.Trim(s, "0123456789") == ""
-}
-
-func isDecimal(s string) bool {
-	whole, frac, _ := strings.Cut(s, ".")
-	return isDigits(whole + frac)
-}
-
-func splitUnitSuffix(s string) (number, suffix string) {
-	number = strings.TrimRightFunc(s, unicode.IsLetter)
-	return number, s[len(number):]
-}
-
-func isExponent(s string) bool {
-	mantissa, exponent, ok := strings.Cut(strings.ToLower(s), "e")
-	return ok && isDecimal(mantissa) && isDigits(strings.TrimLeft(exponent, "+-"))
 }
 
 // BudgetCacheFactorFromEnv reads ARTEX_BUDGET_CACHE_FACTOR, the weight applied
