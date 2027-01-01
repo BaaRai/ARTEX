@@ -12,13 +12,14 @@ which really work, so the catalogue is honest instead of projected.
 
 ## Result
 
-- **1,233 candidates tested** (the `go-install`, `git-pip`, `git-make`, `git-bundle`, `npm-git` tools that have a
-  GitHub/GitLab source and are not already in the main list).
-- **341 verified buildable** and **813 that do not build** on the current system.
+- **1,233 candidates tested** (the `go-install`, `git-pip`, `git-make`, `git-bundle`, `npm-git`, `gem` tools that
+  have a GitHub/GitLab source and are not already in the main list).
+- **374 verified buildable** and **859 that do not build** on the current system.
   - `go-install`: **132 of 162 build (81%)** — includes many well-known tools (gau, fscan, cvemap, chaos-client,
     cloudlist, github-subdomains, cariddi, dirstalk, hakrevdns, dorkscout…).
   - `git-pip`: **209 of 992 build (21%)** — the rest fail for real reasons: Python-2-only code, dependencies that
     no longer build on Python 3.14, repos with no installable packaging, or broken builds.
+  - `git-bundle` (Ruby): **18 of 55 build**; `npm-git` (Node): **15 of 24 build**; `gem`: none built cleanly.
 - Results per tool: `reports/blackarch-verify-2027-01-01/ba-verify.tsv`.
 - `llm/blackarch-pack.json` now records `verified: 2027-01-01` on the 341 that build (with the commit pinned and an
   entry-command hint where found) and `verified: failed-2027-01-01` + a short reason on the 813 that do not, so the

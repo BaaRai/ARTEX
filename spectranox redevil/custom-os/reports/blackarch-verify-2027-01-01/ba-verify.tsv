@@ -1152,82 +1152,82 @@ zeus-scanner	git-pip	FAIL	ERROR: git+https://github.com/Ekultek/Zeus-Scanner@21b
 zirikatu	git-pip	FAIL	ERROR: git+https://github.com/pasahitz/zirikatu@afe1d9c6542fd5e45130f2	afe1d9c6542fd5e45130f2bcba1aba5ce86a1de3
 zizzania	git-pip	FAIL	ERROR: git+https://github.com/cyrus-and/zizzania@c275231755bddfe0d1ff8	c275231755bddfe0d1ff8830d98b817eba16df32
 zond	git-pip	FAIL	ERROR: git+https://github.com/zond-rs/zond@c57ba9237ab2a909f0a83e2bbe2	c57ba9237ab2a909f0a83e2bbe28cd8919adf8db
-automato	git-bundle	SKIP	method deferred	
-backdoorppt	git-bundle	SKIP	method deferred	
-binproxy	git-bundle	SKIP	method deferred	
-bqm	git-bundle	SKIP	method deferred	
-bsqlinjector	git-bundle	SKIP	method deferred	
-c7decrypt	git-bundle	SKIP	method deferred	
-catphish	git-bundle	SKIP	method deferred	
-chronoleak	git-bundle	SKIP	method deferred	
-ciphr	git-bundle	SKIP	method deferred	
-cmsfuzz	git-bundle	SKIP	method deferred	
-cve-api	git-bundle	SKIP	method deferred	
-dawnscanner	git-bundle	SKIP	method deferred	
-dcdetector	git-bundle	SKIP	method deferred	
-fingerprinter	git-bundle	SKIP	method deferred	
-gocabrito	git-bundle	SKIP	method deferred	
-hatcloud	git-bundle	SKIP	method deferred	
-hellraiser	git-bundle	SKIP	method deferred	
-hoper	git-bundle	SKIP	method deferred	
-jira-scan	git-bundle	SKIP	method deferred	
-joomlavs	git-bundle	SKIP	method deferred	
-kautilya	git-bundle	SKIP	method deferred	
-kh2hc	git-bundle	SKIP	method deferred	
-origami	git-bundle	SKIP	method deferred	
-osert	git-bundle	SKIP	method deferred	
-pdfwalker	git-bundle	SKIP	method deferred	
-penbox	git-bundle	SKIP	method deferred	
-poracle	git-bundle	SKIP	method deferred	
-prometheus-firewall	git-bundle	SKIP	method deferred	
-proxenet	git-bundle	SKIP	method deferred	
-ps1encode	git-bundle	SKIP	method deferred	
-pwcrack	git-bundle	SKIP	method deferred	
-rbkb	git-bundle	SKIP	method deferred	
-reverseip	git-bundle	SKIP	method deferred	
-seccomp-tools	git-bundle	SKIP	method deferred	
-sitediff	git-bundle	SKIP	method deferred	
-smbexec	git-bundle	SKIP	method deferred	
-sn1per	git-bundle	SKIP	method deferred	
-snapception	git-bundle	SKIP	method deferred	
-ssrf-proxy	git-bundle	SKIP	method deferred	
-staekka	git-bundle	SKIP	method deferred	
-thefatrat	git-bundle	SKIP	method deferred	
-tlspretense	git-bundle	SKIP	method deferred	
-ubiquiti-probing	git-bundle	SKIP	method deferred	
-vane	git-bundle	SKIP	method deferred	
-vcsmap	git-bundle	SKIP	method deferred	
-vsaudit	git-bundle	SKIP	method deferred	
-whitewidow	git-bundle	SKIP	method deferred	
-wordpress-exploit-framework	git-bundle	SKIP	method deferred	
-wpbrute-rpc	git-bundle	SKIP	method deferred	
-xerosploit	git-bundle	SKIP	method deferred	
-xspear	git-bundle	SKIP	method deferred	
-xxeinjector	git-bundle	SKIP	method deferred	
-yasuo	git-bundle	SKIP	method deferred	
-zackattack	git-bundle	SKIP	method deferred	
-zsteg	git-bundle	SKIP	method deferred	
-bagbak	npm-git	SKIP	method deferred	
-bluebox-ng	npm-git	SKIP	method deferred	
-brosec	npm-git	SKIP	method deferred	
-cloudsploit	npm-git	SKIP	method deferred	
-expose	npm-git	SKIP	method deferred	
-git-dump	npm-git	SKIP	method deferred	
-leena	npm-git	SKIP	method deferred	
-moloch	npm-git	SKIP	method deferred	
-novahot	npm-git	SKIP	method deferred	
-padoracle	npm-git	SKIP	method deferred	
-pown	npm-git	SKIP	method deferred	
-promptfoo	npm-git	SKIP	method deferred	
-pwned	npm-git	SKIP	method deferred	
-roadlib	npm-git	SKIP	method deferred	
-roadoidc	npm-git	SKIP	method deferred	
-roadrecon	npm-git	SKIP	method deferred	
-roadtx	npm-git	SKIP	method deferred	
-rupture	npm-git	SKIP	method deferred	
-shuji	npm-git	SKIP	method deferred	
-snarf-mitm	npm-git	SKIP	method deferred	
-uppwn	npm-git	SKIP	method deferred	
-wscript	npm-git	SKIP	method deferred	
-wssip	npm-git	SKIP	method deferred	
-xxexploiter	npm-git	SKIP	method deferred	
+automato	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	0561b59d8bcff7b32f08890d07995c3e1f06a727
+backdoorppt	git-bundle	PASS	bundled	d0e7f91e2b499fd210fa4ca17e4a1c0fdfcd5a95
+binproxy	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	d02fce91a1bd5aa0bd4b99a6f60f65ddc9d33c27
+bqm	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	e287280b18a5384fc9e9c1b994d1595e05294eef
+bsqlinjector	git-bundle	PASS	bundled	a580ba0b2e09fcb30b49e509896f3c61436d9506
+c7decrypt	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	c515ba062c16e22ffffba9926f32600b8c958e72
+catphish	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	768d2136dd6148ca200460e319bc08d8d58bab07
+chronoleak	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	68c233594d8ba6a39e114e116841be9278df3a03
+ciphr	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	5da7137e6ad67f78a6e0f89dcb33799c9e0da6b7
+cmsfuzz	git-bundle	FAIL	clone fail	
+cve-api	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	8e9c2478d98f1ea64cbdba7edf4668b1627258ab
+dawnscanner	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	0d647fc649b536b20af7431079dbf8aef48bf38c
+dcdetector	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	2e692444b390177a91bad87bdcbaf74956fe9a1e
+fingerprinter	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	e0078b45edd611e0b9fa5f32ec9cabe2c415510f
+gocabrito	git-bundle	PASS	bundled	33ac59ab307c5b3679a90663b9fec87db5de62b0
+hatcloud	git-bundle	PASS	bundled	3012ad6d61eb0ee83fa8a32af56f828d5663ff3f
+hellraiser	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	bea43e221c33c976d3d5c4b5b6a4ecd3fb3ca9aa
+hoper	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	65fcc3544602f3606c349cc34de57c2e24ae4fff
+jira-scan	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	447d0ec961ebf4765d64a3841b1cb21350f3a68a
+joomlavs	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	eea7500e60478af71f6d11a52f3fe4e2b53a7992
+kautilya	git-bundle	FAIL	clone fail	
+kh2hc	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	96b9e68bd26bf56946cee58d325677f6cd7ecc77
+origami	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	ac1df803517601d486556fd40af5d422a6f4378e
+osert	git-bundle	PASS	bundled	4eef9b9e7761bc22cad10d2cf5782f0242fef396
+pdfwalker	git-bundle	FAIL	ERROR:  Error loading gemspec. Aborting.	64c17f0d4fed1b3690ba7eb3aff26a3cd486dd12
+penbox	git-bundle	PASS	bundled	3b77c697e67f3e8ee7e2c3c4103e5d7350b2d98f
+poracle	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	dcc00b078b3bca2d81b750d8e5d13eb51178738e
+prometheus-firewall	git-bundle	PASS	bundled	a316d666b4763545ab102fe217fec75fc4a15345
+proxenet	git-bundle	PASS	bundled	67fc6b552de36e13dee31cf17fa267ee08428b5c
+ps1encode	git-bundle	PASS	bundled	68d77781863fbba4d6f8b093c524fedbbe5c61bd
+pwcrack	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	b6fba8ab8acf7a9b21187dd5a108bd81f2e92f16
+rbkb	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	4645025c4317c9bd71257c5bbb70f5fe2342ffa5
+reverseip	git-bundle	PASS	bundled	42cc9c3d30c293b90316e8eaa35aa928a1eb3a8d
+seccomp-tools	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	33b59b3d315ffde8edabacec07ad31393c55e77b
+sitediff	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	1383935ca0ae3ec28270737c243f9e3666ca6e0b
+smbexec	git-bundle	FAIL	clone fail	
+sn1per	git-bundle	PASS	bundled	0e1cbf4155660901d69f0301161f2b92981e7246
+snapception	git-bundle	PASS	bundled	c156f9e8c140bc5c8742067a686ca28cade0dad8
+ssrf-proxy	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	e79da7a449edaa6c898d2f4c9ef443bda93970b5
+staekka	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	57787caa58b835c5cfc40c0fc0fb94ad28a98463
+thefatrat	git-bundle	PASS	bundled	b0586d08f357bf7bc961aed12b87ffe8849a1674
+tlspretense	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	14fe4ef9bb287ff3f2111a0e98500f7d4a477fad
+ubiquiti-probing	git-bundle	PASS	bundled	c28f4c17709c0b8b4c123565e81b84f9df4bb7e6
+vane	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	48f9ab5d3e42b053dbd7d63585a3d95de90fc4e7
+vcsmap	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	3889964bf23e05efabca8d4400d48aae49a3ac6c
+vsaudit	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	f016beff6c1ee9b087624dbe031e186d1dd424c9
+whitewidow	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	4f27bfe3697546d0a8a575aae25a990d3cb72034
+wordpress-exploit-framework	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	e55ded4213d22bbcf7f2b2399a089c5195a66b1c
+wpbrute-rpc	git-bundle	PASS	bundled	e7d81456820570f90f25e49a14dcb54b9bdda101
+xerosploit	git-bundle	PASS	bundled	e2c3c7bfebee8c2e58fdc7c1c18148a5e7f5bf50
+xspear	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	f7bab389a01c95aabe19627172dcc98f5e48e8fc
+xxeinjector	git-bundle	PASS	bundled	8409e3107fa13bd40af8cbab0bc90c6520dbdb45
+yasuo	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	994dcb17f3730319125b0036cea77fa745ee94dd
+zackattack	git-bundle	PASS	bundled	1f96c14df7dfccda94f2203c8cb2d209af911a87
+zsteg	git-bundle	FAIL	config set path 'vendor/bundle'`, and stop using this flag	b75b578ea13ed207561a46b8620b843c0a894422
+bagbak	npm-git	PASS	node_modules built	a365c288951ce88b00ba9f5a5f8a40cba468bf29
+bluebox-ng	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	32f46970dd9777375b661505686331707c17093f
+brosec	npm-git	PASS	node_modules built	c51164f70f9888e1b9ae2c10fd9802c831a3672c
+cloudsploit	npm-git	PASS	node_modules built	2d654f6e6fd08d2047294e3b962cf7d9e000799d
+expose	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	ec03edf85f883248612b1d498c6a7d9189d16d6f
+git-dump	npm-git	PASS	node_modules built	4c9a2a96a66c14a966eb152738268fdf55a4835c
+leena	npm-git	PASS	node_modules built	5119f56f6f1633c5614dc3b346c1a0c61490c3d6
+moloch	npm-git	PASS	node_modules built	0afc65636e5902628eaf6803de7937e607991e0b
+novahot	npm-git	PASS	node_modules built	69857bb78ed4ea2643339369953a716659e8fd2f
+padoracle	npm-git	PASS	node_modules built	535ae89eb269a6503af24deea5bcbc943b752646
+pown	npm-git	PASS	node_modules built	0e32edfd743d51a3cb07076c66f2cb854fc35eb3
+promptfoo	npm-git	PASS	node_modules built	a1b48d520a1ad2241d3e651878bcb2bc9459753a
+pwned	npm-git	PASS	node_modules built	6650d5b731589432465ec5473cf6a5f54b5bb755
+roadlib	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	86ee185a9d4e2579a88db580778589223b5e03d2
+roadoidc	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	86ee185a9d4e2579a88db580778589223b5e03d2
+roadrecon	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	86ee185a9d4e2579a88db580778589223b5e03d2
+roadtx	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	86ee185a9d4e2579a88db580778589223b5e03d2
+rupture	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	131c61a28550f082ca1598aa40ac37ca59204b40
+shuji	npm-git	PASS	node_modules built	770282c190620369e841d1942a49221042144788
+snarf-mitm	npm-git	FAIL	npm error A complete log of this run can be found in: /root/.npm/_logs	bada142af266c164de8186a300fe87fe31fd8743
+uppwn	npm-git	FAIL	clone fail	
+wscript	npm-git	PASS	node_modules built	0410be28f9064323f38bdca72108f89f6aad0171
+wssip	npm-git	PASS	node_modules built	56d0d2c15a7c0fd4c99be445ec8d6c16571e81a0
+xxexploiter	npm-git	PASS	node_modules built	c1f0f415c6e74cde2bb2cac40345e799a49f2f76

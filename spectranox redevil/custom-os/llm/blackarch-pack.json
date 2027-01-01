@@ -24,9 +24,9 @@
 "source": "BlackArch pacman repo (blackarch group), db fetched 2026-12-22",
 "verify_2027_01_01": {
 "tested": 1233,
-"passed": 341,
-"failed": 813,
-"method": "isolated venv / GOBIN install from the tool's own source; no name installs"
+"passed": 374,
+"failed": 859,
+"method": "isolated venv/GOBIN/gem-dir install from the tool's own source; never bare-name"
 }
 },
 "tools": {
@@ -2246,7 +2246,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/skahwah/automato"
+"url": "https://github.com/skahwah/automato",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "autonessus": {
 "apt_deps": [
@@ -2723,7 +2725,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/r00t-3xp10it/backdoorppt"
+"url": "https://github.com/r00t-3xp10it/backdoorppt",
+"verified": "2027-01-01",
+"verified_ref": "d0e7f91e2b499fd210fa4ca17e4a1c0fdfcd5a95"
 },
 "backfuzz": {
 "apt_deps": [
@@ -2898,7 +2902,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/ChiChou/bagbak"
+"url": "https://github.com/ChiChou/bagbak",
+"verified": "2027-01-01",
+"verified_ref": "a365c288951ce88b00ba9f5a5f8a40cba468bf29"
 },
 "balbuzard": {
 "apt_deps": [
@@ -3628,7 +3634,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/nccgroup/BinProxy/"
+"url": "https://github.com/nccgroup/BinProxy/",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "binwally": {
 "apt_deps": [
@@ -4286,7 +4294,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/jesusprubio/bluebox-ng"
+"url": "https://github.com/jesusprubio/bluebox-ng",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "blueboy": {
 "cat": "d_arch_only",
@@ -4626,7 +4636,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/Acceis/bqm"
+"url": "https://github.com/Acceis/bqm",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "braa": {
 "apt": "braa",
@@ -4720,7 +4732,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/gabemarshall/Brosec"
+"url": "https://github.com/gabemarshall/Brosec",
+"verified": "2027-01-01",
+"verified_ref": "c51164f70f9888e1b9ae2c10fd9802c831a3672c"
 },
 "browselist": {
 "apt_deps": [],
@@ -4952,7 +4966,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/enjoiz/BSQLinjector"
+"url": "https://github.com/enjoiz/BSQLinjector",
+"verified": "2027-01-01",
+"verified_ref": "a580ba0b2e09fcb30b49e509896f3c61436d9506"
 },
 "bss": {
 "cat": "d_arch_only",
@@ -5214,7 +5230,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/claudijd/c7decrypt"
+"url": "https://github.com/claudijd/c7decrypt",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "cachedump": {
 "apt_deps": [],
@@ -5615,7 +5633,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/ring0lab/catphish"
+"url": "https://github.com/ring0lab/catphish",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "ccrawldns": {
 "apt_deps": [],
@@ -6150,7 +6170,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/noraj/ChronoLeak"
+"url": "https://github.com/noraj/ChronoLeak",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "chw00t": {
 "apt_deps": [],
@@ -6239,7 +6261,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/frohoff/ciphr"
+"url": "https://github.com/frohoff/ciphr",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "cirt-fuzzer": {
 "cat": "d_arch_only",
@@ -6692,7 +6716,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/cloudsploit/scans"
+"url": "https://github.com/cloudsploit/scans",
+"verified": "2027-01-01",
+"verified_ref": "2d654f6e6fd08d2047294e3b962cf7d9e000799d"
 },
 "cloudunflare": {
 "apt_deps": [
@@ -6814,7 +6840,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/nahamsec/CMSFuzz"
+"url": "https://github.com/nahamsec/CMSFuzz",
+"verified": "failed-2027-01-01",
+"verify_note": "clone fail"
 },
 "cmsmap": {
 "cat": "d_arch_only",
@@ -7888,7 +7916,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/Beyarz/Cve-api"
+"url": "https://github.com/Beyarz/Cve-api",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "cve-search": {
 "apt_deps": [
@@ -8304,7 +8334,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/thesp0nge/dawnscanner"
+"url": "https://github.com/thesp0nge/dawnscanner",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "dbd": {
 "apt": "dbd",
@@ -8368,7 +8400,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/noraj/DCDetector"
+"url": "https://github.com/noraj/DCDetector",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "dcfldd": {
 "apt": "dcfldd",
@@ -11754,7 +11788,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/ExpoSEJS/ExpoSE"
+"url": "https://github.com/ExpoSEJS/ExpoSE",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "exrex": {
 "apt_deps": [],
@@ -12685,7 +12721,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/erwanlr/Fingerprinter"
+"url": "https://github.com/erwanlr/Fingerprinter",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "firebaseenum": {
 "apt_deps": [],
@@ -14285,7 +14323,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/bahamas10/node-git-dump"
+"url": "https://github.com/bahamas10/node-git-dump",
+"verified": "2027-01-01",
+"verified_ref": "4c9a2a96a66c14a966eb152738268fdf55a4835c"
 },
 "git-dumper": {
 "apt_deps": [],
@@ -14724,7 +14764,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/KINGSABRI/goCabrito"
+"url": "https://github.com/KINGSABRI/goCabrito",
+"verified": "2027-01-01",
+"verified_ref": "33ac59ab307c5b3679a90663b9fec87db5de62b0"
 },
 "goddi": {
 "apt_deps": [],
@@ -16210,7 +16252,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/HatBashBR/HatCloud"
+"url": "https://github.com/HatBashBR/HatCloud",
+"verified": "2027-01-01",
+"verified_ref": "3012ad6d61eb0ee83fa8a32af56f828d5663ff3f"
 },
 "hate-crack": {
 "apt_deps": [
@@ -16411,7 +16455,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/m0nad/HellRaiser"
+"url": "https://github.com/m0nad/HellRaiser",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "hemingway": {
 "apt_deps": [
@@ -16893,7 +16939,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/gabamnml/hoper"
+"url": "https://github.com/gabamnml/hoper",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "hopper": {
 "cat": "d_arch_only",
@@ -19370,7 +19418,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/bcoles/jira_scan"
+"url": "https://github.com/bcoles/jira_scan",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "jndi-injection-exploit": {
 "apt_deps": [],
@@ -19520,7 +19570,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/rastating/joomlavs"
+"url": "https://github.com/rastating/joomlavs",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "joomscan": {
 "apt": "joomscan",
@@ -20000,7 +20052,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/samratashok/Kautilya/releases"
+"url": "https://github.com/samratashok/Kautilya/releases",
+"verified": "failed-2027-01-01",
+"verify_note": "clone fail"
 },
 "keimpx": {
 "cat": "d_arch_only",
@@ -20129,7 +20183,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/noraj/kh2hc"
+"url": "https://github.com/noraj/kh2hc",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "khc": {
 "apt_deps": [
@@ -20915,7 +20971,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/mmicu/leena"
+"url": "https://github.com/mmicu/leena",
+"verified": "2027-01-01",
+"verified_ref": "5119f56f6f1633c5614dc3b346c1a0c61490c3d6"
 },
 "legion": {
 "apt": "legion",
@@ -23760,7 +23818,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/aol/moloch"
+"url": "https://github.com/aol/moloch",
+"verified": "2027-01-01",
+"verified_ref": "0afc65636e5902628eaf6803de7937e607991e0b"
 },
 "mongoaudit": {
 "apt_deps": [],
@@ -25758,7 +25818,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/chrisallenlane/novahot"
+"url": "https://github.com/chrisallenlane/novahot",
+"verified": "2027-01-01",
+"verified_ref": "69857bb78ed4ea2643339369953a716659e8fd2f"
 },
 "nox-framework": {
 "apt_deps": [],
@@ -26809,7 +26871,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/gdelugre/origami"
+"url": "https://github.com/gdelugre/origami",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "orjail": {
 "apt_deps": [
@@ -26854,7 +26918,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/noraj/OSCP-Exam-Report-Template-Markdown"
+"url": "https://github.com/noraj/OSCP-Exam-Report-Template-Markdown",
+"verified": "2027-01-01",
+"verified_ref": "4eef9b9e7761bc22cad10d2cf5782f0242fef396"
 },
 "osfooler-ng": {
 "apt_deps": [
@@ -27234,7 +27300,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/imyelo/padoracle"
+"url": "https://github.com/imyelo/padoracle",
+"verified": "2027-01-01",
+"verified_ref": "535ae89eb269a6503af24deea5bcbc943b752646"
 },
 "padre": {
 "apt_deps": [],
@@ -27968,7 +28036,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/gdelugre/pdfwalker"
+"url": "https://github.com/gdelugre/pdfwalker",
+"verified": "failed-2027-01-01",
+"verify_note": "ERROR:  Error loading gemspec. Aborting."
 },
 "pdgmail": {
 "apt_deps": [
@@ -28159,7 +28229,9 @@
 "lxml",
 "requests"
 ],
-"url": "https://github.com/x3omdax/PenBox"
+"url": "https://github.com/x3omdax/PenBox",
+"verified": "2027-01-01",
+"verified_ref": "3b77c697e67f3e8ee7e2c3c4103e5d7350b2d98f"
 },
 "pencode": {
 "apt": "golang-github-ffuf-pencode-dev",
@@ -29301,7 +29373,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/iagox86/poracle"
+"url": "https://github.com/iagox86/poracle",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "portia": {
 "apt_deps": [
@@ -29513,7 +29587,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/pownjs/pown"
+"url": "https://github.com/pownjs/pown",
+"verified": "2027-01-01",
+"verified_ref": "0e32edfd743d51a3cb07076c66f2cb854fc35eb3"
 },
 "ppee": {
 "apt_deps": [],
@@ -29778,7 +29854,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/averagesecurityguy/prometheus"
+"url": "https://github.com/averagesecurityguy/prometheus",
+"verified": "2027-01-01",
+"verified_ref": "a316d666b4763545ab102fe217fec75fc4a15345"
 },
 "promiscdetect": {
 "apt_deps": [],
@@ -29806,7 +29884,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/promptfoo/promptfoo"
+"url": "https://github.com/promptfoo/promptfoo",
+"verified": "2027-01-01",
+"verified_ref": "a1b48d520a1ad2241d3e651878bcb2bc9459753a"
 },
 "protos-sip": {
 "apt": "protos-sip",
@@ -29869,7 +29949,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/hugsy/proxenet"
+"url": "https://github.com/hugsy/proxenet",
+"verified": "2027-01-01",
+"verified_ref": "67fc6b552de36e13dee31cf17fa267ee08428b5c"
 },
 "proxify": {
 "apt": "proxify",
@@ -29949,7 +30031,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/CroweCybersecurity/ps1encode"
+"url": "https://github.com/CroweCybersecurity/ps1encode",
+"verified": "2027-01-01",
+"verified_ref": "68d77781863fbba4d6f8b093c524fedbbe5c61bd"
 },
 "pscan": {
 "apt": "pscan",
@@ -30211,7 +30295,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/L-codes/pwcrack-framework"
+"url": "https://github.com/L-codes/pwcrack-framework",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "pwd-hash": {
 "apt_deps": [],
@@ -30388,7 +30474,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/wKovacs64/pwned"
+"url": "https://github.com/wKovacs64/pwned",
+"verified": "2027-01-01",
+"verified_ref": "6650d5b731589432465ec5473cf6a5f54b5bb755"
 },
 "pwned-search": {
 "apt_deps": [],
@@ -31936,7 +32024,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/emonti/rbkb"
+"url": "https://github.com/emonti/rbkb",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "rbndr": {
 "apt_deps": [],
@@ -32674,7 +32764,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/lolwaleet/ReverseIP"
+"url": "https://github.com/lolwaleet/ReverseIP",
+"verified": "2027-01-01",
+"verified_ref": "42cc9c3d30c293b90316e8eaa35aa928a1eb3a8d"
 },
 "revipd": {
 "apt_deps": [
@@ -32987,7 +33079,9 @@
 "pyjwt",
 "sqlalchemy"
 ],
-"url": "https://github.com/dirkjanm/ROADtools"
+"url": "https://github.com/dirkjanm/ROADtools",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "roadoidc": {
 "apt_deps": [],
@@ -33006,7 +33100,9 @@
 "requests",
 "werkzeug"
 ],
-"url": "https://github.com/dirkjanm/ROADtools"
+"url": "https://github.com/dirkjanm/ROADtools",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "roadrecon": {
 "apt_deps": [],
@@ -33029,7 +33125,9 @@
 "marshmallow-sqlalchemy",
 "sqlalchemy"
 ],
-"url": "https://github.com/dirkjanm/ROADtools"
+"url": "https://github.com/dirkjanm/ROADtools",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "roadtx": {
 "apt_deps": [],
@@ -33050,7 +33148,9 @@
 "selenium",
 "selenium-wire"
 ],
-"url": "https://github.com/dirkjanm/ROADtools"
+"url": "https://github.com/dirkjanm/ROADtools",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "rogue-mysql-server": {
 "apt_deps": [
@@ -33606,7 +33706,9 @@
 "tlslite-ng",
 "yaml"
 ],
-"url": "https://github.com/decrypto-org/rupture"
+"url": "https://github.com/decrypto-org/rupture",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "rustbuster": {
 "apt_deps": [],
@@ -34539,7 +34641,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/david942j/seccomp-tools"
+"url": "https://github.com/david942j/seccomp-tools",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "seclists": {
 "apt": "seclists",
@@ -35463,7 +35567,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/paazmaya/shuji"
+"url": "https://github.com/paazmaya/shuji",
+"verified": "2027-01-01",
+"verified_ref": "770282c190620369e841d1942a49221042144788"
 },
 "sickle": {
 "apt": "sickle",
@@ -35920,7 +36026,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/digininja/sitediff"
+"url": "https://github.com/digininja/sitediff",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "sj": {
 "apt_deps": [],
@@ -36360,7 +36468,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/pentestgeek/smbexec"
+"url": "https://github.com/pentestgeek/smbexec",
+"verified": "failed-2027-01-01",
+"verify_note": "clone fail"
 },
 "smbmap": {
 "apt": "smbmap",
@@ -36691,7 +36801,9 @@
 "requests-file",
 "urllib3"
 ],
-"url": "https://github.com/1N3/Sn1per"
+"url": "https://github.com/1N3/Sn1per",
+"verified": "2027-01-01",
+"verified_ref": "0e1cbf4155660901d69f0301161f2b92981e7246"
 },
 "snallygaster": {
 "apt_deps": [],
@@ -36732,7 +36844,9 @@
 "requests",
 "sortedcontainers"
 ],
-"url": "https://github.com/thebradbain/snapception"
+"url": "https://github.com/thebradbain/snapception",
+"verified": "2027-01-01",
+"verified_ref": "c156f9e8c140bc5c8742067a686ca28cade0dad8"
 },
 "snare": {
 "apt_deps": [
@@ -36771,7 +36885,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/purpleteam/snarf"
+"url": "https://github.com/purpleteam/snarf",
+"verified": "failed-2027-01-01",
+"verify_note": "npm error A complete log of this run can be found in: /root/.npm/_logs"
 },
 "sniff-probe-req": {
 "apt_deps": [],
@@ -38252,7 +38368,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/bcoles/ssrf_proxy"
+"url": "https://github.com/bcoles/ssrf_proxy",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "ssrf-sheriff": {
 "apt_deps": [],
@@ -38361,7 +38479,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/j-0-t/staekka"
+"url": "https://github.com/j-0-t/staekka",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "stardox": {
 "apt_deps": [],
@@ -39746,7 +39866,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/Screetsec/TheFatRat"
+"url": "https://github.com/Screetsec/TheFatRat",
+"verified": "2027-01-01",
+"verified_ref": "b0586d08f357bf7bc961aed12b87ffe8849a1674"
 },
 "thefuzz": {
 "apt": "python3-thefuzz",
@@ -40144,7 +40266,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/iSECPartners/tlspretense"
+"url": "https://github.com/iSECPartners/tlspretense",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "tlssled": {
 "apt": "tlssled",
@@ -40934,7 +41058,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/headlesszeke/ubiquiti-probing"
+"url": "https://github.com/headlesszeke/ubiquiti-probing",
+"verified": "2027-01-01",
+"verified_ref": "c28f4c17709c0b8b4c123565e81b84f9df4bb7e6"
 },
 "ubitack": {
 "apt_deps": [
@@ -41451,7 +41577,9 @@
 "selenium",
 "xvfbwrapper"
 ],
-"url": "https://github.com/ferrery1/UpPwn"
+"url": "https://github.com/ferrery1/UpPwn",
+"verified": "failed-2027-01-01",
+"verify_note": "clone fail"
 },
 "uptux": {
 "apt_deps": [],
@@ -41790,7 +41918,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/delvelabs/vane"
+"url": "https://github.com/delvelabs/vane",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "vanguard": {
 "cat": "d_arch_only",
@@ -41910,7 +42040,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/melvinsh/vcsmap"
+"url": "https://github.com/melvinsh/vcsmap",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "veil": {
 "apt": "veil",
@@ -42424,7 +42556,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/sanvil/vsaudit"
+"url": "https://github.com/sanvil/vsaudit",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "vscan": {
 "apt_deps": [],
@@ -43555,7 +43689,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/Ekultek/whitewidow"
+"url": "https://github.com/Ekultek/whitewidow",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "whoxyrm": {
 "apt_deps": [],
@@ -44269,7 +44405,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/rastating/wordpress-exploit-framework"
+"url": "https://github.com/rastating/wordpress-exploit-framework",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "wordpresscan": {
 "apt_deps": [
@@ -44354,7 +44492,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/zendoctor/wpbrute-rpc"
+"url": "https://github.com/zendoctor/wpbrute-rpc",
+"verified": "2027-01-01",
+"verified_ref": "e7d81456820570f90f25e49a14dcb54b9bdda101"
 },
 "wpbullet": {
 "apt_deps": [],
@@ -44530,7 +44670,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/mrpapercut/wscript"
+"url": "https://github.com/mrpapercut/wscript",
+"verified": "2027-01-01",
+"verified_ref": "0410be28f9064323f38bdca72108f89f6aad0171"
 },
 "wsfuzzer": {
 "cat": "d_arch_only",
@@ -44556,7 +44698,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/nccgroup/wssip"
+"url": "https://github.com/nccgroup/wssip",
+"verified": "2027-01-01",
+"verified_ref": "56d0d2c15a7c0fd4c99be445ec8d6c16571e81a0"
 },
 "wsuspect-proxy": {
 "apt_deps": [],
@@ -44788,7 +44932,9 @@
 "tabulate",
 "terminaltables"
 ],
-"url": "https://github.com/LionSec/xerosploit"
+"url": "https://github.com/LionSec/xerosploit",
+"verified": "2027-01-01",
+"verified_ref": "e2c3c7bfebee8c2e58fdc7c1c18148a5e7f5bf50"
 },
 "xfltreat": {
 "apt_deps": [
@@ -44952,7 +45098,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/hahwul/XSpear"
+"url": "https://github.com/hahwul/XSpear",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "xspy": {
 "apt": "xspy",
@@ -45199,7 +45347,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/enjoiz/XXEinjector"
+"url": "https://github.com/enjoiz/XXEinjector",
+"verified": "2027-01-01",
+"verified_ref": "8409e3107fa13bd40af8cbab0bc90c6520dbdb45"
 },
 "xxeserv": {
 "apt_deps": [],
@@ -45228,7 +45378,9 @@
 ],
 "method": "npm-git",
 "pip_deps": [],
-"url": "https://github.com/luisfontes19/xxexploiter"
+"url": "https://github.com/luisfontes19/xxexploiter",
+"verified": "2027-01-01",
+"verified_ref": "c1f0f415c6e74cde2bb2cac40345e799a49f2f76"
 },
 "xxxpwn": {
 "apt_deps": [
@@ -45321,7 +45473,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/0xsauby/yasuo"
+"url": "https://github.com/0xsauby/yasuo",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "yate-bts": {
 "cat": "d_arch_only",
@@ -45562,7 +45716,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/urbanesec/ZackAttack/"
+"url": "https://github.com/urbanesec/ZackAttack/",
+"verified": "2027-01-01",
+"verified_ref": "1f96c14df7dfccda94f2203c8cb2d209af911a87"
 },
 "zarn": {
 "apt_deps": [
@@ -45877,7 +46033,9 @@
 ],
 "method": "git-bundle",
 "pip_deps": [],
-"url": "https://github.com/zed-0xff/zsteg"
+"url": "https://github.com/zed-0xff/zsteg",
+"verified": "failed-2027-01-01",
+"verify_note": "config set path 'vendor/bundle'`, and stop using this flag"
 },
 "zulu": {
 "apt_deps": [],
