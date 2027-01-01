@@ -138,13 +138,25 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		}
 	}
 	for name := range want {
-		if bytes.Contains(proc, []byte(name+"=")) {
+		if envEntryHasKey(proc, 0, name) {
 			t.Errorf("kernel environment block still holds %s", name)
 		}
-		if bytes.Contains(child, []byte(name+"=")) {
+		if envEntryHasKey(child, '\n', name) {
 			t.Errorf("child process environment holds %s", name)
 		}
 	}
+}
+
+// envEntryHasKey checks environment entries by key, not by substring anywhere in
+// a value. proc entries are NUL-separated; child `env` output is newline-separated.
+func envEntryHasKey(data []byte, sep byte, key string) bool {
+	prefix := []byte(key + "=")
+	for _, entry := range bytes.Split(data, []byte{sep}) {
+		if bytes.HasPrefix(entry, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func mustHex(t *testing.T, s string) []byte {
