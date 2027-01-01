@@ -89,10 +89,19 @@ test("approvalArgumentsPreview prefers effective_command and falls back to seria
   );
 });
 
-test("search text carries decoded string values, also nested ones", () => {
-  const text = approvalInputSearchText({ path: "C:\\Users\\alice.txt", opts: [{ note: 'say "hi"' }] });
-  assert.ok(text.includes("C:\\Users\\alice.txt"));
-  assert.ok(text.includes('say "hi"'));
-  assert.ok(text.includes("note"));
-  assert.equal(approvalInputSearchText(undefined), "");
+test("search text carries decoded values, also nested ones", () => {
+  const input = { path: "C:\\Users\\alice.txt", opts: [{ note: 'say "hi"', port: 8443 }] };
+  const text = approvalInputSearchText(input, "");
+  for (const part of ["C:\\Users\\alice.txt", 'say "hi"', "note", "8443"]) assert.ok(text.includes(part), part);
+  assert.equal(approvalInputSearchText(undefined, '"a": 1'), "");
+});
+
+test("JSON delimiters are searchable only with a quoted key", () => {
+  const input = { command: "id", port: 80 };
+  const matches = (query) => approvalInputSearchText(input, query).includes(query);
+  assert.equal(matches('"'), false);
+  assert.equal(matches('"id"'), false);
+  assert.equal(matches('"command": "id"'), true);
+  assert.equal(matches('"command":"id"'), true);
+  assert.equal(matches('"port": 80'), true);
 });

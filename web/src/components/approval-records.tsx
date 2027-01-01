@@ -1122,7 +1122,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       row.conv_agent_key,
       row.rule_name,
       row.task_id,
-      approvalInputSearchText(row.tool_input),
+      approvalInputSearchText(row.tool_input, pendingQuery),
     ]
       .filter(Boolean)
       .join(" ")

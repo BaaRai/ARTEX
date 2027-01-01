@@ -70,26 +70,30 @@ export function approvalArgumentsPreview(row: ApprovalCommandRow | null | undefi
   return JSON.stringify(row?.tool_input ?? {});
 }
 
+// A quoted key and its separator, as in "outcome": (same rule as db/like.go).
+const jsonKeyPattern = /"[^"]*"\s*:/;
+
 // approvalInputSearchText flattens a tool input into text for keyword search:
-// its JSON form plus every string value decoded, so a query such as
-// C:\Users\a.txt matches an input whose JSON form doubles the backslashes.
-export function approvalInputSearchText(input: unknown): string {
+// its keys and decoded values, so a query such as C:\Users\a.txt matches an input
+// whose JSON form doubles the backslashes. The JSON form itself is added only for
+// a query that holds a key; otherwise its delimiter quotes would match any input.
+export function approvalInputSearchText(input: unknown, query: string): string {
   const parts: string[] = [];
   const walk = (value: unknown, depth: number) => {
-    if (typeof value === "string") parts.push(value);
-    else if (depth < 8 && Array.isArray(value)) for (const item of value) walk(item, depth + 1);
-    else if (depth < 8 && value && typeof value === "object")
+    if (value === null || value === undefined) return;
+    if (typeof value !== "object") parts.push(String(value));
+    else if (depth >= 8) parts.push(JSON.stringify(value));
+    else if (Array.isArray(value)) for (const item of value) walk(item, depth + 1);
+    else
       for (const [key, item] of Object.entries(value)) {
         parts.push(key);
         walk(item, depth + 1);
       }
   };
   walk(input, 0);
-  let json = "";
-  try {
-    json = JSON.stringify(input) ?? "";
-  } catch {
-    json = "";
+  if (input !== undefined && jsonKeyPattern.test(query)) {
+    // Compact, and spaced the way the stored JSON reads: "key": value.
+    parts.push(JSON.stringify(input), JSON.stringify(input, null, 1).replace(/\n\s*/g, " "));
   }
-  return [json, ...parts].join(" ");
+  return parts.join(" ");
 }
