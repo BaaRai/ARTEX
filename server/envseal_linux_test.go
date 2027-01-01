@@ -30,7 +30,8 @@ func sealHelper() {
 		fmt.Printf("SEAL value %s %x %t\n", k, v, ok)
 	}
 	ScrubSecretEnv()
-	child, err := exec.Command("env").Output()
+	// -0 ends each entry with NUL, so a value holding "\nKEY=..." stays inside its entry.
+	child, err := exec.Command("env", "-0").Output()
 	if err != nil {
 		fmt.Printf("SEAL error %v\n", err)
 		return
@@ -141,14 +142,14 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		if envEntryHasKey(proc, 0, name) {
 			t.Errorf("kernel environment block still holds %s", name)
 		}
-		if envEntryHasKey(child, '\n', name) {
+		if envEntryHasKey(child, 0, name) {
 			t.Errorf("child process environment holds %s", name)
 		}
 	}
 }
 
 // envEntryHasKey checks environment entries by key, not by substring anywhere in
-// a value. proc entries are NUL-separated; child `env` output is newline-separated.
+// a value. Both inputs are NUL-separated: /proc/self/environ and `env -0` output.
 func envEntryHasKey(data []byte, sep byte, key string) bool {
 	prefix := []byte(key + "=")
 	for _, entry := range bytes.Split(data, []byte{sep}) {
@@ -157,6 +158,18 @@ func envEntryHasKey(data []byte, sep byte, key string) bool {
 		}
 	}
 	return false
+}
+
+// TestEnvEntryHasKeyIgnoresValueContents: a value that holds a newline and a secret
+// key must not be read as a separate entry.
+func TestEnvEntryHasKeyIgnoresValueContents(t *testing.T) {
+	data := []byte("UNRELATED=x\nARTEX_PG_DSN=y\x00PATH=/bin\x00")
+	if envEntryHasKey(data, 0, "ARTEX_PG_DSN") {
+		t.Error("ARTEX_PG_DSN inside another entry's value was reported as a key")
+	}
+	if !envEntryHasKey(data, 0, "PATH") {
+		t.Error("PATH entry was not found")
+	}
 }
 
 func mustHex(t *testing.T, s string) []byte {
