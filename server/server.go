@@ -1911,7 +1911,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" {
+	if !ValidTaskControlAction(req.Action) {
 		writeErr(w, 400, "action must be pause|resume|resume_planning")
 		return
 	}

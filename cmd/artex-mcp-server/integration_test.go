@@ -1329,3 +1329,241 @@ func TestMCPFindingGetAndPoCBundlePG(t *testing.T) {
 		t.Fatalf("unauthenticated error = %q, want HTTP 401", errText)
 	}
 }
+
+func TestValidTaskControlActionsMatchServer(t *testing.T) {
+	t.Parallel()
+	want := server.TaskControlActions()
+	if !slices.Equal(validTaskControlActions, want) {
+		t.Fatalf("validTaskControlActions = %v, want %v", validTaskControlActions, want)
+	}
+	for _, act := range validTaskControlActions {
+		if !server.ValidTaskControlAction(act) {
+			t.Errorf("server.ValidTaskControlAction(%q) = false, want true", act)
+		}
+	}
+	if server.ValidTaskControlAction("") || server.ValidTaskControlAction("cancel") {
+		t.Fatal("server.ValidTaskControlAction accepted invalid action")
+	}
+	// Verify TaskControlActions returns a defensive copy that cannot mutate server validation.
+	want[0] = "mutated_action"
+	if !server.ValidTaskControlAction("pause") || server.ValidTaskControlAction("mutated_action") {
+		t.Fatal("mutating server.TaskControlActions() affected server.ValidTaskControlAction")
+	}
+}
+
+// End-to-end API + PostgreSQL test exercising artex_control_task against the
+// real ARTEX HTTP handler and database. Skipped when ARTEX_PG_DSN is unset.
+func TestMCPControlTaskPG(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("ARTEX_PG_DSN")) == "" {
+		t.Skip("ARTEX_PG_DSN not set")
+	}
+	t.Setenv("ARTEX_SANDBOX", "")
+
+	mgr, err := server.NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("NewManager with ARTEX_PG_DSN set: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	pg := mgr.PG()
+	if pg == nil {
+		t.Fatal("PG store is nil with ARTEX_PG_DSN set")
+	}
+
+	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
+	const testPassword = "mcp-control-task-test-password-1234"
+	hash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	testUser, err := pg.CreateUser(db.NewUser{
+		Username:     "mcp-ctrl-" + sfx,
+		PasswordHash: string(hash),
+	})
+	if err != nil || testUser == nil {
+		t.Fatalf("CreateUser: user=%v err=%v", testUser, err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM users WHERE id=$1`, testUser.ID) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	apiSrv := server.New(ctx, mgr, t.TempDir(), t.TempDir(), t.TempDir())
+	t.Cleanup(func() {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer drainCancel()
+		_ = apiSrv.Wait(drainCtx)
+		apiSrv.FlushLLMHealth()
+	})
+	ts := httptest.NewServer(apiSrv.Handler())
+	t.Cleanup(ts.Close)
+
+	token := loginForTestToken(t, ts.URL, testUser.Username, testPassword)
+	client, err := newAPIClient(ts.URL, token)
+	if err != nil {
+		t.Fatalf("newAPIClient: %v", err)
+	}
+	mcpSrv := newMCPServer(client)
+
+	tk1, err := mgr.CreateTaskWithOptions("mcp-ctrl-a-"+sfx, "verify control task 1", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions tk1: %v", err)
+	}
+	t.Cleanup(func() { _, _ = mgr.DeleteTask(tk1.ID, server.DeleteTaskOptions{}) })
+
+	tk2, err := mgr.CreateTaskWithOptions("mcp-ctrl-b-"+sfx, "verify control task 2", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions tk2: %v", err)
+	}
+	t.Cleanup(func() { _, _ = mgr.DeleteTask(tk2.ID, server.DeleteTaskOptions{}) })
+
+	if err := mgr.SetTaskStatus(tk1.ID, "running"); err != nil {
+		t.Fatalf("SetTaskStatus tk1 running: %v", err)
+	}
+
+	tk1NumID, err := strconv.ParseInt(tk1.ID, 10, 64)
+	if err != nil {
+		t.Fatalf("ParseInt tk1.ID (%q): %v", tk1.ID, err)
+	}
+	tk2NumID, err := strconv.ParseInt(tk2.ID, 10, 64)
+	if err != nil {
+		t.Fatalf("ParseInt tk2.ID (%q): %v", tk2.ID, err)
+	}
+
+	type controlResponse struct {
+		ID     string `json:"id"`
+		Paused bool   `json:"paused"`
+		Queued bool   `json:"queued"`
+		Status string `json:"status"`
+	}
+	assertControlState := func(resp controlResponse) {
+		t.Helper()
+		if resp.ID != tk1.ID || resp.Paused {
+			t.Fatalf("unexpected unpaused control response: %+v", resp)
+		}
+		if (resp.Queued && resp.Status != "queued") || (!resp.Queued && resp.Status != "running") {
+			t.Fatalf("inconsistent queued/status in control response: %+v", resp)
+		}
+	}
+
+	// 1. Pause tk1 via MCP; verify response and DB state, and verify control task tk2 stays unpaused.
+	respText := callMCPToolOK(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk1.ID,
+		"action":  "pause",
+	})
+	var ctrlResp controlResponse
+	if err := json.Unmarshal([]byte(respText), &ctrlResp); err != nil {
+		t.Fatalf("decode control response: %v (raw=%s)", err, respText)
+	}
+	if ctrlResp.ID != tk1.ID || !ctrlResp.Paused || ctrlResp.Queued || ctrlResp.Status != "paused" {
+		t.Fatalf("unexpected pause control response: %+v (raw=%s)", ctrlResp, respText)
+	}
+	stored1, err := pg.GetTask(tk1NumID)
+	if err != nil || stored1 == nil || !stored1.Paused {
+		t.Fatalf("tk1 expected paused in DB, got %+v err=%v", stored1, err)
+	}
+	stored2, err := pg.GetTask(tk2NumID)
+	if err != nil || stored2 == nil || stored2.Paused {
+		t.Fatalf("tk2 expected unpaused in DB, got %+v err=%v", stored2, err)
+	}
+
+	// 2. Second pause on already-paused tk1 returns HTTP 409; missing task returns HTTP 404.
+	if errText := callMCPToolErr(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk1.ID,
+		"action":  "pause",
+	}); !strings.Contains(errText, "HTTP 409") {
+		t.Fatalf("duplicate pause error = %q, want HTTP 409", errText)
+	}
+	if errText := callMCPToolErr(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": "999999999",
+		"action":  "pause",
+	}); !strings.Contains(errText, "HTTP 404") {
+		t.Fatalf("missing task error = %q, want HTTP 404", errText)
+	}
+
+	// 3. Seed needs_attention and resume tk1 via MCP; verify unpaused DB state and cleared planner recovery state.
+	es1 := pg.Exploration(tk1.ExpID)
+	snap, err := es1.PlanningSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("PlanningSnapshot: %v", err)
+	}
+	if err := es1.SavePlanningProgress(context.Background(), snap, "needs_attention", "mcp control resume test", nil); err != nil {
+		t.Fatalf("SavePlanningProgress: %v", err)
+	}
+	prog, err := es1.PlanningProgress(context.Background())
+	if err != nil || prog.State != "needs_attention" {
+		t.Fatalf("expected seeded needs_attention, got %+v err=%v", prog, err)
+	}
+
+	respText = callMCPToolOK(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk1.ID,
+		"action":  "resume",
+	})
+	if err := json.Unmarshal([]byte(respText), &ctrlResp); err != nil {
+		t.Fatalf("decode resume response: %v (raw=%s)", err, respText)
+	}
+	assertControlState(ctrlResp)
+	stored1, err = pg.GetTask(tk1NumID)
+	if err != nil || stored1 == nil || stored1.Paused {
+		t.Fatalf("tk1 expected unpaused in DB after resume, got %+v err=%v", stored1, err)
+	}
+	prog, err = es1.PlanningProgress(context.Background())
+	if err != nil || prog.State != "" {
+		t.Fatalf("expected cleared planner_progress after resume, got %+v err=%v", prog, err)
+	}
+
+	// 4. Duplicate resume on already-unpaused tk1 returns HTTP 409.
+	if errText := callMCPToolErr(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk1.ID,
+		"action":  "resume",
+	}); !strings.Contains(errText, "HTTP 409") {
+		t.Fatalf("duplicate resume error = %q, want HTTP 409", errText)
+	}
+
+	// 5. Seed needs_attention again and call resume_planning via MCP; verify recovery state is cleared.
+	if err := es1.SavePlanningProgress(context.Background(), snap, "needs_attention", "mcp control resume_planning test", nil); err != nil {
+		t.Fatalf("SavePlanningProgress (resume_planning): %v", err)
+	}
+	respText = callMCPToolOK(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk1.ID,
+		"action":  "resume_planning",
+	})
+	if err := json.Unmarshal([]byte(respText), &ctrlResp); err != nil {
+		t.Fatalf("decode resume_planning response: %v (raw=%s)", err, respText)
+	}
+	assertControlState(ctrlResp)
+	prog, err = es1.PlanningProgress(context.Background())
+	if err != nil || prog.State != "" {
+		t.Fatalf("expected cleared planner_progress after resume_planning, got %+v err=%v", prog, err)
+	}
+
+	// 6. Invalid action and case-variant keys are rejected client-side and do not mutate tk2.
+	if errText := callMCPToolErr(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk2.ID,
+		"action":  "cancel",
+	}); !strings.Contains(errText, "invalid action") {
+		t.Fatalf("invalid action error = %q, want invalid action", errText)
+	}
+	if errText := callMCPToolErr(t, mcpSrv, "artex_control_task", map[string]any{
+		"Task_ID": tk2.ID,
+		"Action":  "pause",
+	}); !strings.Contains(errText, "unknown field") {
+		t.Fatalf("case-variant key error = %q, want unknown field", errText)
+	}
+
+	// 7. Unauthenticated MCP client receives HTTP 401 and cannot pause tk2.
+	unauthClient, err := newAPIClient(ts.URL, "")
+	if err != nil {
+		t.Fatalf("newAPIClient unauth: %v", err)
+	}
+	unauthSrv := newMCPServer(unauthClient)
+	if errText := callMCPToolErr(t, unauthSrv, "artex_control_task", map[string]any{
+		"task_id": tk2.ID,
+		"action":  "pause",
+	}); !strings.Contains(errText, "HTTP 401") {
+		t.Fatalf("unauthenticated error = %q, want HTTP 401", errText)
+	}
+	stored2, err = pg.GetTask(tk2NumID)
+	if err != nil || stored2 == nil || stored2.Paused {
+		t.Fatalf("tk2 must remain unpaused after rejected probes, got %+v err=%v", stored2, err)
+	}
+}

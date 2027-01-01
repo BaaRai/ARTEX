@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -15,6 +16,19 @@ import (
 )
 
 const maxBatchControlIDs = 100
+
+var taskControlActions = []string{"pause", "resume", "resume_planning"}
+
+// TaskControlActions returns a defensive copy of the actions accepted by
+// POST /api/tasks/{id}/control.
+func TaskControlActions() []string {
+	return slices.Clone(taskControlActions)
+}
+
+// ValidTaskControlAction reports whether action is accepted by POST /api/tasks/{id}/control.
+func ValidTaskControlAction(action string) bool {
+	return slices.Contains(taskControlActions, action)
+}
 
 var errLocalPauseIncomplete = errors.New("pause is incomplete; retry pause before resuming")
 
