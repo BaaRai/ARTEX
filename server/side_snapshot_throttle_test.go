@@ -2,15 +2,22 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Drive the ticker explicitly so the test controls each checkpoint boundary.
@@ -35,6 +42,58 @@ func sideConversationSnapshot(t *testing.T, s *Server) sidequestion.Snapshot {
 	return sidequestion.Snapshot{Parent: sidequestion.Parent{ConversationID: conv.ID}, RunID: 1, Version: 1, CapturedAt: time.Now()}
 }
 
+// Exercise failures through the actual recovery, checkpoint and answer writers
+// without installing triggers in the shared test database.
+type sideLogFailureConnector struct{}
+
+func (sideLogFailureConnector) Driver() driver.Driver { return nil }
+func (sideLogFailureConnector) Connect(context.Context) (driver.Conn, error) {
+	return nil, &pgconn.PgError{Code: "23505", Message: "private row fixture"}
+}
+
+func TestSidePersistenceErrorsStayOutOfLogMirror(t *testing.T) {
+	raw := sql.OpenDB(sideLogFailureConnector{})
+	defer raw.Close()
+	sink, terminal := captureLogSink(t)
+	path := filepath.Join(t.TempDir(), "panel.log")
+	sink.openLogFile(path)
+	if sink.file == nil {
+		t.Fatal("log file not opened")
+	}
+	defer sink.file.Close()
+	ctx, stop := context.WithCancel(t.Context())
+	s := &Server{ctx: ctx, m: &Manager{pg: &db.DB{DB: raw}}}
+	s.initSideQuestions()
+	stop()
+	<-s.side.done
+
+	snap := sidequestion.Snapshot{Parent: sidequestion.Parent{ConversationID: 1}, RunID: 1, Version: 1}
+	s.side.publish(snap)
+	for range 3 {
+		if err := s.flushSideSnapshotsAt(t.Context(), time.Time{}, 0); err == nil {
+			t.Fatal("expected failed checkpoint")
+		}
+	}
+	// The failed memory read prevents a provider call. Final saves still retry.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.runSide(ctx, cancel, sidequestion.Exchange{ID: "fixture"}, snap.Parent, nil, snap, "")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"file": string(b), "terminal": terminal.String(), "live": sinkText(sink)} {
+		if strings.Contains(text, "private row fixture") {
+			t.Errorf("%s contains the raw driver error", name)
+		}
+		for _, msg := range []string{"recover: SQLSTATE 23505", "checkpoint persistence: SQLSTATE 23505", "answer persistence: SQLSTATE 23505"} {
+			if n := strings.Count(text, msg); n != 1 {
+				t.Errorf("%s logged %q %d times, want once", name, msg, n)
+			}
+		}
+	}
+}
+
 func TestSideSnapshotThrottleAndForcedFlush(t *testing.T) {
 	s := sideSnapshotServer(t)
 	snap := sideConversationSnapshot(t, s)
@@ -50,7 +109,11 @@ func TestSideSnapshotThrottleAndForcedFlush(t *testing.T) {
 		}
 	}
 	s.side.publish(snap)
+	s.side.persistErr[key] = "SQLSTATE 23505"
 	check(time.Now(), 1)
+	if _, ok := s.side.persistErr[key]; ok {
+		t.Fatal("successful save did not clear prior checkpoint error")
+	}
 	last := s.side.persistedAt[key]
 	if last.IsZero() {
 		t.Fatal("missing checkpoint completion time")
