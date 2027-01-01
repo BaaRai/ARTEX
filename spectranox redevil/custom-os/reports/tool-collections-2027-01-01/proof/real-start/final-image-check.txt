@@ -1,0 +1,106 @@
+﻿shot desktop: 383510 bytes
+## system
+ 02:17:23 up 2 min,  1 user,  load average: 1.09, 0.86, 0.35
+Mem:            1969         583         627          33         907        1385
+failed units: []
+## tool collections
+collection              tools   here  ready  not here   what it is
+audit                     125    105     19         1   Security audit and assessment
+isolation                  92     54      1        37   Compartments and isolation
+lab                       135     73     58         4   Security lab and teaching tools
+malware                   278     72    176        30   Malware analysis and reverse engineering
+monitoring                336     70     76       190   Network monitoring and defence
+pentest                   762    417    343         2   Penetration testing, the full set
+pentest-2                 173    171      2         0   Penetration testing, second set
+privacy                   185    108     68         9   Privacy and anonymity
+system                    204     47     86        71   System security and administration
+yara                           on this computer   Pattern matching swiss knife for malware researchers
+yara-x                         ready to fetch     Scan files using YARA rules, the next generation of YARA written in Rust.
+yara-rules                     ready to fetch     Scan a file with YARA rules to identify capabilities and behaviors (packer detection, anti
+zeek-8.0: Watches network traffic and writes a log line for every connection, name look-up, web request and file.
+  state      ready to fetch
+  found in   Network monitoring and defence
+  home page  https://zeek.org/
+## the overview took 2175 ms
+## without sudo
+Getting or removing tools changes the system. Run the same command with sudo in front.
+## fetch a script tool and a python tool (needs the internet)
+      done: fetched: start it with xorsearch
+[2/4   50%] pdfid.py ...
+      done: fetched: start it with pdfid.py
+[3/4   75%] capa ...
+      done: fetched: start it with capa
+[4/4  100%] oletools ...
+      done: already on this computer
+Finished: 4 of 4 done.
+took 27 s
+xorsearch    Usage: XORSearch [-siuhkpwWLxrS] [-l length] [-n [-+]length] [-f search-file] [-
+pdfid.py     Usage: pdfid.py [options] [pdf-file|zip-file|url|@file] ...
+capa         usage: capa [-h] [--version] [-v] [-vv] [-d] [-q]
+olevba       usage: usage: olevba [options] <filename> [filename2 ...]
+capa                           capa
+pdfid.py                       pdfid.py
+xorsearch                      xorsearch
+## a package tool, asked for by its package name (the system was just started)
+      done: installed
+Finished: 1 of 1 done.
+took 125 s
+/usr/bin/rage
+rage 0.13.0
+drwxr-xr-x root /opt/spectranox-tools/xorsearch
+-rw-r--r-- root /var/lib/spectranox/arsenal/fetched.json
+## compartments (real sandbox)
+Box t1 is ready (blue, no network). Open it with: spectranox-box run t1
+inside: user=user home=/home/user
+user
+touch: cannot touch '/etc/x': Read-only file system
+no-network
+throwaway ok
+0
+t1                  blue     closed   no network
+Box t1 is deleted.
+## privacy: all off by default
+  1  off  Give network cards a made-up address at every start  (card-address)
+  2  off  Do not tell networks the name of this computer  (hide-name)
+  3  off  Stay away from every network  (no-network)
+  4  ON   Bluetooth and other radios (Wi-Fi is not meant)  (other-radios)
+  5  ON   Allow the red browser for Wi-Fi sign-in pages  (open-browser)
+  6  off  Wipe the memory when the computer is switched off  (wipe-memory)
+  7  off  Switch off at once when the start stick is pulled out  (watch-stick)
+  8  off  Refuse new USB devices while the screen is locked  (usb-lock)
+spectranox-privacy           enabled / active
+spectranox-wipe-memory       enabled / inactive
+spectranox-stick-watch       enabled / inactive
+spectranox-usb-lock          enabled / inactive
+spectranox-more-software     enabled / inactive
+## other commands answer
+spectranox-lock              help exit 0
+spectranox-tor               help exit 0
+spectranox-mac               help exit 0
+spectranox-unsafe-browser    help exit 0
+spectranox-storage           help exit 0
+spectranox-copy-stick        help exit 0
+spectranox-wipe-memory       help exit 0
+spectranox-stick-watch       help exit 0
+spectranox-usb-lock          help exit 0
+spectranox-erase             help exit 0
+spectranox-clean-file        help exit 0
+spectranox-share             help exit 0
+spectranox-more-software     help exit 0
+spectranox-time              help exit 0
+spectranox-harden            help exit 0
+spectranox-health            help exit 0
+spectranox-privacy           help exit 0
+spectranox-box               help exit 0
+## time zone page files
+ls: cannot access '/etc/polkit-1/rules.d/49-spectranox-timezone.rules': Permission denied
+/usr/local/lib/spectranox/timezone-name
+Timezone=Etc/UTC
+## bug bounty set (other session)
+crtsh:NO dorks:NO wappalyzer:NO subfinder:yes httpx:yes nuclei:yes 
+## errors at start
+Jan 01 02:15:21 spectranox kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* vmwgfx seems to be running on an unsupported hypervisor.
+Jan 01 02:15:21 spectranox kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* This configuration is likely broken.
+Jan 01 02:15:21 spectranox kernel: vmwgfx 0000:00:02.0: [drm] *ERROR* Please switch to a supported graphics device to avoid problems.
+Jan 01 02:15:45 spectranox (systemd)[1234]: PAM (systemd-user) /usr/lib/pam.d is not supported on this system; see /usr/share/doc/libpam0g/Debian-PAM-MiniPolicy.gz
+Jan 01 02:15:46 spectranox lightdm[1223]: gkr-pam: couldn't unlock the login keyring.

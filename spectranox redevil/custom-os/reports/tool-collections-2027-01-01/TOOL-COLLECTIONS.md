@@ -14,7 +14,7 @@ BlackArch into Spectranox OS; where a tool cannot be taken over, build one that 
 3. **19 new commands built here** for things other systems have and Spectranox lacked
    (`live-build/union/features`): compartments (`spectranox-box`) and 18 privacy commands.
 4. **A build step** (`scripts/apply-union-tools.sh`, run from `apply-control.sh`) that puts all of this into every image.
-5. **Run 42**, an image with all of the above (see the end of this file for its state).
+5. **Run 42**, an image with all of the above (see "Run 42" below).
 
 The BlackArch tools keep their own older list of 2,902 names (`llm/blackarch-pack.json`); `spectranox-arsenal install`
 falls back to it for a name that is only there.
@@ -120,6 +120,40 @@ So 1,543 of the 1,887 (82 %) are in the image, one command away, or covered by a
 | On a freshly started live system a package install failed until the package list was refreshed by hand | The engine refreshes the list once by itself and tries again |
 | On the real start the overview (`spectranox-arsenal collections`) took 177 seconds on one processor: it asked the package system about each tool on its own | It asks once for everything: 0.46 seconds, measured on the same machine |
 | Some list texts used another system's own words ("qube", "dom0") | Rebuilt features are described in Spectranox's words ("box", "the main system"); one entry named after the base system is dropped |
+
+## Run 42: the image with all of this
+
+`D:\SpectranoxOS-Images\run42\spectranox-1.0-amd64.iso` (13.18 GB, signed; SHA-256 in the file beside it).
+Baked on run 41, so it is run 41 plus: the Date and time page, the tool collections, the 19 new commands and the
+Lock Screen fix. It was baked four times tonight; each earlier one was replaced after a real start showed a fault.
+
+**Checked on a real start of the final image** (test machine, 1 processor, 2 GB, no graphics card):
+- Desktop reached, no failed service, 583 MB of memory in use (run 41: 549 MB).
+- `spectranox-arsenal`: overview in about 2 s right after start (0.5 s afterwards); without sudo it says so in
+  one plain sentence; with sudo it fetched three recipe tools in 27 s and they start for the ordinary user;
+  a package tool installed by its package name on the freshly started system (125 s, most of it fetching the
+  package list).
+- `spectranox-box`: a box without network really had no network, could not write to the system, did not see
+  the real home folder; a throw-away box left nothing behind.
+- All 18 other new commands answer; every privacy protection is off until chosen.
+- Pictures (in `pictures/`): the desktop, the Date and time page, the screen really locked by
+  `spectranox-lock` with the unlock prompt, and India time set from the desktop terminal (the desktop clock
+  followed at once; the zone name file followed with the right file rights).
+
+**Held back in run 42:** the other session's bug bounty set (commit `8dcfabfb`). Its bake step stopped the first
+bake: it could not read one of its own staged files on drive C:
+(`C:\SpectranoxOS-Build\artifacts\bugbounty\root\opt\bugbounty\ssrfmap\data\cmd.jsp`, "Invalid argument";
+the file is a web-shell sample, so most likely the antivirus blocks it). Run 42 was baked with that commit's ten
+files as they were before it. The image check therefore lists 15 "missing" files: exactly that set.
+Also held back, as in run 41: the unfinished web-scan work.
+
+**Not checked on run 42:** a start with 1 GB, UEFI start of the live system, the menu's Lock Screen entry by
+mouse (its command was run directly), the "Open safely" menu entry, an installation by hand.
+
+**One slip of mine:** when the machine image was started the first time, the start menu choice missed and the
+live system came up at the license screen; the typed installer answers went into the license key field. The
+screen refused them as "not a complete key". I switched the machine off at once. I could not look at the
+license server's side.
 
 ## Decisions for the owner
 
