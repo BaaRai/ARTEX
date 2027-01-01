@@ -83,7 +83,7 @@ const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a bala
 func (t *ToolSet) WorkerWireTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.rawHTTPTool(), t.raceHTTPTool(), t.authMatrixTool(),
-		t.verifySQLiTool(), t.verifyTimingTool(), t.batchProbeTool(), t.probeBodyContractTool(),
+		t.verifySQLiTool(), t.verifyTimingTool(), t.batchProbeTool(), t.probeBodyContractTool(), t.paramMineTool(),
 		t.verifyGraphQLTool(), t.verifyJWTTool(),
 	}
 }
@@ -98,7 +98,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 		return tools
 	}
 	tools = append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
-		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
+		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool(), tsx.paramMineTool())
 	if _, ok := rec.(sessionVaultReader); ok {
 		tools = append(tools, tsx.browserSessionsTool())
 	}
@@ -723,7 +723,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			"ambiguous framing and exact body bytes are preserved. raw_wire may carry any Host header for vhost/smuggling tests. " +
 			"Pass requests to send a sequence on one connection (pipelining / keep-alive); for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. " +
 			"Alternatively pass desync_probe to compile bounded HTTP/1.1 framing variants in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests; set smuggled_host when a candidate_vhosts internal host is present, and prefer a carrier route not held by a concurrent login mutation lease. " +
-			"Also pass waf_differential when a WAF keeps blocking a request with 403/406: Go compiles at most 24 deterministic RFC-conformant variants of blocked_probe, sends benign_baseline and blocked_probe as calibration then each variant on its own pinned connection, and reports matches_blocked/matches_benign plus bypass_candidates. Both URLs must share the same scheme://host:port. " +
+			"Also pass waf_differential when a WAF or ACL keeps blocking a request with 403/406: Go compiles at most 24 fixed encoding, proxy-header and path variants of blocked_probe, sends benign_baseline and blocked_probe as calibration then each variant on its own connection, and reports matches_blocked/matches_benign plus bypass_candidates. Both URLs must share scheme://host:port. " +
 			"Otherwise one request is sent. The fields of a nested request mean the same as at the top level. Follows no redirects and never uses " +
 			"the recording proxy; an operator's Global Proxy is used to reach the validated target address. Validates every " +
 			"target through the task egress policy and records each raw request/response in task traffic; returns " +
@@ -901,46 +901,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			req.SendCheck = func() error {
 				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 			}
-			policyStart := captureWirePolicyStart(ctx)
-			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
-			if err != nil && len(res.RequestHead) == 0 {
-				if res.TransportError {
-					notifyWireTransportError(ctx, req)
-				}
-				return actool.Errorf(err.Error()), nil
-			}
-			failure := ""
-			if err != nil {
-				failure = err.Error()
-			} else if res.Error != "" {
-				failure = res.Error
-			}
-			if res.TransportError {
-				notifyWireTransportError(ctx, req)
-			}
-			var id string
-			var rerr error
-			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
-				id, rerr = recordWireExchange(ctx, req, res, failure, policyStart)
-				if rerr == nil {
-					res.ExchangeID = id
-				}
-			}
-			out := rawHTTPResponseSummary(res, id)
-			if rerr != nil {
-				out["recording_error"] = rerr.Error()
-			}
-			if err != nil {
-				msg := err.Error()
-				if res.Error != "" {
-					msg = res.Error
-				}
-				out["error"] = msg
-			}
-			// Keep the diagnostic JSON, but mark failed/incomplete reads
-			// as errors so the post-tool baseline hook never credits a
-			// host with a completed read that did not happen.
-			return wireJSONResult(out, err != nil || res.Truncated || res.Error != ""), nil
+			return runRawHTTPSingle(ctx, req), nil
 		},
 	})
 }
@@ -984,9 +945,27 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		return actool.Errorf(err.Error()), nil
 	}
 	planned := make([]wire.RawHTTPRequest, 0, 2+len(compiled))
-	planned = append(planned, baseline)
-	for range 1 + len(compiled) {
-		planned = append(planned, blocked)
+	planned = append(planned, baseline, blocked)
+	// A variant can have a URL of its own. One that a URL rule refuses is left
+	// out, and the others still go.
+	probe.Variants = nil
+	notSent := map[string]string{}
+	for _, c := range compiled {
+		if c.Request.URL != baseline.URL && c.Request.URL != blocked.URL {
+			if err := validateWireRequestsFor(ctx, "RawHTTP", "waf_differential", []wire.RawHTTPRequest{c.Request}); err != nil {
+				notSent[c.Variant] = err.Error()
+				continue
+			}
+		}
+		probe.Variants = append(probe.Variants, c.Variant)
+		if c.Request.URL == baseline.URL && baseline.URL != blocked.URL {
+			planned = append(planned, c.Request)
+		} else {
+			planned = append(planned, blocked)
+		}
+	}
+	if len(probe.Variants) == 0 {
+		return actool.Errorf("RawHTTP waf_differential: every variant was refused: " + notSent[compiled[0].Variant]), nil
 	}
 	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
 	if err != nil {
@@ -1059,6 +1038,9 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	}
 	if res.Aborted != "" {
 		out["aborted"] = res.Aborted
+	}
+	if len(notSent) > 0 {
+		out["not_sent"] = notSent
 	}
 	incomplete := runErr != nil || res.BenignBaseline.Truncated || res.BenignBaseline.Error != "" ||
 		res.BlockedProbe.Truncated || res.BlockedProbe.Error != ""

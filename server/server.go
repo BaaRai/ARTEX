@@ -361,6 +361,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
 	s.engine.stallEscalation = s.withStallEscalation
 	s.engine.plannerEscalation = s.withPlannerEscalation
+	s.engine.scoutProfile = s.withScoutProfile
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -1928,7 +1929,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	// A task can be visible before bootstrap creates its goals. Viewing it
 	// may wake admitted loops, but must never start them ahead of admission.
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued && s.engine.Started(t.ID) {
-		t.Notify()
+		t.nudge()
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }

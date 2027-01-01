@@ -104,7 +104,7 @@ services:
       ARTEX_LLM_REQUEST_TIMEOUT: ${ARTEX_LLM_REQUEST_TIMEOUT:-}
       ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
       ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
-      # Bounded full-detail worker trace search probe (empty = code default 2048;
+      # Worker trace search probe for summaries and details (default 2048;
       # 0 disables the probe path and keeps the original query).
       ARTEX_TRACE_SEARCH_PROBE_LIMIT: ${ARTEX_TRACE_SEARCH_PROBE_LIMIT:-}
       # Exact host:port list the model-list fetch may reach on private addresses
@@ -160,6 +160,7 @@ services:
       # default 2). See .env.example.
       ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
       ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
+      ARTEX_SCOUT_LLM_PROFILE: ${ARTEX_SCOUT_LLM_PROFILE:-}
       # Hypothesis tournament (empty = off; on, 2 or 3), LLM profile per branch, and comparisons
       # with a normal answer per claim whose proof fails (empty = 4, 0 = off). See .env.example.
       ARTEX_HYPOTHESIS_TOURNAMENT: ${ARTEX_HYPOTHESIS_TOURNAMENT:-}
@@ -204,6 +205,8 @@ services:
       ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
       # Max distinct get_worker_trace / search_all_worker_traces reads per planning round (empty = 12; 0 = unlimited; max 200).
       ARTEX_PLANNER_TRACE_READ_LIMIT: ${ARTEX_PLANNER_TRACE_READ_LIMIT:-}
+      # list_facts calls per planning round that may find nothing (empty = 6; 0 = unlimited; max 200).
+      ARTEX_PLANNER_EMPTY_FACTS_LIMIT: ${ARTEX_PLANNER_EMPTY_FACTS_LIMIT:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
@@ -222,6 +225,8 @@ services:
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
+      # Model turns of one hypothesis or route without a verified result (empty = 60; 0 = off).
+      ARTEX_VERIFY_BUDGET_TURNS: ${ARTEX_VERIFY_BUDGET_TURNS:-}
       ARTEX_EXPGRAPH: ${ARTEX_EXPGRAPH:-on}
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}

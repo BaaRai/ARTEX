@@ -31,6 +31,7 @@ jobs:
   changes:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -105,6 +106,7 @@ jobs:
       group: ${{ github.workflow }}-go-checks-${{ github.event_name == 'push' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
     steps:
@@ -208,6 +210,7 @@ jobs:
       group: ${{ github.workflow }}-go-test-${{ matrix.shard }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -342,6 +345,7 @@ jobs:
     needs: [changes, go-checks, go-test]
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {}
     steps:
       - name: Require Go checks and all test shards
@@ -373,6 +377,7 @@ jobs:
       group: ${{ github.workflow }}-go-stable-${{ github.event_name == 'push' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     continue-on-error: true
     env: *go-env
     steps:
@@ -397,6 +402,7 @@ jobs:
       group: ${{ github.workflow }}-govulncheck-${{ github.event_name == 'push' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -414,6 +420,7 @@ jobs:
       group: ${{ github.workflow }}-shell-${{ github.event_name == 'push' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
@@ -587,6 +594,7 @@ jobs:
       group: ${{ github.workflow }}-web-${{ github.event_name == 'push' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -613,6 +621,7 @@ jobs:
       group: ${{ github.workflow }}-python-${{ github.event_name == 'push' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

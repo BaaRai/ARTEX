@@ -730,13 +730,17 @@ func TestProbeToolsExistWhileTrafficIsRecorded(t *testing.T) {
 		return out
 	}
 	on := names(WithWireRecorder(t.Context(), &fakeWireRecorder{}))
-	for _, tool := range []string{verifySQLiTool, verifyTimingTool, batchProbeTool, verifyGraphQLTool, verifyJWTTool} {
+	for _, tool := range []string{verifySQLiTool, verifyTimingTool, batchProbeTool, verifyGraphQLTool, verifyJWTTool, paramMineTool} {
 		if !slices.Contains(on, tool) || !strings.Contains(probeToolsRule, tool) {
 			t.Errorf("%s is missing", tool)
 		}
 	}
 	if !slices.Contains(on, probeBodyContractTool) {
 		t.Errorf("%s is missing", probeBodyContractTool)
+	}
+	// A worker finds a deferred tool only by its name and the way to load it.
+	if !strings.Contains(probeToolsRule, paramMineTool+" (SearchExtraTools)") {
+		t.Error("the rule does not say how to load " + paramMineTool)
 	}
 	if len(names(t.Context())) != 0 || strings.Count(workerTrafficBlock(true), probeToolsRule) != 1 {
 		t.Error("the tools and their rule belong to recorded traffic")

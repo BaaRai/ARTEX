@@ -1158,7 +1158,7 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 	now := time.Now()
 	findingCols := make([]string, 24)
 	retestCols := make([]string, 12)
-	convCols := make([]string, 9)
+	convCols := make([]string, 10)
 
 	blockCases := []struct {
 		name      string
@@ -1220,7 +1220,7 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 				case strings.Contains(query, "FROM conversations"):
 					return &fakePolicySQLRows{
 						cols: convCols,
-						rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, false, false}},
+						rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, false, false, ""}},
 					}, nil
 				case strings.Contains(query, "FROM task_scope "):
 					return &fakePolicySQLRows{
@@ -1296,7 +1296,7 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 	now := time.Now()
 	findingCols := make([]string, 24)
 	retestCols := make([]string, 12)
-	convCols := make([]string, 9)
+	convCols := make([]string, 10)
 	detailCols := make([]string, 17)
 	var detailAudit = []byte(`{"targets":[{"host":"allowed.example","port":443,"kind":"domain","resolved_ips":["203.0.113.7"]}]}`)
 
@@ -1505,7 +1505,7 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 					case strings.Contains(query, "FROM conversations"):
 						return &fakePolicySQLRows{
 							cols: convCols,
-							rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, true, false}},
+							rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, true, false, ""}},
 						}, nil
 					case strings.Contains(query, "FROM task_scope ") && tc.grantDomain:
 						return &fakePolicySQLRows{

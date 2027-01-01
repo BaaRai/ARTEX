@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<img src="../../web/public/logo.svg" width="84" alt="ARTEX logo" />
 
 # ARTEX
 
-[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+[English](../../README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
 
 **Autonome Penetrationstests, die ihre Belege behalten.**
 
@@ -14,21 +14,21 @@ und jeder Fund bleibt an die Assets und den HTTP-Datenverkehr gebunden, die ihn 
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
+[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](../../LICENSE)
+[![X](../../web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
+[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](../../go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
 [Schnellstart](#schnellstart) · [Installationsanleitung](INSTALL.de.md) · [Screenshots](#screenshots) · [Funktionsweise](#funktionsweise) · [Installation](#installation) · [Konfiguration](#konfiguration) · [Sicherheit](SECURITY.de.md)
 
-[![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
+[![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](../../web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
 </div>
 
 ---
 
-> Deutsche Übersetzung von [README.md](README.md). Bei Abweichungen ist die englische Fassung die offizielle Referenz.
+> Deutsche Übersetzung von [README.md](../../README.md). Bei Abweichungen ist die englische Fassung die offizielle Referenz.
 
 ARTEX ist eine selbstgehostete, LLM-gesteuerte Penetrationstest-Plattform. Es ist kein Chat-Wrapper um
 einen Scanner: Ein Planner zerlegt ein Ziel in Intents, Worker führen sie mit echten Tools aus, und die
@@ -49,7 +49,7 @@ belegen, und jede autonome Aktion durchläuft Scope-Regeln, Freigabegates und Bu
 
 ---
 
-> **Installierst du ARTEX zum ersten Mal?** [INSTALL.md](INSTALL.md) enthält das Docker-Setup mit drei Befehlen,
+> **Installierst du ARTEX zum ersten Mal?** [INSTALL.md](../../INSTALL.md) enthält das Docker-Setup mit drei Befehlen,
 > den ersten Login mit dem Setup-Token und Lösungen für die häufigsten Installationsfehler.
 
 ## Schnellstart
@@ -117,30 +117,30 @@ den geordneten `llm_profile_ids`. Wird `llm_rotate` bei einer Aktualisierung weg
 
 | Aufgaben | Funde |
 | :---: | :---: |
-| ![Tasks](screenshots/tasks.png) | ![Findings](screenshots/findings.png) |
+| ![Tasks](../../screenshots/tasks.png) | ![Findings](../../screenshots/findings.png) |
 
 | Aufgabenausführung: Sitzungen und Tool-Aufrufe | Explorationsgraph |
 | :---: | :---: |
-| ![Execution](screenshots/sessions.png) | ![Exploration graph](screenshots/graph.png) |
+| ![Execution](../../screenshots/sessions.png) | ![Exploration graph](../../screenshots/graph.png) |
 
 | Asset-Abdeckungsgraph | Verkehrsaufzeichnung |
 | :---: | :---: |
-| ![Asset coverage graph](screenshots/assets_test.png) | ![Traffic](screenshots/traffic.png) |
+| ![Asset coverage graph](../../screenshots/assets_test.png) | ![Traffic](../../screenshots/traffic.png) |
 
 | Human-in-the-loop-Chat | Interception-Freigaben |
 | :---: | :---: |
-| ![Chat](screenshots/chat.png) | ![Interception](screenshots/intercept.png) |
+| ![Chat](../../screenshots/chat.png) | ![Interception](../../screenshots/intercept.png) |
 
 <details>
 <summary>Weitere Screenshots (Assets, Agenten, LLM, Logs)</summary>
 
 | Assets | Agent-Verwaltung |
 | :---: | :---: |
-| ![Assets](screenshots/assets.png) | ![Agent](screenshots/agents.png) |
+| ![Assets](../../screenshots/assets.png) | ![Agent](../../screenshots/agents.png) |
 
 | LLM-Konfiguration | Backend-Logs |
 | :---: | :---: |
-| ![LLM](screenshots/llm.png) | ![Logs](screenshots/logs.png) |
+| ![LLM](../../screenshots/llm.png) | ![Logs](../../screenshots/logs.png) |
 
 </details>
 
@@ -242,7 +242,7 @@ Worker auf den Intent beschränkt bleibt, den er beansprucht hat.
 - **Aufzeichnender MITM-Proxy** (`:8788`) mit generierter CA: Jeder Bash-/HTTP-Tool-Aufruf wird verfolgt, und
   Anfrage-/Antwortbelege können an einen Fund gebunden werden. Im Sandbox-Modus wird auch der proxied HTTP(S)-Datenverkehr
   eines Workers aufgezeichnet: Der Egress-Proxy der Aufgabe prüft jede Anfrage gegen den Aufgaben-Scope und
-  reicht sie dann an den Aufzeichnungs-Proxy weiter ([docs/SANDBOX.md](docs/SANDBOX.md#traffic-capture-of-worker-commands)).
+  reicht sie dann an den Aufzeichnungs-Proxy weiter ([docs/SANDBOX.md](../SANDBOX.md#traffic-capture-of-worker-commands)).
 - **Browser-Erweiterung** (`extension/`) für authentifizierte Ziele: Einmal einloggen (inklusive Captcha, E-Mail-OTP
   und 2FA), die Sitzung erfassen, und Anfragen/Antworten landen im selben Verkehrsspeicher.
 
@@ -382,7 +382,7 @@ Worker auf den Intent beschränkt bleibt, den er beansprucht hat.
   Prompt-/Playbook-Material.
 - **Optionale statische Ghidra-Analyse**: Ein selbstgehosteter Sidecar gibt dem Agenten `ghidra_*`-Tools zum
   Dekompilieren von Funktionen, Extrahieren von Strings und Priorisieren der Angriffsfläche in nativen Binaries; siehe
-  [`docs/ghidra.md`](docs/ghidra.md).
+  [`docs/ghidra.md`](../ghidra.md).
 - **Websuche**: Das Suchtool des Agenten nutzt Brave, Tavily oder das Opt-in-Backend Keenable,
   konfiguriert in **System → Settings** mit im Ruhezustand verschlüsseltem Schlüssel; die Suche kann auch über einen eigenen Proxy
   nach außen gehen.
@@ -506,14 +506,14 @@ Führe vor einem Image-Upgrade die Änderungen aus der `docker-compose.ghcr.yml`
 zusammen. Behalte deine `.env` und lokalen Overrides bei. Für Landlock braucht die Umgebung von `artex-runner`
 `ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`. Nur das Pullen von Images lässt
 ältere Compose-Dateien unverändert. Das Startlog des Runners zeigt den konfigurierten
-Modus. [Interaktive Ergebnisse](docs/LANDLOCK.md#interactive-sessions) enthalten
+Modus. [Interaktive Ergebnisse](../LANDLOCK.md#interactive-sessions) enthalten
 `landlock_warning`, wenn der Worker eine eingeschränkte Durchsetzung meldet. Setze
 `ARTEX_LANDLOCK=required`, wenn Worker den Start ohne Landlock verweigern sollen.
 
 Ein Moduswechsel ersetzt bestehende Worker beim nächsten Befehl jeder Aufgabe.
 Für sofortige Durchsetzung stoppe und entferne die betroffenen Worker während des
 Upgrades. Andernfalls behalten ihre Hintergrundprozesse und interaktiven Sitzungen die alte Richtlinie.
-Siehe die [Landlock-Upgrade-Schritte](docs/LANDLOCK.md#upgrading).
+Siehe die [Landlock-Upgrade-Schritte](../LANDLOCK.md#upgrading).
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
@@ -602,7 +602,7 @@ Das Opt-in-Overlay startet das digest-gepinnte Image `ghidra-headless-rest` in e
 Compose-Netzwerk (`internal: true`) (kein Host-Port, kein ausgehender Egress, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) und hängt `artex` an `default` und
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Ohne das Overlay ändert sich nichts und
-kein Agent erhält diese Tools. Siehe [`docs/ghidra.md`](docs/ghidra.md) für die
+kein Agent erhält diese Tools. Siehe [`docs/ghidra.md`](../ghidra.md) für die
 Vertrauensgrenze, Tool-Liste, Ressourcennutzung und Fehlerbehebung.
 
 ### Option 3: vorgefertigte Binaries (Releases)
@@ -643,7 +643,7 @@ Vergleiche den `Hash`-Wert mit der Prüfsumme neben genau diesem Dateinamen in `
 (Groß-/Kleinschreibung von Hexadezimalbuchstaben spielt keine Rolle). Fehlt der Eintrag, weichen die Hashes ab oder
 schlägt die Attestierungsprüfung fehl, behandle das Archiv als unverifiziert, bis es untersucht wurde.
 
-Die Prüfsummen und Attestierungen aus dem [Release-Workflow](.github/workflows/release.yml)
+Die Prüfsummen und Attestierungen aus dem [Release-Workflow](../../.github/workflows/release.yml)
 decken dessen gebaute ZIP-Dateien ab. GitHub erzeugt separat Quellarchive wie
 `ARTEX-main.zip` sowie „Source code (zip)“ und „Source code (tar.gz)“ auf der Release-Seite.
 Ein Branch-Snapshot ändert sich, wenn der Branch fortschreitet, und selbst ein Archiv eines festen Commits
@@ -655,7 +655,7 @@ vergleich prüft das Archiv gegen das veröffentlichte Manifest, und eine verifi
 belegt die Build-Herkunft. Die Meldung selbst muss trotzdem gesondert bewertet werden.
 Unter Windows kann die Seite [Protection History](https://support.microsoft.com/en-us/windows/security/windows-security/protection-history-in-the-windows-security-app)
 die Alarmdetails liefern. Bei einem vermuteten Kompromittierungsfall melde ihn vertraulich über
-[SECURITY.md](SECURITY.md#reporting-a-vulnerability). Gib die genaue Download-URL,
+[SECURITY.md](../../SECURITY.md#reporting-a-vulnerability). Gib die genaue Download-URL,
 den Release-Tag oder Commit an, falls bekannt, außerdem Erkennungsname, Zeitpunkt, Sicherheitssoftware und Signatur-
 version sowie den SHA-256, falls ohne Wiederherstellung der Datei verfügbar. Schwärze sensible
 Informationen vor der Meldung.
@@ -710,9 +710,9 @@ Laufzeitumgebung es unterstützt.
 „LLM Configuration“ der UI, die auch einen lokalen Ollama-Server als schlüssellosen Provider hinzufügen kann (Format
 „Ollama“, Standard-Base-URL `http://127.0.0.1:11434/v1`). Optional:
 `ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. Die Modellliste und der Verbindungstest erreichen nur öffentliche Adressen; um einen lokalen Server zu testen, füge dessen genaues `host:port` zu `ARTEX_LLM_PRIVATE_ENDPOINTS` hinzu (kommagetrennt, zum Beispiel `host.docker.internal:11434`). Bei einem selbstgehosteten Modell siehe [docs/local-models.md](docs/local-models.md) für die vier Einstellungen, die darüber entscheiden, ob eine Aufgabe per Proof abgeschlossen werden kann.
+`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. Die Modellliste und der Verbindungstest erreichen nur öffentliche Adressen; um einen lokalen Server zu testen, füge dessen genaues `host:port` zu `ARTEX_LLM_PRIVATE_ENDPOINTS` hinzu (kommagetrennt, zum Beispiel `host.docker.internal:11434`). Bei einem selbstgehosteten Modell siehe [docs/local-models.md](../local-models.md) für die vier Einstellungen, die darüber entscheiden, ob eine Aufgabe per Proof abgeschlossen werden kann.
 
-Siehe [LLM-Datenaufbewahrung](docs/llm-data-retention.md) dazu, was ARTEX speichert und wie man es entfernt.
+Siehe [LLM-Datenaufbewahrung](../llm-data-retention.md) dazu, was ARTEX speichert und wie man es entfernt.
 
 **Base-URL-Falle**: Für das Anthropic-Format gibst du den Host **ohne** `/v1` ein (zum Beispiel
 `https://api.anthropic.com`); ARTEX hängt `/v1/messages` an. OpenAI-Format-Provider hängen
@@ -762,7 +762,7 @@ Für die Einrichtung per Umgebung setze `ARTEX_LLM_PROVIDER=bedrock-gateway`,
 **Aufgabenarchiv-Speicher**: standardmäßig lokale Festplatte. Setze `ARTEX_ARCHIVE_STORAGE=s3`, um
 kalte Aufgabenpakete in einem S3-kompatiblen Bucket zu speichern und ihren lokalen
 Speicherplatz nach der Prüfung freizugeben. Bestehende lokale Archive bleiben nutzbar. Siehe
-[Aufgabenarchiv-Speicher](docs/task-archive-storage.md) für Konfiguration, Berechtigungen,
+[Aufgabenarchiv-Speicher](../task-archive-storage.md) für Konfiguration, Berechtigungen,
 Integritätsprüfungen, temporären Festplattenbedarf und Wiederherstellung.
 
 **Nebenläufigkeit**: Arbeitsagenten pro Aufgabe in „System Settings“ (Standard 3).
@@ -834,7 +834,7 @@ und `off` schaltet die Erkennung ab.
 
 **CTF-/Lab-Modus (Opt-in pro Aufgabe)**: `"task_mode": "ctf"` oder **CTF / lab** im Aufgabenformular schaltet
 die Taktregeln für Produktionsziele für eine Aufgabe auf einem isolierten Ziel in deinem Besitz ab. Scope,
-Netzwerkrichtlinie, Umgang mit Zugangsdaten und die Sandbox bleiben. Siehe [docs/ctf-mode.md](docs/ctf-mode.md).
+Netzwerkrichtlinie, Umgang mit Zugangsdaten und die Sandbox bleiben. Siehe [docs/ctf-mode.md](../ctf-mode.md).
 
 **Tool-Hinweise (standardmäßig an, bei aktiver Verkehrsaufzeichnung)**: Wenn ein Worker in Bash von Hand das tut, was ein
 kompiliertes Tool exakt tut, nennt das Ergebnis des Befehls das Tool. Drei verschiedene Anfragen, die
@@ -854,7 +854,7 @@ statt auf einen öffentlichen Resolver zurückzufallen.
 
 **Scanner-User-Agent (Opt-in pro Aufgabe)** fügt unterstützten Zielanfragen einen stabilen ARTEX-User-Agent hinzu,
 damit Defender sie einer freigegebenen Assessment-Aktion zuordnen können. Siehe die
-[Konfigurations- und WAF-Triage-Anleitung](docs/scanner-user-agent.md).
+[Konfigurations- und WAF-Triage-Anleitung](../scanner-user-agent.md).
 
 **Low-and-Slow-Agentenleitung (standardmäßig aus)**: Ist ein Rauschprofil gesetzt, erhalten Planner, Worker,
 Main Agent und Chat-Agenten einen codeeigenen Prompt-Block mit den Pro-Host-Limits des Profils und
@@ -888,7 +888,7 @@ Panel den optionalen Sidecar `artex-jepa` bitten, den vom Aufzeichnungs-Proxy ei
 anhand geheimnisfreier struktureller Beschreibungen zu bewerten. Er erweitert nie den Scope und verbietet keine Anfrage, und ein langsamer oder
 toter Sidecar blockiert nie eine Aufgabe. Das Modell startet untrainiert: Zeichne Übergänge mit
 `ARTEX_JEPA_RECORD=true` auf und trainiere es zuerst, oder lade einen veröffentlichten Checkpoint herunter. Starte ihn mit
-dem Overlay `docker-compose.jepa.yml` (oder `jepa.enabled` in Helm); siehe [docs/jepa.md](docs/jepa.md).
+dem Overlay `docker-compose.jepa.yml` (oder `jepa.enabled` in Helm); siehe [docs/jepa.md](../jepa.md).
 
 **Häufige Flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` Frontend/API, `-proxy` Verkehrs-
 aufzeichnungs-Proxy).
@@ -952,7 +952,7 @@ PostgreSQL auf einen externen Host zu verschieben, verschiebt das Laufzeitverzei
 Festplatte. `data/` speichert weiterhin ausgelagerte HTTP-/TCP-Verkehrsblobs (`data/traffic/_blobs`), LLM-
 Transkripte, Arbeitsdateien von Aufgaben und lokale Aufgabenarchive, sodass schwere Lasten weiterhin die
 Host-Festplatte füllen können, wenn `data/` auf einem kleinen Volume liegt. Binde `data/` an ein ausreichend großes Volume und erwäge,
-`ARTEX_ARCHIVE_STORAGE=s3` zu setzen (siehe [Aufgabenarchiv-Speicher](docs/task-archive-storage.md)), um
+`ARTEX_ARCHIVE_STORAGE=s3` zu setzen (siehe [Aufgabenarchiv-Speicher](../task-archive-storage.md)), um
 kalte Aufgabenarchive in Objektspeicher auszulagern.
 
 ### Reverse-Proxy-Bereitstellung (HTTPS / nur 443 exponieren)
@@ -1064,7 +1064,7 @@ Inhalte, bevor du sie teilst.
 
 ### Eine veröffentlichte Schwachstellenberatung prüfen
 
-Siehe [Eine veröffentlichte Schwachstellenberatung prüfen](docs/operator-advisory-review.md) für den
+Siehe [Eine veröffentlichte Schwachstellenberatung prüfen](../operator-advisory-review.md) für den
 CVE- und GHSA-Review-Workflow.
 
 ### Backups
@@ -1114,7 +1114,7 @@ Beispiel für einen täglichen Cron-Job (03:20, Crontab des Bedieners):
 > Ein Upgrade tauscht das Programm aus und berührt nie die Daten: Das Postgres-Volume `pgdata`, `./data`
 > (Traffic-Index, Aufgabendateien, Transkripte), `./keys` (`jwt.key`, `secret.key`) und `./skills` bleiben
 > erhalten. **Kein manueller Datenbankschritt ist nötig**: Bei jedem Start wendet ARTEX seine eingebettete
-> `schema.sql`-Basis an und dann die [ausstehenden Migrationen](docs/ARCHITECTURE.md#database-migrations) in Abhängigkeitsreihenfolge, jede
+> `schema.sql`-Basis an und dann die [ausstehenden Migrationen](../ARCHITECTURE.md#database-migrations) in Abhängigkeitsreihenfolge, jede
 > in ihrer eigenen Transaktion. Das Neustarten der neuen Binary ist das Upgrade. Sichere `./data`, `keys/` und
 > die Datenbank vor dem Upgrade.
 
@@ -1286,15 +1286,15 @@ flowchart TB
 | **Supporting** | Aufzeichnender MITM-Proxy, Freigabe-Gate, asynchrones Enrichment, MCP/Skills/Gedächtnis/Bericht |
 
 Für die Code-Landkarte (Ausführungsfluss, Vertrauensgrenzen, Entscheidungen) siehe
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); für Start, Konfigurationsrangfolge,
-Backup und Schlüsselrotation siehe [docs/OPS.md](docs/OPS.md).
+[docs/ARCHITECTURE.md](../ARCHITECTURE.md); für Start, Konfigurationsrangfolge,
+Backup und Schlüsselrotation siehe [docs/OPS.md](../OPS.md).
 
 ---
 
 ## Sicherheit
 
 Bitte melde Schwachstellen vertraulich über GitHub Security Advisories; siehe
-[SECURITY.md](SECURITY.md).
+[SECURITY.md](../../SECURITY.md).
 
 Betriebliche Sicherheitseigenschaften:
 
@@ -1315,7 +1315,7 @@ Betriebliche Sicherheitseigenschaften:
 
 ## Über dieses Projekt
 
-Dieses Repository ist die aktiv gepflegte Community-Fortsetzung von ARTEX, ursprünglich von [Autumn-27](https://github.com/Autumn-27). Es weicht mit eigenen Funktionen und Fixes vom Original ab, dokumentiert in [CHANGELOG.md](CHANGELOG.md), unter derselben AGPL-3.0-Lizenz. Das ursprüngliche Repository ist nicht mehr öffentlich, daher zeigt der Link auf das Profil des Autors.
+Dieses Repository ist die aktiv gepflegte Community-Fortsetzung von ARTEX, ursprünglich von [Autumn-27](https://github.com/Autumn-27). Es weicht mit eigenen Funktionen und Fixes vom Original ab, dokumentiert in [CHANGELOG.md](../../CHANGELOG.md), unter derselben AGPL-3.0-Lizenz. Das ursprüngliche Repository ist nicht mehr öffentlich, daher zeigt der Link auf das Profil des Autors.
 
 ---
 
@@ -1331,7 +1331,7 @@ Dieses Repository ist die aktiv gepflegte Community-Fortsetzung von ARTEX, urspr
 ### Open-Source-Lizenz
 
 Dieses Projekt ist unter der **GNU Affero General Public License v3.0 (AGPL-3.0)** lizenziert; siehe die
-Datei [LICENSE](LICENSE) für die vollständigen Bedingungen.
+Datei [LICENSE](../../LICENSE) für die vollständigen Bedingungen.
 
 Jede Person darf dieses Projekt nutzen, ändern und verbreiten, aber **abgeleitete Werke müssen ebenfalls unter AGPL-3.0
 open source sein**; insbesondere gilt: **Wenn du dieses Projekt änderst und es Nutzern über ein
@@ -1421,5 +1421,5 @@ docker compose -f docker-compose.ghcr.yml up -d
 `docker-compose.sandbox.yml` bleibt als Kompatibilitäts-Overlay für bestehende
 Befehle erhalten; es ist nicht mehr erforderlich.
 
-Siehe [`docs/SANDBOX.md`](docs/SANDBOX.md) für die Runner-API, das interne Netzwerk pro Aufgabe,
+Siehe [`docs/SANDBOX.md`](../SANDBOX.md) für die Runner-API, das interne Netzwerk pro Aufgabe,
 den HTTP/SOCKS5-Egress-Allowlist-Proxy und die Sicherheitsgrenze.

@@ -1,6 +1,6 @@
 # 安装 ARTEX
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+[English](../../INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
 ARTEX 需要自行部署。官方支持的部署方式是使用 Docker Compose 同时启动 ARTEX 和 PostgreSQL。
 执行探索任务需要大语言模型（LLM）的 API 密钥。你可以先启动控制台，稍后再通过界面添加密钥。
@@ -113,7 +113,7 @@ docker compose up -d artex
 - 预编译程序和发布压缩包见[安装](README.zh-CN.md#安装)中的方式三和方式五。
 - 从源码构建可执行文件见同一节中的方式四。
 - GHCR 从 `0.7.1` 开始提供可匿名拉取的预构建镜像，详见[使用预构建镜像部署 Compose 服务](README.zh-CN.md#使用预构建镜像部署-compose-服务)。
-- Kubernetes 可使用 [`deploy/helm/artex`](deploy/helm/artex/README.md) 中的 Helm Chart 部署面板、PostgreSQL 和采用 Kubernetes 后端的沙箱运行器。每个任务在独立的 Pod 中运行，无须挂载容器运行时套接字。需要 Kubernetes 1.31 或更高版本、支持并执行 NetworkPolicy 的 CNI，以及 0.7.2 或更高版本的镜像。
+- Kubernetes 可使用 [`deploy/helm/artex`](../../deploy/helm/artex/README.md) 中的 Helm Chart 部署面板、PostgreSQL 和采用 Kubernetes 后端的沙箱运行器。每个任务在独立的 Pod 中运行，无须挂载容器运行时套接字。需要 Kubernetes 1.31 或更高版本、支持并执行 NetworkPolicy 的 CNI，以及 0.7.2 或更高版本的镜像。
 
 ## 故障排查
 

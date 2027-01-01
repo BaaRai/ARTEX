@@ -159,9 +159,24 @@ func (stubDeferredWireRecorder) RecordWireExchange(traffic.WireExchange) (string
 	return "ex-1", nil
 }
 
+func (stubDeferredWireRecorder) SessionCredentialsForURL(string, string) ([]traffic.HARHeader, error) {
+	return nil, nil
+}
+
+func (stubDeferredWireRecorder) ResolveSessionCredentials(string, []string) (map[string][]traffic.HARHeader, func(), error) {
+	return nil, func() {}, nil
+}
+
+func (stubDeferredWireRecorder) PinSessionSecrets(...string) func()               { return func() {} }
+func (stubDeferredWireRecorder) PinSessionCredentials([]traffic.HARHeader) func() { return func() {} }
+func (stubDeferredWireRecorder) SessionSummaries() []traffic.SessionSummary       { return nil }
+func (stubDeferredWireRecorder) RedactSessionHead(raw []byte) []byte              { return raw }
+func (stubDeferredWireRecorder) RedactSessionBytes(raw []byte) []byte             { return raw }
+func (stubDeferredWireRecorder) RedactSessionURL(rawURL string) string            { return rawURL }
+
 // Target-bearing specialised verifiers (verify_graphql, verify_jwt_oidc,
-// AuthMatrix, verify_sqli, verify_timing, batch_probe, probe_body_contract) are
-// withheld when ARTEX_DEFERRED_BUILTIN_TOOLS=on, stay visible when off, and an
+// AuthMatrix, verify_sqli, verify_timing, batch_probe, probe_body_contract, param_mine)
+// are withheld when ARTEX_DEFERRED_BUILTIN_TOOLS=on, stay visible when off, and an
 // operator custom tool sharing a built-in name is never deferred by this flag.
 func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 	oldResolve, oldAugment := ToolResolve(), ToolAugment()
@@ -170,7 +185,7 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 	SetToolAugment(nil)
 
 	verifiers := []string{
-		"AuthMatrix", "batch_probe", "probe_body_contract",
+		"AuthMatrix", "batch_probe", "param_mine", "probe_body_contract",
 		"verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing",
 	}
 	base := []actool.CoreTool{
@@ -184,6 +199,7 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 		ragTool("verify_timing", "timing"),
 		ragTool("batch_probe", "batch"),
 		ragTool("probe_body_contract", "contract"),
+		ragTool("param_mine", "hidden parameters"),
 		OperatorTool(ragTool("verify_custom", "operator custom")),
 		OperatorTool(ragTool("ghidra_acme", "operator ghidra")),
 	}
@@ -213,6 +229,9 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 	if !strings.Contains(defOn.BuiltinNote, "GraphQL/JWT-OIDC") {
 		t.Errorf("deferredBuiltinNote = %q, want mention of GraphQL/JWT-OIDC verifiers", defOn.BuiltinNote)
 	}
+	if !strings.Contains(defOn.BuiltinNote, "hidden-parameter") {
+		t.Errorf("deferredBuiltinNote = %q, want mention of hidden parameters", defOn.BuiltinNote)
+	}
 	if !strings.Contains(defOn.BuiltinNote, "an export of a directory, a cloud or a cluster") {
 		t.Errorf("deferredBuiltinNote = %q, want mention of the exports", defOn.BuiltinNote)
 	}
@@ -236,6 +255,10 @@ func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
 // tools and specialised protocol verifiers, and preservation of core daily-driver
 // tools in the immediate schema list.
 func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
+	oldPolicy := FindingTrafficBindingEnabled()
+	t.Cleanup(func() { SetFindingTrafficBindingEnabled(oldPolicy) })
+	SetFindingTrafficBindingEnabled(func() bool { return true })
+
 	ctx := WithWireRecorder(t.Context(), stubDeferredWireRecorder{})
 	tsx := NewToolSet(nil, "worker")
 	tsx.SetCoverageEnabled(true)
@@ -249,9 +272,20 @@ func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
 	}
 	coreDailyDrivers := []string{
 		"Bash", "RawHTTP", "RaceHTTP", "WebFetch", "Read", "Write", "Edit", "LS", "Grep",
+		"browser_sessions",
 		"record_fact", "report_finding", "insert_assets", "record_coverage",
 		"traffic_signals", "traffic_search", "traffic_get",
 	}
+
+	// Absolute ceiling on the always-visible worker tool schema JSON sent on
+	// every turn (with default deferred built-in tools enabled, including
+	// browser_sessions and decorated finding-workflow tool descriptions).
+	// Specialized tools belong in intercept.DeferrableBuiltin rather than
+	// growing Turn-1 context unseen. Current baseline: 37 tools / 64,824 bytes.
+	const (
+		maxVisibleWorkerTools       = 39
+		maxVisibleWorkerSchemaBytes = 66 * 1024
+	)
 
 	for _, tc := range []struct {
 		name         string
@@ -268,6 +302,7 @@ func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
 			base = withProtocolVerifiers(ctx, tsx, base)
 			base = append(base, workerDefaultTools(workDir)...)
 			base = withWebFetch(ctx, base, "", "")
+			base, _ = findingWorkflowTools("worker", base)
 
 			var offSchemas, onSchemas []llm.ToolSchema
 			var deferredNames []string
@@ -321,6 +356,14 @@ func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
 				saved, float64(saved)/1024, promptAdd, saved-promptAdd, float64(saved-promptAdd)/1024)
 			if saved < tc.minSavedByte {
 				t.Errorf("%s: saved %d bytes, want at least %d bytes", tc.name, saved, tc.minSavedByte)
+			}
+			if len(onSchemas) > maxVisibleWorkerTools {
+				t.Errorf("%s: always-visible worker tools = %d, exceeds ceiling %d (register specialized tools in intercept.DeferrableBuiltin)",
+					tc.name, len(onSchemas), maxVisibleWorkerTools)
+			}
+			if len(onRaw) > maxVisibleWorkerSchemaBytes {
+				t.Errorf("%s: always-visible worker schema = %d bytes, exceeds ceiling %d bytes (register specialized tools in intercept.DeferrableBuiltin or trim descriptions)",
+					tc.name, len(onRaw), maxVisibleWorkerSchemaBytes)
 			}
 		})
 	}

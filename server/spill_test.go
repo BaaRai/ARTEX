@@ -25,11 +25,24 @@ func TestRemoveConversationSpill(t *testing.T) {
 	for _, path := range append([]string{filepath.Join("spill", "sessions", "conv-5", "output-1-1.txt")}, kept...) {
 		createDeleteFixture(t, dataDir, path, false)
 	}
-	s.removeConversationSpill(5)
+	s.removeConversationSpill(5, "")
 	assertPathMissing(t, spill)
 	for _, path := range kept {
 		assertPathExists(t, filepath.Join(dataDir, path))
 	}
+	// A conversation with an immutable session key removes only that key's spill dir.
+	customKey := "conv-0123456789abcdef0123456789abcdef"
+	customSpill := agent.SessionSpillDir(dataDir, customKey)
+	createDeleteFixture(t, dataDir, filepath.Join("spill", "sessions", customKey, "output-2-1.txt"), false)
+	createDeleteFixture(t, dataDir, filepath.Join("spill", "sessions", "conv-5", "output-legacy.txt"), false)
+	createDeleteFixture(t, dataDir, filepath.Join("sessions", customKey, "notes.txt"), false)
+	s.removeConversationSpill(5, customKey)
+	assertPathMissing(t, customSpill)
+	assertPathExists(t, filepath.Join(dataDir, "spill", "sessions", "conv-5", "output-legacy.txt"))
+	assertPathExists(t, filepath.Join(dataDir, "sessions", customKey, "notes.txt"))
+	// Invalid keys must be ignored without touching sibling spill directories.
+	s.removeConversationSpill(5, "../tasks/5")
+	assertPathExists(t, filepath.Join(dataDir, "spill", "tasks", "5", "output-1-3.txt"))
 	// A conversation that never spilled has nothing to remove.
-	s.removeConversationSpill(6)
+	s.removeConversationSpill(6, "")
 }

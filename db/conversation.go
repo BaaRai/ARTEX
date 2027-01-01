@@ -2,8 +2,12 @@ package db
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -67,6 +71,72 @@ type Conversation struct {
 	// approval requests of the conversation are accepted automatically and
 	// recorded as decided by turbo. Block rules and human-only asks still apply.
 	Turbo bool `json:"turbo"`
+	// SessionKey is the immutable on-disk session/transcript identifier generated
+	// at conversation creation (e.g. "conv-<32hex>"). Pre-existing rows created
+	// before this column existed have SessionKey == "" and fall back to "conv-<id>".
+	SessionKey string `json:"-"`
+}
+
+const (
+	conversationSessionKeyPrefix = "conv-"
+	conversationSessionKeyBytes  = 16
+	conversationSessionKeyHexLen = conversationSessionKeyBytes * 2
+)
+
+// NewConversationSessionKey generates a cryptographically random immutable
+// session key ("conv-" + 32 lowercase hex characters) safe for single path
+// segments and transcript filenames.
+func NewConversationSessionKey() (string, error) {
+	var b [conversationSessionKeyBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate conversation session key: %w", err)
+	}
+	return conversationSessionKeyPrefix + hex.EncodeToString(b[:]), nil
+}
+
+// IsGeneratedConversationSessionKey reports whether key matches the random
+// "conv-<32 lowercase hex>" format produced by NewConversationSessionKey.
+func IsGeneratedConversationSessionKey(key string) bool {
+	hexPart, ok := strings.CutPrefix(key, conversationSessionKeyPrefix)
+	if !ok || len(hexPart) != conversationSessionKeyHexLen {
+		return false
+	}
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func conversationTranscriptKey(id int64, sessionKey string) string {
+	if sessionKey != "" {
+		return sessionKey
+	}
+	return fmt.Sprintf("%s%d", conversationSessionKeyPrefix, id)
+}
+
+// TranscriptKey returns the conversation's on-disk session and transcript key,
+// falling back to the legacy "conv-<id>" form when SessionKey is empty.
+func (c *Conversation) TranscriptKey() string {
+	if c == nil {
+		return ""
+	}
+	return conversationTranscriptKey(c.ID, c.SessionKey)
+}
+
+// DeletedConversation identifies one deleted conversation row along with its
+// persisted session key so callers can clean up on-disk session artifacts.
+type DeletedConversation struct {
+	ID         int64
+	SessionKey string
+}
+
+// TranscriptKey returns the deleted conversation's on-disk session key,
+// falling back to the legacy "conv-<id>" form when SessionKey is empty.
+func (d DeletedConversation) TranscriptKey() string {
+	return conversationTranscriptKey(d.ID, d.SessionKey)
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -77,12 +147,12 @@ type ConversationPatch struct {
 	Turbo      *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate, turbo`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate, turbo, session_key`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate, &c.Turbo)
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate, &c.Turbo, &c.SessionKey)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -105,6 +175,11 @@ func (d *DB) CreateConversationGated(agentKey, title string, llmProfileID *int64
 // CreateConversationWithOptions opens a new chat thread with explicit
 // target_gate and turbo settings.
 func (d *DB) CreateConversationWithOptions(agentKey, title string, llmProfileID *int64, targetGate, turbo bool) (*Conversation, error) {
+	sessionKey, err := NewConversationSessionKey()
+	if err != nil {
+		return nil, err
+	}
+
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -115,8 +190,8 @@ func (d *DB) CreateConversationWithOptions(agentKey, title string, llmProfileID 
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate, turbo) VALUES ($1, $2, NULL, $3, $4)
-RETURNING `+convCols, agentKey, title, targetGate, turbo))
+INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate, turbo, session_key) VALUES ($1, $2, NULL, $3, $4, $5)
+RETURNING `+convCols, agentKey, title, targetGate, turbo, sessionKey))
 	if err != nil {
 		return nil, err
 	}
@@ -281,32 +356,48 @@ func (d *DB) DeleteConversation(id int64) error {
 // ids that were actually present. Child activities and trigger runs cascade. The
 // target pins of the removed threads are revoked in the same transaction.
 func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
+	deleted, err := d.DeleteConversationsWithKeys(ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int64, len(deleted))
+	for i, item := range deleted {
+		out[i] = item.ID
+	}
+	return out, nil
+}
+
+// DeleteConversationsWithKeys removes existing threads in one statement and
+// returns each deleted conversation's id and persisted session key.
+func (d *DB) DeleteConversationsWithKeys(ids []int64) ([]DeletedConversation, error) {
 	if len(ids) == 0 {
-		return []int64{}, nil
+		return []DeletedConversation{}, nil
 	}
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id`, ids)
+	rows, err := tx.Query(`DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id, session_key`, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	deleted := make([]int64, 0, len(ids))
+	deleted := make([]DeletedConversation, 0, len(ids))
+	deletedIDs := make([]int64, 0, len(ids))
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var item DeletedConversation
+		if err := rows.Scan(&item.ID, &item.SessionKey); err != nil {
 			return nil, err
 		}
-		deleted = append(deleted, id)
+		deleted = append(deleted, item)
+		deletedIDs = append(deletedIDs, item.ID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
-	if err := revokeConversationPins(tx, deleted); err != nil {
+	if err := revokeConversationPins(tx, deletedIDs); err != nil {
 		return nil, err
 	}
 	return deleted, tx.Commit()
