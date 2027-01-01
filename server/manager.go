@@ -1496,6 +1496,25 @@ func (m *Manager) ActivateCheckedProxyPoolEntry(ctx context.Context, next, faile
 	return m.activateProxyPoolEntry(ctx, next.ID, &guard)
 }
 
+// runnerCompatibleProxy reports whether the runner would accept addr as the
+// task egress upstream. Settings, pool activation and an active-entry edit all
+// need the same answer before they commit a value: an address the runner
+// refuses would be saved and then fail every apply, leaving every task on its
+// previous route. Outside required sandbox mode there is no runner to ask.
+func (m *Manager) runnerCompatibleProxy(addr string) error {
+	if !agent.SandboxRequired() {
+		return nil
+	}
+	normalized, err := pgdb.NormalizeProxyAddress(addr)
+	if err != nil {
+		return fmt.Errorf("%w: %v", pgdb.ErrProxyPoolInvalid, err)
+	}
+	if _, err := sandbox.ParseUpstreamProxy(normalized); err != nil {
+		return fmt.Errorf("%w: %v", pgdb.ErrProxyPoolInvalid, err)
+	}
+	return nil
+}
+
 func (m *Manager) activateProxyPoolEntry(ctx context.Context, id int64, guard *pgdb.ProxyPoolActivationGuard) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
@@ -1503,20 +1522,7 @@ func (m *Manager) activateProxyPoolEntry(ctx context.Context, id int64, guard *p
 		if _, err := traffic.ValidateProxyURL(addr); err != nil {
 			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
 		}
-		// The runner parses the address again with stricter rules. Activating a
-		// pool entry the runner rejects would make the global proxy a value it
-		// never takes: every task keeps its previous route and the sync retries
-		// forever. Validate it here, at the one point every activation passes.
-		if agent.SandboxRequired() {
-			normalized, normErr := pgdb.NormalizeProxyAddress(addr)
-			if normErr != nil {
-				return fmt.Errorf("%w: %v", pgdb.ErrProxyPoolInvalid, normErr)
-			}
-			if _, parseErr := sandbox.ParseUpstreamProxy(normalized); parseErr != nil {
-				return fmt.Errorf("%w: %v", pgdb.ErrProxyPoolInvalid, parseErr)
-			}
-		}
-		return nil
+		return m.runnerCompatibleProxy(addr)
 	}
 	var e pgdb.ProxyPoolEntry
 	var err error
@@ -1540,6 +1546,14 @@ func (m *Manager) activateProxyPoolEntry(ctx context.Context, id int64, guard *p
 func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.ProxyPoolEntry, *globalProxyApply, error) {
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
+	// An edit that moves the active entry writes its address as the global
+	// proxy inside the same transaction, so the runner has to accept it before
+	// that commit. A label-only edit carries no address and skips the check.
+	if edit.Address != nil {
+		if err := m.runnerCompatibleProxy(*edit.Address); err != nil {
+			return pgdb.ProxyPoolEntry{}, nil, err
+		}
+	}
 	e, err := m.pg.UpdateProxyPoolEntry(id, edit)
 	if err != nil || !e.Active || e.Address == m.GlobalProxy() {
 		return e, nil, err

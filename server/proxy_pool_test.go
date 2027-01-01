@@ -171,3 +171,47 @@ func TestProxyPoolRefusesAnEntryTheRunnerCannotTake(t *testing.T) {
 		})
 	}
 }
+
+// Editing the active entry's address writes it as the global proxy inside the
+// same transaction, so it has to pass the runner check first. A label-only edit
+// carries no address and must still work.
+func TestProxyPoolEditRefusesARunnerRejectedAddressOnTheActiveEntry(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-ppedit-%'`) }
+	clean()
+	t.Cleanup(func() {
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+		clean()
+	})
+
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
+
+	resp := request("POST", "/api/proxy-pool", `{"label":"t-ppedit-a","address":"socks5://edit.example:1080","enabled":true}`)
+	if resp.Code != 200 {
+		t.Fatalf("create: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+	entry := decodeProxyPoolDTO(t, resp.Body.Bytes())
+	if act := request("POST", "/api/proxy-pool/"+strconv.FormatInt(entry.ID, 10)+"/activate", ""); act.Code != 200 {
+		t.Fatalf("activate: HTTP %d %s", act.Code, act.Body.String())
+	}
+
+	// A loopback address on the active entry is refused and never becomes the
+	// global proxy.
+	bad := request("PATCH", "/api/proxy-pool/"+strconv.FormatInt(entry.ID, 10), `{"address":"http://127.0.0.1:8080"}`)
+	if bad.Code == 200 {
+		t.Fatalf("the edit accepted an address the runner rejects: %s", bad.Body.String())
+	}
+	if got := s.m.GlobalProxy(); got != "socks5://edit.example:1080" {
+		t.Errorf("global proxy = %q, want the previous address", got)
+	}
+
+	// A label-only edit still goes through.
+	label := request("PATCH", "/api/proxy-pool/"+strconv.FormatInt(entry.ID, 10), `{"label":"t-ppedit-renamed"}`)
+	if label.Code != 200 {
+		t.Fatalf("label-only edit: HTTP %d %s", label.Code, label.Body.String())
+	}
+}
