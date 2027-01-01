@@ -2570,6 +2570,102 @@ TEACH: dict[str, dict[str, Any]] = {
                   "target you have written permission to test.",
         "see_also": ["interactsh-client", "burpsuite", "commix"],
     },
+    "airmon-ng": {
+        "category": "wireless",
+        "aliases": ["airmon-ng", "airmon", "monitor mode", "enable monitor mode"],
+        "concept": "airmon-ng is the first step of the aircrack-ng suite: it switches your wireless adapter "
+                   "into 'monitor mode', which lets it listen to all nearby Wi-Fi traffic instead of only "
+                   "its own. It also spots background programs that would get in the way.",
+        "when": "Use it before capturing Wi-Fi traffic, to turn your adapter into a listening device.",
+        "options": [
+            ("start <iface>", "put an adapter into monitor mode, e.g. start wlan0 (becomes wlan0mon)"),
+            ("stop <iface>", "return the adapter to normal mode"),
+            ("check kill", "stop the background programs that interfere with monitor mode"),
+        ],
+        "examples": [
+            ("Turn on monitor mode",
+             "sudo airmon-ng check kill && sudo airmon-ng start wlan0",
+             "Stops interfering programs, then puts wlan0 into monitor mode as wlan0mon — ready for "
+             "airodump-ng. Needs a monitor-capable adapter; swap wlan0 for yours (see it with 'iwconfig')."),
+        ],
+        "safety": "Monitoring airwaves is regulated in many places. Use it only on your own equipment and "
+                  "network.",
+        "see_also": ["airodump-ng", "aircrack-ng", "wifite"],
+    },
+    "airodump-ng": {
+        "category": "wireless",
+        "aliases": ["airodump-ng", "airodump", "capture handshake", "list wifi networks"],
+        "concept": "airodump-ng listens with an adapter already in monitor mode and shows every nearby Wi-Fi "
+                   "network and the devices on it. Pointed at one network, it also captures the WPA "
+                   "handshake that aircrack-ng later cracks.",
+        "when": "Use it after airmon-ng: first to survey the air, then to record traffic and the handshake "
+                "for your own network.",
+        "options": [
+            ("<iface>", "the monitor-mode adapter, e.g. wlan0mon — lists all networks"),
+            ("--bssid", "focus on one network by its MAC address"),
+            ("-c", "lock to the target's channel number"),
+            ("-w", "write what it captures to files with this name"),
+        ],
+        "examples": [
+            ("Survey the nearby networks",
+             "sudo airodump-ng wlan0mon",
+             "Lists networks (top) and devices (bottom) with their BSSID and channel. Note your own "
+             "network's BSSID and channel, then press Ctrl-C."),
+            ("Capture your network's handshake",
+             "sudo airodump-ng --bssid AA:BB:CC:DD:EE:FF -c 6 -w capture wlan0mon",
+             "Records traffic for that network on channel 6 into capture-01.cap, waiting for a device to "
+             "connect so it grabs the handshake for aircrack-ng."),
+        ],
+        "safety": "Only capture on your own network or one you have written permission to test.",
+        "see_also": ["airmon-ng", "aircrack-ng", "wifite"],
+    },
+    "torbrowser-launcher": {
+        "category": "anonymity",
+        "aliases": ["torbrowser-launcher", "tor browser", "torbrowser", "browse anonymously"],
+        "concept": "torbrowser-launcher downloads, checks and starts the Tor Browser — a version of Firefox "
+                   "that sends your browsing through the Tor network so websites do not see your real "
+                   "address. The first run fetches the browser; later runs just open it.",
+        "when": "Use it when you want to browse privately, or reach an .onion site, from your own machine.",
+        "options": [
+            ("(run it)", "launch it to download (first time) and open Tor Browser"),
+            ("--settings", "open its settings, e.g. to set a download mirror"),
+        ],
+        "examples": [
+            ("Download and open Tor Browser",
+             "torbrowser-launcher",
+             "The first time, it downloads and verifies the Tor Browser, then opens it; after that it just "
+             "opens. Browse inside that window to go through Tor."),
+        ],
+        "safety": "Tor hides your address but does not make anything you do legal. Do not log in to your "
+                  "personal accounts in it if you want to stay anonymous.",
+        "see_also": ["anonsurf", "opsec_switch"],
+    },
+    "syft": {
+        "category": "supply_chain",
+        "aliases": ["syft", "sbom", "software bill of materials", "list dependencies"],
+        "concept": "Syft lists everything inside a container image, a folder, or an app — every library and "
+                   "its version — producing a 'software bill of materials' (SBOM). Knowing exactly what is "
+                   "inside is the first step to checking it for known vulnerabilities.",
+        "when": "Use it to inventory what a project or image is built from, then feed the list to a "
+                "vulnerability scanner (its sister tool grype).",
+        "options": [
+            ("dir:<path>", "scan a folder on disk"),
+            ("<image>", "scan a container image, e.g. syft alpine:latest"),
+            ("-o", "choose the output format, e.g. -o table or -o json"),
+        ],
+        "examples": [
+            ("List what a project is built from",
+             "syft dir:.",
+             "Scans the current folder and prints every package and version it finds — the project's "
+             "software bill of materials."),
+            ("Inventory a container image",
+             "syft alpine:latest -o table",
+             "Lists the packages inside the alpine image as a neat table."),
+        ],
+        "safety": "Reads files and images you point it at; safe. Great for understanding and auditing what "
+                  "is inside software.",
+        "see_also": ["trufflehog", "gitleaks"],
+    },
 }
 
 # ----------------------------------------------------------------------------------------
