@@ -1,8 +1,8 @@
 # ARTEX installieren
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+[English](../../INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
-> Deutsche Übersetzung von [INSTALL.md](INSTALL.md). Bei Abweichungen ist die englische Fassung die offizielle Referenz.
+> Deutsche Übersetzung von [INSTALL.md](../../INSTALL.md). Bei Abweichungen ist die englische Fassung die offizielle Referenz.
 
 ARTEX ist selbstgehostet. Das unterstützte Setup ist Docker Compose, das ARTEX und PostgreSQL
 zusammen startet. Für die Erkundung brauchst du einen LLM-API-Schlüssel, aber die Konsole startet auch ohne
@@ -110,7 +110,7 @@ Befehle und `./update.sh` übernehmen. Wenn `./keys` bereits die Schlüssel eine
 lässt es `COMPOSE_FILE` ungesetzt: Befülle die Volumes wie im README-Abschnitt unten beschrieben und setze es dann. Docker Engine in WSL2
 mit dem Repository unter `/mnt/c` hat dasselbe Problem: Verwende das Overlay oder verschiebe den Checkout auf das
 native WSL2-Dateisystem. Siehe den README-Abschnitt
-[Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) für die
+[Docker Desktop on Windows and macOS](../DEPLOYMENT.md#docker-desktop-on-windows-and-macos) für die
 Migration eines bestehenden Verzeichnisses `keys` und `data`.
 
 ### Zugriff von einem anderen Rechner
@@ -138,11 +138,11 @@ nicht die Konsole danach.
 
 ## Weitere Installationswege
 
-- Vorgefertigte Binaries und Release-Archive: Siehe [Installation](README.md#installation), Optionen 3 und 5.
+- Vorgefertigte Binaries und Release-Archive: Siehe [Installation](../DEPLOYMENT.md#installation), Optionen 3 und 5.
 - Die Binary aus dem Quellcode bauen: Siehe Option 4 im selben Abschnitt.
 - Vorgefertigte GHCR-Images: `0.7.1` und später sind veröffentlicht und lassen sich anonym pullen; siehe
-  [Compose-Stack aus dem vorgefertigten Image](README.md#compose-stack-from-the-prebuilt-image).
-- Kubernetes: Das Helm-Chart in [`deploy/helm/artex`](deploy/helm/artex/README.md) betreibt Panel,
+  [Compose-Stack aus dem vorgefertigten Image](../DEPLOYMENT.md#compose-stack-from-the-prebuilt-image).
+- Kubernetes: Das Helm-Chart in [`deploy/helm/artex`](../../deploy/helm/artex/README.md) betreibt Panel,
   PostgreSQL und den Sandbox-Runner mit seinem Kubernetes-Backend: Jede Aufgabe läuft in eigenen Pods, und
   kein Container-Runtime-Socket wird eingebunden. Es benötigt Kubernetes 1.31 oder neuer, ein CNI, das
   NetworkPolicy durchsetzt, und Images ab 0.7.2.
@@ -279,7 +279,7 @@ falsch geschrieben ist oder vor der ersten Veröffentlichung liegt: Setze `ARTEX
 Aktualisiere einen Checkout-Build mit `./update.sh`, oder baue nach einem `git pull` die Images mit den beiden
 `docker compose … build`-Befehlen aus [Option 2](#option-2-docker-compose-manuell) neu (der
 `--profile build-only`-Befehl baut auch die Sandbox-Images pro Aufgabe neu) und führe `docker compose up -d` aus.
-Sichere PostgreSQL, `./data` und `./keys`: Siehe [Backups](README.md#backups). Ein Datenbank-
+Sichere PostgreSQL, `./data` und `./keys`: Siehe [Backups](../DEPLOYMENT.md#backups). Ein Datenbank-
 Dump ohne `keys/secret.key` kann die verschlüsselten Geheimnisse nicht wiederherstellen.
 
 ## Hilfe erhalten

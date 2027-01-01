@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX 标志" />
+<img src="../../web/public/logo.svg" width="84" alt="ARTEX 标志" />
 
 # ARTEX
 
-[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+[English](../../README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
 
 **自主渗透测试，每项发现都有据可查。**
 
@@ -13,15 +13,15 @@ ARTEX 是一个可自行部署的多智能体安全测试平台。规划器决�
 
 [![最新版本](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![下载量](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![许可证](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
+[![许可证](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](../../LICENSE)
+[![X](../../web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
+[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](../../go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
 [快速开始](#快速开始) · [安装指南](INSTALL.zh-CN.md) · [界面截图](#界面截图) · [工作原理](#工作原理) · [安装](#安装) · [配置](#配置) · [安全策略](SECURITY.zh-CN.md)
 
-[![加入 Discord 社区](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![在 X 上关注我](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
+[![加入 Discord 社区](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![在 X 上关注我](../../web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
 </div>
 
@@ -84,30 +84,30 @@ docker compose logs artex | grep "Setup token"
 
 | 任务 | 发现 |
 | :---: | :---: |
-| ![任务列表](screenshots/tasks.png) | ![发现列表](screenshots/findings.png) |
+| ![任务列表](../../screenshots/tasks.png) | ![发现列表](../../screenshots/findings.png) |
 
 | 任务执行过程中的会话和工具调用 | 探索图谱 |
 | :---: | :---: |
-| ![任务执行](screenshots/sessions.png) | ![探索图谱](screenshots/graph.png) |
+| ![任务执行](../../screenshots/sessions.png) | ![探索图谱](../../screenshots/graph.png) |
 
 | 资产覆盖图 | 流量录制 |
 | :---: | :---: |
-| ![资产覆盖图](screenshots/assets_test.png) | ![流量](screenshots/traffic.png) |
+| ![资产覆盖图](../../screenshots/assets_test.png) | ![流量](../../screenshots/traffic.png) |
 
 | 人工参与的对话 | 拦截审批 |
 | :---: | :---: |
-| ![对话](screenshots/chat.png) | ![拦截审批](screenshots/intercept.png) |
+| ![对话](../../screenshots/chat.png) | ![拦截审批](../../screenshots/intercept.png) |
 
 <details>
 <summary>更多截图（资产、智能体、大语言模型和日志）</summary>
 
 | 资产 | 智能体管理 |
 | :---: | :---: |
-| ![资产](screenshots/assets.png) | ![智能体](screenshots/agents.png) |
+| ![资产](../../screenshots/assets.png) | ![智能体](../../screenshots/agents.png) |
 
 | 大语言模型配置 | 后端日志 |
 | :---: | :---: |
-| ![大语言模型配置](screenshots/llm.png) | ![日志](screenshots/logs.png) |
+| ![大语言模型配置](../../screenshots/llm.png) | ![日志](../../screenshots/logs.png) |
 
 </details>
 
@@ -192,7 +192,7 @@ sequenceDiagram
 
 ### 可核查的证据
 
-- **MITM 录制代理**（`:8788`）。代理使用自动生成的 CA，记录每次 Bash/HTTP 工具调用，并可将请求与响应作为证据关联到发现。沙箱模式下，执行器经过代理的 HTTP(S) 流量也会被录制。任务的出站代理先逐个核对请求是否符合任务范围，再转发给录制代理，详见[沙箱中的流量捕获](docs/SANDBOX.md#traffic-capture-of-worker-commands)。
+- **MITM 录制代理**（`:8788`）。代理使用自动生成的 CA，记录每次 Bash/HTTP 工具调用，并可将请求与响应作为证据关联到发现。沙箱模式下，执行器经过代理的 HTTP(S) 流量也会被录制。任务的出站代理先逐个核对请求是否符合任务范围，再转发给录制代理，详见[沙箱中的流量捕获](../SANDBOX.md#traffic-capture-of-worker-commands)。
 - **浏览器扩展**（`extension/`）。针对需要身份验证的目标，用户可自行完成登录（包括验证码、邮件一次性密码和双因素认证），捕获该会话的请求和响应。这些记录会存入同一流量库。
 
   <details>
@@ -202,7 +202,7 @@ sequenceDiagram
   - 在弹窗中设置 ARTEX 地址和令牌，在当前浏览的标签页上点击 **Start capture**。
   - 正常使用网站。扩展会将文本请求和响应分批发送至已配置的 ARTEX 服务器上需要认证的 `POST /api/traffic/ingest`。图片、字体等二进制内容会被跳过，正文在 256 KiB 处截断，每批最多 50 条记录。
   - 捕获的请求可能包含会话数据。请只捕获预定的标签页，完成后点击 **Stop**，即使系统设置中已关闭流量捕获也要停止扩展。
-  - 关于使用 `AuthMatrix` 同时管理两个账号的普通和无痕浏览器会话，请参阅 [`docs/browser-sessions.md`](docs/browser-sessions.md)。
+  - 关于使用 `AuthMatrix` 同时管理两个账号的普通和无痕浏览器会话，请参阅 [`docs/browser-sessions.md`](../browser-sessions.md)。
 
   </details>
 - **可实时查看和接管的共享浏览器**（功能 → 浏览器）。默认关闭，每次智能体运行都会启动自己的无头浏览器。通过 `-shared-browser` 或 `ARTEX_SHARED_BROWSER=true` 启用后，操作员可以实时查看浏览器，并在登录、验证码、邮件或短信验证、双因素认证等环节介入。
@@ -264,8 +264,8 @@ sequenceDiagram
 - **LLM 配置和故障转移**。支持 Anthropic、OpenAI、OpenAI 兼容中转服务和无须密钥的 Ollama。每个任务可以使用多份配置，并在发生故障时自动切换。
 - **Token 用量统计**。按任务和会话统计用量及缓存读写，每次 LLM 调用都有记录可查。
 - **MCP 服务器、技能、记忆与工作区**。可以通过远程工具和可复用的提示词、操作手册扩展智能体的能力。
-- **可选的 Ghidra 静态分析**。自行部署的辅助容器提供 `ghidra_*` 工具，用于反编译本机二进制程序中的函数、提取字符串和评估攻击面，详见 [`docs/ghidra.md`](docs/ghidra.md)。
-- **编译产物元数据**。`ingest_binary_surface` 可以读取 ELF、PE 和 Mach-O 文件的架构、加固措施、导入项及内嵌地址，无须辅助容器，也不会运行文件。详见 [`docs/binary-surface.md`](docs/binary-surface.md)。
+- **可选的 Ghidra 静态分析**。自行部署的辅助容器提供 `ghidra_*` 工具，用于反编译本机二进制程序中的函数、提取字符串和评估攻击面，详见 [`docs/ghidra.md`](../ghidra.md)。
+- **编译产物元数据**。`ingest_binary_surface` 可以读取 ELF、PE 和 Mach-O 文件的架构、加固措施、导入项及内嵌地址，无须辅助容器，也不会运行文件。详见 [`docs/binary-surface.md`](../binary-surface.md)。
 - **网页搜索**。智能体可以使用 Brave、Tavily 或需主动启用的 Keenable 后端。在**系统 → 设置**中配置，密钥加密存储。搜索请求可以使用独立的出站代理。
 - **单个可执行文件**。通过 `go:embed` 内嵌 Next.js 界面，唯一的外部依赖是 PostgreSQL。
 
@@ -354,9 +354,9 @@ docker compose -f docker-compose.ghcr.yml up -d
 # → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
 ```
 
-升级镜像前，请将目标版本的 `docker-compose.ghcr.yml` 变更合入本地副本，保留自己的 `.env` 和本地覆盖配置。要使用 Landlock，`artex-runner` 的环境配置中需要包含 `ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`。仅拉取镜像不会更新旧 Compose 文件。运行器的启动日志会显示配置的模式。如果执行器报告限制已降级，[交互式会话结果](docs/LANDLOCK.md#interactive-sessions)中会包含 `landlock_warning`。若要求在没有 Landlock 时拒绝执行，请设置 `ARTEX_LANDLOCK=required`。
+升级镜像前，请将目标版本的 `docker-compose.ghcr.yml` 变更合入本地副本，保留自己的 `.env` 和本地覆盖配置。要使用 Landlock，`artex-runner` 的环境配置中需要包含 `ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`。仅拉取镜像不会更新旧 Compose 文件。运行器的启动日志会显示配置的模式。如果执行器报告限制已降级，[交互式会话结果](../LANDLOCK.md#interactive-sessions)中会包含 `landlock_warning`。若要求在没有 Landlock 时拒绝执行，请设置 `ARTEX_LANDLOCK=required`。
 
-更改模式后，每个任务的执行器会在下次执行命令时被替换。如果要立即生效，请在升级期间停止并移除受影响的执行器，否则其后台进程和交互式会话会继续沿用旧策略。详见 [Landlock 升级步骤](docs/LANDLOCK.md#upgrading)。
+更改模式后，每个任务的执行器会在下次执行命令时被替换。如果要立即生效，请在升级期间停止并移除受影响的执行器，否则其后台进程和交互式会话会继续沿用旧策略。详见 [Landlock 升级步骤](../LANDLOCK.md#upgrading)。
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
@@ -412,7 +412,7 @@ docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
 docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
 ```
 
-叠加配置会在隔离的 `internal: true` Compose 网络中启动按摘要固定版本的 `ghidra-headless-rest` 镜像。该网络不开放宿主机端口，也不允许出站访问。容器设置了 `read_only`、`cap_drop: ALL`、`no-new-privileges` 和 `pids_limit`、`mem_limit`、`cpus` 等资源限制。`artex` 会同时接入 `default` 和 `ghidra-internal`（`ARTEX_GHIDRA_URL=http://ghidra:9090`）。不使用该配置时，原有行为不变，智能体也不会获得这些工具。信任边界、工具列表、资源使用和故障排查详见 [`docs/ghidra.md`](docs/ghidra.md)。
+叠加配置会在隔离的 `internal: true` Compose 网络中启动按摘要固定版本的 `ghidra-headless-rest` 镜像。该网络不开放宿主机端口，也不允许出站访问。容器设置了 `read_only`、`cap_drop: ALL`、`no-new-privileges` 和 `pids_limit`、`mem_limit`、`cpus` 等资源限制。`artex` 会同时接入 `default` 和 `ghidra-internal`（`ARTEX_GHIDRA_URL=http://ghidra:9090`）。不使用该配置时，原有行为不变，智能体也不会获得这些工具。信任边界、工具列表、资源使用和故障排查详见 [`docs/ghidra.md`](../ghidra.md)。
 
 ### 方式三：使用 Releases 中的预编译程序
 
@@ -444,7 +444,7 @@ Get-Content -LiteralPath 'SHA256SUMS'
 
 将 `Hash` 的值与 `SHA256SUMS` 中完全相同文件名旁的校验和比较，十六进制字母不区分大小写。如果找不到对应条目、哈希不同或来源证明验证失败，请在查明原因之前将该压缩包视为未经验证。
 
-[发布工作流](.github/workflows/release.yml)提供的校验和与来源证明只覆盖该工作流构建的 ZIP 文件。`ARTEX-main.zip` 以及发布页上的 “Source code (zip)” 和 “Source code (tar.gz)” 由 GitHub 单独生成。分支快照会随分支更新，即使是同一提交的归档，其压缩后的字节也可能随时间变化。详见 [GitHub 源码归档说明](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives)。
+[发布工作流](../../.github/workflows/release.yml)提供的校验和与来源证明只覆盖该工作流构建的 ZIP 文件。`ARTEX-main.zip` 以及发布页上的 “Source code (zip)” 和 “Source code (tar.gz)” 由 GitHub 单独生成。分支快照会随分支更新，即使是同一提交的归档，其压缩后的字节也可能随时间变化。详见 [GitHub 源码归档说明](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives)。
 
 **如果杀毒软件对下载文件发出警报**，请立即停止使用该文件。已隔离或删除的文件请保持原状，不要关闭防护。校验和只能核对压缩包与发布清单是否一致，构建来源证明只能确认构建来源。安全警报仍需单独评估。
 
@@ -495,9 +495,9 @@ UPX 默认关闭。自解压程序可能与部分内核、虚拟化环境或安�
 
 **大语言模型**。可以运行 `export ANTHROPIC_API_KEY=sk-...`（或设置 `OPENAI_API_KEY`），也可以在界面的“大语言模型配置”页设置。该页面还支持添加无须密钥的本地 Ollama 服务，格式选“Ollama”，默认基础 URL 为 `http://127.0.0.1:11434/v1`。
 
-可选变量包括 `ARTEX_LLM_PROVIDER`（`anthropic | openai | openai-responses | ollama | bedrock-gateway`）、`ARTEX_LLM_MODEL`、`ARTEX_LLM_BASE_URL` 和 `ARTEX_LLM_PROXY`。获取模型列表和测试连接默认只能访问公网地址。要测试本地服务，请将精确的 `host:port` 加入 `ARTEX_LLM_PRIVATE_ENDPOINTS`，多个条目以逗号分隔，例如 `host.docker.internal:11434`。使用自托管模型时，能否基于证据完成任务取决于四项设置，详见 [`docs/local-models.md`](docs/local-models.md)。
+可选变量包括 `ARTEX_LLM_PROVIDER`（`anthropic | openai | openai-responses | ollama | bedrock-gateway`）、`ARTEX_LLM_MODEL`、`ARTEX_LLM_BASE_URL` 和 `ARTEX_LLM_PROXY`。获取模型列表和测试连接默认只能访问公网地址。要测试本地服务，请将精确的 `host:port` 加入 `ARTEX_LLM_PRIVATE_ENDPOINTS`，多个条目以逗号分隔，例如 `host.docker.internal:11434`。使用自托管模型时，能否基于证据完成任务取决于四项设置，详见 [`docs/local-models.md`](../local-models.md)。
 
-有关 ARTEX 保存哪些数据以及如何删除这些数据，请参阅 [LLM 数据保留说明](docs/llm-data-retention.md)。
+有关 ARTEX 保存哪些数据以及如何删除这些数据，请参阅 [LLM 数据保留说明](../llm-data-retention.md)。
 
 **基础 URL 的填写方式**。使用 Anthropic 格式时，主机地址末尾**不要加** `/v1`（例如 `https://api.anthropic.com`），ARTEX 会自动追加 `/v1/messages`。使用 OpenAI 格式时，ARTEX 会追加 `/chat/completions`（`openai-responses` 则追加 `/responses`），所以基础 URL **应以** `/v1` 结尾，例如 `https://api.openai.com/v1`。
 
@@ -514,7 +514,7 @@ export ARTEX_LLM_MODEL="<model-id-from-the-catalog>"
 export OPENAI_API_KEY="<your-api-key>"
 ```
 
-`.example` 是保留的占位域名，请将示例中的 `/v1` 基础 URL、密钥和模型 ID 替换为实际值。网关有自己的数据保留政策，请在发送任务数据前查阅。ARTEX 的本地存储行为见 [LLM 数据保留说明](docs/llm-data-retention.md)。
+`.example` 是保留的占位域名，请将示例中的 `/v1` 基础 URL、密钥和模型 ID 替换为实际值。网关有自己的数据保留政策，请在发送任务数据前查阅。ARTEX 的本地存储行为见 [LLM 数据保留说明](../llm-data-retention.md)。
 
 **Bedrock 网关**。如果网关提供 Bedrock 的 `InvokeModel` 和 `InvokeModelWithResponseStream` 路径，并支持 Bearer 令牌认证，请在“系统 → 大语言模型”中选择 **Bedrock gateway**。填写网关基础 URL（如 `https://gateway.example.com/bedrock`）、完整的 Bedrock 模型 ID，并在 **Bearer token** 中填写令牌。如果需要静态请求头，请在 **Custom gateway headers** 中按 `Name: Value` 格式逐行填写。
 
@@ -524,7 +524,7 @@ ARTEX 会追加 `/model/{model}/invoke`（流式请求使用 `/invoke-with-respo
 
 通过环境变量配置时，请设置 `ARTEX_LLM_PROVIDER=bedrock-gateway`、`ARTEX_LLM_BASE_URL`、`ARTEX_LLM_MODEL` 和 `ARTEX_LLM_API_KEY`。可选的 `ARTEX_LLM_CUSTOM_HEADERS` 使用相同的 `Name: Value` 格式，每行一项。
 
-**任务归档存储**。默认使用本地磁盘。设置 `ARTEX_ARCHIVE_STORAGE=s3` 后，可将不常访问的任务归档包存入兼容 S3 的存储桶，验证成功后释放归档包占用的本地空间。已有的本地归档仍可使用。配置、权限、完整性检查、临时磁盘空间需求和恢复方法详见[任务归档存储](docs/task-archive-storage.md)。
+**任务归档存储**。默认使用本地磁盘。设置 `ARTEX_ARCHIVE_STORAGE=s3` 后，可将不常访问的任务归档包存入兼容 S3 的存储桶，验证成功后释放归档包占用的本地空间。已有的本地归档仍可使用。配置、权限、完整性检查、临时磁盘空间需求和恢复方法详见[任务归档存储](../task-archive-storage.md)。
 
 **并发数**。在“系统设置”中指定每个任务的并发执行器数量，默认为 3。
 
@@ -566,7 +566,7 @@ ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__foo__custom_action
 
 如果执行器在同一主机的不同路径上连续获得 400 次“未找到”响应，且未发现新路由，Bash 结果会显示提示。达到 1600 次时命令会停止。发现新路由后重新计数。如果主机对所有未知路径均返回相同页面，也会计作“未找到”。`ARTEX_NOT_FOUND_STORM` 可调整默认的 400 次阈值，设为 `off` 可关闭检测。
 
-**CTF / 实验室模式（按任务启用）**。仅适用于你拥有的隔离测试目标。任务表单中的 **CTF / lab**（`"task_mode": "ctf"`）会对当前任务停用面向生产目标的请求节奏限制。范围、网络策略、凭据处理和沙箱仍然生效。详见 [`docs/ctf-mode.md`](docs/ctf-mode.md)。
+**CTF / 实验室模式（按任务启用）**。仅适用于你拥有的隔离测试目标。任务表单中的 **CTF / lab**（`"task_mode": "ctf"`）会对当前任务停用面向生产目标的请求节奏限制。范围、网络策略、凭据处理和沙箱仍然生效。详见 [`docs/ctf-mode.md`](../ctf-mode.md)。
 
 **工具提示（流量捕获开启时默认启用）**。如果执行器在 Bash 中手动执行的操作与内置工具的功能完全一致，命令结果会显示相应工具的名称。提示会区分三种情况。
 
@@ -578,7 +578,7 @@ ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__foo__custom_action
 
 **DNS 信息补充的出站策略**。异步信息补充引擎直接查询 DNS，不使用录制代理。配置的 HTTP 代理不会转发或隐藏这些查询。`ARTEX_DNS_RESOLVERS` 用于选择解析器。未设置时使用部署环境的 `/etc/resolv.conf`，设为 `off` 可关闭 DNS 信息补充。也可以指定用逗号分隔的 `IP`、`IP:port` 或 `host:port` 列表，将查询限制在这些解析器上。没有可用解析器时，此功能会保持关闭，不会回退到公共解析器。
 
-**扫描器 User-Agent（按任务启用）**。为受支持的目标请求添加固定的 ARTEX User-Agent，方便防守方将流量与已授权的评估关联起来。详见[配置与 WAF 排查指南](docs/scanner-user-agent.md)。
+**扫描器 User-Agent（按任务启用）**。为受支持的目标请求添加固定的 ARTEX User-Agent，方便防守方将流量与已授权的评估关联起来。详见[配置与 WAF 排查指南](../scanner-user-agent.md)。
 
 **智能体低速运行指引（默认关闭）**。设置请求频率配置后，规划器、执行器、主智能体和聊天智能体会收到程序内置的提示，列出每台主机的限制及已安装扫描器对应的速率和延迟参数。提示要求一次只测试一台主机，遇到 429/503 时退避，不得为赶进度提高请求速率。
 
@@ -593,7 +593,7 @@ ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__foo__custom_action
 
 智能体工具（`set_goals`、`add_intent`）无法自动恢复已超时、正在结算或预算耗尽的任务。只要运行预算尚未耗尽，操作员仍可从控制台或聊天中手动恢复。聊天、目标拆解和附带问题的用量会保存在同一任务下，但不计入上限。用量记录没有标注每次运行的边界，因此无法恢复执行器的平均用量。当前进程中有执行器完成之前，系统使用默认估算值。
 
-**世界模型辅助容器（默认关闭）**。通过 `ARTEX_JEPA_MODE`（`off | shadow | active`），面板可以让可选的 `artex-jepa` 辅助容器根据不含敏感信息的结构描述，为任务录制代理捕获的流量评分。该模型不会扩大范围或阻止请求，辅助容器响应缓慢或不可用也不会阻塞任务。初始模型未经训练。可以先设置 `ARTEX_JEPA_RECORD=true` 记录状态转换并训练模型，或下载已发布的检查点。使用 `docker-compose.jepa.yml` 叠加配置启动，也可在 Helm 中设置 `jepa.enabled`。详见 [`docs/jepa.md`](docs/jepa.md)。
+**世界模型辅助容器（默认关闭）**。通过 `ARTEX_JEPA_MODE`（`off | shadow | active`），面板可以让可选的 `artex-jepa` 辅助容器根据不含敏感信息的结构描述，为任务录制代理捕获的流量评分。该模型不会扩大范围或阻止请求，辅助容器响应缓慢或不可用也不会阻塞任务。初始模型未经训练。可以先设置 `ARTEX_JEPA_RECORD=true` 记录状态转换并训练模型，或下载已发布的检查点。使用 `docker-compose.jepa.yml` 叠加配置启动，也可在 Helm 中设置 `jepa.enabled`。详见 [`docs/jepa.md`](../jepa.md)。
 
 **常用参数**。`./start.sh -addr :8787 -proxy :8788` 中的 `-addr` 指定前端和 API 的监听地址，`-proxy` 指定流量录制代理的监听地址。
 
@@ -644,7 +644,7 @@ services:
 
 #### 本地磁盘占用（`data/`）
 
-将 PostgreSQL 迁到外部主机后，运行时的 `data/` 目录**仍在本地磁盘上**。`data/` 仍保存转存到磁盘的 HTTP/TCP 流量数据（`data/traffic/_blobs`）、LLM 会话记录、任务工作文件和本地任务归档。如果卷容量较小，高负载下仍可能耗尽宿主机磁盘空间。请为 `data/` 挂载容量合适的卷，也可考虑设置 `ARTEX_ARCHIVE_STORAGE=s3`，将不常使用的归档转移到对象存储，详见[任务归档存储](docs/task-archive-storage.md)。
+将 PostgreSQL 迁到外部主机后，运行时的 `data/` 目录**仍在本地磁盘上**。`data/` 仍保存转存到磁盘的 HTTP/TCP 流量数据（`data/traffic/_blobs`）、LLM 会话记录、任务工作文件和本地任务归档。如果卷容量较小，高负载下仍可能耗尽宿主机磁盘空间。请为 `data/` 挂载容量合适的卷，也可考虑设置 `ARTEX_ARCHIVE_STORAGE=s3`，将不常使用的归档转移到对象存储，详见[任务归档存储](../task-archive-storage.md)。
 
 ### 反向代理部署（HTTPS，仅对外开放 443 端口）
 
@@ -719,7 +719,7 @@ server {
 
 ### 审阅已发布的漏洞公告
 
-CVE 和 GHSA 的审阅流程见[审阅已发布的漏洞公告](docs/operator-advisory-review.md)。
+CVE 和 GHSA 的审阅流程见[审阅已发布的漏洞公告](../operator-advisory-review.md)。
 
 ### 备份
 
@@ -754,7 +754,7 @@ gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres 
 
 ### 更新与升级
 
-> 升级会替换程序，保留 PostgreSQL 卷 `pgdata`、`./data`（流量索引、任务文件、会话记录）、`./keys`（`jwt.key`、`secret.key`）和 `./skills`。**无须手动操作数据库**。每次启动时，ARTEX 会先应用内嵌的 `schema.sql` 基线，再按依赖顺序执行[待处理的迁移](docs/ARCHITECTURE.md#database-migrations)，每次迁移使用独立的事务。启动新版本的程序即可完成升级。升级前请备份 `./data`、`keys/` 和数据库。
+> 升级会替换程序，保留 PostgreSQL 卷 `pgdata`、`./data`（流量索引、任务文件、会话记录）、`./keys`（`jwt.key`、`secret.key`）和 `./skills`。**无须手动操作数据库**。每次启动时，ARTEX 会先应用内嵌的 `schema.sql` 基线，再按依赖顺序执行[待处理的迁移](../ARCHITECTURE.md#database-migrations)，每次迁移使用独立的事务。启动新版本的程序即可完成升级。升级前请备份 `./data`、`keys/` 和数据库。
 
 > **在 Windows/macOS 上使用 [Docker Desktop 叠加配置](#在-windows-和-macos-上使用-docker-desktop)时**，`data`、`keys`、`skills` 都是命名卷。`data` 和 `keys` 会在升级时保留。`skills` 卷只在首次创建时从镜像初始化，已有卷不会自动获得新镜像中更新的内置技能。
 >
@@ -901,7 +901,7 @@ flowchart TB
 | **db** | 通过 pgx 将数据持久化到 PostgreSQL，启动时应用内嵌的数据库结构和迁移 |
 | **辅助子系统** | MITM 录制代理、审批机制、异步信息补充、MCP、技能、记忆和报告 |
 
-代码层面的执行流程、信任边界和设计决策见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。启动流程、配置优先级、备份和密钥轮换见 [`docs/OPS.md`](docs/OPS.md)。
+代码层面的执行流程、信任边界和设计决策见 [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md)。启动流程、配置优先级、备份和密钥轮换见 [`docs/OPS.md`](../OPS.md)。
 
 ---
 
@@ -921,7 +921,7 @@ flowchart TB
 
 ## 关于本项目
 
-本仓库由社区持续维护，延续了 [Autumn-27](https://github.com/Autumn-27) 最初开发的 ARTEX。社区版在原版基础上独立开发功能并修复问题，变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。项目沿用 AGPL-3.0 许可证。由于原仓库已不再公开，上面的链接指向原作者的个人主页。
+本仓库由社区持续维护，延续了 [Autumn-27](https://github.com/Autumn-27) 最初开发的 ARTEX。社区版在原版基础上独立开发功能并修复问题，变更记录见 [`CHANGELOG.md`](../../CHANGELOG.md)。项目沿用 AGPL-3.0 许可证。由于原仓库已不再公开，上面的链接指向原作者的个人主页。
 
 ---
 
@@ -936,7 +936,7 @@ flowchart TB
 
 ### 开源许可证
 
-本项目采用 **GNU Affero 通用公共许可证第 3 版（AGPL-3.0）**，完整条款见 [LICENSE](LICENSE)。
+本项目采用 **GNU Affero 通用公共许可证第 3 版（AGPL-3.0）**，完整条款见 [LICENSE](../../LICENSE)。
 
 任何人均可使用、修改和分发本项目，但**衍生作品也必须以 AGPL-3.0 许可证开源**。尤其是，**如果你修改了本项目并通过网络向用户提供服务（例如在线服务），就必须向这些用户提供相应的完整源代码**。
 
@@ -1002,4 +1002,4 @@ docker compose -f docker-compose.ghcr.yml up -d
 
 `docker-compose.sandbox.yml` 仅为兼容已有命令而保留，现在无须再叠加使用。
 
-有关运行器 API、每个任务的内部网络、基于允许列表的 HTTP/SOCKS5 出站代理和安全边界，请参阅 [`docs/SANDBOX.md`](docs/SANDBOX.md)。
+有关运行器 API、每个任务的内部网络、基于允许列表的 HTTP/SOCKS5 出站代理和安全边界，请参阅 [`docs/SANDBOX.md`](../SANDBOX.md)。

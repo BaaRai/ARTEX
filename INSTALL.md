@@ -1,6 +1,6 @@
 # Install ARTEX
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+[English](INSTALL.md) · [Bahasa Indonesia](docs/i18n/INSTALL.id.md) · [Deutsch](docs/i18n/INSTALL.de.md) · [日本語](docs/i18n/INSTALL.ja.md) · [Русский](docs/i18n/INSTALL.ru.md) · [简体中文](docs/i18n/INSTALL.zh-CN.md)
 
 ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
 together. You need an LLM API key for exploration, but the console starts without one and you can
@@ -108,7 +108,7 @@ commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deplo
 leaves `COMPOSE_FILE` unset: seed the volumes as the README section below describes, then set it. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
-[Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
+[Docker Desktop on Windows and macOS](docs/DEPLOYMENT.md#docker-desktop-on-windows-and-macos) for the
 migration of an existing `keys` and `data` directory.
 
 ### Access from another machine
@@ -136,10 +136,10 @@ not the console afterwards.
 
 ## Other installation paths
 
-- Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
+- Prebuilt binaries and release archives: see [Installation](docs/DEPLOYMENT.md#installation) options 3 and 5.
 - Build the binary from source: see option 4 in the same section.
 - Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
-  [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+  [Compose stack from the prebuilt image](docs/DEPLOYMENT.md#compose-stack-from-the-prebuilt-image).
 - Kubernetes: the Helm chart in [`deploy/helm/artex`](deploy/helm/artex/README.md) runs the panel,
   PostgreSQL and the sandbox runner with its Kubernetes backend: each task runs in its own pods, and
   no container runtime socket is mounted. It needs Kubernetes 1.31 or later, a CNI that enforces
@@ -277,7 +277,7 @@ misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published t
 Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
 `docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
 `--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
-Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
+Back up PostgreSQL, `./data` and `./keys`: see [Backups](docs/DEPLOYMENT.md#backups). A database
 dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help

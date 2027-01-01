@@ -1,8 +1,8 @@
 # ARTEX のインストール
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+[English](../../INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
-> このドキュメントは [INSTALL.md](INSTALL.md) の日本語訳です。内容に相違がある場合は英語版が公式の参照元となります。
+> このドキュメントは [INSTALL.md](../../INSTALL.md) の日本語訳です。内容に相違がある場合は英語版が公式の参照元となります。
 
 ARTEX はセルフホスト型です。サポートされているセットアップは Docker Compose で、ARTEX と PostgreSQL をまとめて起動します。探索には LLM API キーが必要ですが、コンソールはキーなしでも起動し、後で UI から追加できます。
 
@@ -86,7 +86,7 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-以降のコマンド（`logs`、`up -d artex`、`down`）でも同じ `-f` のペアを使用してください。Windows では、`./install.sh`（Git Bash）が `.env` に `COMPOSE_FILE` を設定してオーバーレイを自動適用し、以降の `docker compose` コマンドおよび `./update.sh` がそれを読み込みます。`./keys` にバインドマウントデプロイメントのキーがすでにある場合、`COMPOSE_FILE` は未設定のままになります。以下の README セクションの説明に従ってボリュームをシードしてから設定してください。WSL2 内の Docker Engine でリポジトリが `/mnt/c` の下にある場合も同じ問題が発生します。オーバーレイを使用するか、チェックアウトを WSL2 のネイティブファイルシステムに移動してください。既存の `keys` および `data` ディレクトリの移行については、README の [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) セクションを参照してください。
+以降のコマンド（`logs`、`up -d artex`、`down`）でも同じ `-f` のペアを使用してください。Windows では、`./install.sh`（Git Bash）が `.env` に `COMPOSE_FILE` を設定してオーバーレイを自動適用し、以降の `docker compose` コマンドおよび `./update.sh` がそれを読み込みます。`./keys` にバインドマウントデプロイメントのキーがすでにある場合、`COMPOSE_FILE` は未設定のままになります。以下の README セクションの説明に従ってボリュームをシードしてから設定してください。WSL2 内の Docker Engine でリポジトリが `/mnt/c` の下にある場合も同じ問題が発生します。オーバーレイを使用するか、チェックアウトを WSL2 のネイティブファイルシステムに移動してください。既存の `keys` および `data` ディレクトリの移行については、README の [Docker Desktop on Windows and macOS](../DEPLOYMENT.md#docker-desktop-on-windows-and-macos) セクションを参照してください。
 
 ### 別のマシンからのアクセス
 
@@ -111,10 +111,10 @@ docker compose up -d artex
 
 ## その他のインストール方法
 
-- ビルド済みバイナリとリリースアーカイブ：[Installation](README.md#installation) のオプション 3 および 5 を参照してください。
+- ビルド済みバイナリとリリースアーカイブ：[Installation](../DEPLOYMENT.md#installation) のオプション 3 および 5 を参照してください。
 - ソースからのバイナリビルド：同セクションのオプション 4 を参照してください。
-- ビルド済み GHCR イメージ：`0.7.1` 以降が公開されており、匿名でプルできます。[Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image) を参照してください。
-- Kubernetes：[`deploy/helm/artex`](deploy/helm/artex/README.md) の Helm チャートは、パネル、PostgreSQL、および Kubernetes バックエンドを使用するサンドボックスランナーを実行します。各タスクは独自の Pod で実行され、コンテナランタイムソケットはマウントされません。Kubernetes 1.31 以降、NetworkPolicy を強制できる CNI、および `0.7.2` 以降のイメージが必要です。
+- ビルド済み GHCR イメージ：`0.7.1` 以降が公開されており、匿名でプルできます。[Compose stack from the prebuilt image](../DEPLOYMENT.md#compose-stack-from-the-prebuilt-image) を参照してください。
+- Kubernetes：[`deploy/helm/artex`](../../deploy/helm/artex/README.md) の Helm チャートは、パネル、PostgreSQL、および Kubernetes バックエンドを使用するサンドボックスランナーを実行します。各タスクは独自の Pod で実行され、コンテナランタイムソケットはマウントされません。Kubernetes 1.31 以降、NetworkPolicy を強制できる CNI、および `0.7.2` 以降のイメージが必要です。
 
 ## トラブルシューティング
 
@@ -204,7 +204,7 @@ docker compose logs artex | grep -i "setup token"
 
 ## アップデートとバックアップ
 
-チェックアウトビルドは `./update.sh` で更新するか、`git pull` の後に [オプション 2](#オプション-2-docker-compose-手動セットアップ) の 2 つの `docker compose … build` コマンドでイメージを再ビルドして（`--profile build-only` のコマンドはタスクごとのサンドボックスイメージも再ビルドします）、`docker compose up -d` を実行してください。PostgreSQL、`./data`、`./keys` をバックアップしてください：[Backups](README.md#backups) を参照してください。`keys/secret.key` のないデータベースダンプでは、暗号化されたシークレットを復元できません。
+チェックアウトビルドは `./update.sh` で更新するか、`git pull` の後に [オプション 2](#オプション-2-docker-compose-手動セットアップ) の 2 つの `docker compose … build` コマンドでイメージを再ビルドして（`--profile build-only` のコマンドはタスクごとのサンドボックスイメージも再ビルドします）、`docker compose up -d` を実行してください。PostgreSQL、`./data`、`./keys` をバックアップしてください：[Backups](../DEPLOYMENT.md#backups) を参照してください。`keys/secret.key` のないデータベースダンプでは、暗号化されたシークレットを復元できません。
 
 ## ヘルプを得る
 
