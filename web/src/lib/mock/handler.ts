@@ -3,7 +3,7 @@
 // Only entered via the http() short-circuit in api.ts when NEXT_PUBLIC_MOCK=1.
 
 import { ApiError } from "../api-fetch";
-import { approvalInputSearchText } from "../approval-presentation";
+import { approvalInputMatches } from "../approval-presentation";
 import {
   classifyCompanyScopeLine,
   companyScopeRuleError,
@@ -3178,18 +3178,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const filtered = mockInterceptHistory.filter((row) => {
       const source =
         row.decision_source || (row.rule_id ? "rule" : row.reason?.startsWith("[model]") ? "model" : "unknown");
-      const searchable = [
-        row.tool_name,
-        row.reason,
-        row.agent_name,
-        row.task_id,
-        approvalInputSearchText(row.tool_input, keyword),
-      ]
+      const searchable = [row.tool_name, row.reason, row.agent_name, row.task_id]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
       return (
-        (!keyword || searchable.includes(keyword)) &&
+        (!keyword || searchable.includes(keyword) || approvalInputMatches(row.tool_input, keyword)) &&
         (seg[1] !== "task" || row.task_id === decodeURIComponent(seg[2])) &&
         (!status || row.status === status) &&
         (!decisionSource || source === decisionSource) &&

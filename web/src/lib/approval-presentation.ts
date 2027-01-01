@@ -73,46 +73,52 @@ export function approvalArgumentsPreview(row: ApprovalCommandRow | null | undefi
 // A quoted key and its separator, as in "outcome": (same rule as db/like.go).
 const jsonKeyPattern = /"[^"]*"\s*:/;
 
-// Search runs while the list renders, so stop well before deep nesting could overflow the stack.
-const maxSearchDepth = 200;
+const utf8 = new TextEncoder();
 
-// PostgreSQL's text form of a jsonb value: ": " and ", " as separators, and object
-// keys by UTF-8 length, then bytewise.
-function jsonbText(value: unknown, depth = 0): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (depth >= maxSearchDepth) return "";
-  if (Array.isArray(value)) return `[${value.map((item) => jsonbText(item, depth + 1)).join(", ")}]`;
-  const utf8 = new TextEncoder();
-  const members = Object.entries(value).map(([key, item]) => ({ key, item, bytes: utf8.encode(key) }));
-  members.sort((a, b) => {
-    if (a.bytes.length !== b.bytes.length) return a.bytes.length - b.bytes.length;
-    const at = a.bytes.findIndex((byte, i) => byte !== b.bytes[i]);
-    return at < 0 ? 0 : a.bytes[at] - b.bytes[at];
-  });
-  return `{${members.map(({ key, item }) => `${JSON.stringify(key)}: ${jsonbText(item, depth + 1)}`).join(", ")}}`;
+// jsonb keeps object keys by UTF-8 length, then bytewise.
+function jsonbKeyOrder(a: Uint8Array, b: Uint8Array): number {
+  if (a.length !== b.length) return a.length - b.length;
+  const at = a.findIndex((byte, i) => byte !== b[i]);
+  return at < 0 ? 0 : a[at] - b[at];
 }
 
-// approvalInputSearchText flattens a tool input into text for keyword search:
-// its keys and decoded values, so a query such as C:\Users\a.txt matches an input
-// whose JSON form doubles the backslashes. The JSON form itself is added only for
-// a query that holds a key; otherwise its delimiter quotes would match any input.
-export function approvalInputSearchText(input: unknown, query: string): string {
-  const parts: string[] = [];
-  const walk = (value: unknown, depth: number) => {
-    if (value === undefined) return;
-    if (value === null || typeof value !== "object") parts.push(String(value));
-    else if (depth >= maxSearchDepth) return;
-    else if (Array.isArray(value)) for (const item of value) walk(item, depth + 1);
-    else
-      for (const [key, item] of Object.entries(value)) {
-        parts.push(key);
-        walk(item, depth + 1);
-      }
-  };
-  walk(input, 0);
-  if (input !== undefined && jsonKeyPattern.test(query)) {
-    // The query's backslashes are literal, so undouble the ones JSON adds.
-    parts.push(jsonbText(input).replaceAll("\\\\", "\\"));
+// PostgreSQL's text form of a jsonb value. Uses its own stack, so the nesting of
+// a tool input cannot overflow the call stack while the list renders.
+function jsonbText(root: unknown): string {
+  let out = "";
+  const todo: ({ text: string } | { value: unknown })[] = [{ value: root }];
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    if ("text" in next) {
+      out += next.text;
+      continue;
+    }
+    const { value } = next;
+    if (value === null || typeof value !== "object") {
+      out += JSON.stringify(value) ?? "null";
+      continue;
+    }
+    const members = Array.isArray(value)
+      ? value.map((item) => ({ label: "", item }))
+      : Object.entries(value)
+          .map(([key, item]) => ({ label: `${JSON.stringify(key)}: `, item, bytes: utf8.encode(key) }))
+          .sort((a, b) => jsonbKeyOrder(a.bytes, b.bytes));
+    const [open, close] = Array.isArray(value) ? "[]" : "{}";
+    out += open;
+    todo.push({ text: close });
+    for (let i = members.length - 1; i >= 0; i--) {
+      todo.push({ value: members[i].item }, { text: (i > 0 ? ", " : "") + members[i].label });
+    }
   }
-  return parts.join(" ");
+  return out;
+}
+
+// approvalInputMatches reports whether a tool input contains the keyword, ignoring
+// case, by the rule the server applies to the stored input (likeContainsJSON in
+// db/like.go): the query's backslashes and quotes are text, and its quotes may also
+// be JSON's own when it holds a quoted key, as in "outcome": "blocked".
+export function approvalInputMatches(input: unknown, query: string): boolean {
+  if (input === undefined) return false;
+  const text = jsonbText(input).toLowerCase();
+  const escaped = query.toLowerCase().replaceAll("\\", "\\\\");
+  return text.includes(escaped.replaceAll('"', '\\"')) || (jsonKeyPattern.test(query) && text.includes(escaped));
 }

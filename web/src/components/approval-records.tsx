@@ -42,7 +42,7 @@ import { api } from "@/lib/api";
 import {
   approvalArgumentsPreview,
   approvalCommand,
-  approvalInputSearchText,
+  approvalInputMatches,
   approvalReason,
   approvalTitle,
 } from "@/lib/approval-presentation";
@@ -1122,12 +1122,11 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       row.conv_agent_key,
       row.rule_name,
       row.task_id,
-      approvalInputSearchText(row.tool_input, pendingQuery),
     ]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
-    return hay.includes(pendingQuery);
+    return hay.includes(pendingQuery) || approvalInputMatches(row.tool_input, pendingQuery);
   };
   const pending: InterceptApprovalRow[] = pendingRows
     .filter((row) => !taskId || row.task_id === taskId)

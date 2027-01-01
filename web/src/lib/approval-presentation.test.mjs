@@ -1,7 +1,7 @@
 import {
   approvalArgumentsPreview,
   approvalCommand,
-  approvalInputSearchText,
+  approvalInputMatches,
   approvalReason,
   approvalTitle,
 } from "./approval-presentation.ts";
@@ -89,30 +89,35 @@ test("approvalArgumentsPreview prefers effective_command and falls back to seria
   );
 });
 
-test("search text carries decoded values, also nested ones", () => {
+test("input search matches keys and values by their readable form", () => {
   const input = { path: "C:\\Users\\alice.txt", opts: [{ note: 'say "hi"', port: 8443, tls: null }] };
-  const text = approvalInputSearchText(input, "");
-  for (const part of ["C:\\Users\\alice.txt", 'say "hi"', "note", "8443", "null"]) assert.ok(text.includes(part), part);
-  assert.equal(approvalInputSearchText(undefined, '"a": 1'), "");
+  for (const query of ["C:\\Users\\alice.txt", "c:\\users", 'say "hi"', "note", "8443", "null"])
+    assert.equal(approvalInputMatches(input, query), true, query);
+  for (const query of ["bob", 'alice.txt"', "C:\\\\Users"])
+    assert.equal(approvalInputMatches(input, query), false, query);
+  assert.equal(approvalInputMatches(undefined, "null"), false);
 });
 
-test("JSON delimiters are searchable only with a quoted key", () => {
-  const input = { command: "id", port: 80 };
-  const matches = (query) => approvalInputSearchText(input, query).includes(query);
-  assert.equal(matches('"'), false);
-  assert.equal(matches('"id"'), false);
-  assert.equal(matches('"command": "id"'), true);
-  assert.equal(matches('"port": 80'), true);
+test("JSON quotes match only in a query with a quoted key, as on the server", () => {
+  const input = { command: "id", port: 80, opts: { port: 80, b: 1, a: [80, 443] }, empty: {}, path: "C:\\Users" };
+  for (const query of ['"', '"id"', '"command":"id"']) assert.equal(approvalInputMatches(input, query), false, query);
   // Nested values read as PostgreSQL prints jsonb: shorter keys first, then bytewise.
-  const nested = { opts: { port: 80, b: 1, a: [80, 443] }, path: "C:\\Users", empty: {} };
-  for (const query of ['"opts": {"a": [80, 443], "b": 1, "port": 80}', '"path": "C:\\Users"', '"empty": {}'])
-    assert.ok(approvalInputSearchText(nested, query).includes(query), query);
+  for (const query of [
+    '"command": "id"',
+    '"opts": {"a": [80, 443], "b": 1, "port": 80}',
+    '"empty": {}',
+    '"path": "C:\\Users"',
+  ])
+    assert.equal(approvalInputMatches(input, query), true, query);
+  // The query's own backslash is text, never an escape.
+  assert.equal(approvalInputMatches({ k: '"' }, '"k": "\\""'), false);
+  assert.equal(approvalInputMatches({ k: '"' }, '"'), true);
 });
 
-test("search text of a deeply nested input does not overflow the stack", () => {
-  let input = 1;
+test("input search reaches any depth without overflowing the stack", () => {
+  let input = { needle: "uniquemarker" };
   for (let i = 0; i < 9000; i++) input = i % 2 ? [input] : { a: input };
-  const row = { tool: "deep", input };
-  assert.ok(approvalInputSearchText(row, "deep").includes("deep"));
-  assert.ok(approvalInputSearchText(row, '"tool": "deep"').includes('"tool": "deep"'));
+  assert.equal(approvalInputMatches(input, "uniquemarker"), true);
+  assert.equal(approvalInputMatches(input, '"needle": "uniquemarker"'), true);
+  assert.equal(approvalInputMatches(input, "absent"), false);
 });
