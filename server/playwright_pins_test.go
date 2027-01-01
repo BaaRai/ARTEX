@@ -96,6 +96,18 @@ func TestDockerfilePlaywrightPinsBundleFixedChromium(t *testing.T) {
 	}
 }
 
+// playwright-cli tells the agent to replace the pinned version when npm has a newer
+// one, unless the image opts out.
+func TestDockerfileStopsPlaywrightCLIUpdateCheck(t *testing.T) {
+	t.Parallel()
+	text := readDockerfile(t)
+	finalStage := text[strings.LastIndex(text, "\nFROM ")+1:]
+	set := regexp.MustCompile(`(?m)^ENV NO_UPDATE_NOTIFIER=(.*)$`).FindAllStringSubmatch(finalStage, -1)
+	if len(set) == 0 || set[len(set)-1][1] != "1" {
+		t.Fatal("the final stage of the Dockerfile must set NO_UPDATE_NOTIFIER=1")
+	}
+}
+
 // Skills that tell an agent to install a Playwright package must name the
 // version the image ships, never a floating tag.
 func TestSkillPlaywrightInstallsMatchDockerfilePins(t *testing.T) {
