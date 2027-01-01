@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -91,4 +92,14 @@ func TestReportFindingRefusesAssetsOfAnotherTask(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a sibling branch won meanwhile", func(t *testing.T) {
+		ctx, stop := context.WithCancelCause(context.Background())
+		stop(AbortSiblingWon)
+		raw, _ := json.Marshal(map[string]any{"vulnclass": "xss", "name": "sibling", "severity": "low", "summary": "XSS in the search", "asset_ids": []int64{own}, "force_register": true})
+		res, err := ts.addFinding().Call(ctx, raw, nil)
+		if err != nil || res.IsError {
+			t.Fatalf("the report that began was lost: %v %s", err, res.Flatten())
+		}
+	})
 }

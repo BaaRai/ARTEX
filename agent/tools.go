@@ -3180,6 +3180,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
 		}
+		// A report that began is finished, also when a sibling branch wins meanwhile.
+		ctx, done := finishReport(ctx)
+		defer done()
 		if outside, err := t.ts.AssetsOutsideTask(ctx, t.taskID, pidList(a.AssetIDs)); err != nil {
 			return actool.Errorf(err.Error()), nil
 		} else if len(outside) > 0 {
@@ -3220,9 +3223,6 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
-		// A report that began is finished, also when a sibling branch wins meanwhile.
-		ctx, done := finishReport(ctx)
-		defer done()
 		// The cited exchanges are read before anything is recorded or granted
 		// (agent/impact_oracle.go).
 		impact := t.checkFindingImpact(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs)
