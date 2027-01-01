@@ -389,6 +389,138 @@ func nullID(id int64) any {
 	return id
 }
 
+func operatorCoverageWorker(waivedBy string) string {
+	waivedBy = NormalizeCoverageField(waivedBy)
+	if waivedBy == "" {
+		return "operator"
+	}
+	return "operator:" + waivedBy
+}
+
+func validateWaiveParams(taskID int64, keys []FrontierKey, reason string) (string, error) {
+	if taskID <= 0 {
+		return "", fmt.Errorf("valid task_id is required")
+	}
+	reason = NormalizeCoverageField(reason)
+	if reason == "" {
+		return "", ErrWaiverReasonRequired
+	}
+	if utf8.RuneCountInString(reason) > MaxCoverageReason {
+		return "", fmt.Errorf("%w: waiver reason too long (max %d)", ErrFrontierInvalidInput, MaxCoverageReason)
+	}
+	if len(keys) == 0 {
+		return "", fmt.Errorf("%w: at least one frontier cell is required", ErrFrontierInvalidInput)
+	}
+	return reason, nil
+}
+
+func normalizeWaiveKey(k FrontierKey) (surf, rawRisk, actor, vector string, riskAreas []string, err error) {
+	surf = NormalizeCoverageField(k.Surface)
+	vector = normCoverageVector(k.Vector)
+	if s, v := SplitMethodSurface(surf); v != "" {
+		if vector == "" || vector == v {
+			surf, vector = s, v
+		} else if methodVector(vector) != "" {
+			return "", "", "", "", nil, fmt.Errorf("%w: surface HTTP method conflicts with vector", ErrFrontierInvalidInput)
+		}
+	}
+	if utf8.RuneCountInString(vector) > MaxCoverageVector {
+		return "", "", "", "", nil, fmt.Errorf("%w: vector too long (max %d)", ErrFrontierInvalidInput, MaxCoverageVector)
+	}
+	actor, err = normCoverageActor(k.Actor)
+	if err != nil {
+		return "", "", "", "", nil, fmt.Errorf("%w: %v", ErrFrontierInvalidInput, err)
+	}
+	rawRisk = normRiskArea(k.RiskArea)
+	if surf == "" || rawRisk == "" {
+		return "", "", "", "", nil, fmt.Errorf("%w: surface and risk_area are required for each cell", ErrFrontierInvalidInput)
+	}
+	seen := map[string]struct{}{rawRisk: {}}
+	riskAreas = append(riskAreas, rawRisk)
+	for _, ra := range CanonicalCoverageRiskAreas(k.RiskArea) {
+		if _, dup := seen[ra]; !dup {
+			seen[ra] = struct{}{}
+			riskAreas = append(riskAreas, ra)
+		}
+	}
+	return surf, rawRisk, actor, vector, riskAreas, nil
+}
+
+func waiveCoverageLedgerEntryTx(ctx context.Context, tx *sql.Tx, taskID int64, surf, actor, vector string, riskAreas []string, reason, worker string) (int, error) {
+	updated := 0
+	for _, risk := range riskAreas {
+		rowVector := vector
+		if !isMethodScopedRiskArea(risk) && strings.HasPrefix(rowVector, HTTPVectorPrefix) {
+			rowVector = ""
+		}
+		var storedActor, storedEvidence string
+		err := tx.QueryRowContext(ctx, `UPDATE coverage_ledger
+SET outcome = $5,
+    reason = $6,
+    worker = $7,
+    intent_id = NULL,
+    updated_at = now()
+WHERE task_id = $1
+  AND surface = $2
+  AND risk_area = $3
+  AND vector = $4
+  AND outcome = 'needs_follow_up'
+  AND ($8 = '' OR actor = $8)
+RETURNING COALESCE(actor,''), COALESCE(evidence,'')`,
+			taskID, surf, risk, rowVector, OutcomeRuledOut, reason, worker, actor).Scan(&storedActor, &storedEvidence)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)`,
+			taskID, surf, risk, storedActor, rowVector, OutcomeRuledOut, storedEvidence, reason, worker); err != nil {
+			return 0, err
+		}
+		updated++
+	}
+	return updated, nil
+}
+
+// WaiveCoverageLedgerEntries closes matching open needs_follow_up rows in
+// coverage_ledger as ruled_out with a mandatory operator reason and appends an
+// audit entry to coverage_ledger_history for each closed row. Already-closed
+// rows are left untouched.
+func (s *AssetStore) WaiveCoverageLedgerEntries(taskID int64, keys []FrontierKey, reason, waivedBy string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("valid task_id is required")
+	}
+	reason, err := validateWaiveParams(taskID, keys, reason)
+	if err != nil {
+		return 0, err
+	}
+	worker := operatorCoverageWorker(waivedBy)
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockCoverageTask(ctx, tx, taskID); err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, k := range keys {
+		surf, _, actor, vector, riskAreas, err := normalizeWaiveKey(k)
+		if err != nil {
+			return 0, err
+		}
+		n, err := waiveCoverageLedgerEntryTx(ctx, tx, taskID, surf, actor, vector, riskAreas, reason, worker)
+		if err != nil {
+			return 0, err
+		}
+		updated += n
+	}
+	return updated, tx.Commit()
+}
+
 // CoverageEntryCount returns the number of current ledger rows of a task.
 func (s *AssetStore) CoverageEntryCount(taskID int64) (int, error) {
 	var n int

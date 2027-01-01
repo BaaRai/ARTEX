@@ -73,8 +73,8 @@ type waiveCoverageFrontierReq struct {
 }
 
 // waiveTaskCoverageFrontier lets an authenticated operator waive open frontier
-// cells (with a mandatory reason) so coverage-mode tasks can complete without
-// probing intentionally skipped surfaces.
+// cells (coverage mode) or reconcile stale needs_follow_up ledger rows (goal
+// and coverage mode) with a mandatory reason and history audit trail.
 func (s *Server) waiveTaskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -92,7 +92,7 @@ func (s *Server) waiveTaskCoverageFrontier(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	updated, err := as.WaiveFrontierCells(taskID, req.Cells, req.Reason, s.approver(r))
+	updated, err := as.WaiveCoverageCells(taskID, req.Cells, req.Reason, s.approver(r))
 	if err != nil {
 		if errors.Is(err, db.ErrWaiverReasonRequired) || errors.Is(err, db.ErrFrontierInvalidInput) {
 			writeErr(w, 400, err.Error())
@@ -108,8 +108,15 @@ func (s *Server) waiveTaskCoverageFrontier(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 500, "coverage frontier query failed")
 		return
 	}
+	ledger, err := as.CoverageLedger(taskID)
+	if err != nil {
+		log.Printf("[coverage] ledger query failed after waiver for task %d: %v", taskID, err)
+		writeErr(w, 500, "coverage ledger query failed")
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"waived":   updated,
 		"frontier": rep,
+		"ledger":   ledger,
 	})
 }
