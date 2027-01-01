@@ -201,6 +201,12 @@ class LabSetupContent(unittest.TestCase):
             self.assertIn("More exercises to try on your own:", out, lab)
             self.assertIn("XSS", out, lab)
 
+    def test_named_vuln_apps_have_full_extra_exercises(self):
+        # Each named app carries full Do/You see exercises beyond its first walkthrough, not just pointers.
+        for lab in ("dvwa", "juice-shop", "mutillidae"):
+            out = teach.render_lab(lab)
+            self.assertGreaterEqual(out.count("Exercise: "), 2, lab)
+
     def test_lab_see_also_does_not_call_a_tool_a_lab(self):
         # DVWA cross-references tools (sqlmap/john); the renderer must not list them under "Related labs".
         out = teach.render_lab("dvwa")

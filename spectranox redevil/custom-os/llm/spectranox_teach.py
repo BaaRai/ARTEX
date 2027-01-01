@@ -3009,16 +3009,25 @@ LABS: dict[str, dict[str, Any]] = {
                  "That long string is your session token. Later challenges are about reading and tampering "
                  "with it."),
             ],
+            "exercises": [
+                {"name": "DOM cross-site scripting", "steps": [
+                    ("In the search box at the top, paste  <iframe src=\"javascript:alert(`xss`)\">  and "
+                     "press search.",
+                     "A pop-up appears. The search term was written into the page without being made safe, "
+                     "so the browser ran it — this solves one of the first XSS challenges."),
+                ]},
+                {"name": "Confidential document (exposed files)", "steps": [
+                    ("Open  http://localhost:3000/ftp  in the address bar.",
+                     "You get a listing of files the site left reachable."),
+                    ("Open  acquisitions.md  from that listing.",
+                     "You are reading a confidential document you were never meant to see — the "
+                     "'Confidential Document' challenge goes green on the scoreboard."),
+                ]},
+            ],
             "more": [
-                ("DOM cross-site scripting",
-                 "in the search box at the top paste  <iframe src=\"javascript:alert(`xss`)\">  — a pop-up "
-                 "solves one of the first XSS challenges"),
                 ("Broken access control",
                  "log in, add items to your basket, then change the basket number in the address bar to "
                  "another number and see if you can view someone else's basket"),
-                ("Exposed files",
-                 "open  http://localhost:3000/ftp  to see a folder of files left in the open — part of the "
-                 "'sensitive data' challenges"),
                 ("Pick from the scoreboard",
                  "open the scoreboard and start with any 1-star challenge; each one names exactly what to "
                  "find"),
