@@ -256,3 +256,34 @@ func TestExtractTargetsNamespaceHostsOnlySkippedInData(t *testing.T) {
 		}
 	}
 }
+
+// py_exec runs executable Python code: its HTTP client calls and the shell
+// commands it spawns are real network arguments, while comments and payload
+// strings stay data. These cases mirror intercept/default_tools_test.go so the
+// PG-free rule suite covers the same contract.
+func TestPyExecCodeDeclaresNetworkArguments(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	cases := []struct {
+		code, action, rule string
+	}{
+		{"os.system('''\ncurl -s http://t/api/users/delete\nid\n''')", "deny", "[built-in] Delete-style endpoint paths"},
+		{"http.delete('http://t/api/users/1')", "deny", "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)"},
+		{"r = http.delete('http://t/api/users/1')", "deny", "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)"},
+		{"http.request(url=u, method=\n    'DELETE')", "deny", "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)"},
+		{"js.find('this.http.delete(')", "", ""},
+		{"print('hello /delete')", "", ""},
+		{"import requests\nprint(requests.get('http://t/').status_code)", "", ""},
+	}
+	for _, tc := range cases {
+		input, _ := json.Marshal(map[string]string{"code": tc.code, "session": "a"})
+		dec, ok := ic.Match("py_exec", input)
+		gotAction, gotRule := "", ""
+		if ok {
+			gotAction, gotRule = dec.Action, dec.RuleName
+		}
+		if gotAction != tc.action || gotRule != tc.rule {
+			t.Errorf("%q: got %s by %q, want %s by %q", tc.code, gotAction, gotRule, tc.action, tc.rule)
+		}
+	}
+}

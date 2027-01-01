@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/text/unicode/norm"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -151,6 +152,36 @@ func collectNetworkArguments(toolName string, input []byte) networkArguments {
 		return out
 	}
 	switch toolName {
+	case "py_exec":
+		code := declaredFields(input).Code
+		if code == "" {
+			return out
+		}
+		// py_exec runs Python code, so its client calls and the shell commands
+		// it spawns are real network arguments, not payload text. Read the
+		// same line/NFKC/http.delete views the built-in rules use on main.
+		code = pyExecComment.ReplaceAllString(pyExecLineEnds.Replace(code), "$0 #")
+		code = strings.ReplaceAll(code, "\\\n", " ")
+		for _, view := range []string{code, norm.NFKC.String(code)} {
+			view = pyExecDelete.ReplaceAllString(view, "${1}session.delete")
+			out.methods = append(out.methods, scriptHTTPMethods(view)...)
+			for _, u := range scriptHTTPURLs(view) {
+				if !slices.Contains(out.urls, u) {
+					out.urls = append(out.urls, u)
+				}
+			}
+			for _, cmd := range pythonEmbeddedShellCommands(view) {
+				m, u := shellNetworkArguments(cmd, 1)
+				out.methods = append(out.methods, m...)
+				for _, url := range u {
+					if !slices.Contains(out.urls, url) {
+						out.urls = append(out.urls, url)
+					}
+				}
+			}
+		}
+		out.methods = uniqueMethods(out.methods)
+		return out
 	case "WebFetch":
 		u := strings.TrimSpace(declaredFields(input).URL)
 		if u != "" {
@@ -1358,4 +1389,30 @@ func (m *matchState) matchNetworkRule(kind networkRuleKind, r compiledRule) argv
 		return argvMatched
 	}
 	return argvNoMatch
+}
+
+// pythonEmbeddedShellCommands returns string commands passed to os.system,
+// os.popen and subprocess call variants in a py_exec script. Those commands
+// really run, so their declared HTTP methods and URL paths are network
+// arguments even though they sit inside Python string literals.
+func pythonEmbeddedShellCommands(code string) []string {
+	var out []string
+	for _, call := range scriptCalls(tokenizeScript(code)) {
+		name := strings.ToLower(call.name)
+		switch lastNamePart(name) {
+		case "system", "popen", "run", "call", "check_call", "check_output":
+		default:
+			continue
+		}
+		if !strings.HasPrefix(name, "os.") && !strings.HasPrefix(name, "subprocess.") &&
+			!strings.HasSuffix(name, ".os.system") && !strings.HasSuffix(name, ".subprocess.run") {
+			continue
+		}
+		for _, arg := range call.args {
+			if s, ok := singleString(arg); ok && strings.TrimSpace(s) != "" && !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
