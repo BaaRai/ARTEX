@@ -31,7 +31,7 @@
 "tools": {
 "0trace": {
 "apt": "0trace",
-"desc": "traceroute tool that can run within an existing TCP connection",
+"desc": "Traceroute tool that can run within an existing TCP connection",
 "home": "https://lcamtuf.coredump.cx",
 "in": [
 "pentest",
@@ -125,7 +125,7 @@
 "route": "apt",
 "shipped": true
 },
-"about-tails": {
+"about-the-system": {
 "commands": [
 "tails-about",
 "tails-version"
@@ -204,7 +204,7 @@
 },
 "adaptixc2": {
 "apt": "adaptixc2",
-"desc": "extensible post-exploitation and adversarial emulation framework",
+"desc": "Extensible post-exploitation and adversarial emulation framework",
 "home": "https://github.com/Adaptix-Framework/AdaptixC2",
 "in": [
 "pentest"
@@ -243,7 +243,7 @@
 "commands": [
 "qubesd-query"
 ],
-"desc": "Lets a chosen qube manage other qubes without full dom0 access.",
+"desc": "Lets a chosen box manage other boxes without full the main system access.",
 "home": "https://doc.qubes-os.org/en/latest/developer/services/admin-api.html",
 "in": [
 "isolation"
@@ -254,7 +254,7 @@
 },
 "aesfix": {
 "apt": "aesfix",
-"desc": "tool for correcting bit errors in an AES key schedule",
+"desc": "Tool for correcting bit errors in an AES key schedule",
 "home": "https://citp.princeton.edu/our-work/memory/code/",
 "in": [
 "pentest"
@@ -263,7 +263,7 @@
 },
 "aeskeyfind": {
 "apt": "aeskeyfind",
-"desc": "tool for locating AES keys in a captured memory image",
+"desc": "Tool for locating AES keys in a captured memory image",
 "home": "https://citp.princeton.edu/our-work/memory/code/",
 "in": [
 "pentest"
@@ -334,7 +334,7 @@
 "afl-cmin",
 "afl-cmin.bash"
 ],
-"desc": "instrumentation-driven fuzzer for binary formats",
+"desc": "Instrumentation-driven fuzzer for binary formats",
 "home": "https://github.com/AFLplusplus/AFLplusplus",
 "in": [
 "pentest",
@@ -409,7 +409,7 @@
 "airtun-ng",
 "airventriloquist-ng"
 ],
-"desc": "wireless WEP/WPA cracking utilities",
+"desc": "Wireless WEP/WPA cracking utilities",
 "home": "https://www.aircrack-ng.org/",
 "in": [
 "pentest",
@@ -422,7 +422,7 @@
 },
 "airgeddon": {
 "apt": "airgeddon",
-"desc": "multi-use bash script for Linux systems to audit wireless networks",
+"desc": "Multi-use bash script for Linux systems to audit wireless networks",
 "home": "https://github.com/v1s1t0r1sh3r3/airgeddon",
 "in": [
 "pentest",
@@ -644,7 +644,7 @@
 },
 "amap": {
 "apt": "amap",
-"desc": "next-generation scanning tool for pentesters",
+"desc": "Next-generation scanning tool for pentesters",
 "home": "https://www.thc.org",
 "in": [
 "pentest",
@@ -762,8 +762,8 @@
 "unpack": "none",
 "url": "https://raw.githubusercontent.com/izm1chael/Anomy/2b6e561ae86dda3fa6ab7a94188f4e51b9591770/anomy.sh"
 },
-"ansible-for-qubes": {
-"desc": "Ansible modules and a connection type to manage qubes.",
+"ansible-for-boxes": {
+"desc": "Ansible modules and a connection type to manage boxes.",
 "differs": "All commands can be used in scripts, but there is no management program with it.",
 "home": "https://github.com/QubesOS/qubes-ansible",
 "in": [
@@ -796,7 +796,7 @@
 "route": "apt"
 },
 "apache-kafka": {
-"desc": "Optional message queue that replaces Redis for resilient log transport (Security Onion Pro).",
+"desc": "Optional message queue that replaces Redis for resilient log transport (the monitoring platform Pro).",
 "home": "https://kafka.apache.org/",
 "in": [
 "monitoring"
@@ -861,7 +861,7 @@
 "commands": [
 "apktool"
 ],
-"desc": "tool for reverse engineering Android apk files",
+"desc": "Tool for reverse engineering Android apk files",
 "home": "https://ibotpeaches.github.io/Apktool/",
 "in": [
 "pentest",
@@ -932,7 +932,7 @@
 },
 "apple-bleee": {
 "apt": "apple-bleee",
-"desc": "scripts to show what an attacker get from Apple devices",
+"desc": "Scripts to show what an attacker get from Apple devices",
 "home": "https://github.com/hexway/apple_bleee",
 "in": [
 "pentest"
@@ -1318,7 +1318,7 @@
 "get-iab",
 "get-oui"
 ],
-"desc": "arp scanning and fingerprinting tool",
+"desc": "Arp scanning and fingerprinting tool",
 "home": "https://github.com/royhills/arp-scan",
 "in": [
 "pentest",
@@ -1334,7 +1334,7 @@
 "commands": [
 "arping"
 ],
-"desc": "sends IP and/or ARP pings (to the MAC address)",
+"desc": "Sends IP and/or ARP pings (to the MAC address)",
 "home": "https://www.habets.pp.se/synscan/programs.php?prog=arping",
 "in": [
 "pentest",
@@ -1399,7 +1399,7 @@
 },
 "atftpd": {
 "apt": "atftpd",
-"desc": "advanced TFTP server",
+"desc": "Advanced TFTP server",
 "home": "https://sourceforge.net/projects/atftp",
 "in": [
 "pentest"
@@ -1446,8 +1446,8 @@
 "licence": "CC-BY-3.0 OR GPL-2.0-or-later",
 "route": "apt"
 },
-"audio-for-qubes": {
-"desc": "Plays and records sound for qubes; the microphone must be attached by the user.",
+"audio-for-boxes": {
+"desc": "Plays and records sound for boxes; the microphone must be attached by the user.",
 "home": "https://doc.qubes-os.org/en/latest/developer/system/audio.html",
 "in": [
 "isolation"
@@ -1527,7 +1527,7 @@
 "commands": [
 "autopsy"
 ],
-"desc": "graphical interface to SleuthKit",
+"desc": "Graphical interface to SleuthKit",
 "home": "https://www.sleuthkit.org/autopsy/",
 "in": [
 "pentest",
@@ -1550,7 +1550,7 @@
 },
 "awscli": {
 "apt": "awscli",
-"desc": "awscli",
+"desc": "Awscli",
 "in": [
 "pentest-2"
 ],
@@ -1559,7 +1559,7 @@
 },
 "axel": {
 "apt": "axel",
-"desc": "light command line download accelerator",
+"desc": "Light command line download accelerator",
 "home": "https://github.com/axel-download-accelerator/axel",
 "in": [
 "pentest"
@@ -1569,7 +1569,7 @@
 },
 "azure-cli": {
 "apt": "azure-cli",
-"desc": "azure-cli",
+"desc": "Azure-cli",
 "in": [
 "pentest-2"
 ],
@@ -1598,7 +1598,7 @@
 "commands": [
 "tails-backup"
 ],
-"desc": "Copies the encrypted storage to a second Tails stick.",
+"desc": "Copies the encrypted storage to a second the original live system stick.",
 "differs": "The second stick needs a storage of its own first.",
 "home": "https://tails.net/doc/persistent_storage/backup/",
 "in": [
@@ -1786,7 +1786,7 @@
 },
 "bettercap-ui": {
 "apt": "bettercap-ui",
-"desc": "bettercap's web UI",
+"desc": "Bettercap's web UI",
 "home": "https://github.com/bettercap/ui",
 "in": [
 "pentest"
@@ -1815,7 +1815,7 @@
 "why": "runs as a container image"
 },
 "bind-dirs": {
-"desc": "Keeps chosen system files of a template-based qube after shutdown.",
+"desc": "Keeps chosen system files of a template-based box after shutdown.",
 "home": "https://doc.qubes-os.org/en/latest/user/advanced-topics/bind-dirs.html",
 "in": [
 "isolation"
@@ -1906,7 +1906,7 @@
 "commands": [
 "binwalk"
 ],
-"desc": "tool library for analyzing binary blobs and executable code",
+"desc": "Tool library for analyzing binary blobs and executable code",
 "home": "https://github.com/ReFirmLabs/binwalk",
 "in": [
 "pentest",
@@ -1921,7 +1921,7 @@
 },
 "binwalk3": {
 "apt": "binwalk3",
-"desc": "tool library for analyzing binary blobs and executable code",
+"desc": "Tool library for analyzing binary blobs and executable code",
 "home": "https://github.com/ReFirmLabs/binwalk",
 "in": [
 "pentest"
@@ -2017,7 +2017,7 @@
 "commands": [
 "qvm-block"
 ],
-"desc": "Gives a disk, partition or disc drive to one qube.",
+"desc": "Gives a disk, partition or disc drive to one box.",
 "home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-use-block-storage-devices.html",
 "in": [
 "isolation"
@@ -2046,7 +2046,7 @@
 },
 "bloodhound.py": {
 "apt": "bloodhound.py",
-"desc": "ingestor for BloodHound, based on Impacket (Python 3)",
+"desc": "Ingestor for BloodHound, based on Impacket (Python 3)",
 "home": "https://github.com/dirkjanm/bloodhound.py",
 "in": [
 "pentest"
@@ -2203,7 +2203,7 @@
 "commands": [
 "qubes-vm-boot-from-device"
 ],
-"desc": "Starts a standalone qube from an ISO or disk.",
+"desc": "Starts a standalone box from an ISO or disk.",
 "home": "https://github.com/QubesOS/qubes-manager",
 "in": [
 "isolation"
@@ -2251,9 +2251,281 @@
 "route": "npm",
 "size_mb": 57
 },
+"box-manager": {
+"commands": [
+"qubes-qube-manager"
+],
+"desc": "Main window that lists, starts, stops and edits boxes.",
+"differs": "Commands only, no window or panel symbol.",
+"home": "https://github.com/QubesOS/qubes-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-box list / create / network / clone / stop"
+},
+"box-settings": {
+"commands": [
+"qubes-vm-settings"
+],
+"desc": "Window for one box: memory, network, firewall, devices, applications and services.",
+"differs": "Commands only, no window or panel symbol.",
+"home": "https://github.com/QubesOS/qubes-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-box list / create / network / clone / stop"
+},
+"box-types--app--template--standalone--disposable--service": {
+"desc": "Different kinds of virtual machines for daily work, software installation, one-time use and system services.",
+"differs": "Two kinds only: lasting boxes and one-time boxes. No templates of their own (every box uses the installed system, read-only) and no service boxes.",
+"home": "https://doc.qubes-os.org/en/latest/introduction/intro.html",
+"in": [
+"isolation"
+],
+"route": "feature",
+"spectranox": "spectranox-box create / throwaway"
+},
+"boxes-application-menu": {
+"commands": [
+"qvm-appmenus",
+"qvm-sync-appmenus"
+],
+"desc": "Menu that groups programs by box.",
+"differs": "Programs are not listed per box in the menu.",
+"home": "https://github.com/QubesOS/qubes-desktop-linux-menu",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "menu entry 'Open safely' for files"
+},
+"boxes-backup-and-restore": {
+"commands": [
+"qvm-backup",
+"qvm-backup-restore",
+"qubes-backup",
+"qubes-backup-restore"
+],
+"desc": "Makes one encrypted backup of chosen boxes and restores it on any the compartment system computer.",
+"differs": "One box at a time, locked with a password.",
+"home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-back-up-restore-and-migrate.html",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+"route": "feature",
+"spectranox": "spectranox-box backup NAME --to FILE; restore FILE [--name NEWNAME]"
+},
+"boxes-compartments--boxes": {
+"desc": "Splits work into separate virtual machines so a break-in in one does not reach the others.",
+"differs": "All boxes share one kernel, so a hole in the kernel opens every box; separate virtual machines do not have this weakness. Before this there was only distrobox, which shares the home folder and is not a protection, plus plain podman and fire",
+"home": "https://doc.qubes-os.org/en/latest/developer/system/architecture.html",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-only",
+"route": "feature",
+"spectranox": "spectranox-box create NAME / run NAME -- COMMAND"
+},
+"boxes-ctap-proxy--formerly-u2f-proxy": {
+"commands": [
+"qctap-proxy",
+"qctap-client-pin",
+"qctap-get-assertion",
+"qctap-get-info",
+"qctap-make-credential"
+],
+"desc": "Uses a security key for web login without giving the browser access to USB.",
+"home": "https://github.com/QubesOS/qubes-app-u2f",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "none",
+"why": "Boxes cannot use security keys, cameras or the screen of the desktop."
+},
+"boxes-devices-widget": {
+"commands": [
+"qui-devices"
+],
+"desc": "Tray icon for giving devices to boxes.",
+"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "none",
+"why": "Boxes cannot be given devices."
+},
+"boxes-domains-widget": {
+"commands": [
+"qui-domains"
+],
+"desc": "Tray icon that lists running boxes with memory use and quick actions.",
+"differs": "Commands only, no window or panel symbol.",
+"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-box list / create / network / clone / stop"
+},
+"boxes-global-config": {
+"commands": [
+"qubes-global-config"
+],
+"desc": "One window for defaults, updates, USB, split GPG, clipboard, file copy, URL and device rules.",
+"differs": "Commands only, no window or panel symbol.",
+"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-box list / create / network / clone / stop"
+},
+"boxes-gpg-sign": {
+"desc": "Very small service that only signs data with a chosen key.",
+"differs": "Makes a separate signature file and asks before each use.",
+"home": "https://github.com/QubesOS/qubes-app-linux-gpg-sign",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-box sign FILE --with NAME"
+},
+"boxes-gui--coloured-windows": {
+"commands": [
+"qvm-start-daemon",
+"qvm-xkill"
+],
+"desc": "Shows windows of all boxes on one desktop with a coloured border that names the box.",
+"differs": "All programs of one start sit in one window with a coloured border and the box name in the title, not as separate windows on the desktop. No sound and no graphics card. The box cannot read keys or pictures of the real screen.",
+"home": "https://doc.qubes-os.org/en/latest/developer/system/gui.html",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-box run NAME -- PROGRAM (automatic for programs with windows, or --window)"
+},
+"boxes-log-viewer": {
+"commands": [
+"qubes-log-viewer"
+],
+"desc": "Shows log files of boxes.",
+"home": "https://github.com/QubesOS/qubes-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "none",
+"why": "Boxes keep no log of what ran in them."
+},
+"boxes-memory-balancing--qmemman": {
+"desc": "Moves free memory between running boxes.",
+"differs": "Boxes are ordinary programs and share the memory by themselves. There is no upper limit per box.",
+"home": "https://doc.qubes-os.org/en/latest/developer/services/qmemman.html",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "nothing to do"
+},
+"boxes-policy-editor": {
+"commands": [
+"qubes-policy-editor-gui"
+],
+"desc": "Text editor that checks qrexec policy files before saving.",
+"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "none",
+"why": "There are no rules for calls between boxes, because boxes cannot call each other."
+},
+"boxes-prefs": {
+"commands": [
+"qubes-prefs"
+],
+"desc": "Shows and changes settings for the whole system.",
+"home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qubes-prefs.rst",
+"in": [
+"isolation"
+],
+"licence": "LGPL-2.1-or-later",
+"route": "none",
+"why": "There are no settings for all boxes together."
+},
+"boxes-template-manager": {
+"commands": [
+"qvm-template-gui",
+"qubes-template-manager"
+],
+"desc": "Window for installing, updating and removing templates.",
+"home": "https://github.com/QubesOS/qubes-manager",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "none",
+"why": "There are no templates; podman has its own images."
+},
+"boxes-update-tools": {
+"commands": [
+"qubes-update-gui",
+"qubes-vm-update",
+"qui-updates"
+],
+"desc": "Updates the main system and all templates from one place.",
+"differs": "One system to update instead of many.",
+"home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-update.html",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-update check / apply"
+},
+"boxes-windows-tools": {
+"desc": "Makes Windows boxes work with file copy, clipboard and windows.",
+"home": "https://doc.qubes-os.org/en/latest/user/templates/windows/qubes-windows-tools.html",
+"in": [
+"isolation"
+],
+"route": "none",
+"why": "Needs virtual machines. The system has no program for them today."
+},
+"boxsdb": {
+"commands": [
+"qubesdb-read",
+"qubesdb-write",
+"qubesdb-list",
+"qubesdb-rm",
+"qubesdb-multiread",
+"qubesdb-watch"
+],
+"desc": "Small settings store shared between the main system and each box.",
+"home": "https://github.com/QubesOS/qubes-core-qubesdb",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "none",
+"why": "A box is only told its own name (SPECTRANOX_BOX). No shared store, on purpose."
+},
 "bpf-linker": {
 "apt": "bpf-linker",
-"desc": "simplify building modern BPF programs",
+"desc": "Simplify building modern BPF programs",
 "home": "https://github.com/aya-rs/bpf-linker",
 "in": [
 "pentest",
@@ -2297,7 +2569,7 @@
 },
 "bruteforce-salted-openssl": {
 "apt": "bruteforce-salted-openssl",
-"desc": "try to find the passphrase for files encrypted with OpenSSL",
+"desc": "Try to find the passphrase for files encrypted with OpenSSL",
 "home": "https://github.com/glv2/bruteforce-salted-openssl",
 "in": [
 "pentest"
@@ -2306,7 +2578,7 @@
 },
 "bruteforce-wallet": {
 "apt": "bruteforce-wallet",
-"desc": "try to find the password of an encrypted wallet file",
+"desc": "Try to find the password of an encrypted wallet file",
 "home": "https://github.com/glv2/bruteforce-wallet",
 "in": [
 "pentest"
@@ -2363,7 +2635,7 @@
 "commands": [
 "btscanner"
 ],
-"desc": "ncurses-based scanner for Bluetooth devices",
+"desc": "Ncurses-based scanner for Bluetooth devices",
 "home": "https://salsa.debian.org/pkg-security-team/btscanner",
 "in": [
 "pentest",
@@ -2431,7 +2703,7 @@
 },
 "burpsuite": {
 "apt": "burpsuite",
-"desc": "platform for security testing of web applications",
+"desc": "Platform for security testing of web applications",
 "home": "https://portswigger.net",
 "in": [
 "pentest"
@@ -2480,7 +2752,7 @@
 },
 "cadaver": {
 "apt": "cadaver",
-"desc": "command-line WebDAV client",
+"desc": "Command-line WebDAV client",
 "home": "https://github.com/notroj/cadaver",
 "in": [
 "pentest"
@@ -2490,7 +2762,7 @@
 },
 "caido": {
 "apt": "caido",
-"desc": "security auditing toolkit (desktop)",
+"desc": "Security auditing toolkit (desktop)",
 "home": "https://github.com/caido/caido",
 "in": [
 "pentest",
@@ -2501,7 +2773,7 @@
 },
 "caido-cli": {
 "apt": "caido-cli",
-"desc": "security auditing toolkit (CLI)",
+"desc": "Security auditing toolkit (CLI)",
 "home": "https://github.com/caido/caido",
 "in": [
 "pentest"
@@ -2519,7 +2791,7 @@
 },
 "calicoctl": {
 "apt": "calicoctl",
-"desc": "networking and network security solution for Kubernetes",
+"desc": "Networking and network security solution for Kubernetes",
 "home": "https://github.com/projectcalico/calico",
 "in": [
 "pentest"
@@ -2608,7 +2880,7 @@
 },
 "capstone-tool": {
 "apt": "capstone-tool",
-"desc": "lightweight multi-architecture disassembly framework - command line tool",
+"desc": "Lightweight multi-architecture disassembly framework - command line tool",
 "home": "https://www.capstone-engine.org/",
 "in": [
 "pentest"
@@ -2617,7 +2889,7 @@
 },
 "ccrypt": {
 "apt": "ccrypt",
-"desc": "secure encryption and decryption of files and streams",
+"desc": "Secure encryption and decryption of files and streams",
 "home": "https://ccrypt.sourceforge.net/",
 "in": [
 "pentest"
@@ -2654,7 +2926,7 @@
 },
 "certgraph": {
 "apt": "certgraph",
-"desc": "tool to crawl the graph of certificate Alternate Names",
+"desc": "Tool to crawl the graph of certificate Alternate Names",
 "home": "https://github.com/lanrat/certgraph",
 "in": [
 "pentest"
@@ -2682,7 +2954,7 @@
 },
 "cewl": {
 "apt": "cewl",
-"desc": "custom word list generator",
+"desc": "Custom word list generator",
 "home": "https://github.com/digininja/CeWL",
 "in": [
 "pentest"
@@ -2744,7 +3016,7 @@
 },
 "chaosreader": {
 "apt": "chaosreader",
-"desc": "trace network sessions and export it to html format",
+"desc": "Trace network sessions and export it to html format",
 "home": "https://www.brendangregg.com/chaosreader.html",
 "in": [
 "pentest",
@@ -2835,7 +3107,7 @@
 },
 "chisel": {
 "apt": "chisel",
-"desc": "fast TCP/UDP tunnel over HTTP (program)",
+"desc": "Fast TCP/UDP tunnel over HTTP (program)",
 "home": "https://github.com/jpillora/chisel",
 "in": [
 "pentest",
@@ -2858,7 +3130,7 @@
 "commands": [
 "chkrootkit"
 ],
-"desc": "rootkit detector",
+"desc": "Rootkit detector",
 "home": "https://www.chkrootkit.org/",
 "in": [
 "pentest",
@@ -2892,7 +3164,7 @@
 "commands": [
 "chromium"
 ],
-"desc": "web browser",
+"desc": "Web browser",
 "home": "http://www.chromium.org/Home",
 "in": [
 "pentest",
@@ -3010,7 +3282,7 @@
 "clamscan",
 "freshclam"
 ],
-"desc": "anti-virus utility for Unix - command-line interface",
+"desc": "Anti-virus utility for Unix - command-line interface",
 "home": "https://www.clamav.net/",
 "in": [
 "pentest",
@@ -3073,11 +3345,11 @@
 "route": "none",
 "why": "The start stick is a read-only disc image without a writable part before the storage is opened. The start menu entries (private start) take its place."
 },
-"clone-qube-window": {
+"clone-box-window": {
 "commands": [
 "qubes-vm-clone"
 ],
-"desc": "Copies a qube from a small window.",
+"desc": "Copies a box from a small window.",
 "differs": "Commands only, no window or panel symbol.",
 "home": "https://github.com/QubesOS/qubes-manager",
 "in": [
@@ -3114,7 +3386,7 @@
 "commands": [
 "cmospwd"
 ],
-"desc": "decrypt BIOS passwords from CMOS",
+"desc": "Decrypt BIOS passwords from CMOS",
 "home": "https://www.cgsecurity.org/wiki/CmosPwd",
 "in": [
 "pentest",
@@ -3181,7 +3453,7 @@
 },
 "coercer": {
 "apt": "coercer",
-"desc": "coerce a Windows server to authenticate on an arbitrary machine",
+"desc": "Coerce a Windows server to authenticate on an arbitrary machine",
 "home": "https://github.com/p0dalirius/Coercer",
 "in": [
 "pentest"
@@ -3213,7 +3485,7 @@
 },
 "commix": {
 "apt": "commix",
-"desc": "automated tool for detecting OS command injection vulnerabilities",
+"desc": "Automated tool for detecting OS command injection vulnerabilities",
 "home": "https://github.com/commixproject/commix",
 "in": [
 "pentest"
@@ -3225,7 +3497,7 @@
 "commands": [
 "common-rotate"
 ],
-"desc": "Rotates the Security Onion log files now.",
+"desc": "Rotates the the monitoring platform log files now.",
 "differs": "The same job with plain commands on one computer, without the server platform.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/logrotate/tools/sbin/common-rotate",
 "in": [
@@ -3254,14 +3526,14 @@
 "route": "pip",
 "size_mb": 14
 },
-"copy-or-move-files-between-qubes": {
+"copy-or-move-files-between-boxes": {
 "commands": [
 "qvm-copy",
 "qvm-move",
 "qvm-copy-to-vm",
 "qvm-move-to-vm"
 ],
-"desc": "Sends files to another qube after the user picks the target.",
+"desc": "Sends files to another box after the user picks the target.",
 "differs": "The user outside names the target; a box cannot send by itself. Links inside folders are left out.",
 "home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-copy-and-move-files.html",
 "in": [
@@ -3351,11 +3623,11 @@
 ],
 "route": "apt"
 },
-"create-new-qube": {
+"create-new-box": {
 "commands": [
 "qubes-new-qube"
 ],
-"desc": "Window for making a new qube with network and application choices.",
+"desc": "Window for making a new box with network and application choices.",
 "differs": "Commands only, no window or panel symbol.",
 "home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
 "in": [
@@ -3377,7 +3649,7 @@
 },
 "cri-tools": {
 "apt": "cri-tools",
-"desc": "command line tool used for creating OCI images",
+"desc": "Command line tool used for creating OCI images",
 "home": "https://github.com/kubernetes-sigs/cri-tools",
 "in": [
 "pentest"
@@ -3407,7 +3679,7 @@
 "commands": [
 "crunch"
 ],
-"desc": "tool for creating wordlist",
+"desc": "Tool for creating wordlist",
 "home": "http://sourceforge.net/projects/crunch-wordlist/",
 "in": [
 "pentest",
@@ -3419,7 +3691,7 @@
 },
 "cryfs": {
 "apt": "cryfs",
-"desc": "cryfs",
+"desc": "Cryfs",
 "in": [
 "pentest-2"
 ],
@@ -3428,7 +3700,7 @@
 },
 "cryptcat": {
 "apt": "cryptcat",
-"desc": "lightweight version netcat extended with twofish encryption",
+"desc": "Lightweight version netcat extended with twofish encryption",
 "home": "http://farm9.com/content/Free_Tools/cryptcat_linux2.tar",
 "in": [
 "pentest"
@@ -3443,7 +3715,7 @@
 "integritysetup",
 "veritysetup"
 ],
-"desc": "disk encryption support - startup scripts",
+"desc": "Disk encryption support - startup scripts",
 "home": "https://gitlab.com/cryptsetup/cryptsetup",
 "in": [
 "pentest",
@@ -3456,7 +3728,7 @@
 },
 "cryptsetup-initramfs": {
 "apt": "cryptsetup-initramfs",
-"desc": "disk encryption support - initramfs integration",
+"desc": "Disk encryption support - initramfs integration",
 "home": "https://gitlab.com/cryptsetup/cryptsetup",
 "in": [
 "pentest"
@@ -3693,7 +3965,7 @@
 },
 "cutycapt": {
 "apt": "cutycapt",
-"desc": "utility to capture WebKit's rendering of a web page",
+"desc": "Utility to capture WebKit's rendering of a web page",
 "home": "https://github.com/Crystalix007/CutyCapt",
 "in": [
 "pentest"
@@ -3735,7 +4007,7 @@
 },
 "darkstat": {
 "apt": "darkstat",
-"desc": "network traffic analyzer",
+"desc": "Network traffic analyzer",
 "home": "https://unix4lyfe.org/darkstat/",
 "in": [
 "pentest",
@@ -3796,7 +4068,7 @@
 "commands": [
 "dc3dd"
 ],
-"desc": "patched version of GNU dd with forensic features",
+"desc": "Patched version of GNU dd with forensic features",
 "home": "https://sourceforge.net/projects/dc3dd/",
 "in": [
 "pentest",
@@ -3812,7 +4084,7 @@
 "commands": [
 "dcfldd"
 ],
-"desc": "enhanced version of dd for forensics and security",
+"desc": "Enhanced version of dd for forensics and security",
 "home": "https://github.com/resurrecting-open-source-projects/dcfldd",
 "in": [
 "pentest",
@@ -3830,7 +4102,7 @@
 "ddrescue",
 "ddrescuelog"
 ],
-"desc": "data recovery and protection tool",
+"desc": "Data recovery and protection tool",
 "home": "http://www.garloff.de/kurt/linux/ddrescue/",
 "in": [
 "pentest",
@@ -3973,7 +4245,7 @@
 },
 "defectdojo": {
 "apt": "defectdojo",
-"desc": "security orchestration and vulnerability management platform",
+"desc": "Security orchestration and vulnerability management platform",
 "home": "https://github.com/DefectDojo/django-DefectDojo",
 "in": [
 "pentest"
@@ -3988,7 +4260,7 @@
 "commands": {
 "deltachat-desktop": "deltachat-desktop-2.73.1/deltachat-desktop"
 },
-"desc": "Messenger that works without a phone number; Tails suggests it but does not ship it.",
+"desc": "Messenger that works without a phone number; the original live system suggests it but does not ship it.",
 "entry": "deltachat-desktop-2.73.1/deltachat-desktop",
 "home": "https://delta.chat/",
 "in": [
@@ -4025,7 +4297,7 @@
 "qvm-usb",
 "qvm-pci"
 ],
-"desc": "Lists, attaches and assigns block, USB and PCI devices to qubes.",
+"desc": "Lists, attaches and assigns block, USB and PCI devices to boxes.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-device.rst",
 "in": [
 "isolation"
@@ -4235,7 +4507,7 @@
 "dislocker-find",
 "dislocker-metadata"
 ],
-"desc": "read/write encrypted BitLocker volumes",
+"desc": "Read/write encrypted BitLocker volumes",
 "home": "https://github.com/Aorimn/dislocker",
 "in": [
 "pentest",
@@ -4245,7 +4517,7 @@
 "route": "apt",
 "shipped": true
 },
-"disposable-qubes": {
+"disposable-boxes": {
 "commands": [
 "qvm-open-in-dvm"
 ],
@@ -4403,7 +4675,7 @@
 "commands": [
 "dnsenum"
 ],
-"desc": "tool to enumerate domain DNS information",
+"desc": "Tool to enumerate domain DNS information",
 "home": "https://github.com/SparrowOchon/dnsenum2",
 "in": [
 "pentest",
@@ -4521,7 +4793,7 @@
 "commands": [
 "dnstracer"
 ],
-"desc": "trace DNS queries to the source",
+"desc": "Trace DNS queries to the source",
 "home": "http://www.mavetju.org/unix/dnstracer.php",
 "in": [
 "pentest",
@@ -4555,7 +4827,7 @@
 },
 "dnsx": {
 "apt": "dnsx",
-"desc": "perform multiple dns queries",
+"desc": "Perform multiple dns queries",
 "home": "https://github.com/projectdiscovery/dnsx",
 "in": [
 "pentest"
@@ -4594,7 +4866,7 @@
 "docker",
 "dockerd"
 ],
-"desc": "Container runtime that runs all Security Onion services.",
+"desc": "Container runtime that runs all the monitoring platform services.",
 "home": "https://www.docker.com/",
 "in": [
 "monitoring"
@@ -4628,19 +4900,6 @@
 "licence": "GPL-3.0-or-later",
 "route": "apt"
 },
-"dom0-secure-updates": {
-"commands": [
-"qubes-dom0-update"
-],
-"desc": "Updates the trusted base although it has no network.",
-"differs": "The main system has a network and fetches its own signed updates.",
-"home": "https://doc.qubes-os.org/en/latest/developer/services/dom0-secure-updates.html",
-"in": [
-"isolation"
-],
-"route": "feature",
-"spectranox": "sudo spectranox-update apply; sudo apt full-upgrade"
-},
 "donut": {
 "apt": "donut",
 "desc": "Generates position-independent shellcode from memory and runs them",
@@ -4669,7 +4928,7 @@
 "unix2dos",
 "unix2mac"
 ],
-"desc": "convert text file line endings between CRLF and LF",
+"desc": "Convert text file line endings between CRLF and LF",
 "home": "https://dos2unix.sourceforge.io/",
 "in": [
 "pentest",
@@ -4777,7 +5036,7 @@
 "commands": [
 "driftnet"
 ],
-"desc": "picks out and displays images from network traffic",
+"desc": "Picks out and displays images from network traffic",
 "home": "https://github.com/deiv/driftnet",
 "in": [
 "pentest",
@@ -4822,7 +5081,7 @@
 },
 "dscan": {
 "apt": "dscan",
-"desc": "wrapper around nmap",
+"desc": "Wrapper around nmap",
 "home": "https://github.com/0x4E0x650x6F/dscan",
 "in": [
 "pentest"
@@ -4870,7 +5129,7 @@
 },
 "dumpsterdiver": {
 "apt": "dumpsterdiver",
-"desc": "tool to analyze big volumes of data in search of hardcoded secrets",
+"desc": "Tool to analyze big volumes of data in search of hardcoded secrets",
 "home": "https://github.com/securing/DumpsterDiver",
 "in": [
 "pentest"
@@ -4890,7 +5149,7 @@
 },
 "dwarf2json": {
 "apt": "dwarf2json",
-"desc": "utility to generat volatility 3 Intermediate Symbol File (ISF) JSON",
+"desc": "Utility to generat volatility 3 Intermediate Symbol File (ISF) JSON",
 "home": "https://github.com/volatilityfoundation/dwarf2json",
 "in": [
 "pentest"
@@ -4899,7 +5158,7 @@
 },
 "eaphammer": {
 "apt": "eaphammer",
-"desc": "toolkit for targeted evil twin attacks against WPA2-Enterprise networks",
+"desc": "Toolkit for targeted evil twin attacks against WPA2-Enterprise networks",
 "home": "https://github.com/s0lst1c3/eaphammer",
 "in": [
 "pentest"
@@ -4933,7 +5192,7 @@
 },
 "edb-debugger": {
 "apt": "edb-debugger",
-"desc": "cross platform x86/x86-64 debugger",
+"desc": "Cross platform x86/x86-64 debugger",
 "home": "https://github.com/eteran/edb-debugger",
 "in": [
 "pentest",
@@ -4965,7 +5224,7 @@
 },
 "eksctl": {
 "apt": "eksctl",
-"desc": "official CLI for Amazon EKS (program)",
+"desc": "Official CLI for Amazon EKS (program)",
 "home": "https://github.com/weaveworks/eksctl",
 "in": [
 "pentest"
@@ -5011,7 +5270,7 @@
 "why": "it only sends data to an Elasticsearch and Fleet server, which this system does not run"
 },
 "elastic-agent-builder": {
-"desc": "Builds the Security Onion Elastic Agent installers for Windows, Linux and macOS.",
+"desc": "Builds the the monitoring platform Elastic Agent installers for Windows, Linux and macOS.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion-image",
 "in": [
 "monitoring"
@@ -5019,7 +5278,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-elastic-agent-builder:2.4.211",
 "route": "none",
-"why": "it only builds Security Onion's own Elastic Agent installers and needs a running Fleet server"
+"why": "it only builds the monitoring platform's own Elastic Agent installers and needs a running Fleet server"
 },
 "elastic-defend": {
 "desc": "Endpoint protection and telemetry integration (EDR) delivered through Elastic Agent.",
@@ -5069,7 +5328,7 @@
 "commands": [
 "elasticsearch"
 ],
-"desc": "Search engine that stores and indexes all Security Onion logs, alerts and cases.",
+"desc": "Search engine that stores and indexes all the monitoring platform logs, alerts and cases.",
 "home": "https://www.elastic.co/elasticsearch",
 "in": [
 "monitoring"
@@ -5113,7 +5372,7 @@
 "shipped": true
 },
 "emergency-shutdown-when-the-usb-stick-is-pulled-out": {
-"desc": "Removing the Tails stick at once stops the computer and erases memory.",
+"desc": "Removing the the original live system stick at once stops the computer and erases memory.",
 "differs": "Holds the switch-off program in memory by itself instead of with memlockd. Not useful on an installed system.",
 "home": "https://tails.net/contribute/design/memory_erasure/",
 "in": [
@@ -5241,7 +5500,7 @@
 },
 "etherwake": {
 "apt": "etherwake",
-"desc": "etherwake",
+"desc": "Etherwake",
 "in": [
 "pentest-2"
 ],
@@ -5253,7 +5512,7 @@
 "commands": [
 "ethtool"
 ],
-"desc": "display or change Ethernet device settings",
+"desc": "Display or change Ethernet device settings",
 "home": "https://www.kernel.org/pub/software/network/ethtool/",
 "in": [
 "pentest",
@@ -5365,7 +5624,7 @@
 },
 "evil-winrm": {
 "apt": "evil-winrm",
-"desc": "ultimate WinRM shell for hacking/pentesting",
+"desc": "Ultimate WinRM shell for hacking/pentesting",
 "home": "https://github.com/Hackplayers/evil-winrm",
 "in": [
 "pentest"
@@ -5414,7 +5673,7 @@
 },
 "evilginx2": {
 "apt": "evilginx2",
-"desc": "man-in-the-middle attack framework",
+"desc": "Man-in-the-middle attack framework",
 "home": "https://github.com/kgretzky/evilginx2",
 "in": [
 "pentest"
@@ -5485,7 +5744,7 @@
 },
 "ewf-tools": {
 "apt": "ewf-tools",
-"desc": "collection of tools for reading and writing EWF files",
+"desc": "Collection of tools for reading and writing EWF files",
 "home": "https://github.com/libyal/libewf-legacy",
 "in": [
 "pentest",
@@ -5577,7 +5836,7 @@
 },
 "exiflooter": {
 "apt": "exiflooter",
-"desc": "finds geolocation on all image urls and directories",
+"desc": "Finds geolocation on all image urls and directories",
 "home": "https://github.com/aydinnyunus/exiflooter",
 "in": [
 "pentest"
@@ -5586,7 +5845,7 @@
 },
 "exifprobe": {
 "apt": "exifprobe",
-"desc": "read metadata from digital pictures",
+"desc": "Read metadata from digital pictures",
 "home": "https://github.com/hfiguiere/exifprobe",
 "in": [
 "pentest"
@@ -5678,7 +5937,7 @@
 },
 "ext3grep": {
 "apt": "ext3grep",
-"desc": "tool to help recover deleted files on ext3 filesystems",
+"desc": "Tool to help recover deleted files on ext3 filesystems",
 "in": [
 "pentest"
 ],
@@ -5687,7 +5946,7 @@
 },
 "ext4magic": {
 "apt": "ext4magic",
-"desc": "recover deleted files from ext3 or ext4 partitions",
+"desc": "Recover deleted files from ext3 or ext4 partitions",
 "home": "http://ext4magic.sf.net/ext4magic_en.html",
 "in": [
 "pentest"
@@ -5700,7 +5959,7 @@
 "commands": [
 "extundelete"
 ],
-"desc": "utility to recover deleted files from ext3/ext4 partition",
+"desc": "Utility to recover deleted files from ext3/ext4 partition",
 "home": "http://extundelete.sourceforge.net/",
 "in": [
 "pentest",
@@ -5850,7 +6109,7 @@
 },
 "faraday-agent-dispatcher": {
 "apt": "faraday-agent-dispatcher",
-"desc": "helper to develop integrations with Faraday (Python 3)",
+"desc": "Helper to develop integrations with Faraday (Python 3)",
 "home": "https://github.com/infobyte/faraday_agent_dispatcher",
 "in": [
 "pentest"
@@ -5895,7 +6154,7 @@
 "commands": [
 "fatresize"
 ],
-"desc": "Resizes FAT partitions; Tails uses it on first start.",
+"desc": "Resizes FAT partitions; the original live system uses it on first start.",
 "home": "https://github.com/ya-mouse/fatresize",
 "in": [
 "privacy"
@@ -5909,7 +6168,7 @@
 "fcrackzip",
 "fcrackzipinfo"
 ],
-"desc": "password cracker for zip archives",
+"desc": "Password cracker for zip archives",
 "home": "http://oldhome.schmorp.de/marc/fcrackzip.html",
 "in": [
 "pentest",
@@ -5938,7 +6197,7 @@
 "ferm",
 "import-ferm"
 ],
-"desc": "Writes firewall rules in a readable form and loads them with iptables; Tails firewall uses it.",
+"desc": "Writes firewall rules in a readable form and loads them with iptables; the original live system firewall uses it.",
 "home": "http://ferm.foo-projects.org/",
 "in": [
 "privacy"
@@ -5959,7 +6218,7 @@
 },
 "feroxbuster": {
 "apt": "feroxbuster",
-"desc": "fast, simple, recursive content discovery tool written in Rust",
+"desc": "Fast, simple, recursive content discovery tool written in Rust",
 "home": "https://github.com/epi052/feroxbuster",
 "in": [
 "pentest"
@@ -6112,7 +6371,7 @@
 },
 "finalrecon": {
 "apt": "finalrecon",
-"desc": "fast and simple Python script for web reconnaissance",
+"desc": "Fast and simple Python script for web reconnaissance",
 "home": "https://github.com/thewhiteh4t/FinalRecon",
 "in": [
 "pentest"
@@ -6162,7 +6421,7 @@
 "commands": [
 "firewalk"
 ],
-"desc": "active reconnaissance network security tool",
+"desc": "Active reconnaissance network security tool",
 "home": "http://packetfactory.openwall.net/projects/firewalk/",
 "in": [
 "pentest",
@@ -6255,7 +6514,7 @@
 },
 "fluxion": {
 "apt": "fluxion",
-"desc": "security auditing and social-engineering research tool",
+"desc": "Security auditing and social-engineering research tool",
 "home": "https://github.com/FluxionNetwork/fluxion",
 "in": [
 "pentest"
@@ -6267,7 +6526,7 @@
 "commands": [
 "foremost"
 ],
-"desc": "forensic program to recover lost files",
+"desc": "Forensic program to recover lost files",
 "home": "https://sourceforge.net/projects/foremost/",
 "in": [
 "pentest",
@@ -6281,7 +6540,7 @@
 },
 "forensic-artifacts": {
 "apt": "forensic-artifacts",
-"desc": "knowledge base of forensic artifacts (data files)",
+"desc": "Knowledge base of forensic artifacts (data files)",
 "home": "https://github.com/ForensicArtifacts/artifacts",
 "in": [
 "pentest",
@@ -6292,7 +6551,7 @@
 },
 "forensics-colorize": {
 "apt": "forensics-colorize",
-"desc": "show differences between files using color graphics",
+"desc": "Show differences between files using color graphics",
 "home": "https://github.com/jessek/colorize",
 "in": [
 "pentest"
@@ -6347,7 +6606,7 @@
 "commands": [
 "fping"
 ],
-"desc": "sends ICMP ECHO_REQUEST packets to network hosts",
+"desc": "Sends ICMP ECHO_REQUEST packets to network hosts",
 "home": "https://www.fping.org/",
 "in": [
 "pentest",
@@ -6377,7 +6636,7 @@
 },
 "freeradius": {
 "apt": "freeradius",
-"desc": "high-performance and highly configurable RADIUS server",
+"desc": "High-performance and highly configurable RADIUS server",
 "home": "http://www.freeradius.org/",
 "in": [
 "pentest"
@@ -6528,7 +6787,7 @@
 },
 "geany": {
 "apt": "geany",
-"desc": "geany",
+"desc": "Geany",
 "in": [
 "pentest-2"
 ],
@@ -6537,7 +6796,7 @@
 },
 "gef": {
 "apt": "gef",
-"desc": "modern experience for GDB with advanced debugging capabilities",
+"desc": "Modern experience for GDB with advanced debugging capabilities",
 "home": "https://github.com/hugsy/gef",
 "in": [
 "pentest"
@@ -6546,7 +6805,7 @@
 },
 "gemini-cli": {
 "apt": "gemini-cli",
-"desc": "open-source AI agent",
+"desc": "Open-source AI agent",
 "home": "https://github.com/google-gemini/gemini-cli",
 "in": [
 "pentest"
@@ -6582,7 +6841,7 @@
 },
 "getallurls": {
 "apt": "getallurls",
-"desc": "fetch known URLs from AlienVault's Open Threat Exchange (gau)",
+"desc": "Fetch known URLs from AlienVault's Open Threat Exchange (gau)",
 "home": "https://github.com/lc/gau",
 "in": [
 "pentest"
@@ -6677,7 +6936,7 @@
 "commands": [
 "git"
 ],
-"desc": "fast, scalable, distributed revision control system",
+"desc": "Fast, scalable, distributed revision control system",
 "home": "https://git-scm.com/",
 "in": [
 "pentest",
@@ -6690,7 +6949,7 @@
 },
 "gitleaks": {
 "apt": "gitleaks",
-"desc": "protect and discover secrets using Gitleaks 🔑 (program)",
+"desc": "Protect and discover secrets using Gitleaks 🔑 (program)",
 "home": "https://github.com/gitleaks/gitleaks",
 "in": [
 "pentest"
@@ -6710,7 +6969,7 @@
 "commands": [
 "qui-clipboard"
 ],
-"desc": "Copies text between qubes with special keys so only the chosen qube gets it.",
+"desc": "Copies text between boxes with special keys so only the chosen box gets it.",
 "differs": "A command instead of a key combination, plain text only. Boxes can never read the copied text of the desktop by themselves.",
 "home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-copy-and-paste-text.html",
 "in": [
@@ -6768,7 +7027,7 @@
 "gdm-config",
 "gdm3"
 ],
-"desc": "Login screen service; the Tails Welcome Screen runs inside it.",
+"desc": "Login screen service; the the original live system Welcome Screen runs inside it.",
 "home": "https://wiki.gnome.org/Projects/GDM/",
 "in": [
 "privacy"
@@ -7034,7 +7293,7 @@
 "commands": [
 "gobuster"
 ],
-"desc": "high-performance discovery tool for directories, DNS and cloud storage",
+"desc": "High-performance discovery tool for directories, DNS and cloud storage",
 "home": "https://github.com/OJ/gobuster",
 "in": [
 "pentest",
@@ -7046,7 +7305,7 @@
 },
 "gocryptfs": {
 "apt": "gocryptfs",
-"desc": "gocryptfs",
+"desc": "Gocryptfs",
 "in": [
 "pentest-2"
 ],
@@ -7064,7 +7323,7 @@
 },
 "golang": {
 "apt": "golang",
-"desc": "golang",
+"desc": "Golang",
 "in": [
 "pentest-2"
 ],
@@ -7277,7 +7536,7 @@
 },
 "graudit": {
 "apt": "graudit",
-"desc": "grep rough audit - source code auditing tool",
+"desc": "Grep rough audit - source code auditing tool",
 "home": "https://github.com/wireghoul/graudit",
 "in": [
 "pentest"
@@ -7286,7 +7545,7 @@
 },
 "grokevt": {
 "apt": "grokevt",
-"desc": "scripts for reading Microsoft Windows event log files",
+"desc": "Scripts for reading Microsoft Windows event log files",
 "home": "http://projects.sentinelchicken.org/grokevt/",
 "in": [
 "pentest"
@@ -7339,7 +7598,7 @@
 "route": "apt"
 },
 "gui-domain--sys-gui": {
-"desc": "Moves the desktop out of dom0 into its own qube.",
+"desc": "Moves the desktop out of the main system into its own box.",
 "home": "https://doc.qubes-os.org/en/latest/user/advanced-topics/gui-domain.html",
 "in": [
 "isolation"
@@ -7381,7 +7640,7 @@
 },
 "gvm": {
 "apt": "gvm",
-"desc": "remote network security auditor - metapackage and useful scripts",
+"desc": "Remote network security auditor - metapackage and useful scripts",
 "home": "https://www.greenbone.net/",
 "in": [
 "pentest",
@@ -7391,7 +7650,7 @@
 },
 "h8mail": {
 "apt": "h8mail",
-"desc": "email open source intelligence and breach hunting tool",
+"desc": "Email open source intelligence and breach hunting tool",
 "home": "https://github.com/khast3x/h8mail",
 "in": [
 "pentest"
@@ -7508,7 +7767,7 @@
 },
 "hashdeep": {
 "apt": "hashdeep",
-"desc": "recursively compute hashsums or piecewise hashings",
+"desc": "Recursively compute hashsums or piecewise hashings",
 "home": "https://md5deep.sourceforge.net",
 "in": [
 "pentest"
@@ -7533,7 +7792,7 @@
 },
 "hashrat": {
 "apt": "hashrat",
-"desc": "hashing tool supporting several hashes and recursivity",
+"desc": "Hashing tool supporting several hashes and recursivity",
 "home": "https://github.com/ColumPaget/Hashrat/",
 "in": [
 "pentest"
@@ -7690,7 +7949,7 @@
 },
 "hexwalk": {
 "apt": "hexwalk",
-"desc": "hex editor, viewer and binary analyzer",
+"desc": "Hex editor, viewer and binary analyzer",
 "home": "https://www.hexwalk.com",
 "in": [
 "pentest"
@@ -7771,7 +8030,7 @@
 },
 "hostapd-mana": {
 "apt": "hostapd-mana",
-"desc": "featureful rogue access point",
+"desc": "Featureful rogue access point",
 "home": "https://github.com/sensepost/hostapd-mana",
 "in": [
 "pentest"
@@ -7791,7 +8050,7 @@
 },
 "hosthunter": {
 "apt": "hosthunter",
-"desc": "tool to discover and extract hostnames providing a set of target IP addresses",
+"desc": "Tool to discover and extract hostnames providing a set of target IP addresses",
 "home": "https://github.com/SpiderLabs/HostHunter",
 "in": [
 "pentest"
@@ -7800,7 +8059,7 @@
 },
 "hostsman": {
 "apt": "hostsman",
-"desc": "cross-platform command line tool for handling hosts files",
+"desc": "Cross-platform command line tool for handling hosts files",
 "home": "https://github.com/qszhuan/hostsman",
 "in": [
 "pentest"
@@ -7983,7 +8242,7 @@
 },
 "httpx-toolkit": {
 "apt": "httpx-toolkit",
-"desc": "fast and multi-purpose HTTP toolkit",
+"desc": "Fast and multi-purpose HTTP toolkit",
 "home": "https://github.com/projectdiscovery/httpx",
 "in": [
 "pentest"
@@ -8070,7 +8329,7 @@
 "hydra-wizard.sh",
 "pw-inspector"
 ],
-"desc": "very fast network logon cracker",
+"desc": "Very fast network logon cracker",
 "home": "https://github.com/vanhauser-thc/thc-hydra",
 "in": [
 "pentest",
@@ -8083,7 +8342,7 @@
 },
 "hydra-gtk": {
 "apt": "hydra-gtk",
-"desc": "very fast network logon cracker - GTK+ based GUI",
+"desc": "Very fast network logon cracker - GTK+ based GUI",
 "home": "https://github.com/vanhauser-thc/thc-hydra",
 "in": [
 "pentest"
@@ -8103,7 +8362,7 @@
 },
 "i2c-tools": {
 "apt": "i2c-tools",
-"desc": "heterogeneous set of I2C tools for Linux",
+"desc": "Heterogeneous set of I2C tools for Linux",
 "home": "https://www.kernel.org/pub/software/utils/i2c-tools/",
 "in": [
 "pentest"
@@ -8220,7 +8479,7 @@
 },
 "ifenslave": {
 "apt": "ifenslave",
-"desc": "configure network interfaces for parallel routing (bonding)",
+"desc": "Configure network interfaces for parallel routing (bonding)",
 "in": [
 "pentest"
 ],
@@ -8246,7 +8505,7 @@
 "ike-scan",
 "psk-crack"
 ],
-"desc": "discover and fingerprint IKE hosts (IPsec VPN Servers)",
+"desc": "Discover and fingerprint IKE hosts (IPsec VPN Servers)",
 "home": "https://github.com/royhills/ike-scan",
 "in": [
 "pentest",
@@ -8334,7 +8593,7 @@
 "commands": [
 "qubes-dist-upgrade"
 ],
-"desc": "Upgrades Qubes OS to the next release.",
+"desc": "Upgrades the compartment system to the next release.",
 "differs": "The system's own update.",
 "home": "https://github.com/QubesOS/qubes-dist-upgrade",
 "in": [
@@ -8415,7 +8674,7 @@
 },
 "inspectrum": {
 "apt": "inspectrum",
-"desc": "tool for visualising captured radio signals",
+"desc": "Tool for visualising captured radio signals",
 "home": "https://github.com/miek/inspectrum",
 "in": [
 "pentest",
@@ -8550,7 +8809,7 @@
 "iodine-client-start",
 "iodined"
 ],
-"desc": "tool for tunneling IPv4 data through a DNS server",
+"desc": "Tool for tunneling IPv4 data through a DNS server",
 "home": "https://code.kryo.se/iodine",
 "in": [
 "pentest",
@@ -8819,7 +9078,7 @@
 },
 "ivre": {
 "apt": "ivre",
-"desc": "network recon framework IVRE or DRUNK",
+"desc": "Network recon framework IVRE or DRUNK",
 "home": "https://ivre.rocks",
 "in": [
 "pentest"
@@ -8831,7 +9090,7 @@
 "commands": [
 "iw"
 ],
-"desc": "tool for configuring Linux wireless devices",
+"desc": "Tool for configuring Linux wireless devices",
 "home": "https://wireless.wiki.kernel.org/en/users/documentation/iw",
 "in": [
 "pentest",
@@ -8961,7 +9220,7 @@
 "unique",
 "unshadow"
 ],
-"desc": "active password cracking tool",
+"desc": "Active password cracking tool",
 "home": "https://github.com/openwall/john",
 "in": [
 "pentest",
@@ -9036,7 +9295,7 @@
 },
 "joplin": {
 "apt": "joplin",
-"desc": "open source note taking and to-do application",
+"desc": "Open source note taking and to-do application",
 "home": "https://github.com/laurent22/joplin",
 "in": [
 "pentest"
@@ -9175,7 +9434,7 @@
 "route": "apt"
 },
 "karere--suggested-flatpak": {
-"desc": "Messenger that uses the same WhatsApp account as the phone; Tails suggests it but does not ship it.",
+"desc": "Messenger that uses the same WhatsApp account as the phone; the original live system suggests it but does not ship it.",
 "home": "https://github.com/tobagin/karere",
 "in": [
 "privacy"
@@ -9264,7 +9523,7 @@
 },
 "kerberoast": {
 "apt": "kerberoast",
-"desc": "tools for attacking MS Kerberos implementations",
+"desc": "Tools for attacking MS Kerberos implementations",
 "home": "https://github.com/nidem/kerberoast",
 "in": [
 "pentest"
@@ -9362,7 +9621,7 @@
 "kismet_cap_lorapipe",
 "kismet_cap_mm8108_halow"
 ],
-"desc": "wireless network and device detector (metapackage)",
+"desc": "Wireless network and device detector (metapackage)",
 "home": "https://www.kismetwireless.net/",
 "in": [
 "pentest",
@@ -9389,7 +9648,7 @@
 },
 "kismet-logtools": {
 "apt": "kismet-logtools",
-"desc": "wireless network and device detector",
+"desc": "Wireless network and device detector",
 "home": "https://www.kismetwireless.net/",
 "in": [
 "pentest"
@@ -9507,7 +9766,7 @@
 },
 "kubernetes-helm": {
 "apt": "kubernetes-helm",
-"desc": "tool for managing Charts (helm)",
+"desc": "Tool for managing Charts (helm)",
 "home": "https://github.com/helm/helm",
 "in": [
 "pentest"
@@ -9625,7 +9884,7 @@
 },
 "legion": {
 "apt": "legion",
-"desc": "semi-automated network penetration testing tool",
+"desc": "Semi-automated network penetration testing tool",
 "home": "https://github.com/Hackman238/legion",
 "in": [
 "pentest"
@@ -9697,7 +9956,7 @@
 },
 "libfreefare-bin": {
 "apt": "libfreefare-bin",
-"desc": "libfreefare-bin",
+"desc": "Libfreefare-bin",
 "in": [
 "pentest-2"
 ],
@@ -9706,7 +9965,7 @@
 },
 "libhivex-bin": {
 "apt": "libhivex-bin",
-"desc": "utilities for reading and writing Windows Registry hives",
+"desc": "Utilities for reading and writing Windows Registry hives",
 "home": "http://libguestfs.org/",
 "in": [
 "pentest"
@@ -9716,7 +9975,7 @@
 },
 "libimage-exiftool-perl": {
 "apt": "libimage-exiftool-perl",
-"desc": "library and program to read and write meta information in multimedia files",
+"desc": "Library and program to read and write meta information in multimedia files",
 "home": "https://exiftool.org/",
 "in": [
 "pentest"
@@ -9731,7 +9990,7 @@
 "ideviceinfo",
 "idevice_id"
 ],
-"desc": "Talks to iPhones and iPads; Tails ships it for iPhone tethering.",
+"desc": "Talks to iPhones and iPads; the original live system ships it for iPhone tethering.",
 "home": "https://www.libimobiledevice.org/",
 "in": [
 "privacy"
@@ -9742,7 +10001,7 @@
 },
 "libnfc-bin": {
 "apt": "libnfc-bin",
-"desc": "libnfc-bin",
+"desc": "Libnfc-bin",
 "in": [
 "pentest-2"
 ],
@@ -9858,7 +10117,7 @@
 },
 "libsmali-java": {
 "apt": "libsmali-java",
-"desc": "assembler/disassembler for Android's dex format",
+"desc": "Assembler/disassembler for Android's dex format",
 "home": "https://github.com/JesusFreke/smali",
 "in": [
 "pentest",
@@ -9996,7 +10255,7 @@
 },
 "llm-tools-nmap": {
 "apt": "llm-tools-nmap",
-"desc": "plugin for LLM tool hat provides Nmap network scanning capabilities",
+"desc": "Plugin for LLM tool hat provides Nmap network scanning capabilities",
 "home": "https://github.com/peter-hackertarget/llm-tools-nmap",
 "in": [
 "pentest"
@@ -10132,7 +10391,7 @@
 "commands": [
 "lynis"
 ],
-"desc": "security auditing tool for Unix based systems",
+"desc": "Security auditing tool for Unix based systems",
 "home": "https://cisofy.com/lynis/",
 "in": [
 "pentest",
@@ -10157,7 +10416,7 @@
 },
 "mac-robber": {
 "apt": "mac-robber",
-"desc": "collects data about allocated files in mounted filesystems",
+"desc": "Collects data about allocated files in mounted filesystems",
 "home": "https://www.sleuthkit.org/mac-robber",
 "in": [
 "pentest"
@@ -10170,7 +10429,7 @@
 "commands": [
 "macchanger"
 ],
-"desc": "utility for manipulating the MAC address of network interfaces",
+"desc": "Utility for manipulating the MAC address of network interfaces",
 "home": "https://github.com/alobbs/macchanger",
 "in": [
 "pentest",
@@ -10184,7 +10443,7 @@
 },
 "magicrescue": {
 "apt": "magicrescue",
-"desc": "recover files by looking for magic bytes",
+"desc": "Recover files by looking for magic bytes",
 "home": "https://github.com/jbj/magicrescue",
 "in": [
 "pentest"
@@ -10222,6 +10481,19 @@
 "licence": "Apache-2.0",
 "route": "none",
 "why": "it is not in the package source and no working recipe exists yet"
+},
+"main-system-secure-updates": {
+"commands": [
+"qubes-dom0-update"
+],
+"desc": "Updates the trusted base although it has no network.",
+"differs": "The main system has a network and fetches its own signed updates.",
+"home": "https://doc.qubes-os.org/en/latest/developer/services/dom0-secure-updates.html",
+"in": [
+"isolation"
+],
+"route": "feature",
+"spectranox": "sudo spectranox-update apply; sudo apt full-upgrade"
 },
 "makepkg": {
 "apt": "makepkg",
@@ -10391,7 +10663,7 @@
 "mp32",
 "mp64"
 ],
-"desc": "high-performance word generator with a per-position configurable charset",
+"desc": "High-performance word generator with a per-position configurable charset",
 "home": "https://github.com/hashcat/maskprocessor",
 "in": [
 "pentest",
@@ -10419,7 +10691,7 @@
 },
 "massdns": {
 "apt": "massdns",
-"desc": "high-performance DNS stub resolver",
+"desc": "High-performance DNS stub resolver",
 "home": "https://github.com/blechschmidt/massdns",
 "in": [
 "pentest"
@@ -10480,15 +10752,6 @@
 "licence": "GPL-2.0-or-later",
 "route": "apt"
 },
-"mcp-kali-server": {
-"apt": "mcp-kali-server",
-"desc": "API bridge connecting MCP Clients to the API server",
-"home": "https://github.com/Wh0am123/MCP-Kali-Server",
-"in": [
-"pentest"
-],
-"route": "apt"
-},
 "mdbtools": {
 "apt": "mdbtools",
 "desc": "JET / MS Access database (MDB) tools",
@@ -10531,7 +10794,7 @@
 "commands": [
 "medusa"
 ],
-"desc": "fast, parallel, modular, login brute-forcer for network services",
+"desc": "Fast, parallel, modular, login brute-forcer for network services",
 "home": "http://foofus.net/?page_id=51",
 "in": [
 "pentest",
@@ -10545,7 +10808,7 @@
 },
 "meld": {
 "apt": "meld",
-"desc": "meld",
+"desc": "Meld",
 "in": [
 "pentest-2"
 ],
@@ -10554,7 +10817,7 @@
 },
 "memdump": {
 "apt": "memdump",
-"desc": "utility to dump memory contents to standard output",
+"desc": "Utility to dump memory contents to standard output",
 "home": "http://www.porcupine.org/forensics/tct.html",
 "in": [
 "pentest"
@@ -10578,7 +10841,7 @@
 },
 "memory-erasure-at-shutdown": {
 "desc": "Overwrites most of the memory when the computer is shut down, against cold boot attacks.",
-"differs": "Fills the free memory with zeros on top of what init_on_free=1 does. Memory the kernel itself keeps to the end is not wiped (the same in Tails). Off unless chosen or started in private mode.",
+"differs": "Fills the free memory with zeros on top of what init_on_free=1 does. Memory the kernel itself keeps to the end is not wiped (the same in the original live system). Off unless chosen or started in private mode.",
 "home": "https://tails.net/contribute/design/memory_erasure/",
 "in": [
 "privacy"
@@ -10592,7 +10855,7 @@
 "commands": [
 "hg"
 ],
-"desc": "easy-to-use, scalable distributed version control system",
+"desc": "Easy-to-use, scalable distributed version control system",
 "home": "https://www.mercurial-scm.org/",
 "in": [
 "pentest",
@@ -10651,7 +10914,7 @@
 },
 "metacam": {
 "apt": "metacam",
-"desc": "extract EXIF information from digital camera files",
+"desc": "Extract EXIF information from digital camera files",
 "home": "http://www.cheeseplant.org/~daniel/pages/metacam.html",
 "in": [
 "pentest"
@@ -10725,7 +10988,7 @@
 },
 "mfcuk": {
 "apt": "mfcuk",
-"desc": "mfcuk",
+"desc": "Mfcuk",
 "in": [
 "pentest-2"
 ],
@@ -10734,7 +10997,7 @@
 },
 "mfoc": {
 "apt": "mfoc",
-"desc": "mfoc",
+"desc": "Mfoc",
 "in": [
 "pentest-2"
 ],
@@ -10743,7 +11006,7 @@
 },
 "mfterm": {
 "apt": "mfterm",
-"desc": "mfterm",
+"desc": "Mfterm",
 "in": [
 "pentest-2"
 ],
@@ -10762,7 +11025,7 @@
 },
 "minicom": {
 "apt": "minicom",
-"desc": "menu-driven serial communication program",
+"desc": "Menu-driven serial communication program",
 "home": "https://salsa.debian.org/minicom-team/minicom",
 "in": [
 "pentest"
@@ -10771,7 +11034,7 @@
 "shipped": true
 },
 "minimal-templates": {
-"desc": "Very small template systems for service qubes.",
+"desc": "Very small template systems for service boxes.",
 "differs": "Small systems are available as podman containers, not as boxes.",
 "home": "https://doc.qubes-os.org/en/latest/user/templates/minimal-templates.html",
 "in": [
@@ -10805,7 +11068,7 @@
 },
 "missidentify": {
 "apt": "missidentify",
-"desc": "find win32 applications",
+"desc": "Find win32 applications",
 "home": "https://missidentify.sf.net",
 "in": [
 "pentest",
@@ -10816,7 +11079,7 @@
 },
 "mitm6": {
 "apt": "mitm6",
-"desc": "pwning IPv4 via IPv6",
+"desc": "Pwning IPv4 via IPv6",
 "home": "https://github.com/dirkjanm/mitm6",
 "in": [
 "pentest"
@@ -11245,7 +11508,7 @@
 },
 "multimon-ng": {
 "apt": "multimon-ng",
-"desc": "digital radio transmission decoder",
+"desc": "Digital radio transmission decoder",
 "home": "https://github.com/EliasOenal/multimon-ng/",
 "in": [
 "pentest"
@@ -11396,7 +11659,7 @@
 },
 "myrescue": {
 "apt": "myrescue",
-"desc": "rescue data from damaged disks",
+"desc": "Rescue data from damaged disks",
 "home": "https://myrescue.sf.net",
 "in": [
 "pentest"
@@ -11406,7 +11669,7 @@
 },
 "naabu": {
 "apt": "naabu",
-"desc": "fast port scanner with a focus on reliability and simplicity",
+"desc": "Fast port scanner with a focus on reliability and simplicity",
 "home": "https://github.com/projectdiscovery/naabu",
 "in": [
 "pentest"
@@ -11475,7 +11738,7 @@
 },
 "nasty": {
 "apt": "nasty",
-"desc": "tool which helps you to recover your GPG passphrase",
+"desc": "Tool which helps you to recover your GPG passphrase",
 "home": "https://github.com/folkertvanheusden/nasty",
 "in": [
 "pentest"
@@ -11501,7 +11764,7 @@
 "commands": [
 "nbtscan"
 ],
-"desc": "scan networks searching for NetBIOS information",
+"desc": "Scan networks searching for NetBIOS information",
 "home": "https://github.com/resurrecting-open-source-projects/nbtscan",
 "in": [
 "pentest",
@@ -11612,7 +11875,7 @@
 },
 "neovim": {
 "apt": "neovim",
-"desc": "neovim",
+"desc": "Neovim",
 "in": [
 "pentest-2"
 ],
@@ -11724,7 +11987,7 @@
 "commands": [
 "nc"
 ],
-"desc": "Reads and writes raw TCP and UDP connections; Tails uses it to pass SSH through a proxy.",
+"desc": "Reads and writes raw TCP and UDP connections; the original live system uses it to pass SSH through a proxy.",
 "home": "https://tracker.debian.org/pkg/netcat-openbsd",
 "in": [
 "privacy"
@@ -11748,7 +12011,7 @@
 },
 "netcat-openbsd": {
 "apt": "netcat-openbsd",
-"desc": "netcat-openbsd",
+"desc": "Netcat-openbsd",
 "in": [
 "pentest-2"
 ],
@@ -11757,7 +12020,7 @@
 },
 "netdiscover": {
 "apt": "netdiscover",
-"desc": "active/passive network address scanner using ARP requests",
+"desc": "Active/passive network address scanner using ARP requests",
 "home": "https://github.com/netdiscover-scanner/netdiscover",
 "in": [
 "pentest"
@@ -11790,7 +12053,7 @@
 },
 "netmask": {
 "apt": "netmask",
-"desc": "helps determine network masks",
+"desc": "Helps determine network masks",
 "home": "https://github.com/tlby/netmask",
 "in": [
 "pentest"
@@ -11812,7 +12075,7 @@
 "commands": [
 "netsed"
 ],
-"desc": "network packet-altering stream editor",
+"desc": "Network packet-altering stream editor",
 "home": "http://silicone.homelinux.org/projects/netsed/",
 "in": [
 "pentest",
@@ -11846,7 +12109,7 @@
 },
 "netwag": {
 "apt": "netwag",
-"desc": "graphical frontend for netwox",
+"desc": "Graphical frontend for netwox",
 "home": "http://ntwox.sourceforge.net/",
 "in": [
 "pentest"
@@ -11912,7 +12175,7 @@
 },
 "nextnet": {
 "apt": "nextnet",
-"desc": "pivot point discovery tool in Go",
+"desc": "Pivot point discovery tool in Go",
 "home": "https://github.com/hdm/nextnet",
 "in": [
 "pentest"
@@ -11968,7 +12231,7 @@
 "commands": [
 "ngrep"
 ],
-"desc": "grep for network traffic",
+"desc": "Grep for network traffic",
 "home": "https://github.com/jpr5/ngrep",
 "in": [
 "pentest",
@@ -11998,7 +12261,7 @@
 "commands": [
 "nikto"
 ],
-"desc": "web server security scanner",
+"desc": "Web server security scanner",
 "home": "https://github.com/sullo/nikto",
 "in": [
 "pentest",
@@ -12072,7 +12335,7 @@
 },
 "nmapsi4": {
 "apt": "nmapsi4",
-"desc": "graphical interface to nmap, the network scanner",
+"desc": "Graphical interface to nmap, the network scanner",
 "home": "https://www.nmapsi4.org",
 "in": [
 "pentest",
@@ -12124,11 +12387,11 @@
 ],
 "licence": "GPL-3.0-or-later",
 "route": "none",
-"why": "Left out on purpose: this is a system for security testing and many of its tools need administrator rights. The live account has a known password, which is weaker than in Tails."
+"why": "Left out on purpose: this is a system for security testing and many of its tools need administrator rights. The live account has a known password, which is weaker than in the original live system."
 },
 "node-aws4": {
 "apt": "node-aws4",
-"desc": "node-aws4",
+"desc": "Node-aws4",
 "in": [
 "pentest-2"
 ],
@@ -12173,7 +12436,7 @@
 "url": "https://raw.githubusercontent.com/digitalsleuth/NoMoreXOR/541b514d31e3c74eba005e666c6b5093e487f235/nomorexor.py"
 },
 "notification-proxy": {
-"desc": "Shows notifications from qubes safely on the main desktop.",
+"desc": "Shows notifications from boxes safely on the main desktop.",
 "home": "https://github.com/QubesOS/qubes-notification-proxy",
 "in": [
 "isolation"
@@ -12184,7 +12447,7 @@
 },
 "npm": {
 "apt": "npm",
-"desc": "npm",
+"desc": "Npm",
 "in": [
 "pentest-2"
 ],
@@ -12328,7 +12591,7 @@
 },
 "nyx": {
 "apt": "nyx",
-"desc": "nyx",
+"desc": "Nyx",
 "in": [
 "pentest-2"
 ],
@@ -12815,7 +13078,7 @@
 "commands": [
 "tails-documentation"
 ],
-"desc": "The full Tails user guide is on the stick.",
+"desc": "The full the original live system user guide is on the stick.",
 "differs": "There is no complete user guide in the system.",
 "home": "https://gitlab.tails.boum.org/tails/tails",
 "in": [
@@ -12909,7 +13172,7 @@
 "pyxswf",
 "rtfobj"
 ],
-"desc": "analyze MS OLE2 files and MS Office documents",
+"desc": "Analyze MS OLE2 files and MS Office documents",
 "home": "https://github.com/decalage2/oletools",
 "in": [
 "pentest",
@@ -12959,7 +13222,7 @@
 "commands": [
 "onesixtyone"
 ],
-"desc": "fast and simple SNMP scanner",
+"desc": "Fast and simple SNMP scanner",
 "home": "https://github.com/trailofbits/onesixtyone",
 "in": [
 "pentest",
@@ -12970,7 +13233,7 @@
 "shipped": true
 },
 "onion-ai-assistant": {
-"desc": "Chat assistant in the console that can query grid data through a chosen language model (Security Onion Pro).",
+"desc": "Chat assistant in the console that can query grid data through a chosen language model (the monitoring platform Pro).",
 "home": "https://docs.securityonion.net/en/2.4/assistant.html",
 "in": [
 "monitoring"
@@ -12978,7 +13241,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "part of the Security Onion web console and needs a paid Security Onion Pro licence key"
+"why": "part of the the monitoring platform web console and needs a paid the monitoring platform Pro licence key"
 },
 "onion-circuits": {
 "apt": "onioncircuits",
@@ -13010,12 +13273,12 @@
 "route": "apt",
 "shipped": true
 },
-"open-in-another-qube": {
+"open-in-another-box": {
 "commands": [
 "qvm-open-in-vm",
 "qvm-open-in-dvm"
 ],
-"desc": "Opens a file or link in a different or disposable qube.",
+"desc": "Opens a file or link in a different or disposable box.",
 "differs": "Opens in a one-time box only. Changes are not brought back. For a lasting box: copy the file in, then run the program there.",
 "home": "https://github.com/QubesOS/qubes-core-agent-linux/blob/HEAD/doc/vm-tools/qvm-open-in-vm.rst",
 "in": [
@@ -13165,7 +13428,7 @@
 "commands": [
 "oscap"
 ],
-"desc": "Applies and checks the STIG hardening profile on nodes (Security Onion Pro).",
+"desc": "Applies and checks the STIG hardening profile on nodes (the monitoring platform Pro).",
 "home": "https://www.open-scap.org/",
 "in": [
 "monitoring"
@@ -13231,7 +13494,7 @@
 },
 "openvpn": {
 "apt": "openvpn",
-"desc": "virtual private network daemon",
+"desc": "Virtual private network daemon",
 "home": "https://openvpn.net/community/",
 "in": [
 "pentest"
@@ -13392,7 +13655,7 @@
 },
 "ow-shell": {
 "apt": "ow-shell",
-"desc": "ow-shell",
+"desc": "Ow-shell",
 "in": [
 "pentest-2"
 ],
@@ -13401,7 +13664,7 @@
 },
 "ow-tools": {
 "apt": "ow-tools",
-"desc": "ow-tools",
+"desc": "Ow-tools",
 "in": [
 "pentest-2"
 ],
@@ -13419,7 +13682,7 @@
 },
 "owl": {
 "apt": "owl",
-"desc": "open Apple Wireless Direct Link (AWDL)",
+"desc": "Open Apple Wireless Direct Link (AWDL)",
 "home": "https://owlink.org/",
 "in": [
 "pentest"
@@ -13799,7 +14062,7 @@
 },
 "parted": {
 "apt": "parted",
-"desc": "disk partition manipulator",
+"desc": "Disk partition manipulator",
 "home": "https://www.gnu.org/software/parted",
 "in": [
 "pentest"
@@ -13879,8 +14142,8 @@
 "route": "apt",
 "shipped": true
 },
-"passwordless-root-in-qubes": {
-"desc": "Programs in a qube can become root without a password because the qube itself is the security border.",
+"passwordless-root-in-boxes": {
+"desc": "Programs in a box can become root without a password because the box itself is the security border.",
 "home": "https://doc.qubes-os.org/en/latest/user/security-in-qubes/vm-sudo.html",
 "in": [
 "isolation"
@@ -13998,7 +14261,7 @@
 "commands": [
 "qvm-pci"
 ],
-"desc": "Gives a PCI device to one qube and refuses devices that cannot be cleaned between uses.",
+"desc": "Gives a PCI device to one box and refuses devices that cannot be cleaned between uses.",
 "home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-use-pci-devices.html",
 "in": [
 "isolation"
@@ -14384,7 +14647,7 @@
 },
 "penelope": {
 "apt": "penelope",
-"desc": "advanced shell handler for penetration testing and CTFs",
+"desc": "Advanced shell handler for penetration testing and CTFs",
 "home": "https://github.com/brightio/penelope",
 "in": [
 "pentest"
@@ -14479,7 +14742,7 @@
 },
 "php": {
 "apt": "php",
-"desc": "server-side, HTML-embedded scripting language (default)",
+"desc": "Server-side, HTML-embedded scripting language (default)",
 "in": [
 "pentest"
 ],
@@ -14518,7 +14781,7 @@
 "commands": [
 "pidgin"
 ],
-"desc": "Instant messaging client (Tails keeps only IRC and XMPP).",
+"desc": "Instant messaging client (the original live system keeps only IRC and XMPP).",
 "home": "https://www.pidgin.im",
 "in": [
 "privacy"
@@ -14590,7 +14853,7 @@
 },
 "pipx": {
 "apt": "pipx",
-"desc": "execute binaries from Python packages in isolated environments",
+"desc": "Execute binaries from Python packages in isolated environments",
 "home": "https://github.com/pypa/pipx",
 "in": [
 "pentest"
@@ -14656,7 +14919,7 @@
 },
 "plaso": {
 "apt": "plaso",
-"desc": "super timeline all the things -- metapackage",
+"desc": "Super timeline all the things -- metapackage",
 "home": "https://github.com/log2timeline/plaso",
 "in": [
 "pentest"
@@ -14677,7 +14940,7 @@
 },
 "plocate": {
 "apt": "plocate",
-"desc": "much faster locate",
+"desc": "Much faster locate",
 "home": "https://plocate.sesse.net/",
 "in": [
 "pentest"
@@ -14808,7 +15071,7 @@
 },
 "portspoof": {
 "apt": "portspoof",
-"desc": "enhance OS security through a set of techniques",
+"desc": "Enhance OS security through a set of techniques",
 "home": "https://github.com/drk1wi/portspoof",
 "in": [
 "pentest"
@@ -14817,7 +15080,7 @@
 },
 "poshc2": {
 "apt": "poshc2",
-"desc": "proxy aware C2 framework",
+"desc": "Proxy aware C2 framework",
 "home": "https://github.com/nettitude/PoshC2",
 "in": [
 "pentest"
@@ -14826,7 +15089,7 @@
 },
 "powercat": {
 "apt": "powercat",
-"desc": "netcat features all in powershell v2",
+"desc": "Netcat features all in powershell v2",
 "home": "https://github.com/besimorhino/powercat",
 "in": [
 "pentest"
@@ -14892,7 +15155,7 @@
 },
 "princeprocessor": {
 "apt": "princeprocessor",
-"desc": "standalone password candidate generator using the PRINCE algorithm",
+"desc": "Standalone password candidate generator using the PRINCE algorithm",
 "home": "https://github.com/hashcat/princeprocessor",
 "in": [
 "pentest"
@@ -15030,7 +15293,7 @@
 },
 "proxychains4": {
 "apt": "proxychains4",
-"desc": "redirect connections through socks/http proxies (proxychains-ng)",
+"desc": "Redirect connections through socks/http proxies (proxychains-ng)",
 "home": "https://github.com/rofl0r/proxychains-ng",
 "in": [
 "pentest"
@@ -15066,7 +15329,7 @@
 },
 "pskracker": {
 "apt": "pskracker",
-"desc": "collection of WPA/WPA2/WPS default keys generators/pingens",
+"desc": "Collection of WPA/WPA2/WPS default keys generators/pingens",
 "home": "https://github.com/soxrok2212/PSKracker",
 "in": [
 "pentest"
@@ -15104,7 +15367,7 @@
 },
 "pst-utils": {
 "apt": "pst-utils",
-"desc": "tools for reading Microsoft Outlook PST files",
+"desc": "Tools for reading Microsoft Outlook PST files",
 "home": "https://www.five-ten-sg.com/libpst/",
 "in": [
 "pentest"
@@ -15166,7 +15429,7 @@
 },
 "pwncat": {
 "apt": "pwncat",
-"desc": "netcat on steroids",
+"desc": "Netcat on steroids",
 "home": "https://github.com/cytopia/pwncat",
 "in": [
 "pentest"
@@ -15313,7 +15576,7 @@
 },
 "python2": {
 "apt": "python2",
-"desc": "interactive high-level object-oriented language (Python2 version)",
+"desc": "Interactive high-level object-oriented language (Python2 version)",
 "home": "https://www.python.org/",
 "in": [
 "pentest"
@@ -15323,7 +15586,7 @@
 },
 "python3-atomic-operator": {
 "apt": "python3-atomic-operator",
-"desc": "module to execute Atomic Red Team tests (Python 3)",
+"desc": "Module to execute Atomic Red Team tests (Python 3)",
 "home": "https://github.com/swimlane/atomic-operator",
 "in": [
 "pentest"
@@ -15332,7 +15595,7 @@
 },
 "python3-capstone": {
 "apt": "python3-capstone",
-"desc": "lightweight multi-architecture disassembly framework - Python bindings",
+"desc": "Lightweight multi-architecture disassembly framework - Python bindings",
 "home": "https://www.capstone-engine.org/",
 "in": [
 "pentest"
@@ -15342,7 +15605,7 @@
 },
 "python3-ciphey": {
 "apt": "python3-ciphey",
-"desc": "automated decryption/decoding/cracking tool (Python 3)",
+"desc": "Automated decryption/decoding/cracking tool (Python 3)",
 "home": "https://github.com/Ciphey/Ciphey",
 "in": [
 "pentest"
@@ -15381,7 +15644,7 @@
 },
 "python3-distorm3": {
 "apt": "python3-distorm3",
-"desc": "powerful disassembler library for x86/AMD64 binary streams (Python3 bindings)",
+"desc": "Powerful disassembler library for x86/AMD64 binary streams (Python3 bindings)",
 "home": "https://github.com/gdabah/distorm",
 "in": [
 "pentest"
@@ -15450,7 +15713,7 @@
 },
 "python3-requests": {
 "apt": "python3-requests",
-"desc": "elegant and simple HTTP library for Python3, built for human beings",
+"desc": "Elegant and simple HTTP library for Python3, built for human beings",
 "home": "https://github.com/psf/requests",
 "in": [
 "pentest"
@@ -15477,7 +15740,7 @@
 },
 "python3-shodan": {
 "apt": "python3-shodan",
-"desc": "python3-shodan",
+"desc": "Python3-shodan",
 "in": [
 "pentest-2"
 ],
@@ -15496,7 +15759,7 @@
 },
 "python3-wsgidav": {
 "apt": "python3-wsgidav",
-"desc": "generic and extendable WebDAV server (Python 3)",
+"desc": "Generic and extendable WebDAV server (Python 3)",
 "home": "https://github.com/mar10/wsgidav",
 "in": [
 "pentest"
@@ -15561,13 +15824,13 @@
 "licence": "Apache-2.0",
 "route": "apt"
 },
-"qrexec--remote-calls-between-qubes": {
+"qrexec--remote-calls-between-boxes": {
 "commands": [
 "qrexec-client-vm",
 "qrexec-client",
 "qrexec-policy-graph"
 ],
-"desc": "Lets one qube ask another to do a named job, only if a policy allows it.",
+"desc": "Lets one box ask another to do a named job, only if a policy allows it.",
 "differs": "No general way for one box to ask another. Only these fixed jobs, always started by the user outside the boxes.",
 "home": "https://doc.qubes-os.org/en/latest/developer/services/qrexec.html",
 "in": [
@@ -15584,7 +15847,7 @@
 "qubes-policy-lint",
 "qrexec-policy-graph"
 ],
-"desc": "Check, draw and edit the rules for calls between qubes.",
+"desc": "Check, draw and edit the rules for calls between boxes.",
 "home": "https://github.com/QubesOS/qubes-core-qrexec",
 "in": [
 "isolation"
@@ -15604,7 +15867,7 @@
 },
 "qsslcaudit": {
 "apt": "qsslcaudit",
-"desc": "test SSL/TLS clients how secure they are",
+"desc": "Test SSL/TLS clients how secure they are",
 "home": "https://github.com/gremwell/qsslcaudit",
 "in": [
 "pentest"
@@ -15634,283 +15897,11 @@
 ],
 "route": "apt"
 },
-"qube-manager": {
-"commands": [
-"qubes-qube-manager"
-],
-"desc": "Main window that lists, starts, stops and edits qubes.",
-"differs": "Commands only, no window or panel symbol.",
-"home": "https://github.com/QubesOS/qubes-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-box list / create / network / clone / stop"
-},
-"qube-settings": {
-"commands": [
-"qubes-vm-settings"
-],
-"desc": "Window for one qube: memory, network, firewall, devices, applications and services.",
-"differs": "Commands only, no window or panel symbol.",
-"home": "https://github.com/QubesOS/qubes-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-box list / create / network / clone / stop"
-},
-"qube-types--app--template--standalone--disposable--service": {
-"desc": "Different kinds of virtual machines for daily work, software installation, one-time use and system services.",
-"differs": "Two kinds only: lasting boxes and one-time boxes. No templates of their own (every box uses the installed system, read-only) and no service boxes.",
-"home": "https://doc.qubes-os.org/en/latest/introduction/intro.html",
-"in": [
-"isolation"
-],
-"route": "feature",
-"spectranox": "spectranox-box create / throwaway"
-},
-"qubes-application-menu": {
-"commands": [
-"qvm-appmenus",
-"qvm-sync-appmenus"
-],
-"desc": "Menu that groups programs by qube.",
-"differs": "Programs are not listed per box in the menu.",
-"home": "https://github.com/QubesOS/qubes-desktop-linux-menu",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "menu entry 'Open safely' for files"
-},
-"qubes-backup-and-restore": {
-"commands": [
-"qvm-backup",
-"qvm-backup-restore",
-"qubes-backup",
-"qubes-backup-restore"
-],
-"desc": "Makes one encrypted backup of chosen qubes and restores it on any Qubes computer.",
-"differs": "One box at a time, locked with a password.",
-"home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-back-up-restore-and-migrate.html",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later AND LGPL-2.1-or-later",
-"route": "feature",
-"spectranox": "spectranox-box backup NAME --to FILE; restore FILE [--name NEWNAME]"
-},
-"qubes-compartments--qubes": {
-"desc": "Splits work into separate virtual machines so a break-in in one does not reach the others.",
-"differs": "All boxes share one kernel, so a hole in the kernel opens every box; separate virtual machines do not have this weakness. Before this there was only distrobox, which shares the home folder and is not a protection, plus plain podman and fire",
-"home": "https://doc.qubes-os.org/en/latest/developer/system/architecture.html",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-only",
-"route": "feature",
-"spectranox": "spectranox-box create NAME / run NAME -- COMMAND"
-},
-"qubes-ctap-proxy--formerly-u2f-proxy": {
-"commands": [
-"qctap-proxy",
-"qctap-client-pin",
-"qctap-get-assertion",
-"qctap-get-info",
-"qctap-make-credential"
-],
-"desc": "Uses a security key for web login without giving the browser access to USB.",
-"home": "https://github.com/QubesOS/qubes-app-u2f",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "none",
-"why": "Boxes cannot use security keys, cameras or the screen of the desktop."
-},
-"qubes-devices-widget": {
-"commands": [
-"qui-devices"
-],
-"desc": "Tray icon for giving devices to qubes.",
-"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "none",
-"why": "Boxes cannot be given devices."
-},
-"qubes-domains-widget": {
-"commands": [
-"qui-domains"
-],
-"desc": "Tray icon that lists running qubes with memory use and quick actions.",
-"differs": "Commands only, no window or panel symbol.",
-"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-box list / create / network / clone / stop"
-},
-"qubes-global-config": {
-"commands": [
-"qubes-global-config"
-],
-"desc": "One window for defaults, updates, USB, split GPG, clipboard, file copy, URL and device rules.",
-"differs": "Commands only, no window or panel symbol.",
-"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-box list / create / network / clone / stop"
-},
-"qubes-gpg-sign": {
-"desc": "Very small service that only signs data with a chosen key.",
-"differs": "Makes a separate signature file and asks before each use.",
-"home": "https://github.com/QubesOS/qubes-app-linux-gpg-sign",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-box sign FILE --with NAME"
-},
-"qubes-gui--coloured-windows": {
-"commands": [
-"qvm-start-daemon",
-"qvm-xkill"
-],
-"desc": "Shows windows of all qubes on one desktop with a coloured border that names the qube.",
-"differs": "All programs of one start sit in one window with a coloured border and the box name in the title, not as separate windows on the desktop. No sound and no graphics card. The box cannot read keys or pictures of the real screen.",
-"home": "https://doc.qubes-os.org/en/latest/developer/system/gui.html",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-box run NAME -- PROGRAM (automatic for programs with windows, or --window)"
-},
-"qubes-log-viewer": {
-"commands": [
-"qubes-log-viewer"
-],
-"desc": "Shows log files of qubes.",
-"home": "https://github.com/QubesOS/qubes-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "none",
-"why": "Boxes keep no log of what ran in them."
-},
-"qubes-memory-balancing--qmemman": {
-"desc": "Moves free memory between running qubes.",
-"differs": "Boxes are ordinary programs and share the memory by themselves. There is no upper limit per box.",
-"home": "https://doc.qubes-os.org/en/latest/developer/services/qmemman.html",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "nothing to do"
-},
-"qubes-policy-editor": {
-"commands": [
-"qubes-policy-editor-gui"
-],
-"desc": "Text editor that checks qrexec policy files before saving.",
-"home": "https://github.com/QubesOS/qubes-desktop-linux-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "none",
-"why": "There are no rules for calls between boxes, because boxes cannot call each other."
-},
-"qubes-prefs": {
-"commands": [
-"qubes-prefs"
-],
-"desc": "Shows and changes settings for the whole system.",
-"home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qubes-prefs.rst",
-"in": [
-"isolation"
-],
-"licence": "LGPL-2.1-or-later",
-"route": "none",
-"why": "There are no settings for all boxes together."
-},
-"qubes-template-manager": {
-"commands": [
-"qvm-template-gui",
-"qubes-template-manager"
-],
-"desc": "Window for installing, updating and removing templates.",
-"home": "https://github.com/QubesOS/qubes-manager",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "none",
-"why": "There are no templates; podman has its own images."
-},
-"qubes-update-tools": {
-"commands": [
-"qubes-update-gui",
-"qubes-vm-update",
-"qui-updates"
-],
-"desc": "Updates dom0 and all templates from one place.",
-"differs": "One system to update instead of many.",
-"home": "https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-update.html",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-update check / apply"
-},
-"qubes-windows-tools": {
-"desc": "Makes Windows qubes work with file copy, clipboard and windows.",
-"home": "https://doc.qubes-os.org/en/latest/user/templates/windows/qubes-windows-tools.html",
-"in": [
-"isolation"
-],
-"route": "none",
-"why": "Needs virtual machines. The system has no program for them today."
-},
-"qubesdb": {
-"commands": [
-"qubesdb-read",
-"qubesdb-write",
-"qubesdb-list",
-"qubesdb-rm",
-"qubesdb-multiread",
-"qubesdb-watch"
-],
-"desc": "Small settings store shared between dom0 and each qube.",
-"home": "https://github.com/QubesOS/qubes-core-qubesdb",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "none",
-"why": "A box is only told its own name (SPECTRANOX_BOX). No shared store, on purpose."
-},
 "qvm-check": {
 "commands": [
 "qvm-check"
 ],
-"desc": "Tells whether a qube exists or is running.",
+"desc": "Tells whether a box exists or is running.",
 "differs": "Exit code 0 when the box exists, 2 when not; whether it is open is told in words.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-check.rst",
 "in": [
@@ -15924,7 +15915,7 @@
 "commands": [
 "qvm-clone"
 ],
-"desc": "Copies a qube with its disks.",
+"desc": "Copies a box with its disks.",
 "differs": "The box must be closed.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-clone.rst",
 "in": [
@@ -15938,7 +15929,7 @@
 "commands": [
 "qvm-copy-from-vm"
 ],
-"desc": "Copies files from a qube into dom0.",
+"desc": "Copies files from a box into the main system.",
 "differs": "Arrives in the own folder Incoming/NAME, never runnable, with harmless file names.",
 "home": "https://github.com/QubesOS/qubes-core-admin-linux/blob/HEAD/doc/tools/qvm-copy-from-vm.rst",
 "in": [
@@ -15951,7 +15942,7 @@
 "commands": [
 "qvm-create"
 ],
-"desc": "Creates a qube.",
+"desc": "Creates a box.",
 "differs": "No choice of system or memory.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-create.rst",
 "in": [
@@ -15961,11 +15952,11 @@
 "route": "feature",
 "spectranox": "spectranox-box create NAME [--no-network] [--colour COLOUR]"
 },
-"qvm-create-windows-qube": {
+"qvm-create-windows-box": {
 "commands": [
 "qvm-create-windows-qube"
 ],
-"desc": "Creates ready Windows qubes automatically.",
+"desc": "Creates ready Windows boxes automatically.",
 "home": "https://github.com/QubesOS/qvm-create-windows-qube",
 "in": [
 "isolation"
@@ -15978,7 +15969,7 @@
 "commands": [
 "qvm-features"
 ],
-"desc": "Reads and sets feature flags of a qube.",
+"desc": "Reads and sets feature flags of a box.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-features.rst",
 "in": [
 "isolation"
@@ -15991,7 +15982,7 @@
 "commands": [
 "qvm-kill"
 ],
-"desc": "Stops a qube at once.",
+"desc": "Stops a box at once.",
 "differs": "Same command as shutting down.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-kill.rst",
 "in": [
@@ -16005,7 +15996,7 @@
 "commands": [
 "qvm-ls"
 ],
-"desc": "Lists qubes and details about them.",
+"desc": "Lists boxes and details about them.",
 "differs": "Name, colour, open or closed, network. No memory or disk use.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-ls.rst",
 "in": [
@@ -16019,7 +16010,7 @@
 "commands": [
 "qvm-notes"
 ],
-"desc": "Stores a free text note about a qube.",
+"desc": "Stores a free text note about a box.",
 "differs": "One line, at most 200 characters.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-notes.rst",
 "in": [
@@ -16033,7 +16024,7 @@
 "commands": [
 "qvm-pause"
 ],
-"desc": "Pauses a qube.",
+"desc": "Pauses a box.",
 "differs": "The programs are held still by signals, not a whole computer; their memory stays in use.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-pause.rst",
 "in": [
@@ -16047,7 +16038,7 @@
 "commands": [
 "qvm-prefs"
 ],
-"desc": "Shows and changes settings of a qube.",
+"desc": "Shows and changes settings of a box.",
 "differs": "Network, colour and note can be changed; there is no memory or processor limit.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-prefs.rst",
 "in": [
@@ -16061,7 +16052,7 @@
 "commands": [
 "qvm-remove"
 ],
-"desc": "Deletes a qube.",
+"desc": "Deletes a box.",
 "differs": "Asks first, except with --yes. Files are deleted, not wiped.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-remove.rst",
 "in": [
@@ -16075,7 +16066,7 @@
 "commands": [
 "qvm-run"
 ],
-"desc": "Runs a command inside a qube.",
+"desc": "Runs a command inside a box.",
 "differs": "Gives back the exit code of the command. Each start is separate: two programs started apart share files but do not see each other.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-run.rst",
 "in": [
@@ -16089,7 +16080,7 @@
 "commands": [
 "qvm-run-vm"
 ],
-"desc": "Runs a command in another qube from inside a qube.",
+"desc": "Runs a command in another box from inside a box.",
 "home": "https://github.com/QubesOS/qubes-core-agent-linux/blob/HEAD/doc/vm-tools/qvm-run-vm.rst",
 "in": [
 "isolation"
@@ -16102,7 +16093,7 @@
 "commands": [
 "qvm-service"
 ],
-"desc": "Turns predefined services on or off for a qube.",
+"desc": "Turns predefined services on or off for a box.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-service.rst",
 "in": [
 "isolation"
@@ -16115,7 +16106,7 @@
 "commands": [
 "qvm-shutdown"
 ],
-"desc": "Shuts a qube down cleanly.",
+"desc": "Shuts a box down cleanly.",
 "differs": "Programs are closed at once, so save first.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-shutdown.rst",
 "in": [
@@ -16129,7 +16120,7 @@
 "commands": [
 "qvm-start"
 ],
-"desc": "Starts a qube, optionally from an ISO or disk.",
+"desc": "Starts a box, optionally from an ISO or disk.",
 "differs": "A box starts together with its first program.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-start.rst",
 "in": [
@@ -16170,7 +16161,7 @@
 "commands": [
 "qvm-unpause"
 ],
-"desc": "Continues a paused qube.",
+"desc": "Continues a paused box.",
 "differs": "The programs are held still by signals, not a whole computer; their memory stays in use.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-unpause.rst",
 "in": [
@@ -16279,7 +16270,7 @@
 "decai",
 "pdg"
 ],
-"desc": "free and advanced command line hexadecimal editor",
+"desc": "Free and advanced command line hexadecimal editor",
 "home": "https://www.radare.org",
 "in": [
 "pentest",
@@ -16330,7 +16321,7 @@
 },
 "rake": {
 "apt": "rake",
-"desc": "ruby make-like utility",
+"desc": "Ruby make-like utility",
 "home": "https://github.com/ruby/rake",
 "in": [
 "pentest"
@@ -16428,7 +16419,7 @@
 },
 "rclone": {
 "apt": "rclone",
-"desc": "rclone",
+"desc": "Rclone",
 "in": [
 "pentest-2"
 ],
@@ -16474,7 +16465,7 @@
 },
 "readpe": {
 "apt": "readpe",
-"desc": "command-line tools to manipulate Windows PE files",
+"desc": "Command-line tools to manipulate Windows PE files",
 "home": "https://github.com/mentebinaria/readpe/wiki",
 "in": [
 "pentest",
@@ -16511,7 +16502,7 @@
 "reaver",
 "wash"
 ],
-"desc": "brute force attack tool against Wi-Fi Protected Setup PIN number",
+"desc": "Brute force attack tool against Wi-Fi Protected Setup PIN number",
 "home": "https://github.com/t6x/reaver-wps-fork-t6x",
 "in": [
 "pentest",
@@ -16576,7 +16567,7 @@
 },
 "recoverdm": {
 "apt": "recoverdm",
-"desc": "recover files on disks with damaged sectors",
+"desc": "Recover files on disks with damaged sectors",
 "home": "https://www.vanheusden.com/recoverdm",
 "in": [
 "pentest"
@@ -16586,7 +16577,7 @@
 },
 "recoverjpeg": {
 "apt": "recoverjpeg",
-"desc": "recover JFIF (JPEG) pictures and MOV movies",
+"desc": "Recover JFIF (JPEG) pictures and MOV movies",
 "home": "https://www.rfc1149.net/devel/recoverjpeg",
 "in": [
 "pentest",
@@ -16653,7 +16644,7 @@
 },
 "redsocks": {
 "apt": "redsocks",
-"desc": "arbitrary TCP connection redirector to a SOCKS or HTTPS proxy server",
+"desc": "Arbitrary TCP connection redirector to a SOCKS or HTTPS proxy server",
 "home": "http://darkk.net.ru/redsocks/",
 "in": [
 "pentest"
@@ -16699,7 +16690,7 @@
 },
 "reglookup": {
 "apt": "reglookup",
-"desc": "utility to analysis for Windows NT-based registry",
+"desc": "Utility to analysis for Windows NT-based registry",
 "home": "https://web.archive.org/web/20240804024044/http://projects.sentinelchicken.org/reglookup/",
 "in": [
 "pentest",
@@ -16710,7 +16701,7 @@
 },
 "regripper": {
 "apt": "regripper",
-"desc": "perform forensic analysis of registry hives",
+"desc": "Perform forensic analysis of registry hives",
 "home": "https://github.com/keydet89/RegRipper3.0",
 "in": [
 "pentest",
@@ -16721,7 +16712,7 @@
 },
 "rekono": {
 "apt": "rekono",
-"desc": "offensive security platform that automates attack surface discovery",
+"desc": "Offensive security platform that automates attack surface discovery",
 "home": "https://github.com/pablosnt/rekono",
 "in": [
 "pentest"
@@ -16899,7 +16890,7 @@
 },
 "rfdump": {
 "apt": "rfdump",
-"desc": "tool to decode RFID tag data",
+"desc": "Tool to decode RFID tag data",
 "home": "http://www.rfdump.org/",
 "in": [
 "pentest"
@@ -16911,7 +16902,7 @@
 "commands": [
 "rfkill"
 ],
-"desc": "tool for enabling and disabling wireless devices",
+"desc": "Tool for enabling and disabling wireless devices",
 "home": "https://github.com/util-linux/util-linux",
 "in": [
 "pentest",
@@ -16984,7 +16975,7 @@
 "rifiuti-vista",
 "rifiuti2"
 ],
-"desc": "replacement for rifiuti, a MS Windows recycle bin analysis tool",
+"desc": "Replacement for rifiuti, a MS Windows recycle bin analysis tool",
 "home": "https://abelcheung.github.io/rifiuti2",
 "in": [
 "pentest",
@@ -17011,7 +17002,7 @@
 "commands": [
 "rizin"
 ],
-"desc": "reverse engineering framework and command-line toolset",
+"desc": "Reverse engineering framework and command-line toolset",
 "home": "https://rizin.re/",
 "in": [
 "pentest",
@@ -17024,7 +17015,7 @@
 },
 "rizin-cutter": {
 "apt": "rizin-cutter",
-"desc": "reverse engineering platform powered by rizin",
+"desc": "Reverse engineering platform powered by rizin",
 "home": "https://cutter.re",
 "in": [
 "pentest",
@@ -17038,7 +17029,7 @@
 "commands": [
 "rkhunter"
 ],
-"desc": "rootkit, backdoor, sniffer and exploit scanner",
+"desc": "Rootkit, backdoor, sniffer and exploit scanner",
 "home": "https://rkhunter.sourceforge.net",
 "in": [
 "pentest",
@@ -17051,7 +17042,7 @@
 },
 "rling": {
 "apt": "rling",
-"desc": "better rli",
+"desc": "Better rli",
 "home": "https://github.com/Cynosureprime/rling",
 "in": [
 "pentest"
@@ -17060,7 +17051,7 @@
 },
 "robotstxt": {
 "apt": "robotstxt",
-"desc": "robots.txt exclusion protocol implementation for Go language",
+"desc": "Robots.txt exclusion protocol implementation for Go language",
 "home": "https://github.com/temoto/robotstxt",
 "in": [
 "pentest"
@@ -17069,7 +17060,7 @@
 },
 "ropper": {
 "apt": "ropper",
-"desc": "rop gadget finder and binary information tool",
+"desc": "Rop gadget finder and binary information tool",
 "home": "https://scoding.de/ropper/",
 "in": [
 "pentest"
@@ -17097,7 +17088,7 @@
 },
 "rsakeyfind": {
 "apt": "rsakeyfind",
-"desc": "locates BER-encoded RSA private keys in memory images",
+"desc": "Locates BER-encoded RSA private keys in memory images",
 "home": "https://citp.princeton.edu/our-work/memory/code/",
 "in": [
 "pentest"
@@ -17149,7 +17140,7 @@
 "rsync",
 "rsync-ssl"
 ],
-"desc": "Copies and synchronises files; the Tails backup tool uses it.",
+"desc": "Copies and synchronises files; the the original live system backup tool uses it.",
 "home": "https://rsync.samba.org/",
 "in": [
 "pentest-2",
@@ -17234,7 +17225,7 @@
 },
 "ruby-pedump": {
 "apt": "ruby-pedump",
-"desc": "dump win32 PE executable files with a pure ruby",
+"desc": "Dump win32 PE executable files with a pure ruby",
 "home": "http://github.com/zed-0xff/pedump",
 "in": [
 "pentest"
@@ -17280,7 +17271,7 @@
 },
 "rz-ghidra": {
 "apt": "rz-ghidra",
-"desc": "ghidra decompiler and sleigh disassembler for rizin",
+"desc": "Ghidra decompiler and sleigh disassembler for rizin",
 "home": "https://github.com/rizinorg/rz-ghidra",
 "in": [
 "pentest"
@@ -17290,7 +17281,7 @@
 },
 "s3scanner": {
 "apt": "s3scanner",
-"desc": "tool to find open S3 buckets and dump their contents",
+"desc": "Tool to find open S3 buckets and dump their contents",
 "home": "https://github.com/sa7mon/s3scanner",
 "in": [
 "pentest",
@@ -17304,7 +17295,7 @@
 "htpdate"
 ],
 "desc": "Sets the clock without trusting an open time server.",
-"differs": "Started by the person, not by itself after Tor connects. The websites are other ones than in Tails.",
+"differs": "Started by the person, not by itself after Tor connects. The websites are other ones than in the original live system.",
 "home": "https://tails.net/contribute/design/Time_syncing/",
 "in": [
 "privacy"
@@ -17315,7 +17306,7 @@
 },
 "safecopy": {
 "apt": "safecopy",
-"desc": "data recovery tool for problematic or damaged media",
+"desc": "Data recovery tool for problematic or damaged media",
 "home": "http://safecopy.sf.net",
 "in": [
 "pentest",
@@ -17364,7 +17355,7 @@
 "commands": [
 "qubesctl"
 ],
-"desc": "Sets up and changes many qubes from written configuration files.",
+"desc": "Sets up and changes many boxes from written configuration files.",
 "differs": "All commands can be used in scripts, but there is no management program with it.",
 "home": "https://doc.qubes-os.org/en/latest/user/advanced-topics/salt.html",
 "in": [
@@ -17500,7 +17491,7 @@
 "commands": [
 "scalpel"
 ],
-"desc": "fast filesystem-independent file recovery",
+"desc": "Fast filesystem-independent file recovery",
 "home": "https://github.com/nolaforensix/scalpel-1.60",
 "in": [
 "pentest",
@@ -17526,7 +17517,7 @@
 },
 "scantool": {
 "apt": "scantool",
-"desc": "scantool",
+"desc": "Scantool",
 "in": [
 "pentest-2"
 ],
@@ -17584,7 +17575,7 @@
 "commands": [
 "screen"
 ],
-"desc": "terminal multiplexer with VT100/ANSI terminal emulation",
+"desc": "Terminal multiplexer with VT100/ANSI terminal emulation",
 "home": "https://savannah.gnu.org/projects/screen",
 "in": [
 "pentest",
@@ -17620,7 +17611,7 @@
 "spectranox": "spectranox-lock, spectranox-lock --password (live-build/union/features/spectranox-lock)"
 },
 "screenshot-helper": {
-"desc": "Saves a screenshot into a chosen qube and not dom0.",
+"desc": "Saves a screenshot into a chosen box and not the main system.",
 "differs": "Two steps instead of one.",
 "home": "https://github.com/QubesOS/qubes-screenshot-helper",
 "in": [
@@ -17802,7 +17793,7 @@
 "why": "server component, needs more than 2 GB memory; runs as the vendor's container"
 },
 "security-onion-hypervisor": {
-"desc": "Runs Security Onion nodes as KVM virtual machines on one host (Security Onion Pro).",
+"desc": "Runs the monitoring platform nodes as KVM virtual machines on one host (the monitoring platform Pro).",
 "home": "https://docs.securityonion.net/en/2.4/hypervisor.html",
 "in": [
 "monitoring"
@@ -17810,7 +17801,7 @@
 "licence": "Elastic-2.0",
 "note": "For plain virtual machines our package source has libvirt-daemon-system, virtinst and virt-manager.",
 "route": "none",
-"why": "needs a paid Security Onion Pro licence and only manages Security Onion's own virtual machines"
+"why": "needs a paid the monitoring platform Pro licence and only manages the monitoring platform's own virtual machines"
 },
 "security-onion-mcp-server": {
 "build": [
@@ -17824,7 +17815,7 @@
 "commands": {
 "security-onion-mcp-server": "src/security_onion_server.py"
 },
-"desc": "Lets an AI platform query alerts, playbooks and events of a grid over the Model Context Protocol (needs a Security Onion Pro licence).",
+"desc": "Lets an AI platform query alerts, playbooks and events of a grid over the Model Context Protocol (needs a the monitoring platform Pro licence).",
 "entry": "src/security_onion_server.py",
 "git": "https://github.com/Security-Onion-Solutions/securityonion-mcp.git",
 "git_ref": "1a7bc5c3ec81e108cc858ed00656507192e61605",
@@ -17853,7 +17844,7 @@
 "check_rc": [
 0
 ],
-"desc": "Sigma rules and detection summaries maintained by Security Onion.",
+"desc": "Sigma rules and detection summaries maintained by the monitoring platform.",
 "git": "https://github.com/Security-Onion-Solutions/securityonion-resources.git",
 "git_ref": "aab008e6912901e933fc69c2f3128d552a22eef3",
 "home": "https://github.com/Security-Onion-Solutions/securityonion-resources",
@@ -17937,7 +17928,7 @@
 },
 "sendemail": {
 "apt": "sendemail",
-"desc": "lightweight, command line SMTP email client",
+"desc": "Lightweight, command line SMTP email client",
 "home": "https://github.com/zehm/sendEmail",
 "in": [
 "pentest"
@@ -17957,7 +17948,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211 (the sensoroni program is inside). Its two jobs can be done directly: packet lookup with stenographer (stenoread), observable ",
 "route": "none",
-"why": "it only runs jobs handed out by the Security Onion web console, which this system does not run"
+"why": "it only runs jobs handed out by the the monitoring platform web console, which this system does not run"
 },
 "sentrypeer": {
 "apt": "sentrypeer",
@@ -18124,7 +18115,7 @@
 },
 "shed": {
 "apt": "shed",
-"desc": "simple hex editor with a pico-style interface",
+"desc": "Simple hex editor with a pico-style interface",
 "home": "http://shed.sf.net",
 "in": [
 "pentest"
@@ -18155,7 +18146,7 @@
 },
 "shellfire": {
 "apt": "shellfire",
-"desc": "exploiting LFI, RFI, and command injection vulnerabilities",
+"desc": "Exploiting LFI, RFI, and command injection vulnerabilities",
 "home": "https://github.com/unix-ninja/shellfire",
 "in": [
 "pentest"
@@ -18191,8 +18182,8 @@
 "route": "apt",
 "shipped": true
 },
-"shut-down-idle-qubes": {
-"desc": "Stops a qube that has had no open window for 15 minutes.",
+"shut-down-idle-boxes": {
+"desc": "Stops a box that has had no open window for 15 minutes.",
 "differs": "No clock for idle boxes. A box that is not in use takes no memory at all.",
 "home": "https://github.com/QubesOS/qubes-app-shutdown-idle",
 "in": [
@@ -18303,7 +18294,7 @@
 "commands": {
 "signal-desktop": "opt/Signal/signal-desktop"
 },
-"desc": "Messenger that uses the same Signal account as the phone; Tails suggests it but does not ship it.",
+"desc": "Messenger that uses the same Signal account as the phone; the original live system suggests it but does not ship it.",
 "entry": "opt/Signal/signal-desktop",
 "git": "https://github.com/flathub/org.signal.Signal.git",
 "git_ref": "ca4483579e76555536a584a6d5378a67fc581c0d",
@@ -18349,7 +18340,7 @@
 },
 "silenttrinity": {
 "apt": "silenttrinity",
-"desc": "asynchronous, collaborative post-exploitation agent",
+"desc": "Asynchronous, collaborative post-exploitation agent",
 "home": "https://github.com/byt3bl33d3r/SILENTTRINITY",
 "in": [
 "pentest"
@@ -18447,7 +18438,7 @@
 "svreport",
 "svwar"
 ],
-"desc": "tools to audit SIP based VoIP systems",
+"desc": "Tools to audit SIP based VoIP systems",
 "home": "https://github.com/EnableSecurity/sipvicious",
 "in": [
 "pentest",
@@ -18460,7 +18451,7 @@
 },
 "sirikali": {
 "apt": "sirikali",
-"desc": "sirikali",
+"desc": "Sirikali",
 "in": [
 "pentest-2"
 ],
@@ -18469,7 +18460,7 @@
 },
 "skipfish": {
 "apt": "skipfish",
-"desc": "fully automated, active web application security reconnaissance tool",
+"desc": "Fully automated, active web application security reconnaissance tool",
 "in": [
 "pentest"
 ],
@@ -18503,7 +18494,7 @@
 "ifind",
 "ils"
 ],
-"desc": "tools for forensics analysis on volume and filesystem data",
+"desc": "Tools for forensics analysis on volume and filesystem data",
 "home": "https://www.sleuthkit.org/sleuthkit",
 "in": [
 "pentest",
@@ -18515,7 +18506,7 @@
 },
 "slimtoolkit": {
 "apt": "slimtoolkit",
-"desc": "optimization of your containers",
+"desc": "Optimization of your containers",
 "home": "https://github.com/slimtoolkit/slim",
 "in": [
 "pentest"
@@ -18549,7 +18540,7 @@
 "commands": [
 "slowhttptest"
 ],
-"desc": "application layer Denial of Service attacks simulation tool",
+"desc": "Application layer Denial of Service attacks simulation tool",
 "home": "https://github.com/shekyan/slowhttptest",
 "in": [
 "pentest",
@@ -18562,7 +18553,7 @@
 },
 "smartmontools": {
 "apt": "smartmontools",
-"desc": "smartmontools",
+"desc": "Smartmontools",
 "in": [
 "pentest-2"
 ],
@@ -18595,7 +18586,7 @@
 },
 "smbmap": {
 "apt": "smbmap",
-"desc": "handy SMB enumeration tool",
+"desc": "Handy SMB enumeration tool",
 "home": "https://github.com/ShawnDEvans/smbmap",
 "in": [
 "pentest"
@@ -18643,7 +18634,7 @@
 "why": "hooks for Arch's package manager (pacman); our system installs packages with apt, so the hooks would never run"
 },
 "snap-support-helper": {
-"desc": "Keeps snaps installed in an app qube.",
+"desc": "Keeps snaps installed in an app box.",
 "home": "https://github.com/QubesOS/qubes-app-linux-snapd-helper",
 "in": [
 "isolation"
@@ -18726,7 +18717,7 @@
 },
 "snort": {
 "apt": "snort",
-"desc": "flexible Network Intrusion Detection System",
+"desc": "Flexible Network Intrusion Detection System",
 "home": "https://www.snort.org/",
 "in": [
 "pentest"
@@ -18735,7 +18726,7 @@
 },
 "snowdrop": {
 "apt": "snowdrop",
-"desc": "plain text watermarking and watermark recovery",
+"desc": "Plain text watermarking and watermark recovery",
 "home": "http://lcamtuf.coredump.cx/",
 "in": [
 "pentest"
@@ -18853,7 +18844,7 @@
 "commands": [
 "so-config-backup"
 ],
-"desc": "Backs up the Security Onion configuration to a dated tar file and keeps the last seven.",
+"desc": "Backs up the the monitoring platform configuration to a dated tar file and keeps the last seven.",
 "differs": "The same job with plain commands on one computer, without the server platform.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/backup/tools/sbin/so-config-backup.jinja",
 "in": [
@@ -18880,7 +18871,7 @@
 "commands": [
 "so-desktop-install"
 ],
-"desc": "Installs the Security Onion Desktop environment on an Oracle Linux machine.",
+"desc": "Installs the the monitoring platform Desktop environment on an Oracle Linux machine.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-desktop-install",
 "in": [
 "monitoring"
@@ -18906,7 +18897,7 @@
 "commands": [
 "so-docker-prune"
 ],
-"desc": "Removes old Security Onion container images.",
+"desc": "Removes old the monitoring platform container images.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-docker-prune",
 "in": [
 "monitoring"
@@ -19127,7 +19118,7 @@
 "commands": [
 "so-elastic-clear"
 ],
-"desc": "Deletes the Security Onion data stored in Elasticsearch.",
+"desc": "Deletes the the monitoring platform data stored in Elasticsearch.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/elasticsearch/tools/sbin/so-elastic-clear",
 "in": [
 "monitoring"
@@ -20079,7 +20070,7 @@
 "commands": [
 "so-image-pull"
 ],
-"desc": "Downloads and verifies one or more Security Onion container images.",
+"desc": "Downloads and verifies one or more the monitoring platform container images.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-image-pull",
 "in": [
 "monitoring"
@@ -20761,7 +20752,7 @@
 "commands": [
 "so-raid-status"
 ],
-"desc": "Checks the RAID state on Security Onion hardware appliances.",
+"desc": "Checks the RAID state on the monitoring platform hardware appliances.",
 "differs": "The same job with plain commands on one computer, without the server platform.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin_jinja/so-raid-status",
 "in": [
@@ -20827,7 +20818,7 @@
 "commands": [
 "so-repo-sync"
 ],
-"desc": "Mirrors the Security Onion package repository to the manager.",
+"desc": "Mirrors the the monitoring platform package repository to the manager.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/so-repo-sync",
 "in": [
 "monitoring"
@@ -20840,7 +20831,7 @@
 "commands": [
 "so-restart"
 ],
-"desc": "Restarts one named Security Onion component.",
+"desc": "Restarts one named the monitoring platform component.",
 "differs": "The same job with plain commands on one computer, without the server platform.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-restart",
 "in": [
@@ -20854,7 +20845,7 @@
 "commands": [
 "so-salt-cloud"
 ],
-"desc": "Creates and configures Security Onion virtual machines on a hypervisor node.",
+"desc": "Creates and configures the monitoring platform virtual machines on a hypervisor node.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin_jinja/so-salt-cloud",
 "in": [
 "monitoring"
@@ -20985,7 +20976,7 @@
 "commands": [
 "so-setup"
 ],
-"desc": "Setup wizard that installs a Security Onion node.",
+"desc": "Setup wizard that installs a the monitoring platform node.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/setup/so-setup",
 "in": [
 "monitoring"
@@ -20998,7 +20989,7 @@
 "commands": [
 "so-soc-restart"
 ],
-"desc": "Restarts the Security Onion Console.",
+"desc": "Restarts the the monitoring platform Console.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/soc/tools/sbin/so-soc-restart",
 "in": [
 "monitoring"
@@ -21011,7 +21002,7 @@
 "commands": [
 "so-soc-start"
 ],
-"desc": "Starts the Security Onion Console.",
+"desc": "Starts the the monitoring platform Console.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/soc/tools/sbin/so-soc-start",
 "in": [
 "monitoring"
@@ -21024,7 +21015,7 @@
 "commands": [
 "so-soc-stop"
 ],
-"desc": "Stops the Security Onion Console.",
+"desc": "Stops the the monitoring platform Console.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/soc/tools/sbin/so-soc-stop",
 "in": [
 "monitoring"
@@ -21079,7 +21070,7 @@
 "commands": [
 "so-stop"
 ],
-"desc": "Stops one named Security Onion component.",
+"desc": "Stops one named the monitoring platform component.",
 "differs": "The same job with plain commands on one computer, without the server platform.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/common/tools/sbin/so-stop",
 "in": [
@@ -21451,7 +21442,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the alerts page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the alerts page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-cases": {
 "desc": "Console page for case management with comments, attachments and observables.",
@@ -21462,7 +21453,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the cases page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the cases page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-configuration": {
 "desc": "Console page for changing the settings of the whole deployment.",
@@ -21473,7 +21464,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the configuration page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the configuration page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-dashboards": {
 "desc": "Console page with ready-made dashboards for each type of log data.",
@@ -21484,7 +21475,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the dashboards page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the dashboards page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-detections": {
 "desc": "Console page for managing Suricata, Sigma and YARA rules and their tuning.",
@@ -21495,7 +21486,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the detections page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the detections page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-grid": {
 "desc": "Console page that shows the state of every node in the deployment.",
@@ -21506,7 +21497,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the grid page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the grid page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-hunt": {
 "desc": "Console page for threat hunting with focused queries over all logs.",
@@ -21517,7 +21508,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the hunting page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the hunting page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-pcap": {
 "desc": "Console page that fetches and displays packet capture for a connection.",
@@ -21528,10 +21519,10 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "the packet capture page of the Security Onion web console, not a program of its own; the console needs Elasticsearch"
+"why": "the packet capture page of the the monitoring platform web console, not a program of its own; the console needs Elasticsearch"
 },
 "soc-reports": {
-"desc": "PDF reports and data exports from the console (Security Onion Pro).",
+"desc": "PDF reports and data exports from the console (the monitoring platform Pro).",
 "home": "https://docs.securityonion.net/en/2.4/reports.html",
 "in": [
 "monitoring"
@@ -21539,7 +21530,7 @@
 "licence": "Elastic-2.0",
 "note": "Official container image: ghcr.io/security-onion-solutions/so-soc:2.4.211",
 "route": "none",
-"why": "part of the Security Onion web console and needs a paid Security Onion Pro licence key"
+"why": "part of the the monitoring platform web console and needs a paid the monitoring platform Pro licence key"
 },
 "socat": {
 "apt": "socat",
@@ -21552,7 +21543,7 @@
 "socat-mux.sh",
 "socat1"
 ],
-"desc": "multipurpose relay for bidirectional data transfer",
+"desc": "Multipurpose relay for bidirectional data transfer",
 "home": "http://www.dest-unreach.org/socat/",
 "in": [
 "pentest",
@@ -21629,7 +21620,7 @@
 "commands": [
 "soup"
 ],
-"desc": "Security Onion UPdater: updates the whole deployment to the latest release.",
+"desc": "The monitoring platform UPdater: updates the whole deployment to the latest release.",
 "home": "https://github.com/Security-Onion-Solutions/securityonion/blob/2.4.211-20260407/salt/manager/tools/sbin/soup",
 "in": [
 "monitoring"
@@ -21759,7 +21750,7 @@
 },
 "spire": {
 "apt": "spire",
-"desc": "toolchain of APIs for establishing trust between software systems",
+"desc": "Toolchain of APIs for establishing trust between software systems",
 "home": "https://github.com/spiffe/spire",
 "in": [
 "pentest"
@@ -21772,7 +21763,7 @@
 "qubes-gpg-client-wrapper",
 "qubes-gpg-import-key"
 ],
-"desc": "Keeps GPG private keys in an offline qube; other qubes only ask it to sign or decrypt.",
+"desc": "Keeps GPG private keys in an offline box; other boxes only ask it to sign or decrypt.",
 "differs": "Works on files. It does not plug into mail programs. Asks every time; the keys sit in a box without network, on the same kernel.",
 "home": "https://github.com/QubesOS/qubes-app-linux-split-gpg",
 "in": [
@@ -21786,7 +21777,7 @@
 "commands": [
 "split-gpg2-client"
 ],
-"desc": "Newer split of GnuPG where only the key agent runs in the trusted qube.",
+"desc": "Newer split of GnuPG where only the key agent runs in the trusted box.",
 "differs": "Not usable by ordinary gpg or mail programs outside the box.",
 "home": "https://github.com/QubesOS/qubes-app-linux-split-gpg2",
 "in": [
@@ -21797,7 +21788,7 @@
 "spectranox": "spectranox-box sign / decrypt"
 },
 "split-ssh": {
-"desc": "Keeps SSH private keys in an offline qube.",
+"desc": "Keeps SSH private keys in an offline box.",
 "differs": "The key is kept away from the rest of the system, but the box that holds it has a network. Asking an offline box for each use is not built.",
 "home": "https://forum.qubes-os.org/t/19060",
 "in": [
@@ -21854,7 +21845,7 @@
 },
 "spraykatz": {
 "apt": "spraykatz",
-"desc": "tool able to retrieve credentials on Windows machines",
+"desc": "Tool able to retrieve credentials on Windows machines",
 "home": "https://github.com/aas-n/spraykatz",
 "in": [
 "pentest"
@@ -21901,7 +21892,7 @@
 "sqlmap",
 "sqlmapapi"
 ],
-"desc": "automatic SQL injection tool",
+"desc": "Automatic SQL injection tool",
 "home": "https://sqlmap.org/",
 "in": [
 "pentest",
@@ -21946,7 +21937,7 @@
 "commands": [
 "sqopv"
 ],
-"desc": "Verifies OpenPGP signatures; the Tails upgrade client uses it.",
+"desc": "Verifies OpenPGP signatures; the the original live system upgrade client uses it.",
 "home": "https://sequoia-pgp.org/",
 "in": [
 "privacy"
@@ -21959,7 +21950,7 @@
 "commands": [
 "ssdeep"
 ],
-"desc": "recursive piecewise hashing tool",
+"desc": "Recursive piecewise hashing tool",
 "home": "https://github.com/ssdeep-project/ssdeep",
 "in": [
 "pentest",
@@ -22077,7 +22068,7 @@
 "commands": [
 "sslsplit"
 ],
-"desc": "transparent and scalable SSL/TLS interception",
+"desc": "Transparent and scalable SSL/TLS interception",
 "home": "https://www.roe.ch/SSLsplit",
 "in": [
 "pentest",
@@ -22145,7 +22136,7 @@
 "sp32",
 "sp64"
 ],
-"desc": "word generator based on per-position Markov chains",
+"desc": "Word generator based on per-position Markov chains",
 "home": "https://github.com/hashcat/statsprocessor",
 "in": [
 "pentest",
@@ -22157,7 +22148,7 @@
 },
 "stegcracker": {
 "apt": "stegcracker",
-"desc": "steganography brute-force tool",
+"desc": "Steganography brute-force tool",
 "home": "https://github.com/Paradoxis/StegCracker",
 "in": [
 "pentest"
@@ -22169,7 +22160,7 @@
 "commands": [
 "steghide"
 ],
-"desc": "steganography hiding tool",
+"desc": "Steganography hiding tool",
 "home": "https://steghide.sourceforge.net/",
 "in": [
 "pentest",
@@ -22181,7 +22172,7 @@
 },
 "stegosuite": {
 "apt": "stegosuite",
-"desc": "steganography tool to hide information in image files",
+"desc": "Steganography tool to hide information in image files",
 "home": "https://codeberg.org/tob/stegosuite",
 "in": [
 "pentest"
@@ -22190,7 +22181,7 @@
 },
 "stegsnow": {
 "apt": "stegsnow",
-"desc": "steganography using ASCII files",
+"desc": "Steganography using ASCII files",
 "home": "https://www.darkside.com.au/snow",
 "in": [
 "pentest"
@@ -22205,7 +22196,7 @@
 "stenoread",
 "stenocurl"
 ],
-"desc": "Writes full packet capture to disk and retrieves packets by query; the upstream repository is archived and Suricata packet capture is the replacement in Security Onion.",
+"desc": "Writes full packet capture to disk and retrieves packets by query; the upstream repository is archived and Suricata packet capture is the replacement in the monitoring platform.",
 "home": "https://github.com/google/stenographer",
 "in": [
 "monitoring"
@@ -22217,7 +22208,7 @@
 "commands": [
 "qvm-pool"
 ],
-"desc": "Keeps qube disks on different drives or storage types.",
+"desc": "Keeps box disks on different drives or storage types.",
 "home": "https://github.com/QubesOS/qubes-core-admin-client/blob/HEAD/doc/manpages/qvm-pool.rst",
 "in": [
 "isolation"
@@ -22374,7 +22365,7 @@
 },
 "subfinder": {
 "apt": "subfinder",
-"desc": "subdomain discovery tool",
+"desc": "Subdomain discovery tool",
 "home": "https://github.com/projectdiscovery/subfinder",
 "in": [
 "pentest"
@@ -22439,7 +22430,7 @@
 },
 "sucrack": {
 "apt": "sucrack",
-"desc": "multithreaded su bruteforcer",
+"desc": "Multithreaded su bruteforcer",
 "home": "https://labs.portcullis.co.uk/tools/sucrack/",
 "in": [
 "pentest"
@@ -22561,11 +22552,11 @@
 "licence": "GPL-2.0-or-later",
 "route": "apt"
 },
-"sys-firewall-and-qubes-firewall": {
+"sys-firewall-and-boxes-firewall": {
 "commands": [
 "qvm-firewall"
 ],
-"desc": "Applies firewall rules for each qube outside that qube.",
+"desc": "Applies firewall rules for each box outside that box.",
 "differs": "Rules sit outside the box and cannot be changed from inside, but on the same kernel. Only 'allow these' lists; names are looked up when the box starts. Name look-ups stay open, so a box limited to some addresses could still leak small data ",
 "home": "https://doc.qubes-os.org/en/latest/user/security-in-qubes/firewall.html",
 "in": [
@@ -22576,7 +22567,7 @@
 "spectranox": "spectranox-box network NAME on|off; network NAME only ADDRESS[:PORT]..."
 },
 "sys-net": {
-"desc": "Keeps network cards and their drivers in a separate qube.",
+"desc": "Keeps network cards and their drivers in a separate box.",
 "home": "https://doc.qubes-os.org/en/latest/developer/system/networking.html",
 "in": [
 "isolation"
@@ -22584,7 +22575,7 @@
 "route": "none",
 "why": "Network cards and their drivers stay in the main system."
 },
-"sys-usb--usb-qube": {
+"sys-usb--usb-box": {
 "desc": "Keeps USB controllers and unknown USB devices away from the main system.",
 "home": "https://doc.qubes-os.org/en/latest/user/advanced-topics/usb-qubes.html",
 "in": [
@@ -22607,7 +22598,7 @@
 "route": "apt"
 },
 "sysmon--integration": {
-"desc": "Windows service that logs process, network and file events, which Security Onion collects through Elastic Agent.",
+"desc": "Windows service that logs process, network and file events, which the monitoring platform collects through Elastic Agent.",
 "home": "https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon",
 "in": [
 "monitoring"
@@ -22636,6 +22627,34 @@
 "licence": "GPL-2.0-or-later",
 "route": "apt",
 "shipped": true
+},
+"system-cloner": {
+"commands": [
+"tails-installer"
+],
+"desc": "Copies the running system to another USB stick or upgrades one.",
+"differs": "Always deletes everything on the other stick; it cannot renew only the system and keep the storage there.",
+"home": "https://tails.net/contribute/design/installation/",
+"in": [
+"privacy"
+],
+"licence": "GPL-3.0-or-later",
+"route": "feature",
+"spectranox": "sudo spectranox-copy-stick /dev/sdX (live-build/union/features/spectranox-copy-stick)"
+},
+"system-upgrader": {
+"commands": [
+"tails-upgrade-frontend-wrapper"
+],
+"desc": "Downloads and installs small signed upgrades of the live system.",
+"differs": "Fetches signed updates of Spectranox's own parts. It does not replace the whole live system on a stick.",
+"home": "https://tails.net/contribute/design/upgrades/",
+"in": [
+"privacy"
+],
+"licence": "GPL-3.0-or-later",
+"route": "feature",
+"spectranox": "spectranox-update (llm/spectranox_update.py)"
 },
 "systemd": {
 "apt": "systemd",
@@ -22685,37 +22704,9 @@
 ],
 "route": "apt"
 },
-"tails-cloner": {
-"commands": [
-"tails-installer"
-],
-"desc": "Copies the running system to another USB stick or upgrades one.",
-"differs": "Always deletes everything on the other stick; it cannot renew only the system and keep the storage there.",
-"home": "https://tails.net/contribute/design/installation/",
-"in": [
-"privacy"
-],
-"licence": "GPL-3.0-or-later",
-"route": "feature",
-"spectranox": "sudo spectranox-copy-stick /dev/sdX (live-build/union/features/spectranox-copy-stick)"
-},
-"tails-upgrader": {
-"commands": [
-"tails-upgrade-frontend-wrapper"
-],
-"desc": "Downloads and installs small signed upgrades of the live system.",
-"differs": "Fetches signed updates of Spectranox's own parts. It does not replace the whole live system on a stick.",
-"home": "https://tails.net/contribute/design/upgrades/",
-"in": [
-"privacy"
-],
-"licence": "GPL-3.0-or-later",
-"route": "feature",
-"spectranox": "spectranox-update (llm/spectranox_update.py)"
-},
 "tailscale": {
 "apt": "tailscale",
-"desc": "secure connectivity platform",
+"desc": "Secure connectivity platform",
 "home": "https://github.com/tailscale/tailscale",
 "in": [
 "pentest"
@@ -22727,7 +22718,7 @@
 "commands": [
 "tcpdump"
 ],
-"desc": "command-line network traffic analyzer",
+"desc": "Command-line network traffic analyzer",
 "home": "https://www.tcpdump.org/",
 "in": [
 "pentest",
@@ -22873,7 +22864,7 @@
 "commands": [
 "telnet"
 ],
-"desc": "transitional dummy package for inetutils-telnet default switch",
+"desc": "Transitional dummy package for inetutils-telnet default switch",
 "home": "https://www.gnu.org/software/inetutils/",
 "in": [
 "pentest",
@@ -22883,7 +22874,7 @@
 "route": "apt"
 },
 "templates": {
-"desc": "One system image serves many qubes, so software is installed and updated once.",
+"desc": "One system image serves many boxes, so software is installed and updated once.",
 "differs": "Install a program once and all boxes have it, but there is only one system for all; a different one per box needs podman or distrobox.",
 "home": "https://doc.qubes-os.org/en/latest/user/templates/templates.html",
 "in": [
@@ -22903,7 +22894,7 @@
 },
 "terraform": {
 "apt": "terraform",
-"desc": "tool for building, changing, and versioning infrastructure",
+"desc": "Tool for building, changing, and versioning infrastructure",
 "home": "https://github.com/hashicorp/terraform",
 "in": [
 "pentest"
@@ -22954,7 +22945,7 @@
 },
 "tetragon": {
 "apt": "tetragon",
-"desc": "eBPF-based Security Observability and Runtime Enforcement (tetra CLI)",
+"desc": "EBPF-based Security Observability and Runtime Enforcement (tetra CLI)",
 "home": "https://github.com/cilium/tetragon",
 "in": [
 "pentest"
@@ -23061,7 +23052,7 @@
 },
 "theharvester": {
 "apt": "theharvester",
-"desc": "tool for gathering e-mail accounts and subdomain names from public sources",
+"desc": "Tool for gathering e-mail accounts and subdomain names from public sources",
 "home": "https://github.com/laramies/theHarvester",
 "in": [
 "pentest"
@@ -23102,7 +23093,7 @@
 "commands": [
 "thunderbird"
 ],
-"desc": "Email client with OpenPGP built in; Tails ships its launcher and private settings, and the program itself is installed through the Additional Software feature.",
+"desc": "Email client with OpenPGP built in; the original live system ships its launcher and private settings, and the program itself is installed through the Additional Software feature.",
 "home": "https://www.thunderbird.net/",
 "in": [
 "privacy"
@@ -23111,7 +23102,7 @@
 "route": "apt"
 },
 "thunderbird-attachments-add-on": {
-"desc": "Opens email attachments in a disposable qube from inside Thunderbird.",
+"desc": "Opens email attachments in a disposable box from inside Thunderbird.",
 "home": "https://github.com/QubesOS/qubes-app-thunderbird",
 "in": [
 "isolation"
@@ -23122,7 +23113,7 @@
 },
 "tiger": {
 "apt": "tiger",
-"desc": "security auditing and intrusion detection tools for Linux",
+"desc": "Security auditing and intrusion detection tools for Linux",
 "home": "http://savannah.nongnu.org/projects/tiger/",
 "in": [
 "pentest"
@@ -23144,7 +23135,7 @@
 },
 "time-zone-hidden-as-utc": {
 "desc": "The system clock stays in UTC so programs do not leak the real time zone, while the top bar can show local time.",
-"differs": "When the person picks a time zone, the whole system uses it and programs can see it; Tails changes only the clock in the bar.",
+"differs": "When the person picks a time zone, the whole system uses it and programs can see it; the original live system changes only the clock in the bar.",
 "home": "https://tails.net/contribute/design/",
 "in": [
 "privacy"
@@ -23213,7 +23204,7 @@
 "tor-resolve",
 "torify"
 ],
-"desc": "Anonymity network client that Tails sends all Internet traffic through.",
+"desc": "Anonymity network client that the original live system sends all Internet traffic through.",
 "home": "https://www.torproject.org/",
 "in": [
 "privacy"
@@ -23227,7 +23218,7 @@
 "commands": [
 "tor-browser"
 ],
-"desc": "Web browser based on Firefox ESR and changed by the Tor Project to protect anonymity; Tails installs the upstream build system-wide and it includes the NoScript add-on.",
+"desc": "Web browser based on Firefox ESR and changed by the Tor Project to protect anonymity; the original live system installs the upstream build system-wide and it includes the NoScript add-on.",
 "home": "https://www.torproject.org/",
 "in": [
 "privacy"
@@ -23274,6 +23265,17 @@
 "route": "none",
 "why": "Not built. The control port is protected by Tor's own cookie file (readable by root and the Tor group only); there is no filter that allows single commands per program. Porting it safely needs the des"
 },
+"tor-gateway-integration": {
+"desc": "Sends the traffic of chosen boxes through Tor with a gateway box and a workstation box.",
+"differs": "Sends the whole computer through Tor, not chosen boxes. No separate gateway computer.",
+"home": "https://github.com/QubesOS/qubes-core-admin-addon-whonix",
+"in": [
+"isolation"
+],
+"licence": "GPL-2.0-or-later",
+"route": "feature",
+"spectranox": "sudo spectranox opsec on"
+},
 "tor-geoip-database": {
 "apt": "tor-geoipdb",
 "desc": "Tells the Tor client which country a relay address belongs to.",
@@ -23287,7 +23289,7 @@
 },
 "tor-only-firewall": {
 "desc": "Blocks every Internet connection that does not go through Tor.",
-"differs": "Off until the person turns it on, and off again after a restart; Tails has it from the first second. The rules reach every program of the computer, but they are not loaded early at start.",
+"differs": "Off until the person turns it on, and off again after a restart; the original live system has it from the first second. The rules reach every program of the computer, but they are not loaded early at start.",
 "home": "https://tails.net/contribute/design/Tor_enforcement/",
 "in": [
 "privacy"
@@ -23309,7 +23311,7 @@
 },
 "tor-stream-isolation": {
 "desc": "Different programs use different Tor circuits so their activity is harder to link.",
-"differs": "A program gets a Tor path of its own only when it is started this way; Tails does it for its programs by itself.",
+"differs": "A program gets a Tor path of its own only when it is started this way; the original live system does it for its programs by itself.",
 "home": "https://tails.net/contribute/design/stream_isolation/",
 "in": [
 "privacy"
@@ -23320,7 +23322,7 @@
 },
 "torbrowser-launcher": {
 "apt": "torbrowser-launcher",
-"desc": "torbrowser-launcher",
+"desc": "Torbrowser-launcher",
 "in": [
 "pentest-2"
 ],
@@ -23454,7 +23456,7 @@
 },
 "trivy": {
 "apt": "trivy",
-"desc": "comprehensive and versatile security scanner",
+"desc": "Comprehensive and versatile security scanner",
 "home": "https://github.com/aquasecurity/trivy",
 "in": [
 "pentest"
@@ -23532,7 +23534,7 @@
 },
 "ublock-origin": {
 "apt": "webext-ublock-origin-firefox",
-"desc": "Ad and tracker blocker that Tails adds to Tor Browser (removed for a time in Tails 7.17.1 because of a vulnerability).",
+"desc": "Ad and tracker blocker that the original live system adds to Tor Browser (removed for a time in the original live system 7.17.1 because of a vulnerability).",
 "home": "https://github.com/gorhill/uBlock/",
 "in": [
 "privacy"
@@ -23542,7 +23544,7 @@
 },
 "udptunnel": {
 "apt": "udptunnel",
-"desc": "tunnel UDP packets over a TCP connection",
+"desc": "Tunnel UDP packets over a TCP connection",
 "home": "http://www1.cs.columbia.edu/~lennox/udptunnel/",
 "in": [
 "pentest"
@@ -23566,7 +23568,7 @@
 },
 "uhd-host": {
 "apt": "uhd-host",
-"desc": "universal hardware driver for Ettus Research products - host apps",
+"desc": "Universal hardware driver for Ettus Research products - host apps",
 "home": "https://www.ettus.com/sdr-software/uhd-usrp-hardware-driver/",
 "in": [
 "pentest"
@@ -23594,7 +23596,7 @@
 },
 "unblob": {
 "apt": "unblob",
-"desc": "accurate, fast, and easy-to-use extraction suite (Python 3)",
+"desc": "Accurate, fast, and easy-to-use extraction suite (Python 3)",
 "home": "https://unblob.org/",
 "in": [
 "pentest"
@@ -23623,7 +23625,7 @@
 },
 "undbx": {
 "apt": "undbx",
-"desc": "tool to extract, recover and undelete e-mail messages from .dbx files",
+"desc": "Tool to extract, recover and undelete e-mail messages from .dbx files",
 "home": "https://github.com/ZungBang/undbx",
 "in": [
 "pentest"
@@ -23661,7 +23663,7 @@
 "commands": [
 "unhide"
 ],
-"desc": "forensic tool to find hidden processes and ports",
+"desc": "Forensic tool to find hidden processes and ports",
 "home": "https://www.unhide-forensics.info",
 "in": [
 "pentest",
@@ -23782,7 +23784,7 @@
 "unsafe-browser"
 ],
 "desc": "Separate red browser without Tor, meant only for signing in to captive portals.",
-"differs": "Same idea: own network, throw-away profile, red window, home folder hidden. No AppArmor profile of its own, and the rest of the system is visible read/write as far as the person's own rights go. Any website can be opened in it, as in Tails.",
+"differs": "Same idea: own network, throw-away profile, red window, home folder hidden. No AppArmor profile of its own, and the rest of the system is visible read/write as far as the person's own rights go. Any website can be opened in it, as in the original live system.",
 "home": "https://tails.net/contribute/design/Unsafe_Browser/",
 "in": [
 "privacy"
@@ -23886,7 +23888,7 @@
 },
 "upx-ucl": {
 "apt": "upx-ucl",
-"desc": "efficient live-compressor for executables",
+"desc": "Efficient live-compressor for executables",
 "home": "https://upx.github.io/",
 "in": [
 "pentest"
@@ -23912,11 +23914,11 @@
 ],
 "route": "apt"
 },
-"usb-device-attach--qubes-usb-proxy": {
+"usb-device-attach--boxes-usb-proxy": {
 "commands": [
 "qvm-usb"
 ],
-"desc": "Gives one USB device to one chosen qube.",
+"desc": "Gives one USB device to one chosen box.",
 "home": "https://github.com/QubesOS/qubes-app-linux-usb-proxy",
 "in": [
 "isolation"
@@ -23926,7 +23928,7 @@
 "why": "Needs virtual machines. The system has no program for them today. Boxes never see such devices."
 },
 "usb-keyboard-and-mouse-proxy": {
-"desc": "Passes keyboard, mouse or tablet events from the USB qube to the desktop.",
+"desc": "Passes keyboard, mouse or tablet events from the USB box to the desktop.",
 "home": "https://github.com/QubesOS/qubes-app-linux-input-proxy",
 "in": [
 "isolation"
@@ -24049,7 +24051,7 @@
 },
 "valgrind": {
 "apt": "valgrind",
-"desc": "valgrind",
+"desc": "Valgrind",
 "in": [
 "pentest-2"
 ],
@@ -24137,7 +24139,7 @@
 "commands": [
 "qubes-video-companion"
 ],
-"desc": "Shares a webcam or a screen with another qube.",
+"desc": "Shares a webcam or a screen with another box.",
 "home": "https://github.com/QubesOS/qubes-video-companion",
 "in": [
 "isolation"
@@ -24223,7 +24225,7 @@
 "commands": [
 "vinetto"
 ],
-"desc": "forensics tool to examine Thumbs.db files",
+"desc": "Forensics tool to examine Thumbs.db files",
 "home": "https://github.com/AtesComp/Vinetto",
 "in": [
 "pentest",
@@ -24289,7 +24291,7 @@
 },
 "vlan": {
 "apt": "vlan",
-"desc": "ifupdown legacy integration for vlan configuration",
+"desc": "Ifupdown legacy integration for vlan configuration",
 "in": [
 "pentest"
 ],
@@ -24349,7 +24351,7 @@
 "commands": [
 "qvm-volume"
 ],
-"desc": "Puts a qube disk back to the state before its last shutdown.",
+"desc": "Puts a box disk back to the state before its last shutdown.",
 "differs": "No automatic older versions; the copy is made by hand.",
 "home": "https://doc.qubes-os.org/en/latest/user/advanced-topics/volume-backup-revert.html",
 "in": [
@@ -24380,7 +24382,7 @@
 },
 "vwifi-tool": {
 "apt": "vwifi-tool",
-"desc": "userspace tool which supports user-specific utilization for vwifi-dkms",
+"desc": "Userspace tool which supports user-specific utilization for vwifi-dkms",
 "home": "https://github.com/sysprog21/vwifi",
 "in": [
 "pentest"
@@ -24389,7 +24391,7 @@
 },
 "wafw00f": {
 "apt": "wafw00f",
-"desc": "identify and fingerprint Web Application Firewall products",
+"desc": "Identify and fingerprint Web Application Firewall products",
 "home": "https://github.com/EnableSecurity/wafw00f",
 "in": [
 "pentest"
@@ -24403,7 +24405,7 @@
 "wapiti",
 "wapiti-getcookie"
 ],
-"desc": "web application vulnerability scanner",
+"desc": "Web application vulnerability scanner",
 "home": "https://wapiti.sourceforge.net/",
 "in": [
 "pentest",
@@ -24600,7 +24602,7 @@
 },
 "whatmask": {
 "apt": "whatmask",
-"desc": "helper for network settings",
+"desc": "Helper for network settings",
 "home": "http://www.laffeycomputer.com/whatmask.html",
 "in": [
 "pentest"
@@ -24641,7 +24643,7 @@
 "whois",
 "whois.md"
 ],
-"desc": "intelligent WHOIS client",
+"desc": "Intelligent WHOIS client",
 "home": "https://www.linux.it/~md/software/",
 "in": [
 "pentest",
@@ -24652,17 +24654,6 @@
 "licence": "GPL-2.0-or-later",
 "route": "apt",
 "shipped": true
-},
-"whonix-integration": {
-"desc": "Sends the traffic of chosen qubes through Tor with a gateway qube and a workstation qube.",
-"differs": "Sends the whole computer through Tor, not chosen boxes. No separate gateway computer.",
-"home": "https://github.com/QubesOS/qubes-core-admin-addon-whonix",
-"in": [
-"isolation"
-],
-"licence": "GPL-2.0-or-later",
-"route": "feature",
-"spectranox": "sudo spectranox opsec on"
 },
 "wifi-honey": {
 "apt": "wifi-honey",
@@ -24719,7 +24710,7 @@
 },
 "wig-ng": {
 "apt": "wig-ng",
-"desc": "utility for Wi-Fi device fingerprinting",
+"desc": "Utility for Wi-Fi device fingerprinting",
 "home": "https://github.com/6e726d/wig-ng",
 "in": [
 "pentest"
@@ -24798,7 +24789,7 @@
 "commands": [
 "wireshark"
 ],
-"desc": "network traffic analyzer - graphical interface",
+"desc": "Network traffic analyzer - graphical interface",
 "home": "https://www.wireshark.org/",
 "in": [
 "pentest",
@@ -24884,7 +24875,7 @@
 },
 "wotmate": {
 "apt": "wotmate",
-"desc": "reimplement the defunct PGP pathfinder with only your own keyring",
+"desc": "Reimplement the defunct PGP pathfinder with only your own keyring",
 "home": "https://github.com/mricon/wotmate",
 "in": [
 "pentest"
@@ -24910,7 +24901,7 @@
 },
 "wpa-sycophant": {
 "apt": "wpa-sycophant",
-"desc": "tool to relay phase 2 authentication attempts to access corporate wireless",
+"desc": "Tool to relay phase 2 authentication attempts to access corporate wireless",
 "home": "https://github.com/sensepost/wpa_sycophant",
 "in": [
 "pentest"
@@ -25009,7 +25000,7 @@
 },
 "xclip": {
 "apt": "xclip",
-"desc": "command line interface to X selections",
+"desc": "Command line interface to X selections",
 "home": "https://github.com/astrand/xclip",
 "in": [
 "pentest"
@@ -25122,7 +25113,7 @@
 "commands": [
 "xmount"
 ],
-"desc": "tool for crossmounting between disk image formats",
+"desc": "Tool for crossmounting between disk image formats",
 "home": "https://www.sits.lu/xmount",
 "in": [
 "pentest",
@@ -25398,7 +25389,7 @@
 },
 "xxd": {
 "apt": "xxd",
-"desc": "tool to make (or reverse) a hex dump",
+"desc": "Tool to make (or reverse) a hex dump",
 "home": "https://www.vim.org/",
 "in": [
 "pentest"
@@ -25530,7 +25521,7 @@
 "commands": [
 "yk-auth"
 ],
-"desc": "Uses a hardware key to unlock the Qubes login or lock screen.",
+"desc": "Uses a hardware key to unlock the the compartment system login or lock screen.",
 "home": "https://github.com/QubesOS/qubes-app-yubikey",
 "in": [
 "isolation"
@@ -26228,7 +26219,7 @@
 },
 "zerofree": {
 "apt": "zerofree",
-"desc": "zero free blocks from ext2, ext3 and ext4 file-systems",
+"desc": "Zero free blocks from ext2, ext3 and ext4 file-systems",
 "home": "https://frippery.org/uml/",
 "in": [
 "pentest"
@@ -26241,7 +26232,7 @@
 "commands": [
 "zim"
 ],
-"desc": "graphical text editor based on wiki technologies",
+"desc": "Graphical text editor based on wiki technologies",
 "home": "https://zim-wiki.org",
 "in": [
 "pentest",

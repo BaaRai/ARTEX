@@ -265,3 +265,37 @@ def test_no_message_shows_a_path_or_an_error_name(arsenal):
         if name.startswith("MSG_"):
             text = getattr(arsenal, name)
             assert "/" not in text.replace("spectranox-arsenal search WORD", "") and "Error" not in text and "Traceback" not in text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file rights of Linux")
+def test_what_root_fetches_can_be_read_and_started_by_every_user(arsenal, tmp_path, monkeypatch):
+    """Seen on a real start of run 42: under root's strict file rights a fetched tool was unreadable."""
+    def fake(step, command, **kw):
+        if command[1:3] == ["-m", "venv"]:
+            (Path(command[3]) / "bin").mkdir(parents=True)
+            script = Path(command[3]) / "bin" / "alpha"
+            script.write_text("#!/bin/sh\n")
+            script.chmod(0o700)
+            (Path(command[3]) / "lib.py").write_text("x = 1\n")
+            (Path(command[3]) / "lib.py").chmod(0o600)
+    monkeypatch.setattr(arsenal, "_must", fake)
+    old = os.umask(0o077)
+    try:
+        assert arsenal.install_one("alpha")[0]
+    finally:
+        os.umask(old)
+    tool = tmp_path / "tools" / "alpha"
+    assert (tool.stat().st_mode & 0o777) == 0o755
+    assert (tool / "venv" / "bin" / "alpha").stat().st_mode & 0o777 == 0o755
+    assert (tool / "venv" / "lib.py").stat().st_mode & 0o777 == 0o644
+    assert arsenal.STATE_FILE.stat().st_mode & 0o777 == 0o644
+    assert arsenal.STATE_FILE.parent.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_tool_can_be_asked_for_by_its_package_or_command(arsenal):
+    assert arsenal.find_name("beta-scan") == "beta-scan"
+    assert arsenal.find_name("x-unknown") == "x-unknown"
+    arsenal.tools()["alpha"]["commands"] = {"alpha-cli": "alpha"}
+    assert arsenal.find_name("alpha-cli") == "alpha"
+    arsenal.tools()["gamma"]["apt"] = "gamma-pkg"
+    assert arsenal.find_name("gamma-pkg") == "gamma"

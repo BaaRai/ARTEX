@@ -148,6 +148,32 @@ def _save_state(new: dict[str, Any]) -> None:
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(new, handle, indent=1, sort_keys=True)
     os.replace(tmp, STATE_FILE)
+    try:                                    # every user may read what was fetched
+        STATE_FILE.parent.chmod(0o755)
+        STATE_FILE.chmod(0o644)
+    except OSError:
+        pass
+
+
+def _open_for_all(folder: Path) -> None:
+    """Root fetched it; every user of the computer must be able to read and start it (seen on a real
+    start of run 42: with root's strict file rights a fetched tool gave "Permission denied")."""
+    try:
+        for base in (TOOLS_ROOT, TOOLS_ROOT / "bin"):
+            if base.is_dir():
+                base.chmod(0o755)
+        for root, dirs, files in os.walk(folder):
+            for name in dirs + files:
+                path = os.path.join(root, name)
+                if os.path.islink(path):
+                    continue
+                mode = os.stat(path).st_mode & 0o777
+                wanted = (mode | 0o444 | (0o111 if mode & 0o100 or os.path.isdir(path) else 0)) & ~0o022
+                if wanted != mode:
+                    os.chmod(path, wanted)
+        folder.chmod(0o755)
+    except OSError as exc:
+        _detail("rights", f"{folder}: {type(exc).__name__}: {exc}")
 
 
 def _package_installed(package: str) -> bool:
@@ -340,9 +366,10 @@ def _install_fetched(name: str, record: dict) -> list[str]:
 
     missing = [p for p in record.get("apt_deps") or [] if not _package_installed(p)]
     if missing:
-        _must("install what the tool needs", ["apt-get", "install", "-y", "--no-install-recommends",
-                                             "-o", "DPkg::Lock::Timeout=300", "--", *missing],
-              env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
+        needs = ["apt-get", "install", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=300", "--", *missing]
+        if _run(needs, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"), timeout=3600)[0] != 0:
+            _run(["apt-get", "update", "-o", "DPkg::Lock::Timeout=300"], timeout=900)
+            _must("install what the tool needs", needs, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
 
     if route == "pip":
         _must("make a private Python", [sys.executable, "-m", "venv", str(tool_dir / "venv")], env=env)
@@ -414,6 +441,7 @@ def _install_fetched(name: str, record: dict) -> list[str]:
         raise ArsenalError(MSG_STOPPED)
     for junk in (".home", ".npm", ".gocache"):
         shutil.rmtree(tool_dir / junk, ignore_errors=True)
+    _open_for_all(tool_dir)
     return made
 
 
@@ -431,8 +459,24 @@ def _check(record: dict, folder: Path | None = None) -> bool:
     return code in allowed
 
 
+def find_name(asked: str) -> str:
+    """The list's name for what the person typed: the tool's name, its package, or one of its commands."""
+    listed = tools()
+    if asked in listed:
+        return asked
+    for name, record in listed.items():
+        if record.get("apt") == asked:
+            return name
+    for name, record in listed.items():
+        commands = record.get("commands") or []
+        if asked in (commands if isinstance(commands, list) else list(commands)):
+            return name
+    return asked
+
+
 def install_one(name: str, _depth: int = 0) -> tuple[bool, str]:
     """Get one tool. Returns (worked, one plain sentence)."""
+    name = find_name(name)
     record = tools().get(name)
     if record is None:
         try:                                   # the older extra collection has many more names
@@ -451,12 +495,17 @@ def install_one(name: str, _depth: int = 0) -> tuple[bool, str]:
         package = record.get("apt", "")
         if _package_installed(package):
             return True, "already on this computer"
-        code, output = _run(["apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=300", "--", package,
-                             *[extra for extra in record.get("apt_extra") or [] if isinstance(extra, str)]],
-                            env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"), timeout=3600)
+        command = ["apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=300", "--", package,
+                   *[extra for extra in record.get("apt_extra") or [] if isinstance(extra, str)]]
+        code, output = _run(command, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"), timeout=3600)
         if code != 0:
+            # a system that was just started may not have the package source's list yet: fetch it once
             _detail("apt", f"{package} -> {code}\n{output}")
-            return False, "the package could not be installed. Check the internet connection, then run: sudo apt update"
+            _run(["apt-get", "update", "-o", "DPkg::Lock::Timeout=300"], timeout=900)
+            code, output = _run(command, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"), timeout=3600)
+        if code != 0:
+            _detail("apt", f"{package} (after refreshing the list) -> {code}\n{output}")
+            return False, "the package could not be installed. Check the internet connection and try again."
         return True, "installed"
     if route not in ROUTES:
         return False, record.get("why") or "this tool cannot run on Spectranox"
@@ -497,6 +546,7 @@ def _remove_starter(command: str) -> None:
 
 
 def remove_one(name: str) -> tuple[bool, str]:
+    name = find_name(name)
     now = state()
     if name not in now:
         record = tools().get(name)
@@ -573,6 +623,7 @@ def _main(argv: list[str] | None = None) -> int:
             _print_table(found, fetched)
             return 0
         if args.cmd == "info":
+            args.tool = find_name(args.tool)
             record = all_tools.get(args.tool)
             if record is None:
                 print(MSG_NOT_KNOWN, file=sys.stderr)
@@ -597,6 +648,7 @@ def _main(argv: list[str] | None = None) -> int:
         if os.geteuid() != 0:
             print(MSG_NEEDS_ROOT, file=sys.stderr)
             return 1
+        os.umask(0o022)
         if args.cmd == "remove":
             worked, sentence = remove_one(args.tool)
             print(f"{args.tool}: {sentence}")

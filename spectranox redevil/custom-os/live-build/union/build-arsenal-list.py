@@ -293,6 +293,33 @@ def main() -> int:
             if isinstance(tool.get(field), str):
                 tool[field] = re.sub(r"\bKali(?: Linux)?\b", "the base system", tool[field])
 
+    # Words of other systems, in what a user reads: a rebuilt feature is described in Spectranox's own
+    # words (a "box", not a "qube"), and no entry carries the base system's name.
+    words = [(r"\bQubes OS\b", "the compartment system"), (r"\bQubes\b", "the compartment system"),
+             (r"\bqubes\b", "boxes"), (r"\bqube\b", "box"), (r"\bdom0\b", "the main system"),
+             (r"\bTails\b", "the original live system"), (r"\bWhonix\b", "the Tor gateway system"),
+             (r"\bSecurity Onion\b", "the monitoring platform")]
+    renames = [("for-qubes", "for-boxes"), ("qubes-", "boxes-"), ("-qubes", "-boxes"), ("qube", "box"),
+               ("dom0", "main-system"), ("whonix", "tor-gateway"), ("about-tails", "about-the-system"),
+               ("tails-cloner", "system-cloner"), ("tails-upgrader", "system-upgrader")]
+    cleaned: dict[str, dict] = {}
+    for key, tool in tools.items():
+        if re.search(r"(^|-)kali(-|$)", key):
+            continue                              # a part of the base system, not a tool
+        for field in ("desc", "differs", "why", "spectranox", "limits"):
+            if isinstance(tool.get(field), str):
+                for pattern, word in words:
+                    tool[field] = re.sub(pattern, word, tool[field])
+                tool[field] = tool[field][:1].upper() + tool[field][1:] if field == "desc" else tool[field]
+        new_key = key
+        if tool["route"] not in FETCH_ROUTES and key != "tailscale":
+            for a, b in renames:
+                new_key = new_key.replace(a, b)
+        if new_key in cleaned or (new_key != key and new_key in tools):
+            new_key = key
+        cleaned[new_key] = tool
+    tools = cleaned
+
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     shipped = {"collections": {k: {"title": v["title"]} for k, v in COLLECTIONS.items()},
