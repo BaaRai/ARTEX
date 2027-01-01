@@ -87,10 +87,22 @@ Open **http://localhost:8787** and paste the one-time setup token printed at sta
 docker compose logs artex | grep "Setup token"
 ```
 
+### Option 3: Prebuilt binary archive (GitHub Releases)
+
+Download and extract an archive from
+[GitHub Releases](https://github.com/BaaRai/ARTEX/releases) (requires an existing PostgreSQL 16+
+instance):
+
+```bash
+cp config.example.json config.json   # set your PostgreSQL DSN and optional LLM key
+./start.sh                           # Linux / macOS (or run start.bat on Windows)
+```
+
 > **Windows & macOS (Docker Desktop):** layer `-f docker-compose.desktop.yml` so named volumes
 > preserve worker isolation (`./install.sh` sets this automatically on Windows Git Bash). For
-> building from source, prebuilt binaries, reverse proxies, and Kubernetes Helm charts, see
-> [INSTALL.md](INSTALL.md) and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+> building from source, release signature verification, reverse proxies, and Kubernetes Helm
+> charts, see [INSTALL.md](INSTALL.md) and the full
+> [Deployment, Config & Ops Reference](https://github.com/BaaRai/ARTEX/blob/main/docs/DEPLOYMENT.md).
 
 ---
 
