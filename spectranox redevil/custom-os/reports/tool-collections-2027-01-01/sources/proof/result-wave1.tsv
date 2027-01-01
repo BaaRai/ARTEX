@@ -1,0 +1,8 @@
+lief	ok	22s	26MB	pip	done: installs and imports (import lief)
+pyelftools	ok	8s	16MB	pip	done: installs and imports (import elftools)
+dnslib	ok	7s	15MB	pip	done: installs and imports (import dnslib)
+mail-parser	ok	11s	15MB	pip	done: installs and imports (import mailparser)
+thefuzz	ok	9s	26MB	pip	done: installs and imports (import thefuzz)
+protobuf	ok	10s	17MB	pip	done: installs and imports (import google.protobuf)
+ndg-httpsclient	ok	12s	34MB	pip	done: installs and imports (import ndg.httpsclient)
+cffi	ok	14s	16MB	pip	done: installs and imports (import cffi)

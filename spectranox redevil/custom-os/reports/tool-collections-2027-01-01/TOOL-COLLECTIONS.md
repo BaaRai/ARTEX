@@ -140,6 +140,13 @@ Lock Screen fix. It was baked four times tonight; each earlier one was replaced 
   `spectranox-lock` with the unlock prompt, and India time set from the desktop terminal (the desktop clock
   followed at once; the zone name file followed with the right file rights).
 
+**Machine image:** `D:\SpectranoxOS-Images\run42\ova\Spectranox-Security-OS-1.0.ova` (14.66 GB, signed). Made by a
+real installation of the final image (21 minutes, every installer screen as expected), cleaned without ever being
+started, India time set (the zone name file has the right file rights this time: the run 41 fault is gone).
+Imported as a user would: it brings its own settings (2 GB, 1 processor, 128 MB video memory), starts, logs in
+to a full 1920x1080 desktop with no failed service, the clock shows India time, tonight's commands are there,
+and the system's own check says its files are original and unchanged. The test copy was then removed.
+
 **Held back in run 42:** the other session's bug bounty set (commit `8dcfabfb`). Its bake step stopped the first
 bake: it could not read one of its own staged files on drive C:
 (`C:\SpectranoxOS-Build\artifacts\bugbounty\root\opt\bugbounty\ssrfmap\data\cmd.jsp`, "Invalid argument";
@@ -147,13 +154,46 @@ the file is a web-shell sample, so most likely the antivirus blocks it). Run 42 
 files as they were before it. The image check therefore lists 15 "missing" files: exactly that set.
 Also held back, as in run 41: the unfinished web-scan work.
 
-**Not checked on run 42:** a start with 1 GB, UEFI start of the live system, the menu's Lock Screen entry by
+**Not checked on run 42:** the machine image in VMware or Hyper-V, a start with 1 GB, UEFI start of the live system, the menu's Lock Screen entry by
 mouse (its command was run directly), the "Open safely" menu entry, an installation by hand.
 
 **One slip of mine:** when the machine image was started the first time, the start menu choice missed and the
 live system came up at the license screen; the typed installer answers went into the license key field. The
 screen refused them as "not a complete key". I switched the machine off at once. I could not look at the
 license server's side.
+
+## Building the unported tools from scratch (started 2027-01-01)
+
+Owner asked to build, from their own source code, the tools that "cannot run here" so they too work in
+Spectranox. The 344 were triaged honestly:
+
+- **Genuinely buildable (open source, real tools, just never given a recipe): about 33.** These are added as
+  pinned recipes like the other 220 and proven through the real engine.
+- **Cannot be built, and naming why (about 300, not mere effort):**
+  - ~172 Security Onion parts — agents and `so-*` commands that only drive that platform's own server cluster
+    (Elastic, Kafka, Fleet). Building them means rebuilding the whole distributed platform; 49 already have a
+    single-computer stand-in listed.
+  - ~71 Arch parts that are its own start-up, packaging and mirror plumbing (pacman, archiso, makepkg) — not
+    security tools, and meaningless on a Debian base.
+  - ~37 Qubes parts that only exist on the Xen hypervisor (qrexec, qvm-*, sys-net/usb) — Spectranox does not run
+    on Xen; its `spectranox-box` compartments already stand in where they can.
+  - Paid/closed programs (Nessus, ETPro, Malcat), Windows-only programs (NetworkMiner, Sysmon), dead/EOL
+    projects, container-only images, vendor-server clients, and unlicensed sample data. These cannot be recreated
+    or redistributed.
+
+**Wave 1 — done and verified (8 REMnux malware-analysis libraries):** `lief`, `pyelftools`, `dnslib`,
+`mail-parser`, `thefuzz`, `protobuf`, `ndg-httpsclient`, `cffi`. Each was installed and imported through the real
+`spectranox-arsenal` engine into a private venv (not just raw pip), recorded in `sources/proof/result-wave1.tsv`,
+and the list was rebuilt: **"cannot run here" dropped from 344 to 336**, malware recipes 135 → 143. Recipes in
+`sources/recipes/zz-wave1-buildable.json`. A builder bug was fixed on the way: a command-less recipe tool kept
+the catalogue's command *list* and failed `test_arsenal_list.py`; the builder now clears it to an empty map.
+`test_arsenal_list.py` (7) and `test_spectranox_arsenal.py` (26) pass on the rebuilt list.
+
+**Remaining buildable (about 25, not yet built):** C/Go/Rust/Perl source builds — `argus-clients`, `tcpxtract`,
+`sing`, `uperf`, `fakenet-ng`, `inetsim`, `nsjail`, `sbctl`, `bytehist`, `dexray`, `openpgp-card-tools`, `thug`,
+`pidgin-otr`, `libolecf`, `playwright`, and a few relabels (`net--ssleay` is already in the system). Each needs
+its build dependencies and a real engine install-test, some heavy (playwright downloads browsers; thug has many
+dependencies). Not started.
 
 ## Decisions for the owner
 
