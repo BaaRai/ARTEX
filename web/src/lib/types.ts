@@ -1717,6 +1717,7 @@ export interface InterceptApprovalFilter {
   status?: InterceptPending["status"];
   decision_source?: "rule" | "model" | "unknown";
   decided_by?: "human" | "rule" | "model" | "system" | "turbo";
+  q?: string; // free-text search over tool name, input, reason, agent and task id
 }
 
 // InterceptApprovalRow enriches InterceptPending with conversation/task and rule context.

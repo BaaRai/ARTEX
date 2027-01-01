@@ -1,4 +1,5 @@
 {
+  "Tool, command, reason, task…": "Alat, perintah, alasan, tugas…",
   "- removed": "- dihapus",
   "-1 = a broken stream goes straight to the outer intent rerun": "-1 = aliran yang terputus langsung diteruskan ke rerun intent luar",
   "-1 = hand the empty response through as-is": "-1 = respons kosong diteruskan apa adanya",

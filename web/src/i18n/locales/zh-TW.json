@@ -1,4 +1,5 @@
 {
+  "Tool, command, reason, task…": "工具、指令、原因、任務…",
   "- removed": "- 刪除",
   "-1 = a broken stream goes straight to the outer intent rerun": "-1 = 斷流直接交給外層的意圖重跑",
   "-1 = hand the empty response through as-is": "-1 = 空響應直接原樣交出",

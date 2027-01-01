@@ -1,4 +1,5 @@
 {
+  "Tool, command, reason, task…": "Công cụ, lệnh, lý do, tác vụ…",
   "- removed": "- đã xóa",
   "-1 = a broken stream goes straight to the outer intent rerun": "-1 = luồng bị đứt sẽ chuyển thẳng sang lần chạy lại ý định ở lớp ngoài",
   "-1 = hand the empty response through as-is": "-1 = chuyển tiếp phản hồi trống nguyên trạng",
