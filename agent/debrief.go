@@ -860,3 +860,63 @@ func workerOutputMap(id int64, intentNode *db.Node, pick *db.Activity, detail st
 	}
 	return result
 }
+
+// isStalePriorWorkerResult reports whether resultAct on a currently running
+// intent belongs to a previous interrupted, paused, or reopened attempt rather
+// than the active run.
+func isStalePriorWorkerResult(intentNode *db.Node, resultAct, textAct *db.Activity, hasNewerActivity bool) bool {
+	if intentNode == nil || intentNode.State != "running" || resultAct == nil {
+		return false
+	}
+	if hasNewerActivity || (textAct != nil && textAct.ID > resultAct.ID) {
+		return true
+	}
+	if intentNode.Owner != "" && resultAct.Worker != "" && intentNode.Owner != resultAct.Worker {
+		return true
+	}
+	return strings.HasPrefix(resultAct.Summary, "(run interrupted:") ||
+		strings.HasPrefix(resultAct.Summary, "(paused for operator input:")
+}
+
+// selectWorkerOutput chooses which activity get_worker_output should return for
+// intentNode. When an intent has been re-queued ("open") or re-claimed
+// ("running") after a prior attempt wrote a result activity, the stale prior
+// result (and its is_error/debrief metadata) is suppressed so callers do not
+// mistake an active re-run for a failed or interrupted terminal work.
+func selectWorkerOutput(intentNode *db.Node, resultAct, textAct *db.Activity, hasNewerActivity bool) (pick *db.Activity, pendingMsg string, activeState string) {
+	if intentNode != nil {
+		switch intentNode.State {
+		case "open":
+			return nil, "(this intent is currently queued as open and has not finished yet)", "open"
+		case "running":
+			if isStalePriorWorkerResult(intentNode, resultAct, textAct, hasNewerActivity) {
+				if textAct != nil && textAct.ID > resultAct.ID {
+					return textAct, "", "running"
+				}
+				return nil, "(this intent is currently running; no final output for the active attempt yet — use get_worker_trace to inspect live progress)", "running"
+			}
+		}
+	}
+	if resultAct != nil {
+		return resultAct, "", ""
+	}
+	return textAct, "", ""
+}
+
+func pendingWorkerOutputMap(id int64, intentNode *db.Node, state, msg string) map[string]any {
+	result := map[string]any{
+		"intent_id":  id,
+		"state":      state,
+		"running":    state == "running",
+		"final_text": msg,
+		"summary":    msg,
+		"is_error":   false,
+	}
+	if intentNode != nil && intentNode.Owner != "" && state == "running" {
+		result["worker_name"] = intentNode.Owner
+	}
+	if intentNode != nil && intentNode.Inherited {
+		inheritedMap(result, intentNode.SourceTaskID)
+	}
+	return result
+}

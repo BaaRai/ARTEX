@@ -4395,9 +4395,17 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			pick := resultAct
-			if pick == nil {
-				pick = fallback
+			hasNewerActivity := false
+			if intentNode != nil && intentNode.State == "running" && resultAct != nil && !intentNode.Inherited {
+				newer, _, nerr := t.ts.ActivityList(&id, resultAct.ID, 1)
+				if nerr != nil {
+					return actool.Errorf(nerr.Error()), nil
+				}
+				hasNewerActivity = len(newer) > 0
+			}
+			pick, pendingMsg, activeState := selectWorkerOutput(intentNode, resultAct, fallback, hasNewerActivity)
+			if pendingMsg != "" {
+				return jsonResult(pendingWorkerOutputMap(id, intentNode, activeState, pendingMsg))
 			}
 			if pick == nil {
 				if intentNode.Inherited {
@@ -4412,6 +4420,10 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 				detail = pick.Summary
 			}
 			result := workerOutputMap(id, intentNode, pick, detail)
+			if activeState != "" {
+				result["state"] = activeState
+				result["running"] = activeState == "running"
+			}
 			return jsonResult(result)
 		})
 }

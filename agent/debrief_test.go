@@ -321,6 +321,118 @@ ADJACENT_PIVOTS:
 	}
 }
 
+func TestSelectWorkerOutputSuppressesStalePriorResult(t *testing.T) {
+	t.Parallel()
+	debriefMeta := json.RawMessage(`{"debrief":{"falsified_claims":[{"claim":"old claim"}]}}`)
+	interruptedRes := &db.Activity{
+		ID: 10, Worker: "work#3", Kind: "result", IsError: true,
+		Summary:  "(run interrupted: backend restarted; stopped during the tool execution stage, unfinished)",
+		Metadata: debriefMeta,
+	}
+	pausedRes := &db.Activity{
+		ID: 12, Worker: "work#3", Kind: "result", IsError: false,
+		Summary: "(paused for operator input: need MFA code; waiting for operator reply)",
+	}
+	reopenedRes := &db.Activity{
+		ID: 15, Worker: "work#3", Kind: "result", IsError: true,
+		Summary:  "(run budget cap reached (timeout); wrap-up wrote back facts; no text summary this run)",
+		Metadata: debriefMeta,
+	}
+	olderText := &db.Activity{ID: 8, Worker: "work#3", Kind: "text", Summary: "old attempt text"}
+	newerText := &db.Activity{ID: 25, Worker: "work#7", Kind: "text", Summary: "active attempt progress"}
+
+	t.Run("open intent hides stale interrupted result", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "open"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, interruptedRes, olderText, false)
+		if pick != nil || activeState != "open" || pendingMsg == "" {
+			t.Fatalf("got (%v, %q, %q), want nil pick + open pending message", pick, pendingMsg, activeState)
+		}
+		out := pendingWorkerOutputMap(42, node, activeState, pendingMsg)
+		if out["state"] != "open" || out["running"] != false || out["is_error"] != false {
+			t.Fatalf("pending output = %#v", out)
+		}
+		if _, hasDebrief := out["debrief"]; hasDebrief {
+			t.Fatalf("stale debrief leaked into open output: %#v", out)
+		}
+	})
+
+	t.Run("running intent suppresses stale interrupted result without newer text", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "running", Owner: "work#3"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, interruptedRes, olderText, false)
+		if pick != nil || activeState != "running" || pendingMsg == "" {
+			t.Fatalf("got (%v, %q, %q), want nil pick + running pending message", pick, pendingMsg, activeState)
+		}
+		out := pendingWorkerOutputMap(42, node, activeState, pendingMsg)
+		if out["state"] != "running" || out["running"] != true || out["is_error"] != false || out["worker_name"] != "work#3" {
+			t.Fatalf("pending running output = %#v", out)
+		}
+	})
+
+	t.Run("running intent suppresses stale operator_handoff paused result", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "running", Owner: "work#3"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, pausedRes, nil, false)
+		if pick != nil || activeState != "running" || pendingMsg == "" {
+			t.Fatalf("got (%v, %q, %q), want running pending message", pick, pendingMsg, activeState)
+		}
+	})
+
+	t.Run("running intent suppresses prior result when claimed by a different worker", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "running", Owner: "work#7"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, reopenedRes, olderText, false)
+		if pick != nil || activeState != "running" || pendingMsg == "" {
+			t.Fatalf("got (%v, %q, %q), want running pending message on owner change", pick, pendingMsg, activeState)
+		}
+	})
+
+	t.Run("running intent suppresses prior result when newer tool activity exists", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "running", Owner: "work#3"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, reopenedRes, olderText, true)
+		if pick != nil || activeState != "running" || pendingMsg == "" {
+			t.Fatalf("got (%v, %q, %q), want running pending message when newer activity exists", pick, pendingMsg, activeState)
+		}
+	})
+
+	t.Run("running intent prefers newer live text over stale prior result", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "running", Owner: "work#7"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, interruptedRes, newerText, true)
+		if pick != newerText || pendingMsg != "" || activeState != "running" {
+			t.Fatalf("got (%v, %q, %q), want newerText + activeState=running", pick, pendingMsg, activeState)
+		}
+		out := workerOutputMap(42, node, pick, newerText.Summary)
+		if _, hasDebrief := out["debrief"]; hasDebrief {
+			t.Fatalf("stale debrief leaked when picking newer text: %#v", out)
+		}
+		if out["is_error"] != false || out["final_text"] != newerText.Summary {
+			t.Fatalf("unexpected newer text output: %#v", out)
+		}
+	})
+
+	t.Run("running intent keeps fresh completion result before state transition", func(t *testing.T) {
+		freshRes := &db.Activity{ID: 30, Worker: "worker-5", Kind: "result", Summary: "Done.", Metadata: debriefMeta}
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "running"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, freshRes, nil, false)
+		if pick != freshRes || pendingMsg != "" || activeState != "" {
+			t.Fatalf("got (%v, %q, %q), want freshRes unchanged", pick, pendingMsg, activeState)
+		}
+	})
+
+	t.Run("terminal intent keeps result and debrief unchanged", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "done", Owner: "work#7"}
+		pick, pendingMsg, activeState := selectWorkerOutput(node, reopenedRes, newerText, true)
+		if pick != reopenedRes || pendingMsg != "" || activeState != "" {
+			t.Fatalf("got (%v, %q, %q), want reopenedRes unchanged for terminal intent", pick, pendingMsg, activeState)
+		}
+	})
+
+	t.Run("pending map preserves inherited provenance", func(t *testing.T) {
+		node := &db.Node{ID: 42, Kind: db.KindIntent, State: "open", Inherited: true, SourceTaskID: 99}
+		out := pendingWorkerOutputMap(42, node, "open", "queued")
+		if out["inherited"] != true || out["source_task_id"] != int64(99) {
+			t.Fatalf("inherited pending output = %#v", out)
+		}
+	})
+}
+
 func TestFrameWorkerDebriefStaysInDataEnvelope(t *testing.T) {
 	t.Parallel()
 	if frameWorkerDebrief(newDataEnvelope(), "") != "" {
