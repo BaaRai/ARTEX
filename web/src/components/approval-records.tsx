@@ -38,7 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { approvalReason, approvalTitle } from "@/lib/approval-presentation";
+import { approvalArgumentsPreview, approvalCommand, approvalReason, approvalTitle } from "@/lib/approval-presentation";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type {
@@ -543,8 +543,7 @@ export function ApprovalDetail({
   if (row.status === "pending") execution = t("Not started");
   if (audit && audit.correlation !== "exact" && audit.effective_action === "allow")
     execution = t("No linked execution result");
-  const commandInput = row.tool_name === "py_exec" ? row.tool_input?.code : row.tool_input?.command;
-  const command = typeof commandInput === "string" ? commandInput : undefined;
+  const command = approvalCommand(row, detail);
   let initialLabel = source(row) === "model" ? t("Model initial decision") : t("Rule initial decision");
   if (audit?.model_fallback) initialLabel = t("Model error fallback");
 
@@ -948,7 +947,7 @@ function ApprovalTable({
                   <MatchCell row={row} />
                 </TableCell>
                 <TableCell className="hidden xl:table-cell">
-                  <code className="block truncate text-muted-foreground text-xs">{JSON.stringify(row.tool_input)}</code>
+                  <code className="block truncate text-muted-foreground text-xs">{approvalArgumentsPreview(row)}</code>
                 </TableCell>
                 <TableCell>
                   <StatusBadge status={row.status} />

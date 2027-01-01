@@ -8,16 +8,22 @@ import (
 type stopOnRefusalKey struct{}
 
 // WithStopOnRefusal marks the calls under ctx as final once a provider refuses
-// them: the request is not sent again, and no other profile gets it. Without the
-// mark a refusal fails over (see IsContentPolicyRefusal).
+// them, by an error or by a refusal stop reason: the request is not sent again,
+// and no other profile gets it. Without the mark a refusal fails over (see
+// IsContentPolicyRefusal and IsRefusalStop).
 func WithStopOnRefusal(ctx context.Context) context.Context {
 	return context.WithValue(ctx, stopOnRefusalKey{}, true)
+}
+
+// StopOnRefusal reports whether ctx comes from WithStopOnRefusal.
+func StopOnRefusal(ctx context.Context) bool {
+	return ctx.Value(stopOnRefusalKey{}) != nil
 }
 
 // StopsOnRefusal reports whether err is a provider refusal that ends a call made
 // under a WithStopOnRefusal context.
 func StopsOnRefusal(ctx context.Context, err error) bool {
-	return ctx.Value(stopOnRefusalKey{}) != nil && IsContentPolicyRefusal(err)
+	return StopOnRefusal(ctx) && IsContentPolicyRefusal(err)
 }
 
 // IsContentPolicyRefusal reports whether a 400 is a provider content/safety

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import {
   initialTaskTemplateControlsState,
   taskTemplateControlsReducer,
+  templateApplyNeedsConfirm,
 } from "@/components/_state/task-template-controls.reducer";
 import {
   initialTaskTemplateManagerState,
@@ -26,6 +27,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Combobox,
@@ -230,7 +232,14 @@ function TaskTemplateManager({
                       )}
                       onClick={() => selectTemplate(template)}
                     >
-                      <span className="block truncate font-medium text-sm">{template.name}</span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate font-medium text-sm">{template.name}</span>
+                        {template.builtin && (
+                          <Badge variant="outline" className="px-1.5 py-0">
+                            {t("Built-in")}
+                          </Badge>
+                        )}
+                      </span>
                       <span className="block truncate text-muted-foreground text-xs">{template.description}</span>
                     </button>
                   ))}
@@ -429,9 +438,7 @@ export function TaskTemplateControls({
       return;
     }
     dispatch({ type: "inputValueChanged", value: template.name });
-    const hasContent = description.trim() !== "" || goal.trim() !== "";
-    const changesContent = description !== template.description || goal !== template.goal;
-    if (hasContent && changesContent) {
+    if (templateApplyNeedsConfirm({ description, goal, categoryID, interceptRules }, template)) {
       dispatch({ type: "confirmRequested", template });
       return;
     }
@@ -506,7 +513,14 @@ export function TaskTemplateControls({
                 <ComboboxItem key={template.id} value={template}>
                   <LibraryIcon />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-sm">{template.name}</p>
+                    <p className="flex items-center gap-1.5">
+                      <span className="truncate font-medium text-sm">{template.name}</span>
+                      {template.builtin && (
+                        <Badge variant="outline" className="px-1.5 py-0">
+                          {t("Built-in")}
+                        </Badge>
+                      )}
+                    </p>
                     {template.description && (
                       <p className="truncate text-muted-foreground text-xs">{template.description}</p>
                     )}
@@ -534,7 +548,9 @@ export function TaskTemplateControls({
           <AlertDialogHeader>
             <AlertDialogTitle>{t('Use template "{name}"?', { name: pendingTemplate?.name ?? "" })}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("The description and goal already filled in will be overwritten by the template.")}
+              {t(
+                "The description, goal, category, and task-level rules already filled in will be replaced by the template's saved values. Built-in templates are seeded without rules: if the template's saved rule list is empty, any allow or block rules entered will be removed. Review the rules after selecting.",
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

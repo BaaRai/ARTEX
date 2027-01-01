@@ -21,6 +21,7 @@ import (
 	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/evidence/exportverify"
 	"github.com/Autumn-27/artex/traffic"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(string, string, string) *httptest.ResponseRecorder) {
@@ -162,6 +163,82 @@ func TestFindingTrafficToolUpgradePreservesCustomization(t *testing.T) {
 	}
 	if got, _ := pg.CurrentPrompt(worker.ID); got != "USER CUSTOM PROMPT" {
 		t.Fatal("custom prompt replaced")
+	}
+}
+
+// The agent loop checks the input against the stored schema before the handler
+// runs, so both forms parseProfileID reads have to pass that check (#2343).
+func TestFindingTrafficToolsTakeNumericAndStringIDs(t *testing.T) {
+	s, f, _ := trafficEvidenceServer(t)
+	pg := s.m.pg
+	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: findingTaskID(t, s, f.FindingID)})
+	const custom = `{"type":"string","description":"user instructions"}`
+	seeded := map[string]string{"finding_id": "standalone finding record ID", "binding_id": "binding ID from the list; omit to return the list"}
+	old, err := pg.GetTool("get_finding_traffic")
+	if err != nil || old == nil {
+		t.Fatal("missing tool", err)
+	}
+	t.Cleanup(func() {
+		bindings, _ := json.Marshal(old.Agents)
+		pg.UpdateTool(old.Key, old.Description, old.Schema, bindings, old.Enabled)
+	})
+	store := func(findingID, bindingID any) {
+		t.Helper()
+		raw, _ := json.Marshal(objSchema(map[string]any{"finding_id": findingID, "binding_id": bindingID}, "finding_id"))
+		if err := pg.UpdateTool(old.Key, "user description", raw, json.RawMessage(`["worker"]`), false); err != nil {
+			t.Fatal(err)
+		}
+		s.seedFindingTrafficTools()
+	}
+	stored := func() map[string]any {
+		t.Helper()
+		tool, err := pg.GetTool(old.Key)
+		if err != nil || tool == nil {
+			t.Fatal(err)
+		}
+		if tool.Description != "user description" || tool.Enabled || len(tool.Agents) != 1 {
+			t.Fatalf("custom configuration overwritten: %+v", tool)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(tool.Schema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		return schema
+	}
+
+	store(strParam(seeded["finding_id"]), strParam(seeded["binding_id"])) // as released before
+	upgraded := stored()
+	for name, schema := range map[string]map[string]any{"code": s.toolGetFindingTraffic().InputSchema(), "upgraded": upgraded} {
+		for _, in := range []string{`{"finding_id":%d}`, `{"finding_id":"%d"}`, `{"finding_id":%d,"binding_id":3}`, `{"finding_id":%d,"binding_id":"3"}`} {
+			in = fmt.Sprintf(in, f.FindingID)
+			if err := actool.ValidateInput(schema, json.RawMessage(in)); err != nil {
+				t.Errorf("%s schema refuses %s: %v", name, in, err)
+			}
+		}
+	}
+	for _, in := range []string{`{"finding_id":%d}`, `{"finding_id":"%d"}`} {
+		result, err := s.toolGetFindingTraffic().Call(ctx, json.RawMessage(fmt.Sprintf(in, f.FindingID)), nil)
+		if err != nil || result.IsError {
+			t.Errorf("%s: %+v %v", in, result, err)
+		}
+	}
+	// The input check looks no further than anyOf: the handler refuses the rest.
+	if result, err := s.toolGetFindingTraffic().Call(ctx, json.RawMessage(`{"finding_id":true}`), nil); err != nil || !result.IsError {
+		t.Errorf("boolean ID: %+v %v", result, err)
+	}
+	for _, in := range []string{`{"finding_id":7,"traffic_refs":[{"traffic_id":"a"}]}`, `{"finding_id":"7","traffic_refs":[{"traffic_id":"a"}]}`} {
+		if err := actool.ValidateInput(s.toolBindFindingTraffic().InputSchema(), json.RawMessage(in)); err != nil {
+			t.Errorf("bind_finding_traffic refuses %s: %v", in, err)
+		}
+	}
+
+	store(json.RawMessage(custom), strParam(seeded["binding_id"]))
+	properties := stored()["properties"].(map[string]any)
+	if got, _ := properties["finding_id"].(map[string]any)["description"].(string); got != "user instructions" {
+		t.Errorf("user edit of finding_id replaced: %v", properties["finding_id"])
+	}
+	if _, ok := properties["binding_id"].(map[string]any)["anyOf"]; !ok {
+		t.Errorf("binding_id not upgraded: %v", properties["binding_id"])
 	}
 }
 
@@ -520,6 +597,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 }
 
 func TestFindingsZipLongNonASCIINameStaysUTF8(t *testing.T) {
+	t.Parallel()
 	f := &db.DBFinding{ID: 7, Severity: "high", Name: strings.Repeat("跨站脚本", 12)}
 	var buf bytes.Buffer
 	if err := writeFindingsEvidenceZip(&buf, []*db.DBFinding{f}, t.TempDir(), time.Now()); err != nil {
@@ -536,6 +614,7 @@ func TestFindingsZipLongNonASCIINameStaysUTF8(t *testing.T) {
 }
 
 func TestScopedFindingRecorderTrafficScopeForTask(t *testing.T) {
+	t.Parallel()
 	tr, err := traffic.Open(filepath.Join(t.TempDir(), "traffic"), ":0")
 	if err != nil {
 		t.Fatal(err)
