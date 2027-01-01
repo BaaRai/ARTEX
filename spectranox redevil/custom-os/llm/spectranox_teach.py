@@ -3347,7 +3347,48 @@ CONCEPT_TO_TOOL = {
     "active directory": "nxc",
     "image metadata": "exiftool", "exif": "exiftool", "photo location": "exiftool",
     "known vulnerabilities": "searchsploit", "find exploit": "searchsploit",
-    "subdomain takeover": "subfinder",
+    "subdomain takeover": "subjack",
+    # Web attack concepts -> the tool that tests them.
+    "cross-site scripting": "dalfox", "cross site scripting": "dalfox", "find xss": "dalfox",
+    "test for xss": "dalfox", "reflected xss": "dalfox",
+    "command injection": "commix", "os command injection": "commix",
+    "template injection": "sstimap", "ssti": "sstimap",
+    "server-side request forgery": "ssrfmap", "ssrf": "ssrfmap",
+    "cors misconfiguration": "corsy", "cross-origin": "corsy",
+    "scan a web server": "nikto", "web server vulnerabilities": "nikto",
+    "vulnerability scan": "nuclei", "known web vulnerabilities": "nuclei", "web vulnerability scanner": "nuclei",
+    "hidden parameters": "arjun", "find parameters": "arjun",
+    "api endpoints": "kiterunner", "find api routes": "kiterunner",
+    "crawl a site": "katana", "spider a site": "katana",
+    # Networking / shells.
+    "reverse shell": "nc", "bind shell": "nc", "listener": "nc", "netcat listener": "nc",
+    "fast port scan": "naabu", "quick port scan": "naabu",
+    "devices on my network": "netdiscover", "local network hosts": "arp-scan", "ping sweep": "fping",
+    # Tokens, secrets, supply chain.
+    "decode a token": "jwt_tool", "inspect a jwt": "jwt_tool", "json web token": "jwt_tool",
+    "secrets in code": "gitleaks", "leaked credentials": "gitleaks", "hardcoded password": "gitleaks",
+    "verify a leaked key": "trufflehog",
+    "software bill of materials": "syft", "list dependencies": "syft",
+    # Recon / OSINT.
+    "find emails": "theharvester", "harvest emails": "theharvester", "employee emails": "theharvester",
+    "certificate transparency": "crtsh", "google dorks": "dorks", "dorking": "dorks",
+    "site technology": "wappalyzer", "what is the site running": "wappalyzer",
+    "screenshot websites": "gowitness", "screenshot hosts": "gowitness",
+    "resolve subdomains": "dnsx", "bruteforce dns": "puredns",
+    # Forensics / RE / stego.
+    "analyse a pcap": "wireshark", "analyze a pcap": "wireshark", "read a capture": "wireshark",
+    "inspect traffic": "wireshark",
+    "recover deleted files": "foremost",
+    "hidden data in image": "steghide", "data hidden in a picture": "steghide",
+    "decompile a program": "ghidra", "reverse a binary": "radare2", "debug a program": "gdb",
+    "analyse a pdf": "pdfid", "analyze a pdf": "pdfid", "suspicious pdf": "pdfid",
+    "scan files for patterns": "yara",
+    # Mobile / proxy / defense / anonymity.
+    "analyse an apk": "mobsf", "analyze an apk": "mobsf", "test a mobile app": "mobsf",
+    "intercept requests": "burpsuite", "intercepting proxy": "burpsuite",
+    "block ports on my machine": "ufw", "my firewall": "ufw",
+    "hide my ip": "anonsurf", "route through tor": "anonsurf",
+    "build a wordlist from a site": "cewl", "generate a wordlist": "crunch",
 }
 
 # ----------------------------------------------------------------------------------------

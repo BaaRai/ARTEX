@@ -39,6 +39,18 @@ class ToolResolution(unittest.TestCase):
         self.assertEqual(teach.resolve_tool("how do i test for sql injection"), "sqlmap")
         self.assertEqual(teach.resolve_tool("how do i find subdomains"), "subfinder")
 
+    def test_every_concept_maps_to_a_real_lesson(self):
+        # No concept phrase may point at a tool with no lesson (case-insensitive).
+        keys = {k.lower() for k in teach.TEACH}
+        for phrase, tool in teach.CONCEPT_TO_TOOL.items():
+            self.assertIn(tool.lower(), keys, f"{phrase} -> {tool}")
+
+    def test_new_concepts_resolve(self):
+        for q, tool in [("how do i find xss", "dalfox"), ("what is a reverse shell", "nc"),
+                        ("how do i decode a jwt", "jwt_tool"), ("how do i recover deleted files", "foremost"),
+                        ("how do i scan a web server", "nikto")]:
+            self.assertEqual(teach.resolve_tool(q), tool, q)
+
 
 class TeachGating(unittest.TestCase):
     def test_teaching_questions_are_claimed(self):
