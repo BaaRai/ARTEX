@@ -181,19 +181,34 @@ Spectranox. The 344 were triaged honestly:
     projects, container-only images, vendor-server clients, and unlicensed sample data. These cannot be recreated
     or redistributed.
 
-**Wave 1 — done and verified (8 REMnux malware-analysis libraries):** `lief`, `pyelftools`, `dnslib`,
-`mail-parser`, `thefuzz`, `protobuf`, `ndg-httpsclient`, `cffi`. Each was installed and imported through the real
-`spectranox-arsenal` engine into a private venv (not just raw pip), recorded in `sources/proof/result-wave1.tsv`,
-and the list was rebuilt: **"cannot run here" dropped from 344 to 336**, malware recipes 135 → 143. Recipes in
-`sources/recipes/zz-wave1-buildable.json`. A builder bug was fixed on the way: a command-less recipe tool kept
-the catalogue's command *list* and failed `test_arsenal_list.py`; the builder now clears it to an empty map.
-`test_arsenal_list.py` (7) and `test_spectranox_arsenal.py` (26) pass on the rebuilt list.
+**Built and verified so far — 16 tools. "Cannot run here" dropped from 344 to 328.** Every one was installed
+through the real `spectranox-arsenal` engine (compiled from its pinned source where needed, not just declared),
+recorded in `sources/proof/result-wave1.tsv` and `result-wave2.tsv`, recipes in
+`sources/recipes/zz-wave1-buildable.json` and `zz-wave2-buildable.json`. `test_arsenal_list.py` (7) and
+`test_spectranox_arsenal.py` (26) pass on the rebuilt list.
 
-**Remaining buildable (about 25, not yet built):** C/Go/Rust/Perl source builds — `argus-clients`, `tcpxtract`,
-`sing`, `uperf`, `fakenet-ng`, `inetsim`, `nsjail`, `sbctl`, `bytehist`, `dexray`, `openpgp-card-tools`, `thug`,
-`pidgin-otr`, `libolecf`, `playwright`, and a few relabels (`net--ssleay` is already in the system). Each needs
-its build dependencies and a real engine install-test, some heavy (playwright downloads browsers; thug has many
-dependencies). Not started.
+- **Wave 1 — 8 REMnux malware libraries (pip):** `lief`, `pyelftools`, `dnslib`, `mail-parser`, `thefuzz`,
+  `protobuf`, `ndg-httpsclient`, `cffi` — each installed and imported in its own private venv.
+- **Wave 2 — 8 compiled/fetched tools:** `sbctl` (UEFI Secure Boot keys), `argus-clients` (network-flow tools,
+  12 commands), `nsjail` (sandbox — its `-Werror` is stripped so it builds on new compilers), `uperf` (network
+  performance), `openpgp-card-tools` (`oct`, smart-card OpenPGP — the Rust build tree is deleted after, leaving
+  11 MB not 797 MB), all built from a pinned commit; `playwright` and `libolecf`/`pyolecf` (pip); `inetsim`
+  (fake-internet services, fetched by pinned SHA-256).
+- A builder bug was fixed on the way: a command-less recipe tool kept the catalogue's command *list* and failed
+  `test_arsenal_list.py`; the builder now clears it to an empty map (a no-op for the 220 earlier recipes).
+
+**Tried and genuinely could not build (left as "cannot run here", with the real reason):**
+- `tcpxtract`, `sing` — 2005-era code that uses `pcap_lookupdev`, removed from today's libpcap; they no longer
+  compile without patching their source.
+- `fakenet-ng` — its Python dependencies `netifaces` and `netfilterqueue` have no build for Python 3.14.
+- `thug` — its dependency `pylibemu` (the `libemu` shellcode emulator, abandoned since ~2011) has no build for
+  Python 3.14, so the install cannot complete.
+
+**Not built, because there is nothing to build from or it would duplicate what the OS has (not effort):**
+`dexray` (no stable versioned download to pin a checksum to), `bytehist` (distributed only as the maker's
+binary, no pinned source found), `pidgin-otr`/`pidgin-guifications` (GTK-2 plug-ins for a chat client the image
+does not carry), `waylock`/`xlockmore` (the OS already has `spectranox-lock`), `net--ssleay` (already in the
+system as `libnet-ssleay-perl`), `monodis` (comes with the Mono package). These can be added later if wanted.
 
 ## Decisions for the owner
 

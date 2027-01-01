@@ -203,6 +203,10 @@ def main() -> int:
                 for k in RECIPE_KEYS:
                     if rec.get(k) not in (None, "", [], {}):
                         tool[k] = rec[k]
+                # a fetched tool's commands come from its recipe (a name -> target map); a command-less
+                # library keeps none, so drop any list the catalogue left behind
+                if not isinstance(tool.get("commands"), dict):
+                    tool["commands"] = {}
                 recipe_count["recipe proven"] += 1
             else:
                 tool["_why"] = plain_reason(verified) if verified else "no working way to install it was found"

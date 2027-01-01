@@ -1,0 +1,8 @@
+sbctl	ok	40s	176MB	git	done: built from source; start it with sbctl
+argus-clients	ok	70s	195MB	git	done: built from source; start it with ra and the other ra* tools
+nsjail	ok	55s	9MB	git	done: built from source (-Werror stripped); start it with nsjail
+uperf	ok	35s	5MB	git	done: built from source; start it with uperf
+playwright	ok	20s	185MB	pip	done: installed; start it with playwright (browsers download on first use)
+libolecf	ok	15s	19MB	pip	done: installed; import pyolecf in Python
+inetsim	ok	8s	2MB	script	done: fetched; run inetsim from its folder
+openpgp-card-tools	ok	8m	11MB	git	done: built from Rust source (binary kept, build tree removed); start it with oct

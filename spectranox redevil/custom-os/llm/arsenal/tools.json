@@ -907,6 +907,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Extra confinement profiles from Debian.",
 "git": "https://salsa.debian.org/apparmor-team/apparmor-profiles-extra.git",
 "git_ref": "66ec90c6ccbd815975ce7f10be3df6b46f2494d4",
@@ -1072,6 +1073,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Pages from Arch Wiki optimized for offline browsing.",
 "entry": "usr/share/doc/arch-wiki/html/en/Main_page.html",
 "home": "https://github.com/lahwaacz/arch-wiki-docs",
@@ -1267,29 +1269,47 @@
 "route": "apt"
 },
 "argus-clients": {
-"commands": [
-"ra",
-"rabins",
-"racluster",
-"raconvert",
-"racount",
-"radark",
-"radecode",
-"radium",
-"radump",
-"raevent",
-"rafilteraddr",
-"ragraph"
+"apt_deps": [
+"build-essential",
+"bison",
+"flex",
+"libpcap-dev",
+"libreadline-dev",
+"git"
 ],
+"build": [
+"./configure && make -j2"
+],
+"check": "ra -h",
+"check_rc": [
+0,
+1
+],
+"commands": {
+"ra": "src/bin/ra",
+"rabins": "src/bin/rabins",
+"racluster": "src/bin/racluster",
+"raconvert": "src/bin/raconvert",
+"racount": "src/bin/racount",
+"radecode": "src/bin/radecode",
+"radump": "src/bin/radump",
+"raevent": "src/bin/raevent",
+"rafilteraddr": "src/bin/rafilteraddr",
+"ragraph": "src/bin/ragraph",
+"rasort": "src/bin/rasort",
+"ratop": "src/bin/ratop"
+},
 "desc": "Client tools for argus network audit.",
+"git": "https://github.com/openargus/clients",
+"git_ref": "ac435383c3f91aad3fbbe9a8bdc0632facdaada4",
 "home": "http://qosient.com/argus",
 "in": [
 "lab"
 ],
 "licence": "GPL-2.0-or-later",
 "note": "Version 5.0.4. The build lines have NOT been run, because bison and the libpcap headers are missing; the command names are read from its Makefile (more are built in examples/). Goes with the package a",
-"route": "none",
-"why": "bison libpcap-dev libreadline-dev"
+"route": "git",
+"size_mb": 195
 },
 "arjun": {
 "apt": "arjun",
@@ -2852,6 +2872,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Rule collection that describes program capabilities for capa.",
 "git": "https://github.com/mandiant/capa-rules.git",
 "git_ref": "805f9eaccfb6a4e1ddffc809d71d1e2b5ccc15e5",
@@ -2963,14 +2984,21 @@
 "shipped": true
 },
 "cffi": {
+"check": "venv/bin/python -c \"import cffi\"",
+"check_rc": [
+0
+],
+"commands": {},
 "desc": "Python tool for interacting with C code.",
 "home": "https://cffi.readthedocs.io/en/stable",
 "in": [
 "malware"
 ],
 "licence": "MIT",
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"note": "A Python library; import it in Python, it has no command of its own.",
+"pip": "cffi==2.1.1",
+"route": "pip",
+"size_mb": 16
 },
 "cfr": {
 "apt": "cfr",
@@ -4620,6 +4648,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Analyze static properties of .NET files.",
 "home": "https://github.com/malwarefrank/dnfile",
 "in": [
@@ -4695,14 +4724,21 @@
 "route": "apt"
 },
 "dnslib": {
+"check": "venv/bin/python -c \"import dnslib\"",
+"check_rc": [
+0
+],
+"commands": {},
 "desc": "Python library to encode/decode DNS wire-format packets.",
 "home": "https://github.com/paulc/dnslib",
 "in": [
 "malware"
 ],
 "licence": "BSD-2-Clause",
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"note": "A Python library for malware analysis; import it in Python, it has no command of its own.",
+"pip": "dnslib==0.9.26",
+"route": "pip",
+"size_mb": 15
 },
 "dnsmap": {
 "apt": "dnsmap",
@@ -5711,6 +5747,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Fast parser for Windows event log files, used by so-import-evtx.",
 "home": "https://github.com/omerbenamram/evtx",
 "in": [
@@ -7611,6 +7648,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Investigation questions and queries attached to each detection, shown in the console; the old separate Playbook web app is no longer shipped.",
 "git": "https://github.com/Security-Onion-Solutions/securityonion-resources-playbooks.git",
 "git_ref": "7df209db57d25cb1e041e979960c834140a4a1a2",
@@ -8604,18 +8642,29 @@
 "spectranox": "sudo spectranox-update apply"
 },
 "inetsim": {
-"commands": [
-"inetsim"
+"apt_deps": [
+"libnet-server-perl",
+"libipc-shareable-perl"
 ],
+"check": "cd inetsim-1.3.2 && perl -T -c inetsim",
+"check_rc": [
+0
+],
+"commands": {
+"inetsim": "inetsim-1.3.2/inetsim"
+},
 "desc": "Emulate common network services and interact with malware.",
 "home": "https://www.inetsim.org/",
 "in": [
 "malware"
 ],
 "licence": "GPL-3.0",
-"note": "Proven to start on 2027-01-01 with the missing package(s) unpacked aside for the test, not installed. Includes the REMnux patch for new Net::DNS versions. Serving needs root and a system group \"inetsi",
-"route": "none",
-"why": "libnet-server-perl libipc-shareable-perl"
+"note": "Run it from its own folder as administrator with a config; it listens on local ports only.",
+"route": "script",
+"sha256": "65e25abc94851b0054183670ee351a7a12f4863f4289ac0a56baf7457d5fdb4c",
+"size_mb": 2,
+"unpack": "tar",
+"url": "https://www.inetsim.org/downloads/inetsim-1.3.2.tar.gz"
 },
 "influxdb": {
 "commands": [
@@ -10009,19 +10058,25 @@
 "shipped": true
 },
 "libolecf": {
-"commands": [
-"olecfexport",
-"olecfinfo",
-"olecfmount"
+"apt_deps": [
+"build-essential",
+"python3-dev"
 ],
+"check": "venv/bin/python -c \"import pyolecf\"",
+"check_rc": [
+0
+],
+"commands": {},
 "desc": "Microsoft Office OLE2 compound documents.",
 "home": "https://github.com/libyal/libolecf",
 "in": [
 "malware"
 ],
 "licence": "LGPL-3.0-or-later",
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"note": "Installs the Python binding (imported as pyolecf); the olecf command-line tools need the full C build.",
+"pip": "libolecf-python==20260526",
+"route": "pip",
+"size_mb": 19
 },
 "libpam-google-authenticator": {
 "apt": "libpam-google-authenticator",
@@ -10140,14 +10195,21 @@
 "why": "its package cannot be installed beside the system's current virtual-machine programs"
 },
 "lief": {
+"check": "venv/bin/python -c \"import lief\"",
+"check_rc": [
+0
+],
+"commands": {},
 "desc": "Parse and analyze PE, ELF, MachO, DEX, OAT, VDEX, ART, and DWARF executable formats.",
 "home": "https://lief.re",
 "in": [
 "malware"
 ],
 "licence": "Apache-2.0",
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"note": "A Python library for malware analysis; import it in Python, it has no command of its own.",
+"pip": "lief==1.0.0",
+"route": "pip",
+"size_mb": 26
 },
 "light-locker": {
 "apt": "light-locker",
@@ -10470,17 +10532,21 @@
 "size_mb": 206
 },
 "mail-parser": {
-"commands": [
-"mail-parser"
+"check": "venv/bin/python -c \"import mailparser\"",
+"check_rc": [
+0
 ],
+"commands": {},
 "desc": "Parse raw SMTP and .MSG email messages and generate a parsed object from them.",
 "home": "https://github.com/SpamScope/mail-parser",
 "in": [
 "malware"
 ],
 "licence": "Apache-2.0",
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"note": "A Python library (imported as mailparser); it has no command of its own.",
+"pip": "mail-parser==4.20.0",
+"route": "pip",
+"size_mb": 15
 },
 "main-system-secure-updates": {
 "commands": [
@@ -11113,6 +11179,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Catalogue of attacker techniques loaded into the Navigator.",
 "entry": "enterprise-attack.json",
 "home": "https://github.com/mitre-attack/attack-stix-data",
@@ -11833,16 +11900,21 @@
 "shipped": true
 },
 "ndg-httpsclient": {
-"commands": [
-"ndg_httpclient"
+"check": "venv/bin/python -c \"import ndg.httpsclient\"",
+"check_rc": [
+0
 ],
+"commands": {},
 "desc": "HTTPS client implementation for httplib and urllib2 based on PyOpenSSL.",
 "home": "https://github.com/cedadev/ndg_httpsclient/",
 "in": [
 "malware"
 ],
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"licence": "BSD-3-Clause",
+"note": "A Python library (imported as ndg.httpsclient); it has no command of its own.",
+"pip": "ndg-httpsclient==0.5.1",
+"route": "pip",
+"size_mb": 34
 },
 "ndiff": {
 "apt": "ndiff",
@@ -12455,18 +12527,40 @@
 "shipped": true
 },
 "nsjail": {
-"commands": [
-"nsjail"
+"apt_deps": [
+"build-essential",
+"protobuf-compiler",
+"libprotobuf-dev",
+"bison",
+"flex",
+"libnl-route-3-dev",
+"libnl-3-dev",
+"pkg-config",
+"git"
 ],
+"build": [
+"find . -name Makefile -exec sed -i \"s/ -Werror//g\" {} +",
+"make -j2"
+],
+"check": "nsjail --help",
+"check_rc": [
+0,
+1
+],
+"commands": {
+"nsjail": "src/nsjail"
+},
 "desc": "Light-weight process isolation tool.",
+"git": "https://github.com/google/nsjail",
+"git_ref": "079d70dda4aa1edd9512cfd25ff1e47e316dc355",
 "home": "https://nsjail.com",
 "in": [
 "system"
 ],
 "licence": "Apache-2.0",
-"note": "Version 3.6. No program was run inside a jail. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a side folder; not y",
-"route": "none",
-"why": "protobuf-compiler libprotobuf-dev bison libnl-route-3-dev"
+"note": "The build strips the project's -Werror so it compiles with newer compilers.",
+"route": "git",
+"size_mb": 9
 },
 "ntfs-3g": {
 "apt": "ntfs-3g",
@@ -13396,18 +13490,42 @@
 "route": "apt"
 },
 "openpgp-card-tools": {
-"commands": [
-"oct"
+"apt_deps": [
+"cargo",
+"rustc",
+"libpcsclite-dev",
+"pkg-config",
+"clang",
+"libclang-dev",
+"nettle-dev",
+"libssl-dev",
+"git"
 ],
+"build": [
+"cargo build --release",
+"cp target/release/oct oct",
+"rm -rf target"
+],
+"check": "oct --help",
+"check_rc": [
+0,
+1,
+2
+],
+"commands": {
+"oct": "src/oct"
+},
 "desc": "CLI tool to inspect, manage and use OpenPGP cards.",
+"git": "https://codeberg.org/openpgp-card/openpgp-card-tools",
+"git_ref": "c13fbcc440fc9ed3434aa2561014968106d79cf7",
 "home": "https://codeberg.org/openpgp-card/openpgp-card-tools",
 "in": [
 "system"
 ],
 "licence": "Apache-2.0 OR MIT",
-"note": "Version 0.11.17. Needs an OpenPGP smart card and the pcscd service to be useful. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages onl",
-"route": "none",
-"why": "cargo rustc libpcsclite-dev"
+"note": "Builds from Rust source; the first install downloads and compiles its libraries, which takes several minutes.",
+"route": "git",
+"size_mb": 11
 },
 "openscap-scanner": {
 "apt": "openscap-scanner",
@@ -14928,15 +15046,23 @@
 "shipped": true
 },
 "playwright": {
-"commands": [
-"playwright"
+"check": "playwright --version",
+"check_rc": [
+0
 ],
+"commands": {
+"playwright": "playwright"
+},
 "desc": "Browser automation library with a bundled Chromium.",
+"home": "https://playwright.dev",
 "in": [
 "malware"
 ],
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"licence": "Apache-2.0",
+"note": "The browsers themselves download on first use with: playwright install",
+"pip": "playwright==1.66.1",
+"route": "pip",
+"size_mb": 185
 },
 "plocate": {
 "apt": "plocate",
@@ -15215,12 +15341,21 @@
 "route": "apt"
 },
 "protobuf": {
+"check": "venv/bin/python -c \"import google.protobuf\"",
+"check_rc": [
+0
+],
+"commands": {},
 "desc": "Python library needed by other tools.",
+"home": "https://github.com/protocolbuffers/protobuf",
 "in": [
 "malware"
 ],
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"licence": "BSD-3-Clause",
+"note": "The Python library (imported as google.protobuf); it has no command of its own.",
+"pip": "protobuf==7.37.1",
+"route": "pip",
+"size_mb": 17
 },
 "protos-sip": {
 "apt": "protos-sip",
@@ -15457,17 +15592,21 @@
 "why": "a programming library for Arch's package manager, not a tool a user runs"
 },
 "pyelftools": {
-"commands": [
-"readelf.py"
+"check": "venv/bin/python -c \"import elftools\"",
+"check_rc": [
+0
 ],
+"commands": {},
 "desc": "Python library for parsing and analyzing ELF files and DWARF debugging information.",
 "home": "https://github.com/eliben/pyelftools",
 "in": [
 "malware"
 ],
 "licence": "LicenseRef-Public-Domain",
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"note": "A Python library (imported as elftools); it has no command of its own.",
+"pip": "pyelftools==0.33",
+"route": "pip",
+"size_mb": 16
 },
 "pyinstaller-extractor": {
 "check": "pyinstxtractor.py | grep -q Usage",
@@ -16247,6 +16386,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Examine binary files, including disassembling and debugging.",
 "home": "https://rada.re/n/r2pipe.html",
 "in": [
@@ -17445,18 +17585,33 @@
 "route": "apt"
 },
 "sbctl": {
-"commands": [
-"sbctl"
+"apt_deps": [
+"golang-go",
+"libpcsclite-dev",
+"pkg-config",
+"git"
 ],
+"build": [
+"go build -o sbctl ./cmd/sbctl"
+],
+"check": "sbctl version",
+"check_rc": [
+0
+],
+"commands": {
+"sbctl": "src/sbctl"
+},
 "desc": "Secure Boot key manager.",
+"git": "https://github.com/foxboron/sbctl",
+"git_ref": "b00d3327b564e1e66f66ee3c30bc57b5fa92bcda",
 "home": "https://github.com/Foxboron/sbctl",
 "in": [
 "system"
 ],
 "licence": "MIT",
 "note": "Version 0.18. Changes the Secure Boot keys of the computer when used: wrong use can stop a computer from starting, so it should carry a warning. Only the help was run. Proof so far: on 2027-01-01 thes",
-"route": "none",
-"why": "libpcsclite-dev"
+"route": "git",
+"size_mb": 176
 },
 "sbd": {
 "apt": "sbd",
@@ -17844,6 +17999,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Sigma rules and detection summaries maintained by the monitoring platform.",
 "git": "https://github.com/Security-Onion-Solutions/securityonion-resources.git",
 "git_ref": "aab008e6912901e933fc69c2f3128d552a22eef3",
@@ -17864,6 +18020,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Rules for filtering metadata and extracting files when Suricata is the metadata engine; off by default.",
 "git": "https://github.com/Security-Onion-Solutions/securityonion.git",
 "git_ref": "55af7eb541f086c4e7d6d3182fb2bc4fbc2b9e21",
@@ -17884,6 +18041,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "YARA signatures loaded into Strelka by default.",
 "git": "https://github.com/Security-Onion-Solutions/securityonion-yara.git",
 "git_ref": "ff1d898bc64bd7bd93203113a018fef78b64fc79",
@@ -18260,6 +18418,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Community Sigma rules; the \"core\" and \"emerging_threats_addon\" packages are enabled by default.",
 "entry": "rules",
 "home": "https://github.com/SigmaHQ/sigma",
@@ -22225,6 +22384,7 @@
 "check_rc": [
 0
 ],
+"commands": {},
 "desc": "Python3 and JavaScript interop engine, fork of the original PyV8 project.",
 "home": "https://github.com/cloudflare/stpyv8",
 "in": [
@@ -23041,14 +23201,21 @@
 "route": "apt"
 },
 "thefuzz": {
+"check": "venv/bin/python -c \"import thefuzz\"",
+"check_rc": [
+0
+],
+"commands": {},
 "desc": "Fuzzy String Matching in Python.",
 "home": "https://github.com/seatgeek/thefuzz",
 "in": [
 "malware"
 ],
 "licence": "MIT",
-"route": "none",
-"why": "it is not in the package source and no working recipe exists yet"
+"note": "A Python library for malware analysis; import it in Python, it has no command of its own.",
+"pip": "thefuzz==0.22.1",
+"route": "pip",
+"size_mb": 26
 },
 "theharvester": {
 "apt": "theharvester",
@@ -23858,18 +24025,38 @@
 "why": "a tool for people who build and maintain Arch packages; no use on a system that does not use Arch packages"
 },
 "uperf": {
-"commands": [
-"uperf"
+"apt_deps": [
+"build-essential",
+"autoconf",
+"automake",
+"libtool",
+"libsctp-dev",
+"libsctp1",
+"git"
 ],
+"build": [
+"autoreconf -fi && ./configure && make -j2"
+],
+"check": "uperf -h",
+"check_rc": [
+0,
+1,
+255
+],
+"commands": {
+"uperf": "src/src/uperf"
+},
 "desc": "Network performance tool with modelling and replay support.",
+"git": "https://github.com/uperf/uperf",
+"git_ref": "5abe66b30c338a778404edeb4a40a20e4d150808",
 "home": "http://www.uperf.org/",
 "in": [
 "lab"
 ],
 "licence": "GPL-3.0-only",
 "note": "Version 1.0.8. Test profiles are in share/ of the tool folder. Proof so far: on 2027-01-01 these exact build lines and the check passed in the test copy with the missing packages only unpacked in a si",
-"route": "none",
-"why": "autoconf automake libsctp-dev libsctp1"
+"route": "git",
+"size_mb": 5
 },
 "upx": {
 "apt": "upx-ucl",
