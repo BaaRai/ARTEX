@@ -646,3 +646,53 @@ func TestPutSettingsSandboxFailureStillAppliesTheOtherFields(t *testing.T) {
 		t.Fatalf("response = %s", w.Body.String())
 	}
 }
+
+// An address the runner would reject must be refused before it is saved: a
+// committed value the runner cannot take leaves every task on its previous
+// route, and the periodic retry keeps failing.
+func TestPutSettingsRefusesAddressTheRunnerCannotTake(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	prevMode := s.sandboxMode
+	s.sandboxMode = sandbox.ModeRequired
+	t.Cleanup(func() { s.sandboxMode = prevMode })
+
+	cases := []struct{ name, proxy string }{
+		{"fragment", "http://proxy.example:8080/#label"},
+		{"loopback", "http://127.0.0.1:8080"},
+		{"management address", "http://169.254.169.254:80"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"global_proxy":"` + tc.proxy + `"}`
+			resp := request("PUT", "/api/settings", body)
+			if resp.Code != 400 {
+				t.Fatalf("status %d, want 400: %s", resp.Code, resp.Body.String())
+			}
+			if got := s.m.GlobalProxy(); got != "" {
+				t.Errorf("a refused address was saved: %q", got)
+			}
+		})
+	}
+}
+
+// A valid address still passes, so the stricter check does not break the
+// ordinary case.
+func TestPutSettingsAcceptsARunnerCompatibleAddress(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	prevMode := s.sandboxMode
+	s.sandboxMode = sandbox.ModeRequired
+	t.Cleanup(func() {
+		s.sandboxMode = prevMode
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+	})
+
+	resp := request("PUT", "/api/settings", `{"global_proxy":"socks5://proxy.example:1080"}`)
+	if resp.Code != 200 {
+		t.Fatalf("status %d, want 200: %s", resp.Code, resp.Body.String())
+	}
+	if got := s.m.GlobalProxy(); got != "socks5://proxy.example:1080" {
+		t.Errorf("saved proxy = %q", got)
+	}
+}

@@ -326,6 +326,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if m != nil && s.sandboxMode == sandbox.ModeRequired {
 		if sink, ok := s.sandboxClient.(sandboxEgress); ok {
 			m.setSandboxEgress(sink)
+			// Push the saved proxy before anything can start a task: a task proxy
+			// built while the runner still has no upstream dials targets directly,
+			// so the first command would leave from the operator's address. The
+			// goroutine then keeps the runner in step.
+			s.pushSavedSandboxProxy()
 			go s.syncSandboxProxy(s.ctx)
 		}
 	}
@@ -5535,6 +5540,21 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			if _, err := traffic.ValidateProxyURL(v); err != nil {
 				writeErr(w, 400, err.Error())
 				return
+			}
+			// The runner parses the address again with stricter rules (no
+			// fragment, a port, no loopback or management address). Validate it
+			// here as well, while the request can still be refused: saving a value
+			// the runner rejects would leave every task on its previous route.
+			if s.sandboxMode == sandbox.ModeRequired {
+				normalized, normErr := db.NormalizeProxyAddress(v)
+				if normErr != nil {
+					writeErr(w, 400, normErr.Error())
+					return
+				}
+				if _, parseErr := sandbox.ParseUpstreamProxy(normalized); parseErr != nil {
+					writeErr(w, 400, parseErr.Error())
+					return
+				}
 			}
 		}
 		req.GlobalProxy = &v

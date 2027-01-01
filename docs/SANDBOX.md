@@ -671,9 +671,12 @@ sends that address to the Docker runner (`PUT /v1/egress-upstream-proxy`).
 The runner replaces the startup value and removes the egress proxy of each
 task, so the next command leaves through the new address. Clearing the global
 proxy restores the startup value: an install that set only the environment
-variable keeps that route. If the runner cannot take the address, the save
-is reported as failed and task egress does not fall back to a direct
-connection. The Kubernetes backend refuses the change.
+variable keeps that route. If the runner cannot take the address, the save is
+reported as failed and the runner keeps the route it already had: a task that
+was leaving through a proxy keeps doing so, and one that was leaving directly
+keeps leaving directly. An address the runner rejects is refused before it is
+saved, so a failed apply is a transient runner problem, not a bad value. The
+Kubernetes backend refuses the change.
 
 The proxy pool can hold several candidates. The panel checks the active entry.
 When that check fails, it tries the following enabled entries in list order,
