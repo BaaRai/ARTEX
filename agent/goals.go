@@ -220,11 +220,21 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	})
 	defer session.Close()
 	ctx = llmpolicy.WithStopOnRefusal(ctx)
-	runFailed := func(what string, err error) error {
-		if llmpolicy.StopsOnRefusal(ctx, err) {
-			return &goalRefusal{cause: err}
+	// A refusal ends the run, but goals that set_goals stored before it stay
+	// valid, the same as when the refusal comes as a stop reason.
+	runFailed := func(what string, err error) ([]GoalSpec, error) {
+		if !llmpolicy.StopsOnRefusal(ctx, err) {
+			return nil, fmt.Errorf("%s failed: %w", what, err)
 		}
-		return fmt.Errorf("%s failed: %w", what, err)
+		out, readErr := readNewGoals(ts, beforeIDs)
+		if readErr != nil {
+			return nil, errors.Join(&goalRefusal{cause: err}, fmt.Errorf("read persisted goals: %w", readErr))
+		}
+		if len(out) == 0 {
+			return nil, &goalRefusal{cause: err}
+		}
+		log.Printf("[goals] task %d: the provider refused goal decomposition after it stored %d goals; keeping them", taskID, len(out))
+		return out, nil
 	}
 
 	finalText, _, runErr := captureRunSession(ctx, session, userMsg, captureEmit)
@@ -232,7 +242,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		return nil, ctx.Err()
 	}
 	if runErr != nil {
-		return nil, runFailed("goal decomposition", runErr)
+		return runFailed("goal decomposition", runErr)
 	}
 	out, err := readNewGoals(ts, beforeIDs)
 	if err != nil {
@@ -254,7 +264,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		return nil, ctx.Err()
 	}
 	if runErr != nil {
-		return nil, runFailed("goal decomposition retry", runErr)
+		return runFailed("goal decomposition retry", runErr)
 	}
 	out, err = readNewGoals(ts, beforeIDs)
 	if err != nil {

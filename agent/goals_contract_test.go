@@ -343,6 +343,40 @@ func TestDecomposeGoalsRefusalOnStrictRetry(t *testing.T) {
 	}
 }
 
+// Goals that set_goals stored before a refusal are kept, whether the refusal
+// comes as a stop reason or as an error, and nothing is sent again.
+func TestDecomposeGoalsKeepsGoalsStoredBeforeRefusal(t *testing.T) {
+	rejection := errors.New(`openai: status 400: {"error":{"code":"content_policy_violation"}}`)
+	outage := errors.New("openai: status 400: bad request")
+	stored := toolCallTurn("t1", "set_goals", `{"goals":[{"text":"Map the login flow"}]}`)
+	for _, tc := range []struct {
+		name  string
+		turns [][]llm.StreamEvent
+		err   error
+		want  error
+		calls int
+	}{
+		{"stop reason", [][]llm.StreamEvent{stored, refusalTurn("refusal")}, nil, nil, 2},
+		{"error", [][]llm.StreamEvent{stored}, rejection, nil, 2},
+		{"error on the strict retry", [][]llm.StreamEvent{plainTextTurn("Sure."), stored}, rejection, nil, 3},
+		{"other error", [][]llm.StreamEvent{stored}, outage, outage, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &scriptedDecomposerProvider{turns: tc.turns, err: tc.err}
+			got, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of app.example.com", "", nil, guardTaskStore(t), 0, nil)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && (len(got) != 1 || got[0].Text != "Map the login flow") {
+				t.Fatalf("goals = %+v, want the stored one", got)
+			}
+			if prov.calls() != tc.calls {
+				t.Errorf("%d LLM calls, want %d", prov.calls(), tc.calls)
+			}
+		})
+	}
+}
+
 func TestDecomposeGoalsEmptyReplyNamesStopReason(t *testing.T) {
 	ts := guardTaskStore(t)
 	prov := &scriptedDecomposerProvider{
