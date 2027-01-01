@@ -11,9 +11,9 @@ obtain it on Debian), and installs a named tool on demand, choosing the right
 method from the manifest:
 
     apt          the tool is already packaged for Debian/Kali/Parrot -> apt-get
-    pip          a PyPI package                                      -> pip
-    git-pip      a Python project on git                             -> clone + pip install .
-    git-py2      a Python-2 project (EOL)                            -> clone, flagged risky
+    pip          a PyPI package                                      -> private venv + pip
+    git-pip      a Python project on git                             -> clone + private venv + pip install .
+    git-py2      a Python-2 project (EOL)                            -> clone + private venv, flagged risky
     go-install   a Go program                                        -> go install
     git-bundle   a Ruby project with a Gemfile/gemspec               -> clone + bundle/gem
     gem          a RubyGem                                           -> gem install
@@ -60,6 +60,7 @@ BIN_DIR = Path(os.environ.get("SPECTRANOX_TOOLS_BIN", "/usr/local/bin"))
 PACK_NAME = "blackarch"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,80}$")
+_COMMAND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 _ARCH_ONLY = "excluded_arch_only"
 
 
@@ -241,6 +242,61 @@ def _git_clone(url: str, dst: Path, timeout: int = 300) -> tuple[int, str]:
     return rc, o
 
 
+def _venv_bin_entries(venv: Path) -> set[str]:
+    """Names of the programs in a venv's bin folder (empty set if none)."""
+    bin_dir = venv / "bin"
+    try:
+        return {p.name for p in bin_dir.iterdir()}
+    except OSError:
+        return set()
+
+
+def _shim(command: str, target: Path) -> str | None:
+    """Write a tiny start program for one command into TOOLS_ROOT/bin (on the PATH) that runs the
+    program inside the tool's private folder. Mirrors spectranox_arsenal so both share one bin dir.
+    Returns the command name, or None if the name is refused."""
+    if not _COMMAND_RE.fullmatch(command):
+        _detail("bad_command", f"command name refused: {command!r}")
+        return None
+    bin_dir = TOOLS_ROOT / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    path = bin_dir / command
+    path.write_text("#!/bin/sh\n# Made by spectranox-blackarch. Starts a fetched tool.\n"
+                    f'exec "{target}" "$@"\n', encoding="utf-8")
+    path.chmod(0o755)
+    # Also put it on the plain PATH, but never shadow a program that is already there, and not when
+    # a test points TOOLS_ROOT elsewhere (SPECTRANOX_TOOLS_ROOT set) -> no writes under /usr/local.
+    if os.environ.get("SPECTRANOX_TOOLS_ROOT") is None and shutil.which(command) in (None, str(path)):
+        public = Path("/usr/local/bin") / command
+        try:
+            if not public.exists():
+                public.symlink_to(path)
+        except OSError:
+            pass
+    return command
+
+
+def _venv_python_install(dst: Path, targets: list[str], env: dict,
+                         timeout: int = 1800) -> tuple[int, str, list[str]]:
+    """Install Python packages into a PRIVATE venv under the tool folder — never into the system
+    Python, so no --break-system-packages and no clash with the OS's own Python. Each console
+    program the install creates gets a starter on the PATH. Returns (code, output, [command names])."""
+    venv = dst / "venv"
+    rc, out = _run([sys.executable, "-m", "venv", str(venv)], env=env, timeout=300)
+    if rc != 0:
+        return rc, out, []
+    vpip = venv / "bin" / "pip"
+    before = _venv_bin_entries(venv)
+    rc, out = _run([str(vpip), "install", "--no-input", *targets], env=env, timeout=timeout)
+    shims: list[str] = []
+    for script in sorted(_venv_bin_entries(venv) - before):   # only the programs THIS install added
+        made = _shim(script, venv / "bin" / script)
+        if made:
+            shims.append(made)
+    shutil.rmtree(dst / ".home", ignore_errors=True)          # drop the private pip cache
+    return rc, out, shims
+
+
 def install(name: str, dry_run: bool = False) -> dict[str, Any]:
     """Install one BlackArch tool on Debian via its manifest recipe."""
     if not _NAME_RE.fullmatch(name or ""):
@@ -266,12 +322,16 @@ def install(name: str, dry_run: bool = False) -> dict[str, Any]:
         rc, out = _apt([pkg])
         return {"ok": rc == 0, "tool": name, "method": method, "apt": pkg, "output": out}
 
-    # everything below needs the toolchain + network and lands under TOOLS_ROOT
+    # everything below needs the toolchain + network and lands under TOOLS_ROOT/<name>
     apt_deps = rec.get("apt_deps", [])
     pip_deps = rec.get("pip_deps", [])
     dst = TOOLS_ROOT / name
-    env = dict(os.environ, PIP_BREAK_SYSTEM_PACKAGES="1",
-               GOBIN=str(BIN_DIR), GOFLAGS="-mod=mod")
+    src = dst / "src"
+    # env for native builds (Go/Ruby/Node/C). No system-Python override: every Python package goes
+    # into a private venv below, so --break-system-packages is never needed and never set.
+    env = dict(os.environ, GOBIN=str(BIN_DIR), GOFLAGS="-mod=mod", GIT_TERMINAL_PROMPT="0")
+    venv_env = dict(os.environ, PIP_DISABLE_PIP_VERSION_CHECK="1", PIP_NO_INPUT="1",
+                    GIT_TERMINAL_PROMPT="0", HOME=str(dst / ".home"))
 
     if apt_deps:
         steps.append("apt-get install " + " ".join(apt_deps))
@@ -316,50 +376,66 @@ def install(name: str, dry_run: bool = False) -> dict[str, Any]:
             target = "git+" + url
         else:
             target = name
-        rc, out = _run([sys.executable, "-m", "pip", "install", "--break-system-packages", target],
-                       env=env)
-        return {"ok": rc == 0, "tool": name, "method": method, "output": out, "steps": steps}
+        if dst.exists():
+            shutil.rmtree(dst, ignore_errors=True)
+        dst.mkdir(parents=True, exist_ok=True)
+        rc, out, shims = _venv_python_install(dst, [target, *pip_deps], venv_env)
+        return {"ok": rc == 0, "tool": name, "method": method, "path": str(dst),
+                "commands": shims, "output": out, "steps": steps}
     if method == "gem":
         rc, out = _run(["gem", "install", "--no-document", name], env=env)
         return {"ok": rc == 0, "tool": name, "method": method, "output": out, "steps": steps}
 
-    rc, out = _git_clone(url, dst)
+    # clone-based methods: the source lands in <name>/src, a private venv (if needed) in <name>/venv
+    if dst.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+    dst.mkdir(parents=True, exist_ok=True)
+    rc, out = _git_clone(url, src)
     if rc != 0:
         return {"ok": False, "tool": name, "method": method,
                 "error": "The tool could not be downloaded. Check the internet connection; its output says why.",
                 "output": out, "steps": steps}
 
-    if pip_deps:
-        _run([sys.executable, "-m", "pip", "install", "--break-system-packages", *pip_deps], env=env)
-
     if method in ("git-pip", "git-py2"):
-        if (dst / "setup.py").exists() or (dst / "pyproject.toml").exists():
-            rc, out = _run([sys.executable, "-m", "pip", "install", "--break-system-packages", str(dst)], env=env)
+        # Build the checkout into a private venv — never the system Python.
+        if (src / "setup.py").exists() or (src / "pyproject.toml").exists():
+            targets = [str(src)]
         else:
-            reqs = next(iter(dst.glob("requirements*.txt")), None)
-            if reqs:
-                _run([sys.executable, "-m", "pip", "install", "--break-system-packages", "-r", str(reqs)], env=env)
-            rc, out = 0, "cloned (standalone script repo)"
-    elif method == "go-install":
+            reqs = next(iter(src.glob("requirements*.txt")), None)
+            targets = ["-r", str(reqs)] if reqs else []
+        targets += list(pip_deps)
+        if targets:
+            rc, out, shims = _venv_python_install(dst, targets, venv_env)
+        else:                                             # a bare script repo: nothing to build
+            rc, out, shims = 0, "cloned (standalone script repo)", []
+        return {"ok": rc == 0, "tool": name, "method": method, "path": str(src),
+                "commands": shims, "output": out, "steps": steps}
+
+    # Go / Ruby-bundle / Node / C. Any Python helper deps still go into a private venv, not system.
+    shims: list[str] = []
+    if pip_deps:
+        _, _, shims = _venv_python_install(dst, list(pip_deps), venv_env)
+
+    if method == "go-install":
         rc, out = _run(["go", "install", url.split("//")[-1] + "@latest"], env=env)
         if rc != 0:
-            rc, out = _run(["bash", "-c", "go build ./..."], cwd=str(dst), env=env)
+            rc, out = _run(["bash", "-c", "go build ./..."], cwd=str(src), env=env)
     elif method == "git-bundle":
-        if (dst / "Gemfile").exists():
+        if (src / "Gemfile").exists():
             _run(["gem", "install", "bundler", "--no-document"], env=env)
-            rc, out = _run(["bundle", "install"], cwd=str(dst), env=env)
+            rc, out = _run(["bundle", "install"], cwd=str(src), env=env)
         else:
-            gs = next(iter(dst.glob("*.gemspec")), None)
-            rc, out = _run(["gem", "build", gs.name], cwd=str(dst), env=env) if gs else (0, "cloned")
+            gs = next(iter(src.glob("*.gemspec")), None)
+            rc, out = _run(["gem", "build", gs.name], cwd=str(src), env=env) if gs else (0, "cloned")
     elif method == "npm-git":
-        rc, out = _run(["npm", "install", "--no-audit", "--no-fund"], cwd=str(dst), env=env)
+        rc, out = _run(["npm", "install", "--no-audit", "--no-fund"], cwd=str(src), env=env)
     elif method == "git-make":
-        rc, out = _run(["bash", "-c", "make || make all || (./configure && make)"], cwd=str(dst), env=env)
+        rc, out = _run(["bash", "-c", "make || make all || (./configure && make)"], cwd=str(src), env=env)
     else:
         rc, out = 0, "cloned"
 
-    return {"ok": rc == 0, "tool": name, "method": method, "path": str(dst),
-            "output": out, "steps": steps}
+    return {"ok": rc == 0, "tool": name, "method": method, "path": str(src),
+            "commands": shims, "output": out, "steps": steps}
 
 
 # ---------------------------------------------------------------------------
