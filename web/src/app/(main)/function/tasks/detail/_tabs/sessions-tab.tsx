@@ -80,7 +80,6 @@ import {
   emptyState,
   initSessionsTabState,
   mergeBySeq,
-  oldestIntentId,
   type SessionStore,
   sessionsTabReducer,
 } from "../_state/sessions-tab.reducer";
@@ -1094,43 +1093,44 @@ export function SessionsTab({
   }, [taskId]);
 
   // With a status chip selected, the server filters, so matches on unloaded pages show too.
+  // Workers move in and out of a status at any age, so each refresh walks every shown page
+  // from the newest match instead of patching pages together.
   const filterState = intentFilter?.state;
+  const filterPages = intentFilter?.pages ?? 0;
   React.useEffect(() => {
     if (!filterState) return;
     let active = true;
-    const load = () =>
-      api
-        .intentsPage(taskId, 0, 300, { states: [filterState] })
-        .then((r) => {
-          if (active) dispatch({ type: "filteredIntentsLoaded", state: filterState, before: 0, ...r });
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
+    let loading = false;
+    const load = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const items: TaskNode[] = [];
+        let hasMore = true;
+        for (let page = 0; page < filterPages && hasMore; page++) {
+          const before = items.length > 0 ? Number(items[items.length - 1].id) : 0;
+          const r = await api.intentsPage(taskId, before, 300, { states: [filterState] });
+          if (!active) return;
+          items.push(...r.items);
+          hasMore = r.hasMore && r.items.length > 0;
+        }
+        dispatch({ type: "filteredIntentsLoaded", state: filterState, pages: filterPages, items, hasMore });
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      } finally {
+        loading = false;
+      }
+    };
     void load();
     const stopPolling = setVisibleInterval(load, 5000);
     return () => {
       active = false;
       stopPolling();
     };
-  }, [taskId, filterState]);
+  }, [taskId, filterState, filterPages]);
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;
-    if (intentFilter) {
-      const { state: filtered, items } = intentFilter;
-      const before = oldestIntentId(items ?? []);
-      if (!Number.isFinite(before)) return;
-      dispatch({ type: "workersChanged", patch: { loadingOlder: true } });
-      api
-        .intentsPage(taskId, before, 300, { states: [filtered] })
-        .then((r) => dispatch({ type: "filteredIntentsLoaded", state: filtered, before, ...r }))
-        .catch(() => {
-          // A later manual retry can fetch this page again.
-        })
-        .finally(() => dispatch({ type: "workersChanged", patch: { loadingOlder: false } }));
-      return;
-    }
     const all = [...intents, ...olderIntents];
     const minId = all.reduce((m, n) => Math.min(m, Number(n.id)), Infinity);
     if (!Number.isFinite(minId)) return;
@@ -1144,7 +1144,7 @@ export function SessionsTab({
         // A later manual retry can fetch this page again.
       })
       .finally(() => dispatch({ type: "workersChanged", patch: { loadingOlder: false } }));
-  }, [taskId, intents, olderIntents, loadingOlderIntents, intentFilter]);
+  }, [taskId, intents, olderIntents, loadingOlderIntents]);
 
   // Combined, de-duplicated worker list (newest first page + older loaded pages + the
   // rows of the selected status filter).
@@ -1326,11 +1326,12 @@ export function SessionsTab({
     (st) => [st, intentStateCounts?.[intentStateFor(st)] ?? 0] as const,
   ).filter(([st, n]) => n > 0 || st === workerStatusFilter);
   const workerTotal = Object.values(intentStateCounts ?? {}).reduce((sum, n) => sum + n, 0);
-  // Until the filtered page arrives, narrow what is already loaded. A deep-linked
-  // placeholder has no known status (see Session.synthetic), so it never matches.
-  const filteredIds = intentFilter?.items && new Set(intentFilter.items.map((n) => n.id));
-  const matchesWorkerFilter = (s: Session) =>
-    !s.synthetic && s.status === workerStatusFilter && (!filteredIds || filteredIds.has(s.id));
+  // Until the filtered list arrives, narrow what is already loaded. Only real rows can
+  // match: the status of a deep-linked or approval-located placeholder is not known.
+  const filterLoaded = !!intentFilter?.items;
+  const filterRowIds = new Set((intentFilter?.items ?? allIntents).map((n) => n.id));
+  const matchesWorkerFilter = (s: Session) => s.status === workerStatusFilter && filterRowIds.has(s.id);
+  const loadingEarlier = intentFilter ? filterLoaded && intentFilter.loadedPages < filterPages : loadingOlderIntents;
 
   const resolvedActive = sessions.find((s) => s.id === activeId);
   // An explicitly selected main segment the boot has not resolved (a deep link to a
@@ -1822,17 +1823,17 @@ export function SessionsTab({
                         />
                       );
                     })}
-                    {role === "worker" && filteredIds && !visibleItems.length && (
+                    {role === "worker" && filterLoaded && !visibleItems.length && (
                       <div className="px-2 py-1 text-xs text-muted-foreground">{t("No workers with this status.")}</div>
                     )}
                     {role === "worker" && intentsHasMore && (
                       <button
                         type="button"
-                        onClick={loadOlderIntents}
-                        disabled={loadingOlderIntents}
+                        onClick={intentFilter ? () => dispatch({ type: "intentFilterExtended" }) : loadOlderIntents}
+                        disabled={loadingEarlier}
                         className="mt-0.5 flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent/50"
                       >
-                        {loadingOlderIntents ? (
+                        {loadingEarlier ? (
                           <Loader2Icon className="size-3.5 animate-spin" />
                         ) : (
                           <RotateCwIcon className="size-3.5" />

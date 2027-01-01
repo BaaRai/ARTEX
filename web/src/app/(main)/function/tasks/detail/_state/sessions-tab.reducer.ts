@@ -86,6 +86,10 @@ export type IntentFilter = {
   /** null until the first page arrives. */
   items: TaskNode[] | null;
   hasMore: boolean;
+  /** How many pages to show; every refresh reloads all of them. */
+  pages: number;
+  /** How many pages items covers; below pages while "load earlier" is running. */
+  loadedPages: number;
 };
 
 /** Worker sessions derived from exploration intents (first page polled, older pages on demand). */
@@ -205,8 +209,9 @@ export type SessionsTabAction =
       stateCounts?: Record<string, number>;
     }
   | { type: "intentFilterChanged"; state: string | null }
-  // before = 0 is the polled newest page, otherwise the cursor the older page was asked for.
-  | { type: "filteredIntentsLoaded"; state: string; before: number; items: TaskNode[]; hasMore: boolean }
+  | { type: "intentFilterExtended" }
+  // items is the whole list from the newest match through the given number of pages.
+  | { type: "filteredIntentsLoaded"; state: string; pages: number; items: TaskNode[]; hasMore: boolean }
   | { type: "workersChanged"; patch: Partial<WorkersState> }
   | { type: "olderIntentsLoaded"; items: TaskNode[]; hasMore: boolean; knownIntents: TaskNode[] }
   | { type: "intentStatePatched"; intentId: string; state?: string }
@@ -304,31 +309,6 @@ function patchIntentRows(rows: TaskNode[], intentId: string, state?: string): Ta
   return state
     ? rows.map((row) => (row.id === intentId ? { ...row, state } : row))
     : rows.filter((row) => row.id !== intentId);
-}
-
-export function oldestIntentId(rows: TaskNode[]): number {
-  return rows.reduce((oldest, row) => Math.min(oldest, Number(row.id)), Number.POSITIVE_INFINITY);
-}
-
-function mergeFilteredPage(
-  filter: IntentFilter,
-  page: { before: number; items: TaskNode[]; hasMore: boolean },
-): IntentFilter {
-  const prev = filter.items ?? [];
-  if (page.before > 0) {
-    // The list was reloaded while this page was in flight: appending would leave a gap.
-    if (oldestIntentId(prev) !== page.before) return filter;
-    return { ...filter, items: [...prev, ...page.items], hasMore: page.hasMore };
-  }
-  // The newest page replaces its own range, so rows that left the state drop out;
-  // rows older than it came from "load earlier" and stay.
-  const oldest = oldestIntentId(page.items);
-  const older = page.hasMore ? prev.filter((row) => Number(row.id) < oldest) : [];
-  return {
-    ...filter,
-    items: [...page.items, ...older],
-    hasMore: older.length > 0 ? filter.hasMore : page.hasMore,
-  };
 }
 
 function withRequest(state: SessionsTabState, action: RequestAction<SessionsRequest>): SessionsTabState {
@@ -538,15 +518,23 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       const selected = filter?.items?.find((row) => row.id === state.nav.selectedSessionId);
       return setSlice(state, "workers", {
         ...state.workers,
-        filter: action.state ? { state: action.state, items: null, hasMore: false } : null,
+        filter: action.state ? { state: action.state, items: null, hasMore: false, pages: 1, loadedPages: 0 } : null,
         pinnedIntent: selected ?? pinnedIntent,
       });
+    }
+    case "intentFilterExtended": {
+      const { filter } = state.workers;
+      if (!filter?.hasMore || filter.loadedPages < filter.pages) return state;
+      return setSlice(state, "workers", { ...state.workers, filter: { ...filter, pages: filter.pages + 1 } });
     }
     case "filteredIntentsLoaded": {
       const { filter } = state.workers;
       // A late response for a filter that is no longer selected.
       if (filter?.state !== action.state) return state;
-      return setSlice(state, "workers", { ...state.workers, filter: mergeFilteredPage(filter, action) });
+      return setSlice(state, "workers", {
+        ...state.workers,
+        filter: { ...filter, items: action.items, hasMore: action.hasMore, loadedPages: action.pages },
+      });
     }
     case "workersChanged":
       return setSlice(state, "workers", mergePatch(state.workers, action.patch));

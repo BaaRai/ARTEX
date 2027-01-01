@@ -323,36 +323,40 @@ test("unchanged chat-running and SSE flags return the same state", () => {
 });
 
 const row = (id, state = "done") => ({ id: String(id), state });
-const filterIds = (s) => s.workers.filter.items.map((n) => n.id);
-
-test("filtered pages refresh their own range and keep older loaded rows", () => {
-  const page = (before, items, hasMore) => ({ type: "filteredIntentsLoaded", state: "done", before, items, hasMore });
-  const loaded = reduce([
-    { type: "intentFilterChanged", state: "done" },
-    page(0, [row(9), row(8)], true),
-    page(8, [row(5), row(4)], false),
-  ]);
-  assert.deepEqual(filterIds(loaded), ["9", "8", "5", "4"]);
-  assert.equal(loaded.workers.filter.hasMore, false);
-  // 9 left the state and 10 entered it: the refreshed range replaces, older rows stay.
-  const polled = sessionsTabReducer(loaded, page(0, [row(10), row(8)], true));
-  assert.deepEqual(filterIds(polled), ["10", "8", "5", "4"]);
-  assert.equal(polled.workers.filter.hasMore, false);
-  // An older page asked for with a cursor the list no longer ends at is dropped.
-  assert.deepEqual(filterIds(sessionsTabReducer(polled, page(8, [row(7)], true))), ["10", "8", "5", "4"]);
-  // A late response for another filter is dropped.
-  const other = sessionsTabReducer(polled, { type: "intentFilterChanged", state: "open" });
-  assert.equal(sessionsTabReducer(other, page(0, [row(1)], false)).workers.filter.items, null);
-});
 
 test("leaving a filter keeps the selected worker it loaded", () => {
   const s = reduce([
     { type: "intentFilterChanged", state: "done" },
-    { type: "filteredIntentsLoaded", state: "done", before: 0, items: [row(3)], hasMore: false },
+    { type: "filteredIntentsLoaded", state: "done", pages: 1, items: [row(3)], hasMore: false },
     { type: "sessionSelected", id: "3" },
     { type: "intentFilterChanged", state: null },
   ]);
   assert.equal(s.workers.filter, null);
   assert.equal(s.workers.pinnedIntent.id, "3");
   assert.equal(sessionsTabReducer(s, { type: "intentsReset" }).workers.pinnedIntent, null);
+});
+
+test("a filter refresh replaces the list and extends one page at a time", () => {
+  const load = (pages, ids, hasMore) => ({
+    type: "filteredIntentsLoaded",
+    state: "done",
+    pages,
+    items: ids.map((id) => row(id)),
+    hasMore,
+  });
+  const extend = { type: "intentFilterExtended" };
+  const ids = (s) => s.workers.filter.items.map((n) => n.id);
+  const first = reduce([{ type: "intentFilterChanged", state: "done" }, load(1, [9, 8], true)]);
+  const extending = reduce([extend, extend], first);
+  assert.equal(extending.workers.filter.pages, 2); // the second click waits for the first
+  const loaded = sessionsTabReducer(extending, load(2, [9, 8, 5], false));
+  assert.deepEqual(ids(loaded), ["9", "8", "5"]);
+  assert.equal(sessionsTabReducer(loaded, extend).workers.filter.pages, 2); // nothing earlier
+  // Rows that left the state go, older rows that entered it appear, and more can be loaded again.
+  const refreshed = sessionsTabReducer(loaded, load(2, [10, 8, 7], true));
+  assert.deepEqual(ids(refreshed), ["10", "8", "7"]);
+  assert.equal(refreshed.workers.filter.hasMore, true);
+  // A late response for another filter is dropped.
+  const other = sessionsTabReducer(refreshed, { type: "intentFilterChanged", state: "open" });
+  assert.equal(sessionsTabReducer(other, load(1, [1], false)).workers.filter.items, null);
 });
