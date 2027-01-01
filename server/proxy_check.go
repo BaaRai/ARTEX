@@ -127,6 +127,10 @@ func (c *capConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// probeProxyFn runs the proxy probe. A test replaces it to drive the failover
+// loop without real listeners; production always uses probeProxy.
+var probeProxyFn = probeProxy
+
 // probeProxy checks proxy, through echo when it is set. ctx bounds it.
 func probeProxy(ctx context.Context, proxy, echo *url.URL) proxyCheckResult {
 	start := time.Now()

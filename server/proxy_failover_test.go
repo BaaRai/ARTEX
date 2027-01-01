@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/url"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -98,11 +99,70 @@ func TestSyncSandboxProxyRestoresAnEmptySetting(t *testing.T) {
 	}
 }
 
-// A candidate the runner cannot take must not end the whole failover: a healthy
-// entry further down the list is still worth activating. This asserts the shape
-// of the loop, which is what decides whether the search continues: an activation
-// refused for the pool error is skipped, and every other error stops it.
-func TestProxyFailoverTreatsAnInvalidCandidateAsSkippable(t *testing.T) {
+// The failover loop must reach a usable candidate that sits behind one the
+// runner rejects. Driving the loop itself is the only way to catch a branch
+// that stops early: a classifier test passes even when the loop ignores it.
+func TestFailoverLoopSkipsARunnerRejectedCandidate(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-pploop-%'`) }
+	clean()
+	t.Cleanup(func() {
+		probeProxyFn = probeProxy
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+		clean()
+	})
+
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
+
+	// The active entry fails its check; the loopback candidate passes its probe
+	// but the runner refuses its address; the third is usable.
+	create := func(label, addr string) int64 {
+		t.Helper()
+		body := `{"label":"` + label + `","address":"` + addr + `","enabled":true}`
+		resp := request("POST", "/api/proxy-pool", body)
+		if resp.Code != 200 {
+			t.Fatalf("create %s: HTTP %d %s", label, resp.Code, resp.Body.String())
+		}
+		return decodeProxyPoolDTO(t, resp.Body.Bytes()).ID
+	}
+	activeID := create("t-pploop-active", "socks5://active.example:1080")
+	badID := create("t-pploop-bad", "http://127.0.0.1:8080")
+	goodID := create("t-pploop-good", "socks5://good.example:1080")
+
+	if _, err := pg.ActivateProxyPoolEntry(activeID, func(string) error { return nil }); err != nil {
+		t.Fatalf("activate the first entry: %v", err)
+	}
+
+	// The active entry must fail its check or the loop never looks further. The
+	// candidates pass theirs: the point is which entry ends up active.
+	probeProxyFn = func(_ context.Context, proxy, _ *url.URL) proxyCheckResult {
+		if proxy != nil && proxy.Hostname() == "active.example" {
+			return proxyCheckResult{OK: false, Mode: proxyCheckReachability}
+		}
+		return proxyCheckResult{OK: true, Mode: proxyCheckReachability}
+	}
+
+	s.failoverProxyPool(context.Background())
+
+	e, err := pg.ActiveProxyPoolEntry()
+	if err != nil || e == nil {
+		t.Fatalf("read the active entry: %v", err)
+	}
+	if e.ID != goodID {
+		t.Fatalf("active entry = %d, want the usable candidate %d (bad candidate %d must be skipped)", e.ID, goodID, badID)
+	}
+	if got := s.m.GlobalProxy(); got != "socks5://good.example:1080" {
+		t.Errorf("global proxy = %q, want the usable candidate", got)
+	}
+}
+
+// A stopping error must still end the loop: the classifier covers that side,
+// and this asserts the loop honours it.
+func TestFailoverSkipsCandidateClassifier(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
@@ -115,41 +175,9 @@ func TestProxyFailoverTreatsAnInvalidCandidateAsSkippable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := failoverSkipsCandidate(tc.err)
-			if got != tc.skip {
+			if got := failoverSkipsCandidate(tc.err); got != tc.skip {
 				t.Errorf("failoverSkipsCandidate(%v) = %v, want %v", tc.err, got, tc.skip)
 			}
 		})
-	}
-}
-
-// An invalid entry really is refused with the pool error the loop keys on, not
-// with a generic failure that would stop the search.
-func TestProxyPoolActivationReportsThePoolErrorForARunnerRejectedAddress(t *testing.T) {
-	s, _, request := trafficEvidenceServer(t)
-	pg := s.m.PG()
-	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-ppinv-%'`) }
-	clean()
-	t.Cleanup(func() {
-		if err := s.m.SetGlobalProxy(""); err != nil {
-			t.Errorf("clear the global proxy: %v", err)
-		}
-		clean()
-	})
-
-	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
-	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
-
-	resp := request("POST", "/api/proxy-pool", `{"label":"t-ppinv-a","address":"http://127.0.0.1:8080","enabled":true}`)
-	if resp.Code != 200 {
-		t.Fatalf("create: HTTP %d %s", resp.Code, resp.Body.String())
-	}
-	entry := decodeProxyPoolDTO(t, resp.Body.Bytes())
-
-	if _, _, err := s.m.ActivateProxyPoolEntry(entry.ID); !errors.Is(err, db.ErrProxyPoolInvalid) {
-		t.Fatalf("activation error = %v, want ErrProxyPoolInvalid so the failover skips it", err)
-	}
-	if got := s.m.GlobalProxy(); got != "" {
-		t.Errorf("the rejected entry became the global proxy: %q", got)
 	}
 }

@@ -110,15 +110,15 @@ func (s *Server) failoverProxyPool(ctx context.Context) {
 			}
 			continue
 		}
-		if errors.Is(err, db.ErrProxyPoolInvalid) {
-			// The candidate passed its probe but the runner would refuse its
-			// address, so activating it would leave every task on the previous
-			// route. Skip it and keep looking: a healthy candidate further down
-			// the list is still worth activating.
-			log.Printf("[proxy-pool] failover skipped entry %d: the runner cannot take its address", checked.ID)
-			continue
-		}
 		if err != nil {
+			if failoverSkipsCandidate(err) {
+				// The candidate passed its probe but cannot be activated: the
+				// runner refuses its address, or the pool moved again. Skip it
+				// and keep looking, so a usable entry further down is still
+				// reached instead of leaving the pool on the dead one.
+				log.Printf("[proxy-pool] failover skipped entry %d: %v", checked.ID, err)
+				continue
+			}
 			log.Printf("[proxy-pool] failover could not activate entry %d", checked.ID)
 			return
 		}
@@ -227,7 +227,7 @@ func (s *Server) checkPoolEntry(ctx context.Context, e db.ProxyPoolEntry) (db.Pr
 		pace = proxyCheckPaceURL(e.ID)
 	}
 	res, err := egress.Do(egress.Current(), checkCtx, pace, func() (proxyCheckResult, error) {
-		return probeProxy(checkCtx, proxy, echo), nil
+		return probeProxyFn(checkCtx, proxy, echo), nil
 	})
 	if err != nil {
 		// The governor returned before calling the probe: a shared slot was
