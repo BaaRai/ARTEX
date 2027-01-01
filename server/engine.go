@@ -2514,6 +2514,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var wrote agent.WriteCounts
 	var err error
 	runAttempt := func() {
+		// If a previous attempt already recorded a result row for this intent
+		// (e.g., after reopen, restart, pause/resume, or a model_error retry),
+		// write a round boundary before invoking the worker so get_worker_output
+		// immediately treats the prior result as stale even when the same worker
+		// name re-claims the intent before its first model activity.
+		if prevRes, _, perr := t.Store.LatestWorkerOutput(iid); perr == nil && prevRes != nil {
+			emit(db.Activity{
+				NodeID:  &iid,
+				Worker:  name,
+				Kind:    "round",
+				Summary: fmt.Sprintf("Resumed execution (%s)", name),
+			})
+		}
 		e.BeginLLMCall(t.ID)
 		lastResultActivityID.Store(0)
 		var attemptWrote agent.WriteCounts
