@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -21,6 +22,15 @@ type fakeDockerConflict struct {
 	inspected   []string
 	holder      *holderSpec
 	createAfter int // first createAfter creates return 409
+	// holderAfterRemove, when set, becomes the holder after the first
+	// DELETE: a fresh Created container left holding the name by a create
+	// that still answered 409 (#2766).
+	holderAfterRemove *holderSpec
+	// lingerInspects: after the holder is deleted, this many inspects
+	// still return it before the name reads as free (remove/create
+	// ordering lag, #2766).
+	lingerInspects int
+	removed        bool
 	// swapOnInspect: when set, the fake resolves this name->ID mapping for
 	// DELETE requests instead of the holder's ID, simulating a foreign
 	// container taking the name between the inspect and the remove.
@@ -49,6 +59,14 @@ func (f *fakeDockerConflict) handler() http.Handler {
 		case r.Method == http.MethodGet && len(r.URL.Path) > len("/containers/") && r.URL.Path[len(r.URL.Path)-5:] == "/json":
 			name := r.URL.Path[len("/containers/") : len(r.URL.Path)-5]
 			f.inspected = append(f.inspected, name)
+			if f.removed {
+				if f.lingerInspects > 0 {
+					f.lingerInspects--
+				} else {
+					f.holder = nil
+					f.removed = false
+				}
+			}
 			if f.holder == nil {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -64,6 +82,15 @@ func (f *fakeDockerConflict) handler() http.Handler {
 		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/containers/"):
 			name := r.URL.Path[len("/containers/"):]
 			f.removes = append(f.removes, name)
+			switch {
+			case f.holderAfterRemove != nil:
+				f.holder = f.holderAfterRemove
+				f.holderAfterRemove = nil
+			case f.holder != nil && name == f.holder.id && f.lingerInspects > 0:
+				f.removed = true
+			case f.holder != nil && name == f.holder.id:
+				f.holder = nil
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
@@ -275,5 +302,78 @@ func TestCreateConflictRefusesOtherTasksHolder(t *testing.T) {
 	}
 	if len(fake.removes) != 0 {
 		t.Fatalf("another task's holder must never be removed, got removes %v", fake.removes)
+	}
+}
+
+// TestCreateConflictSecond409ReclaimsAgain (#2766): the retry after a
+// successful reclaim can still answer 409, with a fresh Created container
+// left holding the name. One reclaim cycle wedged the task permanently:
+// every resume repeated the same one-shot path and re-collided. A second
+// cycle must re-prove ownership and remove the new holder by ID.
+func TestCreateConflictSecond409ReclaimsAgain(t *testing.T) {
+	ours := labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner}
+	fake := &fakeDockerConflict{
+		createAfter:       2,
+		holder:            &holderSpec{id: "stale-egress", labels: ours},
+		holderAfterRemove: &holderSpec{id: "created-egress", labels: ours},
+	}
+	b := newConflictBackend(t, fake)
+	id, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1"))
+	if err != nil {
+		t.Fatalf("createContainer = %v, want second reclaim cycle to recover", err)
+	}
+	if id == "" || id == "stale-egress" || id == "created-egress" {
+		t.Fatalf("createContainer returned holder ID %q", id)
+	}
+	if len(fake.removes) != 2 || fake.removes[0] != "stale-egress" || fake.removes[1] != "created-egress" {
+		t.Fatalf("want both holders removed by ID in order, got %v", fake.removes)
+	}
+	if fake.creates != 3 {
+		t.Fatalf("want 3 creates (initial plus two reclaim retries), got %d", fake.creates)
+	}
+}
+
+// TestCreateConflictWaitsForNameToFree (#2766): removeContainer can report
+// success while the name still resolves to the removed holder. The retry
+// must wait for the name to read as free instead of firing one immediate
+// create into the lag.
+func TestCreateConflictWaitsForNameToFree(t *testing.T) {
+	ours := labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner}
+	fake := &fakeDockerConflict{
+		createAfter:    1,
+		holder:         &holderSpec{id: "lingering-egress", labels: ours},
+		lingerInspects: 3,
+	}
+	b := newConflictBackend(t, fake)
+	if _, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1")); err != nil {
+		t.Fatalf("createContainer = %v, want recovery after the name frees", err)
+	}
+	// One inspect proves ownership; the wait must poll past the three
+	// lingering reads until the name returns 404.
+	if len(fake.inspected) < 5 {
+		t.Fatalf("name was not polled until free, inspects %v", fake.inspected)
+	}
+	if fake.creates != 2 {
+		t.Fatalf("want exactly one retry create after the wait, got %d creates", fake.creates)
+	}
+}
+
+// TestCreateConflictPersistent409GivesUpBounded (#2766): a conflict that
+// never clears must stop after a small fixed number of reclaim cycles and
+// report the 409, not loop against the daemon.
+func TestCreateConflictPersistent409GivesUpBounded(t *testing.T) {
+	ours := labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner}
+	fake := &fakeDockerConflict{
+		createAfter:       100,
+		holder:            &holderSpec{id: "stale-egress", labels: ours},
+		holderAfterRemove: &holderSpec{id: "created-egress", labels: ours},
+	}
+	b := newConflictBackend(t, fake)
+	_, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1"))
+	if err == nil || !strings.Contains(err.Error(), "HTTP 409 after reclaim") {
+		t.Fatalf("createContainer = %v, want bounded HTTP 409 after reclaim", err)
+	}
+	if fake.creates != 4 {
+		t.Fatalf("want 4 creates (initial plus three reclaim cycles), got %d", fake.creates)
 	}
 }

@@ -1274,20 +1274,54 @@ var (
 	errForeignNameHolder = errors.New("container name held by a container not managed by this runner")
 )
 
+// maxCreateReclaimCycles bounds how many times createContainer reclaims a
+// conflicting name and retries the create (#2766). One cycle was not
+// enough: the retry could still answer 409 while the removed holder's
+// name had not freed yet, or with a fresh Created container left holding
+// the name, and the task wedged in auto-pause with resume repeating the
+// same one-shot path. Three cycles absorb that lag while still giving up
+// promptly on a conflict that never clears.
+const maxCreateReclaimCycles = 3
+
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
-	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict {
+	for cycle := 0; ; cycle++ {
+		resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
+		if err != nil {
+			if cycle > 0 {
+				return "", fmt.Errorf("create container %s (retry after 409): %w", name, err)
+			}
+			return "", err
+		}
+		if resp.StatusCode != http.StatusConflict {
+			defer resp.Body.Close()
+			if resp.StatusCode >= 300 {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				if cycle > 0 {
+					return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, resp.StatusCode, strings.TrimSpace(string(raw)))
+				}
+				return "", fmt.Errorf("create container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+			}
+			var out struct {
+				ID string `json:"Id"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+				return "", err
+			}
+			return out.ID, nil
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if cycle >= maxCreateReclaimCycles {
+			return "", fmt.Errorf("create container %s: HTTP 409 after reclaim: %s", name, strings.TrimSpace(string(raw)))
+		}
 		reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
 		if !errors.Is(holdErr, errReclaimName) {
 			return "", fmt.Errorf("create container %s: HTTP 409: %w", name, holdErr)
 		}
 		// Ours (or gone between the create and the inspect): reclaim the
-		// name and retry the create exactly once. A second 409 after a
-		// successful reclaim is reported, not retried further.
+		// name and retry the create. Ownership is re-proved on every
+		// cycle, so a holder that appears between cycles is only removed
+		// when it is provably this runner's for the same task/component.
 		//
 		// reclaimID is the inspected holder's ID: the removal targets that
 		// container by ID, never the name, so a foreign container that
@@ -1299,35 +1333,60 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
 				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
 			}
+			// Removal reporting success does not prove the name is free:
+			// the immediate retry in #2766 still saw the removed holder
+			// owning it. Wait for the name to stop resolving to the
+			// removed ID before creating again. A wait that times out is
+			// not fatal here: the next create either succeeds or answers
+			// 409 and the next cycle reclaims again.
+			_ = b.waitNameFree(ctx, name, reclaimID)
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, ctx.Err())
+			}
 		}
-		retryResp, retryErr := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
-		if retryErr != nil {
-			return "", fmt.Errorf("create container %s (retry after 409): %w", name, retryErr)
+	}
+}
+
+// waitNameFree polls the inspect for name until it no longer resolves to
+// removedID: a 404 means the name is free, and a different holder ID means
+// something else took the name, which the next create and reclaim cycle
+// must judge on its own ownership proof. The wait is bounded; on timeout
+// or an unexpected inspect status it returns an error and the caller
+// proceeds to the retry create regardless.
+func (b *DockerBackend) waitNameFree(ctx context.Context, name, removedID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	path := "/containers/" + url.PathEscape(name) + "/json"
+	for {
+		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return err
 		}
-		defer retryResp.Body.Close()
-		if retryResp.StatusCode >= 300 {
-			raw, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
-			return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, retryResp.StatusCode, strings.TrimSpace(string(raw)))
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil
 		}
-		var out struct {
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return fmt.Errorf("inspect container %s while waiting for the name to free: HTTP %d", name, resp.StatusCode)
+		}
+		var info struct {
 			ID string `json:"Id"`
 		}
-		if err := json.NewDecoder(retryResp.Body).Decode(&out); err != nil {
-			return "", err
+		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&info)
+		resp.Body.Close()
+		if decodeErr != nil {
+			return fmt.Errorf("decode container %s while waiting for the name to free: %w", name, decodeErr)
 		}
-		return out.ID, nil
+		if info.ID != removedID {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("create container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
-	}
-	var out struct {
-		ID string `json:"Id"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	return out.ID, nil
 }
 
 // reclaimNameHolder resolves the holder of a conflicting container name for
