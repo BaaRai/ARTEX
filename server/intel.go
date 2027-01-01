@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -38,6 +39,9 @@ const intelMaxAuditRecords = 50
 // intelFingerprintWarningLimit caps the per-task warning list (fingerprints
 // usually carry one or two).
 const intelFingerprintWarningLimit = 5
+
+// intelMaxStageHistory caps the stage trail the panel receives.
+const intelMaxStageHistory = 40
 
 type intelSourceInfo struct {
 	Source      string `json:"source"`
@@ -85,6 +89,44 @@ type intelDocAttack struct {
 	Entries     int    `json:"entries"`
 }
 
+// intelDeployState mirrors audit_logs/deploy_state.json (SKILL.md §七.1).
+// Available is false when the file is absent — §十.1 treats an unverifiable
+// state as BLOCKED, so the panel must be able to show "no record" distinctly.
+type intelDeployState struct {
+	// Available is false when the file is missing (never on a parse error —
+	// that is a reported problem, not an absent record).
+	Available bool   `json:"available"`
+	RunID     string `json:"run_id,omitempty"`
+	// CurrentStage is one of the eleven stages in scripts/deploy_state.py's
+	// TRANSITIONS table; "" means the record could not be read.
+	CurrentStage        string                    `json:"current_stage"`
+	UpdatedAT           string                    `json:"updated_at,omitempty"`
+	StageStartedAT      string                    `json:"stage_started_at,omitempty"`
+	SourceCommit        string                    `json:"source_commit,omitempty"`
+	ReportSHA256        string                    `json:"report_sha256,omitempty"`
+	TargetImageDigest   string                    `json:"target_image_digest,omitempty"`
+	PreviousImageDigest string                    `json:"previous_image_digest,omitempty"`
+	ApprovalID          string                    `json:"approval_id,omitempty"`
+	RollbackStatus      string                    `json:"rollback_status,omitempty"`
+	Note                string                    `json:"note,omitempty"`
+	Unsettled           bool                      `json:"unsettled"`
+	HealthChecks        map[string]intelHealthRow `json:"health_checks"`
+	StageHistory        []intelStageRecord        `json:"stage_history"`
+	Problems            []string                  `json:"problems"`
+}
+
+type intelHealthRow struct {
+	Status string `json:"status"`
+	At     string `json:"at,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type intelStageRecord struct {
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+	At   string `json:"at,omitempty"`
+}
+
 // intelDeployment is the gate/approval audit trail plus the build identity.
 type intelDeployment struct {
 	Version       string            `json:"version"`
@@ -94,6 +136,8 @@ type intelDeployment struct {
 	GateEvents    []json.RawMessage `json:"gate_events"`
 	Approvals     []json.RawMessage `json:"approvals"`
 	Latest        json.RawMessage   `json:"latest"`
+	DeployState   intelDeployState  `json:"deploy_state"`
+	StateFile     string            `json:"state_file"`
 	EventsFile    string            `json:"events_file"`
 	ApprovalsFile string            `json:"approvals_file"`
 	LatestFile    string            `json:"latest_file"`
@@ -258,12 +302,14 @@ func intelReadTailJSONL(path string, n int) ([]json.RawMessage, string) {
 	return out, path
 }
 
-// intelDeployment gathers the gate/approval trail and the build identity.
+// intelDeployment gathers the gate/approval trail, the persisted deployment
+// state and the build identity.
 func (s *Server) intelDeployment() intelDeployment {
 	out := intelDeployment{
-		Version:    BuildVersion,
-		GateEvents: []json.RawMessage{},
-		Approvals:  []json.RawMessage{},
+		Version:     BuildVersion,
+		GateEvents:  []json.RawMessage{},
+		Approvals:   []json.RawMessage{},
+		DeployState: intelDeployState{HealthChecks: map[string]intelHealthRow{}, StageHistory: []intelStageRecord{}, Problems: []string{}},
 	}
 	if bi := currentBuildInfo(BuildVersion, BuildCommit); bi != (buildInfo{}) {
 		out.Commit = bi.Commit
@@ -271,6 +317,7 @@ func (s *Server) intelDeployment() intelDeployment {
 		out.BuildTime = bi.BuildTime
 	}
 	if dir := s.intelAuditTrailDir(); dir != "" {
+		out.StateFile = filepath.Join(dir, "deploy_state.json")
 		events, eventsPath := intelReadTailJSONL(filepath.Join(dir, "gate_events.jsonl"), intelMaxAuditRecords)
 		if events != nil {
 			out.GateEvents = events
@@ -286,10 +333,83 @@ func (s *Server) intelDeployment() intelDeployment {
 			out.Latest = json.RawMessage(raw)
 			out.LatestFile = latestPath
 		}
+		out.DeployState = s.intelDeployState(dir)
 	} else {
 		log.Printf("[intel] no audit_logs directory found — deployment section reports no trail")
 	}
 	return out
+}
+
+// intelDeployState reads audit_logs/deploy_state.json — the record SKILL.md §七
+// says a deployment is judged by. An absent file is not an error (available=
+// false); an unreadable one is, and is reported through Problems rather than
+// thrown, because the rest of the deployment section still has value.
+func (s *Server) intelDeployState(dir string) intelDeployState {
+	out := intelDeployState{
+		HealthChecks: map[string]intelHealthRow{},
+		StageHistory: []intelStageRecord{},
+		Problems:     []string{},
+	}
+	path := filepath.Join(dir, "deploy_state.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		// §二.4/§十.1: no record at all is not a failure of this endpoint, but
+		// the panel must be able to say so instead of showing a blank stage.
+		out.Available = false
+		out.Problems = append(out.Problems, "no deploy_state.json yet — run scripts/pre_deploy_gate.sh to start one")
+		return out
+	}
+	if !json.Valid(raw) {
+		out.Problems = append(out.Problems, "deploy_state.json unreadable — run scripts/deploy_state.py recover")
+		return out
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		// A record whose shape changed (a new stage field, a renamed key) is
+		// still worth showing; only the parts that parsed are reported.
+		out.Problems = append(out.Problems, fmt.Sprintf("deploy_state.json partially readable: %v", err))
+		return out
+	}
+	out.Available = true
+	if out.CurrentStage == "" {
+		out.Problems = append(out.Problems, "deploy_state.json has no current_stage")
+	}
+	out.Unsettled = intelUnsettledStages[out.CurrentStage]
+	out.HealthChecks = intelOrEmpty(out.HealthChecks)
+	out.StageHistory = intelOrEmptySlice(out.StageHistory)
+	// Bound the trail server-side too: the file caps at 40, but a hand-edited
+	// or older record must not be able to grow the response.
+	if len(out.StageHistory) > intelMaxStageHistory {
+		out.StageHistory = out.StageHistory[len(out.StageHistory)-intelMaxStageHistory:]
+		out.Problems = append(out.Problems, "stage_history truncated to the newest records")
+	}
+	if out.TargetImageDigest == "" && out.CurrentStage == "deploying" {
+		out.Problems = append(out.Problems, "deploying without a target image digest")
+	}
+	if out.RollbackStatus == "rollback_failed" && out.PreviousImageDigest == "" {
+		out.Problems = append(out.Problems, "rollback_failed without a previous image digest")
+	}
+	return out
+}
+
+// intelUnsettledStages mirrors UNSETTLED_STAGES in scripts/deploy_state.py: a
+// stage that has not reached a verdict, so a restart must block on it (§十.1).
+var intelUnsettledStages = map[string]bool{
+	"checking": true, "downloading": true, "verifying_sha256": true,
+	"auditing": true, "awaiting_approval": true, "deploying": true,
+}
+
+func intelOrEmpty(m map[string]intelHealthRow) map[string]intelHealthRow {
+	if m == nil {
+		return map[string]intelHealthRow{}
+	}
+	return m
+}
+
+func intelOrEmptySlice(s []intelStageRecord) []intelStageRecord {
+	if s == nil {
+		return []intelStageRecord{}
+	}
+	return s
 }
 
 // intelFingerprints reads each live task's target_fingerprint facts, newest

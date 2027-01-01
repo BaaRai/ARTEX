@@ -51,6 +51,15 @@ FINDINGS=()   # "LEVEL|check|detail"
 add() { FINDINGS+=("$1|$2|$3"); }
 
 # ---------- 0. freshness (阶段 0–2 產物的時效) ----------
+# Two different artifacts, two different budgets — do not "unify" them.
+#   45d  knowledge/data/sources.json  the ATT&CK/CWE/WSTG pack: refreshed
+#        quarterly by scripts/knowledge/build.py, so 45d is one cycle plus a
+#        full month of grace before the gate calls it stale.
+#   14d  scripts/kev_snapshot.json    CISA KEV: republished daily, so 14d is
+#        already generous. The runtime gate (server/freshness_gate.go,
+#        maxFreshnessPackAge) uses the same 14d for the derived hints pack
+#        scripts/target_cve_hints.json — it must not drift from this number,
+#        or the panel and the gate would disagree about what is fresh.
 MAX_PACK_AGE=45
 PACK_DATE="$(python3 -c 'import json;print(json.load(open("'"$ROOT"'/knowledge/data/sources.json"))["generated_at"])' 2>/dev/null || echo missing)"
 if [ "$PACK_DATE" != "missing" ]; then
@@ -338,6 +347,61 @@ cp "$REPORT_MD" "$ROOT/audit_logs/latest.md"
 cp "$REPORT_JSON" "$ROOT/audit_logs/latest.json"
 printf '{"ts":"%s","verdict":"%s","blocked":%s,"report":"audit_logs/%s/"}\n' \
   "$TS" "$VERDICT" "$BLOCKED_N" "$TS" >> "$ROOT/audit_logs/gate_events.jsonl"
+
+# ---------- 8. deployment state record (SKILL.md §七) ----------
+# The gate is the audit half of a deployment; deploy_state.json is the other
+# half. Recording the run here is what lets the panel, `recover` and the next
+# worker see that this audit happened and what it was bound to. The state write
+# never changes the verdict: a stale or unreadable record is a finding, not a
+# reason to redeploy. The whole section is best-effort — an operator running the
+# gate by hand must not have it die on a missing helper.
+record_deploy_state() {
+  local report_sha source_commit state_out stage next
+  report_sha="$(sha256sum "$REPORT_JSON" 2>/dev/null | awk '{print $1}')"
+  if [ -n "${ARTIFACT_SHA:-}" ]; then
+    # The artifacts hash the sign-off binds to (audit_approvals.py content_hash).
+    report_sha="$ARTIFACT_SHA"
+  fi
+  source_commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "")"
+  state_out="${ARTEX_AUDIT_DIR:-$ROOT/audit_logs}/deploy_state.json"
+  # The state machine writes to $state_out; when an isolated audit tree is
+  # supplied (the test harness) it must write there too.
+  gate_state() { ARTEX_AUDIT_DIR="${ARTEX_AUDIT_DIR:-$ROOT/audit_logs}" python3 "$ROOT/scripts/deploy_state.py" "$@"; }
+  if [ ! -f "$state_out" ]; then
+    stage="checking"
+  elif python3 -c 'import json,sys;json.load(open(sys.argv[1]))' "$state_out" 2>/dev/null; then
+    stage="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("current_stage","idle"))' "$state_out")"
+  else
+    stage=""   # unreadable: recover owns the repair, so do not guess a stage
+  fi
+  if [ -z "$stage" ]; then
+    add WARN state "deploy_state.json unreadable — run scripts/deploy_state.py recover"
+  elif [ "$VERDICT" = "BLOCKED" ]; then
+    # The gate already exited 1; keep the record honest about why.
+    if gate_state set --run "$TS" --stage failed \
+        --source-commit "$source_commit" --report-sha256 "${report_sha:-}" >/dev/null 2>&1; then
+      add INFO state "deploy_state.json: run $TS recorded as failed"
+    else
+      add WARN state "deploy_state.json could not record the blocked run"
+    fi
+  else
+    case "$stage" in
+      auditing|awaiting_approval|idle|checking|healthy|failed|rolled_back|rollback_failed) next="auditing" ;;
+      *) next="" ;;   # downloading/verifying/deploying: leave the stage alone
+    esac
+    if [ -n "$next" ]; then
+      if gate_state set --run "$TS" --stage "$next" \
+          --source-commit "$source_commit" --report-sha256 "${report_sha:-}" >/dev/null 2>&1; then
+        add INFO state "deploy_state.json: run $TS → $next"
+      else
+        add WARN state "deploy_state.json refused the transition to $next (lock held?)"
+      fi
+    else
+      add INFO state "deploy_state.json left at $stage (mid-flight stage)"
+    fi
+  fi
+}
+record_deploy_state || add WARN state "deploy_state record step failed"
 
 echo "VERDICT=$VERDICT BLOCKED=$BLOCKED_N report=$REPORT_MD"
 [ "$VERDICT" = "BLOCKED" ] && exit 1

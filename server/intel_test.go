@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -86,6 +87,87 @@ func TestIntelOverviewShape(t *testing.T) {
 	}
 	if out.Deployment.Version == "" {
 		t.Fatal("deployment version missing")
+	}
+	// No deploy_state.json in this fixture: the panel must say so, not show a
+	// blank stage as if the record existed.
+	if out.Deployment.DeployState.Available {
+		t.Fatalf("deploy state claimed available without a file: %+v", out.Deployment.DeployState)
+	}
+	if len(out.Deployment.DeployState.Problems) == 0 {
+		t.Fatalf("missing-state problem not reported: %+v", out.Deployment.DeployState)
+	}
+}
+
+func TestIntelDeployStateRecord(t *testing.T) {
+	s, m := newIntelServer(t)
+	audit := filepath.Join(m.dir, "audit_logs")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(audit, "gate_events.jsonl"), []byte(`{"ts":"1","verdict":"PASSED","blocked":0}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := `{
+	  "run_id":"20270101-090000","current_stage":"deploying","updated_at":"2027-01-01T09:00:00Z",
+	  "source_commit":"abc123","report_sha256":"deadbeef","target_image_digest":"",
+	  "previous_image_digest":"sha256:prev","approval_id":"A1","rollback_status":"",
+	  "stage_started_at":"2027-01-01T09:00:00Z",
+	  "health_checks":{"artex":{"status":"healthy","at":"2027-01-01T09:00:00Z"}},
+	  "stage_history":[{"from":"auditing","to":"deploying","at":"2027-01-01T09:00:00Z"}],
+	  "note":""}`
+	if err := os.WriteFile(filepath.Join(audit, "deploy_state.json"), []byte(state), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, body := intelDo(t, s, m)
+	if code != 200 {
+		t.Fatalf("code %d, body %s", code, body)
+	}
+	ds := out.Deployment.DeployState
+	if !ds.Available || ds.RunID != "20270101-090000" || ds.CurrentStage != "deploying" {
+		t.Fatalf("state not read: %+v", ds)
+	}
+	if !ds.Unsettled {
+		t.Fatal("deploying is an unsettled stage (§十.1 must block on it)")
+	}
+	if ds.HealthChecks["artex"].Status != "healthy" {
+		t.Fatalf("health checks not forwarded: %+v", ds.HealthChecks)
+	}
+	if len(ds.StageHistory) != 1 || ds.StageHistory[0].To != "deploying" {
+		t.Fatalf("stage history not forwarded: %+v", ds.StageHistory)
+	}
+	// §八: a deploying run with no target digest is not deployable evidence.
+	found := false
+	for _, p := range ds.Problems {
+		if strings.Contains(p, "target image digest") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing-digest problem not reported: %+v", ds.Problems)
+	}
+}
+
+func TestIntelDeployStateCorrupt(t *testing.T) {
+	s, m := newIntelServer(t)
+	audit := filepath.Join(m.dir, "audit_logs")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(audit, "gate_events.jsonl"), []byte(`{"ts":"1","verdict":"PASSED","blocked":0}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A truncated write (§七.2's failure mode) must not 500 the endpoint.
+	if err := os.WriteFile(filepath.Join(audit, "deploy_state.json"), []byte(`{"run_id":"x",`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := intelDo(t, s, m)
+	if code != 200 {
+		t.Fatalf("corrupt state file broke the endpoint: %d", code)
+	}
+	ds := out.Deployment.DeployState
+	if ds.CurrentStage != "" || len(ds.Problems) == 0 {
+		t.Fatalf("corrupt state not reported: %+v", ds)
 	}
 }
 

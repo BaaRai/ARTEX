@@ -23,8 +23,15 @@ import (
 	"time"
 )
 
-// Max pack age before hints are considered stale (skill guidance: KEV is
-// refreshed daily, the ATT&CK pack quarterly — 14 days is generous).
+// Max pack age before hints are considered stale.
+//
+// This is the DERIVED hints pack (scripts/target_cve_hints.json), which is
+// rebuilt from the KEV snapshot, so it carries the KEV budget: CISA republishes
+// KEV daily, hence 14 days. scripts/pre_deploy_gate.sh uses the same number for
+// KEV (MAX_KEV_AGE=14) — keep the two in step or the panel and the gate would
+// disagree about what counts as fresh. The knowledge pack
+// (knowledge/data/sources.json, refreshed quarterly) has its own, looser 45d
+// budget in the gate; it is a different artifact and is not governed here.
 const maxFreshnessPackAge = 14 * 24 * time.Hour
 
 // FreshnessDoc mirrors scripts/target_cve_hints.json.
@@ -40,12 +47,12 @@ type FreshnessDoc struct {
 		Entries     int    `json:"entries"`
 	} `json:"attack_pack"`
 	Hints []struct {
-		CVEID         string   `json:"cveID"`
-		VendorProduct string   `json:"vendorProduct"`
-		Name          string   `json:"name"`
-		DateAdded     string   `json:"dateAdded"`
-		RequiredAction string  `json:"requiredAction"`
-		Target        string   `json:"target"`
+		CVEID          string `json:"cveID"`
+		VendorProduct  string `json:"vendorProduct"`
+		Name           string `json:"name"`
+		DateAdded      string `json:"dateAdded"`
+		RequiredAction string `json:"requiredAction"`
+		Target         string `json:"target"`
 	} `json:"hints"`
 }
 

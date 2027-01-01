@@ -230,7 +230,8 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       scripts/test-bot-context.sh scripts/test-bot-mention.sh \
       scripts/test-docker-sock.sh scripts/test-verify.sh \
       scripts/test-build-packaging.sh scripts/test-runner-token.sh scripts/test-backup-publication.sh \
-      egress-guard/report.sh scripts/test-egress-report.sh
+      egress-guard/report.sh scripts/test-egress-report.sh \
+      scripts/test-deploy-state.sh scripts/pre_deploy_gate.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
@@ -248,6 +249,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "rotate secrets tests" bash scripts/test-rotate-secrets.sh
   run_step "reset password tests" bash scripts/test-reset-password.sh
   run_step "backup env tests" bash scripts/test-backup-env.sh
+  run_step "deploy state tests" bash scripts/test-deploy-state.sh
   run_step "verification script tests" bash scripts/test-verify.sh
 fi
 
