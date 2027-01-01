@@ -3436,6 +3436,127 @@ LABS: dict[str, dict[str, Any]] = {
                   "internet.",
         "see_also": ["vampi", "juice-shop", "jwt_tool"],
     },
+    "sqli-labs": {
+        "aliases": ["sqli-labs", "sqli labs", "sql injection labs", "sqli practice", "sqli lab",
+                    "sql injection practice"],
+        "concept": "SQLi-Labs is a lab made entirely of SQL injection challenges — dozens of numbered "
+                   "lessons from easy to hard (error-based, union-based, blind, GET and POST). It is the "
+                   "place to drill SQL injection until it clicks.",
+        "learn": "Every style of SQL injection, one lesson at a time (Less-1, Less-2, ...), each a little "
+                 "harder than the last — the perfect follow-on from the MySQL lab and the sqlmap lesson.",
+        "image": "acgpiano/sqli-labs:latest", "port": 8082, "cport": 80,
+        "access": "Open  http://localhost:8082  and click 'Setup/reset Database' once. Then start lesson 1 "
+                  "at  http://localhost:8082/Less-1/?id=1 .",
+        "docker": [
+            ("Start SQLi-Labs",
+             "docker run -d --name sqli-labs -p 127.0.0.1:8082:80 acgpiano/sqli-labs:latest",
+             "Runs the lab on port 8082 (the container serves on 80), reachable only from your own "
+             "computer. 8082 avoids clashing with DVWA/Mutillidae on 80."),
+            ("Set up its database (first run only)",
+             "echo 'Open http://localhost:8082 and click Setup/reset Database'",
+             "SQLi-Labs needs its database created once from the front page before the lessons work."),
+        ],
+        "native": "Without Docker: git clone https://github.com/Audi-1/sqli-labs into a PHP/MySQL web root, "
+                  "edit the db-creds file, and open it in the browser. The Docker image above is far "
+                  "quicker.",
+        "stop": "docker rm -f sqli-labs",
+        "walkthrough": {
+            "intro": "Your first exercise: union-based SQL injection on Lesson 1, the classic way to pull "
+                     "data straight out of the database.",
+            "steps": [
+                ("Load the lesson normally",
+                 "Open  http://localhost:8082/Less-1/?id=1",
+                 "It shows the login name and password for user 1 — normal behaviour."),
+                ("Break the query with a quote",
+                 "Change it to  ?id=1'  (add one single quote).",
+                 "You get a SQL syntax error mentioning '1'' — proof your quote reached the database and "
+                 "broke its query. That error confirms it is injectable."),
+                ("Find how many columns",
+                 "Try  ?id=1' order by 3-- -  (works) then  ?id=1' order by 4-- -  (errors).",
+                 "ORDER BY works up to the number of columns the query selects; the jump from OK to error "
+                 "tells you there are 3."),
+                ("Dump data with UNION",
+                 "Run  ?id=-1' union select 1,database(),version()-- -",
+                 "The page now shows the database name and version in place of a user — you have pulled data "
+                 "out through the injection. Later lessons hide the error and make you work blind."),
+            ],
+        },
+        "safety": "Deliberately vulnerable and an old image — keep it on 127.0.0.1 and off the internet.",
+        "see_also": ["dvwa", "mysql", "sqlmap"],
+    },
+    "dvna": {
+        "aliases": ["dvna", "vulnerable nodejs", "damn vulnerable nodejs", "node app lab",
+                    "vulnerable node app"],
+        "concept": "DVNA (Damn Vulnerable NodeJS Application) is a vulnerable Node.js/Express app covering "
+                   "the OWASP Top 10. It is worth its own lab because Node apps behave differently from the "
+                   "PHP ones (DVWA, bWAPP), so the same bugs look a little different.",
+        "learn": "The OWASP Top 10 in a Node.js setting — injection, broken authentication, XSS, insecure "
+                 "deserialization and more, grouped by category.",
+        "image": "appsecco/dvna:sqlite", "port": 9090, "cport": 9090,
+        "access": "Open  http://localhost:9090  and register an account; the left menu groups the "
+                  "vulnerabilities by OWASP category.",
+        "docker": [
+            ("Start DVNA (SQLite build — simplest)",
+             "docker run -d --name dvna -p 127.0.0.1:9090:9090 appsecco/dvna:sqlite",
+             "Runs DVNA with a built-in SQLite database (no separate database container needed), reachable "
+             "only from your own computer on port 9090."),
+        ],
+        "native": "Without Docker: git clone https://github.com/appsecco/dvna ; npm install ; set up the "
+                  "database from its README (or use the sqlite image above) ; npm start , then open "
+                  "http://localhost:9090 .",
+        "stop": "docker rm -f dvna",
+        "walkthrough": {
+            "intro": "Your first exercise: get in, then use the OWASP-categorised menu to try the same kinds "
+                     "of bugs you met in DVWA, but in a Node app.",
+            "steps": [
+                ("Register and sign in",
+                 "Open  http://localhost:9090 , register a user, and log in.",
+                 "You land on the app with a left menu grouped like the OWASP Top 10 (A1 Injection, A2 "
+                 "Broken Auth, and so on)."),
+                ("Try the injection page",
+                 "Open the 'A1 - Injection' area and submit a value with a single quote, then an  OR 1=1  "
+                 "style input, in the field it gives you.",
+                 "As with DVWA's SQLi, the app returns more than it should — the flaw works the same, even "
+                 "though the code behind it is JavaScript, not PHP."),
+            ],
+            "more": [
+                ("Work through the OWASP menu",
+                 "each menu entry is its own mini-lab; compare how a Node app handles the bug versus how "
+                 "DVWA (PHP) did, which teaches that the flaw is in the logic, not the language"),
+            ],
+        },
+        "safety": "Deliberately vulnerable and an old image — keep it on 127.0.0.1 and off the internet.",
+        "see_also": ["dvwa", "juice-shop"],
+    },
+    "vulhub": {
+        "aliases": ["vulhub", "cve lab", "practice a cve", "real vulnerabilities", "cve practice",
+                    "reproduce a cve", "known cve"],
+        "concept": "Vulhub is a large collection of ready-made vulnerable environments for REAL past "
+                   "vulnerabilities (CVEs) — Log4Shell, Struts, and hundreds more. Each folder is one known "
+                   "bug with its own docker-compose, so you can stand up the exact vulnerable software and "
+                   "reproduce the real exploit safely.",
+        "learn": "How published, real-world vulnerabilities actually work, end to end — the gap between "
+                 "practice apps and the real software you will meet on the job.",
+        "access": "Each vulnerability folder has a README.md that says which port it serves on and the exact "
+                  "steps to exploit it — read that file after you start the environment.",
+        "docker": [
+            ("Get Vulhub",
+             "git clone https://github.com/vulhub/vulhub.git",
+             "Downloads the whole collection of vulnerable environments (one folder per CVE)."),
+            ("Pick a vulnerability and start it",
+             "cd vulhub/<app>/<cve>  then  docker compose up -d",
+             "Stands up that one vulnerable environment. For example  cd vulhub/log4j/CVE-2021-44228  for "
+             "Log4Shell (check the exact folder name in the repo). Then read that folder's README.md for "
+             "how to reach and exploit it."),
+        ],
+        "native": "Vulhub is Docker-only by design — each environment is defined by its docker-compose file. "
+                  "On Spectranox OS Docker is already set up, so it works as written.",
+        "stop": "docker compose down   (run it inside the CVE folder you started)",
+        "safety": "These are REAL, serious vulnerabilities. Run Vulhub only on an isolated machine with no "
+                  "access to anything you care about, keep it on your own host, and never expose it to a "
+                  "network. Tear each environment down with 'docker compose down' when finished.",
+        "see_also": ["searchsploit", "nuclei", "metasploit"],
+    },
     "custom-project": {
         "aliases": ["custom project", "custom web project", "my own project", "my project", "my web app",
                     "my own web app", "custom web app", "own lab", "my lab app"],
@@ -3510,7 +3631,8 @@ def render_lab(lab: str, os_hint: str = "") -> str:
     title = {"dvwa": "DVWA", "juice-shop": "OWASP Juice Shop", "mutillidae": "OWASP Mutillidae II",
              "webgoat": "OWASP WebGoat", "mysql": "MySQL / MariaDB (lab database)",
              "vampi": "VAmPI (vulnerable API)", "bwapp": "bWAPP (buggy web application)",
-             "dvga": "DVGA (vulnerable GraphQL)",
+             "dvga": "DVGA (vulnerable GraphQL)", "sqli-labs": "SQLi-Labs (SQL injection practice)",
+             "dvna": "DVNA (vulnerable Node.js app)", "vulhub": "Vulhub (real-CVE environments)",
              "custom-project": "your own project"}.get(name, name)
     lines = ["=== Setting up " + title + " ===", ""]
     lines.append("What it is: " + entry.get("concept", ""))

@@ -169,10 +169,25 @@ class LabSetupContent(unittest.TestCase):
         self.assertIsNone(teach.docker_install("custom-project"))
 
     def test_lab_set_has_grown(self):
-        # Guard so the lab set (web, api, graphql, db, custom) does not silently shrink.
-        self.assertGreaterEqual(len(teach.LABS), 9)
-        for lab in ("vampi", "bwapp", "dvga"):
+        # Guard so the lab set (web, api, graphql, sqli, db, cve, custom) does not silently shrink.
+        self.assertGreaterEqual(len(teach.LABS), 12)
+        for lab in ("vampi", "bwapp", "dvga", "sqli-labs", "dvna", "vulhub"):
             self.assertIn(lab, teach.LABS)
+
+    def test_sqli_labs_teaches_union_injection(self):
+        info = teach.docker_install("sqli-labs")
+        self.assertIn("acgpiano/sqli-labs", info["cmd"])
+        out = teach.render_lab("sqli-labs")
+        self.assertIn("union select", out.lower())
+        self.assertIn("Less-1", out)
+
+    def test_vulhub_is_guide_only_not_auto_run(self):
+        # Vulhub needs the student to pick a CVE folder, so it must NOT produce a single auto-run command.
+        self.assertIn("vulhub", teach.LABS)
+        self.assertIsNone(teach.docker_install("vulhub"))
+        out = teach.render_lab("vulhub")
+        self.assertIn("docker compose up", out)
+        self.assertIn("README.md", out)
 
     def test_dvga_graphql_lab_installs_and_teaches_introspection(self):
         info = teach.docker_install("dvga")
