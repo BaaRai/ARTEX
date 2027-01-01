@@ -186,6 +186,14 @@ class LabSetupContent(unittest.TestCase):
         self.assertIn("OR '1'='1", teach.render_lab("dvwa"))
         self.assertIn("OR 1=1", teach.render_lab("juice-shop"))
 
+    def test_dvwa_has_full_walkthroughs_for_several_vulns(self):
+        out = teach.render_lab("dvwa")
+        for name in ("Reflected XSS", "Stored XSS", "Command Injection", "File Inclusion"):
+            self.assertIn("Exercise: " + name, out, name)
+        # each exercise is full Do/You see steps, not just a pointer
+        self.assertGreaterEqual(out.count("Exercise: "), 4)
+        self.assertIn("/etc/passwd", out)   # the real LFI payload is shown
+
     def test_core_labs_offer_more_exercises(self):
         # The three named vuln apps should point beyond the first exercise (XSS, command injection, etc.).
         for lab in ("dvwa", "juice-shop", "mutillidae"):

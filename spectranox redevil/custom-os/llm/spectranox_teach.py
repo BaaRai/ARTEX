@@ -2912,19 +2912,51 @@ LABS: dict[str, dict[str, Any]] = {
                  "to the john or hashcat lesson to try to crack it. On higher levels this exact input is "
                  "blocked, which is the point: compare Low vs High to see the fix."),
             ],
+            "exercises": [
+                {"name": "Reflected XSS (Low)", "steps": [
+                    ("Open 'XSS (Reflected)' and in the 'What's your name?' box enter  "
+                     "<script>alert(document.cookie)</script>  then submit.",
+                     "A pop-up appears showing your session cookie. The page put your input straight into "
+                     "the HTML, so the browser ran it as code — an attacker could use this to steal a "
+                     "logged-in user's cookie."),
+                    ("Raise DVWA Security to Medium, then High, and try the same input again.",
+                     "It stops working: Medium strips <script> and High encodes your input, so it shows as "
+                     "text instead of running. That is the fix."),
+                ]},
+                {"name": "Stored XSS (Low)", "steps": [
+                    ("Open 'XSS (Stored)', and in the Message box enter  <script>alert('stored')</script>  "
+                     "then sign the guestbook.",
+                     "The pop-up fires now — and again every time the page is opened, by anyone. 'Stored' "
+                     "means it is saved and served to every visitor, so it is more dangerous than reflected."),
+                ]},
+                {"name": "Command Injection (Low)", "steps": [
+                    ("Open 'Command Injection' and in the IP box enter  127.0.0.1; whoami  then submit.",
+                     "You get the ping output followed by the server's username. The app passed your input "
+                     "to the system shell, and the ';' let you run a second command."),
+                    ("Now try  127.0.0.1; cat /etc/passwd",
+                     "The server's user list is printed — proof you can run arbitrary commands. On higher "
+                     "levels DVWA filters the ';' and other separators."),
+                ]},
+                {"name": "File Inclusion / path traversal (Low)", "steps": [
+                    ("Open 'File Inclusion'. The address ends with  ?page=include.php . Change it to  "
+                     "?page=/etc/passwd  and load it.",
+                     "The server's password file is shown inside the page: it includes whatever file you "
+                     "name. This is local file inclusion."),
+                    ("Try climbing directories:  ?page=../../../../etc/passwd",
+                     "The '../' steps up folders to reach the file from anywhere — 'path traversal'. Raising "
+                     "the level blocks these patterns."),
+                ]},
+            ],
             "more": [
-                ("Reflected XSS",
-                 "on the 'XSS (Reflected)' page enter  <script>alert(1)</script>  — a pop-up means the site "
-                 "ran your code; raise the level and watch it get filtered"),
-                ("Command injection",
-                 "on the 'Command Injection' page, after the address type  ; whoami  (so  127.0.0.1; whoami) "
-                 "— the page runs your extra command and shows the server's user"),
                 ("File upload",
                  "on the 'File Upload' page at Low, upload a tiny .php file, then browse to it — the higher "
                  "levels check the file type and block it"),
                 ("Brute force",
                  "the 'Brute Force' login page pairs with the hydra lesson — practise guessing the password "
                  "against it"),
+                ("CSRF",
+                 "the 'CSRF' page lets you change the admin password with a crafted link — see how a request "
+                 "can be forged from another site"),
             ],
         },
         "safety": "DVWA is deliberately insecure. Run it only on your own machine and never put it on the "
@@ -3258,6 +3290,13 @@ def render_lab(lab: str, os_hint: str = "") -> str:
             lines.append("  " + str(i) + ") " + title_s + tag)
             lines.append("     Do: " + do_s)
             lines.append("     You see: " + see_s)
+            lines.append("")
+        exercises = walk.get("exercises") or []
+        for ex in exercises:
+            lines.append("  Exercise: " + ex["name"])
+            for do_s, see_s in ex["steps"]:
+                lines.append("     Do: " + do_s)
+                lines.append("     You see: " + see_s)
             lines.append("")
         more = walk.get("more") or []
         if more:
