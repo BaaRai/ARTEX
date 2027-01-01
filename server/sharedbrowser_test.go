@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -260,6 +261,29 @@ func TestSharedBrowserArgsProxyBypassListLoopback(t *testing.T) {
 			if strings.HasPrefix(a, "--proxy-server=") || strings.HasPrefix(a, "--proxy-bypass-list=") {
 				t.Fatalf("headed=%v unexpected proxy flag without proxy: %v", headed, withoutProxy)
 			}
+		}
+	}
+}
+
+// With a proxy Chromium sends no UDP of its own. Chromium reads only the last
+// --disable-features, so a second one would undo the first.
+func TestSharedBrowserArgsNoDirectUDP(t *testing.T) {
+	t.Parallel()
+	for _, headed := range []bool{false, true} {
+		args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:9999", "spki", "linux", headed)
+		for _, want := range []string{"--webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"} {
+			if !slices.Contains(args, want) {
+				t.Errorf("headed=%v: missing %s in %v", headed, want, args)
+			}
+		}
+		var features []string
+		for _, a := range args {
+			if v, ok := strings.CutPrefix(a, "--disable-features="); ok {
+				features = append(features, v)
+			}
+		}
+		if len(features) != 1 || !slices.Contains(strings.Split(features[0], ","), "WebRtcHideLocalIpsWithMdns") {
+			t.Errorf("headed=%v: --disable-features is %q", headed, features)
 		}
 	}
 }

@@ -289,6 +289,8 @@ worker remains confined to the intent it claimed.
   user namespaces. A renderer exploit is therefore contained only by the container and the executor
   uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
   expose to that, and keep the image current with Chromium security releases.
+  When the shared browser has a proxy, direct UDP of Chromium is off (WebRTC, QUIC, mDNS), so a site that
+  needs UDP for calls does not get it.
   While an agent of a task drives the shared browser, ARTEX also notes which XHR, fetch, GraphQL,
   event stream and WebSocket routes its pages ask for on the hosts approved for the task.
   `traffic_surface` lists the ones without a recorded exchange as `browser_only`, for example a
