@@ -24,15 +24,22 @@ var playwrightMinimumPins = map[string]string{
 	"PLAYWRIGHT_CLI_VERSION": "0.1.24",
 }
 
-func dockerfilePlaywrightPins(t *testing.T) map[string]string {
+// readDockerfile returns the Dockerfile with LF line endings: a Windows checkout can
+// have CRLF.
+func readDockerfile(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
 	if err != nil {
 		t.Fatalf("read Dockerfile: %v", err)
 	}
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
+}
+
+func dockerfilePlaywrightPins(t *testing.T) map[string]string {
+	t.Helper()
 	pins := map[string]string{}
 	re := regexp.MustCompile(`(?m)^ARG (PLAYWRIGHT(?:_MCP|_CLI)?_VERSION)=(\S+)\s*$`)
-	for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+	for _, m := range re.FindAllStringSubmatch(readDockerfile(t), -1) {
 		if prev, ok := pins[m[1]]; ok && prev != m[2] {
 			t.Fatalf("Dockerfile declares %s twice: %s and %s", m[1], prev, m[2])
 		}
