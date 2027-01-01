@@ -429,7 +429,10 @@ func TestCreateConflictRemoveFailureRetriesNextCycle(t *testing.T) {
 // never clears must stop after a small fixed number of reclaim cycles and
 // report the 409, not loop against the daemon. The error must name the
 // recovery so the task activity shows an actionable next step, not a bare
-// conflict.
+// conflict. The final holder is not ownership-checked (the last create
+// returns before reclaimNameHolder runs), so the guidance must not call it
+// stale or runner-managed: removal is conditional on a fresh label check
+// and targets the inspected ID, never the name.
 func TestCreateConflictPersistent409GivesUpBounded(t *testing.T) {
 	ours := labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner}
 	fake := &fakeDockerConflict{
@@ -442,9 +445,21 @@ func TestCreateConflictPersistent409GivesUpBounded(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "HTTP 409 after reclaim") {
 		t.Fatalf("createContainer = %v, want bounded HTTP 409 after reclaim", err)
 	}
-	if !strings.Contains(err.Error(), "remove the stale runner-managed container artex-egress-t1") ||
-		!strings.Contains(err.Error(), "resume") {
-		t.Fatalf("exhausted reclaim error is not actionable: %v", err)
+	for _, want := range []string{
+		"inspect the current holder of artex-egress-t1",
+		LabelManagedBy + "=" + ManagedByRunner,
+		LabelTask + "=t1",
+		LabelComponent + "=" + ComponentProxy,
+		"remove only that inspected container by its ID, not by name",
+		"do not remove it if the labels do not match",
+		"resume",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("exhausted reclaim error missing %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "stale runner-managed") {
+		t.Fatalf("exhausted reclaim error assumes the unchecked final holder is ours: %v", err)
 	}
 	if fake.creates != 4 {
 		t.Fatalf("want 4 creates (initial plus three reclaim cycles), got %d", fake.creates)

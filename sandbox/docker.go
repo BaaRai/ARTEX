@@ -1313,14 +1313,30 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if cycle >= maxCreateReclaimCycles {
-			// The holder was proved runner-managed for this task and
-			// component on every cycle, so name the recovery instead of
-			// leaving a bare conflict for the task activity to show.
+			// Name the recovery instead of leaving a bare conflict for
+			// the task activity to show. The holder of this final 409
+			// is not ownership-checked: reclaimNameHolder does not run
+			// after the last create, and a foreign container may have
+			// taken the name since the previous cycle proved ownership.
+			// The guidance therefore must not call the holder stale or
+			// runner-managed, or recommend removal by name. It tells
+			// the operator to inspect the current holder, verify its
+			// labels against this spec, and remove only that inspected
+			// container by ID. Nothing is deleted automatically here.
 			// Deliberately no forced teardown of the task's other
 			// containers or its network here: this helper also creates
 			// MCP containers, holds no task state to reset, and cannot
 			// tell a paused task from a live worker with sessions.
-			msg := fmt.Sprintf("create container %s: HTTP 409 after reclaim: %s: the name is still held after %d reclaim cycles; resume the task to retry, and if it persists remove the stale runner-managed container %s on the Docker host and resume again", name, strings.TrimSpace(string(raw)), maxCreateReclaimCycles, name)
+			ownership := LabelManagedBy + "=" + ManagedByRunner
+			if specLabels, ok := spec["Labels"].(map[string]string); ok {
+				if task := specLabels[LabelTask]; task != "" {
+					ownership += ", " + LabelTask + "=" + task
+				}
+				if component := specLabels[LabelComponent]; component != "" {
+					ownership += ", " + LabelComponent + "=" + component
+				}
+			}
+			msg := fmt.Sprintf("create container %s: HTTP 409 after reclaim: %s: the name is still held after %d reclaim cycles; resume the task to retry, and if it persists inspect the current holder of %s on the Docker host, verify its labels match %s, then remove only that inspected container by its ID, not by name, and resume again; do not remove it if the labels do not match", name, strings.TrimSpace(string(raw)), maxCreateReclaimCycles, name, ownership)
 			if lastRemoveErr != nil {
 				msg += fmt.Sprintf(" (last removal error: %v)", lastRemoveErr)
 			}
