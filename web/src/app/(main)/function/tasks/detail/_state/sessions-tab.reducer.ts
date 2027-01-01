@@ -90,6 +90,8 @@ export type IntentFilter = {
   pages: number;
   /** How many pages items covers; below pages while "load earlier" is running. */
   loadedPages: number;
+  /** The selected worker a refresh dropped from items; it stays listed until the filter changes. */
+  keptId: string | null;
 };
 
 /** Worker sessions derived from exploration intents (first page polled, older pages on demand). */
@@ -323,6 +325,10 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       return {
         ...state,
         nav: { ...state.nav, selectedSessionId: action.id, listOpen: false, explicitSelection: true },
+        workers: {
+          ...state.workers,
+          pinnedIntent: state.workers.pinnedIntent?.id === action.id ? state.workers.pinnedIntent : null,
+        },
         workerChat: { ...state.workerChat, message: "", requestId: "" },
       };
     case "navChanged":
@@ -518,7 +524,9 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       const selected = filter?.items?.find((row) => row.id === state.nav.selectedSessionId);
       return setSlice(state, "workers", {
         ...state.workers,
-        filter: action.state ? { state: action.state, items: null, hasMore: false, pages: 1, loadedPages: 0 } : null,
+        filter: action.state
+          ? { state: action.state, items: null, hasMore: false, pages: 1, loadedPages: 0, keptId: null }
+          : null,
         pinnedIntent: selected ?? pinnedIntent,
       });
     }
@@ -532,11 +540,14 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       // A late response for a filter that is no longer selected.
       if (filter?.state !== action.state) return state;
       // The selected worker may have left the status or moved past the shown pages.
-      const selected = filter.items?.find((row) => row.id === state.nav.selectedSessionId);
+      const selectedId = state.nav.selectedSessionId;
+      const selected = filter.items?.find((row) => row.id === selectedId);
+      const listed = action.items.some((row) => row.id === selectedId);
+      const keptId = listed ? null : selected ? selectedId : filter.keptId;
       return setSlice(state, "workers", {
         ...state.workers,
         pinnedIntent: selected ?? pinnedIntent,
-        filter: { ...filter, items: action.items, hasMore: action.hasMore, loadedPages: action.pages },
+        filter: { ...filter, items: action.items, hasMore: action.hasMore, loadedPages: action.pages, keptId },
       });
     }
     case "workersChanged":

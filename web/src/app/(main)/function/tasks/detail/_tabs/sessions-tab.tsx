@@ -1150,32 +1150,37 @@ export function SessionsTab({
   // rows of the selected status filter).
   const allIntents = React.useMemo(() => {
     const byId = new Map<string, TaskNode>();
-    if (pinnedIntent) byId.set(pinnedIntent.id, pinnedIntent);
     for (const n of olderIntents) byId.set(n.id, n);
+    if (pinnedIntent) byId.set(pinnedIntent.id, pinnedIntent); // polled, unlike the older pages
     for (const n of intentFilter?.items ?? []) byId.set(n.id, n);
     for (const n of intents) byId.set(n.id, n); // fresh poll wins over older snapshot
     return [...byId.values()].sort((a, b) => Number(b.id) - Number(a.id));
   }, [intents, olderIntents, intentFilter?.items, pinnedIntent]);
 
-  // The selected worker may be in none of the polled lists once its filter moved on.
-  // Refresh its row alone, so its status and controls stay current.
+  // The selected worker may be in neither polled list once its filter moved on (older
+  // pages are snapshots). Refresh its row alone, so its status and controls stay current.
   const pinnedId =
     pinnedIntent?.id === selectedSessionId &&
-    ![intents, olderIntents, intentFilter?.items ?? []].some((rows) => rows.some((n) => n.id === selectedSessionId))
+    ![intents, intentFilter?.items ?? []].some((rows) => rows.some((n) => n.id === selectedSessionId))
       ? selectedSessionId
       : null;
   React.useEffect(() => {
     if (!pinnedId) return;
     let active = true;
-    const load = () =>
-      api
-        .intentsPage(taskId, Number(pinnedId) + 1, 1) // the newest row below id + 1 is the row itself
-        .then(({ items: [row] }) => {
-          if (active && row?.id === pinnedId) dispatch({ type: "workersChanged", patch: { pinnedIntent: row } });
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
+    let loading = false;
+    const load = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        // The newest row below id + 1 is the row itself.
+        const [row] = (await api.intentsPage(taskId, Number(pinnedId) + 1, 1)).items;
+        if (active && row?.id === pinnedId) dispatch({ type: "workersChanged", patch: { pinnedIntent: row } });
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      } finally {
+        loading = false;
+      }
+    };
     void load();
     const stopPolling = setVisibleInterval(load, 5000);
     return () => {
@@ -1357,7 +1362,9 @@ export function SessionsTab({
   // match: the status of a deep-linked or approval-located placeholder is not known.
   const filterLoaded = !!intentFilter?.items;
   const filterRowIds = new Set((intentFilter?.items ?? allIntents).map((n) => n.id));
-  const matchesWorkerFilter = (s: Session) => s.status === workerStatusFilter && filterRowIds.has(s.id);
+  // A worker that leaves the status while it is open stays listed, so its row actions remain.
+  const matchesWorkerFilter = (s: Session) =>
+    (s.status === workerStatusFilter && filterRowIds.has(s.id)) || (s.id === activeId && s.id === intentFilter?.keptId);
   const loadingEarlier = intentFilter ? filterLoaded && intentFilter.loadedPages < filterPages : loadingOlderIntents;
 
   const resolvedActive = sessions.find((s) => s.id === activeId);
@@ -1850,7 +1857,7 @@ export function SessionsTab({
                         />
                       );
                     })}
-                    {role === "worker" && filterLoaded && !visibleItems.length && (
+                    {role === "worker" && intentFilter?.items?.length === 0 && (
                       <div className="px-2 py-1 text-xs text-muted-foreground">{t("No workers with this status.")}</div>
                     )}
                     {role === "worker" && intentsHasMore && (

@@ -380,6 +380,15 @@ test("a filter refresh that drops the selected worker keeps its row", () => {
     ["4", "3"],
   );
   assert.equal(s.workers.pinnedIntent.id, "2");
+  assert.equal(s.workers.filter.keptId, "2");
   // Later refreshes do not lose it again.
-  assert.equal(sessionsTabReducer(s, load([5, 4])).workers.pinnedIntent.id, "2");
+  const later = sessionsTabReducer(s, load([5, 4]));
+  assert.equal(later.workers.pinnedIntent.id, "2");
+  assert.equal(later.workers.filter.keptId, "2");
+  // Back in the list it is an ordinary row, and another filter does not list it.
+  assert.equal(sessionsTabReducer(later, load([5, 2])).workers.filter.keptId, null);
+  const other = sessionsTabReducer(later, { type: "intentFilterChanged", state: "open" });
+  assert.equal(other.workers.filter.keptId, null);
+  // Opening another worker lets go of the kept one.
+  assert.equal(sessionsTabReducer(later, { type: "sessionSelected", id: "5" }).workers.pinnedIntent, null);
 });
