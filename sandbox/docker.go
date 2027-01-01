@@ -1373,7 +1373,12 @@ func (b *DockerBackend) waitNameFree(ctx context.Context, name, removedID string
 		var info struct {
 			ID string `json:"Id"`
 		}
-		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&info)
+		// Decode the complete body, as reclaimNameHolder does: a valid
+		// inspect can exceed 4 KiB (for example a proxy env carrying many
+		// scope domains), and truncating it fails Decode with unexpected
+		// EOF, which the caller discards before retrying creation at
+		// once and bypassing this wait.
+		decodeErr := json.NewDecoder(resp.Body).Decode(&info)
 		resp.Body.Close()
 		if decodeErr != nil {
 			return fmt.Errorf("decode container %s while waiting for the name to free: %w", name, decodeErr)

@@ -358,6 +358,38 @@ func TestCreateConflictWaitsForNameToFree(t *testing.T) {
 	}
 }
 
+// TestCreateConflictWaitsForNameToFreeWithLargeInspect (#2766): a valid
+// inspect response can exceed 4 KiB, for example when the proxy env carries
+// many scope domains. The wait must decode the complete body and keep
+// polling until the name frees. Truncating the decode at 4 KiB fails with
+// unexpected EOF, the caller discards that error, and creation retries at
+// once into the lag instead of waiting.
+func TestCreateConflictWaitsForNameToFreeWithLargeInspect(t *testing.T) {
+	ours := labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner}
+	largeEnv := "ARTEX_SCOPE_DOMAINS=" + strings.Repeat("a.example.com,", 400)
+	if len(largeEnv) <= 4096 {
+		t.Fatalf("test env is %d bytes, want inspect body over 4 KiB", len(largeEnv))
+	}
+	fake := &fakeDockerConflict{
+		createAfter:    1,
+		holder:         &holderSpec{id: "lingering-egress", env: []string{largeEnv}, labels: ours},
+		lingerInspects: 3,
+	}
+	b := newConflictBackend(t, fake)
+	if _, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1")); err != nil {
+		t.Fatalf("createContainer = %v, want recovery after the name frees", err)
+	}
+	// One inspect proves ownership; the wait must poll past the three
+	// lingering reads until the name returns 404. A truncated decode
+	// stops the wait after its first poll.
+	if len(fake.inspected) < 5 {
+		t.Fatalf("name was not polled until free, inspects %v", fake.inspected)
+	}
+	if fake.creates != 2 {
+		t.Fatalf("want exactly one retry create after the wait, got %d creates", fake.creates)
+	}
+}
+
 // TestCreateConflictPersistent409GivesUpBounded (#2766): a conflict that
 // never clears must stop after a small fixed number of reclaim cycles and
 // report the 409, not loop against the daemon.
