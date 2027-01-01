@@ -262,6 +262,14 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 				}
 				defer s.engine.decInflight(taskGuardID)
 			}
+		} else if req.Scope == "session" {
+			var errCode int
+			var errMsg string
+			resolvedID, errCode, errMsg = s.resolveSessionUploadID(req.ID)
+			if errCode != 0 {
+				writeErr(w, errCode, errMsg)
+				return
+			}
 		}
 		relBase, errCode, errMsg := s.resolveChatUploadDir(req.Scope, resolvedID)
 		if errCode != 0 {

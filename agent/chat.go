@@ -143,9 +143,14 @@ type chatVars struct{ DataDir, Now string }
 
 const maxChatSessionID = 64
 
+// ValidChatSessionID reports whether id satisfies the session-directory name
+// contract used under <workDir>/sessions and <workDir>/spill/sessions.
+func ValidChatSessionID(id string) bool { return validChatSessionID(id) }
+
 // validChatSessionID is the session-directory name contract. Production uses
-// "conv-" plus a decimal id; tests use hyphenated suffixes. Path separators
-// and ".." are rejected so Join cannot leave <workDir>/sessions.
+// "conv-" plus a 32-hex random session key (or legacy decimal id); tests use
+// hyphenated suffixes. Path separators and ".." are rejected so Join cannot
+// leave <workDir>/sessions.
 func validChatSessionID(id string) bool {
 	if id == "" || len(id) > maxChatSessionID {
 		return false
@@ -159,6 +164,33 @@ func validChatSessionID(id string) bool {
 		}
 	}
 	return true
+}
+
+func retestWorkspaceMatches(ctx context.Context, workDir, agentKey, sessionID string, info SandboxRunInfo) bool {
+	if agentKey != db.FindingRetestAgentKey {
+		return false
+	}
+	raw, isConversation := strings.CutPrefix(sessionID, "conv-")
+	if !isConversation {
+		return false
+	}
+	var convID int64
+	if ctxConvID := intercept.ConvIDFromContext(ctx); ctxConvID > 0 {
+		legacySession := "conv-" + strconv.FormatInt(ctxConvID, 10)
+		if sessionID != legacySession && !db.IsGeneratedConversationSessionKey(sessionID) {
+			return false
+		}
+		convID = ctxConvID
+	} else {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+			return false
+		}
+		convID = id
+	}
+	taskID := "retest-" + strconv.FormatInt(convID, 10)
+	taskDir := filepath.Join(workDir, "tasks", taskID)
+	return info.TaskID == taskID && info.TaskDir == taskDir
 }
 
 func sessionDirInside(workDir, sessionWorkDir string) bool {
@@ -197,16 +229,10 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// this exception to the retester, conversation, and exact task directory;
 	// ordinary conversations keep the sessions/ boundary above.
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
-		raw, isConversation := strings.CutPrefix(sessionID, "conv-")
-		id, err := strconv.ParseInt(raw, 10, 64)
-		taskID := "retest-" + raw
-		taskDir := filepath.Join(c.workDir, "tasks", taskID)
-		if agentKey != db.FindingRetestAgentKey || !isConversation ||
-			err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw ||
-			info.TaskID != taskID || info.TaskDir != taskDir {
+		if !retestWorkspaceMatches(ctx, c.workDir, agentKey, sessionID, info) {
 			return "", fmt.Errorf("invalid retest workspace for session %q", sessionID)
 		}
-		sessionWorkDir = taskDir
+		sessionWorkDir = info.TaskDir
 	}
 	// A run directory like the task ones, created the same way (makeRunDir).
 	makeRunDir(c.workDir, sessionWorkDir)
@@ -232,6 +258,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	systemPrompt := chatSystem(agentKey, c.workDir, sessionWorkDir)
 	if !isOrchestrationChatAgent(agentKey) && noSandbox {
 		systemPrompt += chatNoSandboxNote
+	}
+	if !isOrchestrationChatAgent(agentKey) && !noSandbox {
+		// Execution chat agents (the solo pentest agent included) probing
+		// from inside a task sandbox get the same code-owned DNS note as
+		// workers; standalone chats have no egress proxy, so they do not.
+		systemPrompt += sandboxDNSBlock()
 	}
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
 		systemPrompt += "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."

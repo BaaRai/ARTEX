@@ -1,6 +1,6 @@
 # ARTEX へのコントリビューション
 
-[English](CONTRIBUTING.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [Русский](CONTRIBUTING.ru.md)
+[English](CONTRIBUTING.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [Русский](CONTRIBUTING.ru.md) · [简体中文](CONTRIBUTING.zh-CN.md)
 
 > このドキュメントは [CONTRIBUTING.md](CONTRIBUTING.md) の日本語訳です。内容に相違がある場合は英語版が公式の参照元となります。
 
@@ -20,19 +20,31 @@
 - **すべての PR に初回回答を行います。** 保留された PR はオープンなまま維持されます。分割依頼に対応し、再度レビューを依頼してください。重複または置き換えられた PR は、理由とそれを置き換える PR 番号を添えてクローズします。
 - **重複する作業は先着順。** 2 つ以上の PR が同じ Issue または同じ修正を扱う場合、最初の PR に優先権が与えられます。その PR にレビュー結果を投稿し、作成者が修正する時間を設けます。後の重複 PR のマージ、またはメンテナー側での置き換え PR の作成は、最初の PR が放棄されたか修正不可能な場合にのみ行います。置き換える際はクローズコメントにその旨を記載し、元の作成者をクレジットします。
 - **変更内容を説明する。** 問題、動作の変更、テストした内容を明記してください。説明のないプルリクエストは変更要求（request for changes）となります。
+- **「Allow edits by maintainers」を有効にしておく。** 個人のフォークからプルリクエストを作成する際は、このチェックを外さないでください。メンテナーがその都度やり取りせずに、作成者のブランチで直接、軽微な競合の解消や細かな修正を行えます。
+- **`CHANGELOG.md` を編集しない。** 変更履歴はリリース時にメンテナーが更新します。更新の頻度が高い `main` との不要なマージ競合を避けるため、プルリクエストではこのファイルを変更しないでください。
 - **プロバイダーサポートは汎用的に保つ。** OpenAI 互換または Anthropic 互換の任意のエンドポイントはモデルプロファイルを通じて動作します。プロバイダーの利便性向上は、中立的なプリセット（名前とベース URL）またはドキュメントのレシピとして追加し、ベンダーロゴ、プロモーションコード、コードに埋め込まれたベンダーエンドポイント、ベンダー固有の環境変数は含めないでください。新しいワイヤフォーマットには、スキーママイグレーション、プロファイルの保存/読み込みテスト、ライブ接続テストが必要です。
 
 ## Web アプリの確認
 
-Node 22 を使用し、リポジトリルートから `bash scripts/verify.sh --web-only --keep-going` を実行してください。これにより TypeScript がチェックされ、`web/package.json` 内のすべての `test:*` スクリプトが実行されます。失敗時のサマリーに、各失敗チェックを再実行するためのコマンドが表示されます。最初の失敗で停止するには `--keep-going` を省略してください。
+Node 22 を使用し、リポジトリルートから `bash scripts/verify.sh --web-only --keep-going` を実行してください。TypeScript の型チェックと Web テストが実行されます。サマリーには失敗したステップごとに再実行用のコマンドが表示されます。`--keep-going` を省略すると、いずれかのステップまたはテストの事前検証が失敗した時点で停止します。
+
+CI と `scripts/verify.sh` はどちらも `web/scripts/run-tests.mjs` を使用し、`web/package.json` 内のすべての `test:*` スクリプトを自動検出します。Web テストだけを並列実行するには、`web/` で `node scripts/run-tests.mjs` を実行してください。特定のテストスイートだけを再実行するには、同じディレクトリで例えば `npm run test:i18n` を実行します。
 
 Biome と静的ビルドを実行するには `--full` を追加してください。Biome には LF 改行のチェックアウトを、静的ビルドには POSIX シェルを使用してください。クリーンな CI インストールを再現するには、最初に `(cd web && npm ci)` を実行してください。ロックファイルの方が新しくない限り、検証スクリプトは既存の `web/node_modules` を再利用します。
 
-新しい `test:*` スクリプトを追加するたびに、`.github/workflows/ci.yml` の `web` ジョブに対応する `npm run test:…` ステップを追加してください。依存関係をインストールせずにローカルと CI のコマンドが一致していることを確認するには、`bash scripts/test-verify.sh` を実行してください。
+メモリが 4 GiB 未満の環境では、`web/` で `NEXT_BUILD_CPUS=1 npm run build:static` を実行して、ビルド時の並列プロセス数を制限してください。
+
+リポジトリルートで `bash scripts/test-verify.sh` を実行すると、検証スクリプトと CI のコマンドが一致するか確認できます。依存関係のインストールや Web テストの実行は行いません。
 
 ## Go 依存関係の確認
 
 メインの CI ジョブとリリースビルドは、`go.mod` の Go バージョンを使用します。ビルド前に、CI と `scripts/verify.sh --go-only` は `go mod tidy -diff` を実行して古いモジュールファイルを報告し、`go mod verify` を実行してダウンロード済みのモジュールキャッシュに変更がないか確認します。最初のチェックで差分が出た場合は、プロジェクトの Go バージョンで `go mod tidy` を実行し、`go.mod` と `go.sum` の変更を一緒にレビューしてください。既存の Windows チェックアウトで `go.sum` の全行が変更済みとして表示される場合は、LF 改行で保存してからチェックをやり直してください。
+
+Git Bash や WSL では、`scripts/verify.sh` は `PATH` 上に `go` が見つからなければ `go.exe` を、`gofmt` が見つからなければ `gofmt.exe` を探します。`GO_CMD` と `GOFMT_CMD` で、使用する実行ファイルの名前またはパスを個別に指定できます。引数は含めないでください。たとえば、Windows 版を明示的に選ぶには、次のように実行します。
+
+```bash
+GO_CMD=go.exe GOFMT_CMD=gofmt.exe bash scripts/verify.sh --go-only
+```
 
 ## Docker イメージピンの更新
 

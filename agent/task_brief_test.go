@@ -277,3 +277,140 @@ func (p *captureLaunchPromptProvider) Stream(_ context.Context, req llm.Completi
 		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
 	}
 }
+
+// The summary that a planner sent fourteen times to a host with an active lease.
+const readOnlyLeaseSummary = "Map the remaining read routes of https://edge.lab.local/team. Read-only GETs only; do not send any further POST to /team or value sweeps " +
+	"against the recorded 405/404 gates; do not repeat the falsified encoded-traversal GET probes."
+
+func TestIntentLooksMutating(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		summary string
+		want    bool
+	}{
+		{readOnlyLeaseSummary, false},
+		{"Read-only GETs only; do not send any further POST to /team or value sweeps against the recorded 405/404 gates; do not repeat the falsified encoded-traversal GET probes.", false},
+		{"List the routes. Do not POST, PUT or DELETE anything.", false},
+		{"List the routes. Do not POST, PUT, and DELETE.", false},
+		{"List the routes, but don't create, update or delete accounts", false},
+		{"Read /docs (never submit the form)", false},
+		{"GET /team without sending any POST", false},
+		{"GET /team without POST or PUT", false},
+		{"Read the changelog; no further POST probes", false},
+		{"Read /team - avoid any POST, skip further PUT requests", false},
+		{"Use GET instead of POST on /search", false},
+		{"Read /team and never POST to it", false},
+		{"GET /docs and read the schema", false},
+		{"GET only, no further POST", false},
+		{"Do not use POST/PUT/DELETE", false},
+		{"Do not POST to /register or /cart/update", false},
+		{"Do not submit forms or create accounts", false},
+		{"Do not POST https://edge.lab.local/cart (read-only GETs only)", false},
+		{"Do not POST https://edge.lab.local/cart\nGET /docs only", false},
+		{"Read-only only; do not touch write methods.", false},
+		{"READ-ONLY (GET only - no PUT/POST/DELETE; host has an active lease held by #10192, so do not mutate)", false},
+		{"with read-only GETs only (no PUT/DELETE/POST)", false},
+		{"GET /docs; no PUT/POST/DELETE requests to /admin", false},
+		{"GET /docs (no POST/PUT/DELETE methods)", false},
+		{"Read-only GETs, no PUT/POST/DELETE or PATCH", false},
+		{"Without touching POST/PUT/DELETE", false},
+		{"avoid PUT/POST/DELETE methods on https://edge.lab.local/docs", false},
+		{"without PUT/POST/DELETE writes to /x", false},
+		{"read-only GET, skip PUT/POST/DELETE endpoints", false},
+
+		{"Test POST/PUT/DELETE on /api/s3", true},
+		{"Read-only where possible; test POST /cart", true},
+		{"Do not repeat the GET probes; POST the new certificate", true},
+		{"Do not log in, POST /cart directly", true},
+		{"Do not fuzz the values but submit the form once", true},
+		{"Do not only read /cart: also PUT a quantity", true},
+		{"Do not just POST /cart", true},
+		{"Do not forget to POST the CSRF token", true},
+		{"Do not POST /cart until the baseline is recorded", true},
+		{"Do not POST https://edge.lab.local/cart (until the baseline is recorded)", true},
+		{"Do not POST https://edge.lab.local/cart\nuntil the baseline is recorded", true},
+		{"Do not POST https://edge.lab.local/cart when logged in; do it when logged out", true},
+		{"Do not POST https://edge.lab.local/cart if logged in; otherwise proceed", true},
+		{"Do not DELETE anything except the test object", true},
+		{"Never tested POST route /api/import", true},
+		{"Without a session, POST /cart", true},
+		{"Without a token POST /cart", true},
+		{"Check without a session whether DELETE /api/users/7 works", true},
+		{"Find the roles that do not need a token for DELETE /api/users/7", true},
+		{"Skip the login page to POST /cart", true},
+		{"Skip POST and submit the form with PUT", true},
+		{"Avoid the filter by PUT with another content type", true},
+		{"Avoid POST; upload through PUT", true},
+		{"Instead of GET, use POST on /search", true},
+		{"Do not send the CSRF token with POST /cart", true},
+		{"Do not include a token in the DELETE /api/users/7 request", true},
+		{"Without authenticating POST /cart", true},
+		{"Without a write token PUT /api/users/7", true},
+		{"Instead of POST use PUT on /api/users/7", true},
+		{"Instead of POST use PUT/PATCH on /api/users/7", true},
+		{"Avoid any upload filter by using PUT /shell.php", true},
+		{"Avoid the upload filter with a second extension", true},
+		{"Skip POST body checks by sending JSON to /cart", true},
+		{"Skip POST endpoint validation by sending JSON to https://edge.lab.local/cart", true},
+		{"Skip POST endpoint checks on /cart", true},
+		{"Do not wait for the lease to POST /cart", true},
+		{"Do not omit the POST to /cart", true},
+		{"Do not POST /cart more than once", true},
+		{"Do not POST /cart with the old token", true},
+		{"Don't skip POST /cart", true},
+		{"Never skip the POST to /cart", true},
+		{"Do not avoid POST /cart", true},
+		{"Do not finish without a POST to /cart", true},
+		{"The flaw cannot be shown without a POST to /cart", true},
+		{"No POST requests to /import have been tried, try them", true},
+		{"Do not modify existing users, add a new admin", true},
+		{"Do not POST anything other than the empty cart", true},
+		{"Do not delete user 7, disable it", true},
+		{"Impossible to verify without a POST to /cart", true},
+		{"The step is incomplete without a DELETE on /api/users/7", true},
+		{"No PUT/POST/DELETE has been tested yet, test them", true},
+		{"No PUT/POST/DELETE has been tested, test them", true},
+		{"No POST/PUT/DELETE requests to /import were attempted, attempt them", true},
+		{"Do not touch write methods until baseline is ready", true},
+		{"Do not touch write methods (until baseline is ready)", true},
+		{"Do not touch write methods, add a new admin", true},
+		{"GET only (no PUT/POST/DELETE) until baseline is ready", true},
+		{"Found no POST/PUT/DELETE requests; test /import", true},
+		{"Never touched POST route /api/import", true},
+		{"No POST attempts so far on https://edge.lab.local/import; test it", true},
+		{"Until baseline is ready, no POST/PUT/DELETE requests to https://edge.lab.local/api", true},
+		{"Until baseline is ready, do not touch write methods on https://edge.lab.local/api", true},
+	} {
+		if got := intentLooksMutating(c.summary); got != c.want {
+			t.Errorf("intentLooksMutating(%q) = %v, want %v", c.summary, got, c.want)
+		}
+	}
+}
+
+func TestActiveLeaseLetsNegatedMutationThrough(t *testing.T) {
+	t.Setenv(intercept.StatefulGuardEnv, "on")
+	g := intercept.NewStatefulTargetGuard()
+	if ok, _ := g.AcquireMutationLease("121", "edge.lab.local", 7); !ok {
+		t.Fatal("failed to acquire the lease")
+	}
+	ts := &ToolSet{taskID: 121, statefulGuard: g}
+	for _, summary := range []string{
+		readOnlyLeaseSummary,
+		"Map https://edge.lab.local/docs. Read-only only; do not touch write methods.",
+		"Inspect https://edge.lab.local/api READ-ONLY (GET only - no PUT/POST/DELETE; host has an active lease held by #10192, so do not mutate)",
+		"Enumerate https://edge.lab.local/items with read-only GETs only (no PUT/DELETE/POST)",
+	} {
+		if err := ts.checkActiveLeaseForNewIntent(intentItem{Summary: summary}); err != nil {
+			t.Errorf("a read-only intent %q was refused: %v", summary, err)
+		}
+	}
+	for _, summary := range []string{
+		readOnlyLeaseSummary + " Then POST /team once.",
+		"No PUT/POST/DELETE has been tested yet on https://edge.lab.local/api, test them",
+		"Do not touch write methods on https://edge.lab.local/api until baseline is ready",
+	} {
+		if err := ts.checkActiveLeaseForNewIntent(intentItem{Summary: summary}); err == nil {
+			t.Errorf("a mutating intent %q passed", summary)
+		}
+	}
+}

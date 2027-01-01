@@ -92,6 +92,7 @@ func markerURL(tr *Traffic, proxyURL string, port int) string {
 }
 
 func TestCaptureMarkerMatchesSandbox(t *testing.T) {
+	t.Parallel()
 	if CaptureMarkerUser != sandbox.CaptureMarkerUser {
 		t.Fatalf("traffic marker %q, sandbox marker %q", CaptureMarkerUser, sandbox.CaptureMarkerUser)
 	}
@@ -101,19 +102,20 @@ func TestCaptureMarkerMatchesSandbox(t *testing.T) {
 }
 
 func TestCaptureDirectLeg(t *testing.T) {
+	t.Parallel()
 	const peer = "172.30.0.7:40000"
 	tr := &Traffic{captureToken: "tok"}
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
-	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" || callTok != "" {
+	if got, task, callTok, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" || callTok != "" {
 		t.Fatalf("marker from 172.30.0.7: %v task=%q callTok=%q, want its direct leg with no task", got, task, callTok)
 	}
-	if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
+	if got, _, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
 		t.Fatalf("marker from the mapped form of 172.30.0.7: %v, want its direct leg", got)
 	}
-	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" || callTok != "" {
+	if got, task, callTok, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" || callTok != "" {
 		t.Fatalf("attributed marker: %v task=%q callTok=%q, want the leg and task 42", got, task, callTok)
 	}
-	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" || callTok != "" {
+	if got, task, callTok, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" || callTok != "" {
 		t.Fatalf("invalid task id: %v task=%q callTok=%q, want the leg and no attribution", got, task, callTok)
 	}
 	for _, auth := range []string{
@@ -124,18 +126,18 @@ func TestCaptureDirectLeg(t *testing.T) {
 		basic("artex-capture:3129"), basic("artex-capture:3129:"), basic("artex-capture:3129:nope"),
 		basic("artex-capture:3129:to"), basic("artex-capture:tok:3129"),
 	} {
-		if got, _, _ := tr.captureDirectLeg(auth, peer); got != nil {
+		if got, _, _, _ := tr.captureDirectLeg(auth, peer); got != nil {
 			t.Errorf("%q: direct leg %v, want none", auth, got)
 		}
 	}
 	for _, bad := range []string{"x", "172.30.0.7", "0.0.0.0:40000", "[::]:40000"} {
-		if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
+		if got, _, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
 			t.Fatalf("peer %q: %v, want none", bad, got)
 		}
 	}
 	// A recording proxy without a token opens no chain, whatever the marker.
 	for _, auth := range []string{basic("artex-capture:3129"), basic("artex-capture:3129:")} {
-		if got, _, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
+		if got, _, _, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
 			t.Fatalf("no token, %q: %v, want none", auth, got)
 		}
 	}
@@ -146,6 +148,7 @@ func TestCaptureDirectLeg(t *testing.T) {
 // the recording proxy dials no target for it. An unmarked connection is not
 // sent there.
 func TestCaptureChainedConnectionUsesDirectLeg(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "plain %s %s", r.Host, r.URL.Path)
 	}))
@@ -214,6 +217,7 @@ func TestCaptureChainedConnectionUsesDirectLeg(t *testing.T) {
 
 // The marker is consumed by the recording proxy: the target never sees it.
 func TestCaptureMarkerNotForwarded(t *testing.T) {
+	t.Parallel()
 	var gotAuth string
 	var mu sync.Mutex
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -246,6 +250,7 @@ func TestCaptureMarkerNotForwarded(t *testing.T) {
 
 // An exchange recorded on an attributed chained connection carries the task id.
 func TestRecordViewsStampsTaskID(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	u, err := url.Parse("http://task.example/")
 	if err != nil {
@@ -265,6 +270,7 @@ func TestRecordViewsStampsTaskID(t *testing.T) {
 // A marker that names a task attributes the recorded exchange and the API
 // filter selects it.
 func TestCaptureMarkerAttributesTask(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "attributed")
 	}))
@@ -298,6 +304,7 @@ func TestCaptureMarkerAttributesTask(t *testing.T) {
 // The task id is captured when the request starts; a client disconnect before
 // the response is recorded must not drop the attribution.
 func TestTaskIDSurvivesConnClose(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	cc := &mproxy.ClientConn{Id: uuid.New()}
 	tr.routes.Store(cc.Id, &upstreamRoute{taskID: "42"})
@@ -355,6 +362,7 @@ func TestFlowDurationExcludesPacingWait(t *testing.T) {
 // large bodies, incomplete responses) must not leave entries in flowTasks, and
 // recorded streams must consume and stamp their task id.
 func TestFlowTasksReleasedWithoutRecording(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	cc := &mproxy.ClientConn{Id: uuid.New()}
