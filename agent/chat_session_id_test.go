@@ -8,6 +8,7 @@ import (
 )
 
 func TestValidChatSessionID(t *testing.T) {
+	t.Parallel()
 	ok := []string{
 		"conv-1",
 		"conv-stable",
@@ -18,6 +19,7 @@ func TestValidChatSessionID(t *testing.T) {
 		"conv-new",
 		"conv-broken",
 		"conv-signed",
+		"conv-0123456789abcdef0123456789abcdef",
 		"conv-" + strings.Repeat("9", 19),
 	}
 	for _, id := range ok {
@@ -47,6 +49,7 @@ func TestValidChatSessionID(t *testing.T) {
 }
 
 func TestChatRejectsUnsafeSessionID(t *testing.T) {
+	t.Parallel()
 	p := &sessionProbe{}
 	workDir := t.TempDir()
 	c := NewChatAgent(p, "test-model", workDir, nil, 100000)

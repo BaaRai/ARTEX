@@ -28,7 +28,9 @@ For context telemetry details, see [LLM context size telemetry](context-telemetr
   answer text in `side_question_requests`.
 - With experimental noa compression enabled, ARTEX keeps originals under
   `<data-dir>/noa/<session>`. For a standalone chat, the directory is
-  `<data-dir>/noa/chat-conv-<id>`.
+  `<data-dir>/noa/chat-<session-key>`, where `<session-key>` is the chat's
+  `conversations.session_key` value (or `conv-<id>` for legacy rows created
+  before session keys were added).
 - Backend diagnostics in PostgreSQL (`server_logs`) can include LLM retry or
   failure messages. Provider errors can contain text from an error response.
 
@@ -40,6 +42,43 @@ requires opting in to content capture. Exporting model reasoning also requires
 `ARTEX_OTEL_CAPTURE_REASONING=true`. The LLM call spans omit prompt text. See the
 [OpenTelemetry settings](OPS.md#2-configuration-precedence).
 
+## Optional side-question expiry
+
+By default, ARTEX keeps side-question sessions indefinitely. Read
+`side_question_retention_days` with `GET /api/settings`. To expire inactive
+sessions after 30 days, send `{"side_question_retention_days":30}` to
+`PUT /api/settings`. The API accepts whole numbers from 0 to 36500.
+Set it to 0 to stop expiry. Missing, unreadable or invalid settings also
+disable expiry.
+
+The server checks at startup and hourly, in batches of up to 50 sessions
+and at most 40 batches per sweep. Each batch reads the current setting.
+A session expires only when its last activity and every request are **older**
+than the window (24 hours per day). The server skips sessions with running
+requests or checkpoints waiting to be saved in that server process. If a
+checkpoint arrives before the final check, the server rolls back the batch
+and retries within the same 40-batch limit. Once a session passes that check,
+a new checkpoint for it waits for the transaction to finish. After a successful
+deletion, the new checkpoint starts a fresh session without the old history.
+New parent checkpoints, replay summaries, request updates and
+clearing history count as activity. Opening the panel, paging through history,
+submitting a question or connecting to its event stream also refreshes the
+session. The server records access at most once every five minutes. To give
+even an unrecorded access the full retention window, cleanup allows five
+extra minutes after the recorded session timestamp. Background history
+preloads and polling do not refresh it. Legacy rows without timestamps get
+a full window from their first inspection by an enabled sweep.
+
+Expiry deletes the session, including its context snapshot and replay
+summaries, and cascades to all its question and answer rows. The parent
+chat or task remains. Run the main agent again to create a new checkpoint
+before asking another side question. Expiry leaves model-call records,
+usage, transcripts, backups and existing task archives intact. Save any
+request IDs needed to locate model-call records before enabling expiry.
+Restoring a task archive starts a fresh window for its side questions.
+A database backup can restore old timestamps and the saved setting, so
+check both before restarting the server after a database restore.
+
 ## Deleting and retaining records
 
 The model-call tables have no built-in age-based expiry. Stop the relevant task
@@ -50,26 +89,36 @@ records or files.
   from the **LLM recording** page, or select **LLM request/response records**
   when deleting the task. This removes rows from `llm_records`. Transcript
   files and activity rows have separate cleanup paths.
-- **Chat request and response records.** Standalone chat rows have a
-  `conv-<id>` session ID and an empty task ID. Filter them by session on the
+- **Chat request and response records.** Standalone chat rows have the chat's
+  `<session-key>` as `session_id` and an empty task ID. Before deleting a
+  standalone chat, look up its effective session key in PostgreSQL:
+  `SELECT COALESCE(NULLIF(session_key, ''), 'conv-' || id) AS session_key FROM conversations WHERE id = <chat-id>;`
+  (newly created chats use a random `conv-<32hex>` key; legacy rows without one
+  fall back to `conv-<id>`). Filter records by that session on the
   **LLM recording** page. They survive chat deletion and task-scoped record
   deletion. A database operator can remove the `llm_records` rows by exact
-  `session_id`.
+  `session_id`. If the chat was already deleted, a database backup from before
+  the deletion may still contain the `id` to `session_key` mapping.
 - **Activity and transcripts.** Deleting a task removes its task activity rows.
   Select **Task files** during task deletion to also remove task transcripts.
   Deleting a standalone chat removes its activity rows and attempts to remove
   command-output spills. Its transcript remains on disk. For manual cleanup,
-  remove the chat's `<data-dir>/transcripts/conv-<id>.jsonl` file and matching
-  sidechain directory if present. For a task whose files were kept, remove its
+  look up `<session-key>` before deleting the chat, then remove
+  `<data-dir>/transcripts/<session-key>.jsonl` and any matching sidechain
+  directory if present. For a task whose files were kept, remove its
   transcript files and directories with the `exp<exploration-id>-` prefix.
 - **Chat workspace.** Deleting a standalone chat keeps its workspace at
-  `<data-dir>/sessions/conv-<id>/`, including attachments in `uploads/`.
+  `<data-dir>/sessions/<session-key>/`, including attachments in `uploads/`.
   After active calls finish, remove individual files or delete that chat's
   workspace to remove all its files.
 - **Side questions.** Deleting the parent task or standalone chat removes its
   side-question session and request rows. **Clear history** in the side-question
   panel removes the question and answer rows and resets the replay summaries.
-  The latest parent context snapshot stays in the session row.
+  The latest parent context snapshot stays in the session row. The panel
+  sends the last question ID it displayed as `latest`. If history changed
+  to a different last question, the server returns 409 and leaves the new
+  history and any active answer alone. Older clients that omit `latest`
+  still clear the entire history.
 - **Side-question model-call records.** When recording is enabled, task side
   questions are included in the task's `llm_records` rows. For standalone chats,
   the side-question calls use `exp0-btw-<request-id>` as the `session_id` and
@@ -82,8 +131,9 @@ records or files.
   may still contain the request-ID mapping. Without that mapping, the live
   tables cannot reliably link the remaining records to a specific chat.
 - **Noa originals.** Task and chat deletion leave the compression archive on
-  disk. Remove the matching session directories under `<data-dir>/noa` to
-  remove those copies.
+  disk. Remove the matching session directories under `<data-dir>/noa` (for
+  standalone chats, `<data-dir>/noa/chat-<session-key>`) to remove those
+  copies.
 - **Usage, context telemetry, and diagnostics.** Task deletion retains the
   usage ledger for historical accounting. A database operator can prune
   context telemetry and diagnostics separately. The logs page's **Clear**

@@ -33,11 +33,33 @@ const argvMaxSteps = 10000
 // NAME= prefix (for example FOO=1 or FOO=$(id)), so wrappers like env and sudo
 // can skip environment assignments without skipping arbitrary opaque tokens.
 type callWord struct {
-	Value      string
-	Literal    bool
-	AssignLike bool
-	envExpands bool         // env -S expands a ${NAME} in the word; Value keeps the reference
-	word       *syntax.Word // the parsed word; nil for a word the matcher made up
+	Value       string
+	Literal     bool
+	AssignLike  bool
+	envExpands  bool // env -S expands a ${NAME} in the word; Value keeps the reference
+	runnerShell bool // the word is the sh a runner reading supplied, not a shell in the source
+	bounded     bool // the word boundary is already known, as env -S split it, so it is no raw fragment
+	rendered    bool // the word is a whitespace fragment of rendered text, quotes still on
+	expands     bool // a decoded rendered word holds a live expansion, not quoted text
+	splits      bool // an expansion word-splits into extra argv words: an unquoted parameter, command or arithmetic expansion, or a quoted $@ or ${a[@]}
+	// braceTruncated marks the synthetic word that stands for the
+	// remainder of a brace expansion past the per-word bound: those
+	// words exist in the argv but were not enumerated, so a check
+	// that reads the retained prefix as the complete argv would
+	// authorise words it never saw.
+	braceTruncated bool
+	// prefix is the fixed text before the first expansion of a
+	// decoded word that expands (--user-agent in
+	// --user-agent"$UA"), and attachedEmpty reports that the
+	// expansion can expand to nothing, leaving the prefix as the
+	// whole word. A decoded word keeps Literal set with the
+	// expansion spelled out in Value, so without these the option
+	// walk reads the whole spelling as the option name and never
+	// sees that the next word may be the option value.
+	prefix        string
+	attachedEmpty bool
+	option        string       // the client option whose value the word holds, set by splitHTTPClientWords
+	word          *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 
 // argvMatch is the result of matching a deny or ask argv rule.
@@ -94,6 +116,11 @@ const (
 	// maxBracePerWord bounds brace expansions extracted from a single word so
 	// high-cardinality products cannot cause unbounded work.
 	maxBracePerWord = 16
+	// maxBraceExamined bounds the expanded words one brace group is
+	// scanned through, implicit empty alternatives included, so
+	// discarding those empties cannot enumerate a product of empty
+	// groups without limit.
+	maxBraceExamined = 64
 	// maxRecoverPrefixLines bounds line-prefix fallback parsing on syntax errors.
 	maxRecoverPrefixLines = 64
 )
@@ -299,70 +326,295 @@ func renderWordQuoteFree(w *syntax.Word, printer *syntax.Printer) string {
 // expandWordQuoteFree brace-expands w (bounded to maxBracePerWord) and renders
 // each expanded word quote-free.
 func expandWordQuoteFree(w *syntax.Word, printer *syntax.Printer) (expanded []string, hadBrace bool) {
-	cw := cloneSyntaxWord(w)
-	if !syntax.SplitBraces(cw) {
+	words, ok, _ := braceExpandedWords(w)
+	if !ok {
 		return []string{renderWordQuoteFree(w, printer)}, false
 	}
-	out := make([]string, 0, 4)
-	yielded := 0
-	for ew, err := range expand.BracesSeq(nil, cw) {
-		if err != nil {
-			break
-		}
-		if s := renderWordQuoteFree(ew, printer); s != "" {
-			out = append(out, s)
-		}
-		yielded++
-		if yielded >= maxBracePerWord {
-			break
+	out := make([]string, 0, len(words))
+	for _, word := range words {
+		if word.Value != "" {
+			out = append(out, word.Value)
 		}
 	}
-	if len(out) == 0 {
-		return []string{renderWordQuoteFree(w, printer)}, true
-	}
+	// Every alternative empty means the word itself vanishes or is
+	// one empty argument; either way it contributes no text, and
+	// rendering the unexpanded group would put brace syntax back
+	// into the decoded command.
 	return out, true
 }
+
+// braceExpandedWords brace-expands w for argv checks, bounded to
+// maxBracePerWord words. An implicit empty alternative produces no
+// word at all (curl -X {,POST} is curl -X POST, so the empty
+// result takes no option value slot) and is discarded, while an
+// explicitly quoted empty alternative stays an empty argument.
+// Discarding empties still counts toward maxBraceExamined, so a
+// product of empty groups cannot enumerate without limit; past
+// that bound truncated reports the
+// remainder the way it reports words past maxBracePerWord. It
+// reports false when w holds no brace group bash would expand,
+// and an empty result with ok set when every alternative was an
+// implicit empty and the word vanishes. truncated reports that
+// the expansion holds more words than the bound retained: the
+// prefix is not the complete argv, and a caller that reads it as
+// complete would miss a body flag or body item in the remainder.
+// Each word carries whether it still holds a live expansion, read
+// from its syntax parts so a quoted spelling ('$ITEM', 'P*')
+// stays literal text while the unquoted form stays unknown until
+// it runs.
+func braceExpandedWords(w *syntax.Word) (words []callWord, ok, truncated bool) {
+	cw := cloneSyntaxWord(w)
+	if !syntax.SplitBraces(cw) {
+		return nil, false, false
+	}
+	printer := syntax.NewPrinter()
+	out := make([]callWord, 0, 4)
+	examined := 0
+	for ew, err := range expand.BracesSeq(nil, cw) {
+		if err != nil {
+			truncated = true
+			break
+		}
+		examined++
+		if examined > maxBraceExamined {
+			truncated = true
+			break
+		}
+		value := renderWordQuoteFree(ew, printer)
+		if value == "" && !syntaxWordQuoted(ew.Parts) {
+			continue
+		}
+		if len(out) >= maxBracePerWord {
+			truncated = true
+			break
+		}
+		expands := syntaxWordExpands(ew.Parts, true)
+		word := callWord{
+			Value:      value,
+			Literal:    true,
+			AssignLike: hasAssignPrefix(value),
+			expands:    expands,
+			splits:     syntaxWordSplits(ew.Parts),
+		}
+		if expands {
+			word.prefix = literalWordPrefix(callWord{word: ew})
+			word.attachedEmpty = partsAttachedMayBeEmpty(ew.Parts)
+		}
+		out = append(out, word)
+	}
+	return out, true, truncated
+}
+
+// syntaxWordQuoted reports whether the parts of one expanded word
+// hold a quoted fragment. A quoted empty fragment keeps its word
+// in the argv where an implicit empty brace alternative drops
+// out of it.
+func syntaxWordQuoted(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordQuoted(elem.Parts) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// syntaxWordExpands reports whether the parts of one expanded word
+// still hold an expansion the shell settles at run time: a parameter
+// or command substitution, an unquoted glob, or a leading tilde.
+// Quoted and escaped spellings are fixed text. atStart reports that
+// the parts begin the word, where a tilde expands; a brace group
+// bash left unexpanded passes it to each of its elements, because
+// {~,x} tilde-expands the ~ the group produces.
+func syntaxWordExpands(parts []syntax.WordPart, atStart bool) bool {
+	for i, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if i == 0 && atStart && strings.HasPrefix(p.Value, "~") {
+				return true
+			}
+			for j := 0; j < len(p.Value); j++ {
+				switch p.Value[j] {
+				case '\\':
+					j++
+				case '*', '?', '[':
+					return true
+				}
+			}
+		case *syntax.SglQuoted:
+			// Fixed text, $'...' included once decoded.
+		case *syntax.DblQuoted:
+			for _, q := range p.Parts {
+				if _, isLit := q.(*syntax.Lit); !isLit {
+					return true
+				}
+			}
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordExpands(elem.Parts, atStart && i == 0) {
+					return true
+				}
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// syntaxWordSplits reports whether the parts of one word hold an
+// expansion that reaches the program as several argv words, so
+// only the first keeps any fixed prefix the written word carries:
+// an unquoted parameter, command or arithmetic expansion, which
+// the shell word-splits, or a quoted $@ or ${a[@]}, which expands
+// to one word per positional parameter or array element even
+// inside double quotes. A quoted scalar expansion and a quoted
+// $* or ${a[*]} stay one word, and a glob or tilde match keeps
+// the written prefix, so none of those splits in this sense.
+func syntaxWordSplits(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ArithmExp:
+			return true
+		case *syntax.DblQuoted:
+			if quotedPartsSplit(p.Parts) {
+				return true
+			}
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordSplits(elem.Parts) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// quotedPartsSplit reports whether the parts inside double quotes
+// hold a parameter expansion that expands to several words: $@,
+// ${a[@]}, the keys ${!a[@]}, the names ${!prefix@} or an
+// unresolved indirect reference ${!ref}, which can name a[@] or
+// @. A scalar, $*, ${a[*]}, one element and a length stay one
+// word.
+func quotedPartsSplit(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.ParamExp:
+			if paramExpSplits(p) {
+				return true
+			}
+		case *syntax.DblQuoted:
+			if quotedPartsSplit(p.Parts) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// paramExpSplits reports whether one parameter expansion, read
+// inside double quotes, expands to several words. Only a default
+// or alternate word is returned as its own words, so only those
+// operators propagate a multi-word expansion nested in their
+// word: ${unset:-$@} and ${x:+$@} split, while a replacement
+// pattern or text (${x/$@/foo}, ${x/foo/$@}), an assigned value,
+// an error message and a removal pattern are joined into the
+// result and stay one word behind a scalar base. An alternate
+// word replaces the base value, so ${a[@]:+alt} is one word; a
+// default keeps whichever side it returns. Every other operator
+// (replacement, slice, case, transform, removal) applies per
+// element, so it splits exactly when the base does.
+func paramExpSplits(p *syntax.ParamExp) bool {
+	if p.Length || p.Width || p.IsSet {
+		return false
+	}
+	if p.Names == syntax.NamesPrefixWords {
+		return true
+	}
+	if p.Names == syntax.NamesPrefix {
+		return false
+	}
+	base := paramExpBaseSplits(p)
+	if p.Exp == nil {
+		return base
+	}
+	switch p.Exp.Op {
+	case syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
+		return p.Exp.Word != nil && quotedPartsSplit(p.Exp.Word.Parts)
+	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull:
+		return base || (p.Exp.Word != nil && quotedPartsSplit(p.Exp.Word.Parts))
+	default:
+		return base
+	}
+}
+
+// paramExpBaseSplits reports whether the parameter an expansion
+// reads is itself several words: the positional parameters, every
+// array element or key, or an unresolved indirect reference,
+// which can name either of those. An indexed indirect reference
+// resolves through the name it holds too: with ref='a[@]' or
+// ref='@', ${!ref[0]} is several words, so only the joined keys
+// ${!a[*]} stay one word there. The other joined forms ($*,
+// ${a[*]}), one element and a scalar stay one word.
+func paramExpBaseSplits(p *syntax.ParamExp) bool {
+	if p.Index != nil {
+		index, ok := p.Index.(*syntax.Word)
+		if !ok || len(index.Parts) != 1 {
+			return p.Excl
+		}
+		lit, ok := index.Parts[0].(*syntax.Lit)
+		if !ok {
+			return p.Excl
+		}
+		if p.Excl {
+			return lit.Value != "*"
+		}
+		return lit.Value == "@"
+	}
+	if p.Param != nil && p.Param.Value == "@" {
+		return true
+	}
+	return p.Excl
+}
+
+const (
+	decodedMaxNestedDepth  = 4
+	decodedMaxNestedParses = 16
+)
 
 // decodedCommandsFromAST renders the commands of f for deny/ask text rules and
 // risk scoring. Each word is brace-expanded (bounded) and rendered quote-free.
 // Returns up to two forms: the flat Bash-expanded command line (what Bash
 // actually passes to execve) and, when brace expansion occurred, a collapsed
 // first-branch form so rules expecting flags right after a brace-expanded
-// program name also match.
+// program name also match. Literal nested shell scripts (passed via -c, eval,
+// trap actions, or piped/redirected stdin to a shell) are reparsed and appended
+// so commands behind negation, conditionals, or redirections stay visible to
+// command-position rules.
 func decodedCommandsFromAST(f *syntax.File) []string {
+	cmds, _ := decodedCommandsFromASTWithTruncated(f)
+	return cmds
+}
+
+func decodedCommandsFromASTWithTruncated(f *syntax.File) ([]string, bool) {
 	if f == nil {
-		return nil
+		return nil, false
 	}
 	printer := syntax.NewPrinter()
 	var flatCmds, firstCmds []string
 	anyBrace := false
-	syntax.Walk(f, func(n syntax.Node) bool {
-		call, ok := n.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		flatWords := make([]string, 0, len(call.Args))
-		firstWords := make([]string, 0, len(call.Args))
-		for _, w := range call.Args {
-			expanded, hadBrace := expandWordQuoteFree(w, printer)
-			if hadBrace {
-				anyBrace = true
-			}
-			flatWords = append(flatWords, expanded...)
-			if len(expanded) > 0 {
-				firstWords = append(firstWords, expanded[0])
-			}
-		}
-		if len(flatWords) > 0 {
-			flatCmds = append(flatCmds, strings.Join(flatWords, " "))
-		}
-		if len(firstWords) > 0 {
-			firstCmds = append(firstCmds, strings.Join(firstWords, " "))
-		}
-		return true
-	})
+	parses := 0
+	truncated := false
+	collectDecodedCommands(f, nil, 0, &parses, &truncated, printer, &flatCmds, &firstCmds, &anyBrace)
 	if len(flatCmds) == 0 {
-		return nil
+		return nil, truncated
 	}
 	// "; " and not a newline: JSON writes a newline as \n, and its "n" would
 	// glue to the next word (no word boundary before "rm" in "\nrm").
@@ -374,7 +626,297 @@ func decodedCommandsFromAST(f *syntax.File) []string {
 			out = append(out, first)
 		}
 	}
-	return out
+	return out, truncated
+}
+
+type decodedNestedPayload struct {
+	script    string
+	keepStdin bool
+}
+
+func collectDecodedCommands(
+	f *syntax.File,
+	outerStdin *argvFeed,
+	depth int,
+	parses *int,
+	truncated *bool,
+	printer *syntax.Printer,
+	flatCmds *[]string,
+	firstCmds *[]string,
+	anyBrace *bool,
+) {
+	if f == nil {
+		return
+	}
+	piped := map[*syntax.Stmt]*argvFeed{}
+	inherited := map[*syntax.Stmt]*argvFeed{}
+	callStmt := map[*syntax.CallExpr]*syntax.Stmt{}
+	stmtFeed := map[*syntax.Stmt]*argvFeed{}
+
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				piped[n.Y] = producerFeed(n.X)
+			}
+			return true
+		case *syntax.Stmt:
+			feed, own := redirectFeed(n.Redirs)
+			if !own {
+				feed, own = piped[n]
+			}
+			if !own {
+				var ok bool
+				if feed, ok = inherited[n]; !ok {
+					feed = outerStdin
+				}
+			}
+			stmtFeed[n] = feed
+			if call, ok := n.Cmd.(*syntax.CallExpr); ok {
+				callStmt[call] = n
+			} else if own && n.Cmd != nil {
+				syntax.Walk(n.Cmd, func(m syntax.Node) bool {
+					if _, isWord := m.(*syntax.Word); isWord {
+						return false
+					}
+					if s, ok := m.(*syntax.Stmt); ok {
+						inherited[s] = feed
+					}
+					return true
+				})
+			}
+			return true
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 {
+				return true
+			}
+			flatWords := make([]string, 0, len(n.Args))
+			firstWords := make([]string, 0, len(n.Args))
+			for _, w := range n.Args {
+				expanded, hadBrace := expandWordQuoteFree(w, printer)
+				if hadBrace {
+					*anyBrace = true
+				}
+				flatWords = append(flatWords, expanded...)
+				if len(expanded) > 0 {
+					firstWords = append(firstWords, expanded[0])
+				}
+			}
+			if len(flatWords) > 0 {
+				*flatCmds = append(*flatCmds, strings.Join(flatWords, " "))
+			}
+			if len(firstWords) > 0 {
+				*firstCmds = append(*firstCmds, strings.Join(firstWords, " "))
+			}
+			words := make([]callWord, len(n.Args))
+			for i, arg := range n.Args {
+				words[i] = callWordOf(arg)
+				words[i].word = arg
+			}
+			var feed *argvFeed
+			if st := callStmt[n]; st != nil {
+				feed = stmtFeed[st]
+			}
+			readings, _ := unwrapReadings(words)
+			type seenKey struct {
+				script    string
+				keepStdin bool
+			}
+			seenPayloads := map[seenKey]bool{}
+			for _, r := range readings {
+				for _, payload := range decodedNestedShellPayloads(r.prog, r.rest, feed) {
+					key := seenKey{script: payload.script, keepStdin: payload.keepStdin}
+					if seenPayloads[key] {
+						continue
+					}
+					seenPayloads[key] = true
+					if depth >= decodedMaxNestedDepth || *parses >= decodedMaxNestedParses {
+						*truncated = true
+						continue
+					}
+					*parses++
+					var childStdin *argvFeed
+					if payload.keepStdin {
+						childStdin = feed
+					}
+					sub, hasCmd, _ := parseBashString(payload.script)
+					if hasCmd && sub != nil {
+						collectDecodedCommands(sub, childStdin, depth+1, parses, truncated, printer, flatCmds, firstCmds, anyBrace)
+					}
+				}
+			}
+			return true
+		}
+		return true
+	})
+}
+
+// decodedNestedShellPayloads returns literal nested shell scripts executed by a
+// shell invocation (via -c/--command or via a literal stdin feed when the shell
+// reads its script from stdin), by eval, or by a trap action. Non-shell
+// consumers (such as HTTP clients reading a request body from stdin) return nil.
+func decodedNestedShellPayloads(prog string, args []callWord, stdin *argvFeed) []decodedNestedPayload {
+	if prog == "eval" {
+		if payload, ok := extractEvalPayload(prog, args); ok {
+			return []decodedNestedPayload{{script: payload, keepStdin: true}}
+		}
+		return nil
+	}
+	if prog == "trap" {
+		if payload, ok := extractTrapActionPayload(args); ok {
+			return []decodedNestedPayload{{script: payload, keepStdin: true}}
+		}
+		return nil
+	}
+	if !isShellWrapper(prog) {
+		return nil
+	}
+	hasC, hasS := false, false
+	i := 0
+	for i < len(args) {
+		if !args[i].Literal {
+			if hasC {
+				return nil
+			}
+			break
+		}
+		tok := args[i].Value
+		if tok == "--" || tok == "-" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "+") {
+			break
+		}
+		if strings.HasPrefix(tok, "--") {
+			name := tok[2:]
+			if flagName, val, ok := strings.Cut(name, "="); ok {
+				if flagName == "command" {
+					if strings.TrimSpace(val) != "" {
+						return []decodedNestedPayload{{script: val, keepStdin: true}}
+					}
+					return nil
+				}
+				if shellLongArg[flagName] {
+					i++
+					continue
+				}
+				return nil
+			}
+			if name == "command" {
+				if i+1 < len(args) && args[i+1].Literal && strings.TrimSpace(args[i+1].Value) != "" {
+					return []decodedNestedPayload{{script: args[i+1].Value, keepStdin: true}}
+				}
+				return nil
+			}
+			if shellLongNoArg[name] {
+				i++
+				continue
+			}
+			if shellLongArg[name] {
+				if i+1 >= len(args) {
+					return nil
+				}
+				i += 2
+				continue
+			}
+			return nil
+		}
+		sign := tok[0]
+		flags := tok[1:]
+		if flags == "" {
+			break
+		}
+		consumedNext := false
+		for j := 0; j < len(flags); j++ {
+			ch := flags[j]
+			switch {
+			case ch == 'c' && sign == '-':
+				hasC = true
+			case ch == 's' && sign == '-':
+				hasS = true
+			case ch == 'o' || ch == 'O':
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						return nil
+					}
+					consumedNext = true
+				}
+			case strings.IndexByte(shellShortNoArg, ch) >= 0:
+				continue
+			default:
+				return nil
+			}
+		}
+		if consumedNext {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	switch {
+	case hasC:
+		if i < len(args) && args[i].Literal && strings.TrimSpace(args[i].Value) != "" {
+			return []decodedNestedPayload{{script: args[i].Value, keepStdin: true}}
+		}
+		return nil
+	case hasS || i >= len(args):
+		if stdin != nil && stdin.literal && strings.TrimSpace(stdin.text) != "" {
+			return []decodedNestedPayload{{script: stdin.text, keepStdin: false}}
+		}
+		return nil
+	default:
+		if f := scriptFeed(args[i], stdin); f != nil && f.literal && strings.TrimSpace(f.text) != "" {
+			return []decodedNestedPayload{{script: f.text, keepStdin: false}}
+		}
+		return nil
+	}
+}
+
+// extractTrapActionPayload extracts the literal shell action from a POSIX/Bash
+// `trap [--] <action> <sigspec>...` invocation while ignoring list/print/reset
+// forms (`trap`, `trap -l`, `trap -p`, `trap - SIG`, `trap ” SIG`, `trap SIG`,
+// `trap 0 2 15`).
+func extractTrapActionPayload(args []callWord) (string, bool) {
+	i := 0
+	for i < len(args) && args[i].Literal {
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if tok == "-" {
+			// Single '-' is the reset action, not an option flag.
+			break
+		}
+		if !strings.HasPrefix(tok, "-") {
+			break
+		}
+		// -l / -p list or print traps without installing an executable action.
+		return "", false
+	}
+	rest := args[i:]
+	if len(rest) < 2 || !rest[0].Literal {
+		return "", false
+	}
+	action := strings.TrimSpace(rest[0].Value)
+	if action == "" || action == "-" {
+		return "", false
+	}
+	// An all-digit first operand resets the listed signal numbers (`trap 0 2`).
+	allDigits := true
+	for k := 0; k < len(action); k++ {
+		if action[k] < '0' || action[k] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return "", false
+	}
+	return action, true
 }
 
 // wrapDecodedCommandJSON returns input (a JSON object) with its "command"
@@ -415,11 +957,12 @@ func wrapDecodedCommandJSON(input []byte, cmd string) (string, bool) {
 }
 
 // bashDecodedInputsFromAST returns the decoded JSON command views of f for
-// deny/ask text rule evaluation (never used for allow rules).
-func bashDecodedInputsFromAST(input []byte, f *syntax.File) []string {
-	cmds := decodedCommandsFromAST(f)
+// deny/ask text rule evaluation (never used for allow rules), along with
+// whether nested shell decoding stopped at its depth or parse limit.
+func bashDecodedInputsFromAST(input []byte, f *syntax.File) ([]string, bool) {
+	cmds, truncated := decodedCommandsFromASTWithTruncated(f)
 	if len(cmds) == 0 {
-		return nil
+		return nil, truncated
 	}
 	out := make([]string, 0, len(cmds))
 	for _, cmd := range cmds {
@@ -427,7 +970,7 @@ func bashDecodedInputsFromAST(input []byte, f *syntax.File) []string {
 			out = append(out, wrapped)
 		}
 	}
-	return out
+	return out, truncated
 }
 
 // bashCommandMatchesArgv parses command and matches every call in it. A
@@ -583,7 +1126,7 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 	if argv[0].Value == "" {
 		return false
 	}
-	prog := path.Base(argv[0].Value)
+	prog := canonicalWrapperProg(path.Base(argv[0].Value))
 	rest := argv[1:]
 
 	switch {
@@ -768,7 +1311,7 @@ func callWordOf(w *syntax.Word) callWord {
 		assignLike = true
 	}
 	if wordHasBraceExp(w) {
-		return callWord{Literal: false, AssignLike: assignLike}
+		return callWord{Literal: false, AssignLike: assignLike, splits: syntaxWordSplits(w.Parts)}
 	}
 
 	var sb strings.Builder
@@ -807,7 +1350,7 @@ func callWordOf(w *syntax.Word) callWord {
 		}
 	}
 	if !literal {
-		return callWord{Literal: false, AssignLike: assignLike}
+		return callWord{Literal: false, AssignLike: assignLike, splits: syntaxWordSplits(w.Parts)}
 	}
 	val := sb.String()
 	if !assignLike && hasAssignPrefix(val) {
@@ -2353,6 +2896,8 @@ type wrapperSpec struct {
 	stopLong     map[string]bool // --flag indicating a non-executing mode (skip unwrapping)
 	allowBareMin bool            // treat bare "-" as a no-arg option
 	allowNumFlag bool            // treat -<digits> as a no-arg option (nice -10)
+	noOptions    bool            // takes no options: the first argument is positional, even dash-led
+	stopExact    map[string]bool // with noOptions, exact first arguments that run nothing (gosu -h, -v)
 	skipAssigns  bool            // skip NAME=VALUE tokens after options (env, sudo)
 	posBeforeCmd int             // required positional arguments before the wrapped command
 }
@@ -2363,6 +2908,21 @@ func strSet(names ...string) map[string]bool {
 		m[n] = true
 	}
 	return m
+}
+
+// isFaketimeRelativeTimestamp reports whether tok is a faketime relative
+// offset that starts with a dash: -1, -2d, or a fractional offset with no
+// leading zero such as -.5. libfaketime parses the offset with strtod, so
+// -.5 is the same number as -0.5. Such a token is the timestamp positional,
+// not an option cluster.
+func isFaketimeRelativeTimestamp(tok string) bool {
+	if len(tok) < 2 || tok[0] != '-' {
+		return false
+	}
+	if tok[1] >= '0' && tok[1] <= '9' {
+		return true
+	}
+	return len(tok) >= 3 && tok[1] == '.' && tok[2] >= '0' && tok[2] <= '9'
 }
 
 var wrapperSpecs = map[string]wrapperSpec{
@@ -2646,6 +3206,178 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortArg:   "BEIOTmo",
 		longArg:    strSet("log-in", "log-out", "log-io", "log-timing", "logging-format", "echo", "output-limit"),
 	},
+	// numactl runs the rest of its argv under a NUMA policy. The
+	// --show and --hardware modes only report the policy and topology,
+	// and the shared-memory modes operate on a segment, so none of
+	// them runs a command.
+	"numactl": {
+		shortNoArg: "lab",
+		shortArg:   "ipmNCPcw",
+		stopShort:  "sH",
+		longNoArg: strSet("localalloc", "all", "balancing", "strict", "touch", "huge",
+			"verify", "dump", "dumpshm"),
+		longArg: strSet("interleave", "preferred", "preferred-many", "membind",
+			"cpunodebind", "physcpubind", "offset", "length", "shmmode", "shmid"),
+		// --file and --shm select a shared-memory segment: that
+		// path returns without executing any trailing words.
+		stopLong: strSet("show", "hardware", "file", "shm"),
+	},
+	// runcon runs the rest of its argv in a SELinux context, given
+	// either by the -u/-r/-t/-l options or as a leading CONTEXT
+	// positional; stripOneWrapperCandidates adds the second reading
+	// for the positional form.
+	"runcon": {
+		shortNoArg: "c",
+		shortArg:   "urtl",
+		longNoArg:  strSet("compute"),
+		longArg:    strSet("user", "role", "type", "range"),
+	},
+	// aa-exec runs the rest of its argv under an AppArmor profile.
+	"aa-exec": {
+		shortNoArg: "div",
+		shortArg:   "pn",
+		stopShort:  "h",
+		longNoArg:  strSet("debug", "immediate", "verbose"),
+		longArg:    strSet("profile", "namespace"),
+	},
+	// chpst (runit) runs the rest of its argv with a changed process
+	// state: user, environment directory, resource limits, root.
+	"chpst": {
+		shortNoArg: "vP012",
+		shortArg:   "uUemdopfcrslt/nbCL",
+		stopShort:  "h",
+	},
+	// xvfb-run runs the rest of its argv in a virtual X server.
+	"xvfb-run": {
+		shortNoArg: "al",
+		shortArg:   "efnpsw",
+		stopShort:  "h",
+		longNoArg:  strSet("auto-servernum", "listen-tcp"),
+		longArg: strSet("error-file", "auth-file", "server-num",
+			"xauth-protocol", "server-args", "wait"),
+	},
+	// dbus-run-session runs the rest of its argv with a private
+	// session bus.
+	"dbus-run-session": {
+		longArg: strSet("dbus-daemon", "config-file"),
+	},
+	// eatmydata runs the rest of its argv with fsync disabled; it
+	// takes no options of its own.
+	"eatmydata": {},
+	// chronic (moreutils) runs the rest of its argv and only shows
+	// the output when the command fails.
+	"chronic": {
+		shortNoArg: "ve",
+		stopShort:  "h",
+	},
+	// faketime runs the command after its timestamp positional under
+	// a faked clock. -f selects the advanced timestamp format and -m
+	// the multithreaded library; neither takes a value, so the next
+	// word is still the timestamp.
+	"faketime": {
+		shortNoArg:   "fmx",
+		longNoArg:    strSet("exclude-monotonic", "freeze", "disable-shm"),
+		longArg:      strSet("date-prog"),
+		posBeforeCmd: 1, // TIMESTAMP
+	},
+	// gosu and su-exec drop to the user (and group) named by their
+	// user-spec positional and exec the command after it. Neither
+	// parses options: the user-spec is the first argument however
+	// it is spelled, so a dash-led numeric spec such as -0 is uid
+	// 0, not an option. gosu alone answers an exact leading -h,
+	// -? or --help by printing usage, and -v or --version by
+	// printing its version, running nothing either way.
+	"gosu": {
+		noOptions:    true,
+		stopExact:    strSet("-h", "-?", "--help", "-v", "--version"),
+		posBeforeCmd: 1, // user-spec
+	},
+	"su-exec": {
+		noOptions:    true,
+		posBeforeCmd: 1, // user-spec
+	},
+	// The daemontools chain utilities run the rest of their argv
+	// after changing the process state, the counterparts of the
+	// chpst modes above: setuidgid and envuidgid take an account
+	// positional, envdir a directory positional, softlimit only
+	// limit options, setlock a lock file positional after its
+	// mode flags, and pgrphack nothing at all. setuidgid and
+	// envuidgid parse no options either: the account is the first
+	// argument however it is spelled, and pgrphack runs its first
+	// argument as the command.
+	"setuidgid": {
+		noOptions:    true,
+		posBeforeCmd: 1, // account
+	},
+	"envuidgid": {
+		noOptions:    true,
+		posBeforeCmd: 1, // account
+	},
+	"envdir": {
+		// envdir takes its directory from its first argument
+		// and parses no options, so a directory named -- or
+		// -x is still the directory and the next word is the
+		// command.
+		noOptions:    true,
+		posBeforeCmd: 1, // directory
+	},
+	"softlimit": {
+		shortArg: "acdflmoprst",
+	},
+	"setlock": {
+		shortNoArg:   "nNxX",
+		posBeforeCmd: 1, // lock file
+	},
+	"pgrphack": {
+		noOptions: true,
+	},
+	// The dynamic loader runs the program named after its options,
+	// under any of its names (ld.so, ld-linux-x86-64.so.2,
+	// ld-musl-x86_64.so.1); canonicalWrapperProg folds those names
+	// to this entry. The list and verify modes inspect a program
+	// without running it.
+	"ld.so": {
+		longNoArg: strSet("inhibit-cache"),
+		longArg:   strSet("library-path", "preload", "argv0", "inhibit-rpath", "audit"),
+		stopLong:  strSet("list", "verify", "list-diagnostics", "list-tunables"),
+	},
+}
+
+// runconContextOption resolves a runcon long-option name to the
+// context option it names. GNU getopt_long accepts any unique prefix
+// (--ty for --type), so matching exact names only would miss the
+// abbreviated forms. An ambiguous prefix such as --r (role or range)
+// resolves to nothing and falls through to the unknown-option
+// handling, which keeps both readings.
+func runconContextOption(base string) (string, bool) {
+	if base == "" {
+		return "", false
+	}
+	match := ""
+	for _, opt := range []string{"compute", "user", "role", "type", "range"} {
+		if opt == base {
+			return opt, true
+		}
+		if strings.HasPrefix(opt, base) {
+			if match != "" {
+				return "", false
+			}
+			match = opt
+		}
+	}
+	return match, match != ""
+}
+
+// canonicalWrapperProg folds the dynamic loader's many names to the
+// one wrapperSpecs entry, using the same normalisation as the
+// always-allow denylist, and returns every other program name
+// unchanged.
+func canonicalWrapperProg(prog string) string {
+	switch argvProgramName(prog) {
+	case "ld.so", "ld-linux", "ld-musl":
+		return "ld.so"
+	}
+	return prog
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after
@@ -2661,6 +3393,22 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	if !ok {
 		return nil, false
 	}
+	if spec.noOptions {
+		// The wrapper parses no options, so its positional
+		// arguments come first however they are spelled: a
+		// leading -- is the positional itself, not an option
+		// terminator, and a dash-led word is not an option.
+		// Only an exact stopExact first argument (gosu -h or
+		// -v) runs nothing; every other first argument is
+		// positional.
+		if len(args) > 0 && args[0].Literal && spec.stopExact[args[0].Value] {
+			return nil, false
+		}
+		if len(args) <= spec.posBeforeCmd {
+			return nil, false
+		}
+		return [][]callWord{args[spec.posBeforeCmd:]}, false
+	}
 	seenIdx := map[int]bool{}
 	// A walk is identified by its start position and, for screen, the
 	// remote-control mode and session-selector state in force there:
@@ -2669,9 +3417,10 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	// so the same position can be reached with different state on
 	// ambiguous branches.
 	type walkKey struct {
-		i        int
-		remote   byte
-		selector bool
+		i          int
+		remote     byte
+		selector   bool
+		contextOpt bool
 	}
 	visited := map[walkKey]bool{}
 	// addCandidateKey records a wrapped-command candidate,
@@ -2696,12 +3445,12 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	addCandidate := func(cand []callWord) {
 		addCandidateKey(cand, len(args)-len(cand))
 	}
-	var walk func(i int, remote byte, selector bool)
-	walk = func(i int, remote byte, selector bool) {
-		if visited[walkKey{i, remote, selector}] {
+	var walk func(i int, remote byte, selector, contextOpt bool)
+	walk = func(i int, remote byte, selector, contextOpt bool) {
+		if visited[walkKey{i, remote, selector, contextOpt}] {
 			return
 		}
-		visited[walkKey{i, remote, selector}] = true
+		visited[walkKey{i, remote, selector, contextOpt}] = true
 		if len(out) >= argvMaxWrapperCandidates {
 			truncated = true
 			return
@@ -2729,6 +3478,29 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			}
 			if strings.HasPrefix(tok, "--") {
 				name := tok[2:]
+				if prog == "runcon" {
+					// A context option suppresses the positional
+					// CONTEXT reading at the end of the walk:
+					// the first positional word is then the
+					// command itself, however many colons its
+					// name carries. Abbreviated forms count
+					// too, and their value is consumed here so
+					// the separate form (--ty httpd_t) does not
+					// fall into the unknown-option fallback.
+					base, _, hasValue := strings.Cut(name, "=")
+					if opt, ok := runconContextOption(base); ok {
+						contextOpt = true
+						if opt == "compute" || hasValue {
+							i++
+							continue
+						}
+						if i+1 >= len(args) {
+							return
+						}
+						i += 2
+						continue
+					}
+				}
 				if flagName, _, ok := strings.Cut(name, "="); ok {
 					if spec.stopLong[flagName] {
 						return
@@ -2752,11 +3524,17 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					continue
 				}
 				// Unknown long option without "=": try both 0-arg and 1-arg.
-				walk(i+1, remote, selector)
+				walk(i+1, remote, selector, contextOpt)
 				if i+1 < len(args) {
-					walk(i+2, remote, selector)
+					walk(i+2, remote, selector, contextOpt)
 				}
 				return
+			}
+
+			// A faketime relative timestamp (-1, -2d, -.5) is the
+			// positional, not an option cluster.
+			if prog == "faketime" && isFaketimeRelativeTimestamp(tok) {
+				break
 			}
 
 			if prog == "screen" {
@@ -2797,6 +3575,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			unknownNext := false
 			for j := 0; j < len(flags); j++ {
 				ch := flags[j]
+				if prog == "runcon" && strings.IndexByte("curtl", ch) >= 0 {
+					contextOpt = true
+				}
 				switch {
 				case prog == "screen" && (ch == 'X' || ch == 'Q'):
 					// Remote control is a mode, not a value: -X
@@ -2893,21 +3674,21 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				}
 			}
 			if unknownNext {
-				walk(i+1+consumed, remote, selector)
+				walk(i+1+consumed, remote, selector, contextOpt)
 				if i+1+consumed < len(args) {
-					walk(i+2+consumed, remote, selector)
+					walk(i+2+consumed, remote, selector, contextOpt)
 				}
 				return
 			}
 			if ambiguousNext {
 				// Interpretation 1: no-arg.
-				walk(i+1+consumed, remote, selector)
+				walk(i+1+consumed, remote, selector, contextOpt)
 				// Interpretation 2: consumes next token as optional value
 				// (e.g. xargs -l 5 nmap, watch -d permanent nmap).
 				// Screen never reaches here: its r and x operands are
 				// read in cluster order above.
 				if i+1+consumed < len(args) && optAmbMayConsume(prog, args[i+1+consumed]) {
-					walk(i+2+consumed, remote, selector)
+					walk(i+2+consumed, remote, selector, contextOpt)
 				}
 				return
 			}
@@ -2964,8 +3745,20 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			return
 		}
 		addCandidate(args[i:])
+		// runcon also takes the context as a leading positional in
+		// user:role:type[:range] form, with the command after it,
+		// but only when no context option was given: with -c, -u,
+		// -r, -t or -l (or their long forms) the first positional
+		// word is the command itself, so a colon-named command
+		// must not spawn a second reading starting at its first
+		// argument. A bare "--" sets no context, so the positional
+		// reading survives it.
+		if prog == "runcon" && !contextOpt && i+1 < len(args) && args[i].Literal &&
+			strings.Count(args[i].Value, ":") >= 2 {
+			addCandidate(args[i+1:])
+		}
 	}
-	walk(0, 0, false)
+	walk(0, 0, false, false)
 	return out, truncated
 }
 

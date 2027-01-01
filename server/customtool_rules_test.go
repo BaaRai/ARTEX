@@ -60,6 +60,7 @@ WHERE tool_name='test' AND tool_input->>'command' = $1`, "echo "+marker).Scan(&s
 }
 
 func TestTestToolRenderedHTTPInspectsMethodHeadersBodyAndMasksAudit(t *testing.T) {
+	t.Parallel()
 	ic := intercept.New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{
@@ -88,20 +89,18 @@ func TestTestToolRenderedHTTPInspectsMethodHeadersBodyAndMasksAudit(t *testing.T
 		wantErr string
 	}{
 		{
-			name:    "destructive path in body",
-			exec:    `{"method":"POST","url":"http://127.0.0.1:8787/api/health","headers":{},"body":"action=/destroy everything"}`,
-			wantErr: "Bulk clear/destroy endpoint is forbidden",
+			// #1687: a request body is payload data, not a declared URL path.
+			name: "destructive path in body is data",
+			exec: `{"method":"POST","url":"http://127.0.0.1:8787/api/health","headers":{},"body":"action=/destroy everything"}`,
 		},
 		{
-			name:    "destructive path templated into body",
-			exec:    `{"method":"POST","url":"http://127.0.0.1:8787/api/health","body":"action={op} now"}`,
-			params:  map[string]any{"op": "/destroy"},
-			wantErr: "Bulk clear/destroy endpoint is forbidden",
+			name:   "destructive path templated into body is data",
+			exec:   `{"method":"POST","url":"http://127.0.0.1:8787/api/health","body":"action={op} now"}`,
+			params: map[string]any{"op": "/destroy"},
 		},
 		{
-			name:    "destructive path in header value",
-			exec:    `{"method":"GET","url":"http://127.0.0.1:8787/api/health","headers":{"X-Action":"/destroy"}}`,
-			wantErr: "Bulk clear/destroy endpoint is forbidden",
+			name: "destructive path in header value is data",
+			exec: `{"method":"GET","url":"http://127.0.0.1:8787/api/health","headers":{"X-Action":"/destroy"}}`,
 		},
 		{
 			name:    "native HTTP DELETE method",
@@ -118,6 +117,12 @@ func TestTestToolRenderedHTTPInspectsMethodHeadersBodyAndMasksAudit(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			matchIn := testToolRendered("http", json.RawMessage(tc.exec), tc.params)
 			msg, blocked := s.gateTestTool(context.Background(), "http", "", matchIn, matchIn)
+			if tc.wantErr == "" {
+				if blocked {
+					t.Fatalf("%s: payload literal blocked the call: %q", tc.name, msg)
+				}
+				return
+			}
 			if !blocked || !strings.Contains(msg, tc.wantErr) {
 				t.Fatalf("%s: blocked=%v msg=%q (matchIn=%s)", tc.name, blocked, msg, matchIn)
 			}
@@ -149,27 +154,38 @@ func TestCustomToolTestEndpointHTTPInspectsBodyHeadersMethod(t *testing.T) {
 	_, hits, host, port := countingServer(t)
 	baseURL := "http://" + host + ":" + port + "/api/health"
 
-	bypasses := []struct {
+	// #1687: body and header values are payload data, so those requests reach
+	// the target; a native DELETE method is a real network argument and is
+	// still refused before dispatch.
+	payloads := []struct {
 		name string
 		exec string
 	}{
 		{"body destroy path", fmt.Sprintf(`{"method":"POST","url":%q,"headers":{},"body":"action=/destroy everything"}`, baseURL)},
 		{"header destroy path", fmt.Sprintf(`{"method":"GET","url":%q,"headers":{"X-Action":"/destroy"},"body":""}`, baseURL)},
-		{"native DELETE method", fmt.Sprintf(`{"method":"DELETE","url":%q,"headers":{},"body":""}`, baseURL)},
 	}
-	for _, tc := range bypasses {
+	for _, tc := range payloads {
 		code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":%s,"params":{}}`, tc.exec))
-		if code != 200 || out["is_error"] != true || !strings.Contains(fmt.Sprint(out["output"]), "intercepted by the platform") {
-			t.Errorf("%s: %d %v, want platform intercept refusal", tc.name, code, out)
+		if code != 200 || out["is_error"] != false {
+			t.Errorf("%s: %d %v, want payload request to succeed", tc.name, code, out)
 		}
 	}
-	if n := hits.Load(); n != 0 {
-		t.Fatalf("blocked HTTP test calls reached listener %d time(s)", n)
+	if n := hits.Load(); n != 2 {
+		t.Fatalf("payload requests reached listener %d time(s), want 2", n)
+	}
+
+	blocked := fmt.Sprintf(`{"method":"DELETE","url":%q,"headers":{},"body":""}`, baseURL)
+	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":%s,"params":{}}`, blocked))
+	if code != 200 || out["is_error"] != true || !strings.Contains(fmt.Sprint(out["output"]), "intercepted by the platform") {
+		t.Errorf("native DELETE method: %d %v, want platform intercept refusal", code, out)
+	}
+	if n := hits.Load(); n != 2 {
+		t.Fatalf("blocked DELETE reached listener %d time(s)", n-2)
 	}
 
 	// Control: benign GET still succeeds.
-	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"method":"GET","url":%q,"headers":{},"body":""},"params":{}}`, baseURL))
-	if code != 200 || out["is_error"] != false || hits.Load() != 1 {
+	code, out = g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"method":"GET","url":%q,"headers":{},"body":""},"params":{}}`, baseURL))
+	if code != 200 || out["is_error"] != false || hits.Load() != 3 {
 		t.Fatalf("benign HTTP test call failed: %d %v hits=%d", code, out, hits.Load())
 	}
 }

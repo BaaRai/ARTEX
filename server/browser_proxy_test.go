@@ -34,6 +34,7 @@ import (
 )
 
 func TestBrowserMCPRowWithProxyScopedCopy(t *testing.T) {
+	t.Parallel()
 	row := &db.MCPServer{
 		Name: "browser", Transport: "stdio", Command: "playwright-mcp",
 		Args: encodeJSON([]string{"--headless", "--browser", "chromium", "--proxy-server", "http://127.0.0.1:8788"}),
@@ -63,6 +64,7 @@ func TestBrowserMCPRowWithProxyScopedCopy(t *testing.T) {
 }
 
 func TestBrowserMCPRowWithCaptureCAPin(t *testing.T) {
+	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -276,6 +278,7 @@ func TestBrowserTaskPinDialFailsClosedOnGatewayResolveFailure(t *testing.T) {
 }
 
 func TestSharedBrowserArgsKeepPasswordStoreAndDisableBackgroundNoise(t *testing.T) {
+	t.Parallel()
 	args := sharedBrowserArgs("/tmp/profile", "http://127.0.0.1:9999", "spki", "linux", false)
 	want := map[string]bool{
 		"--password-store=basic": false, "--disable-background-networking": false,
@@ -295,6 +298,7 @@ func TestSharedBrowserArgsKeepPasswordStoreAndDisableBackgroundNoise(t *testing.
 }
 
 func TestBrowserGatewaySetMatchesTranslatedForms(t *testing.T) {
+	t.Parallel()
 	set := browserGatewaySet{
 		hosts: map[string]bool{"gateway.example.test": true},
 		ips: map[netip.Addr]bool{
@@ -399,6 +403,7 @@ func TestBrowserHardDeniedHost(t *testing.T) {
 }
 
 func TestSharedBrowserEnsureTaskFailsClosedOnProxyFactoryError(t *testing.T) {
+	t.Parallel()
 	b := newSharedBrowser(context.Background(), sharedBrowserConfig{
 		ProfileDir: t.TempDir(),
 		TaskProxy: func(string) (*traffic.BrowserProxy, error) {
@@ -415,6 +420,7 @@ func TestSharedBrowserEnsureTaskFailsClosedOnProxyFactoryError(t *testing.T) {
 }
 
 func TestBrowserTaskPinDialHardDeniesBeforeDialing(t *testing.T) {
+	t.Parallel()
 	m := &Manager{}
 	dial := m.browserTaskPinDial("42")
 	var opened bool
@@ -1152,7 +1158,7 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 	now := time.Now()
 	findingCols := make([]string, 24)
 	retestCols := make([]string, 12)
-	convCols := make([]string, 9)
+	convCols := make([]string, 10)
 
 	blockCases := []struct {
 		name      string
@@ -1214,12 +1220,12 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 				case strings.Contains(query, "FROM conversations"):
 					return &fakePolicySQLRows{
 						cols: convCols,
-						rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, false, false}},
+						rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, false, false, ""}},
 					}, nil
 				case strings.Contains(query, "FROM task_scope "):
 					return &fakePolicySQLRows{
-						cols: []string{"kind", "domain", "net", "value", "company_id"},
-						rows: [][]driver.Value{{"company", "", "", "", int64(5)}},
+						cols: []string{"kind", "domain", "net", "value", "company_id", "port"},
+						rows: [][]driver.Value{{"company", "", "", "", int64(5), int64(0)}},
 					}, nil
 				default:
 					return &fakePolicySQLRows{}, nil
@@ -1290,7 +1296,7 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 	now := time.Now()
 	findingCols := make([]string, 24)
 	retestCols := make([]string, 12)
-	convCols := make([]string, 9)
+	convCols := make([]string, 10)
 	detailCols := make([]string, 17)
 	var detailAudit = []byte(`{"targets":[{"host":"allowed.example","port":443,"kind":"domain","resolved_ips":["203.0.113.7"]}]}`)
 
@@ -1499,17 +1505,17 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 					case strings.Contains(query, "FROM conversations"):
 						return &fakePolicySQLRows{
 							cols: convCols,
-							rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, true, false}},
+							rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, true, false, ""}},
 						}, nil
 					case strings.Contains(query, "FROM task_scope ") && tc.grantDomain:
 						return &fakePolicySQLRows{
-							cols: []string{"kind", "domain", "net", "value", "company_id"},
-							rows: [][]driver.Value{{"domain", "allowed.example", "", "", int64(0)}},
+							cols: []string{"kind", "domain", "net", "value", "company_id", "port"},
+							rows: [][]driver.Value{{"domain", "allowed.example", "", "", int64(0), int64(0)}},
 						}, nil
 					case strings.Contains(query, "FROM task_scope ") && tc.grantCompany:
 						return &fakePolicySQLRows{
-							cols: []string{"kind", "domain", "net", "value", "company_id"},
-							rows: [][]driver.Value{{"company", "", "", "", int64(5)}},
+							cols: []string{"kind", "domain", "net", "value", "company_id", "port"},
+							rows: [][]driver.Value{{"company", "", "", "", int64(5), int64(0)}},
 						}, nil
 					case strings.Contains(query, "ON CONFLICT (COALESCE(task_id"):
 						return &fakePolicySQLRows{

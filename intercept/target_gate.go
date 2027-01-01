@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -236,12 +237,21 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 			return nil, res
 		}
 	}
-	declared := extractDeclared(toolName, input)
-	if len(declared.targets) == 0 && declared.incompleteReason == "" {
+	declared := extractConnections(toolName, input)
+	sent := &declared.sent
+	if len(declared.targets) == 0 && len(sent.named.targets) == 0 && declared.incompleteReason == "" {
 		return nil, TargetResult{}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
-		workerCommand: workerCommandTool(toolName, input)}
+	// curl leaves --request-target and the name in --resolve to a proxy. The
+	// sandbox proxy checks both against the task's own policy; any other one
+	// connects to what it is given.
+	if len(sent.proxied.targets) > 0 && i.behindProxy(toolName) && !runtimeEgressOwnsCall(ctx, toolName, input) {
+		for _, t := range sent.proxied.targets {
+			declared.add(t)
+		}
+	}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: slices.Concat(declared.urls, sent.named.urls),
+		named: sent.named.targets, workerCommand: workerCommandTool(toolName, input)}
 	if declared.incompleteReason != "" {
 		hasTargets := i != nil && i.targets != nil
 		if hasTargets {
@@ -308,6 +318,7 @@ type targetCheck struct {
 	tool  string
 	input []byte
 	urls  []string // the URLs the call declares, as written, for the URL block rules
+	named []Target // names the call only sends, for the block rules
 	// redirectFrom is the origin (host:port) of a redirect hop; empty for a call.
 	redirectFrom string
 	// fresh makes every lookup skip the cache: the decision of a connection
@@ -423,10 +434,10 @@ func (t *checkedTarget) audit(outcome string) db.InterceptTarget {
 func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	i := c.i
 	var err error
+	first := &checkedTarget{Target: slices.Concat(targets, c.named)[0]}
 	if c.ref, err = c.scope.ref(); err != nil {
-		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: err.Error()}
+		return nil, TargetResult{Code: TargetGateUnavailable, Host: first.Host, Port: first.Port, Reason: err.Error()}
 	}
-	first := &checkedTarget{Target: targets[0]}
 	rules, err := i.blockRules(c.ctx, c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read: "+err.Error())
@@ -457,7 +468,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// the substring; a command can also build its URL at run time. To keep an
 	// agent away from a host, a domain, IP or CIDR rule is the one to write.
 	if rule, u, hit := db.MatchAssetInterceptRules(rules, nil, nil, c.urls); hit {
-		ct := &checkedTarget{Target: targets[0]}
+		ct := &checkedTarget{Target: first.Target}
 		if t, ok := NormalizeTarget(u); ok {
 			ct.Target = t
 		}
@@ -477,11 +488,16 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
 		}
 	}
+	for _, t := range c.named {
+		ct := &checkedTarget{Target: t}
+		if t.Kind != TargetDomain {
+			ct.ips, ct.resolver, ct.resolvedAt = []string{t.Host}, literalResolver, time.Now().UTC()
+		}
+		if rule, hit := blockRule(rules, ct); hit {
+			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
+		}
+	}
 
-	i.mu.RLock()
-	proxied := i.upstreamProxy
-	toolProxy := i.toolProxy
-	i.mu.RUnlock()
 	// Behind a proxy the proxy chooses the address it connects to, so every pin
 	// is name-only for a call whose traffic goes through one: the recording
 	// proxy, the global egress proxy and a custom tool's own proxy all count.
@@ -492,7 +508,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// the proxy is gone.
 	// A direct hop (WithDirectHop, a custom tool's own proxy checked as a
 	// target) is not behind the proxies either: the tool dials it itself.
-	nameOnly := !(c.direct || DirectHop(c.ctx)) && ((proxied != nil && proxied()) || (toolProxy != nil && toolProxy(c.tool)))
+	nameOnly := !(c.direct || DirectHop(c.ctx)) && i.behindProxy(c.tool)
 
 	// The decision on each target, in the order the call declares them. slots
 	// holds the request of a target that no pin covers.
@@ -739,12 +755,28 @@ func (c *targetCheck) pinUsed(ct *checkedTarget, pin *db.TargetPin, nameOnly boo
 // target. It mirrors the sandbox proxy's allowlist rules (sandbox/policy.go)
 // exactly: a domain must match a granted domain (exact or subdomain), and an
 // IP literal or a range must fall inside granted CIDRs; a range target is
-// covered only when the whole range sits inside one grant. Ports play no role
-// in a grant, which is why a grant can never be answered by the pin lookup
-// alone: pins are keyed by host and port, grants by address.
+// covered only when the whole range sits inside one grant. A portless grant
+// (Port == 0) covers every port (including targets with Port == 0); a
+// port-restricted grant (Port > 0) covers only targets with that exact port.
 func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
+	return scopeGrantCoverMode(grants, ct, false)
+}
+
+// scopeGrantCoverAnyPort is scopeGrantCover ignoring grant port restrictions,
+// used only by LookupAllowed for portless DNS-only enrichment checks.
+func scopeGrantCoverAnyPort(grants []db.ScopeEgress, ct *checkedTarget) bool {
+	return scopeGrantCoverMode(grants, ct, true)
+}
+
+func scopeGrantCoverMode(grants []db.ScopeEgress, ct *checkedTarget, ignorePort bool) bool {
 	if len(grants) == 0 {
 		return false
+	}
+	portMatches := func(grantPort, targetPort int) bool {
+		if ignorePort || grantPort == 0 {
+			return true
+		}
+		return targetPort > 0 && grantPort == targetPort
 	}
 	inCIDR := func(v string, addr netip.Addr) bool {
 		if pfx, err := netip.ParsePrefix(v); err == nil {
@@ -764,7 +796,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		for _, g := range grants {
 			// exact_host is an egress grant for that name. It does not replace
 			// the pin: revoking the pin must make the next call ask again.
-			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
+			if g.Kind == "domain" && portMatches(g.Port, ct.Port) && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
 				return true
 			}
 		}
@@ -775,7 +807,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		}
 		pfx = pfx.Masked()
 		for _, g := range grants {
-			if g.Kind != "cidr" {
+			if g.Kind != "cidr" || !portMatches(g.Port, ct.Port) {
 				continue
 			}
 			gp, err := netip.ParsePrefix(g.Value)
@@ -799,7 +831,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		}
 		addr = addr.Unmap()
 		for _, g := range grants {
-			if g.Kind == "cidr" && inCIDR(g.Value, addr) {
+			if g.Kind == "cidr" && portMatches(g.Port, ct.Port) && inCIDR(g.Value, addr) {
 				return true
 			}
 		}
@@ -814,7 +846,11 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 func canonicalGrantDigest(grants []db.ScopeEgress) string {
 	lines := make([]string, 0, len(grants))
 	for _, g := range grants {
-		lines = append(lines, g.Kind+"|"+strings.ToLower(g.Value))
+		line := g.Kind + "|" + strings.ToLower(g.Value)
+		if g.Port > 0 {
+			line += ":" + strconv.Itoa(g.Port)
+		}
+		lines = append(lines, line)
 	}
 	sort.Strings(lines)
 	return digestInput([]byte(strings.Join(lines, "\n")))

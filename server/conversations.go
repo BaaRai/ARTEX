@@ -227,14 +227,21 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.removeConversationSpill(c.ID)
+	s.removeConversationSpill(c.ID, c.TranscriptKey())
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
 // removeConversationSpill removes the command-output spill directory of a deleted
-// conversation's chat session (<data>/spill/sessions/conv-<id>).
-func (s *Server) removeConversationSpill(id int64) {
-	dir := agent.SessionSpillDir(s.m.dir, s.convBusyKey(id))
+// conversation's chat session (<data>/spill/sessions/<sessionKey>).
+func (s *Server) removeConversationSpill(id int64, sessionKey string) {
+	if sessionKey == "" {
+		sessionKey = s.convBusyKey(id)
+	}
+	if !agent.ValidChatSessionID(sessionKey) {
+		log.Printf("[conv %d] skip invalid spill session key %q", id, sessionKey)
+		return
+	}
+	dir := agent.SessionSpillDir(s.m.dir, sessionKey)
 	if err := os.RemoveAll(dir); err != nil {
 		log.Printf("[conv %d] remove the spill directory %s: %v", id, dir, err)
 	}
@@ -293,15 +300,15 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		s.cancelConversation(id)
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
-	deleted, err := pg.DeleteConversations(ids)
+	deleted, err := pg.DeleteConversationsWithKeys(ids)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	deletedSet := make(map[int64]struct{}, len(deleted))
-	for _, id := range deleted {
-		deletedSet[id] = struct{}{}
-		s.removeConversationSpill(id)
+	for _, item := range deleted {
+		deletedSet[item.ID] = struct{}{}
+		s.removeConversationSpill(item.ID, item.TranscriptKey())
 	}
 	items := make([]conversationDeleteItem, 0, len(ids))
 	for _, id := range ids {
@@ -335,12 +342,19 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	// whole transcript in one response.
 	if sv := q.Get("since"); sv != "" {
 		since, _ := strconv.ParseInt(sv, 10, 64)
-		items, cursor, err := pg.ConvActivityList(c.ID, since, 1000)
+		const limit = 1000
+		items, cursor, err := pg.ConvActivityList(c.ID, since, limit+1)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		// The lookahead belongs to the next page, even after the turn ends.
+		hasMore := len(items) > limit
+		if hasMore {
+			items = items[:limit]
+			cursor = items[limit-1].ID
+		}
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
 		return
 	}
 
@@ -480,10 +494,10 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	_ = pg.TouchConversation(c.ID)
 
 	// Append the uploaded files' ABSOLUTE paths so the ChatAgent opens them with its
-	// Read/Bash tools. baseDir = the agent's per-session CWD (<workDir>/sessions/
-	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
-	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
-	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	// Read/Bash tools. baseDir is the agent's per-session CWD (<workDir>/sessions/
+	// <sessionKey>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir.
+	sessionKey := c.TranscriptKey()
+	baseDir := filepath.Join(s.m.dir, "sessions", sessionKey)
 	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
@@ -608,7 +622,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {
 		webSearch = a.WebSearch
 	}
-	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
+	sessionID := c.TranscriptKey()
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)

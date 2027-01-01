@@ -14,6 +14,7 @@ import (
 // TestDeleteFinding verifies that deleting a finding removes both the findings
 // row and its originating exploration node (kind='finding').
 func TestValidFindingReportState(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{
 		FindingReportNone, FindingReportSubmitted, FindingReportAccepted,
 		FindingReportRejected, FindingReportDuplicate,
@@ -75,6 +76,58 @@ func TestDeleteFinding(t *testing.T) {
 	// deleting a non-existent finding is a no-op (0 rows), not an error
 	if n, err := d.DeleteFinding(fid); err != nil || n != 0 {
 		t.Fatalf("re-delete: want (0,nil), got (%d,%v)", n, err)
+	}
+}
+
+func TestDeleteFindings(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	tk, err := d.CreateTask("bulk delete findings test", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(tk.ID)
+
+	es := d.Exploration(tk.ExplorationID)
+	ids := make([]int64, 0, 2)
+	nodeIDs := make([]int64, 0, 2)
+	for i := 0; i < 2; i++ {
+		nodeID, err := es.AddNode(KindFinding, map[string]any{"summary": "x", "severity": "high"}, 5, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fid, err := d.AddFinding(tk.ID, nodeID, "XSS", "reflected XSS", "high", "summary", "poc", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, fid)
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+
+	missingID := ids[1] + 1_000_000
+	results, err := d.DeleteFindings(context.Background(), []int64{ids[0], missingID, ids[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FindingDeleteBatchResult{{ID: ids[0], Found: true}, {ID: missingID}, {ID: ids[1], Found: true}}
+	if !slices.Equal(results, want) {
+		t.Fatalf("results = %+v, want %+v", results, want)
+	}
+	for i, fid := range ids {
+		if f, err := d.GetFinding(fid); err != nil || f != nil {
+			t.Fatalf("finding %d after delete: finding=%+v err=%v", fid, f, err)
+		}
+		var count int
+		if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE id=$1`, nodeIDs[i]).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("originating node %d still exists", nodeIDs[i])
+		}
 	}
 }
 
@@ -665,17 +718,15 @@ func TestAddFindingFollowUpIntent(t *testing.T) {
 	if node.Kind != KindIntent || node.Priority != 10 || node.State != "open" || node.Origin != "human" {
 		t.Fatalf("follow-up intent metadata: %+v", node)
 	}
-	var anchorCount, edgeCount int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM exploration_anchors WHERE node_id=$1 AND asset_id=$2`, intentID, assetID).Scan(&anchorCount); err != nil {
-		t.Fatal(err)
-	}
+	assertFollowUpAnchors(t, d, intentID, assetID)
+	var edgeCount int
 	if err := d.QueryRow(`SELECT COUNT(*) FROM exploration_edges
 		WHERE exploration_id=$1 AND src_id=$2 AND rel=$3 AND dst_id=$4`,
 		task.ExplorationID, findingNodeID, RelDerivedFrom, intentID).Scan(&edgeCount); err != nil {
 		t.Fatal(err)
 	}
-	if anchorCount != 1 || edgeCount != 1 {
-		t.Fatalf("follow-up lineage: anchors=%d edges=%d", anchorCount, edgeCount)
+	if edgeCount != 1 {
+		t.Fatalf("follow-up lineage: edges=%d, want 1", edgeCount)
 	}
 	var persistedAuditCount int
 	if err := d.QueryRow(`SELECT COUNT(*) FROM activity
@@ -716,5 +767,114 @@ func TestAddFindingFollowUpIntent(t *testing.T) {
 	}
 	if _, _, err := store.AddFindingFollowUpIntent(findingID, findingNodeID, "should fail", auditInput); !errors.Is(err, ErrFindingOriginUnavailable) {
 		t.Fatalf("missing source node: want ErrFindingOriginUnavailable, got %v", err)
+	}
+}
+
+func assertFollowUpAnchors(t *testing.T, d *DB, intentID int64, want ...int64) {
+	t.Helper()
+	var payloadIDs, anchorIDs []byte
+	if err := d.QueryRow(`SELECT payload->'asset_ids',
+		(SELECT json_agg(asset_id ORDER BY asset_id) FROM exploration_anchors WHERE node_id=$1)
+		FROM exploration_nodes WHERE id=$1`, intentID).Scan(&payloadIDs, &anchorIDs); err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{"payload.asset_ids": payloadIDs, "anchors": anchorIDs} {
+		if len(want) == 0 {
+			if raw != nil {
+				t.Errorf("%s = %s, want absent", name, raw)
+			}
+			continue
+		}
+		var got []int64
+		if err := json.Unmarshal(raw, &got); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s = %s, want %v (err=%v)", name, raw, want, err)
+		}
+	}
+}
+
+func TestAddFindingFollowUpIntentConcurrentAssetDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		deleteAll, rollback bool
+	}{
+		{name: "commit"},
+		{name: "rollback", rollback: true},
+		{name: "commit all", deleteAll: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn, d := openScratchMigratedDBWithDSN(t, "followup")
+			task, err := d.CreateTask("follow-up", "goal", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := seedTreeAsset(t, d, "root_domain", map[string]any{"domain": "first.example"})
+			second := seedTreeAsset(t, d, "root_domain", map[string]any{"domain": "second.example"})
+			store := d.Exploration(task.ExplorationID)
+			ids := []int64{second, first}
+			nodeID, err := store.AddNode(KindFinding, map[string]any{"summary": "source"}, 5, "confirmed", "worker", ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			findingID, err := d.AddFinding(task.ID, nodeID, "test", "source", SeverityHigh, "source", "", "worker", ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			deletion, err := d.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer deletion.Rollback()
+			if _, err := deletion.Exec(`DELETE FROM assets WHERE id=$1 OR ($2 AND id=$3)`, first, tc.deleteAll, second); err != nil {
+				t.Fatal(err)
+			}
+
+			// Hold the delete open until the follow-up actually waits on its row lock.
+			writer, pid := openSingleConnectionTestDB(t, dsn)
+			followUp := writer.Exploration(task.ExplorationID).AddFindingFollowUpIntent
+			done := make(chan error, 1)
+			var intentID int64
+			go func() {
+				var err error
+				intentID, _, err = followUp(findingID, nodeID, "follow-up", Activity{Kind: "text"})
+				done <- err
+			}()
+			if err := waitForBackendBlock(d, pid, done); err != nil {
+				t.Fatal(err)
+			}
+			want := []int64{second}
+			var late int64
+			if tc.rollback {
+				// Only the next follow-up should see an anchor added after the initial read.
+				late = seedTreeAsset(t, d, "root_domain", map[string]any{"domain": "late.example"})
+				if err := store.Anchor(nodeID, late); err != nil {
+					t.Fatal(err)
+				}
+				want = []int64{first, second}
+				err = deletion.Rollback()
+			} else {
+				if tc.deleteAll {
+					want = nil
+				}
+				err = deletion.Commit()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := waitForMutationResult(done); err != nil {
+				t.Fatal(err)
+			}
+			assertFollowUpAnchors(t, d, intentID, want...)
+
+			// Repeat after the deletion has settled, with no concurrent writer.
+			nextID, _, err := followUp(findingID, nodeID, "next follow-up", Activity{Kind: "text"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.rollback {
+				want = append(want, late)
+			}
+			assertFollowUpAnchors(t, d, nextID, want...)
+		})
 	}
 }

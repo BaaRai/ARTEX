@@ -70,8 +70,21 @@ func (r scopedFindingRecorder) FindingCallbacks(ctx context.Context, taskID int6
 		return 0, errors.New("callbacks need the task")
 	}
 	n := 0
-	// A request to the listener itself is no request to a target.
-	if origin := traffic.AccessOrigin(r.oob.PublicBaseURL()); origin == "" || origin != traffic.AccessOrigin(x.URL) {
+	// A request to the listener itself (HTTP base or DNS zone) is no request to a target.
+	isSelfOOB := false
+	if origin := traffic.AccessOrigin(r.oob.PublicBaseURL()); origin != "" && origin == traffic.AccessOrigin(x.URL) {
+		isSelfOOB = true
+	}
+	if !isSelfOOB {
+		if dnsDomain := r.oob.DNSDomain(); dnsDomain != "" {
+			if u, err := url.Parse(x.URL); err == nil {
+				if host := strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")); host == dnsDomain || strings.HasSuffix(host, "."+dnsDomain) {
+					isSelfOOB = true
+				}
+			}
+		}
+	}
+	if !isSelfOOB {
 		for _, ev := range r.oob.Interactions(strconv.FormatInt(taskID, 10)) {
 			if ev.OriginExchangeID == x.ID && !ev.OriginAmbiguous {
 				n++
@@ -119,10 +132,52 @@ func (s *Server) taskFindingRecorder() agent.FindingRecorder {
 	return r
 }
 
+// recordIDParam declares an ID that parseProfileID reads: a JSON number or a
+// numeric string. Models send both. Like agent.factAssetIDSchema it is an
+// anyOf-only object, because Gemini rejects any other keyword beside anyOf.
+func recordIDParam(desc string) map[string]any {
+	return map[string]any{"anyOf": []any{
+		map[string]any{"type": "integer", "minimum": 1, "description": desc},
+		strParam(desc),
+	}}
+}
+
+// seedRecordIDParams brings the ID parameters of existing databases to
+// recordIDParam (SeedTool is first-insert only). Only a property that still is
+// the string parameter seeded with the same description is replaced, so user
+// edits are kept and a second run changes nothing.
+func (s *Server) seedRecordIDParams() {
+	for _, tool := range []actool.CoreTool{s.toolGetFindingTraffic(), s.toolBindFindingTraffic()} {
+		properties, _ := tool.InputSchema()["properties"].(map[string]any)
+		for _, name := range []string{"finding_id", "binding_id"} {
+			property, _ := properties[name].(map[string]any)
+			branches, _ := property["anyOf"].([]any)
+			if len(branches) != 2 {
+				continue
+			}
+			current, err := json.Marshal(property)
+			if err != nil {
+				log.Printf("[evidence] %s.%s schema: %v", tool.Name(), name, err)
+				continue
+			}
+			seeded, err := json.Marshal(branches[1])
+			if err != nil {
+				log.Printf("[evidence] %s.%s schema: %v", tool.Name(), name, err)
+				continue
+			}
+			if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties',$2::text],$3::jsonb),updated_at=now()
+WHERE key=$1 AND system AND schema->'properties'->$2::text=$4::jsonb`, tool.Name(), name, string(current), string(seeded)); err != nil {
+				log.Printf("[evidence] upgrade %s.%s: %v", tool.Name(), name, err)
+			}
+		}
+	}
+}
+
 // Add only new optional properties; preserve edited descriptions, existing
 // properties, agent bindings and disabled flags. The one-time flag also keeps
 // subsequent user unbinding of the evidence reader intact.
 func (s *Server) seedFindingTrafficTools() {
+	s.seedRecordIDParams()
 	const flag = "finding_traffic_tools_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
@@ -466,7 +521,7 @@ func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 	return roTool("get_finding_traffic", "Read the real traffic evidence already bound to a finding; does not depend on the capture switch. finding_id is the standalone finding record ID returned by report_finding JSON (not the exploration node ID on the first line). First call without binding_id to get the list and its version; an empty list is normal — for non-HTTP findings such as TCP, or when nothing was captured, reports can still be written from text/command evidence and binding is not mandatory. When bindings exist, read the body in segments by binding_id, side (request/response), and offset. When writing the report, pass the version you read as evidence_version to update_finding_report, whose finding_id is still the exploration node ID.",
-		objSchema(map[string]any{"finding_id": strParam("standalone finding record ID"), "binding_id": strParam("binding ID from the list; omit to return the list"), "side": strParam("request or response, default response"), "offset": map[string]any{"type": "integer"}, "length": map[string]any{"type": "integer"}}, "finding_id"),
+		objSchema(map[string]any{"finding_id": recordIDParam("standalone finding record ID"), "binding_id": recordIDParam("binding ID from the list; omit to return the list"), "side": strParam("request or response, default response"), "offset": map[string]any{"type": "integer"}, "length": map[string]any{"type": "integer"}}, "finding_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				FindingID      json.RawMessage `json:"finding_id"`

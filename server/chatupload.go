@@ -22,16 +22,57 @@ const (
 	maxChatUpload = 512 << 20 // 512 MiB
 	// Allow multipart headers and boundaries in addition to the file data.
 	chatUploadMultipartOverhead = 1 << 20 // 1 MiB
-	chatUploadLimitMessage      = "files exceed the 512 MiB upload limit"
+	// chatUploadParseMem caps the in-memory multipart buffer before spilling to disk.
+	chatUploadParseMem     = 32 << 20 // 32 MiB
+	chatUploadLimitMessage = "files exceed the 512 MiB upload limit"
 	// maxUploadNameTries bounds the name-1, name-2, … search. A Stat error that
 	// is not "not exist" (a component the filesystem rejects) must stop the
 	// search instead of spinning.
 	maxUploadNameTries = 10000
 )
 
+func chatUploadLimitError(limit int64) string {
+	if limit == maxChatUpload {
+		return chatUploadLimitMessage
+	}
+	if limit > 0 && limit%(1<<20) == 0 {
+		return fmt.Sprintf("files exceed the %d MiB upload limit", limit>>20)
+	}
+	return fmt.Sprintf("files exceed the %d B upload limit", limit)
+}
+
 // safeChatID guards the {id} path segment against traversal — task ids are numeric,
 // session ids are alnum/_/- ; anything with "/" or ".." is rejected.
 var safeChatID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// resolveSessionUploadID maps a scope=session id to the on-disk session
+// directory name. Conversation references ("conv-<id>") resolve through the
+// database to the conversation's immutable session key, falling back to the
+// legacy "conv-<id>" directory for pre-existing rows without a session key.
+func (s *Server) resolveSessionUploadID(id string) (string, int, string) {
+	if !safeChatID.MatchString(id) {
+		return "", http.StatusBadRequest, "invalid id"
+	}
+	if raw, isConv := strings.CutPrefix(id, "conv-"); isConv {
+		if convID, err := strconv.ParseInt(raw, 10, 64); err == nil && convID > 0 && strconv.FormatInt(convID, 10) == raw {
+			if s.m != nil && s.m.pg != nil {
+				c, err := s.m.pg.GetConversation(convID)
+				if err != nil {
+					return "", http.StatusInternalServerError, err.Error()
+				}
+				if c == nil {
+					return "", http.StatusNotFound, "conversation not found"
+				}
+				resolved := c.TranscriptKey()
+				if !safeChatID.MatchString(resolved) || !agent.ValidChatSessionID(resolved) {
+					return "", http.StatusInternalServerError, "invalid conversation session key"
+				}
+				return resolved, 0, ""
+			}
+		}
+	}
+	return id, 0, ""
+}
 
 // Optional test hooks for deterministic chat-upload TOCTOU regression tests
 // (always nil in production).
@@ -65,6 +106,10 @@ type chatAttachment struct {
 //	scope=staging → <workDir>/drafts/<id>/uploads/   (pre-task staging: the task has no ID yet;
 //	                files land here first and the frontend writes their abs paths into the task description)
 func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
+	s.chatUploadWithLimit(w, r, maxChatUpload, chatUploadParseMem)
+}
+
+func (s *Server) chatUploadWithLimit(w http.ResponseWriter, r *http.Request, limit, parseMem int64) {
 	var sub string
 	taskScoped := false
 	switch r.URL.Query().Get("scope") {
@@ -104,7 +149,12 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 		base = agent.EnsureRunDir(s.m.dir, taskID, 0)
 	} else if sub == "sessions" {
-		base = agent.EnsureSessionDir(s.m.dir, id)
+		resolvedID, errCode, errMsg := s.resolveSessionUploadID(id)
+		if errCode != 0 {
+			writeErr(w, errCode, errMsg)
+			return
+		}
+		base = agent.EnsureSessionDir(s.m.dir, resolvedID)
 	}
 	root, err := os.OpenRoot(s.m.dir)
 	if err != nil {
@@ -122,11 +172,12 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "failed to create directory: "+err.Error())
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload+chatUploadMultipartOverhead)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	limitMsg := chatUploadLimitError(limit)
+	r.Body = http.MaxBytesReader(w, r.Body, limit+chatUploadMultipartOverhead)
+	if err := r.ParseMultipartForm(parseMem); err != nil {
 		var sizeErr *http.MaxBytesError
 		if errors.As(err, &sizeErr) {
-			writeErr(w, http.StatusRequestEntityTooLarge, chatUploadLimitMessage)
+			writeErr(w, http.StatusRequestEntityTooLarge, limitMsg)
 			return
 		}
 		writeErr(w, 400, "failed to parse the upload: "+err.Error())
@@ -142,8 +193,8 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	for _, hdr := range files {
 		totalSize += hdr.Size
 	}
-	if totalSize > maxChatUpload {
-		writeErr(w, http.StatusRequestEntityTooLarge, chatUploadLimitMessage)
+	if totalSize > limit {
+		writeErr(w, http.StatusRequestEntityTooLarge, limitMsg)
 		return
 	}
 	out := make([]chatAttachment, 0, len(files))
@@ -167,6 +218,18 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		s.clearPausedSandboxSeen(id)
 	}
 	writeJSON(w, 200, map[string]any{"attachments": out})
+}
+
+// taskChatAttachmentBase is the directory the main agent sees its uploaded
+// attachments in. The task main-agent chat always runs inside the task sandbox
+// (withTaskSandbox), where tasks/<id> is mounted at /workspace and the main run
+// directory is /workspace/main; outside required-sandbox mode the agent works on
+// the host run directory. Mirrors workerUploadPath in draft_promote.go.
+func taskChatAttachmentBase(mainDir string) string {
+	if agent.SandboxRequired() {
+		return "/workspace/main"
+	}
+	return mainDir
 }
 
 // composeAgentMessage appends an attachment manifest to the user's message so the agent

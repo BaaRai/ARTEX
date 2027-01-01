@@ -175,9 +175,15 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 }
 
 func isHTTPNetworkRule(name string) bool {
-	n := strings.ToLower(name)
-	return strings.Contains(n, "delete") || strings.Contains(n, "delete-style") ||
-		strings.Contains(n, "bulk clear") || strings.Contains(n, "delete endpoint")
+	switch name {
+	case "[built-in] curl / wget sending DELETE requests",
+		"[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)",
+		"[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)",
+		"[built-in] Delete-style endpoint paths",
+		"[built-in] Bulk clear / wipe endpoint paths":
+		return true
+	}
+	return false
 }
 
 // MatchBuiltin is the path the planner and the main agent use; it must apply

@@ -16,7 +16,7 @@ import (
 // timeout, sudo, nice, stdbuf and the other command wrappers used to launch an
 // HTTP client.
 func unwrapSimpleCommand(words []callWord) (string, []callWord) {
-	cmd, _, _ := unwrapWrapperWords(words)
+	cmd, _, _ := unwrapWrapperWords(queuedReading{words: words})
 	return cmd.prog, cmd.rest
 }
 
@@ -520,6 +520,10 @@ func directShellHTTPURLs(cmd string) []string {
 		}
 		prog, rest := unwrapSimpleCommand(words)
 		p := normalizeProgram(prog)
+		if remote := remoteCommandWords(p, rest); len(remote) > 0 {
+			urls = append(urls, directShellHTTPURLs(joinRemoteWords(remote))...)
+			return true
+		}
 		if httpClientProgs[p] {
 			_, u := httpClientNetworkArguments(p, rest)
 			urls = append(urls, u...)
@@ -1344,4 +1348,14 @@ func matchNetworkRule(kind networkRuleKind, r compiledRule, ms *matchState) (str
 		}
 	}
 	return "", false
+}
+
+// matchNetworkRule evaluates a seeded HTTP rule on the declared network
+// arguments and records the literal that matched for the denial message.
+func (m *matchState) matchNetworkRule(kind networkRuleKind, r compiledRule) argvMatch {
+	if lit, ok := matchNetworkRule(kind, r, m); ok {
+		m.matchedLit = lit
+		return argvMatched
+	}
+	return argvNoMatch
 }
