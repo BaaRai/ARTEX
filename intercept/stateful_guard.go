@@ -3918,8 +3918,10 @@ func extractShellDashCParts(prog string, args []callWord) (string, int, bool) {
 			return "", -1, false
 		}
 		if tok == "-c" || tok == "--command" {
-			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, i + 1, true
+			if i+1 < len(args) {
+				if payload, ok := shellPayloadText(args[i+1]); ok {
+					return payload, i + 1, true
+				}
 			}
 			return "", -1, false
 		}
@@ -3932,13 +3934,30 @@ func extractShellDashCParts(prog string, args []callWord) (string, int, bool) {
 		}
 		// Combined short flags like -ec or -lc.
 		if !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'c') {
-			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, i + 1, true
+			if i+1 < len(args) {
+				if payload, ok := shellPayloadText(args[i+1]); ok {
+					return payload, i + 1, true
+				}
 			}
 			return "", -1, false
 		}
 	}
 	return "", -1, false
+}
+
+// shellPayloadText is the program text of a -c argument as the nested shell
+// reads it. An expansion the outer shell performs first keeps its spelling
+// ($U), and a substitution becomes substPlaceholder, so the fixed text around
+// it is still classified: sh -c "curl -X DELETE $BASE/1" is a DELETE whatever
+// BASE holds.
+func shellPayloadText(w callWord) (string, bool) {
+	if w.Literal {
+		return w.Value, true
+	}
+	if w.word == nil {
+		return "", false
+	}
+	return renderWordUnquotedSubst(w.word, substPlaceholder), true
 }
 
 func extractEvalPayload(prog string, args []callWord) (string, bool) {
@@ -3987,6 +4006,12 @@ func unescapeBashDblQuoteLit(s string) string {
 }
 
 func renderWordUnquotedShallow(w *syntax.Word) string {
+	return renderWordUnquotedSubst(w, "")
+}
+
+// renderWordUnquotedSubst renders a word without its quotes, with subst in
+// place of each command or process substitution.
+func renderWordUnquotedSubst(w *syntax.Word, subst string) string {
 	if w == nil {
 		return ""
 	}
@@ -3995,12 +4020,12 @@ func renderWordUnquotedShallow(w *syntax.Word) string {
 	for _, part := range w.Parts {
 		switch p := part.(type) {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
-			continue
+			sb.WriteString(subst)
 		case *syntax.DblQuoted:
 			for _, qp := range p.Parts {
 				switch q := qp.(type) {
 				case *syntax.CmdSubst, *syntax.ProcSubst:
-					continue
+					sb.WriteString(subst)
 				case *syntax.Lit:
 					sb.WriteString(unescapeBashDblQuoteLit(q.Value))
 				default:
@@ -4825,6 +4850,15 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 						}
 					}
 					addHeredocSegments(stmt)
+					// As for eval below: the outer shell expands $U
+					// inside the payload's own single quotes too,
+					// which the child parse reads as fixed text, so
+					// its value stays live beside a live request.
+					if subLiveHTTP && !rest[payloadIdx].Literal {
+						for _, ref := range collectParamRefs(rest[payloadIdx].word) {
+							addUses([]string{ref}, false, -1)
+						}
+					}
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
