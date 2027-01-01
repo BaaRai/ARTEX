@@ -186,56 +186,73 @@ func TestFailoverSkipsCandidateClassifier(t *testing.T) {
 	}
 }
 
-// blockingSandboxEgress holds the first apply until the test releases it, so the
+// recordingStartupEgress holds the first apply until the test releases it, so the
 // assertion does not depend on goroutine scheduling: if the wiring pushes on a
 // goroutine, it returns while the apply is still blocked and the test sees it.
-type blockingSandboxEgress struct {
+// recordingStartupEgress records the first apply the startup wiring makes: which
+// operation it was, its address, the goroutine that ran it, and whether it
+// finished before wiring returned.
+type recordingStartupEgress struct {
 	mu        sync.Mutex
+	op        string
+	proxy     string
 	goroutine uint64
 	finished  bool
 }
 
-func newBlockingSandboxEgress() *blockingSandboxEgress { return &blockingSandboxEgress{} }
+func newBlockingSandboxEgress() *recordingStartupEgress { return &recordingStartupEgress{} }
 
-func (b *blockingSandboxEgress) Health(context.Context) (sandbox.HealthResponse, error) {
+func (b *recordingStartupEgress) Health(context.Context) (sandbox.HealthResponse, error) {
 	return sandbox.HealthResponse{OK: true}, nil
 }
 
-func (b *blockingSandboxEgress) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+func (b *recordingStartupEgress) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
 	return sandbox.ExecResponse{}, nil
 }
 
-func (b *blockingSandboxEgress) CancelExec(context.Context, string, string) error { return nil }
+func (b *recordingStartupEgress) CancelExec(context.Context, string, string) error { return nil }
 
-func (b *blockingSandboxEgress) Kill(context.Context, string) (sandbox.KillResponse, error) {
+func (b *recordingStartupEgress) Kill(context.Context, string) (sandbox.KillResponse, error) {
 	return sandbox.KillResponse{}, nil
 }
 
-func (b *blockingSandboxEgress) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
+func (b *recordingStartupEgress) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
 	return sandbox.DeleteResponse{}, nil
 }
 
-func (b *blockingSandboxEgress) SetEgressUpstreamProxy(context.Context, string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.goroutine == 0 {
-		b.goroutine = goroutineID()
-		b.finished = true
-	}
+func (b *recordingStartupEgress) SetEgressUpstreamProxy(_ context.Context, proxy string) error {
+	b.record("set", proxy)
 	return nil
 }
 
-func (b *blockingSandboxEgress) RestoreStartupEgressUpstream(ctx context.Context) error {
-	return b.SetEgressUpstreamProxy(ctx, "")
+func (b *recordingStartupEgress) RestoreStartupEgressUpstream(context.Context) error {
+	b.record("restore", "")
+	return nil
 }
 
-func (b *blockingSandboxEgress) firstApplyGoroutine() uint64 {
+func (b *recordingStartupEgress) record(op, proxy string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.op == "" {
+		b.op, b.proxy = op, proxy
+		b.goroutine = goroutineID()
+		b.finished = true
+	}
+}
+
+func (b *recordingStartupEgress) firstApply() (op, proxy string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.op, b.proxy
+}
+
+func (b *recordingStartupEgress) firstApplyGoroutine() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.goroutine
 }
 
-func (b *blockingSandboxEgress) firstApplyFinished() bool {
+func (b *recordingStartupEgress) firstApplyFinished() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.finished
@@ -277,6 +294,11 @@ func TestWireSandboxEgressPushesBeforeReturning(t *testing.T) {
 	// queued on a goroutine, and neither depends on timing.
 	if got := sink.firstApplyGoroutine(); got != caller {
 		t.Fatalf("the initial apply ran on goroutine %d, not the caller %d: the push is not synchronous", got, caller)
+	}
+	// The startup wiring must apply the saved proxy, not restore the startup
+	// route: a restore would leave a restored task dialling directly.
+	if op, proxy := sink.firstApply(); op != "set" || proxy != "socks5://startup.example:1080" {
+		t.Fatalf("the initial apply was %q with %q, want the saved proxy", op, proxy)
 	}
 	if !sink.firstApplyFinished() {
 		t.Fatal("wiring returned before the initial apply finished")
