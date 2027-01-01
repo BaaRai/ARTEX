@@ -606,28 +606,12 @@ func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int
 		return 0, Activity{}, err
 	}
 
-	anchors := []int64{}
 	// Wait out concurrent deletes and keep the surviving assets locked through
 	// commit. Use this same set for the payload and the new anchor rows.
-	anchorRows, err := tx.Query(`SELECT a.id
+	anchors, err := queryList(tx, scanInt64, `SELECT a.id
 		FROM exploration_anchors ea JOIN assets a ON a.id=ea.asset_id
 		WHERE ea.node_id=$1 ORDER BY a.id FOR KEY SHARE OF a`, liveNodeID)
 	if err != nil {
-		return 0, Activity{}, err
-	}
-	for anchorRows.Next() {
-		var assetID int64
-		if err := anchorRows.Scan(&assetID); err != nil {
-			anchorRows.Close()
-			return 0, Activity{}, err
-		}
-		anchors = append(anchors, assetID)
-	}
-	if err := anchorRows.Err(); err != nil {
-		anchorRows.Close()
-		return 0, Activity{}, err
-	}
-	if err := anchorRows.Close(); err != nil {
 		return 0, Activity{}, err
 	}
 
