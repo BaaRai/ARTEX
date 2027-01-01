@@ -19,14 +19,21 @@ For context telemetry details, see [LLM context size telemetry](context-telemetr
 ### Recording privacy mode
 
 Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment and restart
-that server. For a supplied Compose deployment, set the option in `.env` and
+that server. Use a server build that includes recording privacy mode before
+enabling recording. The GHCR Compose file may default to an older release
+that does not support this option. Set `ARTEX_IMAGE_TAG` to a release that
+includes it and pull the image using the deployment's Compose file arguments,
+or build the server image from updated source. For a supplied Compose
+deployment, set the option in `.env` and
 run `docker compose up -d artex` with the same Compose file arguments used for
 the deployment. Compose recreates the service when its configuration changes.
 `docker compose restart` retains the previous container environment. A shell
 variable can override `.env`, so unset or update any exported
 `ARTEX_LLM_RECORD_PRIVACY` value first. After recreation, verify that
 `docker compose exec -T artex printenv ARTEX_LLM_RECORD_PRIVACY` prints `1`
-(use the same Compose file arguments here as well).
+(use the same Compose file arguments here as well). This verifies the
+environment setting; confirm separately that the running image includes the
+feature before turning on recording.
 The mode applies to newly started calls when **Recording** is on;
 the existing recording toggle remains off by default.
 
@@ -36,7 +43,10 @@ the existing recording toggle remains off by default.
   objects and arrays are scanned within text values, including within surrounding
   prose or matching tool-output frames. Known credentials from the same record
   are also masked in textual echoes, including JSON numeric values and text
-  spanning embedded JSON boundaries. Short values are matched only when an
+  spanning embedded JSON boundaries. An entire intersected fragment may be
+  withheld if the credential covers only part of its structure. Numeric
+  literals are matched by exact numeric value, including equivalent decimal
+  or exponent spellings. Short textual values are matched only when an
   entire string or numeric value equals the credential.
   Recognized header aliases, header name/value pairs, textual echoes using the
   standard Go JSON/string-quoted spellings, and generic payload keys are

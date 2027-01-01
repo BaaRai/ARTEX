@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"sort"
 	"strconv"
@@ -78,23 +79,24 @@ func marshalPrivateBody(body map[string]any) string {
 // A per-record set prevents known credentials echoed in other textual blocks
 // of the same call from being retained. It does not span calls or sessions.
 type recordRedactor struct {
-	secrets    map[string]struct{}
-	incomplete bool
+	secrets           map[string]struct{}
+	numericSecrets    map[string]struct{}
+	boundarySpellings []string
+	incomplete        bool
 }
 
 // encodedObject keeps a JSON-encoded string in its original string-valued
 // position. It is serialized again only after echoes have been masked.
 type encodedObject struct {
-	value          any
-	original       string
-	prefix, suffix string
+	value      any
+	original   string
+	start, end int
 }
 
 // Embedded JSON in prose retains the surrounding text and projects each value.
 type embeddedJSONText struct {
 	original string
 	parts    []encodedObject
-	suffix   string
 }
 
 // An ambiguous object may contain values that a header classifier has not seen.
@@ -244,7 +246,7 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth, de
 		if sensitive {
 			p.remember(v)
 		}
-		prefix, body, suffix := structuredTextFrame(v)
+		prefix, body, _ := structuredTextFrame(v)
 		trimmed := strings.TrimSpace(body)
 		if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
 			// The rendering limit is lower than the discovery limit so values
@@ -261,7 +263,8 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth, de
 			if embeddedDepth >= maxEmbeddedJSONDepth {
 				return privacyUnavailable, nil
 			}
-			return encodedObject{value: value, original: v, prefix: prefix, suffix: suffix}, nil
+			start := len(prefix) + strings.Index(body, trimmed)
+			return encodedObject{value: value, original: v, start: start, end: start + len(trimmed)}, nil
 		}
 		return p.readEmbeddedJSON(v, sensitive, embeddedDepth), nil
 	case json.Number:
@@ -276,7 +279,7 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth, de
 // each decoded value, and bound the work spent on invalid opening delimiters.
 func (p *recordRedactor) readEmbeddedJSON(text string, sensitive bool, embeddedDepth int) any {
 	result := embeddedJSONText{original: text}
-	start, scan := 0, 0
+	scan := 0
 	remainingWork := 8*len(text) + 64*1024
 	for candidates := 0; scan < len(text); candidates++ {
 		opening := strings.IndexAny(text[scan:], "{[")
@@ -309,14 +312,12 @@ func (p *recordRedactor) readEmbeddedJSON(text string, sensitive bool, embeddedD
 		if embeddedDepth >= maxEmbeddedJSONDepth {
 			value = privacyUnavailable
 		}
-		result.parts = append(result.parts, encodedObject{value: value, original: string(raw), prefix: text[start:opening]})
-		start = opening + int(d.InputOffset())
-		scan = start
+		scan = opening + int(d.InputOffset())
+		result.parts = append(result.parts, encodedObject{value: value, original: string(raw), start: opening, end: scan})
 	}
 	if len(result.parts) == 0 {
 		return text
 	}
-	result.suffix = text[start:]
 	return result
 }
 
@@ -393,7 +394,12 @@ func (p *recordRedactor) redactHeader(value any, preserveAuthorization bool) any
 // are masked only on an exact string match, to avoid destroying ordinary text.
 func (p *recordRedactor) replacer() *strings.Replacer {
 	spellings := make(map[string]struct{})
+	p.numericSecrets = make(map[string]struct{})
+	p.boundarySpellings = nil
 	for secret := range p.secrets {
+		if key, ok := numericCredentialKey(secret); ok {
+			p.numericSecrets[key] = struct{}{}
+		}
 		if len(secret) < 4 {
 			continue
 		}
@@ -418,8 +424,37 @@ func (p *recordRedactor) replacer() *strings.Replacer {
 	pairs := make([]string, 0, 2*len(keys))
 	for _, key := range keys {
 		pairs = append(pairs, key, privacyMask)
+		if strings.ContainsAny(key, "{}[]") {
+			p.boundarySpellings = append(p.boundarySpellings, key)
+		}
 	}
 	return strings.NewReplacer(pairs...)
+}
+
+// Use an exact decimal representation without expanding powers of ten or
+// rounding through floats. Only valid JSON number spellings are equivalent.
+func numericCredentialKey(text string) (string, bool) {
+	if text == "" || (text[0] != '-' && (text[0] < '0' || text[0] > '9')) ||
+		strings.TrimSpace(text) != text || !json.Valid([]byte(text)) {
+		return "", false
+	}
+	sign := ""
+	if text[0] == '-' {
+		sign, text = "-", text[1:]
+	}
+	var exponent big.Int
+	if index := strings.IndexAny(text, "eE"); index >= 0 {
+		exponent.SetString(text[index+1:], 10)
+		text = text[:index]
+	}
+	whole, fraction, _ := strings.Cut(text, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return "0", true
+	}
+	significand := strings.TrimRight(digits, "0")
+	exponent.Add(&exponent, big.NewInt(int64(len(digits)-len(significand)-len(fraction))))
+	return sign + significand + "e" + exponent.String(), true
 }
 
 // A tool result can be wrapped by Norma's code-owned untrusted-output frame.
@@ -537,31 +572,31 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 	case ambiguousObject:
 		return privacyAmbiguous
 	case embeddedJSONText:
-		if p.incomplete {
-			return privacyIncomplete
-		}
-		if _, known := p.secrets[v.original]; known {
-			return privacyMask
-		}
-		var text strings.Builder
-		for _, part := range v.parts {
-			text.WriteString(p.renderEncodedObject(part, replacer))
-		}
-		text.WriteString(p.maskText(v.suffix, replacer))
-		// A known credential can cross the boundary between prose and a
-		// rendered JSON fragment. Match the reconstructed text as well.
-		return p.maskText(text.String(), replacer)
+		return p.renderJSONText(v.original, v.parts, replacer)
 	case encodedObject:
-		if _, known := p.secrets[v.original]; known {
-			return privacyMask
-		}
-		return p.maskText(p.renderEncodedObject(v, replacer), replacer)
+		return p.renderJSONText(v.original, []encodedObject{v}, replacer)
 	case json.Number:
 		if position == genericPosition {
 			if p.incomplete {
 				return privacyIncomplete
 			}
-			if p.maskText(v.String(), replacer) != v.String() {
+			if len(p.numericSecrets) == 0 {
+				return v
+			}
+			if key, ok := numericCredentialKey(v.String()); ok {
+				if _, known := p.numericSecrets[key]; known {
+					return privacyMask
+				}
+			}
+		}
+		return v
+	case bool, nil:
+		if position == genericPosition {
+			if p.incomplete {
+				return privacyIncomplete
+			}
+			raw, _ := json.Marshal(v)
+			if _, known := p.secrets[string(raw)]; known {
 				return privacyMask
 			}
 		}
@@ -579,16 +614,99 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 	return value
 }
 
-func (p *recordRedactor) renderEncodedObject(v encodedObject, replacer *strings.Replacer) string {
+// A match that crosses a JSON boundary must be found in the source text before
+// serialization changes its spelling. Withhold any partly covered fragment as
+// a whole so redaction does not leave invalid JSON or a partial credential.
+type credentialSpan struct {
+	start, end int
+}
+
+func (p *recordRedactor) crossingSpans(original string, parts []encodedObject) ([]credentialSpan, bool) {
+	var spans []credentialSpan
+	remainingWork := 8*len(original) + 64*1024
+	for _, spelling := range p.boundarySpellings {
+		for offset := 0; offset <= len(original)-len(spelling); {
+			index := strings.Index(original[offset:], spelling)
+			if index < 0 {
+				remainingWork -= len(original) - offset
+				break
+			}
+			remainingWork -= index + len(spelling)
+			if remainingWork <= 0 {
+				return nil, false
+			}
+			start := offset + index
+			end := start + len(spelling)
+			offset = start + 1
+			first := sort.Search(len(parts), func(i int) bool { return parts[i].end > start })
+			if first == len(parts) || parts[first].start >= end {
+				continue
+			}
+			part := parts[first]
+			if start >= part.start && end <= part.end && (start != part.start || end != part.end) {
+				// Matches wholly inside JSON are handled by its decoded leaves.
+				continue
+			}
+			last := sort.Search(len(parts), func(i int) bool { return parts[i].start >= end }) - 1
+			spans = append(spans, credentialSpan{min(start, part.start), max(end, parts[last].end)})
+		}
+		if remainingWork <= 0 {
+			return nil, false
+		}
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+	merged := spans[:0]
+	for _, span := range spans {
+		if len(merged) > 0 && span.start <= merged[len(merged)-1].end {
+			merged[len(merged)-1].end = max(merged[len(merged)-1].end, span.end)
+		} else {
+			merged = append(merged, span)
+		}
+	}
+	return merged, true
+}
+
+func (p *recordRedactor) renderJSONText(original string, parts []encodedObject, replacer *strings.Replacer) string {
 	if p.incomplete {
 		return privacyIncomplete
 	}
-	if _, known := p.secrets[v.original]; known {
-		return p.maskText(v.prefix, replacer) + privacyMask + p.maskText(v.suffix, replacer)
+	if _, known := p.secrets[original]; known {
+		return privacyMask
 	}
-	raw, err := json.Marshal(p.finish(v.value, replacer, genericPosition))
-	if err != nil {
+	spans, ok := p.crossingSpans(original, parts)
+	if !ok {
 		return privacyUnavailable
 	}
-	return p.maskText(v.prefix, replacer) + string(raw) + p.maskText(v.suffix, replacer)
+	var text strings.Builder
+	cursor, nextPart := 0, 0
+	renderUntil := func(end int) {
+		for nextPart < len(parts) && parts[nextPart].end <= end {
+			part := parts[nextPart]
+			text.WriteString(p.maskText(original[cursor:part.start], replacer))
+			if _, known := p.secrets[part.original]; known {
+				text.WriteString(privacyMask)
+			} else {
+				raw, err := json.Marshal(p.finish(part.value, replacer, genericPosition))
+				if err != nil {
+					text.WriteString(privacyUnavailable)
+				} else {
+					text.Write(raw)
+				}
+			}
+			cursor = part.end
+			nextPart++
+		}
+		text.WriteString(p.maskText(original[cursor:end], replacer))
+		cursor = end
+	}
+	for _, span := range spans {
+		renderUntil(span.start)
+		text.WriteString(privacyMask)
+		cursor = span.end
+		for nextPart < len(parts) && parts[nextPart].end <= cursor {
+			nextPart++
+		}
+	}
+	renderUntil(len(original))
+	return text.String()
 }

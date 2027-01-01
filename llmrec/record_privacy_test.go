@@ -420,8 +420,85 @@ func TestPrivateRecordProjectionMasksNumericCredentialEchoes(t *testing.T) {
 	}
 }
 
+func TestPrivateRecordProjectionPreservesEmbeddedJSONScalars(t *testing.T) {
+	const input = `{"password":"true","token":"null","client_secret":"1234","private_key":"73"}`
+	const data = `{"boolean":true,"empty":null,"unmatched":false,"same":1234,"decimal":1234.00,"exponent":1.234e+3,"short":7.3e1,"other":12345,"fraction":1234.5,"ordinary":1098}`
+	for _, tc := range []struct {
+		name   string
+		prefix string
+		suffix string
+	}{
+		{name: "encoded"},
+		{name: "mixed", prefix: "Result: ", suffix: " done"},
+		{name: "frame", prefix: "<<<UNTRUSTED_OUTPUT fixture>>>>\n", suffix: "\n<<<END_UNTRUSTED_OUTPUT fixture>>>>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := json.Marshal(map[string]string{"text": tc.prefix + data + tc.suffix})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := db.LLMRecord{RequestBody: input, ResponseBody: string(response)}
+			projectPrivateRecord(&record, nil)
+			var projected struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal([]byte(record.ResponseBody), &projected); err != nil {
+				t.Fatal(err)
+			}
+			inner, ok := strings.CutPrefix(projected.Text, tc.prefix)
+			if !ok {
+				t.Fatal("surrounding text was changed")
+			}
+			inner, ok = strings.CutSuffix(inner, tc.suffix)
+			if !ok {
+				t.Fatal("surrounding text was changed")
+			}
+			var values map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(inner), &values); err != nil {
+				t.Fatalf("projected embedded JSON is invalid: %v", err)
+			}
+			for _, key := range []string{"boolean", "empty", "same", "decimal", "exponent", "short"} {
+				if string(values[key]) != `"`+privacyMask+`"` {
+					t.Errorf("credential echo was retained in %s", key)
+				}
+			}
+			for key, want := range map[string]string{"unmatched": "false", "other": "12345", "fraction": "1234.5", "ordinary": "1098"} {
+				if string(values[key]) != want {
+					t.Errorf("ordinary scalar %s changed: got %s, want %s", key, values[key], want)
+				}
+			}
+		})
+	}
+}
+
+func TestNumericCredentialKey(t *testing.T) {
+	for _, tc := range []struct {
+		left, right string
+		equal       bool
+	}{
+		{"1234", "1.234e+3", true},
+		{"1234", "12345", false},
+		{"-0.0", "0e100", true},
+		{"-0.00100", "-1e-3", true},
+		{"1e999999999999999999999", "10e999999999999999999998", true},
+		{"9007199254740992", "9007199254740993", false},
+		{"1234", "1234.01", false},
+	} {
+		left, leftOK := numericCredentialKey(tc.left)
+		right, rightOK := numericCredentialKey(tc.right)
+		if !leftOK || !rightOK || (left == right) != tc.equal {
+			t.Errorf("numeric comparison of %q and %q: got %q and %q", tc.left, tc.right, left, right)
+		}
+	}
+	for _, invalid := range []string{"", "0123", " 123", "123 ", "0xFF", "-Infinity"} {
+		if _, ok := numericCredentialKey(invalid); ok {
+			t.Errorf("%q is not a JSON number", invalid)
+		}
+	}
+}
+
 func TestPrivateRecordProjectionMasksCredentialAcrossJSONBoundaries(t *testing.T) {
-	const secret = "fixture-{}-secret"
+	const secret = "fixture-{ }-secret"
 	const second = "fixture-[]-middle-{}-credential"
 	request, err := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "boundary-fixture", "name": "fixture_tool", "input": map[string]string{"password": secret, "token": second}}}}}})
 	if err != nil {
@@ -440,8 +517,32 @@ func TestPrivateRecordProjectionMasksCredentialAcrossJSONBoundaries(t *testing.T
 		t.Fatal(err)
 	}
 	text := decoded.Text
-	if strings.Contains(text, secret) || strings.Contains(text, second) || strings.Contains(text, `"api_key":"xy"`) || strings.Count(text, privacyMask) != 3 || !strings.Contains(text, `"other":123`) || !strings.HasPrefix(text, "echo ") || !strings.HasSuffix(text, " done") {
+	if strings.Contains(text, secret) || strings.Contains(text, "fixture-{}-secret") || strings.Contains(text, second) || strings.Contains(text, `"api_key":"xy"`) || strings.Count(text, privacyMask) != 3 || !strings.Contains(text, `"other":123`) || !strings.HasPrefix(text, "echo ") || !strings.HasSuffix(text, " done") {
 		t.Fatal("cross-boundary echo or structured field was not masked while retaining ordinary content")
+	}
+}
+
+func TestPrivateRecordProjectionWithholdsPartlyCoveredJSONFragment(t *testing.T) {
+	const secret = `fixture-start{"value":"private`
+	response, err := json.Marshal(map[string]string{"text": `Before fixture-start{"value":"private-data","other":21} after {"safe":42} done`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := json.Marshal(map[string]string{"password": secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+	projectPrivateRecord(&record, nil)
+	var projected struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(record.ResponseBody), &projected); err != nil {
+		t.Fatal(err)
+	}
+	want := `Before ` + privacyMask + ` after {"safe":42} done`
+	if projected.Text != want {
+		t.Fatalf("partly covered fragment or unrelated text was not projected correctly: %q", projected.Text)
 	}
 }
 
