@@ -118,7 +118,7 @@ func TestReproShellRefusesHeadStepWithBody(t *testing.T) {
 	out, code = run("python3", "repro.py", RenderReproPython(b), "--base-url", ts.URL, "--timeout", "2")
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"HEAD /admin id=7", "GET /admin/users "}; !slices.Equal(seen, want) {
+	if want := []string{"HEAD /admin id=7", "GET /admin/users "}; code != 0 || !slices.Equal(seen, want) {
 		t.Errorf("repro.py: exit %d, requests = %q, want %q\n%s", code, seen, want, out)
 	}
 }
