@@ -225,6 +225,46 @@ class WiderToolCoverage(unittest.TestCase):
             self.assertIn("built in", out.lower(), tool)
 
 
+class Playbooks(unittest.TestCase):
+    def test_methodology_questions_route_to_a_playbook(self):
+        cases = [
+            ("how do i test a website", "web-app"),
+            ("where do i start on a box", "host-network"),
+            ("how do i do recon on a domain", "recon"),
+            ("how do i crack a password", "passwords"),
+            ("how do i test my wifi", "wifi"),
+            ("how do i solve a ctf", "ctf"),
+            ("how do i test an api", "api"),
+        ]
+        for q, pb in cases:
+            self.assertEqual(teach.resolve_playbook(q), pb, q)
+            out = teach.teach(q)
+            self.assertIn("=== Playbook:", out, q)
+
+    def test_playbooks_only_reference_real_lessons_and_labs(self):
+        for name, pb in teach.PLAYBOOKS.items():
+            for _phase, tool, _guid in pb["steps"]:
+                if tool:
+                    self.assertIn(tool, teach.TEACH, f"{name} -> {tool}")
+            for lab in pb.get("see_also_labs", []):
+                self.assertIn(lab, teach.LABS, f"{name} -> {lab}")
+
+    def test_playbook_render_is_ordered_and_safe(self):
+        out = teach.render_playbook("web-app", "example.com")
+        self.assertIn("(start here)", out)
+        self.assertIn("Safety:", out)
+        self.assertNotIn("{target}", out)
+        self.assertIn("example.com", out)
+
+    def test_named_tool_beats_a_playbook(self):
+        # Naming a tool outright must still give that tool's lesson, not a workflow.
+        self.assertIn("=== nmap", teach.teach("explain nmap"))
+
+    def test_playbook_questions_are_claimed_by_the_fast_path(self):
+        self.assertIsNotNone(teach.looks_like_teach("how do i test a website"))
+        self.assertIsNotNone(teach.looks_like_teach("web pentest methodology"))
+
+
 class ToolEngineWiring(unittest.TestCase):
     def test_catalog_and_handlers_registered(self):
         for name in ("teach_tool", "setup_lab"):

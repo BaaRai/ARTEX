@@ -2340,7 +2340,7 @@ TEACH: dict[str, dict[str, Any]] = {
     },
     "postman": {
         "category": "api_testing",
-        "aliases": ["postman", "api client", "test an api", "send api requests"],
+        "aliases": ["postman", "api client", "send api requests"],
         "concept": "Postman is a friendly window for building and sending requests to a web API and reading "
                    "the replies. It is how you explore and test an API by hand — set the address, method, "
                    "headers and body, and press Send.",
@@ -3350,13 +3350,262 @@ CONCEPT_TO_TOOL = {
     "subdomain takeover": "subfinder",
 }
 
+# ----------------------------------------------------------------------------------------
+# Playbooks: ordered, end-to-end methods that chain the tools above into a workflow, so a
+# student learns HOW to approach a target, not only one tool at a time. Each step names a
+# real lesson the student can then drill into with "explain <tool>". Every tool referenced
+# here has its own verified lesson above, so the sequence is accurate. {target} is filled in.
+# ----------------------------------------------------------------------------------------
+PLAYBOOKS: dict[str, dict[str, Any]] = {
+    "web-app": {
+        "title": "Testing a website, step by step",
+        "aliases": ["test a website", "test a web app", "test a web application", "web pentest",
+                    "web app pentest", "web application pentest", "pentest a website", "pentest a web",
+                    "hack a website", "hack a web", "assess a website", "website methodology",
+                    "web methodology", "web app methodology", "how do i start testing a site",
+                    "where do i start on a website", "how do i test a site", "web app testing",
+                    "website testing", "approach a website", "attack a website"],
+        "concept": "A beginner-friendly order for looking at a website: learn what it is, map it, then test "
+                   "the inputs you found. Each step points to a tool you can open with 'explain <tool>'.",
+        "steps": [
+            ("Fingerprint it — what is it built with?", "wappalyzer",
+             "Start by learning the technology (server, framework, CMS). It tells you what to test: e.g. "
+             "WordPress -> wpscan. Try:  wappalyzer https://{target}"),
+            ("Map the pages and parameters", "katana",
+             "Crawl the site to list its URLs and inputs:  katana -u http://{target} -d 3 -o urls.txt . "
+             "Add waybackurls/gau for old URLs."),
+            ("Find hidden pages and folders", "gobuster",
+             "Look for admin panels, backups and unlinked pages with gobuster, feroxbuster, ffuf or "
+             "dirsearch against {target}."),
+            ("Look for known weaknesses", "nuclei",
+             "Run nuclei's community templates over the live URLs for quick, known issues. Also check the "
+             "server with nikto."),
+            ("Test the inputs you found", "sqlmap",
+             "For each parameter: sqlmap for SQL injection, dalfox/xsstrike for XSS, commix for command "
+             "injection. Test only what is in scope."),
+            ("Study and replay requests by hand", "burpsuite",
+             "Use Burp (or ZAP/Caido) to intercept a request, change one field, and watch the response — "
+             "how you confirm and understand a finding."),
+        ],
+        "safety": "Only test a website you own or have written permission to test. skillsuprise.com is "
+                  "Skills Uprise's own site, used here for class practice.",
+        "see_also_labs": ["dvwa", "juice-shop"],
+    },
+    "host-network": {
+        "title": "Testing a machine or network, step by step",
+        "aliases": ["test a machine", "test a box", "test a host", "test a server", "test a network",
+                    "where do i start on a box", "where do i start on a machine", "how do i start a box",
+                    "pentest a machine", "pentest a server", "pentest a box", "attack a machine",
+                    "hack a box", "hack a machine", "host methodology", "machine methodology",
+                    "network methodology", "enumerate a machine", "enumerate a host"],
+        "concept": "How to approach an IP address or machine: find it, see what services it runs, then look "
+                   "closely at each service. Each step links to a tool lesson.",
+        "steps": [
+            ("Find live hosts (on a network)", "fping",
+             "On a local network, sweep for live machines:  fping -a -g 192.168.1.0/24 . For one known IP, "
+             "skip to the next step."),
+            ("Scan the ports and services", "nmap",
+             "The core step:  nmap -sV -sC {target} . This shows open ports, the service on each, and its "
+             "version — everything later builds on this."),
+            ("Look at each service you found", "enum4linux",
+             "Match the tool to the service: SMB -> enum4linux/smbclient/smbmap; SNMP -> snmpwalk; LDAP -> "
+             "ldapsearch; a web port -> switch to the website playbook."),
+            ("Search for known exploits", "searchsploit",
+             "Take the service and version Nmap reported and look them up:  searchsploit <service> <version> "
+             ". Read before you run anything."),
+            ("Confirm a weakness carefully", "metasploit",
+             "If a service has a known flaw, confirm it with Metasploit (prefer auxiliary/scanner modules "
+             "while learning) — only on a target you may test."),
+        ],
+        "safety": "Scanning and exploiting are only legal on systems you own or have written permission to "
+                  "test. Build a lab (see the practice labs) to do this safely.",
+        "see_also_labs": ["mysql"],
+    },
+    "recon": {
+        "title": "Reconnaissance on a domain, step by step",
+        "aliases": ["recon a domain", "reconnaissance", "information gathering", "gather information",
+                    "osint a domain", "footprint a domain", "footprinting", "map a domain",
+                    "find everything about a domain", "recon methodology", "recon workflow",
+                    "how do i do recon", "enumerate subdomains", "subdomain enumeration"],
+        "concept": "Quietly learn as much as you can about a target before touching it — mostly from public "
+                   "sources, so it is low-risk. Each step links to a tool lesson.",
+        "steps": [
+            ("Who owns it?", "whois",
+             "Start with ownership and registration:  whois {target} . Then look at DNS with dig."),
+            ("Find subdomains (passively)", "crtsh",
+             "Gather host names from public records:  crtsh {target} . Add subfinder, assetfinder, findomain "
+             "and chaos for more sources."),
+            ("See what is exposed to search engines", "dorks",
+             "Check what search engines already reveal:  dorks {target} . And gather emails/names with "
+             "theharvester."),
+            ("Keep only the live hosts", "dnsx",
+             "Resolve your subdomain list and keep the ones that exist:  crtsh {target} | dnsx -silent -resp "
+             ". Then find the live websites with httpx."),
+            ("Triage them visually", "gowitness",
+             "Screenshot every live host so you can spot the interesting ones fast:  gowitness scan file -f "
+             "live-hosts.txt ."),
+        ],
+        "safety": "Recon here reads mostly public data, so it is quiet — but act on what you find only "
+                  "against targets you are authorized to test.",
+        "see_also_labs": [],
+    },
+    "passwords": {
+        "title": "Cracking a password or hash, step by step",
+        "aliases": ["crack a password", "crack passwords", "password cracking", "crack a hash",
+                    "cracking workflow", "how do i crack", "recover a password", "break a password",
+                    "password attack", "brute force a login", "bruteforce a login"],
+        "concept": "The usual order for password work: know what you have, build a good wordlist, then crack "
+                   "offline (a hash) or online (a login). Each step links to a tool lesson.",
+        "steps": [
+            ("Identify the hash", "hashid",
+             "If you have a hash, find out its type first:  hashid '<hash>' . That decides the mode for the "
+             "cracker."),
+            ("Build a wordlist", "cewl",
+             "Use rockyou for a start; make a target-specific list from the site with cewl, or generate one "
+             "by pattern with crunch."),
+            ("Crack a hash offline", "hashcat",
+             "For captured hashes, hashcat (GPU) or john (CPU) try the wordlist against them — fast and "
+             "quiet because nothing touches the target."),
+            ("Guess a live login (in scope only)", "hydra",
+             "To test a real login form or service, hydra tries the wordlist against it — noisy and "
+             "touches the target, so authorized targets only."),
+        ],
+        "safety": "Crack only hashes you are allowed to, and guess logins only on systems you own or have "
+                  "written permission to test.",
+        "see_also_labs": ["dvwa"],
+    },
+    "wifi": {
+        "title": "Testing your own Wi-Fi, step by step",
+        "aliases": ["test wifi", "test my wifi", "wifi methodology", "wireless methodology",
+                    "how do i test wifi", "wifi workflow", "crack my wifi", "audit my wifi",
+                    "wireless pentest", "wifi pentest"],
+        "concept": "How WPA/WPA2 testing works, on your OWN network, with a monitor-mode adapter. Each step "
+                   "links to a tool lesson.",
+        "steps": [
+            ("Put the adapter in monitor mode", "airmon-ng",
+             " sudo airmon-ng check kill && sudo airmon-ng start wlan0  turns your card into a listener "
+             "(wlan0mon). Needs a monitor-capable adapter."),
+            ("Survey the networks", "airodump-ng",
+             " sudo airodump-ng wlan0mon  lists networks; note YOUR network's BSSID and channel."),
+            ("Capture the handshake", "airodump-ng",
+             " sudo airodump-ng --bssid <yours> -c <ch> -w capture wlan0mon  records until a device "
+             "connects (the handshake)."),
+            ("Crack it against a wordlist", "aircrack-ng",
+             " aircrack-ng -w rockyou.txt -b <yours> capture-01.cap  tries the wordlist against the "
+             "handshake. Or let wifite automate the whole flow."),
+        ],
+        "safety": "Only ever on your own Wi-Fi or a network you have written permission to test. Attacking "
+                  "others' Wi-Fi is illegal in most places.",
+        "see_also_labs": [],
+    },
+    "ctf": {
+        "title": "Approaching a CTF challenge, step by step",
+        "aliases": ["ctf", "capture the flag", "ctf approach", "ctf methodology", "how do i solve a ctf",
+                    "ctf workflow", "solve a ctf", "ctf challenge", "where do i start ctf"],
+        "concept": "CTF challenges come in categories; first work out which you are looking at, then reach "
+                   "for the matching tools. Each points to a lesson.",
+        "steps": [
+            ("Web challenge", "sqlmap",
+             "A website to break into: use the website playbook — sqlmap, dalfox, commix, and Burp to "
+             "replay requests. Practise on DVWA/Juice Shop first."),
+            ("A file to examine (forensics)", "binwalk",
+             "Given a file or image: strings, exiftool, binwalk, and foremost to pull out hidden data; "
+             "steghide for data hidden inside pictures."),
+            ("A program to reverse", "ghidra",
+             "Given a binary: ghidra (decompiler) or radare2 to read it, gdb to run it step by step and "
+             "find the check or flag."),
+            ("Network capture", "wireshark",
+             "Given a .pcap: open it in wireshark (or tshark) and follow the streams to find the flag in "
+             "the traffic."),
+            ("A blind / out-of-band trick", "interactsh-client",
+             "If nothing shows on screen, make the target call back to an address you watch with "
+             "interactsh-client."),
+        ],
+        "safety": "CTF targets are made to be attacked — safe to practise on. Do not point these tools at "
+                  "anything else without permission.",
+        "see_also_labs": ["juice-shop", "dvwa"],
+    },
+    "api": {
+        "title": "Testing a web API, step by step",
+        "aliases": ["test an api", "api testing", "api methodology", "pentest an api", "how do i test an api",
+                    "api pentest", "attack an api", "test a rest api"],
+        "concept": "APIs hide their inputs, so discovery matters most. Find the endpoints and parameters, "
+                   "then test them. Each step links to a lesson.",
+        "steps": [
+            ("Find the endpoints", "kiterunner",
+             "APIs are not crawled like pages: kiterunner (kr scan) sends API-style requests to find "
+             "routes; linkfinder digs endpoints out of the site's JavaScript."),
+            ("Find hidden parameters", "arjun",
+             "For each endpoint, arjun discovers parameters the docs do not mention — often the weak "
+             "spots."),
+            ("Send and tamper with requests", "postman",
+             "Use Postman to build requests by hand, set auth headers, and read replies; or Burp to replay "
+             "and change them."),
+            ("Inspect the login token", "jwt_tool",
+             "If the API uses a JWT, read and test it with jwt_tool — many APIs validate tokens poorly."),
+            ("Test for injection and SSRF", "sqlmap",
+             "Test parameters with sqlmap, and if an input makes the server fetch a URL, try ssrfmap with a "
+             "saved request."),
+        ],
+        "safety": "Test only an API you own or are authorized to test. Keep real tokens private.",
+        "see_also_labs": ["juice-shop"],
+    },
+}
+
+# What a student types -> a playbook key.
+PLAYBOOK_ALIASES: dict[str, str] = {a: name for name, e in PLAYBOOKS.items() for a in e.get("aliases", [])}
+
+
+def resolve_playbook(text: str) -> str | None:
+    """Which methodology playbook the student means, or None. Longest alias wins; word-boundary
+    matched so a short alias never fires inside another word."""
+    low = (text or "").lower()
+    for alias, name in sorted(PLAYBOOK_ALIASES.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", low):
+            return name
+    return None
+
+
+def render_playbook(name: str, target: str | None = None) -> str:
+    """The full step-by-step playbook as plain text, with each step pointing at a tool lesson."""
+    entry = PLAYBOOKS.get(name) or PLAYBOOKS.get(PLAYBOOK_ALIASES.get(name, ""), None)
+    if entry is None:
+        names = ", ".join(sorted(PLAYBOOKS))
+        return "I do not have a playbook for that yet. Playbooks I can walk you through: " + names + "."
+    target = (target or DEFAULT_TARGET).strip() or DEFAULT_TARGET
+    lines = ["=== Playbook: " + entry["title"] + " ===", ""]
+    lines.append("What this is: " + entry.get("concept", ""))
+    lines.append("")
+    lines.append("New to this? Follow the steps in order; for any step, ask 'explain <tool>' to get its "
+                 "full lesson and ready-to-run commands.")
+    lines.append("")
+    for i, (phase, tool, guidance) in enumerate(entry.get("steps", []), 1):
+        tag = "  (start here)" if i == 1 else ""
+        lines.append("  " + str(i) + ") " + phase + tag)
+        if tool:
+            lines.append("     Tool: " + tool + "   (ask 'explain " + tool + "')")
+        lines.append("     -> " + _fill(guidance, target))
+        lines.append("")
+    tools = [t for _, t, _ in entry.get("steps", []) if t]
+    if tools:
+        lines.append("Tools in this playbook: " + ", ".join(dict.fromkeys(tools)))
+    labs = entry.get("see_also_labs") or []
+    if labs:
+        lines.append("Practise it safely in a lab first: " + ", ".join(labs)
+                     + "  (ask 'set up " + labs[0] + "')")
+    if entry.get("safety"):
+        lines.append("")
+        lines.append("Safety: " + entry["safety"])
+    return "\n".join(lines).rstrip()
+
 # Catalog entries that are mechanisms, not tools a student is taught about. resolve_tool skips them.
 _META_HANDLERS = {"teach_tool", "setup_lab", "run_macro", "define_macro", "study_app"}
 
 _TEACH_VERBS = re.compile(
-    r"\b(explain|teach|learn|tutorial|walk\s+me\s+through|how\s+(?:do|can|would)\s+i|how\s+to|"
-    r"what\s+(?:is|are|does)|ways?\s+to|show\s+me\s+how|guide\s+to|usage\s+of|examples?\s+of|"
-    r"cheat\s*sheet|options?\s+(?:for|of)|flags?\s+(?:for|of)|help\s+with)\b",
+    r"\b(explain|teach|learn|tutorial|walk\s+me\s+through|walkthrough|how\s+(?:do|can|would)\s+i|"
+    r"how\s+to|what\s+(?:is|are|does)|ways?\s+to|show\s+me\s+how|guide\s+to|usage\s+of|examples?\s+of|"
+    r"cheat\s*sheet|options?\s+(?:for|of)|flags?\s+(?:for|of)|help\s+with|methodology|workflow|"
+    r"step[-\s]by[-\s]step|playbook|where\s+do\s+i\s+start)\b",
     re.IGNORECASE,
 )
 
@@ -3479,6 +3728,12 @@ def looks_like_teach(text: str, catalog: dict[str, dict[str, Any]] | None = None
     topic = _explicit_topic(s)
     if topic:
         return topic, ("" if topic.startswith("lab:") else extract_target(s))
+    lab = resolve_lab(s)
+    if lab:
+        return "lab:" + lab, ""
+    play = resolve_playbook(s)
+    if play:
+        return "playbook:" + play, extract_target(s)
     tool = resolve_tool(s, cat)
     if not tool:
         return None
@@ -3676,6 +3931,9 @@ def teach(query: str) -> str:
     lab = resolve_lab(q)
     if lab:
         return render_lab(lab, _os_hint(q))
+    play = resolve_playbook(q)
+    if play:
+        return render_playbook(play, extract_target(q))
     tool = resolve_tool(q, cat)
     if not tool:
         return teach("list")

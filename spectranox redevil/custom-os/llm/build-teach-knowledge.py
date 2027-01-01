@@ -105,6 +105,12 @@ def build(out_dir: str, capture: bool = False) -> int:
     for lab in teach.LABS:
         lab_entries.append({"kind": "lab", "lab": lab, "guide": teach.render_lab(lab)})
 
+    play_entries: list[dict] = []
+    for pb in getattr(teach, "PLAYBOOKS", {}):
+        play_entries.append({"kind": "playbook", "playbook": pb,
+                             "title": teach.PLAYBOOKS[pb]["title"],
+                             "guide": teach.render_playbook(pb)})
+
     os.makedirs(out_dir, exist_ok=True)
     docs_dir = os.path.join(out_dir, "docs")
     os.makedirs(docs_dir, exist_ok=True)
@@ -112,7 +118,9 @@ def build(out_dir: str, capture: bool = False) -> int:
     with open(os.path.join(out_dir, "teach-knowledge.json"), "w", encoding="utf-8") as fh:
         json.dump({"generated_from": "spectranox_teach.py (curriculum) + spectranox_kali_tools.py (catalog)",
                    "tool_count": len(entries), "lab_count": len(lab_entries),
-                   "tools": entries, "labs": lab_entries}, fh, indent=1, ensure_ascii=False)
+                   "playbook_count": len(play_entries),
+                   "tools": entries, "labs": lab_entries, "playbooks": play_entries}, fh, indent=1,
+                  ensure_ascii=False)
 
     # Per-category Markdown for the document search.
     index = ["# Spectranox tool lessons — " + str(len(entries)) + " tools, " + str(len(lab_entries)) + " labs",
@@ -139,6 +147,16 @@ def build(out_dir: str, capture: bool = False) -> int:
     with open(os.path.join(docs_dir, "practice-labs.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lab_lines))
     index.append("- **practice labs** — " + str(len(lab_entries)) + " labs (`docs/practice-labs.md`)")
+    # One document for the methodology playbooks.
+    if play_entries:
+        play_lines = ["# Methodology playbooks (" + str(len(play_entries)) + ")\n",
+                      "End-to-end workflows that chain the tool lessons into an order to follow.\n"]
+        for rec in play_entries:
+            play_lines.append(rec["guide"])
+            play_lines.append("\n---\n")
+        with open(os.path.join(docs_dir, "playbooks.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(play_lines))
+        index.append("- **methodology playbooks** — " + str(len(play_entries)) + " playbooks (`docs/playbooks.md`)")
     with open(os.path.join(out_dir, "INDEX.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(index) + "\n")
 
@@ -168,10 +186,19 @@ def build(out_dir: str, capture: bool = False) -> int:
                 fh.write(json.dumps({"instruction": p, "input": "", "output": rec["guide"],
                                      "source": "teach-lab:" + lab, "kind": "lab"}, ensure_ascii=False) + "\n")
                 n_pairs += 1
+        for rec in play_entries:
+            pb, title = rec["playbook"], rec["title"]
+            for p in (title + "?", "What is the workflow to " + title.lower().replace(", step by step", "")
+                      + "?", "Give me a step-by-step methodology: " + title.lower() + "."):
+                fh.write(json.dumps({"instruction": p, "input": "", "output": rec["guide"],
+                                     "source": "teach-playbook:" + pb, "kind": "playbook"},
+                                    ensure_ascii=False) + "\n")
+                n_pairs += 1
 
     captured = sum(1 for e in entries if e.get("real_help"))
     print("tools=" + str(len(entries)) + " authored=" + str(len(authored))
-          + " labs=" + str(len(lab_entries)) + " docs=" + str(len(by_cat) + 1)
+          + " labs=" + str(len(lab_entries)) + " playbooks=" + str(len(play_entries))
+          + " docs=" + str(len(by_cat) + 1)
           + " finetune_pairs=" + str(n_pairs)
           + (" real_help_captured=" + str(captured) if capture else ""))
     print("written to: " + os.path.abspath(out_dir))
