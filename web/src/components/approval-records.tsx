@@ -39,7 +39,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { approvalArgumentsPreview, approvalCommand, approvalReason, approvalTitle } from "@/lib/approval-presentation";
+import {
+  approvalArgumentsPreview,
+  approvalCommand,
+  approvalInputSearchText,
+  approvalReason,
+  approvalTitle,
+} from "@/lib/approval-presentation";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type {
@@ -1116,7 +1122,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       row.conv_agent_key,
       row.rule_name,
       row.task_id,
-      JSON.stringify(row.tool_input),
+      approvalInputSearchText(row.tool_input),
     ]
       .filter(Boolean)
       .join(" ")

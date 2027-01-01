@@ -1,4 +1,10 @@
-import { approvalArgumentsPreview, approvalCommand, approvalReason, approvalTitle } from "./approval-presentation.ts";
+import {
+  approvalArgumentsPreview,
+  approvalCommand,
+  approvalInputSearchText,
+  approvalReason,
+  approvalTitle,
+} from "./approval-presentation.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -81,4 +87,12 @@ test("approvalArgumentsPreview prefers effective_command and falls back to seria
     }),
     '{"url":"https://example.test"}',
   );
+});
+
+test("search text carries decoded string values, also nested ones", () => {
+  const text = approvalInputSearchText({ path: "C:\\Users\\alice.txt", opts: [{ note: 'say "hi"' }] });
+  assert.ok(text.includes("C:\\Users\\alice.txt"));
+  assert.ok(text.includes('say "hi"'));
+  assert.ok(text.includes("note"));
+  assert.equal(approvalInputSearchText(undefined), "");
 });

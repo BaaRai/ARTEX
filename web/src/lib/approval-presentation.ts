@@ -69,3 +69,27 @@ export function approvalArgumentsPreview(row: ApprovalCommandRow | null | undefi
   }
   return JSON.stringify(row?.tool_input ?? {});
 }
+
+// approvalInputSearchText flattens a tool input into text for keyword search:
+// its JSON form plus every string value decoded, so a query such as
+// C:\Users\a.txt matches an input whose JSON form doubles the backslashes.
+export function approvalInputSearchText(input: unknown): string {
+  const parts: string[] = [];
+  const walk = (value: unknown, depth: number) => {
+    if (typeof value === "string") parts.push(value);
+    else if (depth < 8 && Array.isArray(value)) for (const item of value) walk(item, depth + 1);
+    else if (depth < 8 && value && typeof value === "object")
+      for (const [key, item] of Object.entries(value)) {
+        parts.push(key);
+        walk(item, depth + 1);
+      }
+  };
+  walk(input, 0);
+  let json = "";
+  try {
+    json = JSON.stringify(input) ?? "";
+  } catch {
+    json = "";
+  }
+  return [json, ...parts].join(" ");
+}
