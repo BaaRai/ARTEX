@@ -290,6 +290,12 @@ class Playbooks(unittest.TestCase):
         self.assertIsNotNone(teach.looks_like_teach("how do i test a website"))
         self.assertIsNotNone(teach.looks_like_teach("web pentest methodology"))
 
+    def test_help_listing_mentions_labs_and_playbooks(self):
+        out = teach.teach("help")
+        self.assertIn("practice labs", out)
+        self.assertIn("playbook", out.lower())
+        self.assertIn("Testing a website", out)
+
 
 class ToolEngineWiring(unittest.TestCase):
     def test_catalog_and_handlers_registered(self):

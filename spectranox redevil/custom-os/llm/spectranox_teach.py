@@ -4069,11 +4069,14 @@ def teach(query: str) -> str:
     q = (query or "").strip()
     if not q or re.fullmatch(r"(?:list|tools|\?|help)", q.lower()):
         names = list_tools(cat)
+        play_titles = ", ".join(PLAYBOOKS[p]["title"].replace(", step by step", "") for p in PLAYBOOKS)
         return ("Ask me to explain any security tool and I will show what it is, its options, and example "
                 "commands you can run. Tools I can teach include:\n  " + ", ".join(sorted(TEACH))
-                + "\n…and " + str(len(names)) + " in total. I can also set up practice labs: "
-                + ", ".join(sorted(LABS)) + ".\nFor example: \"explain nmap\", \"how do I do an nmap scan "
-                "to skillsuprise.com\", or \"how do I install DVWA in Docker\".")
+                + "\n…and " + str(len(names)) + " in total.\n\nI can also:\n"
+                "  - set up practice labs: " + ", ".join(sorted(LABS)) + "\n"
+                "  - walk you through a whole method (a 'playbook'): " + play_titles + "\n\n"
+                "For example: \"explain nmap\", \"how do I do an nmap scan to skillsuprise.com\", "
+                "\"how do I install DVWA in Docker\", or \"how do I test a website\".")
     topic = _explicit_topic(q)
     if topic and topic.startswith("lab:"):
         return render_lab(topic[4:], _os_hint(q))
