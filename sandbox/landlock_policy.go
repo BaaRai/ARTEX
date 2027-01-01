@@ -55,6 +55,29 @@ func landlockExecFlag(mode string) string {
 	return "--landlock=" + mode
 }
 
+// workerPolicy is the filesystem policy of a container: the one place that turns the
+// runner's configuration into wrapper flags and into the marker on a worker. The
+// zero value is a container without a policy (MCP).
+type workerPolicy struct {
+	mode string
+}
+
+// flags renders the policy and the task's approved grants for artex-exec-wrap. The
+// zero value renders nothing, which is what an administrator's MCP image, built
+// against an older wrapper, keeps working with.
+func (p workerPolicy) flags(grants []PathGrant) []string {
+	if p.mode == "" {
+		return nil
+	}
+	return append([]string{landlockExecFlag(p.mode)}, pathGrantArgs(grants)...)
+}
+
+// marker is recorded on a worker (LabelLandlock, AnnotationLandlock). A worker with
+// another marker was created under another policy and is replaced.
+func (p workerPolicy) marker() string {
+	return p.mode
+}
+
 // policyDenialRE matches what the kernel, a shell or a language runtime prints
 // when a filesystem operation is refused. The hint is only appended to a failed
 // command whose output contains one of these, so a successful command and an

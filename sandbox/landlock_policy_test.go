@@ -65,7 +65,7 @@ func TestWrappedExecArgv(t *testing.T) {
 		{LandlockRequired, []string{"artex-exec-wrap", "--landlock=required", "60000", "--", "bash", "-c", "id"}},
 		{LandlockOff, []string{"artex-exec-wrap", "--landlock=off", "60000", "--", "bash", "-c", "id"}},
 	} {
-		got := wrappedExecArgv(req, tc.mode)
+		got := wrappedExecArgv(req, workerPolicy{mode: tc.mode})
 		if len(got) == 0 || got[0] != "/usr/local/bin/artex-exec-wrap" {
 			t.Fatalf("mode %q: argv[0] = %q", tc.mode, got[0])
 		}

@@ -45,11 +45,11 @@ func TestWrappedAndKubeExecArgvIncludeExecIDAndCallToken(t *testing.T) {
 		TimeoutMS: 5000,
 		Capture:   &ExecCapture{Token: "tok", CallToken: callTok},
 	}
-	dockerArgv := wrappedExecArgv(req, LandlockEnforce)
+	dockerArgv := wrappedExecArgv(req, workerPolicy{mode: LandlockEnforce})
 	if !slices.Contains(dockerArgv, "--exec-id="+execID) {
 		t.Fatalf("wrappedExecArgv missing --exec-id: %v", dockerArgv)
 	}
-	kubeArgv := kubeExecArgv(req, "10.96.0.10", LandlockEnforce)
+	kubeArgv := kubeExecArgv(req, "10.96.0.10", workerPolicy{mode: LandlockEnforce})
 	if !slices.Contains(kubeArgv, "--exec-id="+execID) {
 		t.Fatalf("kubeExecArgv missing --exec-id: %v", kubeArgv)
 	}

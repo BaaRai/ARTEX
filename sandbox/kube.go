@@ -455,6 +455,11 @@ func (b *KubernetesBackend) LandlockMode() string {
 	return b.cfg.Landlock
 }
 
+// workerPolicy is the filesystem policy of this backend's workers.
+func (b *KubernetesBackend) workerPolicy() workerPolicy {
+	return workerPolicy{mode: b.LandlockMode()}
+}
+
 // Namespace returns the namespace task pods are created in.
 func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 
@@ -1033,7 +1038,7 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 		map[string]any{"name": "pycache-tmp", "mountPath": WorkerPycachePrefix + "/tmp"},
 		map[string]any{"name": "pycache-home", "mountPath": WorkerPycachePrefix + "/home/exec"},
 	}
-	ann := map[string]string{AnnotationLandlock: b.LandlockMode()}
+	ann := map[string]string{AnnotationLandlock: b.workerPolicy().marker()}
 	if b.cfg.CaptureUpstream != "" {
 		mounts = append(mounts, map[string]any{
 			"name":      "data",
@@ -1557,7 +1562,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 		}
 	}
 	captureMountOK := !captureOn || kt.workerCapture
-	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK {
+	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.workerPolicy().marker() && captureMountOK {
 		return admit()
 	}
 	kt.verified = false
@@ -1567,12 +1572,12 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	// run in a worker no command has touched (a hostile process in a used worker
 	// could fake them).
 	keep := kt.scopeHash == sh && !kt.selinuxStale
-	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK
+	keepWorker := keep && workerOK && kt.workerLandlock == b.workerPolicy().marker() && captureMountOK
 	if keep && !keepWorker && workerOK {
 		// The policy mode and capture CA mount are part of the worker pod's
 		// contract: a pod created under another mode or without the capture CA
 		// mount must be replaced; /workspace is the volume and survives.
-		log.Printf("[runner] task %s: replacing worker pod %s (landlock=%q/%q capture_ca=%t/%t)", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode(), kt.workerCapture, captureOn)
+		log.Printf("[runner] task %s: replacing worker pod %s (landlock=%q/%q capture_ca=%t/%t)", taskID, kt.workerPod, kt.workerLandlock, b.workerPolicy().marker(), kt.workerCapture, captureOn)
 	}
 	if !keepWorker {
 		kt.workerMemory = kubeWorkerMemory{profile: profile}
@@ -1605,7 +1610,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	kt.proxyVerified = true
 	kt.cleanupPending = false
 	kt.selinuxStale = false
-	kt.workerLandlock = b.LandlockMode()
+	kt.workerLandlock = b.workerPolicy().marker()
 	if !keepWorker {
 		kt.workerCapture = b.cfg.CaptureUpstream != ""
 	}
@@ -1691,7 +1696,7 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 	kt.captureToken = captureToken
 	keep := kt.scopeHash == sh && !kt.selinuxStale
 	keepProxy := keep && proxyOK && IsValidPanelDialToken(kt.panelDialToken)
-	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && (!captureOn || kt.workerCapture)
+	keepWorker := keep && workerOK && kt.workerLandlock == b.workerPolicy().marker() && (!captureOn || kt.workerCapture)
 	if !keepWorker {
 		kt.verified = false
 		kt.workerPod, kt.workerUID, kt.heavyExecs = "", "", nil
@@ -1849,7 +1854,8 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask, checkWorker bool) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
-	wrap := []string{"/usr/local/bin/artex-exec-wrap", landlockExecFlag(b.LandlockMode()), "8000", "--", "bash", "-c"}
+	wrap := append([]string{"/usr/local/bin/artex-exec-wrap"}, b.workerPolicy().flags(nil)...)
+	wrap = append(wrap, "8000", "--", "bash", "-c")
 	workerProbe := append(slices.Clone(wrap), fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", kt.proxyIP, DefaultProxyPort))
 	proxyProbe := []string{"getent", "hosts", "kubernetes.default.svc"}
 	deny := func(targets string) string {
@@ -1968,7 +1974,7 @@ func missingTaskShell(stderr string) bool {
 // even if a reserved name ever got past ValidateEnv. Env names are validated by
 // ValidateEnv (no '='), workdir by ValidateExecRequest (inside /workspace), and
 // nothing passes through a shell.
-func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string) []string {
+func kubeExecArgv(req ExecRequest, proxyIP string, policy workerPolicy) []string {
 	envList := make([]string, 0, len(req.Env))
 	for k, v := range req.Env {
 		envList = append(envList, k+"="+v)
@@ -1986,8 +1992,8 @@ func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string) []string {
 	for _, kv := range workerBaseEnvWithCallToken(proxyIP, callToken) {
 		out = append(out, kv[0]+"="+kv[1])
 	}
-	out = append(out, "/usr/local/bin/artex-exec-wrap", landlockExecFlag(landlockMode))
-	out = append(out, pathGrantArgs(req.PathGrants)...)
+	out = append(out, "/usr/local/bin/artex-exec-wrap")
+	out = append(out, policy.flags(req.PathGrants)...)
 	if req.ExecID != "" {
 		out = append(out, "--exec-id="+req.ExecID)
 	}
@@ -2033,7 +2039,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	execCtx, cancel := context.WithTimeout(ctx, timeout+12*time.Second)
 	defer cancel()
 	execStart := time.Now()
-	stdout, stderr, truncated, code, err := b.podExec(execCtx, kt.workerPod, kubeExecArgv(req, kt.proxyIP, b.LandlockMode()), MaxOutputBytes)
+	stdout, stderr, truncated, code, err := b.podExec(execCtx, kt.workerPod, kubeExecArgv(req, kt.proxyIP, b.workerPolicy()), MaxOutputBytes)
 	if err != nil {
 		// The command may still run (cancelled, stream broken, read limit hit).
 		// Keep an unconfirmed heavy exec counted until its pod is gone.

@@ -620,6 +620,11 @@ func (b *DockerBackend) LandlockMode() string {
 	return b.cfg.Landlock
 }
 
+// workerPolicy is the filesystem policy of this backend's workers.
+func (b *DockerBackend) workerPolicy() workerPolicy {
+	return workerPolicy{mode: b.LandlockMode()}
+}
+
 // WorkerCount returns the number of tracked task workers.
 func (b *DockerBackend) WorkerCount() int {
 	b.mu.Lock()
@@ -2197,8 +2202,8 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	// or the earlier of two runner restarts - may hold background processes and
 	// interactive tmux sessions the current mode would not allow, and its image
 	// may even predate the policy flag. Replace it; /workspace survives.
-	if tc.workerID != "" && tc.workerModeKnown && tc.workerLandlock != b.LandlockMode() {
-		log.Printf("[runner] task %s: replacing worker %s created with landlock=%q for configured %q", taskID, tc.workerID, tc.workerLandlock, b.LandlockMode())
+	if tc.workerID != "" && tc.workerModeKnown && tc.workerLandlock != b.workerPolicy().marker() {
+		log.Printf("[runner] task %s: replacing worker %s created with landlock=%q for configured %q", taskID, tc.workerID, tc.workerLandlock, b.workerPolicy().marker())
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
 			return nil, err
 		}
@@ -2303,7 +2308,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				LabelTask:                taskID,
 				LabelComponent:           ComponentWorker,
 				LabelManagedBy:           ManagedByRunner,
-				LabelLandlock:            b.LandlockMode(),
+				LabelLandlock:            b.workerPolicy().marker(),
 				LabelWorkerMemoryProfile: string(profile),
 			},
 			"HostConfig": map[string]any{
@@ -2371,7 +2376,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
 		tc.workerRecovered = false
-		tc.workerLandlock = b.LandlockMode()
+		tc.workerLandlock = b.workerPolicy().marker()
 		tc.workerModeKnown = true
 		tc.workerMemoryProfile = profile
 	}
@@ -2838,14 +2843,14 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		return ExecResponse{}, err
 	}
 
-	// The worker always asks for a policy; MCP containers below pass "" instead,
+	// The worker always asks for a policy; MCP containers pass none instead,
 	// which keeps the argv an administrator's older MCP image was built for.
 	replaced := false
 	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error {
 		gone, err := b.removeExecWorker(ctx, tc, workerID)
 		replaced = replaced || gone
 		return err
-	}, b.LandlockMode(), admit)
+	}, b.workerPolicy(), admit)
 	// Read the address after the command: another exec may have recreated the
 	// proxy meanwhile, and the panel keeps the address of the last response.
 	tc.proxyMu.Lock()
@@ -2918,7 +2923,7 @@ var errWorkdirSetup = errors.New("workdir setup failed")
 // one, and rejecting here keeps this helper fail-closed on its own. An empty
 // workdir and /workspace itself need no mkdir and are skipped.
 //
-// The mkdir runs through artex-exec-wrap with the same landlockMode and path
+// The mkdir runs through artex-exec-wrap with the same policy and path
 // grants as the command it prepares for. It is a write performed on the
 // task's behalf, so it must honour the same filesystem boundary: a bare
 // mkdir would follow a task-writable symlink out of /workspace and create
@@ -2960,7 +2965,7 @@ var errWorkdirSetup = errors.New("workdir setup failed")
 // The second result reports whether the setup stream reader capped the
 // setup stderr, so a result carrying that stderr never presents a
 // shortened diagnostic as complete.
-func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, req ExecRequest, landlockMode string, cleanup func(context.Context) error) (string, bool, error) {
+func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, req ExecRequest, policy workerPolicy, cleanup func(context.Context) error) (string, bool, error) {
 	workdir := req.Workdir
 	if workdir == "" {
 		return "", false, nil
@@ -2986,7 +2991,7 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, 
 			Argv:       []string{"mkdir", "-p", "--", workdir},
 			TimeoutMS:  8000,
 			PathGrants: req.PathGrants,
-		}, landlockMode),
+		}, policy),
 	})
 	// A create failure starts nothing, so the worker is left alone.
 	if err != nil {
@@ -3118,16 +3123,16 @@ type admissionGate struct {
 	start func(start func() (*http.Response, error)) (resp *http.Response, attempted bool, err error)
 }
 
-// execContainer runs one command in a container. landlockMode is the filesystem
-// policy mode for this call; the empty string omits the flag entirely, which is
-// what an MCP container gets: those images are administrator-supplied, may
-// contain a wrapper that predates the flag, and are outside the worker policy.
+// execContainer runs one command in a container. policy is the filesystem policy
+// for this call; the zero value omits the flags entirely, which is what an MCP
+// container gets: those images are administrator-supplied, may contain a wrapper
+// that predates the flags, and are outside the worker policy.
 // admit, when set, rechecks task admission after the workdir setup and again
 // as part of starting the command, so a Pause sweep that finished during
 // setup fences the launch instead of the command starting after it.
-func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string, admit *admissionGate) (ExecResponse, error) {
+func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, policy workerPolicy, admit *admissionGate) (ExecResponse, error) {
 	start := time.Now()
-	setupStderr, setupTruncated, err := b.ensureExecWorkdir(ctx, workerID, req, landlockMode, cleanup)
+	setupStderr, setupTruncated, err := b.ensureExecWorkdir(ctx, workerID, req, policy, cleanup)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) || errors.Is(err, errWorkdirSetup) {
 			// The setup process was proven stopped and the command never
@@ -3139,7 +3144,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 				Stderr:     setupStderr,
 				Truncated:  setupTruncated,
 				DurationMS: time.Since(start).Milliseconds(),
-			}, landlockMode), nil
+			}, policy.mode), nil
 		}
 		return ExecResponse{}, err
 	}
@@ -3158,7 +3163,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 			return ExecResponse{}, withSetupStderr(err)
 		}
 	}
-	wrappedArgv := wrappedExecArgv(req, landlockMode)
+	wrappedArgv := wrappedExecArgv(req, policy)
 	envList := execEnvList(req.Env)
 
 	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
@@ -3338,20 +3343,15 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		Truncated:  truncated || prependTruncated || setupTruncated,
 		TimedOut:   timedOut,
 		DurationMS: time.Since(start).Milliseconds(),
-	}, landlockMode), nil
+	}, policy.mode), nil
 }
 
 // wrappedExecArgv is the argv artex-runner hands to the exec API: the wrapper
-// (process group, timeout kill, no shell interpolation) and the command. An
-// empty landlockMode omits the policy flag, which is what an administrator's
-// MCP image, built against an older wrapper, keeps working with.
-func wrappedExecArgv(req ExecRequest, landlockMode string) []string {
+// (process group, timeout kill, no shell interpolation), the policy and the command.
+func wrappedExecArgv(req ExecRequest, policy workerPolicy) []string {
 	argv := make([]string, 0, len(req.Argv)+6+len(req.PathGrants))
 	argv = append(argv, "/usr/local/bin/artex-exec-wrap")
-	if landlockMode != "" {
-		argv = append(argv, landlockExecFlag(landlockMode))
-		argv = append(argv, pathGrantArgs(req.PathGrants)...)
-	}
+	argv = append(argv, policy.flags(req.PathGrants)...)
 	if req.ExecID != "" {
 		argv = append(argv, "--exec-id="+req.ExecID)
 	}

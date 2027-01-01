@@ -20,7 +20,7 @@ func TestPathGrantsValidateAndRender(t *testing.T) {
 	if len(req.PathGrants) != 2 || req.PathGrants[0].Path != "/srv/datasets" || req.PathGrants[1].Path != "/opt/cache" {
 		t.Fatalf("grants = %v, want normalized paths without duplicates", req.PathGrants)
 	}
-	got := wrappedExecArgv(req, LandlockEnforce)
+	got := wrappedExecArgv(req, workerPolicy{mode: LandlockEnforce})
 	want := []string{
 		"/usr/local/bin/artex-exec-wrap", "--landlock=enforce",
 		"--allow-read=/srv/datasets", "--allow-write=/opt/cache",
