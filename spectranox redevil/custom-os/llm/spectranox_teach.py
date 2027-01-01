@@ -2156,6 +2156,290 @@ TEACH: dict[str, dict[str, Any]] = {
                   "module's note. Research only targets you are authorized to.",
         "see_also": ["theharvester", "dorks", "crtsh"],
     },
+    "bettercap": {
+        "category": "network_attacks",
+        "aliases": ["bettercap", "mitm", "man in the middle", "arp spoof", "network sniffing"],
+        "concept": "Bettercap is a Swiss-army knife for local-network attacks and monitoring: it can watch "
+                   "who is on the network, pretend to be the router (ARP spoofing) to sit in the middle of "
+                   "traffic, and capture what flows past. You drive it with short module commands.",
+        "when": "Use it on a network you own to learn how man-in-the-middle attacks and network sniffing "
+                "work, and how to spot them.",
+        "options": [
+            ("-iface", "which network card to use, e.g. -iface eth0"),
+            ("net.probe on", "find the devices on the network (typed at the bettercap prompt)"),
+            ("net.recon on", "keep the list of devices up to date"),
+            ("arp.spoof on", "pretend to be the router so traffic passes through you"),
+            ("net.sniff on", "capture and show interesting traffic passing through"),
+        ],
+        "examples": [
+            ("Start bettercap and look at the network",
+             "sudo bettercap -iface eth0",
+             "Opens the bettercap prompt on the eth0 card. Type 'net.probe on' then 'net.show' to list the "
+             "devices it finds. Change eth0 to your own interface (see it with 'ip a')."),
+        ],
+        "safety": "ARP spoofing and sniffing other people's traffic is illegal off your own network. Use "
+                  "bettercap only on a network you own or are explicitly authorized to test.",
+        "see_also": ["tcpdump", "wireshark", "ettercap"],
+    },
+    "ghidra": {
+        "category": "reverse_engineering",
+        "aliases": ["ghidra", "decompiler", "decompile", "reverse engineering gui"],
+        "concept": "Ghidra is a free reverse-engineering suite from the NSA with a friendly window. Its star "
+                   "feature is the decompiler: it turns a compiled program back into readable C-like code, so "
+                   "you can understand what it does without reading raw assembly.",
+        "when": "Use it for a comfortable, visual look at a binary — often easier for beginners than r2 or "
+                "gdb for reading logic.",
+        "options": [
+            ("(launch)", "run 'ghidra' to open the window"),
+            ("New Project", "make a project, then File -> Import File to add your binary"),
+            ("Analyze", "say Yes when it offers to analyse — this builds the decompiled view"),
+            ("Decompile window", "double-click a function to read it as C-like code"),
+        ],
+        "examples": [
+            ("Open Ghidra",
+             "ghidra",
+             "Launches the Ghidra window. Create a project, import your program (File -> Import File), let it "
+             "analyse, then double-click 'main' to read the decompiled code on the right."),
+        ],
+        "safety": "Reading a binary is safe. Only analyse programs you are allowed to, and handle real "
+                  "malware only in an isolated lab.",
+        "see_also": ["radare2", "gdb", "strings"],
+    },
+    "gf": {
+        "category": "web_content",
+        "aliases": ["gf", "gf patterns", "grep patterns", "filter urls"],
+        "concept": "gf is a friendly wrapper around grep with ready-made patterns. Point it at a big list of "
+                   "URLs and it picks out the ones worth testing — those that look like they could have XSS, "
+                   "SQL injection, SSRF and so on.",
+        "when": "Use it to sift a large URL list (from gau, katana, waybackurls) down to the promising ones "
+                "before you test them.",
+        "options": [
+            ("-list", "show the pattern names you can use"),
+            ("<pattern>", "filter input by a pattern, e.g. gf xss or gf sqli"),
+        ],
+        "examples": [
+            ("See which URLs look injectable",
+             "cat urls.txt | gf xss",
+             "Reads your URL list and prints only the URLs whose parameters look like possible XSS spots — "
+             "feed those to dalfox."),
+            ("List the available patterns",
+             "gf -list",
+             "Shows the pattern names (xss, sqli, ssrf, redirect and more) you can filter with."),
+        ],
+        "safety": "gf only filters text you give it; harmless. Test the results only against authorized "
+                  "targets.",
+        "see_also": ["gau", "katana", "dalfox"],
+    },
+    "ufw": {
+        "category": "defense",
+        "aliases": ["ufw", "firewall", "uncomplicated firewall", "block ports", "allow ports"],
+        "concept": "UFW (Uncomplicated Firewall) is the easy way to control which network connections your "
+                   "Linux machine accepts. It is a defender's tool: close everything, then open only the "
+                   "ports you truly need.",
+        "when": "Use it to harden your own machine — block incoming connections you do not want, allow the "
+                "few services you run.",
+        "options": [
+            ("enable / disable", "turn the firewall on or off"),
+            ("status verbose", "show the current rules in detail"),
+            ("allow <port>", "permit a port or service, e.g. allow 22/tcp or allow ssh"),
+            ("deny <port>", "block a port or service"),
+            ("default deny incoming", "start from 'block everything coming in'"),
+        ],
+        "examples": [
+            ("Turn the firewall on with a safe default",
+             "sudo ufw default deny incoming && sudo ufw allow ssh && sudo ufw enable",
+             "Blocks all incoming connections except SSH, then switches the firewall on — a sensible "
+             "starting point for your own machine."),
+            ("See what is allowed",
+             "sudo ufw status verbose",
+             "Lists the current rules so you can check nothing unwanted is open."),
+        ],
+        "safety": "This protects your own computer; safe to use. Take care not to lock yourself out of a "
+                  "remote machine (allow SSH before enabling, as above).",
+        "see_also": ["ss", "lynis"],
+    },
+    "anonsurf": {
+        "category": "anonymity",
+        "aliases": ["anonsurf", "anonymous", "route through tor", "hide my traffic"],
+        "concept": "AnonSurf sends your whole machine's traffic through the Tor network, so your real "
+                   "address is hidden from the sites you reach. It is the one-switch privacy tool from "
+                   "Parrot OS (Spectranox has its own 'spectranox opsec' for the same job).",
+        "when": "Use it when you want your outgoing traffic to go through Tor, for privacy while researching.",
+        "options": [
+            ("start", "send all traffic through Tor"),
+            ("stop", "return to your normal connection"),
+            ("status", "show whether it is on"),
+            ("change", "get a new Tor route (a new apparent address)"),
+        ],
+        "examples": [
+            ("Route everything through Tor",
+             "sudo anonsurf start",
+             "Sends your machine's traffic through Tor. Check it worked by visiting a 'what is my IP' site "
+             "before and after. Turn it off with 'sudo anonsurf stop'."),
+        ],
+        "safety": "Tor hides your address but is not a licence to attack — you are still responsible for what "
+                  "you do. Some sites block Tor. On Spectranox, prefer 'spectranox opsec on'.",
+        "see_also": ["opsec_switch", "whois"],
+    },
+    "p0f": {
+        "category": "network_discovery",
+        "aliases": ["p0f", "passive fingerprint", "passive os detection"],
+        "concept": "p0f guesses what operating systems and devices are talking on a network purely by "
+                   "watching traffic — it never sends a single packet of its own. That makes it completely "
+                   "silent, unlike an active scanner such as Nmap.",
+        "when": "Use it when you want to learn about hosts without touching them — passive recon on a network "
+                "you are monitoring.",
+        "options": [
+            ("-i", "the network card to listen on, e.g. -i eth0"),
+            ("-r", "read from a saved capture file instead of live traffic"),
+            ("-o", "write the findings to a log file"),
+        ],
+        "examples": [
+            ("Watch the network and guess the systems",
+             "sudo p0f -i eth0",
+             "Listens on eth0 and, as traffic flows, prints its best guess of each host's operating system "
+             "— without sending anything itself."),
+        ],
+        "safety": "Purely passive, so it is silent and low-risk. Only monitor a network you are authorized "
+                  "to.",
+        "see_also": ["nmap", "tcpdump", "wireshark"],
+    },
+    "mobsf": {
+        "category": "mobile_security",
+        "aliases": ["mobsf", "mobile security framework", "analyse apk", "analyze apk", "test mobile app"],
+        "concept": "MobSF (Mobile Security Framework) is a Spectranox command that studies a mobile app file "
+                   "(.apk for Android, .ipa for iPhone) and reports its weaknesses — exposed secrets, unsafe "
+                   "settings, risky permissions — through a simple web page.",
+        "when": "Use it to examine a mobile app you are allowed to test, without needing to read its code by "
+                "hand.",
+        "options": [
+            ("start", "start MobSF (the first run downloads about 2 GB)"),
+            ("(then the browser)", "open the address it prints and drop your app file on the page"),
+        ],
+        "examples": [
+            ("Start MobSF and analyse an app",
+             "mobsf start",
+             "Starts MobSF and, when ready, gives you http://127.0.0.1:8000 . Open that, drag an .apk or "
+             ".ipa onto the page, and read the report it builds."),
+        ],
+        "safety": "Analyse only apps you own or are authorized to test. The report can contain sensitive "
+                  "findings — treat it carefully.",
+        "see_also": ["jwt_tool", "postman"],
+    },
+    "postman": {
+        "category": "api_testing",
+        "aliases": ["postman", "api client", "test an api", "send api requests"],
+        "concept": "Postman is a friendly window for building and sending requests to a web API and reading "
+                   "the replies. It is how you explore and test an API by hand — set the address, method, "
+                   "headers and body, and press Send.",
+        "when": "Use it to poke at an API you are testing: try endpoints, change values, and watch how the "
+                "server responds.",
+        "options": [
+            ("(launch)", "run 'postman' to open the window"),
+            ("New Request", "choose the method (GET/POST/...), type the URL, press Send"),
+            ("Headers / Body", "set authentication headers or the data to send"),
+            ("Collections", "save groups of requests to reuse"),
+        ],
+        "examples": [
+            ("Open Postman",
+             "postman",
+             "Launches Postman. Make a new request, set the method and the API address, add any auth header, "
+             "and press Send to see the response."),
+        ],
+        "safety": "Send requests only to APIs you own or are authorized to test. Keep real tokens out of "
+                  "shared collections.",
+        "see_also": ["jwt_tool", "httpx"],
+    },
+    "corsy": {
+        "category": "web_exploitation",
+        "aliases": ["corsy", "cors", "cors misconfiguration", "cross origin"],
+        "concept": "Corsy checks a site for CORS misconfigurations — mistakes in the rules that say which "
+                   "other websites may read a site's data. A weak rule can let an attacker's page read a "
+                   "logged-in user's private data.",
+        "when": "Use it on a web target to see whether its cross-origin rules are too loose.",
+        "options": [
+            ("-u", "the target URL"),
+            ("-i", "a file of URLs to test"),
+            ("-t", "how many to test at once (threads)"),
+        ],
+        "examples": [
+            ("Check a site's CORS rules",
+             "corsy -u http://{target}",
+             "Tests {target}'s cross-origin rules and reports any misconfiguration it finds, with the type "
+             "of weakness."),
+        ],
+        "safety": "Sends test requests. Check only sites you own or are authorized to test.",
+        "see_also": ["ffuf", "burpsuite"],
+    },
+    "linkfinder": {
+        "category": "web_content",
+        "aliases": ["linkfinder", "link finder", "endpoints in javascript", "js endpoints"],
+        "concept": "LinkFinder digs through a site's JavaScript files to find hidden links and API endpoints "
+                   "— addresses that never appear on the page itself but the code talks to. A rich source of "
+                   "things to test.",
+        "when": "Use it after finding a site's JavaScript, to reveal endpoints a normal crawl would miss.",
+        "options": [
+            ("-i", "the input: a URL, a .js file, or a folder"),
+            ("-o", "the output, e.g. -o cli to print, or a file name for an HTML report"),
+            ("-d", "also fetch and scan JavaScript files linked from the page"),
+        ],
+        "examples": [
+            ("Find endpoints in a site's JavaScript",
+             "linkfinder -i https://{target} -d -o cli",
+             "Fetches {target} and its JavaScript, then prints the links and API endpoints it finds in the "
+             "code — feed the interesting ones to your other tools."),
+        ],
+        "safety": "Fetches and reads the site's files. Use only on sites you own or are authorized to test.",
+        "see_also": ["katana", "gau", "arjun"],
+    },
+    "subjack": {
+        "category": "subdomain_enum",
+        "aliases": ["subjack", "subdomain takeover", "takeover"],
+        "concept": "Subjack checks a list of subdomains for 'subdomain takeover' — a subdomain that points "
+                   "at a cloud service which has been removed, so an attacker could claim it and serve their "
+                   "own content from the victim's name.",
+        "when": "Use it after collecting subdomains, to find any that are dangling and vulnerable to "
+                "takeover.",
+        "options": [
+            ("-w", "the file of subdomains to check"),
+            ("-ssl", "also check over https"),
+            ("-t", "how many to check at once (threads)"),
+            ("-c", "the fingerprints file that says which services are vulnerable"),
+            ("-v", "show each check (verbose)"),
+        ],
+        "examples": [
+            ("Check subdomains for takeover",
+             "subjack -w subs.txt -ssl -t 100 -v",
+             "Goes through each name in subs.txt and flags any that point at an unclaimed service — a "
+             "possible takeover. Confirm by hand before reporting."),
+        ],
+        "safety": "Checking is light, but never actually claim a subdomain that is not yours. Report findings "
+                  "to the owner.",
+        "see_also": ["crtsh", "subfinder", "dnsx"],
+    },
+    "massdns": {
+        "category": "dns",
+        "aliases": ["massdns", "mass dns", "bulk dns", "resolve many names"],
+        "concept": "MassDNS resolves huge lists of host names very fast by asking many public DNS servers at "
+                   "once. It is the engine behind large subdomain brute-forcing: generate millions of names, "
+                   "then let MassDNS find which exist.",
+        "when": "Use it when you have a very large list of possible names to resolve quickly.",
+        "options": [
+            ("-r", "a file of DNS servers (resolvers) to ask"),
+            ("-t", "the record type, e.g. -t A for addresses"),
+            ("-o S", "simple output format"),
+            ("-w", "write results to a file"),
+        ],
+        "examples": [
+            ("Resolve a big list of names",
+             "massdns -r resolvers.txt -t A -o S -w live.txt subs.txt",
+             "Asks the DNS servers in resolvers.txt to look up every name in subs.txt and saves the ones "
+             "that resolve to live.txt. Keep a fresh resolvers list for best results."),
+        ],
+        "safety": "Sends many DNS queries. Use public resolvers responsibly and act on results only against "
+                  "authorized targets.",
+        "see_also": ["dnsx", "subfinder", "crtsh"],
+    },
 }
 
 # ----------------------------------------------------------------------------------------
@@ -2810,6 +3094,34 @@ def _glossary_for(body: str, limit: int = 10) -> list[str]:
     return out
 
 
+# How to get a tool, where it differs from the safe generic below. Kept deliberately small and only
+# where the fact is certain, so no package name is ever invented. Everything else uses _install_hint's
+# honest generic (pre-installed on Kali/Parrot/Spectranox; otherwise the distro package or the tool's
+# own page) — which never asserts an exact package name.
+INSTALL: dict[str, str] = {
+    "crtsh": "This is one of Spectranox OS's own commands — already built in, nothing to install. It is "
+             "not a standard Kali or Parrot package.",
+    "dorks": "This is one of Spectranox OS's own commands — already built in, nothing to install. It is "
+             "not a standard Kali or Parrot package.",
+    "wappalyzer": "This is one of Spectranox OS's own commands — already built in, nothing to install. It "
+                  "is not a standard Kali or Parrot package.",
+    "mobsf": "On Spectranox OS this is a built-in command ('mobsf start') — nothing to install. Elsewhere, "
+             "MobSF runs as a container from its official image.",
+    "postman": "A free app you download from the Postman website on any system. Spectranox OS already "
+               "includes it as the 'postman' command.",
+    "metasploit": "Already on Kali, Parrot and Spectranox OS. On a minimal system the Kali package is "
+                  "metasploit-framework:  sudo apt install -y metasploit-framework .",
+}
+_INSTALL_GENERIC = ("Kali, Parrot and Spectranox OS come with this in their security tool set, so it is "
+                    "usually already there — just run it. If a slim install is missing it, install it from "
+                    "your system's package manager or the tool's official page.")
+
+
+def _install_hint(name: str) -> str:
+    """One honest line on how to get the tool, never inventing a package name."""
+    return INSTALL.get(name, _INSTALL_GENERIC)
+
+
 def render(tool: str, target: str | None = None, catalog: dict[str, dict[str, Any]] | None = None) -> str:
     """The full teaching card for TOOL, with example commands filled in for TARGET, as plain text
     the terminal prints so a student can read, copy, or run each command."""
@@ -2852,6 +3164,8 @@ def render(tool: str, target: str | None = None, catalog: dict[str, dict[str, An
     if entry.get("help_hint"):
         lines.append(entry["help_hint"])
         lines.append("")
+    lines.append("Getting it: " + _install_hint(name))
+    lines.append("")
     body_so_far = "\n".join(lines)
     glossary = _glossary_for(body_so_far)
     if glossary:

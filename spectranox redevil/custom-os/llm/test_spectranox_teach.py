@@ -207,6 +207,16 @@ class WiderToolCoverage(unittest.TestCase):
         # A guard so the curriculum does not silently shrink.
         self.assertGreaterEqual(len(teach.TEACH), 80)
 
+    def test_every_lesson_says_how_to_get_the_tool(self):
+        for tool in teach.TEACH:
+            out = teach.render(tool, "example.com")
+            self.assertIn("Getting it:", out, tool)
+
+    def test_spectranox_own_install_says_built_in(self):
+        for tool in ("crtsh", "dorks", "wappalyzer"):
+            out = teach.render(tool, "example.com")
+            self.assertIn("built in", out.lower(), tool)
+
 
 class ToolEngineWiring(unittest.TestCase):
     def test_catalog_and_handlers_registered(self):
