@@ -170,9 +170,16 @@ class LabSetupContent(unittest.TestCase):
 
     def test_lab_set_has_grown(self):
         # Guard so the lab set (web, api, graphql, sqli, node, db, cve, mobile, custom) does not shrink.
-        self.assertGreaterEqual(len(teach.LABS), 13)
-        for lab in ("vampi", "bwapp", "dvga", "sqli-labs", "dvna", "vulhub", "mobile-target"):
+        self.assertGreaterEqual(len(teach.LABS), 14)
+        for lab in ("vampi", "bwapp", "dvga", "sqli-labs", "dvna", "vulhub", "mobile-target", "crapi"):
             self.assertIn(lab, teach.LABS)
+
+    def test_crapi_is_guide_only_and_warns_it_is_heavy(self):
+        # crAPI is multi-container: guide-only, and must warn it is unsuited to a low-RAM box.
+        self.assertIsNone(teach.docker_install("crapi"))
+        out = teach.render_lab("crapi")
+        self.assertIn("docker compose", out)
+        self.assertTrue("GB" in out or "HEAVY" in out.upper(), "crAPI must warn about its resource needs")
 
     def test_mobile_target_is_guide_only_and_linked_from_mobile_playbook(self):
         self.assertIn("mobile-target", teach.LABS)

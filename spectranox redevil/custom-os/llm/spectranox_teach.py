@@ -3612,6 +3612,59 @@ LABS: dict[str, dict[str, Any]] = {
                   "use an emulator or a spare test device — never your daily phone.",
         "see_also": ["mobsf", "jwt_tool"],
     },
+    "crapi": {
+        "aliases": ["crapi", "completely ridiculous api", "owasp crapi", "realistic api lab"],
+        "concept": "crAPI ('completely ridiculous API') is OWASP's most realistic vulnerable API: a whole "
+                   "car-services app with a web front end, several back-end services and a built-in mail "
+                   "catcher. It covers the OWASP API Security Top 10 in a lifelike setting.\n"
+                   "HEAVY LAB: crAPI runs many containers at once and needs a well-resourced machine "
+                   "(several GB of free RAM). It is NOT suited to a low-memory (1-2 GB) Spectranox install "
+                   "— use the lighter VAmPI lab there, and save crAPI for a bigger machine.",
+        "learn": "The OWASP API Top 10 end to end — broken object-level authorization (reading another "
+                 "user's data), broken authentication (JWT), mass assignment and SSRF — with a real "
+                 "front end and email flow.",
+        "access": "After it starts, open  http://localhost:8888 and sign up. The confirmation email (and "
+                  "other mail) appears in the MailHog inbox at  http://localhost:8025 .",
+        "docker": [
+            ("Download crAPI",
+             "curl -L -o crapi.zip https://github.com/OWASP/crAPI/archive/refs/heads/main.zip && "
+             "unzip crapi.zip && cd crAPI-main/deploy/docker",
+             "Gets the project and moves into its Docker deploy folder (it ships a docker-compose, not a "
+             "single image). Needs Docker Compose 1.27 or newer: check with  docker compose version ."),
+            ("Start all the services (heavy — several GB RAM)",
+             "docker compose pull && docker compose -f docker-compose.yml --compatibility up -d",
+             "Pulls and starts every crAPI service in the background. The first pull is large and startup "
+             "takes a while. Then open http://localhost:8888 ."),
+        ],
+        "native": "crAPI is a multi-service application — Docker Compose (as above) or the project's Vagrant "
+                  "setup are the only supported ways to run it; there is no single-container option.",
+        "stop": "docker compose down   (run it inside the crAPI-main/deploy/docker folder)",
+        "walkthrough": {
+            "intro": "Your first crAPI exercise: sign up, confirm via the mail catcher, then find broken "
+                     "object-level authorization — reaching another user's data. Heavy lab; give it time "
+                     "to start.",
+            "steps": [
+                ("Sign up and confirm",
+                 "Open  http://localhost:8888 , register, then open  http://localhost:8025  (MailHog) to "
+                 "find the confirmation/OTP email crAPI 'sent'.",
+                 "You are in. The mail catcher standing in for a real inbox is part of the realism."),
+                ("Explore the app and watch the API",
+                 "Use the app (add a vehicle, view your profile/orders) with the browser's F12 Network tab "
+                 "open to see the API requests it makes.",
+                 "You learn the real endpoints and see your own user/vehicle/order ids in the requests."),
+                ("Try broken object-level authorization",
+                 "Replay an authenticated request (in Burp or the Network tab) but change the id to another "
+                 "user's — for example another vehicle or order id.",
+                 "If it returns someone else's data, that is BOLA — crAPI's headline lesson and the most "
+                 "common real API flaw. From here work the other challenges (broken auth, mass assignment, "
+                 "SSRF) with the API playbook."),
+            ],
+        },
+        "safety": "Deliberately vulnerable AND resource-heavy. Run it only on a machine with plenty of RAM, "
+                  "keep it on your own host (not exposed to a network), and tear it down with 'docker "
+                  "compose down' when finished. On a low-memory Spectranox box, use VAmPI instead.",
+        "see_also": ["vampi", "dvga", "juice-shop"],
+    },
     "custom-project": {
         "aliases": ["custom project", "custom web project", "my own project", "my project", "my web app",
                     "my own web app", "custom web app", "own lab", "my lab app"],
@@ -3688,7 +3741,7 @@ def render_lab(lab: str, os_hint: str = "") -> str:
              "vampi": "VAmPI (vulnerable API)", "bwapp": "bWAPP (buggy web application)",
              "dvga": "DVGA (vulnerable GraphQL)", "sqli-labs": "SQLi-Labs (SQL injection practice)",
              "dvna": "DVNA (vulnerable Node.js app)", "vulhub": "Vulhub (real-CVE environments)",
-             "mobile-target": "a vulnerable mobile app (APK)",
+             "mobile-target": "a vulnerable mobile app (APK)", "crapi": "crAPI (realistic vulnerable API)",
              "custom-project": "your own project"}.get(name, name)
     lines = ["=== Setting up " + title + " ===", ""]
     lines.append("What it is: " + entry.get("concept", ""))
@@ -4146,7 +4199,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
              "saved request."),
         ],
         "safety": "Test only an API you own or are authorized to test. Keep real tokens private.",
-        "see_also_labs": ["vampi", "dvga", "juice-shop"],
+        "see_also_labs": ["vampi", "dvga", "juice-shop", "crapi"],
     },
 }
 
