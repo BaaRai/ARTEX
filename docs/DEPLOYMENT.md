@@ -229,26 +229,47 @@ trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the archive from [Releases](https://github.com/BaaRai/ARTEX/releases). It contains
+Download the Linux archive from [Releases](https://github.com/BaaRai/ARTEX/releases). It contains
 `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`.
 
-Supported isolated native-binary execution requires **Linux started as `root`** (so ARTEX can
-drop privileges for agent isolation), an existing **PostgreSQL 16+** database, and a reachable
-**sandbox runner** (`ARTEX_RUNNER_URL` and `ARTEX_RUNNER_TOKEN`, because `ARTEX_SANDBOX=required`
-is enabled by default; see [`SANDBOX.md`](SANDBOX.md) and
-[`local-systemd-deployment.md`](local-systemd-deployment.md)). On **Windows and macOS**, bare-binary
-privilege-drop isolation is not supported; use Docker Desktop with `docker-compose.desktop.yml`
-instead.
+Extract the archive under a root-owned directory whose parent directories are traversable by UID
+`10001` (for example `/opt/artex` with mode `0755`, not `/root` or a `0750` home directory, or the
+isolation self-test fails closed when executing `/opt/artex/artex` as UID `10001`).
+
+Supported isolated native-binary execution requires:
+
+- **Linux started as `root`** so ARTEX can drop privileges for agent isolation. On **Windows and
+  macOS**, bare-binary privilege-drop isolation is not supported; use Docker Desktop with
+  `-f docker-compose.desktop.yml` (Option 2 in [`INSTALL.md`](../INSTALL.md#docker-desktop-on-windows-and-macos);
+  `./install.sh` layers the Desktop overlay automatically only on Windows).
+- An existing **PostgreSQL 16+** database.
+- A loopback-reachable **`artex-runner`** sharing the same `data/tasks`, `data/egress-audit`, and
+  `keys` directories (`ARTEX_SANDBOX=required` is enabled by default). The release archive does not
+  bundle `artex-runner`, and the default `docker-compose.yml` keeps `artex-runner` on an internal
+  network without publishing port `8789` to the host. Build and run `./cmd/artex-runner` on the
+  host (or deploy the Kubernetes backend per [`SANDBOX.md`](SANDBOX.md)) with matching paths and
+  built/pulled `artex-worker` and `artex-egress-proxy` images:
 
 ```bash
-cp config.example.json config.json   # set PostgreSQL DSN, and clear skill_dir or point it to ./skills
+# 1. Start a host artex-runner pointed at the panel's /opt/artex directories:
+export ARTEX_RUNNER_TOKEN="<your-runner-token>"
+export ARTEX_RUNNER_ADDR="127.0.0.1:8789"
+export ARTEX_WORKSPACE_ROOT="/opt/artex/data/tasks"
+export ARTEX_AUDIT_ROOT="/opt/artex/data/egress-audit"
+export ARTEX_KEYS_ROOT="/opt/artex/keys"
+./artex-runner
+
+# 2. Configure and start the panel in /opt/artex:
+cd /opt/artex
+cp config.example.json config.json   # set PostgreSQL DSN, and clear skill_dir or keep /opt/artex/skills
 export ARTEX_RUNNER_URL="http://127.0.0.1:8789"
 export ARTEX_RUNNER_TOKEN="<your-runner-token>"
 sudo -E ./start.sh                   # -> http://localhost:8787
 ```
 
 Start with `start.sh`, not `./artex`: it is a daemon script that restarts the process after a
-backoff. To keep it in the background: `sudo -E nohup ./start.sh >artex.log 2>&1 &`.
+backoff. To keep it in the background: `sudo -E nohup ./start.sh >artex.log 2>&1 &`. See
+[`local-systemd-deployment.md`](local-systemd-deployment.md) for running under `systemd`.
 
 #### Verifying a release
 

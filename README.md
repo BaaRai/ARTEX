@@ -90,25 +90,36 @@ docker compose logs artex | grep "Setup token"
 ### Option 3: Prebuilt binary archive (Linux, GitHub Releases)
 
 Download and extract the Linux archive from
-[GitHub Releases](https://github.com/BaaRai/ARTEX/releases). Native binary deployments require
-**Linux started as `root`** (for privilege-drop agent isolation), an existing **PostgreSQL 16+**
-instance, and a configured **sandbox runner** (`ARTEX_RUNNER_URL` and `ARTEX_RUNNER_TOKEN`,
-because `ARTEX_SANDBOX=required` is the default; see the
-[Sandbox Guide](https://github.com/BaaRai/ARTEX/blob/main/docs/SANDBOX.md) and
-[Local systemd Deployment](https://github.com/BaaRai/ARTEX/blob/main/docs/local-systemd-deployment.md)):
+[GitHub Releases](https://github.com/BaaRai/ARTEX/releases) into a root-owned directory whose
+parent directories are traversable by UID `10001` (for example `/opt/artex` with mode `0755`, not
+`/root` or a `0750` home directory, so the isolation self-test can execute the binary after
+dropping privileges).
+
+Native binary deployments require **Linux started as `root`**, an existing **PostgreSQL 16+**
+instance, and a loopback-reachable **`artex-runner`** sharing the same `data/tasks`,
+`data/egress-audit`, and `keys` directories (`ARTEX_SANDBOX=required` is the default, and the
+release archive does not bundle `artex-runner`; build `./cmd/artex-runner` from source with
+`ARTEX_RUNNER_ADDR=127.0.0.1:8789`, `ARTEX_WORKSPACE_ROOT=/opt/artex/data/tasks`,
+`ARTEX_AUDIT_ROOT=/opt/artex/data/egress-audit`, and `ARTEX_KEYS_ROOT=/opt/artex/keys`, and build
+or pull the `artex-worker` and `artex-egress-proxy` images):
 
 ```bash
-cp config.example.json config.json   # set your PostgreSQL DSN, and clear skill_dir or point it to ./skills
+cd /opt/artex
+cp config.example.json config.json   # set your PostgreSQL DSN, and clear skill_dir or keep /opt/artex/skills
 export ARTEX_RUNNER_URL="http://127.0.0.1:8789"
 export ARTEX_RUNNER_TOKEN="<your-runner-token>"
 sudo -E ./start.sh                   # starts ARTEX on http://localhost:8787
 ```
 
-On **Windows and macOS**, bare-binary privilege-drop isolation is unsupported; use **Docker
-Desktop** with `-f docker-compose.desktop.yml` (Option 1 or Option 2 above). For building from
-source, release signature verification, reverse proxies, and Kubernetes Helm charts, see
-[INSTALL.md](INSTALL.md) and the full
-[Deployment, Config & Ops Reference](https://github.com/BaaRai/ARTEX/blob/main/docs/DEPLOYMENT.md).
+- **Windows (Docker Desktop):** use Option 1 (`./install.sh` on Git Bash layers
+  `docker-compose.desktop.yml` automatically) or Option 2 with `-f docker-compose.desktop.yml`.
+- **macOS (Docker Desktop):** use Option 2 with `-f docker-compose.desktop.yml` (or the manual
+  Compose commands in [INSTALL.md](INSTALL.md#docker-desktop-on-windows-and-macos); `./install.sh`
+  applies the Desktop overlay only on Windows). Bare-binary privilege-drop isolation is unsupported
+  on Windows and macOS.
+- For building from source, release signature verification, reverse proxies, and Kubernetes Helm
+  charts, see [INSTALL.md](INSTALL.md) and the full
+  [Deployment, Config & Ops Reference](https://github.com/BaaRai/ARTEX/blob/main/docs/DEPLOYMENT.md).
 
 ---
 
