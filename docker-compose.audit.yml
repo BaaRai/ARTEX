@@ -1,0 +1,34 @@
+# Read-only log viewer for the freshness-gate audit trail.
+#
+# Serves audit_logs/ over HTTP on the LAN (no writes, no auth — it is inside
+# the trusted network, same rule as the ARTEX web UI):
+#   - /            -> index: latest verdict + links
+#   - /latest.md   -> newest gate report (rendered as plain text/HTML)
+#   - /events      -> gate_events.jsonl, newest first, one row per line
+#   - /approvals   -> approvals.jsonl
+#   - /runs/<ts>/  -> one run's artifacts (read-only file listing)
+#
+# Usage:
+#   docker compose -f docker-compose.audit.yml up -d
+#   # then open http://192.168.0.195:8790/
+#
+# The volume is mounted :ro — the viewer literally cannot write.
+
+services:
+  audit-logs:
+    image: python:3.12-alpine
+    container_name: artex-audit-logs
+    command: ["python3", "/srv/scripts/audit_server.py", "--port", "8790"]
+    volumes:
+      - ./audit_logs:/srv/audit_logs:ro
+      - ./scripts/audit_server.py:/srv/scripts/audit_server.py:ro
+      - ./scripts/cron_runs.jsonl:/srv/cron_runs.jsonl:ro
+    working_dir: /srv
+    ports:
+      - "8790:8790"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8790/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

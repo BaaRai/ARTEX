@@ -1646,6 +1646,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Authenticated, s.targetGateSetExemptions)
 	s.handle(mux, "GET /api/target-gate/exemptions/history", perm.Authenticated, s.targetGateExemptionHistory)
 	s.handle(mux, "GET /api/target-gate/posture", perm.Authenticated, s.targetGatePosture)
+	s.handle(mux, "GET /api/intel/overview", perm.Authenticated, s.intelOverview)
 	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
 	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
 	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval

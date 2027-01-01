@@ -4,7 +4,7 @@
   "license": "MITRE ATT&CK Terms of Use",
   "license_url": "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/LICENSE.txt",
   "source_url": "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json",
-  "retrieved_at": "2026-12-31",
+  "retrieved_at": "2027-01-01",
   "sha256": "3c1241303e9bac247574e1754c37cb0c21358b322fa95e6475c454c279b0a577",
   "entries": [
     {

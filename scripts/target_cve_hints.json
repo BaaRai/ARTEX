@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-31",
+  "generated_at": "2027-01-01",
   "kev": {
-    "catalogVersion": "2026.12.30",
-    "dateReleased": "2026-12-30T15:51:05.4745Z",
-    "count": 1882
+    "catalogVersion": "2026.12.31",
+    "dateReleased": "2026-12-31T16:00:17.7836Z",
+    "count": 1883
   },
   "attack_pack": {
-    "generated_at": "2026-12-31",
+    "generated_at": "2027-01-01",
     "entries": 706
   },
   "targets": [
