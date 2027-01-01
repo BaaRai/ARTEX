@@ -118,6 +118,7 @@ So 1,543 of the 1,887 (82 %) are in the image, one command away, or covered by a
 | `sqlsus` does not start as packaged | The list adds the missing library when it is installed |
 | On a real start of run 42, tools fetched with sudo were unreadable for the ordinary user ("Permission denied") | The engine now makes what it fetches readable and startable for every user; re-tried on the real system, then baked |
 | On a freshly started live system a package install failed until the package list was refreshed by hand | The engine refreshes the list once by itself and tries again |
+| On the real start the overview (`spectranox-arsenal collections`) took 177 seconds on one processor: it asked the package system about each tool on its own | It asks once for everything: 0.46 seconds, measured on the same machine |
 | Some list texts used another system's own words ("qube", "dom0") | Rebuilt features are described in Spectranox's words ("box", "the main system"); one entry named after the base system is dropped |
 
 ## Decisions for the owner

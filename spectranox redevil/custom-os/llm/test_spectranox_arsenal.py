@@ -299,3 +299,28 @@ def test_a_tool_can_be_asked_for_by_its_package_or_command(arsenal):
     assert arsenal.find_name("alpha-cli") == "alpha"
     arsenal.tools()["gamma"]["apt"] = "gamma-pkg"
     assert arsenal.find_name("gamma-pkg") == "gamma"
+
+
+def test_the_package_system_is_asked_once_for_the_whole_overview(arsenal, monkeypatch):
+    """Seen on a real start of run 42: one question per tool made the overview take 177 seconds."""
+    monkeypatch.undo()
+    calls = []
+
+    class Done:
+        returncode = 0
+        stdout = "ii  beta-scan\nrc  gone\nhi  held-one\nun  never\n"
+
+    def fake_run(command, **kw):
+        calls.append(command)
+        return Done()
+    monkeypatch.setattr(A.subprocess, "run", fake_run)
+    A._forget_installed()
+    assert A._package_installed("beta-scan") and A._package_installed("held-one")
+    assert not A._package_installed("gone") and not A._package_installed("never")
+    for _ in range(500):
+        A._package_installed("beta-scan")
+    assert len(calls) == 1
+    A._forget_installed()
+    A._package_installed("beta-scan")
+    assert len(calls) == 2
+    A._forget_installed()

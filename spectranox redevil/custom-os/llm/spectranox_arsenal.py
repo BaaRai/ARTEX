@@ -176,13 +176,35 @@ def _open_for_all(folder: Path) -> None:
         _detail("rights", f"{folder}: {type(exc).__name__}: {exc}")
 
 
+_INSTALLED: set[str] | None = None
+
+
+def _installed_packages() -> set[str]:
+    """Every installed package, asked once (asking the package system about each tool on its own took
+    177 seconds for the overview on a one-processor computer: seen on a real start of run 42)."""
+    global _INSTALLED
+    if _INSTALLED is None:
+        found: set[str] = set()
+        try:
+            done = subprocess.run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev} ${Package}\n"],
+                                  capture_output=True, text=True, timeout=120)
+            for line in done.stdout.splitlines():
+                state_letters, _, package = line.partition(" ")
+                if state_letters.startswith("ii") or state_letters.startswith("hi"):
+                    found.add(package.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _INSTALLED = found
+    return _INSTALLED
+
+
 def _package_installed(package: str) -> bool:
-    try:
-        done = subprocess.run(["dpkg-query", "-W", "-f", "${Status}", package],
-                              capture_output=True, text=True, timeout=20)
-        return done.returncode == 0 and "install ok installed" in done.stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
+    return package in _installed_packages()
+
+
+def _forget_installed() -> None:
+    global _INSTALLED
+    _INSTALLED = None
 
 
 def where(name: str, record: dict, fetched: dict | None = None) -> str:
@@ -366,6 +388,7 @@ def _install_fetched(name: str, record: dict) -> list[str]:
 
     missing = [p for p in record.get("apt_deps") or [] if not _package_installed(p)]
     if missing:
+        _forget_installed()
         needs = ["apt-get", "install", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=300", "--", *missing]
         if _run(needs, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"), timeout=3600)[0] != 0:
             _run(["apt-get", "update", "-o", "DPkg::Lock::Timeout=300"], timeout=900)
@@ -503,6 +526,7 @@ def install_one(name: str, _depth: int = 0) -> tuple[bool, str]:
             _detail("apt", f"{package} -> {code}\n{output}")
             _run(["apt-get", "update", "-o", "DPkg::Lock::Timeout=300"], timeout=900)
             code, output = _run(command, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"), timeout=3600)
+        _forget_installed()
         if code != 0:
             _detail("apt", f"{package} (after refreshing the list) -> {code}\n{output}")
             return False, "the package could not be installed. Check the internet connection and try again."
