@@ -5,6 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func decodeProxyPoolDTO(t *testing.T, body []byte) proxyPoolDTO {
@@ -121,5 +124,50 @@ func TestProxyPoolActivateAPI(t *testing.T) {
 	}
 	if s.m.GlobalProxy() != "http://manual.example:8080" {
 		t.Fatal("a refused activation changed the global proxy")
+	}
+}
+
+// A pool entry the runner would reject must not become the global proxy: the
+// runner keeps its previous route and the sync retries forever. Activation is
+// the one point every path passes, so the check lives there.
+func TestProxyPoolRefusesAnEntryTheRunnerCannotTake(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-pprun-%'`) }
+	clean()
+	t.Cleanup(func() {
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+		clean()
+	})
+
+	// Turn the sandbox on so the runner-compatibility check applies.
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
+
+	// A fragment is already refused when the entry is created, so the address
+	// that reaches activation and fails there is the loopback one: the panel's
+	// own parser accepts it, the runner's does not.
+	for _, tc := range []struct{ name, addr string }{
+		{"loopback", "http://127.0.0.1:8080"},
+		{"link-local", "http://169.254.169.254:80"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"label":"t-pprun-` + tc.name + `","address":"` + tc.addr + `","enabled":true}`
+			resp := request("POST", "/api/proxy-pool", body)
+			if resp.Code != 200 {
+				t.Fatalf("create: HTTP %d %s", resp.Code, resp.Body.String())
+			}
+			entry := decodeProxyPoolDTO(t, resp.Body.Bytes())
+
+			activate := request("POST", "/api/proxy-pool/"+strconv.FormatInt(entry.ID, 10)+"/activate", "")
+			if activate.Code == 200 {
+				t.Fatalf("activation accepted an address the runner rejects: %s", activate.Body.String())
+			}
+			if got := s.m.GlobalProxy(); got != "" {
+				t.Errorf("the rejected entry became the global proxy: %q", got)
+			}
+		})
 	}
 }

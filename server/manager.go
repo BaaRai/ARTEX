@@ -1503,6 +1503,19 @@ func (m *Manager) activateProxyPoolEntry(ctx context.Context, id int64, guard *p
 		if _, err := traffic.ValidateProxyURL(addr); err != nil {
 			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
 		}
+		// The runner parses the address again with stricter rules. Activating a
+		// pool entry the runner rejects would make the global proxy a value it
+		// never takes: every task keeps its previous route and the sync retries
+		// forever. Validate it here, at the one point every activation passes.
+		if agent.SandboxRequired() {
+			normalized, normErr := pgdb.NormalizeProxyAddress(addr)
+			if normErr != nil {
+				return fmt.Errorf("%w: %v", pgdb.ErrProxyPoolInvalid, normErr)
+			}
+			if _, parseErr := sandbox.ParseUpstreamProxy(normalized); parseErr != nil {
+				return fmt.Errorf("%w: %v", pgdb.ErrProxyPoolInvalid, parseErr)
+			}
+		}
 		return nil
 	}
 	var e pgdb.ProxyPoolEntry

@@ -678,6 +678,14 @@ keeps leaving directly. An address the runner rejects is refused before it is
 saved, so a failed apply is a transient runner problem, not a bad value. The
 Kubernetes backend refuses the change.
 
+One case is partial rather than all-or-nothing: when the new address is stored
+but removing an old task proxy fails, the runner answers 503 and the panel
+reports the save as failed. The tasks whose proxies were removed use the new
+route on their next command, and only the ones whose removal failed keep the
+old route. Clearing the global proxy is the case to watch, because it restores
+the startup value and a task that cannot drop its proxy keeps the route it was
+built with.
+
 The proxy pool can hold several candidates. The panel checks the active entry.
 When that check fails, it tries the following enabled entries in list order,
 wrapping to the start of the list, and activates the first whose check passes.
