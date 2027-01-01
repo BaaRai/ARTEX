@@ -297,6 +297,40 @@ function intentStatus(state: string): SessionStatus {
   }
 }
 
+// Order the worker-status filter chips by the queue's natural lifecycle: active
+// first (running, then queued to claim, then paused), then the terminal states.
+// "deleted" is intentionally absent — soft-deleted intents are not surfaced as chips.
+const WORKER_STATUS_ORDER: SessionStatus[] = [
+  "running",
+  "pending",
+  "paused",
+  "done",
+  "exhausted",
+  "blocked",
+  "stopped",
+];
+
+function workerStatusLabel(status: SessionStatus): string {
+  switch (status) {
+    case "running":
+      return t("Running");
+    case "pending":
+      return t("Queued");
+    case "paused":
+      return t("Paused");
+    case "done":
+      return t("Done");
+    case "exhausted":
+      return t("Exhausted");
+    case "blocked":
+      return t("Blocked");
+    case "stopped":
+      return t("Stopped");
+    default:
+      return status;
+  }
+}
+
 // Derive worker sessions from running/open intents — there is no backend
 // sessions endpoint, so intents (≈ worker units) are the closest real source.
 function intentToSession(n: TaskNode): Session {
@@ -1222,6 +1256,14 @@ export function SessionsTab({
     system: sessions.filter((s) => s.role === "system"),
   };
 
+  // Worker-queue status filter for the session list. null = show every worker.
+  // The counts double as an at-a-glance queue breakdown (how many running vs.
+  // queued vs. done), which is the main reason to surface the chips at all.
+  const [workerStatusFilter, setWorkerStatusFilter] = React.useState<SessionStatus | null>(null);
+  const workerStatusCounts = WORKER_STATUS_ORDER.map(
+    (st) => [st, grouped.worker.filter((s) => s.status === st).length] as const,
+  ).filter(([, n]) => n > 0);
+
   const resolvedActive = sessions.find((s) => s.id === activeId);
   // An explicitly selected main segment the boot has not resolved (a deep link to a
   // segment still loading, or one that does not exist). Falling back to the writable
@@ -1624,6 +1666,12 @@ export function SessionsTab({
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta[role];
+                // Only the worker queue is filterable; fixed main/planner/system
+                // sessions always stay visible so the task's controls never hide.
+                const visibleItems =
+                  role === "worker" && workerStatusFilter
+                    ? items.filter((s) => s.status === workerStatusFilter)
+                    : items;
                 return (
                   <div key={role} className="flex flex-col gap-0.5">
                     <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
@@ -1647,7 +1695,40 @@ export function SessionsTab({
                         </button>
                       )}
                     </div>
-                    {items.map((s) => {
+                    {role === "worker" && grouped.worker.length > 0 && (
+                      <div role="toolbar" aria-label={t("Filter by status")} className="flex flex-wrap gap-1 px-2 pb-1">
+                        <button
+                          type="button"
+                          onClick={() => setWorkerStatusFilter(null)}
+                          aria-pressed={workerStatusFilter === null}
+                          className={cn(
+                            "rounded px-1.5 py-0.5 text-[11px] tabular-nums transition-colors",
+                            workerStatusFilter === null
+                              ? "bg-accent text-foreground"
+                              : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                          )}
+                        >
+                          {t("All")} {grouped.worker.length}
+                        </button>
+                        {workerStatusCounts.map(([st, n]) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setWorkerStatusFilter((cur) => (cur === st ? null : st))}
+                            aria-pressed={workerStatusFilter === st}
+                            className={cn(
+                              "rounded px-1.5 py-0.5 text-[11px] tabular-nums transition-colors",
+                              workerStatusFilter === st
+                                ? "bg-accent text-foreground"
+                                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                            )}
+                          >
+                            {workerStatusLabel(st)} {n}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {visibleItems.map((s) => {
                       const meta = s.role === "worker" ? sessionMeta.get(s.id) : undefined;
                       return (
                         <SessionItem
@@ -1675,6 +1756,9 @@ export function SessionsTab({
                         />
                       );
                     })}
+                    {role === "worker" && workerStatusFilter && !visibleItems.length && (
+                      <div className="px-2 py-1 text-xs text-muted-foreground">{t("No workers with this status.")}</div>
+                    )}
                     {role === "worker" && intentsHasMore && (
                       <button
                         type="button"

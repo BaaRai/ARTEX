@@ -1,4 +1,7 @@
 {
+  "Exhausted": "已用尽",
+  "Filter by status": "按状态筛选",
+  "No workers with this status.": "没有此状态的 Worker。",
   "- removed": "- 删除",
   "-1 = a broken stream goes straight to the outer intent rerun": "-1 = 断流直接交给外层的意图重跑",
   "-1 = hand the empty response through as-is": "-1 = 空响应直接原样交出",

@@ -1,4 +1,7 @@
 {
+  "Exhausted": "Đã cạn",
+  "Filter by status": "Lọc theo trạng thái",
+  "No workers with this status.": "Không có worker ở trạng thái này.",
   "- removed": "- đã xóa",
   "-1 = a broken stream goes straight to the outer intent rerun": "-1 = luồng bị đứt sẽ chuyển thẳng sang lần chạy lại ý định ở lớp ngoài",
   "-1 = hand the empty response through as-is": "-1 = chuyển tiếp phản hồi trống nguyên trạng",
