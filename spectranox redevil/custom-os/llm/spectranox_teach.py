@@ -3100,6 +3100,17 @@ LABS: dict[str, dict[str, Any]] = {
                  "WebGoat marks the step complete and explains why the input worked — the 'why' is the whole "
                  "point of WebGoat, unlike the free-for-all of DVWA."),
             ],
+            "more": [
+                ("Work the lesson menu top to bottom",
+                 "the left menu is grouped by weakness (Injection, Authentication, XSS, Access Control) — "
+                 "each lesson is self-marking, so you always know when you solved it"),
+                ("Cross-site scripting lessons",
+                 "open the (A7) Cross-Site Scripting group and follow its steps to see XSS explained and "
+                 "then solve it in the box provided"),
+                ("Use WebWolf for the call-back lessons",
+                 "some lessons need WebWolf (on http://localhost:9090/WebWolf) to catch a request — the "
+                 "lesson tells you when, much like the interactsh-client idea"),
+            ],
         },
         "safety": "A learning app — keep it local and off the internet.",
         "see_also": ["juice-shop", "dvwa", "mutillidae"],
