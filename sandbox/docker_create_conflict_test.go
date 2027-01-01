@@ -31,6 +31,9 @@ type fakeDockerConflict struct {
 	// ordering lag, #2766).
 	lingerInspects int
 	removed        bool
+	// removeFailures: the first this many DELETEs answer HTTP 500 and
+	// leave the holder in place (removal keeps losing, #2766).
+	removeFailures int
 	// swapOnInspect: when set, the fake resolves this name->ID mapping for
 	// DELETE requests instead of the holder's ID, simulating a foreign
 	// container taking the name between the inspect and the remove.
@@ -82,6 +85,12 @@ func (f *fakeDockerConflict) handler() http.Handler {
 		case r.Method == http.MethodDelete && len(r.URL.Path) > len("/containers/"):
 			name := r.URL.Path[len("/containers/"):]
 			f.removes = append(f.removes, name)
+			if f.removeFailures > 0 {
+				f.removeFailures--
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte("removal failed"))
+				return
+			}
 			switch {
 			case f.holderAfterRemove != nil:
 				f.holder = f.holderAfterRemove
@@ -390,9 +399,37 @@ func TestCreateConflictWaitsForNameToFreeWithLargeInspect(t *testing.T) {
 	}
 }
 
+// TestCreateConflictRemoveFailureRetriesNextCycle (#2766): a removal that
+// fails must not be terminal while reclaim cycles remain. The next create
+// answers 409 again, ownership is re-proved, and the removal is retried.
+func TestCreateConflictRemoveFailureRetriesNextCycle(t *testing.T) {
+	ours := labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner}
+	fake := &fakeDockerConflict{
+		createAfter:    2,
+		holder:         &holderSpec{id: "stale-egress", labels: ours},
+		removeFailures: 1,
+	}
+	b := newConflictBackend(t, fake)
+	id, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1"))
+	if err != nil {
+		t.Fatalf("createContainer = %v, want recovery after a failed removal", err)
+	}
+	if id == "" || id == "stale-egress" {
+		t.Fatalf("createContainer returned holder ID %q", id)
+	}
+	if len(fake.removes) != 2 || fake.removes[0] != "stale-egress" || fake.removes[1] != "stale-egress" {
+		t.Fatalf("want the holder removal retried by ID, got %v", fake.removes)
+	}
+	if fake.creates != 3 {
+		t.Fatalf("want 3 creates (initial plus two reclaim retries), got %d", fake.creates)
+	}
+}
+
 // TestCreateConflictPersistent409GivesUpBounded (#2766): a conflict that
 // never clears must stop after a small fixed number of reclaim cycles and
-// report the 409, not loop against the daemon.
+// report the 409, not loop against the daemon. The error must name the
+// recovery so the task activity shows an actionable next step, not a bare
+// conflict.
 func TestCreateConflictPersistent409GivesUpBounded(t *testing.T) {
 	ours := labels{LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner}
 	fake := &fakeDockerConflict{
@@ -404,6 +441,10 @@ func TestCreateConflictPersistent409GivesUpBounded(t *testing.T) {
 	_, err := b.createContainer(context.Background(), "artex-egress-t1", conflictSpec("t1"))
 	if err == nil || !strings.Contains(err.Error(), "HTTP 409 after reclaim") {
 		t.Fatalf("createContainer = %v, want bounded HTTP 409 after reclaim", err)
+	}
+	if !strings.Contains(err.Error(), "remove the stale runner-managed container artex-egress-t1") ||
+		!strings.Contains(err.Error(), "resume") {
+		t.Fatalf("exhausted reclaim error is not actionable: %v", err)
 	}
 	if fake.creates != 4 {
 		t.Fatalf("want 4 creates (initial plus three reclaim cycles), got %d", fake.creates)

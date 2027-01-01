@@ -1284,6 +1284,7 @@ var (
 const maxCreateReclaimCycles = 3
 
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
+	var lastRemoveErr error
 	for cycle := 0; ; cycle++ {
 		resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
 		if err != nil {
@@ -1312,7 +1313,18 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if cycle >= maxCreateReclaimCycles {
-			return "", fmt.Errorf("create container %s: HTTP 409 after reclaim: %s", name, strings.TrimSpace(string(raw)))
+			// The holder was proved runner-managed for this task and
+			// component on every cycle, so name the recovery instead of
+			// leaving a bare conflict for the task activity to show.
+			// Deliberately no forced teardown of the task's other
+			// containers or its network here: this helper also creates
+			// MCP containers, holds no task state to reset, and cannot
+			// tell a paused task from a live worker with sessions.
+			msg := fmt.Sprintf("create container %s: HTTP 409 after reclaim: %s: the name is still held after %d reclaim cycles; resume the task to retry, and if it persists remove the stale runner-managed container %s on the Docker host and resume again", name, strings.TrimSpace(string(raw)), maxCreateReclaimCycles, name)
+			if lastRemoveErr != nil {
+				msg += fmt.Sprintf(" (last removal error: %v)", lastRemoveErr)
+			}
+			return "", errors.New(msg)
 		}
 		reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
 		if !errors.Is(holdErr, errReclaimName) {
@@ -1331,7 +1343,17 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		// needed before the retry.
 		if reclaimID != "" {
 			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
-				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+				if ctx.Err() != nil {
+					return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+				}
+				// A failed removal is not terminal while cycles remain:
+				// the next create either succeeds (the removal landed
+				// despite the error) or answers 409 and the next cycle
+				// re-proves ownership before removing again. Giving up
+				// on the first removal error was the same one-shot
+				// shape that wedged the task in #2766.
+				lastRemoveErr = rmErr
+				continue
 			}
 			// Removal reporting success does not prove the name is free:
 			// the immediate retry in #2766 still saw the removed holder
