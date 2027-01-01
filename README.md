@@ -194,7 +194,7 @@ Requires **Go 1.26+**, **Node.js 22+**, and **PostgreSQL 16+**.
 ```bash
 ./dev.sh                                # backend (:8787), proxy (:8788), and Next.js HMR (:3000)
 go test ./...                           # Go unit tests
-cd web && npm ci && npm run test        # frontend tests
+cd web && npm ci && node scripts/run-tests.mjs  # frontend tests
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and test isolation notes.
