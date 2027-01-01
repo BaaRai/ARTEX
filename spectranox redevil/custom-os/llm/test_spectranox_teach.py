@@ -168,6 +168,19 @@ class LabSetupContent(unittest.TestCase):
     def test_custom_project_has_no_single_install_command(self):
         self.assertIsNone(teach.docker_install("custom-project"))
 
+    def test_lab_set_has_grown(self):
+        # Guard so the lab set (web, api, graphql, db, custom) does not silently shrink.
+        self.assertGreaterEqual(len(teach.LABS), 9)
+        for lab in ("vampi", "bwapp", "dvga"):
+            self.assertIn(lab, teach.LABS)
+
+    def test_dvga_graphql_lab_installs_and_teaches_introspection(self):
+        info = teach.docker_install("dvga")
+        self.assertIsNotNone(info)
+        self.assertIn("dolevf/dvga", info["cmd"])
+        out = teach.render_lab("dvga")
+        self.assertIn("__schema", out)   # the universal GraphQL introspection query
+
     def test_vampi_api_lab_exists_and_installs(self):
         self.assertIn("vampi", teach.LABS)
         self.assertEqual(teach.resolve_lab("set up a vulnerable api"), "vampi")

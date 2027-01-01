@@ -3381,6 +3381,61 @@ LABS: dict[str, dict[str, Any]] = {
                   "never expose it to the internet.",
         "see_also": ["dvwa", "mutillidae", "juice-shop"],
     },
+    "dvga": {
+        "aliases": ["dvga", "graphql", "vulnerable graphql", "damn vulnerable graphql", "graphql lab",
+                    "test graphql"],
+        "concept": "DVGA (Damn Vulnerable GraphQL Application) is a deliberately vulnerable GraphQL server. "
+                   "GraphQL works very differently from a normal REST API — one endpoint, a typed schema you "
+                   "can ask about — so it needs its own practice, which this lab gives you.",
+        "learn": "GraphQL-specific attacks: dumping the whole schema with introspection, injection through "
+                 "query arguments, denial-of-service by deep/batched queries, and authorization flaws.",
+        "image": "dolevf/dvga", "port": 5013, "cport": 5013,
+        "access": "Open  http://localhost:5013  — it has a built-in GraphiQL editor for running queries, "
+                  "and the GraphQL endpoint itself is at  /graphql .",
+        "docker": [
+            ("Start DVGA",
+             "docker run -d --name dvga -e WEB_HOST=0.0.0.0 -p 127.0.0.1:5013:5013 dolevf/dvga",
+             "Runs the vulnerable GraphQL server on port 5013, reachable only from your own computer. "
+             "WEB_HOST=0.0.0.0 lets the container serve it."),
+            ("Open it",
+             "echo 'Open http://localhost:5013 and use the GraphiQL editor'",
+             "The page includes an editor where you type GraphQL queries and see the response."),
+        ],
+        "native": "Without Docker: git clone https://github.com/dolevf/Damn-Vulnerable-GraphQL-Application ; "
+                  "cd into it ; pip install -r requirements.txt ; python3 app.py , then open "
+                  "http://localhost:5013 (older code may not like the newest Python — use 3.8/3.9 if it "
+                  "complains).",
+        "stop": "docker rm -f dvga",
+        "walkthrough": {
+            "intro": "Your first GraphQL exercise: introspection — asking the API to describe its own whole "
+                     "schema. GraphQL exposes this by default, which hands an attacker a map of everything.",
+            "steps": [
+                ("Open the editor",
+                 "Go to  http://localhost:5013  and find the GraphiQL query editor on the page.",
+                 "A two-pane editor: your query on the left, the response on the right."),
+                ("Run an introspection query",
+                 "Paste and run:  { __schema { queryType { name } types { name kind } } }",
+                 "The API returns its entire schema — every type and query it supports. This one built-in "
+                 "feature tells you the whole attack surface, which is why it is the first thing to check on "
+                 "any GraphQL target."),
+                ("Read some data the schema revealed",
+                 "From the types you just saw, query the pastes, e.g.  { pastes { id title content } }",
+                 "You get the stored pastes back. Now you can explore the other queries and mutations the "
+                 "schema listed, and test each one's arguments for injection."),
+            ],
+            "more": [
+                ("Turn off introspection and compare",
+                 "DVGA has an 'expert mode' / difficulty switch on the page — raise it and try the "
+                 "introspection query again to see the defence, the same Low-vs-High idea as DVWA"),
+                ("Injection through arguments",
+                 "pass crafted values into a query's arguments (for example a search field) and watch for "
+                 "errors or extra data leaking — GraphQL arguments are an injection point like any other"),
+            ],
+        },
+        "safety": "DVGA is deliberately vulnerable. Keep it on 127.0.0.1 and never expose it to the "
+                  "internet.",
+        "see_also": ["vampi", "juice-shop", "jwt_tool"],
+    },
     "custom-project": {
         "aliases": ["custom project", "custom web project", "my own project", "my project", "my web app",
                     "my own web app", "custom web app", "own lab", "my lab app"],
@@ -3455,6 +3510,7 @@ def render_lab(lab: str, os_hint: str = "") -> str:
     title = {"dvwa": "DVWA", "juice-shop": "OWASP Juice Shop", "mutillidae": "OWASP Mutillidae II",
              "webgoat": "OWASP WebGoat", "mysql": "MySQL / MariaDB (lab database)",
              "vampi": "VAmPI (vulnerable API)", "bwapp": "bWAPP (buggy web application)",
+             "dvga": "DVGA (vulnerable GraphQL)",
              "custom-project": "your own project"}.get(name, name)
     lines = ["=== Setting up " + title + " ===", ""]
     lines.append("What it is: " + entry.get("concept", ""))
@@ -3912,7 +3968,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
              "saved request."),
         ],
         "safety": "Test only an API you own or are authorized to test. Keep real tokens private.",
-        "see_also_labs": ["vampi", "juice-shop"],
+        "see_also_labs": ["vampi", "dvga", "juice-shop"],
     },
 }
 
