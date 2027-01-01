@@ -80,6 +80,14 @@ export type MainAgentState = {
   chatRunning: boolean | null;
 };
 
+/** Server-filtered worker list for one intent state, kept apart from the contiguous unfiltered pages. */
+export type IntentFilter = {
+  state: string;
+  /** null until the first page arrives. */
+  items: TaskNode[] | null;
+  hasMore: boolean;
+};
+
 /** Worker sessions derived from exploration intents (first page polled, older pages on demand). */
 export type WorkersState = {
   intents: TaskNode[];
@@ -88,6 +96,11 @@ export type WorkersState = {
   olderHasMore: boolean;
   hasLoadedOlderPage: boolean;
   loadingOlder: boolean;
+  /** Whole-task intent totals per state; null until known. */
+  stateCounts: Record<string, number> | null;
+  filter: IntentFilter | null;
+  /** The selected worker, kept when the filter that loaded it is left. */
+  pinnedIntent: TaskNode | null;
   assets: IntentAsset[];
   /** Names of the folders in the task's workspace folder (main, i<intent id>, …). */
   dirs: string[];
@@ -184,7 +197,16 @@ export type SessionsTabAction =
     }
   // workers
   | { type: "intentsReset" }
-  | { type: "firstIntentsLoaded"; items: TaskNode[]; hasMore: boolean; displaced: TaskNode[] }
+  | {
+      type: "firstIntentsLoaded";
+      items: TaskNode[];
+      hasMore: boolean;
+      displaced: TaskNode[];
+      stateCounts?: Record<string, number>;
+    }
+  | { type: "intentFilterChanged"; state: string | null }
+  // before = 0 is the polled newest page, otherwise the cursor the older page was asked for.
+  | { type: "filteredIntentsLoaded"; state: string; before: number; items: TaskNode[]; hasMore: boolean }
   | { type: "workersChanged"; patch: Partial<WorkersState> }
   | { type: "olderIntentsLoaded"; items: TaskNode[]; hasMore: boolean; knownIntents: TaskNode[] }
   | { type: "intentStatePatched"; intentId: string; state?: string }
@@ -222,6 +244,9 @@ export function initSessionsTabState(mainId: string): SessionsTabState {
       olderHasMore: false,
       hasLoadedOlderPage: false,
       loadingOlder: false,
+      stateCounts: null,
+      filter: null,
+      pinnedIntent: null,
       assets: [],
       dirs: [],
     },
@@ -281,6 +306,31 @@ function patchIntentRows(rows: TaskNode[], intentId: string, state?: string): Ta
     : rows.filter((row) => row.id !== intentId);
 }
 
+export function oldestIntentId(rows: TaskNode[]): number {
+  return rows.reduce((oldest, row) => Math.min(oldest, Number(row.id)), Number.POSITIVE_INFINITY);
+}
+
+function mergeFilteredPage(
+  filter: IntentFilter,
+  page: { before: number; items: TaskNode[]; hasMore: boolean },
+): IntentFilter {
+  const prev = filter.items ?? [];
+  if (page.before > 0) {
+    // The list was reloaded while this page was in flight: appending would leave a gap.
+    if (oldestIntentId(prev) !== page.before) return filter;
+    return { ...filter, items: [...prev, ...page.items], hasMore: page.hasMore };
+  }
+  // The newest page replaces its own range, so rows that left the state drop out;
+  // rows older than it came from "load earlier" and stay.
+  const oldest = oldestIntentId(page.items);
+  const older = page.hasMore ? prev.filter((row) => Number(row.id) < oldest) : [];
+  return {
+    ...filter,
+    items: [...page.items, ...older],
+    hasMore: older.length > 0 ? filter.hasMore : page.hasMore,
+  };
+}
+
 function withRequest(state: SessionsTabState, action: RequestAction<SessionsRequest>): SessionsTabState {
   return setSlice(state, "requests", requestReducer(state.requests, action));
 }
@@ -314,6 +364,9 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           firstHasMore: false,
           olderHasMore: false,
           hasLoadedOlderPage: false,
+          stateCounts: null,
+          filter: null,
+          pinnedIntent: null,
           assets: [],
           dirs: [],
         },
@@ -450,7 +503,16 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
     case "intentsReset":
       return {
         ...state,
-        workers: { ...state.workers, intents: [], olderIntents: [], firstHasMore: false, olderHasMore: false },
+        workers: {
+          ...state.workers,
+          intents: [],
+          olderIntents: [],
+          firstHasMore: false,
+          olderHasMore: false,
+          stateCounts: null,
+          filter: null,
+          pinnedIntent: null,
+        },
       };
     case "firstIntentsLoaded": {
       let olderIntents = state.workers.olderIntents;
@@ -462,8 +524,29 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       }
       return {
         ...state,
-        workers: { ...state.workers, intents: action.items, olderIntents, firstHasMore: action.hasMore },
+        workers: {
+          ...state.workers,
+          intents: action.items,
+          olderIntents,
+          firstHasMore: action.hasMore,
+          stateCounts: action.stateCounts ?? state.workers.stateCounts,
+        },
       };
+    }
+    case "intentFilterChanged": {
+      const { filter, pinnedIntent } = state.workers;
+      const selected = filter?.items?.find((row) => row.id === state.nav.selectedSessionId);
+      return setSlice(state, "workers", {
+        ...state.workers,
+        filter: action.state ? { state: action.state, items: null, hasMore: false } : null,
+        pinnedIntent: selected ?? pinnedIntent,
+      });
+    }
+    case "filteredIntentsLoaded": {
+      const { filter } = state.workers;
+      // A late response for a filter that is no longer selected.
+      if (filter?.state !== action.state) return state;
+      return setSlice(state, "workers", { ...state.workers, filter: mergeFilteredPage(filter, action) });
     }
     case "workersChanged":
       return setSlice(state, "workers", mergePatch(state.workers, action.patch));
@@ -481,15 +564,23 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
         },
       };
     }
-    case "intentStatePatched":
+    case "intentStatePatched": {
+      const { filter, pinnedIntent } = state.workers;
       return {
         ...state,
         workers: {
           ...state.workers,
           intents: patchIntentRows(state.workers.intents, action.intentId, action.state),
           olderIntents: patchIntentRows(state.workers.olderIntents, action.intentId, action.state),
+          filter: filter?.items
+            ? { ...filter, items: patchIntentRows(filter.items, action.intentId, action.state) }
+            : filter,
+          pinnedIntent: pinnedIntent
+            ? (patchIntentRows([pinnedIntent], action.intentId, action.state)[0] ?? null)
+            : null,
         },
       };
+    }
 
     case "inputChanged":
       return { ...state, composer: { ...state.composer, input: action.input } };

@@ -1156,14 +1156,20 @@ export const api = {
   },
   // Paged worker (intent) session list — reaches past the legacy fixed 300 cap.
   // before=0 → newest page; before=<id> → older page. has_more = older intents exist.
-  intentsPage: (task: string, before = 0, limit = 300) => {
+  // states narrows the list on the server; counts asks for whole-task totals per state.
+  intentsPage: (task: string, before = 0, limit = 300, opts: { states?: string[]; counts?: boolean } = {}) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (task) q.set("task", task);
     q.set("before", String(before > 0 ? before : 0));
     q.set("page", "1"); // marker so the backend returns the paged {items,has_more} shape
-    return get<{ items: TaskNode[]; has_more: boolean }>(`/exploration/intents?${q.toString()}`).then((r) => ({
+    if (opts.states?.length) q.set("state", opts.states.join(","));
+    if (opts.counts) q.set("counts", "1");
+    return get<{ items: TaskNode[]; has_more: boolean; state_counts?: Record<string, number> }>(
+      `/exploration/intents?${q.toString()}`,
+    ).then((r) => ({
       items: arr(r.items),
       hasMore: !!r.has_more,
+      stateCounts: r.state_counts,
     }));
   },
 

@@ -4119,8 +4119,15 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 	// worker session list can reach past the old fixed 300 boundary on scroll. It
 	// also includes immutable intent results from directly related tasks; those
 	// rows never participate in this task's frontier or claim path.
+	// ?state=<s,...> keeps only those states, across every page. ?counts=1 adds
+	// state_counts, the number of listed intents per state (ignores ?state).
 	before := int64(atoiDefault(q.Get("before"), 0))
-	in, hasMore, err := taskIntentHistoryPage(t.Store, before, limit, false, 0)
+	states, err := intentStatesParam(q.Get("state"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	in, hasMore, err := taskIntentHistoryPage(t.Store, before, limit, states, false, 0)
 	if err != nil {
 		log.Printf("[intents] task=%s before=%d limit=%d: %v", t.ID, before, limit, err)
 		writeErr(w, 500, err.Error())
@@ -4132,7 +4139,7 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, source := range sources {
-		items, sourceMore, sourceErr := taskIntentHistoryPage(source.Store, before, limit, true, source.Task.TaskID)
+		items, sourceMore, sourceErr := taskIntentHistoryPage(source.Store, before, limit, states, true, source.Task.TaskID)
 		if sourceErr != nil {
 			writeErr(w, 500, sourceErr.Error())
 			return
@@ -4145,7 +4152,55 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		in = in[:limit]
 		hasMore = true
 	}
-	writeJSON(w, 200, map[string]any{"items": taskNodeDTOs(in), "has_more": hasMore})
+	out := map[string]any{"items": taskNodeDTOs(in), "has_more": hasMore}
+	if q.Get("counts") == "1" {
+		counts, err := taskIntentStateCounts(t.Store, sources)
+		if err != nil {
+			log.Printf("[intents] task=%s state counts: %v", t.ID, err)
+			writeErr(w, 500, err.Error())
+			return
+		}
+		out["state_counts"] = counts
+	}
+	writeJSON(w, 200, out)
+}
+
+// intentStatesParam parses a comma-separated ?state= value. Empty means no
+// filter and returns nil.
+func intentStatesParam(raw string) ([]string, error) {
+	var states []string
+	for state := range strings.SplitSeq(raw, ",") {
+		state = strings.TrimSpace(state)
+		switch state {
+		case "":
+		case "open", "running", "paused", "done", "blocked", "exhausted", "stopped", db.StateIntentDeleted:
+			states = append(states, state)
+		default:
+			return nil, fmt.Errorf("unknown intent state %q", state)
+		}
+	}
+	return states, nil
+}
+
+// taskIntentStateCounts counts the intents the paged list shows: all of this
+// task's own, plus the finished ones of its direct source tasks.
+func taskIntentStateCounts(store *db.ExplorationStore, sources []db.DirectSourceStore) (map[string]int, error) {
+	counts, err := store.IntentStateCounts()
+	if err != nil {
+		return nil, err
+	}
+	for _, source := range sources {
+		inherited, err := source.Store.IntentStateCounts()
+		if err != nil {
+			return nil, err
+		}
+		for state, n := range inherited {
+			if inheritedIntentResult(state) {
+				counts[state] += n
+			}
+		}
+	}
+	return counts, nil
 }
 
 func inheritedIntentResult(state string) bool {
@@ -4188,15 +4243,21 @@ func inheritedGraphSnapshot(nodes []*db.Node, edges []db.Edge, sourceTaskID int6
 // taskIntentHistoryPage returns one newest-first page for an exploration.
 // A source may have many open/running intents, so keep paging until enough
 // historical results are collected instead of leaking its frontier into the UI.
-func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, inherited bool, sourceTaskID int64) ([]*db.Node, bool, error) {
+func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, states []string, inherited bool, sourceTaskID int64) ([]*db.Node, bool, error) {
+	listPage := func(cursor int64, size int) ([]*db.Node, bool, error) {
+		if len(states) > 0 {
+			return store.ListIntentsPageByState(states, cursor, size)
+		}
+		return store.ListByKindPage(db.KindIntent, cursor, size)
+	}
 	if !inherited {
-		return store.ListByKindPage(db.KindIntent, before, limit)
+		return listPage(before, limit)
 	}
 	batch := max(limit, 300)
 	cursor := before
 	out := make([]*db.Node, 0, limit+1)
 	for {
-		page, more, err := store.ListByKindPage(db.KindIntent, cursor, batch)
+		page, more, err := listPage(cursor, batch)
 		if err != nil {
 			return nil, false, err
 		}

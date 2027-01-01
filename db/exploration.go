@@ -1082,6 +1082,53 @@ ORDER BY id DESC LIMIT $4`, s.expID, kind, before, limit+1)
 	return nodes, hasMore, nil
 }
 
+// ListIntentsPageByState is ListByKindPage for intents in one of the given
+// states. An empty list matches nothing.
+func (s *ExplorationStore) ListIntentsPageByState(states []string, before int64, limit int) ([]*Node, bool, error) {
+	if len(states) == 0 {
+		return nil, false, nil
+	}
+	if limit <= 0 {
+		limit = 300
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state = ANY($2::text[]) AND ($3 <= 0 OR id < $3)
+ORDER BY id DESC LIMIT $4`, s.expID, states, before, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	nodes, err := scanNodes(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(nodes) > limit
+	if hasMore {
+		nodes = nodes[:limit]
+	}
+	return nodes, hasMore, nil
+}
+
+// IntentStateCounts returns how many intents are in each state.
+func (s *ExplorationStore) IntentStateCounts() (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT state, count(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' GROUP BY state`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var state string
+		var n int
+		if err := rows.Scan(&state, &n); err != nil {
+			return nil, err
+		}
+		out[state] = n
+	}
+	return out, rows.Err()
+}
+
 // CollectKindPages accumulates every newest-first page returned by fetch until
 // no older pages remain.
 func CollectKindPages(fetch func(before int64) ([]*Node, bool, error)) ([]*Node, error) {
