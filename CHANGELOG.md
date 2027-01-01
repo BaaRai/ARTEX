@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.7.3.1] - 2027-01-02
+
+### Fixed
+
+- **Neutral default agent prompt openings and soft refresh of stored prompts (#2793).** The default system prompts for `goals`, `planner`, `worker`, `mainagent`, `auto`, `pentest`, `reporter` and `retester` now open with neutral application security assessment and QA wording. On startup, a stored prompt that still begins with a former default opening gets only that opening replaced; the remaining text, user edits and template variables are preserved and saved as a new prompt version.
+- **RawHTTP top-level `timeout_ms` and clearer `list_facts` guidance (#2690).** RawHTTP wire modes now accept the top-level `timeout_ms` field, and the `list_facts` tool description clarifies paging and limits.
+
 ## [0.7.3] - 2026-12-30
 
 ### Added
@@ -1990,7 +1997,8 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/BaaRai/ARTEX/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/BaaRai/ARTEX/compare/v0.7.3.1...HEAD
+[0.7.3.1]: https://github.com/BaaRai/ARTEX/compare/v0.7.3...v0.7.3.1
 [0.7.3]: https://github.com/BaaRai/ARTEX/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/BaaRai/ARTEX/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/BaaRai/ARTEX/compare/v0.7.0...v0.7.1
