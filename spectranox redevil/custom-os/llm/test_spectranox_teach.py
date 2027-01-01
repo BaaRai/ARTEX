@@ -169,10 +169,20 @@ class LabSetupContent(unittest.TestCase):
         self.assertIsNone(teach.docker_install("custom-project"))
 
     def test_lab_set_has_grown(self):
-        # Guard so the lab set (web, api, graphql, sqli, db, cve, custom) does not silently shrink.
-        self.assertGreaterEqual(len(teach.LABS), 12)
-        for lab in ("vampi", "bwapp", "dvga", "sqli-labs", "dvna", "vulhub"):
+        # Guard so the lab set (web, api, graphql, sqli, node, db, cve, mobile, custom) does not shrink.
+        self.assertGreaterEqual(len(teach.LABS), 13)
+        for lab in ("vampi", "bwapp", "dvga", "sqli-labs", "dvna", "vulhub", "mobile-target"):
             self.assertIn(lab, teach.LABS)
+
+    def test_mobile_target_is_guide_only_and_linked_from_mobile_playbook(self):
+        self.assertIn("mobile-target", teach.LABS)
+        self.assertIsNone(teach.docker_install("mobile-target"))   # an APK to analyse, not a server
+        self.assertIn("mobile-target", teach.PLAYBOOKS["mobile"]["see_also_labs"])
+
+    def test_every_playbook_lab_reference_is_real(self):
+        for name, pb in teach.PLAYBOOKS.items():
+            for lab in pb.get("see_also_labs", []):
+                self.assertIn(lab, teach.LABS, f"{name} -> {lab}")
 
     def test_sqli_labs_teaches_union_injection(self):
         info = teach.docker_install("sqli-labs")

@@ -3557,6 +3557,61 @@ LABS: dict[str, dict[str, Any]] = {
                   "network. Tear each environment down with 'docker compose down' when finished.",
         "see_also": ["searchsploit", "nuclei", "metasploit"],
     },
+    "mobile-target": {
+        "aliases": ["mobile target", "vulnerable android app", "vulnerable apk", "practice mobile",
+                    "mobile lab", "insecurebankv2", "insecure bank", "insecureshop", "diva android",
+                    "vulnerable mobile app"],
+        "concept": "To practise mobile testing you need a deliberately vulnerable app to look at. These come "
+                   "as prebuilt APK files you download and analyse — there is no server to run. Well-known "
+                   "ones are InsecureBankv2, InsecureShop and DIVA/PIVAA. You read them with MobSF.",
+        "learn": "The OWASP Mobile Top 10 hands-on: secrets hard-coded in the app, unsafe data storage, "
+                 "cleartext network settings, exported components, and broken authentication.",
+        "access": "There is no web server to open — you load the downloaded .apk into MobSF (static "
+                  "analysis) and read its report; optionally install the app on an Android emulator to test "
+                  "it live.",
+        "docker": [
+            ("Get a vulnerable app (prebuilt APK)",
+             "echo 'InsecureBankv2: github.com/dineshshetty/Android-InsecureBankv2 (APK in the repo).  "
+             "InsecureShop: github.com/hax0rgb/InsecureShop (prebuilt APK under Releases).  DIVA/PIVAA: "
+             "github.com/payatu/diva-android'",
+             "Download one APK from its official project page. The file is data you analyse, not something "
+             "you run on your own phone."),
+            ("Start MobSF and analyse the APK",
+             "mobsf start",
+             "Starts MobSF; open http://127.0.0.1:8000 and drag the .apk onto the page to get a full "
+             "report. See the mobsf tool lesson for more."),
+        ],
+        "native": "MobSF can also be run from its source or official image; either way you upload the same "
+                  "APK. To test the app live, install it on an Android emulator (Android Studio's AVD) and "
+                  "proxy its traffic as in the mobile playbook.",
+        "stop": "docker rm -f mobsf   (to stop MobSF when you are done)",
+        "walkthrough": {
+            "intro": "Your first mobile exercise: analyse a vulnerable app's APK and find secrets the "
+                     "developer left inside it — all static, nothing to run.",
+            "steps": [
+                ("Download an APK",
+                 "Get InsecureBankv2's APK from its GitHub repo (or InsecureShop's from its Releases).",
+                 "You now have a single .apk file — the whole app in one package."),
+                ("Analyse it in MobSF",
+                 "Run  mobsf start , open  http://127.0.0.1:8000 , and drop the .apk on the page.",
+                 "MobSF unpacks the app and builds a report of its permissions, components and code "
+                 "findings."),
+                ("Read the findings",
+                 "In the report, look at 'Hardcoded Secrets', the manifest's exported components, and the "
+                 "network security settings.",
+                 "You will find things like API keys or passwords baked into the app and traffic allowed in "
+                 "cleartext — the most common real mobile mistakes."),
+            ],
+            "more": [
+                ("Go dynamic with an emulator",
+                 "install the APK on an Android emulator and point its traffic through mitmproxy/Burp (the "
+                 "mobile playbook) to watch and test the app's API calls live"),
+            ],
+        },
+        "safety": "These apps are deliberately insecure. Analyse them in a test setup, and if you run one, "
+                  "use an emulator or a spare test device — never your daily phone.",
+        "see_also": ["mobsf", "jwt_tool"],
+    },
     "custom-project": {
         "aliases": ["custom project", "custom web project", "my own project", "my project", "my web app",
                     "my own web app", "custom web app", "own lab", "my lab app"],
@@ -3633,6 +3688,7 @@ def render_lab(lab: str, os_hint: str = "") -> str:
              "vampi": "VAmPI (vulnerable API)", "bwapp": "bWAPP (buggy web application)",
              "dvga": "DVGA (vulnerable GraphQL)", "sqli-labs": "SQLi-Labs (SQL injection practice)",
              "dvna": "DVNA (vulnerable Node.js app)", "vulhub": "Vulhub (real-CVE environments)",
+             "mobile-target": "a vulnerable mobile app (APK)",
              "custom-project": "your own project"}.get(name, name)
     lines = ["=== Setting up " + title + " ===", ""]
     lines.append("What it is: " + entry.get("concept", ""))
@@ -4065,7 +4121,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         ],
         "safety": "Test only an app and backend you own or are authorized to test. Do this on a test "
                   "device/emulator, not your daily phone.",
-        "see_also_labs": [],
+        "see_also_labs": ["mobile-target"],
     },
     "api": {
         "title": "Testing a web API, step by step",
