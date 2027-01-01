@@ -3076,16 +3076,23 @@ LABS: dict[str, dict[str, Any]] = {
                  "The page lists account names and passwords. Compare this with Security Level 5 on the same "
                  "page to see the input being rejected — the same lesson DVWA teaches with its dial."),
             ],
+            "exercises": [
+                {"name": "Reflected XSS (DNS Lookup)", "steps": [
+                    ("At Security Level 0, open  OWASP 2017 -> A7 - XSS -> Reflected (First Order) -> DNS "
+                     "Lookup , and in the hostname/IP box enter  <script>alert(1)</script>  then submit.",
+                     "A pop-up appears — the page echoed your input back into the HTML and the browser ran "
+                     "it. Turn Security up and the input is escaped instead."),
+                ]},
+                {"name": "Command injection (DNS Lookup)", "steps": [
+                    ("On that same DNS Lookup page, in the box enter  127.0.0.1; whoami  and submit.",
+                     "You see the lookup result followed by the server's username — the app passed your "
+                     "input to the system shell, and ';' ran a second command."),
+                ]},
+            ],
             "more": [
-                ("Reflected XSS",
-                 "on a page that echoes your input (such as 'DNS Lookup'), enter  <script>alert(1)</script>  "
-                 "at security level 0 and watch it run"),
-                ("Command injection",
-                 "on the 'DNS Lookup' page, after the host type  ; whoami  at level 0 to run an extra "
-                 "command on the server"),
                 ("Use the built-in hints",
                  "turn the Hints panel on (top of the page) — Mutillidae gives its own step-by-step guidance "
-                 "for whatever exercise you are on"),
+                 "for whatever exercise you are on, which is great when you get stuck"),
             ],
         },
         "safety": "Deliberately vulnerable — keep it local and off the internet.",
@@ -3604,6 +3611,61 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "safety": "CTF targets are made to be attacked — safe to practise on. Do not point these tools at "
                   "anything else without permission.",
         "see_also_labs": ["juice-shop", "dvwa"],
+    },
+    "active-directory": {
+        "title": "Testing a Windows / Active Directory network, step by step",
+        "aliases": ["active directory", "windows domain", "ad pentest", "test active directory",
+                    "pentest active directory", "windows network", "domain controller",
+                    "active directory methodology", "ad methodology", "attack active directory"],
+        "concept": "A first approach to a Windows domain you are authorized to test: find the machines and "
+                   "the domain services, list what they expose, then try credentials. Each step links to a "
+                   "tool lesson.",
+        "steps": [
+            ("Scan the hosts and find the domain services", "nmap",
+             " nmap -sV -sC {target}  shows the Windows services — SMB (445), LDAP (389), Kerberos (88), "
+             "RDP (3389). These tell you it is a domain and where the controller is."),
+            ("Enumerate SMB and the domain", "enum4linux",
+             "List shares, users and policies with enum4linux (or enum4linux-ng), and browse shares with "
+             "smbclient / smbmap — often you can read files without any login."),
+            ("Query the directory over LDAP", "ldapsearch",
+             "ldapsearch pulls users, groups and computers straight from the directory, which helps you map "
+             "the domain and spot accounts to target."),
+            ("Test credentials across the network", "nxc",
+             "netexec (nxc) checks a username/password (or hash) against many machines at once — over SMB, "
+             "WinRM and more — and shows where it works and what it can read."),
+            ("Guess or crack where allowed", "hydra",
+             "For a service with no working credential, hydra guesses (in scope only); crack any captured "
+             "hashes offline with hashcat. Then confirm access with Metasploit's scanner modules."),
+        ],
+        "safety": "Windows/AD testing is only legal on a domain you own or have written permission to test. "
+                  "Build a small lab to practise — never a network that is not yours.",
+        "see_also_labs": [],
+    },
+    "mobile": {
+        "title": "Testing a mobile app, step by step",
+        "aliases": ["test a mobile app", "mobile app testing", "mobile pentest", "test an apk",
+                    "android app testing", "mobile app methodology", "analyse a mobile app",
+                    "pentest a mobile app", "how do i test an android app"],
+        "concept": "How to look at a mobile app (an .apk or .ipa) you are allowed to test: scan the file "
+                   "itself, then watch and test the traffic it sends to its server. Each step links to a "
+                   "tool lesson.",
+        "steps": [
+            ("Scan the app file", "mobsf",
+             " mobsf start  opens MobSF; drop your .apk/.ipa on the page to get a report of exposed "
+             "secrets, risky permissions and unsafe settings inside the app."),
+            ("Watch the app's traffic", "mitmproxy",
+             "Point the phone (or emulator) at mitmproxy (or Burp) so you can see every request the app "
+             "sends to its server — the real attack surface is usually the API behind it."),
+            ("Test the login token", "jwt_tool",
+             "Mobile apps often carry a JWT; read and test it with jwt_tool to check the server validates "
+             "it properly."),
+            ("Test the backend API", "kiterunner",
+             "Treat the app's server as a web API: use the API playbook (kiterunner, arjun, sqlmap) against "
+             "the endpoints you saw in the traffic."),
+        ],
+        "safety": "Test only an app and backend you own or are authorized to test. Do this on a test "
+                  "device/emulator, not your daily phone.",
+        "see_also_labs": [],
     },
     "api": {
         "title": "Testing a web API, step by step",
