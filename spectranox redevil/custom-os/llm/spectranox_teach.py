@@ -3330,6 +3330,57 @@ LABS: dict[str, dict[str, Any]] = {
                   "internet.",
         "see_also": ["juice-shop", "jwt_tool", "sqlmap"],
     },
+    "bwapp": {
+        "aliases": ["bwapp", "buggy web application", "bee-box", "bee box"],
+        "concept": "bWAPP ('buggy web application') is an older but classic vulnerable PHP app with over a "
+                   "hundred bugs across every category, picked from a dropdown, each at Low/Medium/High "
+                   "security. It is great for breadth — once you know DVWA, bWAPP has far more to try.",
+        "learn": "A very wide set: SQL injection, XSS, command injection, XXE, SSRF, file inclusion and "
+                 "many more — each selectable from a menu and adjustable by security level.",
+        "image": "raesene/bwapp", "port": 8080, "cport": 80,
+        "access": "After starting, open  http://localhost:8080/install.php  once and click 'install' to "
+                  "create the database, then log in at  http://localhost:8080/login.php  as  bee / bug . "
+                  "Pick a bug from the dropdown and set the security level.",
+        "docker": [
+            ("Start bWAPP",
+             "docker run -d --name bwapp -p 127.0.0.1:8080:80 raesene/bwapp",
+             "Runs bWAPP on port 8080 (mapped from the container's port 80), reachable only from your own "
+             "computer. Port 8080 is used so it does not clash with DVWA/Mutillidae on 80."),
+            ("Install the database (first run only)",
+             "echo 'Open http://localhost:8080/install.php and click install, then log in bee / bug'",
+             "bWAPP needs its database set up once from the install page before you can log in."),
+        ],
+        "native": "bWAPP is old PHP/MySQL. The Docker image above is by far the easiest way; otherwise the "
+                  "project ships a 'bee-box' virtual-machine appliance you import into VirtualBox. The "
+                  "source is deliberately dated software, so keep it off the internet.",
+        "stop": "docker rm -f bwapp",
+        "walkthrough": {
+            "intro": "Your first bug: SQL injection through a search box. Install, log in, pick the bug, "
+                     "and inject — the same idea as DVWA but from bWAPP's bug menu.",
+            "steps": [
+                ("Install and log in",
+                 "Open  http://localhost:8080/install.php , click install, then log in at /login.php as "
+                 "bee / bug .",
+                 "You land on the bug chooser: a dropdown of over 100 bugs and a security-level selector."),
+                ("Choose the SQL injection bug",
+                 "Select  'SQL Injection (GET/Search)'  from the dropdown, set the security level to low, "
+                 "and click Hack.",
+                 "You get a search box for movies."),
+                ("Inject",
+                 "Search for  iron' or '1'='1  and submit.",
+                 "Instead of one film it lists the whole table: your quote broke out of the query and the "
+                 "always-true OR matched every row. Raise the security level and watch bWAPP block it."),
+            ],
+            "more": [
+                ("Explore the bug menu",
+                 "the dropdown has XSS, command injection, XXE, SSRF and many more — each one is its own "
+                 "mini-lab with a Low/Medium/High switch, so you can practise a whole syllabus here"),
+            ],
+        },
+        "safety": "bWAPP is deliberately vulnerable and built on dated software. Keep it on 127.0.0.1 and "
+                  "never expose it to the internet.",
+        "see_also": ["dvwa", "mutillidae", "juice-shop"],
+    },
     "custom-project": {
         "aliases": ["custom project", "custom web project", "my own project", "my project", "my web app",
                     "my own web app", "custom web app", "own lab", "my lab app"],
@@ -3403,7 +3454,7 @@ def render_lab(lab: str, os_hint: str = "") -> str:
     name = lab if lab in LABS else LAB_ALIASES.get(lab, lab)
     title = {"dvwa": "DVWA", "juice-shop": "OWASP Juice Shop", "mutillidae": "OWASP Mutillidae II",
              "webgoat": "OWASP WebGoat", "mysql": "MySQL / MariaDB (lab database)",
-             "vampi": "VAmPI (vulnerable API)",
+             "vampi": "VAmPI (vulnerable API)", "bwapp": "bWAPP (buggy web application)",
              "custom-project": "your own project"}.get(name, name)
     lines = ["=== Setting up " + title + " ===", ""]
     lines.append("What it is: " + entry.get("concept", ""))
