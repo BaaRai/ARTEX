@@ -66,5 +66,5 @@ neutrales, international verständliches Spanisch mit der in der IT-Sicherheit
 
 Das deutsche Wörterbuch basiert auf den englischen Schlüsseln und übernimmt
 die Fachbegriffe und die Anrede „du“ aus der deutschen Dokumentation
-(`README.de.md`, `INSTALL.de.md`, `CONTRIBUTING.de.md`). Auch diese Übersetzung
+(`docs/i18n/README.de.md`, `docs/i18n/INSTALL.de.md`, `docs/i18n/CONTRIBUTING.de.md`). Auch diese Übersetzung
 beschränkt sich auf die Benutzeroberfläche.

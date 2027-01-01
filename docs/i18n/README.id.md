@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<img src="../../web/public/logo.svg" width="84" alt="ARTEX logo" />
 
 # ARTEX
 
-[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+[English](../../README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
 
 **Uji penetrasi otonom yang menyimpan buktinya.**
 
@@ -13,21 +13,21 @@ dan setiap temuan tetap terikat pada aset dan lalu lintas HTTP yang membuktikann
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
+[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](../../LICENSE)
+[![X](../../web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
+[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](../../go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Mulai cepat](#mulai-cepat) · [Panduan instalasi](INSTALL.md) · [Tangkapan layar](#tangkapan-layar) · [Cara kerja](#cara-kerja) · [Instalasi](#instalasi) · [Konfigurasi](#konfigurasi) · [Keamanan](SECURITY.md)
+[Mulai cepat](#mulai-cepat) · [Panduan instalasi](../../INSTALL.md) · [Tangkapan layar](#tangkapan-layar) · [Cara kerja](#cara-kerja) · [Instalasi](#instalasi) · [Konfigurasi](#konfigurasi) · [Keamanan](../../SECURITY.md)
 
-[![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
+[![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](../../web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
 </div>
 
 ---
 
-> Terjemahan bahasa Indonesia dari [README.md](README.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
+> Terjemahan bahasa Indonesia dari [README.md](../../README.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
 
 ARTEX adalah platform uji penetrasi yang di-host sendiri dan digerakkan LLM. Ini bukan wrapper chat di atas
 scanner: planner memecah tujuan menjadi intent, worker mengeksekusinya dengan tool sungguhan, dan
@@ -48,7 +48,7 @@ menjustifikasinya, dan setiap aksi otonom melewati aturan scope, gerbang persetu
 
 ---
 
-> **Baru pertama kali menginstal ARTEX?** [INSTALL.md](INSTALL.md) berisi setup Docker tiga perintah,
+> **Baru pertama kali menginstal ARTEX?** [INSTALL.md](../../INSTALL.md) berisi setup Docker tiga perintah,
 > login pertama dengan setup token, dan perbaikan untuk error instalasi yang paling umum.
 
 ## Mulai cepat
@@ -116,30 +116,30 @@ API pembuatan tugas dan `PUT /api/tasks/{id}/llm` menerima `llm_rotate: true` be
 
 | Tugas | Temuan |
 | :---: | :---: |
-| ![Tasks](screenshots/tasks.png) | ![Findings](screenshots/findings.png) |
+| ![Tasks](../../screenshots/tasks.png) | ![Findings](../../screenshots/findings.png) |
 
 | Eksekusi tugas: sesi dan tool call | Graf eksplorasi |
 | :---: | :---: |
-| ![Execution](screenshots/sessions.png) | ![Exploration graph](screenshots/graph.png) |
+| ![Execution](../../screenshots/sessions.png) | ![Exploration graph](../../screenshots/graph.png) |
 
 | Graf cakupan aset | Perekaman lalu lintas |
 | :---: | :---: |
-| ![Asset coverage graph](screenshots/assets_test.png) | ![Traffic](screenshots/traffic.png) |
+| ![Asset coverage graph](../../screenshots/assets_test.png) | ![Traffic](../../screenshots/traffic.png) |
 
 | Chat human-in-the-loop | Persetujuan intersepsi |
 | :---: | :---: |
-| ![Chat](screenshots/chat.png) | ![Interception](screenshots/intercept.png) |
+| ![Chat](../../screenshots/chat.png) | ![Interception](../../screenshots/intercept.png) |
 
 <details>
 <summary>Tangkapan layar lainnya (aset, agent, LLM, log)</summary>
 
 | Aset | Manajemen agent |
 | :---: | :---: |
-| ![Assets](screenshots/assets.png) | ![Agent](screenshots/agents.png) |
+| ![Assets](../../screenshots/assets.png) | ![Agent](../../screenshots/agents.png) |
 
 | Konfigurasi LLM | Log backend |
 | :---: | :---: |
-| ![LLM](screenshots/llm.png) | ![Logs](screenshots/logs.png) |
+| ![LLM](../../screenshots/llm.png) | ![Logs](../../screenshots/logs.png) |
 
 </details>
 
@@ -242,7 +242,7 @@ worker tetap terbatas pada intent yang diklaimnya.
 - **Proxy MITM perekam** (`:8788`) dengan CA yang di-generate: setiap panggilan tool Bash/HTTP ditrace, dan
   bukti request/response dapat diikat ke temuan. Dalam mode sandbox, lalu lintas HTTP(S) worker yang lewat proxy
   juga direkam: egress proxy tugas memeriksa setiap request terhadap scope tugas, lalu
-  menyerahkannya ke proxy perekam ([docs/SANDBOX.md](docs/SANDBOX.md#traffic-capture-of-worker-commands)).
+  menyerahkannya ke proxy perekam ([docs/SANDBOX.md](../SANDBOX.md#traffic-capture-of-worker-commands)).
 - **Ekstensi browser** (`extension/`) untuk target terautentikasi: login sekali (captcha, email OTP,
   2FA termasuk), tangkap sesi, dan request/response masuk ke traffic store yang sama.
 
@@ -383,7 +383,7 @@ worker tetap terbatas pada intent yang diklaimnya.
   prompt/playbook yang dapat dipakai ulang.
 - **Analisis statis Ghidra opsional**: sidecar self-hosted memberi agent tool `ghidra_*` untuk
   mendekompilasi fungsi, mengekstrak string dan memeringkat attack surface pada binary native; lihat
-  [`docs/ghidra.md`](docs/ghidra.md).
+  [`docs/ghidra.md`](../ghidra.md).
 - **Web search**: tool pencarian agent menggunakan backend Brave, Tavily atau Keenable opt-in,
   dikonfigurasi di **System → Settings** dengan key terenkripsi at rest; pencarian juga dapat keluar
   lewat proxy-nya sendiri.
@@ -508,7 +508,7 @@ Sebelum upgrade image, gabungkan perubahan dari `docker-compose.ghcr.yml` rilis 
 lokalmu. Pertahankan `.env` dan override lokalmu. Untuk Landlock, environment `artex-runner`
 membutuhkan `ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`. Menarik image saja tidak mengubah file
 Compose lama. Log startup runner menampilkan mode yang dikonfigurasi.
-[Hasil interaktif](docs/LANDLOCK.md#interactive-sessions) mencakup `landlock_warning` ketika worker
+[Hasil interaktif](../LANDLOCK.md#interactive-sessions) mencakup `landlock_warning` ketika worker
 melaporkan penegakan yang degradasi. Set `ARTEX_LANDLOCK=required` jika worker harus menolak
 berjalan tanpa Landlock.
 
@@ -602,7 +602,7 @@ Overlay opt-in menjalankan image `ghidra-headless-rest` yang dipin digest pada j
 `internal: true` yang terisolasi (tanpa port host, tanpa egress keluar, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) dan menempelkan `artex` ke `default` dan
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Tanpa overlay tidak ada yang berubah dan
-agent tidak diberi tool ini. Lihat [`docs/ghidra.md`](docs/ghidra.md) untuk
+agent tidak diberi tool ini. Lihat [`docs/ghidra.md`](../ghidra.md) untuk
 trust boundary, daftar tool, penggunaan resource dan troubleshooting.
 
 ### Opsi 3: binary siap pakai (Releases)
@@ -681,7 +681,7 @@ runtime target mendukungnya.
 "LLM Configuration" UI, yang juga dapat menambahkan server Ollama lokal sebagai provider tanpa key
 (format "Ollama", base URL default `http://127.0.0.1:11434/v1`). Opsional:
 `ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. Daftar model dan tes koneksi hanya menjangkau alamat publik; untuk menguji server lokal, tambahkan `host:port` persisnya ke `ARTEX_LLM_PRIVATE_ENDPOINTS` (dipisah koma, misalnya `host.docker.internal:11434`). Untuk model self-hosted, lihat [docs/local-models.md](docs/local-models.md) untuk empat pengaturan yang menentukan apakah tugas bisa selesai lewat pembuktian.
+`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. Daftar model dan tes koneksi hanya menjangkau alamat publik; untuk menguji server lokal, tambahkan `host:port` persisnya ke `ARTEX_LLM_PRIVATE_ENDPOINTS` (dipisah koma, misalnya `host.docker.internal:11434`). Untuk model self-hosted, lihat [docs/local-models.md](../local-models.md) untuk empat pengaturan yang menentukan apakah tugas bisa selesai lewat pembuktian.
 
 **Jebakan Base URL**: untuk format Anthropic, masukkan host **tanpa** `/v1` (misalnya
 `https://api.anthropic.com`); ARTEX menambahkan `/v1/messages`. Provider format OpenAI menambahkan
@@ -729,7 +729,7 @@ Untuk setup berbasis environment, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
 **Penyimpanan arsip tugas**: disk lokal secara default. Set `ARTEX_ARCHIVE_STORAGE=s3` untuk
 menyimpan paket tugas dingin di bucket S3-compatible dan melepaskan ruang paket lokalnya setelah
 verifikasi. Arsip lokal yang ada tetap dapat digunakan. Lihat
-[Penyimpanan arsip tugas](docs/task-archive-storage.md) untuk konfigurasi, izin,
+[Penyimpanan arsip tugas](../task-archive-storage.md) untuk konfigurasi, izin,
 pemeriksaan integritas, kebutuhan disk sementara dan pemulihan.
 
 **Konkurensi**: jumlah agent worker per tugas, di "System Settings" (default 3).
@@ -799,7 +799,7 @@ alih-alih jatuh ke resolver publik.
 
 **User-Agent Scanner (opt-in per tugas)** menambahkan User-Agent ARTEX yang stabil ke request target yang didukung
 agar defender dapat mengorelasikannya dengan assessment yang disetujui. Lihat
-[panduan konfigurasi dan triase WAF](docs/scanner-user-agent.md).
+[panduan konfigurasi dan triase WAF](../scanner-user-agent.md).
 
 **Panduan agent low-and-slow (nonaktif secara default)**: ketika profil kebisingan diset, planner, worker,
 agent utama dan agent chat menerima blok prompt milik kode berisi batas per host dari profil dan
@@ -833,7 +833,7 @@ panel meminta sidecar `artex-jepa` opsional untuk menilai lalu lintas yang ditan
 dari deskripsi struktural tanpa secret. Ia tidak pernah melebarkan scope atau melarang request, dan sidecar yang lambat atau
 mati tidak pernah memblokir tugas. Model mulai tanpa training: rekam transisi dengan
 `ARTEX_JEPA_RECORD=true` dan latih dulu, atau unduh checkpoint yang sudah terbit. Jalankan dengan
-overlay `docker-compose.jepa.yml` (atau `jepa.enabled` di Helm); lihat [docs/jepa.md](docs/jepa.md).
+overlay `docker-compose.jepa.yml` (atau `jepa.enabled` di Helm); lihat [docs/jepa.md](../jepa.md).
 
 **Flag umum**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` proxy perekam
 lalu lintas).
@@ -899,7 +899,7 @@ Memindahkan PostgreSQL ke host eksternal **tidak** memindahkan direktori runtime
 lokal. `data/` tetap menyimpan blob lalu lintas HTTP/TCP yang melimpah (`data/traffic/_blobs`),
 transkrip LLM, file kerja tugas, dan arsip tugas lokal, sehingga beban berat tetap bisa memenuhi
 disk host jika `data/` berada di volume kecil. Mount `data/` pada volume yang ukurannya memadai, dan pertimbangkan
-set `ARTEX_ARCHIVE_STORAGE=s3` (lihat [Penyimpanan arsip tugas](docs/task-archive-storage.md)) untuk
+set `ARTEX_ARCHIVE_STORAGE=s3` (lihat [Penyimpanan arsip tugas](../task-archive-storage.md)) untuk
 memindahkan arsip tugas dingin ke object storage.
 
 ### Deployment reverse proxy (HTTPS / hanya mengekspos 443)
@@ -1003,7 +1003,7 @@ sensitif lain sebelum membagikannya.
 
 ### Meninjau advisory kerentanan yang terbit
 
-Lihat [Meninjau advisory kerentanan yang terbit](docs/operator-advisory-review.md) untuk
+Lihat [Meninjau advisory kerentanan yang terbit](../operator-advisory-review.md) untuk
 alur kerja review CVE dan GHSA.
 
 ### Backup
@@ -1053,7 +1053,7 @@ Contoh cron harian (03:20, crontab operator):
 > Upgrade mengganti program dan tidak pernah menyentuh data: volume Postgres `pgdata`, `./data`
 > (indeks lalu lintas, file tugas, transkrip), `./keys` (`jwt.key`, `secret.key`) dan `./skills`
 > dipertahankan. **Tidak perlu langkah database manual**: pada setiap start ARTEX menerapkan baseline
-> `schema.sql` bawaannya, lalu [migrasi yang tertunda](docs/ARCHITECTURE.md#database-migrations) sesuai urutan dependensi, masing-masing
+> `schema.sql` bawaannya, lalu [migrasi yang tertunda](../ARCHITECTURE.md#database-migrations) sesuai urutan dependensi, masing-masing
 > dalam transaksinya sendiri. Restart binary baru adalah upgrade-nya. Backup `./data`, `keys/` dan
 > database sebelum upgrade.
 
@@ -1224,15 +1224,15 @@ flowchart TB
 | **Supporting** | Proxy MITM perekam, gerbang persetujuan, pengayaan async, MCP/skill/memori/laporan |
 
 Untuk peta tingkat kode (alur eksekusi, trust boundary, keputusan) lihat
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); untuk startup, prioritas konfigurasi,
-backup dan rotasi key lihat [docs/OPS.md](docs/OPS.md).
+[docs/ARCHITECTURE.md](../ARCHITECTURE.md); untuk startup, prioritas konfigurasi,
+backup dan rotasi key lihat [docs/OPS.md](../OPS.md).
 
 ---
 
 ## Keamanan
 
 Silakan laporkan kerentanan secara privat melalui GitHub Security Advisories; lihat
-[SECURITY.md](SECURITY.md).
+[SECURITY.md](../../SECURITY.md).
 
 Properti keamanan operasional:
 
@@ -1254,7 +1254,7 @@ Properti keamanan operasional:
 
 ## Tentang proyek ini
 
-Repository ini adalah kelanjutan komunitas ARTEX yang aktif dipelihara, awalnya oleh [Autumn-27](https://github.com/Autumn-27). Ia menyimpang dari yang asli dengan fitur dan perbaikannya sendiri, yang dilacak di [CHANGELOG.md](CHANGELOG.md), di bawah lisensi AGPL-3.0 yang sama. Repository aslinya tidak lagi publik, sehingga tautannya mengarah ke profil penulis.
+Repository ini adalah kelanjutan komunitas ARTEX yang aktif dipelihara, awalnya oleh [Autumn-27](https://github.com/Autumn-27). Ia menyimpang dari yang asli dengan fitur dan perbaikannya sendiri, yang dilacak di [CHANGELOG.md](../../CHANGELOG.md), di bawah lisensi AGPL-3.0 yang sama. Repository aslinya tidak lagi publik, sehingga tautannya mengarah ke profil penulis.
 
 ---
 
@@ -1267,12 +1267,12 @@ Repository ini adalah kelanjutan komunitas ARTEX yang aktif dipelihara, awalnya 
 
 ## Lisensi dan disclaimer
 
-> Terjemahan ini hanya untuk kemudahan. Teks lisensi dan disclaimer resmi adalah versi bahasa Inggris di [README.md](README.md) dan [LICENSE](LICENSE).
+> Terjemahan ini hanya untuk kemudahan. Teks lisensi dan disclaimer resmi adalah versi bahasa Inggris di [README.md](../../README.md) dan [LICENSE](../../LICENSE).
 
 ### Lisensi open source
 
 Proyek ini dilisensikan di bawah **GNU Affero General Public License v3.0 (AGPL-3.0)**; lihat
-file [LICENSE](LICENSE) untuk ketentuan lengkapnya.
+file [LICENSE](../../LICENSE) untuk ketentuan lengkapnya.
 
 Siapa pun boleh menggunakan, memodifikasi dan mendistribusikan proyek ini, tetapi **karya turunan juga
 harus open source di bawah AGPL-3.0**; khususnya, **jika kamu memodifikasi proyek ini dan menyediakannya
@@ -1362,5 +1362,5 @@ docker compose -f docker-compose.ghcr.yml up -d
 `docker-compose.sandbox.yml` tetap ada sebagai overlay kompatibilitas untuk perintah
 yang sudah ada; itu tidak lagi diperlukan.
 
-Lihat [`docs/SANDBOX.md`](docs/SANDBOX.md) untuk API runner, jaringan internal
+Lihat [`docs/SANDBOX.md`](../SANDBOX.md) untuk API runner, jaringan internal
 per tugas, proxy allowlist egress HTTP/SOCKS5, dan batas keamanannya.
