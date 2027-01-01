@@ -161,6 +161,52 @@ class LabSetupContent(unittest.TestCase):
         self.assertIn("mariadb", out.lower())
         self.assertIn("sudo mysql", out)
 
+    def test_vuln_apps_have_a_usage_walkthrough(self):
+        # DVWA/Juice Shop/Mutillidae/WebGoat must teach how to USE them, step by step, not just install.
+        for lab in ("dvwa", "juice-shop", "mutillidae", "webgoat"):
+            out = teach.render_lab(lab)
+            self.assertIn("your first exercise", out.lower(), lab)
+            self.assertIn("Do:", out, lab)
+            self.assertIn("You see:", out, lab)
+
+    def test_walkthroughs_show_the_real_payload(self):
+        # The canonical first SQL-injection payloads must actually appear, so a student can follow along.
+        self.assertIn("OR '1'='1", teach.render_lab("dvwa"))
+        self.assertIn("OR 1=1", teach.render_lab("juice-shop"))
+
+    def test_lab_see_also_does_not_call_a_tool_a_lab(self):
+        # DVWA cross-references tools (sqlmap/john); the renderer must not list them under "Related labs".
+        out = teach.render_lab("dvwa")
+        if "Related labs you can also set up:" in out:
+            labs_line = [l for l in out.splitlines() if l.startswith("Related labs you can also set up:")][0]
+            self.assertNotIn("sqlmap", labs_line)
+
+
+class WiderToolCoverage(unittest.TestCase):
+    def test_spectranox_own_commands_are_taught_with_real_syntax(self):
+        # The three Spectranox-own bug-bounty commands must be explained with their real invocation.
+        self.assertIn("crtsh ", teach.render("crtsh", "example.com"))
+        self.assertIn("dorks ", teach.render("dorks", "example.com"))
+        self.assertIn("wappalyzer ", teach.render("wappalyzer", "example.com"))
+
+    def test_new_kali_tools_resolve_and_render(self):
+        for q, tool in [("explain metasploit", "metasploit"), ("how do i use dalfox", "dalfox"),
+                        ("teach me aircrack", "aircrack-ng"), ("what is steghide", "steghide"),
+                        ("crawl a site with katana", "katana"), ("find secrets with gitleaks", "gitleaks"),
+                        ("reverse engineering with radare2", "radare2")]:
+            self.assertEqual(teach.resolve_tool(q), tool, q)
+            out = teach.render(tool, "example.com")
+            self.assertNotIn("{target}", out, tool)
+
+    def test_offensive_additions_carry_authorization_warnings(self):
+        for tool in ("metasploit", "commix", "dalfox", "xsstrike", "wifite", "aircrack-ng"):
+            out = teach.render(tool).lower()
+            self.assertTrue("permission" in out or "authorized" in out or "own" in out, tool)
+
+    def test_coverage_has_grown(self):
+        # A guard so the curriculum does not silently shrink.
+        self.assertGreaterEqual(len(teach.TEACH), 80)
+
 
 class ToolEngineWiring(unittest.TestCase):
     def test_catalog_and_handlers_registered(self):

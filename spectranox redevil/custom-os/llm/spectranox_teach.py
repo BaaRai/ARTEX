@@ -82,6 +82,19 @@ GLOSSARY: list[tuple[tuple[str, ...], str, str]] = [
      "a special Wi-Fi mode that lets an adapter see all nearby wireless traffic, not just its own"),
     (("pcap", ".pcap"), "pcap",
      "a saved file of captured network packets you can open later"),
+    (("jwt", "json web token"), "JWT (JSON web token)",
+     "a signed login token a website gives your browser to prove who you are — a long string in three "
+     "parts separated by dots"),
+    (("dork", "dorks", "dorking"), "dork",
+     "a cleverly-worded search-engine query that digs out pages or files a site did not mean to expose"),
+    (("reverse engineering", "reverse-engineering", "disassemble"), "reverse engineering",
+     "taking apart a finished program to work out how it works inside, without its original source code"),
+    (("zone transfer",), "zone transfer",
+     "a DNS feature that, if left open by mistake, hands over a domain's whole list of records at once"),
+    (("secret", "secrets"), "secret",
+     "a password, API key or token that should stay private — sometimes left in code by mistake"),
+    (("api",), "API",
+     "the behind-the-scenes way one program talks to another, such as a phone app talking to its server"),
 ]
 
 # ----------------------------------------------------------------------------------------
@@ -1248,6 +1261,901 @@ TEACH: dict[str, dict[str, Any]] = {
         "safety": "Audits your own machine; safe.",
         "see_also": ["ufw", "ss"],
     },
+    "metasploit": {
+        "category": "exploitation",
+        "aliases": ["metasploit", "msfconsole", "msf", "metasploit framework", "exploit framework"],
+        "concept": "Metasploit is a large toolbox of ready-made exploits and helper modules. You search for a "
+                   "module that matches a weakness you found, set a few values (the target, your listener), "
+                   "and run it. msfconsole is the command-line way in.",
+        "when": "Use it after scanning, once you know a service and version that has a known weakness, to "
+                "confirm and demonstrate the flaw on a system you are allowed to test.",
+        "options": [
+            ("search <term>", "find modules by name, service or CVE, e.g. search vsftpd"),
+            ("use <module>", "select a module to work with"),
+            ("show options", "list the values the chosen module needs"),
+            ("set RHOSTS <target>", "set the target address"),
+            ("set LHOST <your-ip>", "set your own address for the connection to come back to"),
+            ("run  (or exploit)", "launch the selected module"),
+            ("sessions -l", "list the access you have opened"),
+        ],
+        "examples": [
+            ("Start Metasploit",
+             "msfconsole",
+             "Opens the Metasploit prompt (msf6 >). The first start builds its database and can take a "
+             "minute — this is normal."),
+            ("Find modules for a service you saw in Nmap",
+             "msfconsole -q -x 'search type:exploit name:vsftpd'",
+             "Starts quietly and searches for exploit modules matching vsftpd, then leaves you at the "
+             "prompt. Swap vsftpd for whatever Nmap reported."),
+            ("Check a target with a safe auxiliary module",
+             "msfconsole -q -x 'use auxiliary/scanner/http/http_version; set RHOSTS {target}; run; exit'",
+             "Runs one harmless scanner module against {target} to read its web-server banner, then exits — "
+             "a gentle first taste before any real exploit."),
+        ],
+        "safety": "Metasploit can take control of a machine. Point it only at targets you own or have written "
+                  "permission to test. Prefer auxiliary (scanner) modules while learning.",
+        "see_also": ["nmap", "searchsploit", "nc"],
+    },
+    "burpsuite": {
+        "category": "web_proxy",
+        "aliases": ["burp", "burp suite", "burpsuite", "intercept proxy", "web proxy"],
+        "concept": "Burp Suite sits between your browser and a website and lets you see and change every "
+                   "request before it is sent. It is the main tool for hands-on web testing: repeat a "
+                   "request, tweak one field, and watch how the site responds.",
+        "when": "Use it whenever you are testing a web app by hand — to study requests, resend them with "
+                "changes (Repeater), or try many values in one field (Intruder).",
+        "options": [
+            ("Proxy tab", "turn 'Intercept' on to pause each request so you can read or edit it"),
+            ("Repeater", "send one request over and over with small changes (Ctrl-R sends a request there)"),
+            ("Intruder", "automatically try a list of values in a chosen spot (limited in the free edition)"),
+            ("Target -> Site map", "the tree of everything your browsing has touched on the site"),
+        ],
+        "examples": [
+            ("Start Burp Suite",
+             "burpsuite &",
+             "Opens Burp in the background. Choose a temporary project and the default settings to begin."),
+            ("Point your browser at it",
+             "echo 'Set the browser proxy to 127.0.0.1:8080, then browse http://{target}'",
+             "Burp listens on 127.0.0.1:8080 by default. With the browser using that proxy, every request "
+             "to {target} appears in Burp's Proxy tab for you to read and replay."),
+        ],
+        "safety": "Burp only shows and edits traffic you generate. Test only sites you are allowed to. To see "
+                  "https sites without warnings, install Burp's CA certificate in your test browser only.",
+        "see_also": ["zaproxy", "mitmproxy", "ffuf"],
+    },
+    "zaproxy": {
+        "category": "web_proxy",
+        "aliases": ["zap", "owasp zap", "zaproxy", "zed attack proxy"],
+        "concept": "OWASP ZAP is a free intercepting proxy and web scanner, much like Burp. It can sit "
+                   "between your browser and a site, spider the pages, and run an automated scan for common "
+                   "web weaknesses.",
+        "when": "Use it as a free alternative to Burp, or for its one-click automated scan of a test site.",
+        "options": [
+            ("Automated Scan", "point ZAP at a URL and let it crawl and test automatically"),
+            ("Manual Explore", "browse the site through ZAP so it records every request"),
+            ("-daemon", "run with no window (for scripting), e.g. on a server"),
+            ("-quickurl / -quickout", "from the command line, scan one URL and save a report"),
+        ],
+        "examples": [
+            ("Start ZAP (window)",
+             "zaproxy &",
+             "Opens the ZAP window. Choose 'Automated Scan', paste your test URL, and press Attack."),
+            ("Quick command-line scan to a report",
+             "zaproxy -cmd -quickurl http://{target} -quickout ~/zap-{target}.html",
+             "Crawls and scans {target} without opening a window and writes an HTML report to your home "
+             "folder. Run this only against a site you own or may test."),
+        ],
+        "safety": "The active scan sends real test requests and can change data. Use it only on your own or "
+                  "authorized test sites; use passive/manual mode elsewhere.",
+        "see_also": ["burpsuite", "nikto", "nuclei"],
+    },
+    "commix": {
+        "category": "web_exploitation",
+        "aliases": ["commix", "command injection tool", "command injection exploit"],
+        "concept": "Commix automatically finds and exploits command-injection flaws — where a web form "
+                   "passes your input to the operating system. If it succeeds it can give you a shell on the "
+                   "web server.",
+        "when": "Use it when you suspect a page runs system commands from user input (for example a 'ping' or "
+                "'lookup' box), to confirm the flaw and show its impact.",
+        "options": [
+            ("-u", "the target URL, including the parameter to test, in quotes"),
+            ("--data", "the body to send for a POST form, e.g. --data=\"ip=127.0.0.1\""),
+            ("--cookie", "send a session cookie so you test as a logged-in user"),
+            ("--os-shell", "drop into an interactive shell on the target if injection works"),
+            ("--batch", "accept the default answers instead of asking you each time"),
+        ],
+        "examples": [
+            ("Test a parameter for command injection",
+             "commix -u \"http://{target}/vulnerabilities/exec/?ip=127.0.0.1\" --batch",
+             "Tries a range of command-injection techniques on the 'ip' parameter and reports whether the "
+             "page runs your commands. The path shown is DVWA's command-injection page — point it at your "
+             "own lab."),
+        ],
+        "safety": "This actively exploits a flaw and can run commands on the target. Use only on your own lab "
+                  "(such as DVWA) or a site you have written permission to test.",
+        "see_also": ["sqlmap", "dvwa", "nc"],
+    },
+    "dalfox": {
+        "category": "web_exploitation",
+        "aliases": ["dalfox", "xss scanner", "xss finder"],
+        "concept": "Dalfox is a fast scanner for cross-site scripting (XSS) — flaws where a site reflects "
+                   "your input back as code a browser will run. It tests parameters and reports which ones "
+                   "are injectable.",
+        "when": "Use it to check a URL or a list of URLs for XSS, especially after a crawler (katana, gau) "
+                "has collected links with parameters.",
+        "options": [
+            ("url <target>", "scan a single URL (this word comes before the URL)"),
+            ("file <list>", "scan every URL in a text file"),
+            ("pipe", "read URLs from another command through a pipe"),
+            ("-b", "a callback address to confirm blind XSS that fires later"),
+            ("-o", "save the findings to a file"),
+        ],
+        "examples": [
+            ("Scan one URL with a parameter",
+             "dalfox url \"http://{target}/search?q=test\"",
+             "Tests the 'q' parameter (and any others) for XSS and prints any injectable spots with a proof "
+             "payload."),
+            ("Scan a list of URLs a crawler found",
+             "dalfox file urls.txt -o xss-results.txt",
+             "Reads each URL from urls.txt, tests them, and saves findings to xss-results.txt."),
+        ],
+        "safety": "Dalfox sends test payloads to the target. Scan only sites you own or are authorized to "
+                  "test.",
+        "see_also": ["xsstrike", "katana", "gau"],
+    },
+    "xsstrike": {
+        "category": "web_exploitation",
+        "aliases": ["xsstrike", "xss strike"],
+        "concept": "XSStrike is an XSS detection tool that studies how a site handles your input and builds "
+                   "payloads to match, rather than just trying a fixed list. It is good for understanding why "
+                   "a particular spot is or is not injectable.",
+        "when": "Use it to test a single parameter closely, or to crawl a site and test what it finds.",
+        "options": [
+            ("-u", "the target URL, with the parameter to test"),
+            ("--crawl", "crawl the site and test the links it discovers"),
+            ("--data", "test a POST form by giving its body"),
+            ("-f", "use a specific payload file"),
+        ],
+        "examples": [
+            ("Test one parameter",
+             "xsstrike -u \"http://{target}/search?q=test\"",
+             "Analyses the 'q' parameter and reports whether it is injectable, with a working payload if so."),
+            ("Crawl then test",
+             "xsstrike -u \"http://{target}\" --crawl",
+             "Crawls {target}, then tests the parameters it finds for XSS."),
+        ],
+        "safety": "Sends test payloads — authorized targets only.",
+        "see_also": ["dalfox", "katana"],
+    },
+    "katana": {
+        "category": "web_crawl",
+        "aliases": ["katana", "web crawler", "crawl site", "spider site"],
+        "concept": "Katana is a fast web crawler from ProjectDiscovery. It walks a site and lists every URL "
+                   "and parameter it can reach — the raw material for testing (feed the list to dalfox, ffuf, "
+                   "nuclei, and so on).",
+        "when": "Use it early on a web target to map pages and find parameters worth testing.",
+        "options": [
+            ("-u", "the site to crawl"),
+            ("-d", "how deep to follow links, e.g. -d 3"),
+            ("-jc", "also parse JavaScript files for more endpoints"),
+            ("-kf", "crawl known files like robots.txt and sitemap.xml"),
+            ("-o", "save the found URLs to a file"),
+        ],
+        "examples": [
+            ("Crawl a site",
+             "katana -u http://{target}",
+             "Walks {target} and prints every URL it finds."),
+            ("Deeper crawl, read JavaScript, save the list",
+             "katana -u http://{target} -d 3 -jc -o urls.txt",
+             "Follows links three levels deep, also reads JavaScript for hidden endpoints, and saves "
+             "everything to urls.txt for the next tool."),
+        ],
+        "safety": "Crawling sends many requests. Crawl only sites you own or are authorized to test.",
+        "see_also": ["gau", "waybackurls", "hakrawler", "dalfox"],
+    },
+    "gau": {
+        "category": "web_crawl",
+        "aliases": ["gau", "getallurls", "get all urls"],
+        "concept": "gau ('get all URLs') fetches URLs a domain has had in the past from public archives (the "
+                   "Wayback Machine and others) — without touching the target at all. Old URLs often reveal "
+                   "forgotten pages and parameters.",
+        "when": "Use it at the start of web recon to gather known URLs quietly, before crawling the live "
+                "site.",
+        "options": [
+            ("--subs", "include subdomains of the domain"),
+            ("--threads", "how many workers to use, e.g. --threads 5"),
+            ("--o", "save the URLs to a file"),
+        ],
+        "examples": [
+            ("Collect known URLs for a domain",
+             "gau {target}",
+             "Prints URLs seen for {target} in public archives — no request is sent to the target itself."),
+            ("Include subdomains and save",
+             "gau --subs {target} --o urls.txt",
+             "Gathers archived URLs for {target} and its subdomains and saves them to urls.txt."),
+        ],
+        "safety": "gau reads public archives, so it is quiet and low-risk. Still only act on the results "
+                  "against authorized targets.",
+        "see_also": ["waybackurls", "katana", "subfinder"],
+    },
+    "waybackurls": {
+        "category": "web_crawl",
+        "aliases": ["waybackurls", "wayback urls", "wayback machine urls"],
+        "concept": "waybackurls pulls every URL the Wayback Machine has recorded for a domain. Like gau, it "
+                   "finds old and hidden paths without sending anything to the target.",
+        "when": "Use it alongside gau to build a wide list of historical URLs for a domain.",
+        "options": [
+            ("(domain)", "give the domain as the only argument"),
+            ("--dates", "show the date each URL was archived"),
+        ],
+        "examples": [
+            ("Get archived URLs",
+             "waybackurls {target} > wayback.txt",
+             "Saves every URL the Wayback Machine knows for {target} into wayback.txt — quiet recon that "
+             "never touches the live site."),
+        ],
+        "safety": "Reads public archives only; quiet and low-risk.",
+        "see_also": ["gau", "katana"],
+    },
+    "hakrawler": {
+        "category": "web_crawl",
+        "aliases": ["hakrawler", "hak crawler"],
+        "concept": "hakrawler is a very fast, simple crawler: you pipe it a URL and it prints the links, "
+                   "forms and assets it finds on the live site. Handy for a quick map before deeper tools.",
+        "when": "Use it for a quick look at what a page links to, or to feed URLs into other tools.",
+        "options": [
+            ("-d", "crawl depth, e.g. -d 2"),
+            ("-subs", "include subdomains in the results"),
+            ("-u", "show only unique URLs"),
+        ],
+        "examples": [
+            ("Quick crawl of a site",
+             "echo http://{target} | hakrawler",
+             "Crawls {target} from the URL you pipe in and prints the links and assets it finds."),
+        ],
+        "safety": "Sends requests to the target — authorized sites only.",
+        "see_also": ["katana", "gau"],
+    },
+    "dirsearch": {
+        "category": "web_content",
+        "aliases": ["dirsearch", "directory search", "dir search", "find hidden pages"],
+        "concept": "dirsearch looks for hidden pages and folders on a website by requesting many likely names "
+                   "from a wordlist and keeping the ones that exist. It is a popular, batteries-included "
+                   "alternative to gobuster/feroxbuster.",
+        "when": "Use it to uncover admin panels, backups, and pages not linked anywhere, once you know a site "
+                "is in scope.",
+        "options": [
+            ("-u", "the target URL"),
+            ("-e", "file extensions to try, e.g. -e php,html,txt"),
+            ("-w", "use your own wordlist (it ships with a good default)"),
+            ("-x", "hide these response codes, e.g. -x 403,404"),
+            ("-r", "also search inside folders it finds (recursive)"),
+            ("-o", "save the results to a file"),
+        ],
+        "examples": [
+            ("Search a site for hidden pages",
+             "dirsearch -u http://{target} -e php,html,txt",
+             "Requests many common names ending in .php, .html and .txt on {target} and lists the ones that "
+             "exist, with their response codes."),
+            ("Quieter run, hide 403s, save results",
+             "dirsearch -u http://{target} -x 403,404 -o found.txt",
+             "Hides forbidden/not-found noise and saves the real hits to found.txt."),
+        ],
+        "safety": "This sends many requests and can look like an attack. Use it only on sites you own or are "
+                  "authorized to test.",
+        "see_also": ["gobuster", "feroxbuster", "ffuf"],
+    },
+    "steghide": {
+        "category": "forensics_stego",
+        "aliases": ["steghide", "steganography", "hide data in image", "extract hidden data"],
+        "concept": "Steghide hides a file inside a picture or audio file (and pulls it back out), optionally "
+                   "locked with a passphrase. Common in CTF challenges where a flag is tucked inside an "
+                   "image.",
+        "when": "Use it to check whether a JPEG/BMP/WAV image carries hidden data, or to learn how "
+                "steganography works.",
+        "options": [
+            ("embed", "hide a file inside a carrier (with -cf and -ef)"),
+            ("extract", "pull a hidden file out of a carrier (with -sf)"),
+            ("-cf", "the cover file (the image/audio to hide data in)"),
+            ("-ef", "the secret file to embed"),
+            ("-sf", "the file to extract hidden data from"),
+            ("-p", "the passphrase (leave empty with -p '' if there is none)"),
+        ],
+        "examples": [
+            ("Hide a secret inside a picture",
+             "steghide embed -cf photo.jpg -ef secret.txt",
+             "Embeds secret.txt inside photo.jpg and asks for a passphrase. The picture still looks normal."),
+            ("Extract hidden data from a picture",
+             "steghide extract -sf photo.jpg",
+             "Pulls any hidden file back out of photo.jpg, asking for the passphrase you set. Try -p '' if "
+             "you think there was none."),
+        ],
+        "safety": "Works on your own files; safe. Useful for CTF practice and understanding stego.",
+        "see_also": ["binwalk", "exiftool", "strings"],
+    },
+    "cewl": {
+        "category": "password_wordlists",
+        "aliases": ["cewl", "custom wordlist", "wordlist from website", "spider wordlist"],
+        "concept": "CeWL crawls a website and builds a wordlist from the words it finds there. People often "
+                   "base passwords on their company, product and project words, so a site-specific list can "
+                   "crack passwords a generic list misses.",
+        "when": "Use it before a password-guessing attack to make a target-tailored wordlist.",
+        "options": [
+            ("-d", "crawl depth, e.g. -d 2"),
+            ("-m", "shortest word to keep, e.g. -m 5"),
+            ("-w", "save the wordlist to a file"),
+            ("--with-numbers", "also keep words that contain numbers"),
+        ],
+        "examples": [
+            ("Build a wordlist from a site",
+             "cewl http://{target} -d 2 -m 5 -w site-words.txt",
+             "Crawls {target} two levels deep, keeps words of 5+ letters, and saves them to site-words.txt "
+             "for use with hydra, john or hashcat."),
+        ],
+        "safety": "Crawling sends requests to the site. Build lists only from sites you are authorized to "
+                  "test, and guess passwords only against authorized targets.",
+        "see_also": ["crunch", "hydra", "john"],
+    },
+    "crunch": {
+        "category": "password_wordlists",
+        "aliases": ["crunch", "generate wordlist", "make wordlist", "password list generator"],
+        "concept": "Crunch generates wordlists by rule — every combination of a length and character set, or "
+                   "from a pattern you give. Use it when you know the shape of a password (say, 4 digits) but "
+                   "not the value.",
+        "when": "Use it to build a targeted list (a PIN range, a known prefix) rather than trying truly "
+                "everything, which is usually far too large.",
+        "options": [
+            ("<min> <max>", "the shortest and longest length to generate (the first two numbers)"),
+            ("-o", "save to a file instead of the screen"),
+            ("-t", "a pattern, e.g. -t pass@@@@ where @ is a lowercase letter"),
+            ("-d", "limit repeated characters to keep the list sensible"),
+        ],
+        "examples": [
+            ("Generate all 4-digit PINs",
+             "crunch 4 4 0123456789 -o pins.txt",
+             "Writes every 4-digit number (0000–9999) to pins.txt — a small, useful list for a known "
+             "PIN-style secret."),
+            ("Generate from a known pattern",
+             "crunch 8 8 -t pass@@@@ -o guesses.txt",
+             "Builds every 8-character word starting with 'pass' followed by four lowercase letters."),
+        ],
+        "safety": "Making a list is harmless. Huge length/charset combinations create enormous files — keep "
+                  "lengths small. Use the list only against authorized targets.",
+        "see_also": ["cewl", "hashcat", "hydra"],
+    },
+    "wifite": {
+        "category": "wireless",
+        "aliases": ["wifite", "wifi attack", "wireless attack", "crack wifi"],
+        "concept": "Wifite automates attacking nearby Wi-Fi networks: it puts your adapter into monitor mode, "
+                   "lists networks, and runs the right capture/attack for each. It wraps the aircrack-ng "
+                   "tools behind one menu.",
+        "when": "Use it to practise Wi-Fi security on your OWN network, with a wireless adapter that supports "
+                "monitor mode (most built-in laptop cards do not).",
+        "options": [
+            ("(no options)", "run it and pick targets from the list it shows"),
+            ("--wpa", "focus on WPA/WPA2 networks"),
+            ("--dict", "a wordlist to use when cracking a captured handshake"),
+            ("--kill", "stop services that interfere with monitor mode"),
+        ],
+        "examples": [
+            ("Start Wifite",
+             "sudo wifite",
+             "Puts your wireless adapter into monitor mode and lists nearby networks; press Ctrl-C when the "
+             "network you own appears, then choose it. Needs a monitor-mode-capable adapter."),
+        ],
+        "safety": "Attacking Wi-Fi you do not own is illegal in most places. Use Wifite only on your own "
+                  "network, or one you have written permission to test. It needs a compatible adapter and "
+                  "usually a virtual machine with USB Wi-Fi passthrough.",
+        "see_also": ["aircrack-ng", "airmon-ng", "airodump-ng"],
+    },
+    "aircrack-ng": {
+        "category": "wireless",
+        "aliases": ["aircrack", "aircrack-ng", "wifi password crack", "wpa handshake"],
+        "concept": "Aircrack-ng is the classic Wi-Fi security suite. The flow is: put the adapter in monitor "
+                   "mode (airmon-ng), capture traffic and a WPA handshake (airodump-ng), then crack the "
+                   "handshake against a wordlist (aircrack-ng).",
+        "when": "Use it to learn how WPA/WPA2 security works and is tested, on your own network.",
+        "options": [
+            ("airmon-ng start wlan0", "put interface wlan0 into monitor mode (becomes wlan0mon)"),
+            ("airodump-ng wlan0mon", "list networks and clients; note the target's channel and BSSID"),
+            ("-w", "when cracking: the wordlist to try"),
+            ("-b", "when cracking: the target network's BSSID (its MAC address)"),
+        ],
+        "examples": [
+            ("Step 1 — monitor mode",
+             "sudo airmon-ng start wlan0",
+             "Turns your wireless card into a listening device called wlan0mon."),
+            ("Step 2 — capture a handshake",
+             "sudo airodump-ng --bssid AA:BB:CC:DD:EE:FF -c 6 -w capture wlan0mon",
+             "Listens to your network (its BSSID on channel 6) and saves traffic to capture-01.cap, waiting "
+             "for a device to connect (the handshake)."),
+            ("Step 3 — crack the handshake",
+             "aircrack-ng -w /usr/share/wordlists/rockyou.txt -b AA:BB:CC:DD:EE:FF capture-01.cap",
+             "Tries each password in the wordlist against the captured handshake and shows the key if it is "
+             "in the list."),
+        ],
+        "safety": "Only ever against your own Wi-Fi or a network you have written permission to test. Needs a "
+                  "monitor-mode-capable adapter.",
+        "see_also": ["wifite", "crunch", "hashcat"],
+    },
+    "crtsh": {
+        "category": "subdomain_enum",
+        "aliases": ["crtsh", "crt.sh", "certificate subdomains", "find subdomains free",
+                    "certificate transparency"],
+        "concept": "crtsh is a Spectranox command that finds a domain's host names (subdomains) by reading "
+                   "public certificate records at crt.sh. Every https certificate a site gets is logged in "
+                   "the open, so this lists names quietly without ever touching the target.",
+        "when": "Use it at the very start of recon to gather subdomains for free — no scanning, no requests "
+                "to the target, just public records.",
+        "options": [
+            ("(domain)", "the domain to look up, e.g. crtsh skillsuprise.com"),
+            ("-o FILE", "also save the names to a file"),
+            ("--json", "print the names as a JSON list (for other tools)"),
+            ("--expired", "also include names from expired certificates (more, but noisier)"),
+            ("--timeout N", "seconds to wait for an answer (default 30)"),
+        ],
+        "examples": [
+            ("Find a domain's subdomains from certificate records",
+             "crtsh {target}",
+             "Lists the host names seen in public certificates for {target} — a quiet first list of where "
+             "to look, gathered without touching the site."),
+            ("Save them and feed the next tool",
+             "crtsh {target} -o subs.txt",
+             "Saves the names to subs.txt; pass that to httpx-toolkit or dnsx to see which are live."),
+        ],
+        "safety": "Reads public records only, so it is quiet and safe. Act on the results only against "
+                  "targets you are authorized to test.",
+        "see_also": ["subfinder", "amass", "assetfinder", "dnsx"],
+    },
+    "dorks": {
+        "category": "osint",
+        "aliases": ["dorks", "google dorks", "google dorking", "search dorks", "dorking"],
+        "concept": "dorks is a Spectranox command that prints ready-made search-engine queries ('Google "
+                   "dorks') that reveal what a domain has exposed by mistake — login pages, left-over "
+                   "documents, backups, config files. You run the searches; nothing touches the target.",
+        "when": "Use it early to see what is already public about a target through ordinary search engines, "
+                "before any active testing.",
+        "options": [
+            ("(domain)", "the domain, e.g. dorks skillsuprise.com"),
+            ("--category NAME", "only one group of queries (see --list-categories)"),
+            ("--list-categories", "show the group names and stop"),
+            ("--github", "only the GitHub code-search queries (leaked code and secrets)"),
+            ("--urls", "print full clickable search addresses, not just the query text"),
+            ("--open N", "open the first N queries in the browser (10 at most)"),
+            ("-o FILE", "also save what is printed to a file"),
+        ],
+        "examples": [
+            ("See what a domain exposes to search engines",
+             "dorks {target}",
+             "Prints grouped search queries for {target} — logins, exposed files, backups and more — ready "
+             "to paste into a search engine."),
+            ("Only the exposed-documents group, as clickable links",
+             "dorks {target} --category files --urls",
+             "Shows just the 'documents left in public' queries as full addresses you can click."),
+        ],
+        "safety": "Only prints and opens searches — it never touches the target. Use the findings "
+                  "responsibly and only against authorized targets.",
+        "see_also": ["theharvester", "crtsh", "whatweb"],
+    },
+    "wappalyzer": {
+        "category": "web_recon",
+        "aliases": ["wappalyzer", "what is this site built with", "site technology", "tech stack",
+                    "technology fingerprint"],
+        "concept": "wappalyzer is a Spectranox command that tells you what a website is built with: its web "
+                   "server, framework, CMS, JavaScript libraries and CDN. Knowing the stack points you at "
+                   "the weaknesses worth checking.",
+        "when": "Use it right after finding a live site, to learn the technology before choosing deeper "
+                "tests (for example, WordPress -> try wpscan).",
+        "options": [
+            ("(url)", "one or more website addresses, e.g. wappalyzer https://skillsuprise.com"),
+            ("-l FILE", "read many addresses from a file, one per line"),
+            ("--json", "print the full result as JSON lines"),
+            ("--timeout N", "seconds to wait for each site (default 15)"),
+        ],
+        "examples": [
+            ("See a site's technology",
+             "wappalyzer https://{target}",
+             "Fetches {target} and lists the technologies it detects — server, framework, CMS, libraries."),
+            ("Check many sites from a list",
+             "crtsh {target} | wappalyzer",
+             "Finds subdomains with crtsh and pipes them straight into wappalyzer to fingerprint each one."),
+        ],
+        "safety": "Sends a normal request to each site to read its pages. Fingerprint only sites you own or "
+                  "are authorized to test.",
+        "see_also": ["whatweb", "wpscan", "httpx"],
+    },
+    "naabu": {
+        "category": "network_discovery",
+        "aliases": ["naabu", "fast port scan", "quick port scan"],
+        "concept": "Naabu is a very fast port scanner from ProjectDiscovery. It quickly finds which ports are "
+                   "open, then you hand those to Nmap for the detailed version work. Think 'find open ports "
+                   "fast, then look closely with Nmap'.",
+        "when": "Use it to sweep ports quickly across one or many hosts before the slower, deeper Nmap pass.",
+        "options": [
+            ("-host", "the target to scan"),
+            ("-p -", "scan all 65535 ports (default is the top 100)"),
+            ("-top-ports", "scan the N most common ports, e.g. -top-ports 1000"),
+            ("-silent", "print only the results, no banner"),
+            ("-o", "save the open ports to a file"),
+        ],
+        "examples": [
+            ("Fast scan of the common ports",
+             "naabu -silent -host {target}",
+             "Quickly lists the open ports among the top 100 on {target}."),
+            ("All ports, then pass them to Nmap",
+             "naabu -host {target} -p - -silent | tee ports.txt",
+             "Scans every port and saves the open ones; feed ports.txt to 'nmap -sV' for version detail."),
+        ],
+        "safety": "Port scanning can look hostile. Scan only hosts you own or are authorized to test.",
+        "see_also": ["nmap", "masscan", "dnsx"],
+    },
+    "dnsx": {
+        "category": "dns",
+        "aliases": ["dnsx", "resolve subdomains", "dns toolkit", "check live subdomains"],
+        "concept": "dnsx is a fast DNS tool from ProjectDiscovery. Its main job for a student: take a big "
+                   "list of possible subdomains and quickly keep only the ones that really exist and "
+                   "resolve to an address.",
+        "when": "Use it after a subdomain finder (crtsh, subfinder, assetfinder) to trim a long list down to "
+                "the names that are actually live.",
+        "options": [
+            ("-l", "the file of names to check"),
+            ("-resp", "also show the IP address each name resolves to"),
+            ("-a", "look up A records (addresses) specifically"),
+            ("-silent", "print only the results"),
+        ],
+        "examples": [
+            ("Keep only the subdomains that resolve",
+             "dnsx -silent -l subs.txt -resp",
+             "Reads names from subs.txt and prints just the ones that exist, each with its IP address."),
+            ("Chain it straight after crtsh",
+             "crtsh {target} | dnsx -silent -resp",
+             "Finds subdomains of {target} and immediately keeps the live ones with their addresses."),
+        ],
+        "safety": "DNS lookups are light and normal, but only act on the results against authorized targets.",
+        "see_also": ["crtsh", "subfinder", "assetfinder", "naabu"],
+    },
+    "assetfinder": {
+        "category": "subdomain_enum",
+        "aliases": ["assetfinder", "find subdomains", "asset finder"],
+        "concept": "assetfinder quickly gathers subdomains of a domain from many public sources. It is a "
+                   "simple, fast way to widen your list of a target's host names.",
+        "when": "Use it alongside crtsh and subfinder to collect as many subdomains as possible before "
+                "checking which are live.",
+        "options": [
+            ("--subs-only", "print only subdomains (the usual choice)"),
+            ("(domain)", "the domain to search"),
+        ],
+        "examples": [
+            ("Collect subdomains",
+             "assetfinder --subs-only {target}",
+             "Prints subdomains of {target} found across public sources; combine with crtsh/subfinder and "
+             "pipe into dnsx to find the live ones."),
+        ],
+        "safety": "Uses public sources; quiet. Authorized targets only for anything you do next.",
+        "see_also": ["subfinder", "crtsh", "findomain", "dnsx"],
+    },
+    "findomain": {
+        "category": "subdomain_enum",
+        "aliases": ["findomain", "find domain", "subdomain finder"],
+        "concept": "Findomain is a fast subdomain finder that pulls names from certificate logs and other "
+                   "public feeds. Same goal as crtsh and assetfinder — more sources mean a fuller list.",
+        "when": "Use it as one of several subdomain finders; the more you run, the more complete your map.",
+        "options": [
+            ("-t", "the target domain"),
+            ("-u", "save the results to a file"),
+            ("-r", "also resolve the names to see which are live"),
+        ],
+        "examples": [
+            ("Find subdomains",
+             "findomain -t {target}",
+             "Lists subdomains of {target} from public sources."),
+            ("Find and save them",
+             "findomain -t {target} -u subs.txt",
+             "Saves the subdomains to subs.txt for the next tool."),
+        ],
+        "safety": "Public sources; quiet. Authorized targets only for follow-up.",
+        "see_also": ["crtsh", "assetfinder", "subfinder"],
+    },
+    "fierce": {
+        "category": "dns",
+        "aliases": ["fierce", "dns recon", "dns scan"],
+        "concept": "Fierce is a DNS reconnaissance tool: it looks up a domain, tries to list its name "
+                   "servers, attempts a zone transfer, and guesses common subdomains. A friendly all-in-one "
+                   "first look at a domain's DNS.",
+        "when": "Use it early to understand a domain's DNS layout and catch an easy win like an open zone "
+                "transfer.",
+        "options": [
+            ("--domain", "the domain to investigate"),
+            ("--subdomains", "a list of names to try guessing"),
+            ("--dns-servers", "use specific DNS servers for the lookups"),
+        ],
+        "examples": [
+            ("Recon a domain's DNS",
+             "fierce --domain {target}",
+             "Finds {target}'s name servers, tries a zone transfer, and guesses common subdomains, printing "
+             "what it discovers."),
+        ],
+        "safety": "DNS queries are normal traffic; still, investigate only domains you are authorized to "
+                  "test.",
+        "see_also": ["dnsrecon", "dnsenum", "dig"],
+    },
+    "gowitness": {
+        "category": "web_recon",
+        "aliases": ["gowitness", "screenshot websites", "web screenshots", "screenshot subdomains"],
+        "concept": "gowitness takes screenshots of web pages automatically. Given a big list of subdomains "
+                   "or URLs, it visits each and saves a picture, so you can eyeball dozens of sites at once "
+                   "and spot the interesting ones (login panels, dashboards, error pages).",
+        "when": "Use it after finding many hosts, to triage them visually instead of opening each by hand.",
+        "options": [
+            ("scan single --url", "screenshot one URL"),
+            ("scan file -f", "screenshot every URL listed in a file"),
+            ("report server", "open a local web page to browse the screenshots"),
+        ],
+        "examples": [
+            ("Screenshot one site",
+             "gowitness scan single --url http://{target}",
+             "Visits {target} and saves a screenshot to the screenshots folder."),
+            ("Screenshot a whole list of hosts",
+             "gowitness scan file -f live-hosts.txt",
+             "Opens each URL in live-hosts.txt and saves a picture of each — browse them to find the ones "
+             "worth a closer look."),
+        ],
+        "safety": "Loads each page like a browser would. Screenshot only sites you are authorized to test.",
+        "see_also": ["httpx", "katana", "dnsx"],
+    },
+    "gitleaks": {
+        "category": "secret_scanning",
+        "aliases": ["gitleaks", "find secrets in code", "scan git for secrets", "leaked keys"],
+        "concept": "Gitleaks searches source code (and its git history) for secrets left in by mistake — "
+                   "passwords, API keys, tokens. Developers commit these more often than you would think, "
+                   "and the history keeps them even after they are 'deleted'.",
+        "when": "Use it on a code repository you are allowed to review, to find hard-coded credentials.",
+        "options": [
+            ("detect --source", "scan a folder/repository, history included"),
+            ("-r", "write a report file of what it finds"),
+            ("--no-git", "scan the files as they are, ignoring git history"),
+        ],
+        "examples": [
+            ("Scan a repository for secrets",
+             "gitleaks detect --source /path/to/repo",
+             "Walks the repository and its git history and reports any secrets it recognises, with the file "
+             "and line."),
+        ],
+        "safety": "Scan only code you own or are authorized to review. Treat anything it finds as sensitive.",
+        "see_also": ["trufflehog", "strings"],
+    },
+    "trufflehog": {
+        "category": "secret_scanning",
+        "aliases": ["trufflehog", "truffle hog", "verify leaked secrets"],
+        "concept": "TruffleHog hunts for secrets in code, files and many other sources, and — unlike most — "
+                   "it can verify a found key by safely checking whether it still works, so you see which "
+                   "leaks are real and live.",
+        "when": "Use it to scan a folder, repository or file set for secrets and learn which are still "
+                "valid.",
+        "options": [
+            ("filesystem <path>", "scan files and folders at a path"),
+            ("git <url-or-path>", "scan a git repository, history included"),
+            ("--only-verified", "show only secrets confirmed to still work"),
+        ],
+        "examples": [
+            ("Scan a folder for secrets",
+             "trufflehog filesystem /path/to/project",
+             "Searches the files under that path and reports secrets, marking which were verified as still "
+             "active."),
+            ("Scan a git repository",
+             "trufflehog git https://github.com/example/repo",
+             "Scans the repository and its whole history for secrets."),
+        ],
+        "safety": "Scan only code you own or may review. Verification contacts the service the key is for — "
+                  "expected here, but be aware it reaches out.",
+        "see_also": ["gitleaks", "strings"],
+    },
+    "jwt_tool": {
+        "category": "web_exploitation",
+        "aliases": ["jwt", "jwt_tool", "jwt tool", "json web token", "token tampering"],
+        "concept": "jwt_tool reads and tampers with JSON Web Tokens (JWTs) — the signed login tokens modern "
+                   "web apps hand out. It shows what a token contains and tests classic weaknesses, like a "
+                   "server that accepts a token with its signature removed.",
+        "when": "Use it when an app uses a JWT (you will see a long three-part string separated by dots), to "
+                "inspect it and test whether it is validated properly.",
+        "options": [
+            ("(token)", "the token to read"),
+            ("-T", "tamper mode: change the contents and re-build the token"),
+            ("-X", "run a known-attack mode, e.g. the 'none' algorithm trick"),
+        ],
+        "examples": [
+            ("Read what a token contains",
+             "jwt_tool eyJhbGciOi...your.token.here",
+             "Decodes the token and prints its header and contents in readable form (swap in the token you "
+             "copied from the app)."),
+        ],
+        "safety": "Reading a token is harmless. Test tampering only against an app you own or are authorized "
+                  "to test; use your own session token.",
+        "see_also": ["burpsuite", "juice-shop"],
+    },
+    "arjun": {
+        "category": "web_content",
+        "aliases": ["arjun", "find parameters", "hidden parameters", "parameter discovery"],
+        "concept": "Arjun finds hidden HTTP parameters — inputs a page accepts but does not advertise. "
+                   "Undocumented parameters often skip the usual checks, so they are prime spots to test "
+                   "for flaws.",
+        "when": "Use it on a page or API endpoint to discover extra parameters before testing them.",
+        "options": [
+            ("-u", "the target URL"),
+            ("-m", "the method to test, e.g. -m GET or -m POST"),
+            ("-oT / -oJ", "save results as text or JSON"),
+        ],
+        "examples": [
+            ("Discover hidden parameters on a page",
+             "arjun -u http://{target}/search",
+             "Tries a large list of parameter names against the page and reports the ones it actually "
+             "accepts — test those with sqlmap, dalfox, and the like."),
+        ],
+        "safety": "Sends many requests. Use only on sites you own or are authorized to test.",
+        "see_also": ["paramspider", "ffuf", "dalfox"],
+    },
+    "paramspider": {
+        "category": "web_content",
+        "aliases": ["paramspider", "param spider", "parameters from archives"],
+        "concept": "ParamSpider collects URLs that contain parameters for a domain from public web archives "
+                   "— a quiet way to find lots of parameters to test without crawling the live site.",
+        "when": "Use it early to build a list of parameterised URLs, then feed them to a scanner like dalfox "
+                "or sqlmap.",
+        "options": [
+            ("-d", "the target domain"),
+            ("-s", "stream/show the results"),
+        ],
+        "examples": [
+            ("Gather parameterised URLs from archives",
+             "paramspider -d {target}",
+             "Pulls URLs with parameters for {target} from public archives and saves them — feed the list "
+             "to dalfox (XSS) or sqlmap (SQL injection)."),
+        ],
+        "safety": "Reads public archives; quiet. Test the results only against authorized targets.",
+        "see_also": ["arjun", "gau", "waybackurls", "dalfox"],
+    },
+    "foremost": {
+        "category": "forensics_stego",
+        "aliases": ["foremost", "file carving", "recover files", "carve files"],
+        "concept": "Foremost recovers files from a disk image or any raw data by recognising each file "
+                   "type's tell-tale header and footer — 'carving' them out even when the file system is "
+                   "gone. Common in forensics and CTF challenges.",
+        "when": "Use it to pull images, documents and archives out of a disk image, memory dump, or a file "
+                "hiding other files.",
+        "options": [
+            ("-i", "the input file/image to carve"),
+            ("-o", "the output folder for recovered files (must be empty)"),
+            ("-t", "only carve certain types, e.g. -t jpg,pdf,zip"),
+        ],
+        "examples": [
+            ("Carve files out of a disk image",
+             "foremost -i evidence.dd -o recovered",
+             "Scans evidence.dd and drops every file it recognises into the 'recovered' folder, sorted by "
+             "type, with a report of what it found."),
+        ],
+        "safety": "Works on files you provide; safe. Great for practising forensics and CTF challenges.",
+        "see_also": ["binwalk", "strings", "exiftool"],
+    },
+    "yara": {
+        "category": "forensics_stego",
+        "aliases": ["yara", "pattern matching", "malware rules", "scan files for patterns"],
+        "concept": "YARA matches files against rules you write — patterns of text or bytes that describe, "
+                   "say, a family of malware or a specific marker. It is the standard way analysts label and "
+                   "hunt for known-bad files.",
+        "when": "Use it to scan files or folders for known patterns, or to learn how detection rules work.",
+        "options": [
+            ("(rulefile) (target)", "the rules file, then the file or folder to scan"),
+            ("-r", "scan a folder and everything under it"),
+            ("-s", "show the exact strings that matched"),
+        ],
+        "examples": [
+            ("Scan a file with a rule set",
+             "yara rules.yar suspicious_file.bin",
+             "Checks suspicious_file.bin against the patterns in rules.yar and prints which rules matched."),
+            ("Scan a whole folder",
+             "yara -r rules.yar /path/to/samples",
+             "Applies the rules to every file under the folder and lists the matches."),
+        ],
+        "safety": "Reads files you point it at; safe. Handle any real malware samples only in an isolated "
+                  "lab.",
+        "see_also": ["strings", "binwalk"],
+    },
+    "radare2": {
+        "category": "reverse_engineering",
+        "aliases": ["radare2", "r2", "reverse engineering", "disassemble", "reverse a binary"],
+        "concept": "radare2 (run as r2) is a free reverse-engineering toolkit: it opens a compiled program "
+                   "and lets you disassemble it, read its functions, and step through it to understand what "
+                   "it does. Powerful, with its own short commands.",
+        "when": "Use it to analyse a binary in a CTF or malware exercise — to find a password check, a "
+                "hidden function, or how a flag is built.",
+        "options": [
+            ("aaa", "analyse the whole program (run this first, inside r2)"),
+            ("afl", "list the functions it found"),
+            ("pdf @ main", "print the disassembly of the main function"),
+            ("-d", "open the program under a debugger to run it step by step"),
+        ],
+        "examples": [
+            ("Open a program for analysis",
+             "r2 ./challenge",
+             "Opens ./challenge at the r2 prompt. Type 'aaa' to analyse, 'afl' to list functions, then "
+             "'pdf @ main' to read the main function. Quit with 'q'."),
+        ],
+        "safety": "Analysing a binary is safe as long as you only read it. Run unknown programs ('-d') only "
+                  "inside an isolated lab.",
+        "see_also": ["gdb", "strings", "binwalk"],
+    },
+    "gdb": {
+        "category": "reverse_engineering",
+        "aliases": ["gdb", "gnu debugger", "debug a program", "debugger"],
+        "concept": "GDB is the GNU debugger: it runs a program under your control so you can pause it, look "
+                   "at memory and variables, and step one line at a time. Essential for understanding and "
+                   "exploiting native programs.",
+        "when": "Use it to see exactly what a program does as it runs — in CTF binary challenges and when "
+                "learning how memory bugs work.",
+        "options": [
+            ("break <where>", "pause at a function or line, e.g. break main"),
+            ("run", "start the program"),
+            ("next / step", "run the next line (step goes into function calls)"),
+            ("info registers", "show the CPU registers"),
+            ("x/<n> <addr>", "examine memory at an address"),
+        ],
+        "examples": [
+            ("Debug a program",
+             "gdb ./challenge",
+             "Opens ./challenge in GDB. Type 'break main', then 'run', then 'next' to step through it; "
+             "'info registers' shows the CPU state. Many people add the GEF or pwndbg add-on for a clearer "
+             "view."),
+        ],
+        "safety": "Debugging your own or a challenge binary is safe. Run unknown programs only in an "
+                  "isolated lab.",
+        "see_also": ["radare2", "strings"],
+    },
+    "mitmproxy": {
+        "category": "web_proxy",
+        "aliases": ["mitmproxy", "mitm proxy", "intercept https", "proxy traffic"],
+        "concept": "mitmproxy is a console tool that sits between a client and a server and shows every "
+                   "request and response flowing through — including https, once its certificate is trusted. "
+                   "Great for inspecting app and API traffic, not just browsers.",
+        "when": "Use it to watch and tamper with traffic from a phone app, a script, or a browser, "
+                "especially when you want a scriptable, terminal-based proxy.",
+        "options": [
+            ("mitmproxy", "the interactive console view"),
+            ("mitmweb", "the same proxy with a web interface"),
+            ("mitmdump", "no interface — just log or script the traffic"),
+            ("-p", "listen on a chosen port (default 8080)"),
+        ],
+        "examples": [
+            ("Start the proxy and watch traffic",
+             "mitmproxy",
+             "Starts listening on 127.0.0.1:8080. Point your browser or app at that proxy and every request "
+             "appears in the list; press Enter on one to inspect it. Quit with q."),
+        ],
+        "safety": "Only shows traffic you route through it. To read https you install its certificate — do "
+                  "that only on your own test device, and proxy only traffic you are allowed to.",
+        "see_also": ["burpsuite", "zaproxy"],
+    },
+    "spiderfoot": {
+        "category": "osint",
+        "aliases": ["spiderfoot", "spider foot", "osint automation", "automated osint"],
+        "concept": "SpiderFoot automates open-source intelligence (OSINT): give it a domain, name, email or "
+                   "address and it queries dozens of public sources and maps what it finds — subdomains, "
+                   "emails, leaks, related hosts — in one place.",
+        "when": "Use it to gather a broad public picture of a target from many sources at once, through a "
+                "simple web interface.",
+        "options": [
+            ("-l 127.0.0.1:5001", "start the web interface on that address"),
+            ("(then use the browser)", "open the address and start a scan from there"),
+        ],
+        "examples": [
+            ("Start SpiderFoot",
+             "spiderfoot -l 127.0.0.1:5001",
+             "Starts SpiderFoot's web interface. Open http://127.0.0.1:5001 in your browser, enter a target "
+             "and choose which sources to use, then start the scan and read the results there."),
+        ],
+        "safety": "Mostly passive (public sources), but some modules can touch the target — read each "
+                  "module's note. Research only targets you are authorized to.",
+        "see_also": ["theharvester", "dorks", "crtsh"],
+    },
 }
 
 # ----------------------------------------------------------------------------------------
@@ -1286,9 +2194,33 @@ LABS: dict[str, dict[str, Any]] = {
                   "then open http://localhost/dvwa.  On Windows the easy path is Docker Desktop (the "
                   "command above) or XAMPP with the DVWA files in htdocs.",
         "stop": "docker rm -f dvwa",
+        "walkthrough": {
+            "intro": "Your first exercise: SQL injection on the Low level. It shows how a simple lookup box "
+                     "can be tricked into handing back the whole table. Do this only on your own DVWA.",
+            "steps": [
+                ("Set the difficulty to Low",
+                 "In the left menu click 'DVWA Security', choose Low, click Submit.",
+                 "The app now runs its most insecure code — the easiest place to see the flaw clearly."),
+                ("Open the SQL Injection page",
+                 "In the left menu click 'SQL Injection'.",
+                 "You get a box that asks for a User ID."),
+                ("Try a normal value first",
+                 "Type  1  and click Submit.",
+                 "It shows the first name and surname for user 1 — ordinary, expected behaviour."),
+                ("Now inject",
+                 "Type  1' OR '1'='1  and click Submit.",
+                 "Instead of one user it lists every user: your quote ended the text the code expected and "
+                 "OR '1'='1' is always true, so the hidden query matched every row."),
+                ("Pull out the logins",
+                 "Type  1' UNION SELECT user, password FROM users-- -  and click Submit.",
+                 "Now it lists each account name and its password hash. A hash is a scrambled password — turn "
+                 "to the john or hashcat lesson to try to crack it. On higher levels this exact input is "
+                 "blocked, which is the point: compare Low vs High to see the fix."),
+            ],
+        },
         "safety": "DVWA is deliberately insecure. Run it only on your own machine and never put it on the "
                   "internet. The 127.0.0.1 binding above means only your computer can reach it.",
-        "see_also": ["juice-shop", "mutillidae", "mysql"],
+        "see_also": ["juice-shop", "mutillidae", "mysql", "sqlmap", "john", "hashcat"],
     },
     "juice-shop": {
         "aliases": ["juice shop", "juice-shop", "owasp juice shop", "juiceshop"],
@@ -1314,9 +2246,32 @@ LABS: dict[str, dict[str, Any]] = {
                   "npm start , then open http://localhost:3000 . Docker is far simpler and is the same on "
                   "every system.",
         "stop": "docker rm -f juice-shop",
+        "walkthrough": {
+            "intro": "Your first challenge: log in as the administrator without knowing the password, then "
+                     "find the hidden scoreboard that tracks every challenge you solve.",
+            "steps": [
+                ("Open the login page",
+                 "Click the 'Account' menu (top right), then 'Login'.",
+                 "You see an email box and a password box."),
+                ("Bypass the login with SQL injection",
+                 "In the Email box type  ' OR 1=1--  (with a space after the two dashes), put anything in "
+                 "the password box, and click 'Log in'.",
+                 "You are logged in as the first account in the database — the admin. The email box was fed "
+                 "straight into a database query, and your input made it always true."),
+                ("Find the scoreboard",
+                 "In the address bar go to  http://localhost:3000/#/score-board",
+                 "The 'Login Admin' challenge is now green. Finding this page is itself one of the first "
+                 "challenges — the scoreboard lists every task, easiest first."),
+                ("See your login token",
+                 "Press F12 to open the browser tools, open the 'Application' (or 'Storage') tab, and look "
+                 "at Cookies / Local Storage for a 'token' value.",
+                 "That long string is your session token. Later challenges are about reading and tampering "
+                 "with it."),
+            ],
+        },
         "safety": "Juice Shop is deliberately vulnerable. Keep it local (the 127.0.0.1 binding) and never "
                   "expose it to the internet.",
-        "see_also": ["dvwa", "mutillidae", "webgoat"],
+        "see_also": ["dvwa", "mutillidae", "webgoat", "sqlmap"],
     },
     "mutillidae": {
         "aliases": ["mutillidae", "owasp mutillidae", "nowasp"],
@@ -1343,8 +2298,32 @@ LABS: dict[str, dict[str, Any]] = {
                   "and admin consoles. The single citizenstig/nowasp image above is the quickest for a "
                   "first lab.",
         "stop": "docker rm -f mutillidae",
+        "walkthrough": {
+            "intro": "Your first exercise: log in as any user without a password, using SQL injection, with "
+                     "Mutillidae's own hints turned on so you can check your thinking.",
+            "steps": [
+                ("Turn the defences off and hints on",
+                 "At the top, click 'Toggle Security' until it reads 'Security Level: 0 (Hosed)', and click "
+                 "'Toggle Hints' until hints are on.",
+                 "Level 0 runs the insecure code; hints add a help panel that explains each page."),
+                ("Open the login page",
+                 "From the menu choose  OWASP 2017 -> A1 - Injection (SQL) -> SQLi - Extract Data -> "
+                 "User Info (SQL), or simply click 'Login' at the top.",
+                 "You get a Name and Password box that both feed a database query."),
+                ("Bypass the login",
+                 "In the Name box type  ' OR 1=1-- -  (note the trailing space), leave or fill the password, "
+                 "and submit.",
+                 "You are logged in as the first user. The hint panel shows the query your input broke, so "
+                 "you can see exactly why it worked."),
+                ("Read more from the database",
+                 "On the User Info page, in the Name box type  ' UNION SELECT username,password,mysignature "
+                 "FROM accounts-- -  and submit.",
+                 "The page lists account names and passwords. Compare this with Security Level 5 on the same "
+                 "page to see the input being rejected — the same lesson DVWA teaches with its dial."),
+            ],
+        },
         "safety": "Deliberately vulnerable — keep it local and off the internet.",
-        "see_also": ["dvwa", "juice-shop"],
+        "see_also": ["dvwa", "juice-shop", "sqlmap"],
     },
     "webgoat": {
         "aliases": ["webgoat", "web goat", "owasp webgoat"],
@@ -1368,8 +2347,28 @@ LABS: dict[str, dict[str, Any]] = {
         "native": "Without Docker, download the WebGoat release .jar from the project's GitHub releases and "
                   "run it with Java 17+: java -jar webgoat-*.jar , then open http://localhost:8080/WebGoat .",
         "stop": "docker rm -f webgoat",
+        "walkthrough": {
+            "intro": "WebGoat teaches itself, one lesson at a time. Your first exercise: register, then do "
+                     "the SQL injection lesson, which walks you through the flaw with boxes to fill in.",
+            "steps": [
+                ("Register a local account",
+                 "Open  http://localhost:8080/WebGoat , click 'Register new user', and make any username and "
+                 "password (it stays on your own machine).",
+                 "You land on the lesson menu down the left side."),
+                ("Open the SQL injection lesson",
+                 "In the left menu open  (A1) Injection -> SQL Injection (intro)  and read the first pages, "
+                 "clicking the arrows to move on.",
+                 "Each page explains one idea, then gives you a box to try it — the app tells you straight "
+                 "away whether you solved it."),
+                ("Solve the classic step",
+                 "On the lesson page that asks you to change a query so it returns every row, enter  "
+                 "or  1 = 1 --  where it asks (the page shows the exact box and column).",
+                 "WebGoat marks the step complete and explains why the input worked — the 'why' is the whole "
+                 "point of WebGoat, unlike the free-for-all of DVWA."),
+            ],
+        },
         "safety": "A learning app — keep it local and off the internet.",
-        "see_also": ["juice-shop", "dvwa"],
+        "see_also": ["juice-shop", "dvwa", "mutillidae"],
     },
     "mysql": {
         "aliases": ["mysql", "mariadb", "set up sql", "setup sql", "sql database", "open mysql",
@@ -1503,6 +2502,18 @@ def render_lab(lab: str, os_hint: str = "") -> str:
     if entry.get("access"):
         lines.append("Open it: " + entry["access"])
         lines.append("")
+    walk = entry.get("walkthrough")
+    if walk:
+        lines.append("Using it — your first exercise, step by step:")
+        if walk.get("intro"):
+            lines.append("  " + walk["intro"])
+        lines.append("")
+        for i, (title_s, do_s, see_s) in enumerate(walk.get("steps", []), 1):
+            tag = "  (start here)" if i == 1 else ""
+            lines.append("  " + str(i) + ") " + title_s + tag)
+            lines.append("     Do: " + do_s)
+            lines.append("     You see: " + see_s)
+            lines.append("")
     if entry.get("native"):
         lines.append("Other ways (without Docker):")
         lines.append("  " + entry["native"].replace("\n", "\n  "))
@@ -1518,7 +2529,12 @@ def render_lab(lab: str, os_hint: str = "") -> str:
         lines.append("Safety: " + entry["safety"])
     see = entry.get("see_also") or []
     if see:
-        lines.append("Related labs you can also set up: " + ", ".join(see))
+        related_labs = [s for s in see if s in LABS]
+        related_tools = [s for s in see if s not in LABS]
+        if related_labs:
+            lines.append("Related labs you can also set up: " + ", ".join(related_labs))
+        if related_tools:
+            lines.append("Tool lessons that help here (ask 'explain <name>'): " + ", ".join(related_tools))
     if os_hint:
         lines.append("")
         lines.append("(You mentioned " + os_hint + ": the Docker steps are identical there; the non-Docker "
