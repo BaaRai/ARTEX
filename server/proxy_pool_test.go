@@ -200,13 +200,26 @@ func TestProxyPoolEditRefusesARunnerRejectedAddressOnTheActiveEntry(t *testing.T
 	}
 
 	// A loopback address on the active entry is refused and never becomes the
-	// global proxy.
+	// global proxy. Both the in-memory value and what was persisted have to be
+	// checked: the store writes the entry and the saved proxy in its own
+	// transaction, so a check placed after that commit would leave the rejected
+	// address stored while the in-memory value still looked right.
 	bad := request("PATCH", "/api/proxy-pool/"+strconv.FormatInt(entry.ID, 10), `{"address":"http://127.0.0.1:8080"}`)
 	if bad.Code == 200 {
 		t.Fatalf("the edit accepted an address the runner rejects: %s", bad.Body.String())
 	}
 	if got := s.m.GlobalProxy(); got != "socks5://edit.example:1080" {
 		t.Errorf("global proxy = %q, want the previous address", got)
+	}
+	stored, err := pg.GetProxyPoolEntry(entry.ID)
+	if err != nil {
+		t.Fatalf("read the entry back: %v", err)
+	}
+	if stored.Address != "socks5://edit.example:1080" {
+		t.Errorf("the rejected address was persisted on the entry: %q", stored.Address)
+	}
+	if saved := s.m.GlobalProxy(); saved != "socks5://edit.example:1080" {
+		t.Errorf("the rejected address was persisted as the global proxy: %q", saved)
 	}
 
 	// A label-only edit still goes through.
