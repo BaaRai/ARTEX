@@ -313,6 +313,216 @@ class TrainingJobManager:
 
 
 # ---------------------------------------------------------------------------
+# Live Engagement panel: runs `spectranox engage --gui` and streams its events
+# (rules of engagement, phases, candidate findings, the attack-chain graph) into
+# the Studio, and carries the operator's checkpoint approve/deny back to it. The
+# safety authority stays in the engagement process: its classifier, human
+# checkpoint and proof rule are unchanged — the Studio only shows the feed and
+# relays the operator's answer. Events arrive as JSON lines marked with a prefix.
+# ---------------------------------------------------------------------------
+_ENGAGE_EVENT_PREFIX = "\x1e@SXENGAGE@ "
+_ENGAGE_DECISIONS = ("approve", "skip", "deny")
+_TARGET_RE = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.IGNORECASE)
+
+
+class EngagementJobManager:
+    """Runs one authorized engagement as a subprocess and relays its live event
+    feed and the checkpoint decision to/from the Studio panel."""
+
+    def __init__(self, cli_script: Path):
+        self._cli = cli_script
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self.state: dict[str, Any] = self._idle_state()
+
+    @staticmethod
+    def _idle_state() -> dict[str, Any]:
+        return {
+            "running": False,
+            "status": "idle",
+            "started_at": None,
+            "finished_at": None,
+            "exit_code": None,
+            "target": "",
+            "phase": "",
+            "roe": None,
+            "findings": {},          # id -> merged finding dict
+            "needs_decision": None,  # the finding awaiting the operator, or None
+            "decisions": {},         # id -> decision the operator gave
+            "graph": None,           # {frontier, chain, nodes}
+            "logs": [],
+        }
+
+    def _append_log(self, line: str) -> None:
+        with self._lock:
+            self.state["logs"].append(line.rstrip("\r\n"))
+            if len(self.state["logs"]) > 1200:
+                self.state["logs"] = self.state["logs"][-900:]
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            s = self.state
+            findings = [s["findings"][k] for k in sorted(s["findings"])]
+            return {
+                "running": s["running"],
+                "status": s["status"],
+                "started_at": s["started_at"],
+                "finished_at": s["finished_at"],
+                "exit_code": s["exit_code"],
+                "target": s["target"],
+                "phase": s["phase"],
+                "roe": s["roe"],
+                "findings": findings,
+                "needs_decision": s["needs_decision"],
+                "decisions": dict(s["decisions"]),
+                "graph": s["graph"],
+                "logs": list(s["logs"][-200:]),
+            }
+
+    def _apply_event(self, ev: dict[str, Any]) -> None:
+        kind = str(ev.get("t") or "")
+        with self._lock:
+            s = self.state
+            if kind == "engage.roe":
+                s["roe"] = ev.get("roe")
+                s["phase"] = "rules of engagement"
+            elif kind == "engage.phase":
+                s["phase"] = str(ev.get("phase") or "")
+            elif kind == "engage.candidates":
+                for f in ev.get("findings") or []:
+                    fid = str(f.get("id") or "")
+                    if fid:
+                        s["findings"].setdefault(fid, {}).update(f)
+            elif kind == "engage.decision_needed":
+                fid = str(ev.get("id") or "")
+                info = {k: ev.get(k) for k in ("id", "title", "severity", "weakness", "verify")}
+                if fid:
+                    s["findings"].setdefault(fid, {}).update({k: v for k, v in info.items() if v is not None})
+                s["needs_decision"] = info
+            elif kind == "engage.decision":
+                fid = str(ev.get("id") or "")
+                if fid:
+                    s["decisions"][fid] = str(ev.get("decision") or "")
+                if s.get("needs_decision") and str(s["needs_decision"].get("id") or "") == fid:
+                    s["needs_decision"] = None
+            elif kind == "engage.verdict":
+                fid = str(ev.get("id") or "")
+                if fid:
+                    s["findings"].setdefault(fid, {}).update(
+                        {"status": ev.get("status"), "note": ev.get("note")})
+            elif kind == "engage.graph":
+                s["graph"] = {"frontier": ev.get("frontier") or [],
+                              "chain": ev.get("chain") or "", "nodes": ev.get("nodes") or 0}
+
+    def _handle_line(self, raw: str) -> None:
+        line = raw.rstrip("\r\n")
+        if line.startswith(_ENGAGE_EVENT_PREFIX):
+            payload = line[len(_ENGAGE_EVENT_PREFIX):]
+            try:
+                ev = json.loads(payload)
+            except ValueError:
+                return
+            if isinstance(ev, dict):
+                try:
+                    self._apply_event(ev)
+                except Exception as exc:  # a bad event must never break the reader
+                    _detail("engage_event", f"event could not be applied: {type(exc).__name__}: {exc}")
+        elif line.strip():
+            self._append_log(line)
+
+    def start(self, opts: dict[str, Any]) -> dict[str, Any]:
+        if not os_admin():
+            raise said(PermissionError, MSG_ADMIN_ONLY)
+        target = str(opts.get("target") or opts.get("url") or "").strip()
+        if not _TARGET_RE.match(target):
+            raise said(ValueError, "Enter a target web address that starts with http:// or https://")
+        if not self._cli.exists():
+            _detail("no_engage", f"the engagement program was not found at {self._cli}")
+            raise said(FileNotFoundError, "The engagement program is not on this computer.")
+
+        def _steps(key: str, default: int) -> int:
+            try:
+                return max(1, min(40, int(opts.get(key, default))))
+            except (TypeError, ValueError):
+                return default
+
+        report_only = bool(opts.get("report_only", False))
+        # stdout is a pipe (not a tty), so the engagement already prints without color codes.
+        cmd = [sys.executable, str(self._cli), "engage", "--gui", target,
+               "--recon-steps", str(_steps("recon_steps", 8)),
+               "--enum-steps", str(_steps("enum_steps", 10))]
+        if report_only:
+            cmd.append("--report-only")
+
+        with self._lock:
+            if self.state["running"]:
+                raise said(RuntimeError, "An engagement is already running. Stop it first.")
+            self.state = self._idle_state()
+            self.state.update({"running": True, "status": "running", "target": target,
+                               "phase": "starting", "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                               "logs": [f"[studio] Starting engagement against {target}."]})
+        _detail("engage_started", "command line: " + " ".join(cmd))
+
+        def _worker() -> None:
+            rc = 1
+            env = os.environ.copy()
+            env["PYTHONUNBUFFERED"] = "1"
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
+                with self._lock:
+                    self._proc = proc
+                assert proc.stdout is not None
+                for ln in proc.stdout:
+                    self._handle_line(ln)
+                rc = proc.wait()
+            except Exception as exc:
+                _detail("engage_failed", f"the engagement could not be run: {type(exc).__name__}: {exc}")
+                self._append_log("[studio] The engagement could not be started.")
+                rc = 1
+            finally:
+                with self._lock:
+                    self._proc = None
+                    self.state["running"] = False
+                    self.state["exit_code"] = rc
+                    self.state["status"] = "finished" if rc == 0 else "stopped"
+                    self.state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    self.state["needs_decision"] = None
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return self.get_status()
+
+    def decide(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not os_admin():
+            raise said(PermissionError, MSG_ADMIN_ONLY)
+        fid = str(body.get("id") or "").strip()
+        decision = str(body.get("decision") or "").strip().lower()
+        if decision not in _ENGAGE_DECISIONS:
+            raise said(ValueError, "Choose approve, skip or deny.")
+        with self._lock:
+            proc = self._proc
+            if not (proc and self.state["running"] and proc.stdin):
+                raise said(RuntimeError, "No engagement is waiting for a decision.")
+            try:
+                proc.stdin.write(json.dumps({"id": fid, "decision": decision}) + "\n")
+                proc.stdin.flush()
+            except Exception as exc:
+                _detail("engage_decide", f"the decision could not be sent: {type(exc).__name__}: {exc}")
+                raise said(RuntimeError, "The decision could not be sent. The engagement may have ended.")
+        return self.get_status()
+
+    def cancel(self) -> dict[str, Any]:
+        with self._lock:
+            if self._proc and self.state["running"]:
+                try:
+                    self._proc.terminate()
+                    self.state["logs"].append("[studio] Stop signal sent to the engagement.")
+                except Exception as exc:
+                    _detail("engage_not_stopped", f"the engagement could not be stopped: {type(exc).__name__}: {exc}")
+        return self.get_status()
+
+
+# ---------------------------------------------------------------------------
 # Local Ollama Helpers & Self-Training ("Train Spectranox AI With Itself")
 # ---------------------------------------------------------------------------
 
@@ -1419,6 +1629,7 @@ STUDIO_HTML_TEMPLATE = r"""<!DOCTYPE html>
     <button class="btn cyan" onclick="openView('__selftrain__')">Self-Train AI (With Itself)</button>
     <button class="btn primary" onclick="openView('__train__')">GPU Retrain &amp; Dataset</button>
     <button class="btn" onclick="openView('__playground__')">Live AI Test Playground</button>
+    <button class="btn" onclick="openView('__engage__')">Live Engagement</button>
     <button class="btn" onclick="openView('__snapshots__')">Snapshots &amp; Global Reset</button>
   </div>
 </aside>
@@ -1447,6 +1658,7 @@ let CURRENT_TOPIC_DATA = null;
 let ACTIVE_SUBTAB = "structured";
 let TRAIN_POLL = null;
 let SELF_TRAIN_POLL = null;
+let ENGAGE_POLL = null;
 let OLLAMA_INFO = { online: false, host: "http://127.0.0.1:11434", models: [], chat_models: [] };
 let LAST_SELF_TRAIN_STATE = null;
 let LAST_PG_ANSWER = "";
@@ -1527,9 +1739,14 @@ async function openView(viewId) {
   CURRENT_VIEW = viewId;
   ACTIVE_SUBTAB = "structured";
   clearInterval(SELF_TRAIN_POLL);
+  clearInterval(ENGAGE_POLL);
   renderSidebar();
   if (viewId === "__selftrain__") {
     await renderSelfTrainView();
+    return;
+  }
+  if (viewId === "__engage__") {
+    await renderEngageView();
     return;
   }
   if (viewId === "__train__") {
@@ -2643,6 +2860,135 @@ function startTrainPolling() {
   }, 2500);
 }
 
+async function renderEngageView() {
+  document.getElementById("topTitle").textContent = "Live Engagement";
+  document.getElementById("topSub").textContent = "Run an authorized engagement and watch it live. You approve or deny each finding at the checkpoint before anything is verified.";
+  document.getElementById("topActions").innerHTML = "";
+  let s = { running:false, status:"idle", findings:[], logs:[] };
+  try { s = await api("/api/engage/status"); } catch (_) {}
+  const c = document.getElementById("content");
+  c.innerHTML = `
+    <div class="card">
+      <h3>Start an engagement</h3>
+      <div class="grid2" style="margin-bottom:10px;">
+        <div><label class="lbl">Target URL (the ONLY host that will be touched — you must be authorized to test it)</label>
+          <input id="eng_target" type="text" placeholder="https://target.example.com/" value="${esc(s.target||"")}" /></div>
+        <div class="row" style="align-items:flex-end;">
+          <div style="flex:1;"><label class="lbl">Recon steps</label><input id="eng_recon" type="number" value="8" /></div>
+          <div style="flex:1;"><label class="lbl">Enum steps</label><input id="eng_enum" type="number" value="10" /></div>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <label style="font-size:12.5px;"><input id="eng_report_only" type="checkbox" /> Report only (map and propose findings; verify nothing)</label>
+      </div>
+      <div class="row">
+        <button class="btn primary" onclick="engageStart()">Start Engagement</button>
+        <button class="btn danger" onclick="engageCancel()">Stop</button>
+      </div>
+    </div>
+    <div id="engDyn"></div>
+    <div class="card"><h3>Live output</h3><div class="console" id="engConsole"></div></div>
+  `;
+  renderEngageStatus(s);
+  startEngagePolling();
+}
+
+function _engVerifyText(v) {
+  if (!v) return "";
+  if (typeof v === "string") return v;
+  return v.command || v.url || v.tool || "";
+}
+
+function _engStatusCell(st) {
+  const color = st === "confirmed" ? "var(--ok,#3fa45b)" : st === "unconfirmed" ? "var(--warn,#e0a030)" : "var(--muted)";
+  return `<span style="color:${color};font-weight:600;">${esc(st || "pending")}</span>`;
+}
+
+function _engRoeCard(roe) {
+  let h = `<div class="card"><h3>Rules of engagement</h3><div style="font-size:12.5px;line-height:1.5;">`;
+  h += `<div><strong>Target:</strong> ${esc(roe.target_url || "")}</div>`;
+  h += `<div><strong>In scope:</strong> ${esc((roe.scope_hosts || []).join(", "))} — and nothing else.</div>`;
+  h += `<div><strong>Goal:</strong> ${esc(roe.goal || "")}</div>`;
+  if ((roe.out_of_scope || []).length) h += `<div style="margin-top:6px;"><strong>Out of scope:</strong><ul>` + roe.out_of_scope.map(x => `<li>${esc(x)}</li>`).join("") + `</ul></div>`;
+  if ((roe.stop_conditions || []).length) h += `<div><strong>Stops when:</strong><ul>` + roe.stop_conditions.map(x => `<li>${esc(x)}</li>`).join("") + `</ul></div>`;
+  h += `</div></div>`;
+  return h;
+}
+
+function renderEngageStatus(s) {
+  const con = document.getElementById("engConsole");
+  if (con) { con.textContent = (s.logs || []).join("\n") || "Ready. Enter a target you are authorized to test and click Start."; con.scrollTop = con.scrollHeight; }
+  const dyn = document.getElementById("engDyn");
+  if (!dyn) return;
+  let html = "";
+  html += `<div class="card"><div class="row" style="justify-content:space-between;">
+    <div><strong>Status:</strong> ${esc((s.status || "idle").toUpperCase())}${s.phase ? (" — " + esc(s.phase)) : ""}</div>
+    <div style="color:var(--muted);">${esc(s.target || "")}</div></div></div>`;
+  if (s.needs_decision && s.needs_decision.id) {
+    const f = s.needs_decision;
+    html += `<div class="card" style="border-color:var(--warn,#e0a030);">
+      <h3>Checkpoint — your decision is needed</h3>
+      <p>Nothing is tested until you approve. A skip or deny runs nothing.</p>
+      <div style="font-family:var(--mono);font-size:12px;margin-bottom:8px;">
+        [${esc(f.id)}] ${esc(f.weakness || f.title || "")} ${f.severity ? ("(" + esc(f.severity) + ")") : ""}<br/>
+        proof-of-concept: ${esc(_engVerifyText(f.verify))}
+      </div>
+      <div class="row">
+        <button class="btn primary" onclick="engageDecide('${esc(f.id)}','approve')">Approve &amp; verify</button>
+        <button class="btn" onclick="engageDecide('${esc(f.id)}','skip')">Skip</button>
+        <button class="btn danger" onclick="engageDecide('${esc(f.id)}','deny')">Deny (stop the rest)</button>
+      </div></div>`;
+  }
+  if ((s.findings || []).length) {
+    html += `<div class="card"><h3>Candidate findings</h3>
+      <table><thead><tr><th>ID</th><th>Weakness</th><th>Severity</th><th>Status</th><th>Note</th></tr></thead><tbody>
+      ${s.findings.map(f => `<tr>
+        <td style="font-family:var(--mono);">${esc(f.id || "")}</td>
+        <td>${esc(f.weakness || f.title || "")}</td>
+        <td>${esc(f.severity || "")}</td>
+        <td>${_engStatusCell(f.status)}</td>
+        <td>${esc(f.note || "")}</td></tr>`).join("")}
+      </tbody></table>
+      <p class="nav-sub">Only "confirmed" findings are backed by fresh proof; everything else is a lead, not a result.</p></div>`;
+  }
+  if (s.graph && (s.graph.chain || (s.graph.frontier || []).length)) {
+    html += `<div class="card"><h3>Attack chain</h3><div class="console" style="max-height:220px;">${esc(s.graph.chain || "")}</div></div>`;
+  }
+  if (s.roe) html += _engRoeCard(s.roe);
+  dyn.innerHTML = html;
+}
+
+function startEngagePolling() {
+  clearInterval(ENGAGE_POLL);
+  ENGAGE_POLL = setInterval(async () => {
+    if (CURRENT_VIEW !== "__engage__") { clearInterval(ENGAGE_POLL); return; }
+    try {
+      const s = await api("/api/engage/status");
+      renderEngageStatus(s);
+      if (!s.running && (s.status === "finished" || s.status === "stopped")) { clearInterval(ENGAGE_POLL); }
+    } catch (_) {}
+  }, 2000);
+}
+
+async function engageStart() {
+  const target = (document.getElementById("eng_target").value || "").trim();
+  const recon_steps = parseInt(document.getElementById("eng_recon").value || "8", 10);
+  const enum_steps = parseInt(document.getElementById("eng_enum").value || "10", 10);
+  const report_only = document.getElementById("eng_report_only").checked;
+  try { await api("/api/engage/start", "POST", { target, recon_steps, enum_steps, report_only }); toast("Engagement started."); startEngagePolling(); }
+  catch (e) { toast(plainError(e), true); }
+}
+
+async function engageDecide(id, decision) {
+  try { await api("/api/engage/decide", "POST", { id, decision }); toast("Decision sent: " + decision); startEngagePolling(); }
+  catch (e) { toast(plainError(e), true); }
+}
+
+async function engageCancel() {
+  try { await api("/api/engage/cancel", "POST", {}); toast("Stop sent."); }
+  catch (e) { toast(plainError(e), true); }
+}
+
 async function createSnapshotNow() {
   const label = prompt("Snapshot label:", "manual-checkpoint");
   if (!label) return;
@@ -3305,6 +3651,7 @@ def make_studio_server(
     cm = CustomizationManager(knowledge_dir)
     trainer = TrainingJobManager(cm.knowledge_dir)
     self_trainer = SelfTrainingJobManager(cm, trainer)
+    engager = EngagementJobManager(SCRIPT_DIR / "spectranox-cli.py")
     token = session_token or secrets.token_hex(24)
     # Accepted Host header values ("name:port"); filled in once the listening port is known.
     allowed_hosts: set[str] = set()
@@ -3505,6 +3852,9 @@ def make_studio_server(
                 if path == "/api/train/status":
                     self._send_json(HTTPStatus.OK, trainer.get_status())
                     return
+                if path == "/api/engage/status":
+                    self._send_json(HTTPStatus.OK, engager.get_status())
+                    return
                 if path == "/api/self-train/status":
                     self._send_json(HTTPStatus.OK, self_trainer.get_status())
                     return
@@ -3591,6 +3941,15 @@ def make_studio_server(
                     return
                 if path == "/api/train/cancel":
                     self._send_json(HTTPStatus.OK, trainer.cancel())
+                    return
+                if path == "/api/engage/start":
+                    self._send_json(HTTPStatus.OK, engager.start(body))
+                    return
+                if path == "/api/engage/decide":
+                    self._send_json(HTTPStatus.OK, engager.decide(body))
+                    return
+                if path == "/api/engage/cancel":
+                    self._send_json(HTTPStatus.OK, engager.cancel())
                     return
                 if path == "/api/self-train/start":
                     self._send_json(HTTPStatus.OK, self_trainer.start(body))

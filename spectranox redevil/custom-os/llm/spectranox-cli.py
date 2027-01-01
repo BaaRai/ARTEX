@@ -10910,6 +10910,64 @@ def _engage_specialist(base_system: str, phase: str, evidence_text: str = "") ->
         return base_system
 
 
+# ---------------------------------------------------------------------------
+# GUI bridge: stream engagement events to a front-end (the Studio panel) as
+# one JSON object per line, and take the human checkpoint's approve/deny back
+# over stdin. The decision still goes through ExploitApprovalGate unchanged —
+# this only carries the operator's answer from a window instead of the terminal.
+# A line an event is written on is marked so the front-end can tell events from
+# the ordinary human-readable output on the same stream.
+# ---------------------------------------------------------------------------
+_ENGAGE_EVENT_PREFIX = "\x1e@SXENGAGE@ "
+
+
+def _engage_gui_emit(event: dict[str, Any]) -> None:
+    """Write one engagement event as a marked JSON line to stdout."""
+    try:
+        sys.stdout.write(_ENGAGE_EVENT_PREFIX + json.dumps(event, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def _engage_gui_make_approver(emit: Any, read_line: Any = None) -> Any:
+    """An approve_fn for ExploitApprovalGate that asks the front-end and waits for
+    the operator's answer. It announces the finding awaiting a decision, then reads
+    one JSON line `{"id": ..., "decision": "approve|skip|deny"}` for THAT finding.
+    Any problem — the window closing (end of input), unreadable input — returns
+    'defer', so an exploit never fires without a real, matching approval."""
+    readline = read_line if read_line is not None else (lambda: sys.stdin.readline())
+
+    def approve_fn(finding: dict[str, Any]) -> str:
+        fid = str(finding.get("id") or "")
+        _engage_emit(emit, "decision_needed", id=fid, title=finding.get("title"),
+                     severity=finding.get("severity"), weakness=finding.get("weakness"),
+                     verify=finding.get("verify"))
+        while True:
+            try:
+                line = readline()
+            except Exception:
+                return "defer"
+            if line == "":          # end of input: the front-end is gone
+                return "defer"
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            mid = str(msg.get("id") or "")
+            if mid and mid != fid:  # an answer for a different finding: ignore it
+                continue
+            decision = str(msg.get("decision") or "").strip().lower()
+            return decision or "defer"
+
+    return approve_fn
+
+
 def run_engagement(
     start_url: str,
     ollama_url: str | None,
@@ -11074,7 +11132,7 @@ def run_engagement(
                 graph_dict = _graph.to_dict()
                 print("\n" + C.CYAN + _graph.render() + C.RESET, flush=True)
                 _engage_emit(emit, "graph", nodes=len(graph_dict.get("nodes", [])),
-                             frontier=graph_dict.get("frontier", []))
+                             frontier=graph_dict.get("frontier", []), chain=_graph.render())
             except Exception as exc:
                 _detail("engage_graph", "the attack-chain graph could not be built: " + _exc_text(exc))
 
@@ -13247,6 +13305,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_eng.add_argument("--user", dest="ctf_user", default=None, help="Student login for the scoring portal")
     p_eng.add_argument("--password", dest="ctf_password", default=None, help="Student password for the scoring portal")
     p_eng.add_argument("--flag-format", dest="ctf_flag_format", default=None, help="Your own pattern (a regular expression) for a flag shape used as proof (optional)")
+    p_eng.add_argument("--gui", dest="eng_gui", action="store_true", help=argparse.SUPPRESS)  # stream events as JSON lines; take the checkpoint decision over stdin (used by the Studio panel)
 
     p_ask.add_argument("prompt", nargs="+", help="Natural-language request or question")
 
@@ -13726,13 +13785,24 @@ def main(argv: list[str] | None = None) -> int:
                 log_err("ENGAGE", "The pattern given with --flag-format is not a valid search pattern. Check it.")
                 return 2
         preapproved = [p.strip() for p in (args.eng_approve or "").split(",") if p.strip()]
-        return run_engagement(
+        gui = bool(getattr(args, "eng_gui", False))
+        # GUI mode (Studio panel): stream events as JSON lines and take the checkpoint
+        # decision over stdin, through the same gate. The gate, classifier and proof
+        # rule are unchanged; only the operator's answer arrives from a window.
+        emit = _engage_gui_emit if gui else None
+        approve_fn = _engage_gui_make_approver(emit) if (gui and not args.eng_report_only) else None
+        rc = run_engagement(
             args.url, ollama_url, model, gr,
             recon_steps=args.eng_recon_steps, enum_steps=args.eng_enum_steps,
             portal=portal, flag_re=flag_re, show_think=args.show_think,
             report_only=args.eng_report_only, preapproved=preapproved,
             report_path=Path(args.eng_report) if args.eng_report else None,
+            emit=emit, approve_fn=approve_fn,
+            interactive=False if gui else None,
         )
+        if gui:
+            _engage_emit(emit, "done", rc=rc)
+        return rc
 
     if args.cmd in ("nmap", "whois", "subdomains", "builtwith"):
         prompt_map = {
