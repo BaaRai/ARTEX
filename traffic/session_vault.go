@@ -271,8 +271,8 @@ func normalizeDNSName(s string) (string, error) {
 	if s == "" || len(s) > maxVaultHostLen || strings.HasPrefix(s, ".") || strings.HasSuffix(s, ".") || strings.Contains(s, "..") {
 		return "", errors.New("malformed hostname")
 	}
-	labels := strings.Split(s, ".")
-	for _, label := range labels {
+	labels := strings.SplitSeq(s, ".")
+	for label := range labels {
 		if len(label) == 0 || len(label) > 63 {
 			return "", errors.New("invalid hostname label length")
 		}
@@ -1152,7 +1152,7 @@ func collectHeaderSecretVariants(creds []HARHeader) []string {
 			continue
 		}
 		if strings.EqualFold(name, "cookie") {
-			for _, part := range strings.Split(h.Value, ";") {
+			for part := range strings.SplitSeq(h.Value, ";") {
 				k, v, ok := strings.Cut(part, "=")
 				if !ok {
 					continue
@@ -1929,11 +1929,9 @@ func hasDecodedQuerySecretLeak(cur string, queryDecodedRepl *strings.Replacer) b
 		}
 		return false
 	}
-	for _, part := range strings.Split(cur, vaultEncodedRedactedPlaceholder) {
-		for _, chunk := range strings.Split(part, vaultRedactedPlaceholder) {
-			if checkChunk(chunk) {
-				return true
-			}
+	for part := range strings.SplitSeq(cur, vaultEncodedRedactedPlaceholder) {
+		if slices.ContainsFunc(strings.Split(part, vaultRedactedPlaceholder), checkChunk) {
+			return true
 		}
 	}
 	return false
@@ -2389,7 +2387,7 @@ func isAllowedEncodingHeaderValue(rawVal string) bool {
 	if trimmed == "" {
 		return false
 	}
-	for _, part := range strings.Split(trimmed, ",") {
+	for part := range strings.SplitSeq(trimmed, ",") {
 		switch strings.ToLower(strings.TrimSpace(part)) {
 		case "chunked", "gzip", "x-gzip", "deflate", "br", "zstd", "compress", "identity":
 		default:
@@ -2404,7 +2402,7 @@ func isAllowedConnectionHeaderValue(rawVal string) bool {
 	if trimmed == "" {
 		return false
 	}
-	for _, part := range strings.Split(trimmed, ",") {
+	for part := range strings.SplitSeq(trimmed, ",") {
 		switch strings.ToLower(strings.TrimSpace(part)) {
 		case "keep-alive", "close", "upgrade", "te", "http2-settings":
 		default:

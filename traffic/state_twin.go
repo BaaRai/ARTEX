@@ -767,8 +767,8 @@ var stEnvelopeKeys = map[string]bool{
 // resource-owned ID fields over foreign keys.
 func stRouteNoun(routePattern string) string {
 	segs := strings.Split(strings.Trim(routePattern, "/"), "/")
-	for i := len(segs) - 1; i >= 0; i-- {
-		s := strings.ToLower(strings.TrimSpace(segs[i]))
+	for _, seg := range slices.Backward(segs) {
+		s := strings.ToLower(strings.TrimSpace(seg))
 		if s == "" || strings.HasPrefix(s, "{") || stActionPathSegments[s] {
 			continue
 		}
@@ -821,7 +821,7 @@ func stHasDirectResourceSignal(m map[string]any, vault *SessionVault) bool {
 func stUnwrapResourceEnvelope(m map[string]any, vault *SessionVault) (map[string]any, []string) {
 	cur := m
 	var envSegs []string
-	for depth := 0; depth < 2; depth++ {
+	for range 2 {
 		if stHasDirectResourceSignal(cur, vault) {
 			return cur, envSegs
 		}
@@ -892,13 +892,7 @@ func stExtractDirectResource(m map[string]any, routePattern string, vault *Sessi
 		if pcIsSecretKey(k) {
 			continue
 		}
-		segSecret := false
-		for _, es := range envSegs {
-			if pcIsSecretKey(es) {
-				segSecret = true
-				break
-			}
-		}
+		segSecret := slices.ContainsFunc(envSegs, pcIsSecretKey)
 		if segSecret {
 			continue
 		}
@@ -1471,7 +1465,7 @@ func stParseRowData(id, rowHost, method, tmpl, rawURL string, status int, reqHea
 	if is2xx {
 		if loc := findHeaderValue(respHeaders, "Location"); loc != "" {
 			if lu, lerr := url.Parse(loc); lerr == nil {
-				for _, seg := range strings.Split(strings.Trim(lu.Path, "/"), "/") {
+				for seg := range strings.SplitSeq(strings.Trim(lu.Path, "/"), "/") {
 					if val, _, ok := stClassifyObjectID(seg, true, vault); ok {
 						locObjID = val
 					}
@@ -1890,9 +1884,7 @@ func (a *stAnalyzer) ingestParsed(p *stParsedRow) {
 		}
 
 		// Update running currentState.
-		for k, v := range ob.state {
-			acc.currentState[k] = v
-		}
+		maps.Copy(acc.currentState, ob.state)
 	}
 }
 
@@ -2941,8 +2933,8 @@ func stateTwinPassiveSignals(rows []*signalRow, displayHost, port string, vault 
 		return nil
 	}
 	an := newStateTwinAnalyzer(vault)
-	for i := len(rows) - 1; i >= 0; i-- {
-		if row := rows[i]; row != nil && row.stateTwin != nil {
+	for _, row := range slices.Backward(rows) {
+		if row != nil && row.stateTwin != nil {
 			an.ingestParsed(row.stateTwin)
 		}
 	}

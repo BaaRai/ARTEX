@@ -317,7 +317,7 @@ func TestStagnationIgnoresStaticAssets(t *testing.T) {
 	for _, tc := range staticCases {
 		t.Run("ignore/"+tc.name, func(t *testing.T) {
 			tr := NewStagnationTracker(5)
-			for i := 0; i < 25; i++ {
+			for i := range 25 {
 				ev := tr.Observe(StagnationSample{
 					TaskID: "7", IntentID: 1, Host: "app.example.test",
 					Method: tc.method, Template: tc.template, ExchangeID: "100-0001",
@@ -357,7 +357,7 @@ func TestStagnationIgnoresStaticAssets(t *testing.T) {
 		t.Run("track/"+tc.name, func(t *testing.T) {
 			tr := NewStagnationTracker(5)
 			warned := false
-			for i := 0; i < 5; i++ {
+			for range 5 {
 				ev := tr.Observe(StagnationSample{
 					TaskID: "7", IntentID: 1, Host: "app.example.test",
 					Method: tc.method, Template: tc.template, ExchangeID: "100-0002",

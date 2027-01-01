@@ -119,12 +119,7 @@ func upstreamSignature(hdr decoyHeaders) string {
 // hasOwnIdentity reports whether a response carries marks that only a real
 // backend adds, or the validators of a file on disk.
 func hasOwnIdentity(hdr decoyHeaders) bool {
-	for _, name := range []string{"set-cookie", "x-powered-by", "x-request-id", "x-correlation-id", "x-trace-id", "etag", "last-modified", "accept-ranges"} {
-		if hdr.has(name) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc([]string{"set-cookie", "x-powered-by", "x-request-id", "x-correlation-id", "x-trace-id", "etag", "last-modified", "accept-ranges"}, hdr.has)
 }
 
 // confirmedRoutes returns the paths reached from "/" through links, forms,

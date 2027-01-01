@@ -429,7 +429,7 @@ func resolveBinding(v string) (Target, bool) {
 	if !ok || kind != TargetDomain || !validHostname(host) || len(host) != len(parts[0]) || !strings.EqualFold(host, parts[0]) || port == 0 {
 		return Target{}, false
 	}
-	for _, s := range strings.Split(parts[2], ",") {
+	for s := range strings.SplitSeq(parts[2], ",") {
 		// Without its brackets an IPv6 address is not read as a target.
 		a, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
 		if err != nil || a.Zone() != "" || a.Is6() != strings.HasPrefix(s, "[") {
