@@ -73,11 +73,15 @@ export function approvalArgumentsPreview(row: ApprovalCommandRow | null | undefi
 // A quoted key and its separator, as in "outcome": (same rule as db/like.go).
 const jsonKeyPattern = /"[^"]*"\s*:/;
 
+// Search runs while the list renders, so stop well before deep nesting could overflow the stack.
+const maxSearchDepth = 200;
+
 // PostgreSQL's text form of a jsonb value: ": " and ", " as separators, and object
 // keys by UTF-8 length, then bytewise.
-function jsonbText(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(jsonbText).join(", ")}]`;
+function jsonbText(value: unknown, depth = 0): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (depth >= maxSearchDepth) return "";
+  if (Array.isArray(value)) return `[${value.map((item) => jsonbText(item, depth + 1)).join(", ")}]`;
   const utf8 = new TextEncoder();
   const members = Object.entries(value).map(([key, item]) => ({ key, item, bytes: utf8.encode(key) }));
   members.sort((a, b) => {
@@ -85,7 +89,7 @@ function jsonbText(value: unknown): string {
     const at = a.bytes.findIndex((byte, i) => byte !== b.bytes[i]);
     return at < 0 ? 0 : a.bytes[at] - b.bytes[at];
   });
-  return `{${members.map(({ key, item }) => `${JSON.stringify(key)}: ${jsonbText(item)}`).join(", ")}}`;
+  return `{${members.map(({ key, item }) => `${JSON.stringify(key)}: ${jsonbText(item, depth + 1)}`).join(", ")}}`;
 }
 
 // approvalInputSearchText flattens a tool input into text for keyword search:
@@ -97,7 +101,7 @@ export function approvalInputSearchText(input: unknown, query: string): string {
   const walk = (value: unknown, depth: number) => {
     if (value === undefined) return;
     if (value === null || typeof value !== "object") parts.push(String(value));
-    else if (depth >= 8) parts.push(JSON.stringify(value));
+    else if (depth >= maxSearchDepth) return;
     else if (Array.isArray(value)) for (const item of value) walk(item, depth + 1);
     else
       for (const [key, item] of Object.entries(value)) {

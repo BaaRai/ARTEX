@@ -108,3 +108,11 @@ test("JSON delimiters are searchable only with a quoted key", () => {
   for (const query of ['"opts": {"a": [80, 443], "b": 1, "port": 80}', '"path": "C:\\Users"', '"empty": {}'])
     assert.ok(approvalInputSearchText(nested, query).includes(query), query);
 });
+
+test("search text of a deeply nested input does not overflow the stack", () => {
+  let input = 1;
+  for (let i = 0; i < 9000; i++) input = i % 2 ? [input] : { a: input };
+  const row = { tool: "deep", input };
+  assert.ok(approvalInputSearchText(row, "deep").includes("deep"));
+  assert.ok(approvalInputSearchText(row, '"tool": "deep"').includes('"tool": "deep"'));
+});
