@@ -323,17 +323,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
-	if m != nil && s.sandboxMode == sandbox.ModeRequired {
-		if sink, ok := s.sandboxClient.(sandboxEgress); ok {
-			m.setSandboxEgress(sink)
-			// Push the saved proxy before anything can start a task: a task proxy
-			// built while the runner still has no upstream dials targets directly,
-			// so the first command would leave from the operator's address. The
-			// goroutine then keeps the runner in step.
-			s.pushSavedSandboxProxy()
-			go s.syncSandboxProxy(s.ctx)
-		}
-	}
+	s.wireSandboxEgress(m)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -6570,4 +6560,24 @@ func (s *Server) clearTaskTimeoutHandler(w http.ResponseWriter, r *http.Request)
 		"deadline_at":       0,
 		"remaining_seconds": 0,
 	})
+}
+
+// wireSandboxEgress hands the runner to the manager and pushes the saved proxy
+// before anything can start a task. A task proxy built while the runner still
+// has no upstream dials targets directly, so the first command of a restored
+// task would leave from the operator's address; the goroutine only keeps the
+// runner in step afterwards. Returns whether the sink was wired, so a test can
+// assert the push happened without starting the whole server.
+func (s *Server) wireSandboxEgress(m *Manager) bool {
+	if m == nil || s.sandboxMode != sandbox.ModeRequired {
+		return false
+	}
+	sink, ok := s.sandboxClient.(sandboxEgress)
+	if !ok {
+		return false
+	}
+	m.setSandboxEgress(sink)
+	s.pushSavedSandboxProxy()
+	go s.syncSandboxProxy(s.ctx)
+	return true
 }

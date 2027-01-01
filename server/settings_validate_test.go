@@ -671,6 +671,11 @@ func TestPutSettingsRefusesAddressTheRunnerCannotTake(t *testing.T) {
 			if got := s.m.GlobalProxy(); got != "" {
 				t.Errorf("a refused address was saved: %q", got)
 			}
+			// The setting row is written by the store, not by the manager, so the
+			// in-memory value alone would not catch a check placed after the commit.
+			if saved, ok, err := s.m.pg.GetSetting(settingGlobalProxy); err != nil || (ok && strings.TrimSpace(saved) != "") {
+				t.Errorf("a refused address reached the settings row: %q ok=%v err=%v", saved, ok, err)
+			}
 		})
 	}
 }

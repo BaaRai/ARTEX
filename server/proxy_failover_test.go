@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -179,5 +180,88 @@ func TestFailoverSkipsCandidateClassifier(t *testing.T) {
 				t.Errorf("failoverSkipsCandidate(%v) = %v, want %v", tc.err, got, tc.skip)
 			}
 		})
+	}
+}
+
+// recordingSandboxEgress records the order of the calls the startup wiring
+// makes, so the test can tell a synchronous push from one queued on a goroutine.
+type recordingSandboxEgress struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *recordingSandboxEgress) Health(context.Context) (sandbox.HealthResponse, error) {
+	return sandbox.HealthResponse{OK: true}, nil
+}
+
+func (r *recordingSandboxEgress) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	return sandbox.ExecResponse{}, nil
+}
+
+func (r *recordingSandboxEgress) CancelExec(context.Context, string, string) error { return nil }
+
+func (r *recordingSandboxEgress) Kill(context.Context, string) (sandbox.KillResponse, error) {
+	return sandbox.KillResponse{}, nil
+}
+
+func (r *recordingSandboxEgress) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
+	return sandbox.DeleteResponse{}, nil
+}
+
+func (r *recordingSandboxEgress) SetEgressUpstreamProxy(context.Context, string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, "set")
+	return nil
+}
+
+func (r *recordingSandboxEgress) RestoreStartupEgressUpstream(context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, "restore")
+	return nil
+}
+
+func (r *recordingSandboxEgress) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
+// The saved proxy must reach the runner before anything can start a task. If the
+// push only happens on the background goroutine, a restored task that runs first
+// builds its proxy with no upstream and leaves from the operator's address.
+func TestWireSandboxEgressPushesBeforeReturning(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	_ = request
+	pg := s.m.PG()
+	t.Cleanup(func() {
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+	})
+	if err := s.m.SetGlobalProxy("socks5://startup.example:1080"); err != nil {
+		t.Fatalf("save a global proxy: %v", err)
+	}
+	_ = pg
+
+	sink := &recordingSandboxEgress{}
+	s.sandboxMode = sandbox.ModeRequired
+	s.sandboxClient = sink
+	prevCtx := s.ctx
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	s.ctx = ctx
+	t.Cleanup(func() { s.ctx = prevCtx })
+
+	if !s.wireSandboxEgress(s.m) {
+		t.Fatal("the sink was not wired")
+	}
+
+	// The call is synchronous, so the push has already happened by the time the
+	// function returns. A goroutine would leave this empty on a fast check.
+	calls := sink.snapshot()
+	if len(calls) == 0 || calls[0] != "set" {
+		t.Fatalf("calls = %v, want the push to have happened before returning", calls)
 	}
 }
