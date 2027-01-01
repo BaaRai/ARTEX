@@ -392,3 +392,25 @@ test("a filter refresh that drops the selected worker keeps its row", () => {
   // Opening another worker lets go of the kept one.
   assert.equal(sessionsTabReducer(later, { type: "sessionSelected", id: "5" }).workers.pinnedIntent, null);
 });
+
+test("pausing the open worker keeps it listed under the status it left", () => {
+  const open = reduce([
+    { type: "intentFilterChanged", state: "running" },
+    {
+      type: "filteredIntentsLoaded",
+      state: "running",
+      pages: 1,
+      items: [row(2, "running"), row(1, "running")],
+      hasMore: false,
+    },
+    { type: "sessionSelected", id: "2" },
+  ]);
+  const patch = (intentId, state) => sessionsTabReducer(open, { type: "intentStatePatched", intentId, state });
+  const paused = patch("2", "paused");
+  assert.equal(paused.workers.filter.keptId, "2");
+  assert.equal(paused.workers.filter.items[0].state, "paused");
+  // Not for another worker, an unchanged status or a removed row.
+  assert.equal(patch("1", "paused").workers.filter.keptId, null);
+  assert.equal(patch("2", "running").workers.filter.keptId, null);
+  assert.equal(patch("2").workers.filter.keptId, null);
+});

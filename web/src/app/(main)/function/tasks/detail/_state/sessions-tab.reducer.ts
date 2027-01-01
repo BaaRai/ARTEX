@@ -568,6 +568,12 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
     }
     case "intentStatePatched": {
       const { filter, pinnedIntent } = state.workers;
+      // Pausing the open worker takes it out of the status; keep it listed without waiting for a refresh.
+      const leftFilter =
+        !!action.state &&
+        action.state !== filter?.state &&
+        action.intentId === state.nav.selectedSessionId &&
+        !!filter?.items?.some((row) => row.id === action.intentId);
       return {
         ...state,
         workers: {
@@ -575,7 +581,11 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           intents: patchIntentRows(state.workers.intents, action.intentId, action.state),
           olderIntents: patchIntentRows(state.workers.olderIntents, action.intentId, action.state),
           filter: filter?.items
-            ? { ...filter, items: patchIntentRows(filter.items, action.intentId, action.state) }
+            ? {
+                ...filter,
+                items: patchIntentRows(filter.items, action.intentId, action.state),
+                keptId: leftFilter ? action.intentId : filter.keptId,
+              }
             : filter,
           pinnedIntent: pinnedIntent
             ? (patchIntentRows([pinnedIntent], action.intentId, action.state)[0] ?? null)
