@@ -1380,6 +1380,11 @@ CREATE INDEX IF NOT EXISTS idx_findings_report_state ON findings (report_state, 
 -- base score and qualitative rating are computed from it on read/export,
 -- never stored. NULL = no vector; such findings behave as before.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_vector TEXT;
+-- Optional MITRE CWE id (#2085). report_finding may carry the CWE id its
+-- knowledge_lookup cited. Read through knowledge.CanonicalCWE, which only
+-- resolves an id present in the embedded pack, so an invented id or a
+-- free-text vulnclass stays unmapped. NULL = never given.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cwe TEXT;
 
 CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
     id TEXT PRIMARY KEY,

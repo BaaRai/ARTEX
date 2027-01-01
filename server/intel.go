@@ -459,8 +459,10 @@ func (s *Server) intelFingerprints(ctx context.Context) []intelFingerprintTask {
 	return out
 }
 
-// intelCWEMapping measures how many findings carry a vulnclass the embedded
-// CWE catalog can canonicalize (ATT&CK/CWE mapping coverage).
+// intelCWEMapping measures how many findings carry a CWE the embedded catalog
+// can canonicalize (ATT&CK/CWE mapping coverage). A finding the reporter cited
+// a CWE id for counts through that id; the rest fall back to their vuln class,
+// which is a description and only canonicalizes when it happens to be an id.
 func (s *Server) intelCWEMapping(ctx context.Context) intelCWEMapping {
 	out := intelCWEMapping{
 		UnmappedVulnclasses: []string{},
@@ -478,7 +480,11 @@ func (s *Server) intelCWEMapping(ctx context.Context) intelCWEMapping {
 	unmapped := map[string]bool{}
 	for _, f := range findings {
 		out.FindingsTotal++
-		if cwe := knowledge.CanonicalCWE(f.VulnClass); cwe != "" {
+		cwe := knowledge.CanonicalCWE(f.CWE)
+		if cwe == "" {
+			cwe = knowledge.CanonicalCWE(f.VulnClass)
+		}
+		if cwe != "" {
 			out.FindingsMapped++
 			out.MappedCWEs[cwe]++
 		} else if f.VulnClass != "" {

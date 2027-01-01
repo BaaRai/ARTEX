@@ -459,12 +459,23 @@ func assetLabel(a *db.Asset) string {
 // (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
 type findingPayload struct {
 	VulnClass  string          `json:"vulnclass"`
+	CWE        string          `json:"cwe"`
 	CVSSVector string          `json:"cvss_vector"`
 	Name       string          `json:"name"`
 	Title      string          `json:"title"`
 	Severity   string          `json:"severity"`
 	Summary    string          `json:"summary"`
 	Evidence   json.RawMessage `json:"evidence"`
+}
+
+// applyCWE fills d.CWE from the id the reporter cited. A vuln class is a
+// description, not an id: it is only a fallback when the reporter gave one.
+func applyCWE(d *FindingDTO, cited string) {
+	if id := knowledge.CanonicalCWE(cited); id != "" {
+		d.CWE = id
+		return
+	}
+	d.CWE = knowledge.CanonicalCWE(d.VulnClass)
 }
 
 // applyCVSS fills the derived CVSS fields from a stored vector. An empty
@@ -493,7 +504,6 @@ func findingDTO(n *db.Node) FindingDTO {
 	d := FindingDTO{
 		ID:        i64s(n.ID),
 		VulnClass: p.VulnClass,
-		CWE:       knowledge.CanonicalCWE(p.VulnClass),
 		Name:      name,
 		Severity:  db.NormalizeSeverity(p.Severity),
 		Status:    db.FindingPending,
@@ -501,6 +511,7 @@ func findingDTO(n *db.Node) FindingDTO {
 		Evidence:  rawString(p.Evidence),
 		TS:        rfc3339(n.CreatedAt),
 	}
+	applyCWE(&d, p.CWE)
 	applyCVSS(&d, p.CVSSVector)
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
@@ -533,6 +544,10 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			// The standalone row is authoritative for the vector; the node
 			// payload mirror can lag on rows created before it existed.
 			applyCVSS(&d, m.CVSSVector)
+			// Same rule for the CWE id: the row is the source of truth.
+			if m.CWE != "" {
+				applyCWE(&d, m.CWE)
+			}
 		}
 		out = append(out, d)
 	}
@@ -570,7 +585,6 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		VulnClass:   f.VulnClass,
-		CWE:         knowledge.CanonicalCWE(f.VulnClass),
 		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
 		Severity:    db.NormalizeSeverity(f.Severity),
 		Status:      status,
@@ -580,6 +594,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
 	}
+	applyCWE(&d, f.CWE)
 	applyCVSS(&d, f.CVSSVector)
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

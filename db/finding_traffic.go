@@ -534,7 +534,11 @@ type RecordFindingInput struct {
 	// over a bad vector (the agent tool) validate first and pass "" with a
 	// note to the caller instead.
 	CVSSVector string
-	AssetIDs   []int64
+	// CWE is the reporter-cited MITRE CWE id (canonicalized on read through
+	// knowledge.CanonicalCWE, which only resolves an id in the embedded
+	// pack). "" = never given; the vuln class is never turned into one.
+	CWE      string
+	AssetIDs []int64
 }
 
 type RecordedFinding struct {
@@ -606,6 +610,9 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	if in.CVSSVector != "" {
 		payloadMap["cvss_vector"] = in.CVSSVector
 	}
+	if in.CWE != "" {
+		payloadMap["cwe"] = in.CWE
+	}
 	payload, _ := json.Marshal(payloadMap)
 	payload = jsonbClean(payload)
 	out := &RecordedFinding{}
@@ -628,8 +635,8 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,'')) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector).Scan(&out.FindingID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector,cwe)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,''),NULLIF($13,'')) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector, in.CWE).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Register a push event in the **same transaction**: committing guarantees
