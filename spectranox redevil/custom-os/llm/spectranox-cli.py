@@ -10898,6 +10898,18 @@ def _engage_emit(emit: Any, kind: str, **fields: Any) -> None:
         pass
 
 
+def _engage_specialist(base_system: str, phase: str, evidence_text: str = "") -> str:
+    """Append the phase's specialist focus to its system prompt. Falls back to the
+    base prompt unchanged if the specialist layer is unavailable — it only ever
+    ADDS focus and never relaxes a phase rule, so safety cannot regress here."""
+    try:
+        import spectranox_specialists as _sp
+        sig = _sp.signals(evidence_text) if evidence_text else set()
+        return _sp.compose(base_system, phase, sig)
+    except Exception:
+        return base_system
+
+
 def run_engagement(
     start_url: str,
     ollama_url: str | None,
@@ -10966,6 +10978,28 @@ def run_engagement(
     _eng_hosts = _ctf_allowed_hosts(host)
     gr.engagement_hosts = _eng_hosts
     os.environ["SPECTRANOX_ENGAGEMENT_HOSTS"] = ",".join(sorted(_eng_hosts))
+
+    # Up-front rules of engagement: a plain-words statement of the boundaries,
+    # shown before anything runs and stored with the engagement. It documents what
+    # the gate, classifier and proof rule already enforce; it cannot relax them.
+    roe_dict: dict[str, Any] = {}
+    try:
+        import spectranox_roe as _roe_mod
+        _roe = _roe_mod.build(
+            url, host, scope_hosts=_eng_hosts,
+            phases=[("recon", recon_steps), ("enumeration", enum_steps),
+                    ("candidate findings", 1), ("checkpoint + verification", 1)],
+            checkpoint=checkpoint,
+            verification=("portal scoring at " + portal.base) if portal else "a finding is confirmed only by fresh proof",
+            allowed_by_phase={k: sorted(v) for k, v in _ENGAGE_PHASE_ALLOWED.items()},
+            report_only=report_only,
+        )
+        roe_dict = _roe.to_dict()
+        print("\n" + C.CYAN + _roe_mod.render(_roe) + C.RESET + "\n", flush=True)
+        _engage_emit(emit, "roe", roe=roe_dict)
+    except Exception as exc:
+        _detail("engage_roe", "the rules-of-engagement document could not be built: " + _exc_text(exc))
+
     evidence: list[str] = []
     try:
         # ---- Phase 1: recon (passive) -----------------------------------
@@ -10977,26 +11011,28 @@ def run_engagement(
             ollama_url, model, use_browser=use_browser,
         )
         evidence.append(f"## recon step 0: initial fetch of {url}\n{seed_obs[:4000]}")
+        recon_system = _engage_specialist(RECON_SYSTEM, "recon")
         recon_seed = [
-            {"role": "system", "content": RECON_SYSTEM},
+            {"role": "system", "content": recon_system},
             {"role": "user", "content": f"Authorized target URL: {url}\nAuthorized host (the ONLY host you may touch): {host}\n"
                                         "Begin passive recon."},
             {"role": "user", "content": f"[RESULT initial fetch of {url}]\n{seed_obs[:4000]}"},
         ]
-        _engage_phase_loop("recon", RECON_SYSTEM, recon_seed, ollama_url, model, gr, host,
+        _engage_phase_loop("recon", recon_system, recon_seed, ollama_url, model, gr, host,
                            max_steps=recon_steps, use_browser=use_browser, show_think=show_think,
                            evidence=evidence, emit=emit)
 
         # ---- Phase 2: enumeration (active, non-destructive) -------------
         _engage_emit(emit, "phase", phase="enum")
         log_stage(2, 4, "Enumeration (non-destructive)")
+        enum_system = _engage_specialist(ENUM_SYSTEM, "enum", "\n\n".join(evidence))
         enum_seed = [
-            {"role": "system", "content": ENUM_SYSTEM},
+            {"role": "system", "content": enum_system},
             {"role": "user", "content": f"Authorized target URL: {url}\nAuthorized host: {host}\n"
                                         "Recon evidence so far:\n" + ("\n\n".join(evidence))[:6000] +
                                         "\n\nNow enumerate the attack surface (non-destructive only)."},
         ]
-        _engage_phase_loop("enum", ENUM_SYSTEM, enum_seed, ollama_url, model, gr, host,
+        _engage_phase_loop("enum", enum_system, enum_seed, ollama_url, model, gr, host,
                            max_steps=enum_steps, use_browser=use_browser, show_think=show_think,
                            evidence=evidence, emit=emit)
 
@@ -11004,8 +11040,9 @@ def run_engagement(
         _engage_emit(emit, "phase", phase="candidates")
         log_stage(3, 4, "Candidate findings")
         evidence_blob = "\n\n".join(evidence)
+        cand_system = _engage_specialist(CANDIDATE_SYSTEM, "candidates")
         cand_messages = [
-            {"role": "system", "content": CANDIDATE_SYSTEM},
+            {"role": "system", "content": cand_system},
             {"role": "user", "content": f"Authorized target: {url} (host {host})\n\n=== EVIDENCE ===\n{evidence_blob[:12000]}"},
         ]
         try:
@@ -11025,11 +11062,28 @@ def run_engagement(
             for f in findings:
                 _engage_print_finding(f)
 
+        # Attack-chain graph: how the findings connect, suspected vs proven. Built
+        # fresh each time it is shown so confirmations from verification appear.
+        graph_dict: dict[str, Any] = {}
+
+        def _emit_graph() -> None:
+            nonlocal graph_dict
+            try:
+                import spectranox_attack_graph as _ag
+                _graph = _ag.from_engagement(host, url, evidence_blob, findings)
+                graph_dict = _graph.to_dict()
+                print("\n" + C.CYAN + _graph.render() + C.RESET, flush=True)
+                _engage_emit(emit, "graph", nodes=len(graph_dict.get("nodes", [])),
+                             frontier=graph_dict.get("frontier", []))
+            except Exception as exc:
+                _detail("engage_graph", "the attack-chain graph could not be built: " + _exc_text(exc))
+
         # Persist the candidates (ids are stable across identical runs).
         if report_path is not None:
             try:
                 report_path.parent.mkdir(parents=True, exist_ok=True)
-                report_path.write_text(json.dumps({"target": url, "host": host, "findings": findings}, indent=2), encoding="utf-8")
+                report_path.write_text(json.dumps({"target": url, "host": host, "roe": roe_dict,
+                                                    "findings": findings}, indent=2), encoding="utf-8")
                 log_info("ENGAGE", f"Candidate findings written to {report_path}")
             except Exception as exc:
                 log_warn("ENGAGE", _file_problem(exc, report_path, "saved"))
@@ -11038,6 +11092,13 @@ def run_engagement(
         if report_only:
             print(f"\n{C.CYAN}report-only: stopping before verification. Review the candidates above, then re-run "
                   f"without --report-only (or with --approve <ids>) to verify specific findings.{C.RESET}", flush=True)
+            _emit_graph()
+            if report_path is not None:
+                try:
+                    report_path.write_text(json.dumps({"target": url, "host": host, "roe": roe_dict,
+                                                        "attack_graph": graph_dict, "findings": findings}, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
             _engage_summary(findings)
             return 0
 
@@ -11082,10 +11143,12 @@ def run_engagement(
             print(f"{colour}  [{f['id']}] {status.upper()}: {note}{C.RESET}", flush=True)
             _engage_emit(emit, "verdict", id=f["id"], status=status, note=note)
 
+        _emit_graph()
         _engage_summary(findings)
         if report_path is not None:
             try:
-                report_path.write_text(json.dumps({"target": url, "host": host, "findings": findings}, indent=2), encoding="utf-8")
+                report_path.write_text(json.dumps({"target": url, "host": host, "roe": roe_dict,
+                                                    "attack_graph": graph_dict, "findings": findings}, indent=2), encoding="utf-8")
             except Exception:
                 pass
         return 0
