@@ -16,12 +16,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,6 +90,14 @@ func ProfileFromEnv() Profile {
 		slog.Warn("[egress] unknown noise profile, using off", "ARTEX_NOISE_PROFILE", name)
 	}
 	return p
+}
+
+func ValidateNoiseProfileEnv() error {
+	name := strings.TrimSpace(os.Getenv("ARTEX_NOISE_PROFILE"))
+	if _, ok := ProfileByName(name); ok || name == "" {
+		return nil
+	}
+	return fmt.Errorf("ARTEX_NOISE_PROFILE=%q is not a noise profile, so requests would go out without pacing: write off, %s", name, strings.Join(slices.Sorted(maps.Keys(Profiles)), ", "))
 }
 
 // current is the governor new requests use. SetProfile replaces it; a request

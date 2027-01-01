@@ -581,14 +581,19 @@ func (m *Manager) HeavyConcurrencyLimit() int {
 	if raw == "" {
 		return 0
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 || n > 100 {
+	n, ok := parseHeavyConcurrency(raw)
+	if !ok {
 		heavyConcurrencyWarnOnce.Do(func() {
 			log.Printf("[concurrency] ignoring invalid ARTEX_HEAVY_TASK_CONCURRENCY=%q (want 0..100)", raw)
 		})
 		return 0
 	}
 	return n
+}
+
+func parseHeavyConcurrency(raw string) (int, bool) {
+	n, err := strconv.Atoi(raw)
+	return n, err == nil && n >= 0 && n <= 100
 }
 
 // SetConcurrency persists the running-task concurrency cap. limit<1 becomes defaultConcurrencyLimit.
