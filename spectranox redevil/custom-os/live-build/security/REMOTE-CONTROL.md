@@ -152,6 +152,26 @@ GET  /api/link                          {"on", "account", "online", "why"}
 POST /api/link                          {"on": true | false}
 ```
 
+## 5a. Connecting a phone (2027-01-01)
+
+A phone does not connect to the laptop. It opens the website's remote control page
+(`https://spectranox.in/portal/security-os/remote`), the person signs in there, and the website
+carries the messages as in sections 2 to 4. So nothing new listens on the laptop and no pairing
+secret exists.
+
+- **Settings, Remote control page:** the title row holds the switch (right edge) and the button
+  "Connect a phone". The button shows a code to scan (drawn by the window itself, `qr_matrix()`
+  in `home-ui/spectranox-settings.py`, no other program), three steps, the address with "Copy
+  link", and the paragraph on what is sent. The code holds the address only: no name, key or
+  number of the computer. The address is `endpoints.remote_page` when the settings service names
+  one (a secure web address), else the one above. The long description is no longer on the page;
+  it is the switch's hint and the small print of that pop-up (owner, 2027-01-01).
+- **Desktop widget "Remote control"** (`RemoteWidget` in `home-ui/spectranox-shell.py`): state
+  (Off / On, connecting / Connected, from the same small file as the top-bar light), the switch
+  (`remote_set_on` of the library, loaded only when the switch is used; a refusal opens the
+  Settings page, which says why) and "Connect a phone" (`spectranox-settings --page remote
+  --phone`). It is not on the desktop until an administrator adds it (top-bar menu, Widgets).
+
 ## 6. What is needed from the owner before it works for real users
 
 1. A public HTTPS address for the account service (already open: `endpoints.account`).

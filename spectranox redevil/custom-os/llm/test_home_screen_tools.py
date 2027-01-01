@@ -192,6 +192,97 @@ class TheCoverLight(Scratch):
             assert_plain(text)
 
 
+# ----------------------------------------------------------------------------- the remote control widget
+
+class TheRemoteControlWidget(Scratch):
+    """Remote control as a desktop widget (owner, 2027-01-01): its state, the switch and the way
+    to a phone. Not on the desktop until it is added; the picture tests never show it."""
+
+    def setUp(self):
+        super().setUp()
+        self.src = shell_source()
+        self.widget = self.src.split("class RemoteWidget(DesktopWidget):", 1)[1].split(
+            "# ----------------------------------------------------------------------------- dock", 1)[0]
+
+    def test_it_is_there_only_after_it_was_added(self):
+        parts = shell_parts("remote_widget_added", "load_widget_state", "save_widget_state")
+        added, load, save = parts["remote_widget_added"], parts["load_widget_state"], parts["save_widget_state"]
+        path = str(self.tmp / "desktop-widgets.json")
+        self.assertIs(added(load(path, key="remote")), False)                 # no file: not there
+        save(path, 60, 300, False, key="clock")
+        self.assertIs(added(load(path, key="remote")), False)                 # other widgets do not add it
+        save(path, 60, 590, False, key="remote")
+        self.assertIs(added(load(path, key="remote")), True)
+        save(path, 200, 100, True, key="remote")
+        self.assertIs(added(load(path, key="remote")), False)                 # taken off again
+        self.assertEqual(load(path, key="clock"), (60, 300, False))           # the clock kept its own place
+        (self.tmp / "broken.json").write_text("{", encoding="utf-8")
+        self.assertIs(added(load(str(self.tmp / "broken.json"), key="remote")), False)
+
+    def test_the_shell_wires_it_like_the_other_widgets(self):
+        for needle in ("self.remote = RemoteWidget(self)",
+                       "self.remote_x, self.remote_y, self.remote_added = self.load_remote()",
+                       'load_widget_state(widgets_config_path(), key="remote")',
+                       "self.shell.remote_moved(screen_x, screen_y)", "self.shell.remove_remote()",
+                       'remote_item = Gtk.CheckMenuItem(label="Remote control")',
+                       "self.shell.toggle_remote()",
+                       "if self.remote_added and not DEMO:"):       # picture tests: the desktop as it always was
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.src)
+        # adding and removing is for administrators, as for the clock
+        for name in ("remove_remote", "add_remote"):
+            body = self.src.split(f"    def {name}(self):", 1)[1].split("\n    def ", 1)[0]
+            self.assertIn("if not self.admin:\n            return", body, name)
+
+    def test_the_state_is_the_one_of_the_light_and_costs_nothing_more(self):
+        self.assertIn('kind = self.shell.lights.get("remote", "hidden")', self.widget)
+        text = shell_parts("REMOTE_WIDGET_TEXT")["REMOTE_WIDGET_TEXT"]
+        self.assertEqual((text["hidden"], text["waiting"], text["online"]), ("Off", "On, connecting", "Connected"))
+        for value in text.values():
+            assert_plain(value)
+        # the library is loaded only when the switch is used, never at the start of the desktop
+        head = self.src.split("class RemoteWidget(DesktopWidget):", 1)[0]
+        self.assertNotIn("import spectranox_remote", self.src)
+        self.assertEqual(head.count("spec_from_file_location(name, path)"), 1)
+
+    def test_the_switch_asks_the_library_and_never_raises(self):
+        switch = shell_parts("remote_switch", "REMOTE_LIBRARY")["remote_switch"]
+        asked = []
+        lib = self.tmp / "spectranox_remote.py"
+        lib.write_text("ASKED = []\ndef remote_set_on(on):\n    ASKED.append(on)\n"
+                       "    return {'ok': on, 'code': 'connecting' if on else 'license'}\n", encoding="utf-8")
+        sys.modules.pop("spectranox_remote", None)
+        try:
+            self.assertIs(switch(True, str(lib)), True)
+            self.assertIs(switch(False, str(lib)), False)                     # a refusal is not "done"
+            self.assertEqual(sys.modules["spectranox_remote"].ASKED, [True, False])
+            sys.modules.pop("spectranox_remote", None)
+            self.assertIs(switch(True, str(self.tmp / "missing.py")), False)  # no library: nothing happens
+            self.assertNotIn("spectranox_remote", sys.modules)
+            lib.write_text("raise RuntimeError('broken')\n", encoding="utf-8")
+            self.assertIs(switch(True, str(lib)), False)
+            self.assertNotIn("spectranox_remote", sys.modules)
+        finally:
+            sys.modules.pop("spectranox_remote", None)
+        del asked
+
+    def test_a_refused_switch_and_the_phone_button_open_the_settings_page(self):
+        parts = shell_parts("REMOTE_PAGE_COMMAND", "REMOTE_PHONE_COMMAND")
+        self.assertEqual(parts["REMOTE_PAGE_COMMAND"], ["spectranox-settings", "--page", "remote"])
+        self.assertEqual(parts["REMOTE_PHONE_COMMAND"], ["spectranox-settings", "--page", "remote", "--phone"])
+        self.assertIn("if want and not done:", self.widget)
+        self.assertIn("run(REMOTE_PAGE_COMMAND)", self.widget)
+        self.assertIn("run(REMOTE_PHONE_COMMAND)", self.widget)
+        settings = (HERE.parent / "live-build" / "home-ui" / "spectranox-settings.py").read_text(encoding="utf-8")
+        self.assertIn('ap.add_argument("--phone", action="store_true"', settings)
+        self.assertIn('self._phone_wanted = bool(getattr(opts, "phone", False)) and opts.page == "remote"', settings)
+
+    def test_a_click_is_not_a_drag(self):
+        self.assertIn("far = drag is not None and (abs(ev.x_root - drag[0]) > 4 or abs(ev.y_root - drag[1]) > 4)",
+                      self.widget)
+        self.assertIn("if ev.button == 1 and not far and r and r[4] == pressed and r[5]:", self.widget)
+
+
 # ----------------------------------------------------------------------------- the remote control light
 
 class TheRemoteControlLight(Scratch):
@@ -798,7 +889,8 @@ class TheClockWidgetWiring(unittest.TestCase):
     def test_each_widget_catches_clicks_only_over_its_own_block(self):
         # both widgets share the one base class, which shapes its clicks to its own drawn block
         self.assertIn("class DesktopWidget(Surface):", self.src)
-        self.assertEqual(self.src.count("def content_bounds(self, s, gw):"), 3)  # base + both widgets
+        # the base, the clock, the system graphs and the remote control widget
+        self.assertEqual(self.src.count("def content_bounds(self, s, gw):"), 4)
         self.assertIn("self.input_shape_combine_region(cairo.Region(cairo.RectangleInt(x, y, w, h)))", self.src)
         # when it is hidden it lets every click through again
         self.assertIn("self.input_shape_combine_region(cairo.Region())", self.src)
@@ -856,7 +948,7 @@ class TheClockWidgetWiring(unittest.TestCase):
         self.assertIn("self.clock = ClockWidget(self)", self.src)
         self.assertIn("self.graphs = GraphsWidget(self)", self.src)
         self.assertIn("for win in (self.clock, self.graphs, self.bar, self.dock):", self.src)
-        self.assertIn("for win in (self.bar, self.clock, self.graphs, self.dock):", self.src)
+        self.assertIn("for win in (self.bar, self.clock, self.graphs, self.remote, self.dock):", self.src)
         # both repaint on the same fast system tick that drives the sparklines
         self.assertRegex(self.src, r'if what == "fast":\s*\n\s*self\.clock\.area\.queue_draw\(\)'
                                    r'\s*\n\s*self\.graphs\.area\.queue_draw\(\)')

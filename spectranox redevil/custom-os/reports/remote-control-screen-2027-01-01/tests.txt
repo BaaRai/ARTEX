@@ -1,0 +1,20 @@
+Tests run on 2027-01-01 in a container of the build image (Python 3.14), final state of the files.
+
+Settings pages (test_settings_cover_and_remote, test_settings_excel_changes, test_remote_paid_only,
+test_remote_for_users, test_plain_text_checks, test_settings_plans, test_settings_protocols_page):
+  541 passed, 1 skipped, 1 failed. The one failure (test_settings_plans: a pinned line about
+  opening a page in a window that is already open) was caused by this change, was fixed, and
+  test_settings_plans then passed in full together with test_home_screen_tools: 258 passed.
+
+Home screen and roles (test_home_screen_tools, test_os_admin_role, test_arsenal_list): all passed.
+
+test_everything_ships: the VPN-program check passes again (wireguard-tools taken out of the
+optional full-set list). It still reports files of other work in progress that no build installs
+yet (spectranox_webscan.py, spectranox_osint_evidence.py, spectranox_attack_graph.py,
+spectranox_roe.py, spectranox_specialists.py). Those files are not part of this change.
+
+test_user_texts_name_no_base: 3 failures, all in the teaching and tool-list files of other work
+(texts that name other systems). Not part of this change.
+
+New tests: the phone link and the code (6, in test_settings_cover_and_remote), the widget
+(6, in test_home_screen_tools).

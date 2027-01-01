@@ -44,6 +44,7 @@ import sys
 import tempfile
 import threading
 import types
+import hashlib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1246,6 +1247,7 @@ class Window:
         self.backend = Backend()
         self.remote_switch, self.remote_status = Switch(), Status()
         self.remote_tag, self.remote_upgrade = Widget(), Widget()
+        self.remote_phone, self.phone_note = Widget(), Widget()
         self.chat_panel, self.chat_flow = FakePanel(), mock.Mock()
         self.chats_started = self.stopped = 0
         self._remote_timer = None
@@ -1414,7 +1416,84 @@ class TheSwitchOfTheWindow(unittest.TestCase):
         self.assertNotIn("self._build_remote(col)", priv)         # not a section of the Privacy page any more
         self.assertIn('self.section(col, "Diagnostics")', priv)
         remote = SRC.split("    def _build_remote(self, col):", 1)[1].split("\n    def ", 1)[0]
-        self.assertIn('self.page_head(col, t["section"]', remote)
+        # owner change (2027-01-01): no description under the title; the switch sits at the right
+        # edge of the title row, with the way to a phone beside it
+        self.assertIn('head.pack_start(mk_label(t["section"], "page-title")', remote)
+        self.assertNotIn("self.page_head(", remote)
+        self.assertNotIn('"page-desc"', remote)
+        self.assertIn("head.pack_end(self.remote_switch", remote)
+        self.assertIn("head.pack_end(self.remote_phone", remote)
+        self.assertNotIn("self.card(", remote)                    # no card with a paragraph any more
+        self.assertIn('self.remote_switch.set_tooltip_text(t["switch"] + "\\n\\n" + t["about"])', remote)
+
+
+class ThePhoneLink(unittest.TestCase):
+    """The way to a phone: the address of the website's page, as words and as a code to scan.
+    Nothing on this computer listens for the phone; the code holds that address and nothing else."""
+
+    def test_the_address_is_the_websites_page_or_the_one_the_service_names(self):
+        self.assertEqual(app.REMOTE_PHONE_PAGE, "https://spectranox.in/portal/security-os/remote")
+        self.assertEqual(app.remote_page(None), app.REMOTE_PHONE_PAGE)
+        self.assertEqual(app.remote_page({}), app.REMOTE_PHONE_PAGE)
+        self.assertEqual(app.remote_page({"remote_page": "https://spectranox.in/r"}), "https://spectranox.in/r")
+        for bad in ("http://spectranox.in/r", "javascript:alert(1)", "https://a b.c/", "https://user@evil.example/",
+                    "file:///etc/passwd", 7, ""):
+            self.assertEqual(app.remote_page({"remote_page": bad}), app.REMOTE_PHONE_PAGE, bad)
+        # no name, key or number of this computer is put into it
+        body = SRC.split("    def _fill_phone(self):", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('url = remote_page(((self.snap or {}).get("endpoints")))', body)
+        for word in ("machine", "device_id", "token", "key", "uid"):
+            self.assertNotIn(word, body, word)
+
+    def test_the_code_is_the_one_a_camera_reads(self):
+        # This exact picture was read back by a code reader (zbar) and is equal, square for
+        # square, to the one of the reference library (python-qrcode) for the same text.
+        grid = app.qr_matrix(app.REMOTE_PHONE_PAGE)
+        text = "\n".join("".join("1" if c else "0" for c in row) for row in grid)
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), "d07d40bf00807d62e672568511f0db5be5e43b54f956fb850fe2846762919440")
+
+    def test_the_shape_of_the_code(self):
+        for length, version in ((1, 1), (14, 1), (15, 2), (26, 2), (27, 3), (42, 3), (43, 4), (62, 4), (63, 5),
+                                (84, 5), (85, 6), (106, 6)):
+            grid = app.qr_matrix("a" * length)
+            size = 17 + 4 * version
+            self.assertEqual((len(grid), {len(row) for row in grid}), (size, {size}), length)
+            for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):       # the three corner squares
+                self.assertTrue(all(grid[cy][cx + d] and grid[cy + d][cx] for d in (-1, 0, 1)), length)
+                self.assertTrue(all(grid[cy - 3][cx + d] and grid[cy + 3][cx + d] for d in range(-3, 4)), length)
+                self.assertFalse(any(grid[cy - 2][cx + d] for d in range(-2, 3)), length)
+            self.assertEqual([grid[6][x] for x in range(8, size - 8)], [x % 2 == 0 for x in range(8, size - 8)])
+            self.assertIs(grid[size - 8][8], True)                      # the one square that is always dark
+        for text in ("", "a" * 107, None, 7):
+            self.assertIsNone(app.qr_matrix(text))
+        self.assertEqual(len(app.qr_matrix("\u00e9" * 53)), 17 + 4 * 6)  # counted in bytes, not letters
+        self.assertIsNone(app.qr_matrix("\u00e9" * 54))
+
+    def test_the_check_words(self):
+        # the standard's own example (ISO 18004, version 1-M, "01234567")
+        data = [0x10, 0x20, 0x0C, 0x56, 0x61, 0x80, 0xEC, 0x11, 0xEC, 0x11, 0xEC, 0x11, 0xEC, 0x11, 0xEC, 0x11]
+        self.assertEqual(app._qr_check_words(data, 10), [0xA5, 0x24, 0xD4, 0xC1, 0xED, 0x36, 0xC7, 0x87, 0x2C, 0x55])
+
+    def test_the_phone_button_shows_for_a_license_that_has_it(self):
+        def shown(state, plan=""):
+            w = Window(Counting(state, plan))
+            w._show_remote(w.remote.status())
+            return w.remote_phone.visible, w.phone_note.visible
+        self.assertEqual(shown("off"), (True, True))              # off: the pop-up says to turn it on first
+        self.assertEqual(shown("on"), (True, False))
+        self.assertEqual(shown("connecting"), (True, False))
+        for plan in app.REMOTE_PLAN_CODES:
+            self.assertIs(shown("off", plan)[0], False, plan)     # nothing to connect to
+        self.assertIs(shown("unavailable")[0], False)
+
+    def test_the_pop_up_starts_nothing_and_needs_no_other_program(self):
+        for name in ("_phone_button", "_fill_phone", "_draw_phone_code", "_copy_phone_link"):
+            body = SRC.split(f"    def {name}(self", 1)[1].split("\n    def ", 1)[0]
+            for word in ("subprocess", "Popen", "os.system", "qrencode", "urlopen", "_open_site"):
+                self.assertNotIn(word, body, (name, word))
+        for key in ("phone", "phone_title", "phone_step_1", "phone_step_2", "phone_step_3", "phone_off",
+                    "phone_link", "phone_copy", "phone_copied"):
+            assert_plain(app.REMOTE_TEXT[key], where=key)
 
 
 class FakeProc:
@@ -2266,12 +2345,16 @@ class TheRealWindow(unittest.TestCase):
             seen = self.run_app(page="remote", remote="off", screen=screen, action="remote",
                                 scenario="security")["PROBE"]
             t = app.REMOTE_TEXT
-            for text in (t["section"], t["switch"], t["about"], "Remote control is off."):
+            for text in (t["section"], "Remote control is off."):
                 self.assertIn(text, seen["labels"], (screen, text))
+            # owner change (2027-01-01): the long description is not on the page any more (it is
+            # the switch's own hint and the small print of the phone pop-up)
+            for text in (t["switch"], t["about"]):
+                self.assertNotIn(text, seen["labels"], (screen, text))
+            self.assertIn(t["phone"], seen["labels"], screen)     # the way to a phone, in the title row
+            self.assertIs(seen["switch"]["seen"], True, screen)   # the switch is always on screen now
             self.assertEqual((seen["page"], seen["shown"]), ("remote", "remote"), screen)
             self.assertEqual(seen["sections"], [], screen)      # a page of its own, built with a page head
-            # Owner change (2026-12-26): the chat is embedded above the switch, so on a small screen
-            # the switch can sit below the fold. Its state is what matters, not its on-screen position.
             sw = {k: v for k, v in seen["switch"].items() if k != "seen"}
             self.assertEqual(sw, {"on": True, "active": False, "state": False, "write": False}, screen)
             # no "Open the AI Chat page" button: the chat is a screen in the page itself
@@ -2367,11 +2450,12 @@ class TheRealWindow(unittest.TestCase):
         t, paid = app.REMOTE_TEXT, app.REMOTE_PAID
         self.assertEqual((seen["page"], seen["shown"]), ("remote", "remote"), screen)
         self.assertIn(t["section"], seen["labels"], screen)                  # the page head
-        for text in (t["switch"], t["about"], line):                         # shown, not hidden
-            self.assertIn(text, seen["labels"], (screen, text))
+        self.assertIn(line, seen["labels"], (screen, line))                  # shown, not hidden
+        # owner change (2027-01-01): no description on the page; the switch is in the title row
+        for text in (t["switch"], t["about"], t["phone"]):                   # and no phone to connect
+            self.assertNotIn(text, seen["labels"], (screen, text))
+        self.assertIs(seen["switch"]["seen"], True, screen)
         self.assertEqual(paid["tag"] in seen["labels"], tag, screen)
-        # Owner change (2026-12-26): the chat is embedded above the switch and the upgrade button,
-        # so on a small screen they can sit below the fold. Their state is what matters here.
         sw = {k: v for k, v in seen["switch"].items() if k != "seen"}
         self.assertEqual(sw, {"on": False, "active": False, "state": False, "write": False}, screen)
         self.assertEqual([b for b in seen["buttons"] if b["text"] == "Open the AI Chat page"], [], screen)

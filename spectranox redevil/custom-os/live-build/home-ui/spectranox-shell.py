@@ -1684,6 +1684,10 @@ class TopBar(Surface):
         graphs_item.set_active(not self.shell.graphs_removed)
         graphs_item.connect("toggled", lambda *_a: self.shell.toggle_graphs())
         widgets.append(graphs_item)
+        remote_item = Gtk.CheckMenuItem(label="Remote control")
+        remote_item.set_active(self.shell.remote_added)
+        remote_item.connect("toggled", lambda *_a: self.shell.toggle_remote())
+        widgets.append(remote_item)
         return menu_item_icon("Widgets", ("view-grid", "applications-other"), submenu=widgets)
 
     def on_applications(self, ev, region):
@@ -2305,6 +2309,180 @@ class GraphsWidget(DesktopWidget):
         cl = Y(cy)
         draw_sparkline(cr, vals, X(226), X(352.2), cl - 17 * s, cl + 17 * s, s,
                        cy=cl - 2.4 * s, amp=15.0 * s, dot_rgb=(0.118, 0.565, 1.0))
+
+
+# --------------------------------------------------------------- the remote control widget
+
+REMOTE_LIBRARY = "/usr/local/lib/spectranox/spectranox_remote.py"
+REMOTE_PAGE_COMMAND = ["spectranox-settings", "--page", "remote"]
+REMOTE_PHONE_COMMAND = ["spectranox-settings", "--page", "remote", "--phone"]
+REMOTE_WIDGET_TEXT = {
+    "title": "Remote control",
+    "hidden": "Off",
+    "waiting": "On, connecting",
+    "online": "Connected",
+    "busy": "One moment",
+    "phone": "Connect a phone",
+    "switch_on": "Turn remote control on",
+    "switch_off": "Turn remote control off",
+    "phone_tip": "Show the code to scan with your phone",
+}
+
+
+def remote_widget_added(state):
+    """Is the remote control widget on the desktop? *state* is what load_widget_state() gave for
+    it. Unlike the clock it is not there until it is added: a saved place and not taken off."""
+    x, y, removed = state
+    return x is not None and y is not None and not removed
+
+
+def remote_switch(on, path=REMOTE_LIBRARY):
+    """Turn remote control on or off with the remote-link library, the same call the Settings
+    window makes (the license and the account are checked there). True when it was done. The
+    library is loaded only when the switch is used. Never raises."""
+    try:
+        import importlib.util as _util
+        import sys as _sys
+        name = "spectranox_remote"
+        mod = _sys.modules.get(name)
+        if mod is None:
+            spec = _util.spec_from_file_location(name, path)
+            mod = _util.module_from_spec(spec)
+            _sys.modules[name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:
+                _sys.modules.pop(name, None)
+                raise
+        got = mod.remote_set_on(bool(on))
+        return isinstance(got, dict) and got.get("ok") is True
+    except Exception:
+        return False
+
+
+class RemoteWidget(DesktopWidget):
+    """Remote control on the desktop: its state, the switch, and the way to a phone. It reads the
+    same small file as the light in the top bar; the switch asks the remote-link library, and
+    when that refuses (no license for it, no account) the Settings page opens and says why."""
+    W, H = 330, 112      # design size
+    X0, Y0 = 60, 590     # default origin in design pixels: under the system graphs
+    CARD = (16, 6, 298, 98)
+    REMOVE_LABEL = "Remove remote control"
+
+    def __init__(self, shell):
+        super().__init__(shell, "spectranox-remote")
+        self.busy = False
+
+    def widget_moved(self, screen_x, screen_y):
+        self.shell.remote_moved(screen_x, screen_y)
+
+    def remove_self(self):
+        self.shell.remove_remote()
+
+    def content_bounds(self, s, gw):
+        x, y, w, h = self.CARD
+        return (int(round(x * s)), int(round(y * s)), max(1, int(round(w * s))), max(1, int(round(h * s))))
+
+    # -- a press may become a drag; a press and release on the same part is a click
+    def _on_press(self, w, ev):
+        r = self.region_at(ev.x, ev.y)
+        self.pressed = r[4] if r else None
+        return DesktopWidget._on_press(self, w, ev)
+
+    def _on_motion(self, w, ev):
+        if self._drag is None:
+            return Surface._on_motion(self, w, ev)
+        return DesktopWidget._on_motion(self, w, ev)
+
+    def _on_release(self, w, ev):
+        drag = self._drag
+        far = drag is not None and (abs(ev.x_root - drag[0]) > 4 or abs(ev.y_root - drag[1]) > 4)
+        DesktopWidget._on_release(self, w, ev)
+        r = self.region_at(ev.x, ev.y)
+        pressed, self.pressed = self.pressed, None
+        if ev.button == 1 and not far and r and r[4] == pressed and r[5]:
+            r[5](ev, r)
+        return True
+
+    def draw(self, cr, s):
+        t = REMOTE_WIDGET_TEXT
+        kind = self.shell.lights.get("remote", "hidden")
+        on = kind != "hidden"
+        x, y, w, h = (v * s for v in self.CARD)
+        rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 14 * s)
+        cr.set_source_rgba(0.035, 0.05, 0.10, 0.78)
+        cr.fill_preserve()
+        cr.set_source_rgba(1, 1, 1, 0.13)
+        cr.set_line_width(1)
+        cr.stroke()
+        pad = 16 * s
+        draw_text(cr, t["title"], x + pad, y + 30 * s, UI_FONT, 15.5 * s, weight=Pango.Weight.SEMIBOLD)
+        # the state: a dot and a word (the word says it without the colour)
+        dot = {"online": LIGHT_GREEN, "waiting": LIGHT_AMBER}.get(kind, (0.55, 0.58, 0.66))
+        cr.arc(x + pad + 4 * s, y + 46.5 * s, 3.6 * s, 0, 2 * math.pi)
+        cr.set_source_rgb(*dot)
+        cr.fill()
+        draw_text(cr, t["busy"] if self.busy else t.get(kind, t["hidden"]), x + pad + 14 * s, y + 51 * s,
+                  UI_FONT, 12.5 * s, alpha=0.78)
+        # the switch, at the right edge of the title
+        sw, sh = 38 * s, 21 * s
+        sx, sy = x + w - pad - sw, y + 15 * s
+        rounded(cr, sx, sy, sw, sh, sh / 2.0)
+        if on:
+            cr.set_source_rgba(BLUE[0], BLUE[1], BLUE[2], 0.55 if self.busy else 1.0)
+        else:
+            cr.set_source_rgba(1, 1, 1, 0.12 if self.busy else 0.22)
+        cr.fill()
+        knob = sh / 2.0 - 2.6 * s
+        cr.arc(sx + (sw - sh / 2.0 if on else sh / 2.0), sy + sh / 2.0, knob, 0, 2 * math.pi)
+        cr.set_source_rgba(1, 1, 1, 0.98)
+        cr.fill()
+        self.regions.append((sx - 6 * s, sy - 6 * s, sw + 12 * s, sh + 12 * s, "switch", self.on_switch,
+                             t["switch_off"] if on else t["switch_on"]))
+        # the way to a phone
+        px_, py_, ph = x + pad, y + 64 * s, 24 * s
+        layout = make_layout(cr, t["phone"], UI_FONT, 12.5 * s, Pango.Weight.MEDIUM, None, 0.0)
+        pw = layout.get_pixel_size()[0] + 40 * s
+        rounded(cr, px_ + 0.5, py_ + 0.5, pw, ph, ph / 2.0)
+        cr.set_source_rgba(1, 1, 1, 0.14 if self.hover == "phone" else 0.05)
+        cr.fill_preserve()
+        cr.set_source_rgba(1, 1, 1, 0.24)
+        cr.set_line_width(1)
+        cr.stroke()
+        ix, iy = px_ + 12 * s, py_ + 5.5 * s          # a small phone
+        rounded(cr, ix, iy, 8 * s, 13 * s, 2 * s)
+        cr.set_source_rgba(1, 1, 1, 0.9)
+        cr.set_line_width(max(1.0, 1.3 * s))
+        cr.stroke()
+        cr.move_to(ix + 3 * s, iy + 10.4 * s)
+        cr.line_to(ix + 5 * s, iy + 10.4 * s)
+        cr.stroke()
+        draw_text(cr, t["phone"], px_ + 27 * s, py_ + 16.4 * s, UI_FONT, 12.5 * s, alpha=0.95,
+                  weight=Pango.Weight.MEDIUM)
+        self.regions.append((px_, py_, pw, ph, "phone", self.on_phone, t["phone_tip"]))
+
+    def on_switch(self, _ev, _region):
+        if self.busy:
+            return
+        want = self.shell.lights.get("remote", "hidden") == "hidden"
+        self.busy = True
+        self.area.queue_draw()
+
+        def work():
+            done = remote_switch(want)
+            GLib.idle_add(self.switched, want, done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def switched(self, want, done):
+        self.busy = False
+        self.shell.poll_lights()
+        self.area.queue_draw()
+        if want and not done:             # refused: the Settings page says why, in its own words
+            run(REMOTE_PAGE_COMMAND)
+        return False
+
+    def on_phone(self, _ev, _region):
+        run(REMOTE_PHONE_COMMAND)
 
 
 # ----------------------------------------------------------------------------- dock
@@ -2943,13 +3121,16 @@ class Shell:
         self.admin = os_admin(0.5)
         self.clock_x, self.clock_y, self.clock_removed = self.load_clock()
         self.graphs_x, self.graphs_y, self.graphs_removed = self.load_graphs()
+        self.remote_x, self.remote_y, self.remote_added = self.load_remote()
         self.bar = TopBar(self)
         self.clock = ClockWidget(self)
         self.graphs = GraphsWidget(self)
+        self.remote = RemoteWidget(self)
         self.dock = Dock(self)
         self.layout()
         for win in (self.clock, self.graphs, self.bar, self.dock):
             win.show_all()
+        self.remote.area.show()            # the window itself only when the widget was added
         self.layout()
         self.screen.connect("size-changed", lambda *_a: self.layout())
         self.screen.connect("monitors-changed", lambda *_a: self.layout())
@@ -3091,6 +3272,15 @@ class Shell:
         else:
             self.graphs.show()
         self.graphs.apply_input_shape()
+        rwc = RemoteWidget
+        rwid, rhei = rwc.W * s, rwc.H * s
+        rem_x, rem_y = self.clamp_widget(geo.x + self.remote_x * s, geo.y + self.remote_y * s, rwid, rhei)
+        self.remote.place(rem_x, rem_y, rwid, rhei)
+        if self.remote_added and not DEMO:     # picture tests keep the desktop as it always was
+            self.remote.show()
+        else:
+            self.remote.hide()
+        self.remote.apply_input_shape()
         dw, dh = self.dock.design_width() * s, DOCK_H * s
         self.dock.place(geo.x + (geo.width - dw) / 2.0, geo.y + geo.height - (DOCK_BOTTOM + DOCK_H) * s, dw, dh)
         self.set_struts()
@@ -3112,7 +3302,7 @@ class Shell:
         XPROPS.set_cardinals(xid, "_NET_WM_STRUT_PARTIAL", [0, 0, top, 0, 0, 0, 0, 0, x0, x1, 0, 0])
 
     def redraw_all(self):
-        for win in (self.bar, self.clock, self.graphs, self.dock):
+        for win in (self.bar, self.clock, self.graphs, self.remote, self.dock):
             win.area.queue_draw()
 
     # ---- the desktop widgets: the user can drag each one, take it off the desktop and add it
@@ -3207,6 +3397,45 @@ class Shell:
     def toggle_graphs(self):
         self.add_graphs() if self.graphs_removed else self.remove_graphs()
 
+    # ---- the remote control widget: not on the desktop until it is added (Widgets menu)
+    def load_remote(self):
+        """The remote control widget's place (design pixels) and whether it was added."""
+        if DEMO:
+            return (RemoteWidget.X0, RemoteWidget.Y0, False)
+        state = load_widget_state(widgets_config_path(), key="remote")
+        added = remote_widget_added(state)
+        return (state[0] if added else RemoteWidget.X0, state[1] if added else RemoteWidget.Y0, added)
+
+    def save_remote(self):
+        if DEMO:
+            return
+        save_widget_state(widgets_config_path(), self.remote_x, self.remote_y, not self.remote_added,
+                          key="remote")
+
+    def remote_moved(self, screen_x, screen_y):
+        geo, s = self.mon, self.s or 1.0
+        self.remote_x = (screen_x - geo.x) / s
+        self.remote_y = (screen_y - geo.y) / s
+        self.save_remote()
+
+    def remove_remote(self):
+        if not self.admin:
+            return
+        self.remote_added = False
+        self.remote.hide()
+        self.remote.apply_input_shape()
+        self.save_remote()
+
+    def add_remote(self):
+        if not self.admin:
+            return
+        self.remote_added = True
+        self.layout()
+        self.save_remote()
+
+    def toggle_remote(self):
+        self.remove_remote() if self.remote_added else self.add_remote()
+
     # ---- screen recording (the camera button in the top bar)
     def recording(self):
         return self.recorder.is_recording()
@@ -3264,6 +3493,9 @@ class Shell:
             bar = getattr(self, "bar", None)
             if bar is not None:
                 bar.area.queue_draw()
+            widget = getattr(self, "remote", None)
+            if widget is not None:
+                widget.area.queue_draw()
         return True
 
     def tick(self):

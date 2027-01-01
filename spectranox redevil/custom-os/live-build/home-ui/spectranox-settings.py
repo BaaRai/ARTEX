@@ -581,7 +581,8 @@ REMOTE_CHAT_SERVER_COMMAND = ("spectranox-chat", "--port", "0")  # port 0: any f
 REMOTE_CHAT_DIRS = ("/usr/local/bin", "/usr/bin")
 CHAT_URL_PREFIX = "Spectranox AI page:"        # the line the chat service prints its address on
 CHAT_URL_WAIT = 12.0                           # seconds to wait for that line before giving up
-CHAT_HEIGHT = 560                              # design px: the height of the chat screen
+CHAT_HEIGHT = 560                              # design px: the height of the chat screen on a tall page
+CHAT_MIN_HEIGHT = 400                          # design px: the least it gets; it takes the rest of the page
 CHAT_LIST_WIDTH = 214                          # design px: the list of conversations beside it
 CHAT_POLL_MS = 1000                            # how often an open conversation is read
 CHAT_TIMEOUT = 8.0                             # seconds one question to the service may take
@@ -653,6 +654,15 @@ REMOTE_TEXT = {
     "busy_on": "Turning remote control on",
     "busy_off": "Turning remote control off",
     "embed_fail": "The chat could not be shown.",
+    "phone": "Connect a phone",
+    "phone_title": "Use this computer from your phone",
+    "phone_step_1": "Scan this code with your phone's camera.",
+    "phone_step_2": "Sign in with your Spectranox account.",
+    "phone_step_3": "Choose this computer and type your message.",
+    "phone_off": "Remote control is off. Turn it on first, then your phone can reach this computer.",
+    "phone_link": "Or open this address in any browser:",
+    "phone_copy": "Copy link",
+    "phone_copied": "Copied",
 }
 # The sentence and its colour for each code of the library (equal to the library's own sentences).
 REMOTE_SENTENCES = {
@@ -752,6 +762,168 @@ def remote_set_view(answer, wanted):
     if code in REMOTE_SENTENCES and REMOTE_SENTENCES[code][0] == "error":
         return ("error", REMOTE_SENTENCES[code][1])
     return ("error", REMOTE_TEXT["unavailable"])
+
+
+# ---- The phone: the website's remote control page, as an address and as a code to scan ----
+# Nothing on this computer listens for the phone. The phone opens the website, the person signs in
+# there, and the website carries the messages (security/REMOTE-CONTROL.md). So the code holds the
+# address of that page and nothing else: no name, no key, nothing of this computer.
+REMOTE_PHONE_PAGE = "https://spectranox.in/portal/security-os/remote"
+QR_SIZE = 168                                   # design px: the code with its white edge
+QR_EDGE = 3                                     # modules of white around the code
+# version: (code words in all, check words of one block, blocks), error correction level M
+QR_LEVEL_M = {1: (26, 10, 1), 2: (44, 16, 1), 3: (70, 26, 1), 4: (100, 18, 2), 5: (134, 24, 2), 6: (172, 16, 4)}
+
+
+def remote_page(endpoints):
+    """The address of the website's remote control page: the one the settings service names, else
+    the page of the Spectranox website."""
+    eps = endpoints if isinstance(endpoints, dict) else {}
+    return web_address(eps.get("remote_page")) or REMOTE_PHONE_PAGE
+
+
+def _qr_check_words(data, count):
+    """The Reed-Solomon check words of one block (field of 256, polynomial 0x11D)."""
+    def mul(a, b):
+        z = 0
+        for i in range(7, -1, -1):
+            z = (z << 1) ^ ((z >> 7) * 0x11D)
+            z ^= ((b >> i) & 1) * a
+        return z
+    gen = [0] * (count - 1) + [1]
+    root = 1
+    for _ in range(count):
+        for j in range(count):
+            gen[j] = mul(gen[j], root)
+            if j + 1 < count:
+                gen[j] ^= gen[j + 1]
+        root = mul(root, 2)
+    rem = [0] * count
+    for b in data:
+        factor = b ^ rem.pop(0)
+        rem.append(0)
+        rem = [r ^ mul(g, factor) for r, g in zip(rem, gen)]
+    return rem
+
+
+def _qr_penalty(grid):
+    """How hard a drawn code is to read (the standard's four rules): the lowest wins."""
+    size = len(grid)
+    score = 0
+    lines = [row for row in grid] + [[grid[y][x] for y in range(size)] for x in range(size)]
+    for line in lines:
+        run, last = 0, None
+        for cell in line:
+            if cell == last:
+                run += 1
+                if run == 5:
+                    score += 3
+                elif run > 5:
+                    score += 1
+            else:
+                run, last = 1, cell
+        text = "".join("1" if c else "0" for c in line)
+        score += 40 * (text.count("10111010000") + text.count("00001011101"))
+    for y in range(size - 1):
+        for x in range(size - 1):
+            if grid[y][x] == grid[y][x + 1] == grid[y + 1][x] == grid[y + 1][x + 1]:
+                score += 3
+    dark = sum(sum(1 for c in row if c) for row in grid)
+    score += 10 * (abs(dark * 20 - size * size * 10) // (size * size))
+    return score
+
+
+def qr_matrix(text):
+    """*text* as a code a phone's camera reads: rows of True (dark) and False, or None when the
+    text is empty or too long for a small code (over 106 bytes). Bytes, error correction level M,
+    versions 1 to 6; drawn by this window itself, so no other program is needed."""
+    try:
+        raw = text.encode("utf-8")
+    except (AttributeError, UnicodeError):
+        return None
+    version = next((v for v in sorted(QR_LEVEL_M)
+                    if len(raw) <= QR_LEVEL_M[v][0] - QR_LEVEL_M[v][1] * QR_LEVEL_M[v][2] - 2), None)
+    if not raw or version is None:
+        return None
+    total, check, blocks = QR_LEVEL_M[version]
+    room = total - check * blocks
+    bits = [0, 1, 0, 0] + [(len(raw) >> i) & 1 for i in range(7, -1, -1)]
+    for b in raw:
+        bits += [(b >> i) & 1 for i in range(7, -1, -1)]
+    bits += [0] * min(4, room * 8 - len(bits))
+    bits += [0] * (-len(bits) % 8)
+    words = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    words += [(0xEC, 0x11)[i % 2] for i in range(room - len(words))]
+    each = room // blocks
+    parts = [words[i * each:(i + 1) * each] for i in range(blocks)]
+    checks = [_qr_check_words(part, check) for part in parts]
+    stream = [part[i] for i in range(each) for part in parts] + [c[i] for i in range(check) for c in checks]
+    size = 17 + 4 * version
+    dark = [[False] * size for _ in range(size)]
+    fixed = [[False] * size for _ in range(size)]
+
+    def put(x, y, on):
+        dark[y][x] = bool(on)
+        fixed[y][x] = True
+
+    for i in range(size):                               # the two dotted lines
+        put(6, i, i % 2 == 0)
+        put(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):   # the three corner squares
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < size and 0 <= y < size:
+                    put(x, y, max(abs(dx), abs(dy)) not in (2, 4))
+    if version > 1:                                     # the small square near the fourth corner
+        c = size - 7
+        for dy in range(-2, 3):
+            for dx in range(-2, 3):
+                put(c + dx, c + dy, max(abs(dx), abs(dy)) != 1)
+
+    def put_format(mask):
+        rem = mask                                      # level M is 00
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        word = ((mask << 10) | rem) ^ 0x5412
+        for i in range(6):
+            put(8, i, (word >> i) & 1)
+        put(8, 7, (word >> 6) & 1)
+        put(8, 8, (word >> 7) & 1)
+        put(7, 8, (word >> 8) & 1)
+        for i in range(9, 15):
+            put(14 - i, 8, (word >> i) & 1)
+        for i in range(8):
+            put(size - 1 - i, 8, (word >> i) & 1)
+        for i in range(8, 15):
+            put(8, size - 15 + i, (word >> i) & 1)
+        put(8, size - 8, True)
+
+    put_format(0)                                       # keeps these places free of the text
+    i, right = 0, size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in (0, 1):
+                x = right - j
+                y = size - 1 - vert if ((right + 1) & 2) == 0 else vert
+                if not fixed[y][x] and i < len(stream) * 8:
+                    dark[y][x] = bool((stream[i >> 3] >> (7 - (i & 7))) & 1)
+                    i += 1
+        right -= 2
+    rules = (lambda x, y: (x + y) % 2 == 0, lambda x, y: y % 2 == 0, lambda x, y: x % 3 == 0,
+             lambda x, y: (x + y) % 3 == 0, lambda x, y: (x // 3 + y // 2) % 2 == 0,
+             lambda x, y: x * y % 2 + x * y % 3 == 0, lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
+             lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0)
+    best = None
+    for mask, rule in enumerate(rules):
+        put_format(mask)
+        grid = [[dark[y][x] != (rule(x, y) and not fixed[y][x]) for x in range(size)] for y in range(size)]
+        score = _qr_penalty(grid)
+        if best is None or score < best[0]:
+            best = (score, grid)
+    return best[1]
 
 
 class RemoteControl:
@@ -4732,7 +4904,8 @@ class DemoBackend(Backend):
                                    "docs_url": "https://spectranox.in/securityos/documentation",
                                    "support_url": "https://spectranox.in/securityos/support",
                                    "privacy_url": "https://spectranox.in/securityos/privacy",
-                                   "account_url": "https://spectranox.in/securityos"},
+                                   "account_url": "https://spectranox.in/securityos",
+                                   "remote_page": REMOTE_PHONE_PAGE},
                      "os_version": self.os_version, "device_id": self.device_id})
         return snap
 
@@ -5055,6 +5228,8 @@ def parse_args(argv):
     ap = argparse.ArgumentParser(prog=PRGNAME, description="Spectranox Settings")
     ap.add_argument("--page", choices=PAGE_IDS + tuple(PAGE_ALIASES), help="the page to show")
     ap.add_argument("--demo", choices=SCENARIOS, help="use a built-in stand-in for the settings service")
+    ap.add_argument("--phone", action="store_true",
+                    help="with --page remote: show the code to scan with a phone")
     ap.add_argument("--size", type=parse_size, help="window size WIDTHxHEIGHT")
     ap.add_argument("--quit-after", type=float, dest="quit_after", help="close after this many seconds")
     ap.add_argument("--get-plan", type=parse_plan_id, dest="get_plan",
@@ -5169,6 +5344,19 @@ def settings_css(s):
 .spx-settings .page-desc {{ color: {SOFT}; font-size: {px(15)}; }}
 .spx-settings .section {{ font-size: {px(17)}; font-weight: 700; color: {TEXT}; }}
 .spx-settings .card {{ background-color: {CARD_BG}; border: 1px solid {LINE}; border-radius: {px(11)}; }}
+.spx-settings button.phone-button {{ padding: {px(4)} {px(11)}; min-height: 0; }}
+.spx-settings button.phone-button label {{ font-size: {px(13.5)}; font-weight: 600; }}
+.spx-settings popover.phone-pop {{ border-radius: {px(12)}; padding: 0; }}
+.spx-settings .phone-title {{ font-size: {px(16)}; font-weight: 700; color: {TEXT}; }}
+.spx-settings .phone-step-n {{ color: {TEXT}; font-size: {px(12)}; font-weight: 700; border: 1px solid {LINE};
+    border-radius: {px(10)}; min-width: {px(20)}; min-height: {px(20)}; }}
+.spx-settings .phone-step {{ color: {TEXT}; font-size: {px(13.5)}; }}
+.spx-settings .phone-link {{ background-color: rgba(255,255,255,0.04); border: 1px solid {LINE};
+    border-radius: {px(8)}; padding: {px(6)} {px(10)}; }}
+.spx-settings .phone-link label {{ font-size: {px(11.5)}; color: {TEXT}; }}
+.spx-settings popover.phone-pop button.secondary {{ border: 1px solid {LINE}; font-weight: 600;
+    padding: {px(6)} {px(12)}; min-height: 0; font-size: {px(13)}; }}
+.spx-settings .phone-small {{ color: {SOFT}; font-size: {px(12)}; }}
 .spx-settings .chat {{ background-color: {CHAT_BG}; border: 1px solid {CHAT_LINE}; border-radius: {px(11)};
     color: {TEXT}; }}
 .spx-settings .chat-side {{ background-color: {CHAT_PANEL}; border-right: 1px solid {CHAT_LINE};
@@ -5673,6 +5861,10 @@ def draw_icon(cr, name, size, rgba):
         cr.arc(10, 10, 7.2, 0, 2 * math.pi)
         cr.stroke()
         lines((10, 5.6, 10, 14.4), (7.6, 8.2, 12.4, 8.2), (7.6, 11.8, 12.4, 11.8))
+    elif name == "phone":                       # Remote control: connect a phone
+        rrect(5.6, 2.2, 8.8, 15.6, 2.0)
+        cr.stroke()
+        lines((8.8, 14.8, 11.2, 14.8))
     elif name == "globe":                       # Remote control: reached from the website
         cr.arc(10, 10, 7.4, 0, 2 * math.pi)
         cr.stroke()
@@ -6321,6 +6513,7 @@ class SettingsWindow:
     def __init__(self, app, opts, demo=None):
         self.app = app
         self.opts = opts
+        self._phone_wanted = bool(getattr(opts, "phone", False)) and opts.page == "remote"
         self.demo = demo
         self.backend = make_backend(demo)
         self.snap = None
@@ -8701,55 +8894,164 @@ class SettingsWindow:
     # chat shows an example (the same paid-only rule as before).
     def _build_remote(self, col):
         t = REMOTE_TEXT
-        self.page_head(col, t["section"], "Control your laptop and use Spectranox AI from anywhere.")
-        # A row with, for a license that does not include it, the tag "Paid feature".
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(10))
-        head.set_margin_top(self.px(22))
-        head.set_margin_bottom(self.px(10))
+        # The title row (owner change, 2027-01-01: no description under the title, the switch at
+        # the right edge of the title). Left: the name of the page and, for a license that does
+        # not include it, the tag "Paid feature". Right: the way to a phone, and the switch.
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(12))
+        head.pack_start(mk_label(t["section"], "page-title"), False, False, 0)
         self.remote_tag = self.chip(REMOTE_PAID["tag"], "warn", icon="lock")
         self.remote_tag.show_all()                              # its parts; the tag itself only when it applies
         self.remote_tag.hide()
         self.remote_tag.set_no_show_all(True)
         head.pack_start(self.remote_tag, False, False, 0)
-        col.pack_start(head, False, False, 0)                   # the row also gives the gap below the page head
-        card = self.card(col)
         self.remote_switch = Gtk.Switch()
+        self.remote_switch.set_valign(Gtk.Align.CENTER)
+        self.remote_switch.set_tooltip_text(t["switch"] + "\n\n" + t["about"])
+        self.remote_switch.get_accessible().set_name(t["switch"])
         self.remote_switch.set_sensitive(False)                 # until the library has answered
         self.remote_switch.connect("state-set", self._on_remote_switch)
-        self.row(card, t["switch"], control=self.remote_switch, first=True)
-        self.hair(card)
-        pad = _cls(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=self.px(10)), "pad")
-        pad.pack_start(mk_label(t["about"], "soft", wrap=True, chars=60), False, False, 0)
-        self.remote_status = StatusLine(self.s)
-        pad.pack_start(self.remote_status.box, False, False, 0)
+        head.pack_end(self.remote_switch, False, False, 0)
+        self.remote_phone = self._phone_button()
+        head.pack_end(self.remote_phone, False, False, 0)
+        col.pack_start(head, False, False, 0)
+        # One line under the title: the state in a sentence and, only for a license without
+        # remote control, the way to the plans (License page).
         line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(12))
-        # shown only for a license without remote control: the way to the plans (License page)
+        line.set_margin_top(self.px(4))
+        self.remote_status = StatusLine(self.s)
+        line.pack_start(self.remote_status.box, True, True, 0)
         self.remote_upgrade = self.button(REMOTE_PAID["button"], "secondary", self._see_plans, write=False)
         self.remote_upgrade.show_all()
         self.remote_upgrade.hide()
         self.remote_upgrade.set_no_show_all(True)
-        line.pack_start(self.remote_upgrade, False, False, 0)
-        pad.pack_start(line, False, False, 0)
-        card.pack_start(pad, False, False, 0)
-        # The chat screen, drawn right here in the page (see _chat_follow for what it shows).
+        line.pack_end(self.remote_upgrade, False, False, 0)
+        col.pack_start(line, False, False, 0)
+        # The chat screen, drawn right here in the page (see _chat_follow for what it shows). It
+        # takes the rest of the page.
         self.chat_embed = _cls(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "chat")
-        self.chat_embed.set_size_request(-1, self.px(CHAT_HEIGHT))
+        self.chat_embed.set_size_request(-1, self.px(CHAT_MIN_HEIGHT))
+        self.chat_embed.set_vexpand(True)
         self.chat_panel = p = ChatPanel(self, self.chat_embed)
         self.chat_flow = f = ChatFlow(p, self.run_bg, self._chat_on_screen,
                                       lambda: self._chat_failed("the chat service does not answer any more"),
                                       self._load_remote, lambda code, text: self.backend._detail(code, text))
         p.on_send, p.on_stop, p.on_new, p.on_open, p.on_answer = f.send, f.stop, f.new, f.open, f.answer
         p.on_upgrade, p.on_again = self._see_plans, self._chat_again
-        self.chat_embed.set_margin_top(self.px(16))
+        self.chat_embed.set_margin_top(self.px(14))
         col.pack_start(self.chat_embed, True, True, 0)
-        # Owner change (2026-12-26): show the chat first, with the "Paid feature" tag and the
-        # toggle / upgrade card beneath it. Moving the tag row and the card to the end (after the
-        # chat) is independent of how many widgets the page head packed. The chat keeps its own
-        # height (no longer fills the page) so the card follows directly below it.
-        col.set_child_packing(self.chat_embed, False, True, 0, Gtk.PackType.START)
-        self.chat_embed.set_margin_bottom(self.px(16))
-        col.reorder_child(head, -1)
-        col.reorder_child(card, -1)
+
+    # ---- the phone: a button in the title row that shows the code to scan and the address
+    def _phone_button(self):
+        t = REMOTE_TEXT
+        button = _cls(Gtk.MenuButton(), "secondary", "phone-button")
+        face = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(7))
+        face.pack_start(make_icon("phone", self.px(15)), False, False, 0)
+        face.pack_start(mk_label(t["phone"]), False, False, 0)
+        button.add(face)
+        button.set_valign(Gtk.Align.CENTER)
+        button.set_no_show_all(True)                            # shown once the license is known to have it
+        face.show_all()
+        pop = _cls(Gtk.Popover(), "phone-pop")
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=self.px(12))
+        for side in ("top", "bottom", "start", "end"):
+            getattr(body, "set_margin_" + side)(self.px(18))
+        body.pack_start(mk_label(t["phone_title"], "phone-title"), False, False, 0)
+        self.phone_note = mk_label(t["phone_off"], "soft", "warn", wrap=True, chars=52)
+        self.phone_note.set_no_show_all(True)
+        body.pack_start(self.phone_note, False, False, 0)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(18))
+        self.phone_code = Gtk.DrawingArea()
+        self.phone_code.set_size_request(self.px(QR_SIZE), self.px(QR_SIZE))
+        self.phone_code.set_valign(Gtk.Align.START)
+        self.phone_code.connect("draw", self._draw_phone_code)
+        row.pack_start(self.phone_code, False, False, 0)
+        steps = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=self.px(12))
+        steps.set_valign(Gtk.Align.CENTER)
+        for n, text in enumerate((t["phone_step_1"], t["phone_step_2"], t["phone_step_3"]), 1):
+            step = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(10))
+            number = mk_label(str(n), "phone-step-n", xalign=0.5)
+            number.set_valign(Gtk.Align.START)
+            step.pack_start(number, False, False, 0)
+            step.pack_start(mk_label(text, "phone-step", wrap=True, chars=26), False, False, 0)
+            steps.pack_start(step, False, False, 0)
+        row.pack_start(steps, True, True, 0)
+        body.pack_start(row, False, False, 0)
+        body.pack_start(mk_label(t["phone_link"], "phone-small"), False, False, 0)
+        link = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=self.px(10))
+        shown = _cls(Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL), "phone-link")
+        self.phone_address = mk_label("", "mono", selectable=True)
+        self.phone_address.set_line_wrap(True)                  # a long address breaks; it is never cut
+        self.phone_address.set_line_wrap_mode(Pango.WrapMode.CHAR)
+        self.phone_address.set_max_width_chars(48)
+        shown.pack_start(self.phone_address, True, True, 0)
+        link.pack_start(shown, True, True, 0)
+        self.phone_copy = self.button(t["phone_copy"], "secondary", self._copy_phone_link, write=False)
+        link.pack_start(self.phone_copy, False, False, 0)
+        body.pack_start(link, False, False, 0)
+        body.pack_start(mk_label(t["about"], "phone-small", wrap=True, chars=52), False, False, 0)
+        pop.add(body)
+        body.show_all()
+        pop.connect("show", lambda _p: self._fill_phone())
+        button.set_popover(pop)
+        self._phone_url, self._phone_grid, self._phone_copied = "", None, None
+        return button
+
+    def _fill_phone(self):
+        """The pop-up opens: the address of the website's page, as words and as a code."""
+        url = remote_page(((self.snap or {}).get("endpoints")))
+        if url != self._phone_url:
+            self._phone_url, self._phone_grid = url, qr_matrix(url)
+        self.phone_address.set_text(url)
+        self.phone_address.set_tooltip_text(url)
+        self.phone_code.set_visible(self._phone_grid is not None)
+        self.phone_code.queue_draw()
+
+    def _draw_phone_code(self, widget, cr):
+        grid = self._phone_grid
+        if not grid:
+            return False
+        side = min(widget.get_allocated_width(), widget.get_allocated_height())
+        cells = len(grid) + 2 * QR_EDGE
+        unit = max(1, side // cells)                    # whole pixels: sharp edges for the camera
+        used = unit * cells
+        off = (side - used) // 2
+        cr.set_source_rgb(1, 1, 1)
+        r = unit * 1.5
+        cr.new_sub_path()
+        cr.arc(off + used - r, off + r, r, -math.pi / 2, 0)
+        cr.arc(off + used - r, off + used - r, r, 0, math.pi / 2)
+        cr.arc(off + r, off + used - r, r, math.pi / 2, math.pi)
+        cr.arc(off + r, off + r, r, math.pi, 1.5 * math.pi)
+        cr.close_path()
+        cr.fill()
+        cr.set_source_rgb(0, 0, 0)
+        for y, line in enumerate(grid):
+            for x, on in enumerate(line):
+                if on:
+                    cr.rectangle(off + (x + QR_EDGE) * unit, off + (y + QR_EDGE) * unit, unit, unit)
+        cr.fill()
+        return False
+
+    def _copy_phone_link(self):
+        """Put the address of the website's page on the clipboard. Nothing is started."""
+        if not self._phone_url:
+            return
+        try:
+            clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            clip.set_text(self._phone_url, -1)
+            clip.store()
+        except Exception as exc:  # noqa: BLE001 - the address stays on screen to be typed
+            self.backend._detail("remote", "copying the address: " + _exc_text(exc))
+            return
+        self.phone_copy.set_label(REMOTE_TEXT["phone_copied"])
+        if self._phone_copied is not None:
+            GLib.source_remove(self._phone_copied)
+
+        def back():
+            self._phone_copied = None
+            self.phone_copy.set_label(REMOTE_TEXT["phone_copy"])
+            return False
+        self._phone_copied = GLib.timeout_add(2000, back)
 
     def _open_remote(self):
         """The Remote control page is on screen: read the state of remote control now, and again
@@ -8795,6 +9097,13 @@ class SettingsWindow:
         # and the button to the plans say what it needs.
         self.remote_tag.set_visible(rv["tag"])
         self.remote_upgrade.set_visible(rv["upgrade"])
+        # the phone: for a license that has remote control; with it switched off the pop-up says so
+        self.remote_phone.set_visible(not locked and rv["available"])
+        self.phone_note.set_visible(not rv["on"])
+        if getattr(self, "_phone_wanted", False):       # asked for from the desktop widget
+            self._phone_wanted = False
+            if not locked and rv["available"]:
+                GLib.idle_add(lambda: (self.remote_phone.set_active(True), False)[1])
         if locked:
             said = None                         # a locked license keeps the paid-info line, not a transient message
         kind, text = said or (rv["kind"], rv["text"])
@@ -9650,6 +9959,8 @@ def main(argv=None):
                 GLib.timeout_add(int(max(0.1, o.quit_after) * 1000), lambda: (application.quit(), False)[1])
         else:
             w = state["win"]
+            if o.phone and o.page == "remote" and not o.get_plan:   # from the desktop widget
+                w._phone_wanted = True
             if o.get_plan:
                 w.open_edition(o.get_plan)
             elif o.page:
