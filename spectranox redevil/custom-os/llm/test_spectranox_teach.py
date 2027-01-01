@@ -168,6 +168,16 @@ class LabSetupContent(unittest.TestCase):
     def test_custom_project_has_no_single_install_command(self):
         self.assertIsNone(teach.docker_install("custom-project"))
 
+    def test_vampi_api_lab_exists_and_installs(self):
+        self.assertIn("vampi", teach.LABS)
+        self.assertEqual(teach.resolve_lab("set up a vulnerable api"), "vampi")
+        info = teach.docker_install("vampi")
+        self.assertIsNotNone(info)
+        self.assertIn("erev0s/vampi", info["cmd"])
+        self.assertIn("127.0.0.1:5000:5000", info["cmd"])
+        # the API playbook points at it, and it is a real lab
+        self.assertIn("vampi", teach.PLAYBOOKS["api"]["see_also_labs"])
+
     def test_mysql_guide_covers_kali_mariadb(self):
         out = teach.render_lab("mysql")
         self.assertIn("mariadb", out.lower())

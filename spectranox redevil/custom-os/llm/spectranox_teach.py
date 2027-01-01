@@ -3040,11 +3040,19 @@ LABS: dict[str, dict[str, Any]] = {
                      "You are reading a confidential document you were never meant to see — the "
                      "'Confidential Document' challenge goes green on the scoreboard."),
                 ]},
+                {"name": "Broken access control (view another basket)", "steps": [
+                    ("Log in (use the admin bypass above or your own account), add an item to your basket, "
+                     "and open the basket. Press F12 -> Network tab and find the request that loads it (a "
+                     "call like /rest/basket/<number>).",
+                     "You can see the exact request the app makes, including your basket's number and your "
+                     "token."),
+                    ("Resend that request with a different number (right-click -> resend/edit in the "
+                     "Network tab, or replay it in Burp), e.g. change basket 1 to 2.",
+                     "You see someone else's basket. The server checked that you are logged in but not that "
+                     "the basket is yours — broken access control, the same idea as VAmPI's API lab."),
+                ]},
             ],
             "more": [
-                ("Broken access control",
-                 "log in, add items to your basket, then change the basket number in the address bar to "
-                 "another number and see if you can view someone else's basket"),
                 ("Pick from the scoreboard",
                  "open the scoreboard and start with any 1-star challenge; each one names exactly what to "
                  "find"),
@@ -3267,6 +3275,61 @@ LABS: dict[str, dict[str, Any]] = {
                   "internet, and use strong passwords anywhere real.",
         "see_also": ["dvwa", "custom-project", "sqlmap"],
     },
+    "vampi": {
+        "aliases": ["vampi", "vulnerable api", "api lab", "vulnerable rest api", "practice api"],
+        "concept": "VAmPI is a small, deliberately vulnerable REST API — think 'DVWA for APIs'. It has a "
+                   "built-in switch to run vulnerable or secure, so you can practise API attacks and then "
+                   "see them fixed. It is the lab to pair with the API playbook.",
+        "learn": "The OWASP API weaknesses hands-on: broken authentication (JWT), broken object-level "
+                 "authorization (reading another user's data), and SQL injection through API parameters.",
+        "image": "erev0s/vampi:latest", "port": 5000, "cport": 5000,
+        "access": "Open http://localhost:5000/ui for the interactive Swagger page where you can try every "
+                  "endpoint. First call  GET /createdb  once to fill it with dummy users.",
+        "docker": [
+            ("Start VAmPI (vulnerable mode)",
+             "docker run -d --name vampi -e vulnerable=1 -p 127.0.0.1:5000:5000 erev0s/vampi:latest",
+             "Runs the API in vulnerable mode on port 5000, reachable only from your own computer. Set "
+             "-e vulnerable=0 to run the fixed version and compare."),
+            ("Seed the dummy data",
+             "curl http://localhost:5000/createdb",
+             "Creates and fills the database with sample users so the endpoints have something to return "
+             "(you can also open that URL in the browser)."),
+        ],
+        "native": "Without Docker: git clone https://github.com/erev0s/VAmPI ; cd VAmPI ; "
+                  "pip install -r requirements.txt ; python app.py , then open http://localhost:5000/ui . "
+                  "Edit the 'vuln' variable in app.py (1 = vulnerable, 0 = secure).",
+        "stop": "docker rm -f vampi",
+        "walkthrough": {
+            "intro": "Your first API exercises: explore the endpoints in Swagger, then see broken "
+                     "authorization — reading data that should not be yours. Vulnerable mode only.",
+            "steps": [
+                ("Seed and open the API",
+                 "Visit  http://localhost:5000/createdb  once, then open  http://localhost:5000/ui .",
+                 "The Swagger page lists every endpoint with a 'Try it out' button — no separate tool "
+                 "needed to start."),
+                ("List the users",
+                 "Run  GET /users/v1  from the Swagger page (or  curl http://localhost:5000/users/v1 ).",
+                 "It returns the usernames in the database — information an anonymous caller should not "
+                 "always get."),
+                ("Read one user, then try another",
+                 "Run  GET /users/v1/{username}  for your own user, then change {username} to a different "
+                 "user and run it again.",
+                 "You can read another user's record — 'broken object-level authorization', the most common "
+                 "API flaw. Restart with -e vulnerable=0 and watch it be refused."),
+            ],
+            "more": [
+                ("Get and tamper with a token",
+                 "register with  POST /users/v1/register , log in with  POST /users/v1/login  to receive a "
+                 "JWT, then inspect it with the jwt_tool lesson"),
+                ("Broken function-level authorization",
+                 "try an admin-only call such as  DELETE /users/v1/{username}  as a normal user and see "
+                 "whether the API wrongly allows it in vulnerable mode"),
+            ],
+        },
+        "safety": "VAmPI is deliberately vulnerable. Keep it on 127.0.0.1 and never expose it to the "
+                  "internet.",
+        "see_also": ["juice-shop", "jwt_tool", "sqlmap"],
+    },
     "custom-project": {
         "aliases": ["custom project", "custom web project", "my own project", "my project", "my web app",
                     "my own web app", "custom web app", "own lab", "my lab app"],
@@ -3340,6 +3403,7 @@ def render_lab(lab: str, os_hint: str = "") -> str:
     name = lab if lab in LABS else LAB_ALIASES.get(lab, lab)
     title = {"dvwa": "DVWA", "juice-shop": "OWASP Juice Shop", "mutillidae": "OWASP Mutillidae II",
              "webgoat": "OWASP WebGoat", "mysql": "MySQL / MariaDB (lab database)",
+             "vampi": "VAmPI (vulnerable API)",
              "custom-project": "your own project"}.get(name, name)
     lines = ["=== Setting up " + title + " ===", ""]
     lines.append("What it is: " + entry.get("concept", ""))
@@ -3797,7 +3861,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
              "saved request."),
         ],
         "safety": "Test only an API you own or are authorized to test. Keep real tokens private.",
-        "see_also_labs": ["juice-shop"],
+        "see_also_labs": ["vampi", "juice-shop"],
     },
 }
 
