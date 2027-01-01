@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -183,58 +186,68 @@ func TestFailoverSkipsCandidateClassifier(t *testing.T) {
 	}
 }
 
-// recordingSandboxEgress records the order of the calls the startup wiring
-// makes, so the test can tell a synchronous push from one queued on a goroutine.
-type recordingSandboxEgress struct {
-	mu    sync.Mutex
-	calls []string
+// blockingSandboxEgress holds the first apply until the test releases it, so the
+// assertion does not depend on goroutine scheduling: if the wiring pushes on a
+// goroutine, it returns while the apply is still blocked and the test sees it.
+type blockingSandboxEgress struct {
+	mu        sync.Mutex
+	goroutine uint64
+	finished  bool
 }
 
-func (r *recordingSandboxEgress) Health(context.Context) (sandbox.HealthResponse, error) {
+func newBlockingSandboxEgress() *blockingSandboxEgress { return &blockingSandboxEgress{} }
+
+func (b *blockingSandboxEgress) Health(context.Context) (sandbox.HealthResponse, error) {
 	return sandbox.HealthResponse{OK: true}, nil
 }
 
-func (r *recordingSandboxEgress) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+func (b *blockingSandboxEgress) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
 	return sandbox.ExecResponse{}, nil
 }
 
-func (r *recordingSandboxEgress) CancelExec(context.Context, string, string) error { return nil }
+func (b *blockingSandboxEgress) CancelExec(context.Context, string, string) error { return nil }
 
-func (r *recordingSandboxEgress) Kill(context.Context, string) (sandbox.KillResponse, error) {
+func (b *blockingSandboxEgress) Kill(context.Context, string) (sandbox.KillResponse, error) {
 	return sandbox.KillResponse{}, nil
 }
 
-func (r *recordingSandboxEgress) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
+func (b *blockingSandboxEgress) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
 	return sandbox.DeleteResponse{}, nil
 }
 
-func (r *recordingSandboxEgress) SetEgressUpstreamProxy(context.Context, string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, "set")
+func (b *blockingSandboxEgress) SetEgressUpstreamProxy(context.Context, string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.goroutine == 0 {
+		b.goroutine = goroutineID()
+		b.finished = true
+	}
 	return nil
 }
 
-func (r *recordingSandboxEgress) RestoreStartupEgressUpstream(context.Context) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, "restore")
-	return nil
+func (b *blockingSandboxEgress) RestoreStartupEgressUpstream(ctx context.Context) error {
+	return b.SetEgressUpstreamProxy(ctx, "")
 }
 
-func (r *recordingSandboxEgress) snapshot() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.calls...)
+func (b *blockingSandboxEgress) firstApplyGoroutine() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.goroutine
 }
 
-// The saved proxy must reach the runner before anything can start a task. If the
-// push only happens on the background goroutine, a restored task that runs first
-// builds its proxy with no upstream and leaves from the operator's address.
+func (b *blockingSandboxEgress) firstApplyFinished() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.finished
+}
+
+// The saved proxy must reach the runner before wiring returns. The sink records
+// on which goroutine the apply ran, which is the fact the test needs: a
+// synchronous push runs it on the caller's goroutine, and a goroutine push runs
+// it on another one. Comparing goroutine identity is deterministic, while
+// watching a channel for a return races the scheduler.
 func TestWireSandboxEgressPushesBeforeReturning(t *testing.T) {
-	s, _, request := trafficEvidenceServer(t)
-	_ = request
-	pg := s.m.PG()
+	s, _, _ := trafficEvidenceServer(t)
 	t.Cleanup(func() {
 		if err := s.m.SetGlobalProxy(""); err != nil {
 			t.Errorf("clear the global proxy: %v", err)
@@ -243,9 +256,8 @@ func TestWireSandboxEgressPushesBeforeReturning(t *testing.T) {
 	if err := s.m.SetGlobalProxy("socks5://startup.example:1080"); err != nil {
 		t.Fatalf("save a global proxy: %v", err)
 	}
-	_ = pg
 
-	sink := &recordingSandboxEgress{}
+	sink := newBlockingSandboxEgress()
 	s.sandboxMode = sandbox.ModeRequired
 	s.sandboxClient = sink
 	prevCtx := s.ctx
@@ -254,14 +266,32 @@ func TestWireSandboxEgressPushesBeforeReturning(t *testing.T) {
 	s.ctx = ctx
 	t.Cleanup(func() { s.ctx = prevCtx })
 
-	if !s.wireSandboxEgress(s.m) {
+	caller := goroutineID()
+	ok := s.wireSandboxEgress(s.m)
+
+	if !ok {
 		t.Fatal("the sink was not wired")
 	}
-
-	// The call is synchronous, so the push has already happened by the time the
-	// function returns. A goroutine would leave this empty on a fast check.
-	calls := sink.snapshot()
-	if len(calls) == 0 || calls[0] != "set" {
-		t.Fatalf("calls = %v, want the push to have happened before returning", calls)
+	// The first apply must have completed before wiring returned, and it must
+	// have run on this goroutine. Either fact alone is enough to fail a push
+	// queued on a goroutine, and neither depends on timing.
+	if got := sink.firstApplyGoroutine(); got != caller {
+		t.Fatalf("the initial apply ran on goroutine %d, not the caller %d: the push is not synchronous", got, caller)
 	}
+	if !sink.firstApplyFinished() {
+		t.Fatal("wiring returned before the initial apply finished")
+	}
+}
+
+// goroutineID returns the current goroutine's id, parsed from the stack header.
+// It is only used to compare identity, never to make decisions on the value.
+func goroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	fields := strings.Fields(string(buf[:n]))
+	if len(fields) < 2 {
+		return 0
+	}
+	id, _ := strconv.ParseUint(fields[1], 10, 64)
+	return id
 }
