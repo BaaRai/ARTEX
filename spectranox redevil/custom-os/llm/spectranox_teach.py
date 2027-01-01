@@ -3621,6 +3621,36 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
                   "anything else without permission.",
         "see_also_labs": ["juice-shop", "dvwa"],
     },
+    "reporting": {
+        "title": "Recording and writing up a finding, step by step",
+        "aliases": ["write a report", "write up a finding", "report a vulnerability", "pentest report",
+                    "bug report", "how do i report", "document a finding", "reporting a bug",
+                    "write a pentest report", "evidence", "take notes", "reporting methodology"],
+        "concept": "Finding a bug is half the job; showing it clearly and honestly is the other half. A "
+                   "simple, professional way to record and write up what you find — the skill that turns "
+                   "practice into real work.",
+        "steps": [
+            ("Record as you go", None,
+             "Save every tool's output and note the exact command and time. Nmap:  nmap -oA scan {target}  "
+             "saves all formats; screenshot web findings (gowitness for many at once). You cannot write up "
+             "what you did not capture."),
+            ("Write each finding in plain parts", None,
+             "For every issue put: what it is, where (the exact URL/host/parameter), how to reproduce it "
+             "step by step, what the impact is, and how to fix it. Short and clear beats clever."),
+            ("Rate how serious it is", None,
+             "Give each a plain severity — critical/high/medium/low — from how bad the impact is and how "
+             "easy it is to pull off. Say why you chose it."),
+            ("Prove it, never fabricate", None,
+             "Include the real evidence: the exact request and response, or a screenshot. If you could not "
+             "prove it, say 'suspected, not confirmed' — never invent a result."),
+            ("Tell them how to fix it", None,
+             "End each finding with a concrete fix (e.g. 'use parameterised queries', 'encode output', "
+             "'require authentication'). A report that helps them fix it is the one they value."),
+        ],
+        "safety": "Only report on systems you were authorized to test, and share the report only with the "
+                  "people who own them. A report is sensitive — handle it carefully.",
+        "see_also_labs": [],
+    },
     "active-directory": {
         "title": "Testing a Windows / Active Directory network, step by step",
         "aliases": ["active directory", "windows domain", "ad pentest", "test active directory",
