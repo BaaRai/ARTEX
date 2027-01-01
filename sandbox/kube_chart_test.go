@@ -44,6 +44,7 @@ func TestKubeChartPolicy(t *testing.T) {
 			`networkPolicy.apiServerCIDRs=["34.118.224.1/32"]`}},
 		// Traffic capture chain enabled via panel.recordingProxy.enabled.
 		{"capture", "10.43.0.1", append(slices.Clone(chartK3s), `panel.recordingProxy.enabled=true`)},
+		{"exec-dir", "10.43.0.1", append(slices.Clone(chartK3s), `sandbox.workerExecDir="/nix/store"`)},
 	} {
 		t.Run(set.name, func(t *testing.T) { checkChartPolicy(t, helm, set.serviceHost, set.values) })
 	}
@@ -60,6 +61,7 @@ type chartPolicy struct {
 	WorkerAnnotations []string
 	ProxyAnnotations  []string
 	runnerEnv         map[string]string
+	landlockCheck     string // the validation of the worker's artex.landlock
 }
 
 // chartK3s are the required CIDR values of a k3s cluster.
@@ -127,8 +129,9 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 			Kind     string
 			Metadata struct{ Name string }
 			Spec     struct {
-				Variables []struct{ Name, Expression string }
-				Template  struct {
+				Variables   []struct{ Name, Expression string }
+				Validations []struct{ Expression string }
+				Template    struct {
 					Spec struct {
 						Containers []struct {
 							Env []struct{ Name, Value string }
@@ -146,6 +149,11 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 		case doc.Kind == "ValidatingAdmissionPolicy":
 			for _, v := range doc.Spec.Variables {
 				exprs[v.Name] = v.Expression
+			}
+			for _, v := range doc.Spec.Validations {
+				if strings.Contains(v.Expression, AnnotationLandlock) {
+					p.landlockCheck = v.Expression
+				}
 			}
 		case doc.Kind == "Deployment" && doc.Metadata.Name == "rel-artex-runner":
 			for _, e := range doc.Spec.Template.Spec.Containers[0].Env {
@@ -180,7 +188,7 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		}
 	}
 	for k, v := range pol.runnerEnv {
-		if strings.HasPrefix(k, "ARTEX_KUBE_") || k == EnvLandlockMode || k == EnvCaptureUpstream {
+		if strings.HasPrefix(k, "ARTEX_KUBE_") || k == EnvLandlockMode || k == EnvWorkerExecDir || k == EnvCaptureUpstream {
 			t.Setenv(k, v)
 		}
 	}
@@ -255,8 +263,8 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		}
 		if tc.name == "worker" {
 			mode, _ := ann[AnnotationLandlock].(string)
-			if mode != LandlockEnforce {
-				t.Errorf("worker pod %s = %q, want %q", AnnotationLandlock, mode, LandlockEnforce)
+			if want := b.workerPolicy().marker(); mode != want || !strings.Contains(pol.landlockCheck, "'"+want+"'") {
+				t.Errorf("worker pod %s = %q, want %q, admitted by %s", AnnotationLandlock, mode, want, pol.landlockCheck)
 			}
 		}
 		if tc.name == "proxy" {
@@ -424,6 +432,10 @@ func TestKubeChartRefuses(t *testing.T) {
 		{`sandbox.worker.heavyMemoryRequestMiB=768`, "cannot exceed"},
 		{`sandbox.worker.heavyMemoryRequestMiB=127`, "heavyMemoryRequestMiB"},
 		{`panel.env.ARTEX_HEAVY_TASK_CONCURRENCY="101"`, "ARTEX_HEAVY_TASK_CONCURRENCY"},
+		{`sandbox.workerExecDir="/nix/store"`, ""},
+		{`sandbox.workerExecDir="nix/store"`, "workerExecDir"},
+		{`sandbox.workerExecDir="/nix/store'"`, "workerExecDir"},
+		{`sandbox.workerExecDir="/nix/store,/srv"`, "workerExecDir"},
 		{`sandbox.selinuxLevel="s0,c1023"`, "specifications of the schema"},
 		{`sandbox.selinuxLevel="s0,c1023,c1025"`, "specifications of the schema"},
 	} {

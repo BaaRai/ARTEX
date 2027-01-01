@@ -104,6 +104,8 @@ type DockerConfig struct {
 	// LandlockEnforce when empty, LandlockRequired to fail closed where the
 	// kernel cannot enforce it, or LandlockOff.
 	Landlock string
+	// WorkerExecDir is the validated ARTEX_WORKER_EXEC_DIR, "" for none.
+	WorkerExecDir string
 	// ObserveDockerMemory enables the read-only Docker memory observation in
 	// runner health. Default false leaves existing behavior unchanged.
 	ObserveDockerMemory bool
@@ -622,8 +624,11 @@ func (b *DockerBackend) LandlockMode() string {
 
 // workerPolicy is the filesystem policy of this backend's workers.
 func (b *DockerBackend) workerPolicy() workerPolicy {
-	return workerPolicy{mode: b.LandlockMode()}
+	return workerPolicy{mode: b.LandlockMode(), execDir: b.cfg.WorkerExecDir}
 }
+
+// LandlockExecDir reports the configured exec directory, "" when there is none.
+func (b *DockerBackend) LandlockExecDir() string { return b.cfg.WorkerExecDir }
 
 // WorkerCount returns the number of tracked task workers.
 func (b *DockerBackend) WorkerCount() int {

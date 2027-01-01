@@ -68,10 +68,41 @@ from `/usr` in addition to its explicit read and write rights. Docker's
 bind also retains its policy grant for execution, subject to the mount and
 file permissions.
 
-This policy is fixed in code and cannot be extended by the command, its argv or
-the exec `Env`: `ARTEX_*` names are rejected by the exec request validator, and
-the policy mode is a runner-owned command-line flag, not a variable the command
-can set.
+### Custom worker images
+
+An image named by `ARTEX_WORKER_IMAGE` can keep its programs outside these
+directories, for example in `/nix/store`. Its commands then fail with exit 126.
+Set `ARTEX_WORKER_EXEC_DIR` on `artex-runner` (`sandbox.workerExecDir` in the
+Helm chart) to one directory that worker commands may also read and execute. It
+is empty by default.
+
+- Only the operator sets it. Requests, approvals and the command cannot.
+- The runner refuses to start if the path overlaps a protected root, a directory
+  that workers can write, or `/etc`, `/run` or `/var`.
+- The directory must be in the image, with no symlink in its path. Otherwise each
+  command fails with exit 126, also in `enforce` mode. Where the kernel has no
+  Landlock, `enforce` runs commands unconfined as usual and does not check the
+  directory; use `required` if confinement is mandatory.
+- An approved write grant that overlaps the directory has no effect, because it
+  would make the directory writable and executable. The runner logs it.
+- Name a directory of the image that nothing mounts writable. The policy cannot
+  check how its content is mounted.
+- The runner sets a fixed `PATH`, so the image must link its programs in
+  `/usr/bin` or `/bin`.
+- `path_access` does not know this directory, and can ask for read access that
+  the command already has.
+- The worker image must contain an `artex-exec-wrap` of a release with this
+  setting: an older one rejects the flag with exit 2. On Kubernetes, upgrade the
+  chart with the runner, because the worker annotation changes too.
+- A change replaces each worker at the task's next command, as for the
+  [mode](#upgrading).
+
+Runner health reports it as `landlock_exec_dir`.
+
+This policy is fixed in code, except for that directory. The command, its argv
+and the exec `Env` cannot extend it: `ARTEX_*` names are rejected by the exec
+request validator, and the policy mode and the directory are runner-owned
+command-line flags, not variables the command can set.
 
 ## Fail and retry
 
@@ -151,6 +182,7 @@ response omits the path list to keep errors short on older panels. Use
 |---|---|
 | `landlock_abi` | ABI visible to the runner process. Zero means the probe found no usable ABI there. |
 | `landlock_mode` | Configured mode. An empty string means the backend did not report one. |
+| `landlock_exec_dir` | Configured `ARTEX_WORKER_EXEC_DIR`. Absent when there is none. `landlock_paths` does not include it. |
 | `landlock_paths` | Base policy compiled into the runner, including explicit and inherited rights. It excludes per-task approvals. Returned on success even in `off` mode. |
 
 A positive ABI does not confirm that a worker applied the policy. A Kubernetes
@@ -384,7 +416,9 @@ the flag with exit 2, which is why those workers are replaced on first use).
 Run the kernel checks on **Linux**. Go excludes the Linux-only tests on other
 platforms, even with `ARTEX_LANDLOCK_TEST=1`. The policy test needs an
 executable temporary directory. The wrapper tests also need a writable,
-executable `/tmp` and writable `/dev/shm` and `/var/tmp`.
+executable `/tmp` and writable `/dev/shm` and `/var/tmp`, and a
+writable, executable home directory or `/srv` outside the directories that
+[`ARTEX_WORKER_EXEC_DIR`](#custom-worker-images) refuses.
 
 ```bash
 go test ./landlock ./cmd/artex-exec-wrap ./sandbox

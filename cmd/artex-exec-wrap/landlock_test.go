@@ -86,6 +86,27 @@ func TestParseExecArgs(t *testing.T) {
 			wantArgv: []string{"id"},
 		},
 		{
+			name:     "exec directory with a grant",
+			args:     []string{"--landlock=enforce", "--allow-exec=/nix/store", "--allow-read=/srv/data", "1000", "--", "id"},
+			wantMode: landlockEnforce,
+			wantGrants: []landlock.Rule{
+				{Path: "/nix/store", Access: execDirAccess},
+				{Path: "/srv/data", Access: landlock.Read},
+			},
+			wantMS:   1000,
+			wantArgv: []string{"id"},
+		},
+		{
+			name:      "a second exec directory is an error",
+			args:      []string{"--landlock=enforce", "--allow-exec=/nix/store", "--allow-exec=/gnu/store", "1000", "--", "id"},
+			wantError: "may be given once",
+		},
+		{
+			name:      "a writable exec directory is an error",
+			args:      []string{"--landlock=enforce", "--allow-exec=/tmp", "1000", "--", "id"},
+			wantError: "overlaps /tmp",
+		},
+		{
 			name:      "a refused grant is an error",
 			args:      []string{"--landlock=enforce", "--allow-read=/data/panel", "1000", "--", "id"},
 			wantError: "may not be granted",
@@ -146,5 +167,25 @@ func TestUnenforceablePolicy(t *testing.T) {
 	}
 	if !strings.Contains(required, err.Error()) {
 		t.Fatalf("required must name the cause: %q", required)
+	}
+}
+
+// TestLockdownArgsRoundTrip: the supervising stage passes every parsed rule on, and
+// the lockdown stage reads the same rules back.
+func TestLockdownArgsRoundTrip(t *testing.T) {
+	t.Parallel()
+	rules := []landlock.Rule{
+		{Path: "/nix/store", Access: execDirAccess},
+		{Path: "/srv/data", Access: landlock.Read},
+		{Path: "/srv/out", Access: landlock.Write},
+	}
+	args := append([]string{"--lockdown=enforce"}, grantArgs(rules)...)
+	mode, got, argv, err := parseLockdownArgs(append(args, "--", "id"))
+	if err != nil || mode != landlockEnforce || !reflect.DeepEqual(got, rules) || !reflect.DeepEqual(argv, []string{"id"}) {
+		t.Fatalf("parseLockdownArgs(%q) = %q, %v, %q, %v", args, mode, got, argv, err)
+	}
+	dir, grants := splitExecDir(got)
+	if dir != "/nix/store" || !reflect.DeepEqual(grants, rules[1:]) {
+		t.Fatalf("splitExecDir = %q, %v", dir, grants)
 	}
 }

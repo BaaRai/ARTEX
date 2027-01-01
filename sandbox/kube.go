@@ -35,7 +35,7 @@ const (
 	LabelTaskHash    = "artex.task_hash"
 	AnnotationTaskID = "artex.task"
 	AnnotationScope  = "artex.scope_hash"
-	// AnnotationLandlock records the policy mode a worker pod was created with,
+	// AnnotationLandlock records the policy (workerPolicy.marker) of a worker pod,
 	// so a runner started with a different mode replaces the pod (and the
 	// interactive sessions it holds) instead of reusing a weaker one.
 	AnnotationLandlock = "artex.landlock"
@@ -117,6 +117,8 @@ type KubeConfig struct {
 	// LandlockEnforce when empty, LandlockRequired to fail closed where a node
 	// cannot enforce it, or LandlockOff.
 	Landlock string
+	// WorkerExecDir is the validated ARTEX_WORKER_EXEC_DIR, "" for none.
+	WorkerExecDir string
 
 	// CaptureUpstream is the recording proxy's host:port in the cluster (for
 	// example "<release>-panel:8788"). Set, a task's egress proxy is chained to
@@ -457,8 +459,11 @@ func (b *KubernetesBackend) LandlockMode() string {
 
 // workerPolicy is the filesystem policy of this backend's workers.
 func (b *KubernetesBackend) workerPolicy() workerPolicy {
-	return workerPolicy{mode: b.LandlockMode()}
+	return workerPolicy{mode: b.LandlockMode(), execDir: b.cfg.WorkerExecDir}
 }
+
+// LandlockExecDir reports the configured exec directory, "" when there is none.
+func (b *KubernetesBackend) LandlockExecDir() string { return b.cfg.WorkerExecDir }
 
 // Namespace returns the namespace task pods are created in.
 func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
@@ -488,6 +493,7 @@ func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 //	                                with a warning on a node that cannot enforce it),
 //	                                "required" (fails such an exec closed) or "off";
 //	                                see docs/SANDBOX.md (gVisor support is version dependent)
+//	ARTEX_WORKER_EXEC_DIR           one extra directory worker commands may read and execute
 //	ARTEX_CAPTURE_UPSTREAM          recording proxy host:port (empty disables capture chain)
 //	ARTEX_KUBE_CAPTURE_LABELS       comma list of k=v selecting the recording proxy pods
 //	                                (required when ARTEX_CAPTURE_UPSTREAM is set)
@@ -527,6 +533,9 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		return KubeConfig{}, err
 	}
 	cfg.Landlock = landlockMode
+	if cfg.WorkerExecDir, err = ParseWorkerExecDir(get(EnvWorkerExecDir)); err != nil {
+		return KubeConfig{}, err
+	}
 	if v := get("ARTEX_KUBE_PROXY_DENIED_CIDRS"); v != "" {
 		for _, c := range ParseCSV(v) {
 			p, err := netip.ParsePrefix(c)

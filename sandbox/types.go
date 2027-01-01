@@ -35,6 +35,10 @@ const (
 	// degrades with a warning where the kernel or runtime cannot enforce it),
 	// "required" (fails such an exec closed) or "off". See docs/SANDBOX.md.
 	EnvLandlockMode = "ARTEX_LANDLOCK"
+	// EnvWorkerExecDir names one directory outside the base policy that worker
+	// commands may read and execute, for a custom worker image that keeps its
+	// programs there (Nix: /nix/store). Empty by default. See docs/LANDLOCK.md.
+	EnvWorkerExecDir = "ARTEX_WORKER_EXEC_DIR"
 	// EnvAllowUnisolatedPodmanBridge explicitly opts in to creating or reusing
 	// Podman task bridges without Docker Engine 28+ isolated gateway options.
 	EnvAllowUnisolatedPodmanBridge = "ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE"
@@ -130,8 +134,8 @@ const (
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
 	LabelManagedBy = "artex.managed_by"
-	// LabelLandlock records the filesystem policy mode a worker was created
-	// with, so a runner started with a different mode replaces the worker (and
+	// LabelLandlock records the filesystem policy (workerPolicy.marker) a worker
+	// was created with, so a runner started with a different mode replaces the worker (and
 	// the interactive sessions it holds) instead of reusing a weaker one.
 	LabelLandlock = "artex.landlock"
 	// LabelWorkerMemoryProfile records the task-selected worker memory profile
@@ -403,6 +407,9 @@ type HealthResponse struct {
 	Memory *DockerMemorySnapshot `json:"memory,omitempty"`
 	// Configured mode only. An empty value means the backend did not report it.
 	LandlockMode string `json:"landlock_mode"`
+	// LandlockExecDir is the configured ARTEX_WORKER_EXEC_DIR. LandlockPaths does
+	// not include it.
+	LandlockExecDir string `json:"landlock_exec_dir,omitempty"`
 
 	OK      bool     `json:"ok"`
 	Docker  bool     `json:"docker"`

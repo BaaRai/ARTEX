@@ -302,6 +302,9 @@ services:
       # or runtime cannot enforce it; "required" fails such an exec closed;
       # "off" skips the policy. See docs/SANDBOX.md.
       ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
+      # One extra directory that worker commands may read and execute, for a
+      # custom worker image (Nix: /nix/store). See docs/LANDLOCK.md.
+      ARTEX_WORKER_EXEC_DIR: ${ARTEX_WORKER_EXEC_DIR:-}
       # Read-only Docker memory observation for /v1/health (default off).
       ARTEX_DOCKER_MEMORY_OBSERVE: ${ARTEX_DOCKER_MEMORY_OBSERVE:-false}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}

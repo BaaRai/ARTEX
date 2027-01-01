@@ -134,6 +134,9 @@ func restrict(abi int, p Policy) error {
 			// Image paths such as /bin may be symlinks.
 			fd, err = unix.Open(rule.Path, flags, 0)
 		}
+		if err == unix.ENOENT && rule.mustExist {
+			return fmt.Errorf("landlock: directory %s is not in this image: %w", rule.Path, err)
+		}
 		if err == unix.ENOENT || (!rule.directoryOnly && err == unix.ENOTDIR) {
 			// No inode means no rights. Never substitute a parent or retry
 			// the lookup. A file or symlink in a grant still fails closed.
