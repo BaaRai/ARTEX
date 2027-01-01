@@ -251,17 +251,26 @@ Supported isolated native-binary execution requires:
   built/pulled `artex-worker` and `artex-egress-proxy` images:
 
 ```bash
-# 1. Start a host artex-runner pointed at the panel's /opt/artex directories:
+# 1. Place the extracted archive directory directly at /opt/artex:
+unzip artex-<version>-linux-amd64.zip -d /tmp
+sudo mv /tmp/artex-<version>-linux-amd64 /opt/artex
+sudo chown -R root:root /opt/artex && sudo chmod 0755 /opt/artex
+
+# 2. Pull the matching sandbox images and start a host artex-runner pointed at /opt/artex:
+docker pull ghcr.io/baarai/artex-worker:<version>
+docker pull ghcr.io/baarai/artex-egress-proxy:<version>
 export ARTEX_RUNNER_TOKEN="<your-runner-token>"
 export ARTEX_RUNNER_ADDR="127.0.0.1:8789"
+export ARTEX_WORKER_IMAGE="ghcr.io/baarai/artex-worker:<version>"
+export ARTEX_EGRESS_PROXY_IMAGE="ghcr.io/baarai/artex-egress-proxy:<version>"
 export ARTEX_WORKSPACE_ROOT="/opt/artex/data/tasks"
 export ARTEX_AUDIT_ROOT="/opt/artex/data/egress-audit"
 export ARTEX_KEYS_ROOT="/opt/artex/keys"
 ./artex-runner
 
-# 2. Configure and start the panel in /opt/artex:
+# 3. Configure and start the panel in /opt/artex (in another terminal):
 cd /opt/artex
-cp config.example.json config.json   # set PostgreSQL DSN, and clear skill_dir or keep /opt/artex/skills
+cp config.example.json config.json   # set PostgreSQL DSN (skill_dir matches /opt/artex/skills; clear if moved)
 export ARTEX_RUNNER_URL="http://127.0.0.1:8789"
 export ARTEX_RUNNER_TOKEN="<your-runner-token>"
 sudo -E ./start.sh                   # -> http://localhost:8787

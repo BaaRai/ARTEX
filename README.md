@@ -89,23 +89,36 @@ docker compose logs artex | grep "Setup token"
 
 ### Option 3: Prebuilt binary archive (Linux, GitHub Releases)
 
-Download and extract the Linux archive from
-[GitHub Releases](https://github.com/BaaRai/ARTEX/releases) into a root-owned directory whose
-parent directories are traversable by UID `10001` (for example `/opt/artex` with mode `0755`, not
-`/root` or a `0750` home directory, so the isolation self-test can execute the binary after
-dropping privileges).
+Download the Linux ZIP from [GitHub Releases](https://github.com/BaaRai/ARTEX/releases). Each
+archive unpacks into `artex-<version>-linux-<arch>/`; move it to a root-owned path whose parents
+are traversable by UID `10001` (such as `/opt/artex` mode `0755`, not `/root` or a `0750` home
+directory).
 
 Native binary deployments require **Linux started as `root`**, an existing **PostgreSQL 16+**
-instance, and a loopback-reachable **`artex-runner`** sharing the same `data/tasks`,
-`data/egress-audit`, and `keys` directories (`ARTEX_SANDBOX=required` is the default, and the
-release archive does not bundle `artex-runner`; build `./cmd/artex-runner` from source with
-`ARTEX_RUNNER_ADDR=127.0.0.1:8789`, `ARTEX_WORKSPACE_ROOT=/opt/artex/data/tasks`,
-`ARTEX_AUDIT_ROOT=/opt/artex/data/egress-audit`, and `ARTEX_KEYS_ROOT=/opt/artex/keys`, and build
-or pull the `artex-worker` and `artex-egress-proxy` images):
+instance, and a loopback-reachable **`artex-runner`** (built from `./cmd/artex-runner`, as the
+release archive bundles the panel only) sharing `/opt/artex/data` and `/opt/artex/keys`:
 
 ```bash
+# 1. Place the extracted archive directory directly at /opt/artex:
+unzip artex-<version>-linux-amd64.zip -d /tmp
+sudo mv /tmp/artex-<version>-linux-amd64 /opt/artex
+sudo chown -R root:root /opt/artex && sudo chmod 0755 /opt/artex
+
+# 2. Pull the matching sandbox images and start a host artex-runner:
+docker pull ghcr.io/baarai/artex-worker:<version>
+docker pull ghcr.io/baarai/artex-egress-proxy:<version>
+export ARTEX_RUNNER_TOKEN="<your-runner-token>"
+export ARTEX_RUNNER_ADDR="127.0.0.1:8789"
+export ARTEX_WORKER_IMAGE="ghcr.io/baarai/artex-worker:<version>"
+export ARTEX_EGRESS_PROXY_IMAGE="ghcr.io/baarai/artex-egress-proxy:<version>"
+export ARTEX_WORKSPACE_ROOT="/opt/artex/data/tasks"
+export ARTEX_AUDIT_ROOT="/opt/artex/data/egress-audit"
+export ARTEX_KEYS_ROOT="/opt/artex/keys"
+./artex-runner
+
+# 3. Configure and start the panel from /opt/artex (in another terminal):
 cd /opt/artex
-cp config.example.json config.json   # set your PostgreSQL DSN, and clear skill_dir or keep /opt/artex/skills
+cp config.example.json config.json   # set your PostgreSQL DSN (skill_dir matches /opt/artex/skills; clear if moved)
 export ARTEX_RUNNER_URL="http://127.0.0.1:8789"
 export ARTEX_RUNNER_TOKEN="<your-runner-token>"
 sudo -E ./start.sh                   # starts ARTEX on http://localhost:8787
