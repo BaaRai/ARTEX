@@ -229,16 +229,26 @@ trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
-contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
+Download the archive from [Releases](https://github.com/BaaRai/ARTEX/releases). It contains
+`artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`.
+
+Supported isolated native-binary execution requires **Linux started as `root`** (so ARTEX can
+drop privileges for agent isolation), an existing **PostgreSQL 16+** database, and a reachable
+**sandbox runner** (`ARTEX_RUNNER_URL` and `ARTEX_RUNNER_TOKEN`, because `ARTEX_SANDBOX=required`
+is enabled by default; see [`SANDBOX.md`](SANDBOX.md) and
+[`local-systemd-deployment.md`](local-systemd-deployment.md)). On **Windows and macOS**, bare-binary
+privilege-drop isolation is not supported; use Docker Desktop with `docker-compose.desktop.yml`
+instead.
 
 ```bash
-cp config.example.json config.json   # fill in the database connection
-./start.sh                           # → http://localhost:8787
+cp config.example.json config.json   # set PostgreSQL DSN, and clear skill_dir or point it to ./skills
+export ARTEX_RUNNER_URL="http://127.0.0.1:8789"
+export ARTEX_RUNNER_TOKEN="<your-runner-token>"
+sudo -E ./start.sh                   # -> http://localhost:8787
 ```
 
-Start with `start.sh` / `start.bat`, not `./artex`: it is a daemon script that restarts the process
-after a backoff. To keep it in the background: `nohup ./start.sh >artex.log 2>&1 &`.
+Start with `start.sh`, not `./artex`: it is a daemon script that restarts the process after a
+backoff. To keep it in the background: `sudo -E nohup ./start.sh >artex.log 2>&1 &`.
 
 #### Verifying a release
 

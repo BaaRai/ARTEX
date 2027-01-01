@@ -87,22 +87,28 @@ Open **http://localhost:8787** and paste the one-time setup token printed at sta
 docker compose logs artex | grep "Setup token"
 ```
 
-### Option 3: Prebuilt binary archive (GitHub Releases)
+### Option 3: Prebuilt binary archive (Linux, GitHub Releases)
 
-Download and extract an archive from
-[GitHub Releases](https://github.com/BaaRai/ARTEX/releases) (requires an existing PostgreSQL 16+
-instance):
+Download and extract the Linux archive from
+[GitHub Releases](https://github.com/BaaRai/ARTEX/releases). Native binary deployments require
+**Linux started as `root`** (for privilege-drop agent isolation), an existing **PostgreSQL 16+**
+instance, and a configured **sandbox runner** (`ARTEX_RUNNER_URL` and `ARTEX_RUNNER_TOKEN`,
+because `ARTEX_SANDBOX=required` is the default; see the
+[Sandbox Guide](https://github.com/BaaRai/ARTEX/blob/main/docs/SANDBOX.md) and
+[Local systemd Deployment](https://github.com/BaaRai/ARTEX/blob/main/docs/local-systemd-deployment.md)):
 
 ```bash
-cp config.example.json config.json   # set your PostgreSQL DSN and optional LLM key
-./start.sh                           # Linux / macOS (or run start.bat on Windows)
+cp config.example.json config.json   # set your PostgreSQL DSN, and clear skill_dir or point it to ./skills
+export ARTEX_RUNNER_URL="http://127.0.0.1:8789"
+export ARTEX_RUNNER_TOKEN="<your-runner-token>"
+sudo -E ./start.sh                   # starts ARTEX on http://localhost:8787
 ```
 
-> **Windows & macOS (Docker Desktop):** layer `-f docker-compose.desktop.yml` so named volumes
-> preserve worker isolation (`./install.sh` sets this automatically on Windows Git Bash). For
-> building from source, release signature verification, reverse proxies, and Kubernetes Helm
-> charts, see [INSTALL.md](INSTALL.md) and the full
-> [Deployment, Config & Ops Reference](https://github.com/BaaRai/ARTEX/blob/main/docs/DEPLOYMENT.md).
+On **Windows and macOS**, bare-binary privilege-drop isolation is unsupported; use **Docker
+Desktop** with `-f docker-compose.desktop.yml` (Option 1 or Option 2 above). For building from
+source, release signature verification, reverse proxies, and Kubernetes Helm charts, see
+[INSTALL.md](INSTALL.md) and the full
+[Deployment, Config & Ops Reference](https://github.com/BaaRai/ARTEX/blob/main/docs/DEPLOYMENT.md).
 
 ---
 
