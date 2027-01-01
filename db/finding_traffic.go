@@ -525,6 +525,7 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 
 type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
+	ParentFindingID                                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given
 	// CVSSVector is an optional CVSS v3.1 base vector. It is validated and
@@ -577,9 +578,16 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, err
 		}
 	}
-	// The severity comes from the model as free text. Store recognized values in
-	// canonical form (for example, "Moderate" -> "medium"); the counters and
-	// min_severity notification filter compare stored values exactly.
+	if in.ParentFindingID > 0 {
+		var ok bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM findings WHERE id=$1)`, in.ParentFindingID).Scan(&ok); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errors.New("parent_finding_id does not exist")
+		}
+	}
+
 	in.Severity = NormalizeSeverity(in.Severity)
 	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	var cvssParsed *cvss.Vector
@@ -618,8 +626,8 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,'')) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector).Scan(&out.FindingID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,parent_finding_id, vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector)
+VALUES(NULLIF($1,0),$2,NULLIF($3,0),$4,$5,$6,$7,$8,$9,$10,$11,$12,NULLIF($13,'')) RETURNING id`, in.TaskID, out.NodeID, in.ParentFindingID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Register a push event in the **same transaction**: committing guarantees

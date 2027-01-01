@@ -219,6 +219,16 @@ func TestFindingReasoningDetailAndSchemaUpgrade(t *testing.T) {
 	if schema.Properties["grants"]["type"] != "array" {
 		t.Fatalf("upgrade did not add grants: %s", tool.Schema)
 	}
+	if schema.Properties["parent_finding_id"]["type"] != "integer" {
+		t.Fatalf("upgrade did not add parent_finding_id: %s", tool.Schema)
+	}
+	for _, name := range []string{"counterevidence", "confidence_rationale", "grants", "parent_finding_id"} {
+		for _, req := range schema.Required {
+			if req == name {
+				t.Fatalf("%s must remain optional, required=%v", name, schema.Required)
+			}
+		}
+	}
 	if tool.Enabled || tool.Description != "user description" || len(schema.Required) != 1 || schema.Required[0] != "evidence" || schema.Properties["evidence"]["description"] != "user evidence instructions" {
 		t.Fatalf("custom configuration overwritten: %+v %s", tool, tool.Schema)
 	}

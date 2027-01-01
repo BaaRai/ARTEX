@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,5 +128,97 @@ func TestPatchFindingRollsBackEveryFieldOnError(t *testing.T) {
 
 	if _, found, _, err := d.PatchFinding(ctx, 999999999, patch); err != nil || found {
 		t.Errorf("PatchFinding(unknown id): found=%v err=%v, want false, nil", found, err)
+	}
+}
+
+func TestPatchFindingParentAtomic(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+
+	task, err := d.CreateTaskWithOptions("patch-finding-parent", "test patch finding parent", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	rec, err := d.Exploration(task.ExplorationID).RecordFinding(ctx, RecordFindingInput{
+		TaskID: task.ID, ExplorationID: task.ExplorationID, Worker: "test",
+		VulnClass: "sqli", Name: "original", Severity: "high", Summary: "summary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid := rec.FindingID
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM notification_events WHERE finding_id=$1`, fid)
+		_, _ = d.DeleteFinding(fid)
+	})
+	var parent int64
+	if err := d.QueryRow(`INSERT INTO findings(vulnclass,name,severity,status) VALUES ('xss','parent','high','pending') RETURNING id`).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE id=$1`, parent) })
+
+	type state struct {
+		row, node, parent string
+		events            int
+	}
+	read := func() (s state) {
+		t.Helper()
+		if err := d.QueryRow(`SELECT concat_ws('|', f.status, f.report_state, f.severity, f.name, f.vulnclass),
+				n.payload::text, COALESCE(f.parent_finding_id::text, ''),
+				(SELECT count(*) FROM notification_events e WHERE e.finding_id=f.id)
+			FROM findings f JOIN exploration_nodes n ON n.id=f.node_id WHERE f.id=$1`, fid).Scan(&s.row, &s.node, &s.parent, &s.events); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	str := func(s string) *string { return &s }
+	i64 := func(v int64) *int64 { return &v }
+	before := read()
+
+	for _, tc := range []struct {
+		name  string
+		patch FindingPatch
+		want  error
+	}{
+		{"unknown parent", FindingPatch{
+			Status: str(FindingConfirmed), Name: str("renamed"),
+			ParentPresent: true, ParentID: i64(999999999),
+		}, ErrFindingParentNotFound},
+		{"self parent", FindingPatch{
+			Status: str(FindingConfirmed), Name: str("renamed"),
+			ParentPresent: true, ParentID: i64(fid),
+		}, ErrFindingParentSelf},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, notified, err := d.PatchFinding(ctx, fid, tc.patch)
+			if !errors.Is(err, tc.want) || notified {
+				t.Fatalf("PatchFinding: notified=%v err=%v, want %v", notified, err, tc.want)
+			}
+			if after := read(); after != before {
+				t.Fatalf("failed patch left changes behind:\nbefore %+v\nafter  %+v", before, after)
+			}
+		})
+	}
+
+	if _, found, notified, err := d.PatchFinding(ctx, fid, FindingPatch{
+		Status: str(FindingConfirmed), Name: str("renamed"),
+		ParentPresent: true, ParentID: i64(parent),
+	}); err != nil || !found || !notified {
+		t.Fatalf("PatchFinding(valid parent): found=%v notified=%v err=%v", found, notified, err)
+	}
+	if got := read(); got.parent != strconv.FormatInt(parent, 10) || !strings.Contains(got.row, "renamed") {
+		t.Fatalf("patch did not apply parent and fields: %+v", got)
+	}
+
+	if _, found, _, err := d.PatchFinding(ctx, fid, FindingPatch{ParentPresent: true}); err != nil || !found {
+		t.Fatalf("PatchFinding(clear parent): found=%v err=%v", found, err)
+	}
+	if got := read(); got.parent != "" {
+		t.Fatalf("parent was not cleared: %+v", got)
 	}
 }

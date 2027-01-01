@@ -388,10 +388,11 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 
-	ID        string `json:"id"`
-	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
-	VulnClass string `json:"vulnclass"`
-	CWE       string `json:"cwe,omitempty"`
+	ID              string `json:"id"`
+	FindingID       string `json:"finding_id,omitempty"`        // standalone findings-table id — the handle for status updates
+	ParentFindingID string `json:"parent_finding_id,omitempty"` // parent finding id for derived findings — the handle for status updates
+	VulnClass       string `json:"vulnclass"`
+	CWE             string `json:"cwe,omitempty"`
 	// CVSS v3.1 base vector and its derived score/rating; all absent when
 	// the finding has no vector. Score is a pointer so a scored 0.0 is
 	// distinguishable from unscored. Severity stays authoritative: a
@@ -533,6 +534,9 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			// The standalone row is authoritative for the vector; the node
 			// payload mirror can lag on rows created before it existed.
 			applyCVSS(&d, m.CVSSVector)
+			if m.ParentFindingID > 0 {
+				d.ParentFindingID = i64s(m.ParentFindingID)
+			}
 		}
 		out = append(out, d)
 	}
@@ -579,6 +583,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Evidence:    f.Evidence,
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
+	}
+	if f.ParentFindingID != nil {
+		d.ParentFindingID = i64s(*f.ParentFindingID)
 	}
 	applyCVSS(&d, f.CVSSVector)
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)

@@ -3824,7 +3824,7 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchFinding partially updates a finding: any subset of
-// {status, severity, name, vulnclass, report_state, cvss_vector}.
+// {status, severity, name, vulnclass, report_state, cvss_vector, parent_finding_id}.
 // The id is the standalone findings-table id (DTO finding_id). Severity edits are
 // mirrored onto the originating exploration node so the per-task view stays in
 // sync. Returns the updated finding DTO.
@@ -3835,14 +3835,15 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status      *string         `json:"status"`
-		ReportState *string         `json:"report_state"`
-		Severity    *string         `json:"severity"`
-		Name        *string         `json:"name"`
-		VulnClass   *string         `json:"vulnclass"`
-		CVSSVector  *string         `json:"cvss_vector"` // "" clears the vector
-		CVSSScore   json.RawMessage `json:"cvss_score"`
-		CVSSRating  json.RawMessage `json:"cvss_rating"`
+		Status          *string         `json:"status"`
+		ReportState     *string         `json:"report_state"`
+		Severity        *string         `json:"severity"`
+		Name            *string         `json:"name"`
+		VulnClass       *string         `json:"vulnclass"`
+		ParentFindingID json.RawMessage `json:"parent_finding_id"`
+		CVSSVector      *string         `json:"cvss_vector"`
+		CVSSScore       json.RawMessage `json:"cvss_score"`
+		CVSSRating      json.RawMessage `json:"cvss_rating"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -3852,9 +3853,33 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "cvss_score and cvss_rating are computed from cvss_vector and cannot be set")
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector")
+	parentPresent := body.ParentFindingID != nil
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil && !parentPresent {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector/parent_finding_id")
 		return
+	}
+	var pfid *int64
+	if parentPresent {
+		if string(body.ParentFindingID) != "null" {
+			var v string
+			if err := json.Unmarshal(body.ParentFindingID, &v); err != nil {
+				writeErr(w, 400, "bad parent_finding_id")
+				return
+			}
+			v = strings.TrimSpace(v)
+			if v != "" {
+				parsedPFID, err := strconv.ParseInt(v, 10, 64)
+				if err != nil || parsedPFID <= 0 {
+					writeErr(w, 400, "bad parent_finding_id")
+					return
+				}
+				if parsedPFID == id {
+					writeErr(w, 400, "finding cannot be its own parent")
+					return
+				}
+				pfid = &parsedPFID
+			}
+		}
 	}
 	if body.CVSSVector != nil && strings.TrimSpace(*body.CVSSVector) != "" {
 		canonical, err := cvss.Canonical(*body.CVSSVector)
@@ -3893,16 +3918,26 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	// Every field, the node mirror and the "status-change push event" land in one transaction, so an error leaves
 	// nothing half-applied. Event-registration failure does not affect the update, so it is only logged.
 	from, found, notified, err := s.m.pg.PatchFinding(r.Context(), id, db.FindingPatch{
-		Status:      body.Status,
-		ReportState: body.ReportState,
-		Severity:    body.Severity,
-		Name:        body.Name,
-		VulnClass:   body.VulnClass,
-		CVSSVector:  body.CVSSVector,
+		Status:        body.Status,
+		ReportState:   body.ReportState,
+		Severity:      body.Severity,
+		Name:          body.Name,
+		VulnClass:     body.VulnClass,
+		ParentPresent: parentPresent,
+		ParentID:      pfid,
+		CVSSVector:    body.CVSSVector,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskArchiveState) {
 			writeErr(w, 409, err.Error())
+			return
+		}
+		if errors.Is(err, db.ErrFindingParentNotFound) {
+			writeErr(w, 400, "parent finding not found")
+			return
+		}
+		if errors.Is(err, db.ErrFindingParentSelf) {
+			writeErr(w, 400, "finding cannot be its own parent")
 			return
 		}
 		writeErr(w, 500, err.Error())

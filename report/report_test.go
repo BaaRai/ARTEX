@@ -374,7 +374,7 @@ func TestFindingExportsIncludeOnlyKnownCWEAndNormalizedSeverity(t *testing.T) {
 	if got := rows[1][3]; got != "medium" {
 		t.Errorf("CSV severity = %q, want medium", got)
 	}
-	if got := rows[1][11]; got != "CWE-79" {
+	if got := rows[1][12]; got != "CWE-79" {
 		t.Errorf("CSV CWE = %q, want CWE-79", got)
 	}
 
@@ -399,10 +399,10 @@ func TestFindingExportsIncludeCVSSNextToCWE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows[0][11] != "CWE" || rows[0][12] != "CVSS Vector" || rows[0][13] != "CVSS Score" || rows[0][14] != "CVSS Rating" {
+	if rows[0][11] != "Parent ID" || rows[0][12] != "CWE" || rows[0][13] != "CVSS Vector" || rows[0][14] != "CVSS Score" || rows[0][15] != "CVSS Rating" {
 		t.Fatalf("CSV header = %v", rows[0])
 	}
-	if rows[1][11] != "CWE-78" || rows[1][12] != f.CVSSVector || rows[1][13] != "9.8" || rows[1][14] != "critical" || rows[1][3] != "high" {
+	if rows[1][11] != "" || rows[1][12] != "CWE-78" || rows[1][13] != f.CVSSVector || rows[1][14] != "9.8" || rows[1][15] != "critical" || rows[1][3] != "high" {
 		t.Fatalf("CSV row = %v", rows[1])
 	}
 
@@ -415,8 +415,39 @@ func TestFindingExportsIncludeCVSSNextToCWE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows[1][12] != "" || rows[1][13] != "" || rows[1][14] != "" {
-		t.Fatalf("unscored CSV CVSS cells = %q/%q/%q, want empty", rows[1][12], rows[1][13], rows[1][14])
+	if rows[1][13] != "" || rows[1][14] != "" || rows[1][15] != "" {
+		t.Fatalf("unscored CSV CVSS cells = %q/%q/%q, want empty", rows[1][13], rows[1][14], rows[1][15])
+	}
+}
+
+func TestFindingExportsRenderParentID(t *testing.T) {
+	parentID := int64(42)
+	f := &db.DBFinding{ID: 75, Name: "Derived issue", Severity: "high", ParentFindingID: &parentID}
+	md := SingleFindingMarkdown(f, time.Unix(0, 0))
+	if !strings.Contains(md, "- **Parent finding**: #42") {
+		t.Fatalf("Markdown export missing parent line:\n%s", md)
+	}
+
+	rows, err := csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{f})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[1][11] != "42" {
+		t.Fatalf("CSV parent id = %q, want 42 (row=%v)", rows[1][11], rows[1])
+	}
+}
+
+func TestTaskReportRendersParentID(t *testing.T) {
+	md := Markdown(Input{
+		Title:       "t",
+		GeneratedAt: time.Unix(0, 0),
+		Findings:    []*db.Node{reportNode(8, "high", "Derived issue")},
+		Quality: map[int64]db.FindingQuality{
+			8: {FindingMeta: db.FindingMeta{ID: 75, Status: db.FindingConfirmed, ParentFindingID: 42}, VerificationStatus: db.VerificationVerified},
+		},
+	})
+	if !strings.Contains(md, "- **Parent finding**: #42") {
+		t.Fatalf("task report missing parent line:\n%s", md)
 	}
 }
 

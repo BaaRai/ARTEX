@@ -220,8 +220,13 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "CWE", "CVSS Vector", "CVSS Score", "CVSS Rating"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "Parent ID", "CWE", "CVSS Vector", "CVSS Score", "CVSS Rating"})
 	for _, f := range items {
+		parent := ""
+		if f.ParentFindingID != nil && *f.ParentFindingID > 0 {
+			parent = fmt.Sprintf("%d", *f.ParentFindingID)
+		}
+
 		cvssVector, cvssScore, cvssRating := "", "", ""
 		if v, err := cvss.Parse(f.CVSSVector); f.CVSSVector != "" && err == nil {
 			cvssVector = v.String()
@@ -240,6 +245,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			csvCell(strings.TrimSpace(f.Summary)),
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
+			parent,
 			csvCell(knowledge.CanonicalCWE(f.VulnClass)),
 			csvCell(cvssVector),
 			csvCell(cvssScore),

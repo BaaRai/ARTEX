@@ -589,6 +589,7 @@ export interface Finding {
   confidence_rationale?: string; // why the conclusion holds; optional, omitted when empty
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
+  parent_finding_id?: string; // parent finding id for derived findings
   vulnclass: string;
   cwe?: string; // canonical CWE ID when vulnclass matches the embedded CWE catalog
   cvss_vector?: string; // canonical CVSS v3.1 base vector; absent when unscored
@@ -686,6 +687,8 @@ export interface FindingQuery {
   assetScope?: string;
   // company id from the sidebar switcher; also narrows the asset tree. Empty = all companies.
   company?: string;
+  // parent finding id filter; "__none__" = root findings only.
+  parentFindingId?: string;
 }
 
 // ---- Findings by asset (asset view) ----
