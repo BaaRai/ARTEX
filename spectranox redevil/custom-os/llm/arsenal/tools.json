@@ -243,7 +243,7 @@
 "commands": [
 "qubesd-query"
 ],
-"desc": "Lets a chosen box manage other boxes without full the main system access.",
+"desc": "Lets a chosen box manage other boxes without full access to the main system.",
 "home": "https://doc.qubes-os.org/en/latest/developer/services/admin-api.html",
 "in": [
 "isolation"

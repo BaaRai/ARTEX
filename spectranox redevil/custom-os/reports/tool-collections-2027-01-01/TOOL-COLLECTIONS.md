@@ -7,7 +7,7 @@ BlackArch into Spectranox OS; where a tool cannot be taken over, build one that 
 
 ## What exists now
 
-1. **One list of 1,888 tools** (`llm/arsenal/tools.json`), each tool once, in nine collections named by purpose.
+1. **One list of 1,887 tools** (`llm/arsenal/tools.json`), each tool once, in nine collections named by purpose.
 2. **One command, `spectranox-arsenal`**, that shows the list and gets any tool:
    `collections`, `list NAME`, `search WORD`, `info TOOL`, `sudo spectranox-arsenal install TOOL...`,
    `install --collection NAME`, `remove TOOL`, `status`. It shows how far it is while it works.
@@ -23,7 +23,7 @@ falls back to it for a name that is only there.
 
 | Collection (mirrors) | Tools | Already in run 41 | From the package source | By a proven recipe | As a Spectranox feature | Cannot run here |
 |---|---|---|---|---|---|---|
-| pentest (Kali full set) | 763 | 417 | 344 | 0 | 0 | 2 |
+| pentest (Kali full set) | 762 | 417 | 343 | 0 | 0 | 2 |
 | pentest-2 (Parrot) | 173 | 171 | 2 | 0 | 0 | 0 |
 | malware (REMnux) | 278 | 72 | 41 | 135 | 0 | 30 |
 | lab (Fedora Security Lab) | 135 | 73 | 52 | 6 | 0 | 4 |
@@ -32,9 +32,9 @@ falls back to it for a name that is only there.
 | isolation (Qubes) | 92 | 0 | 1 | 0 | 54 | 37 |
 | monitoring (Security Onion) | 336 | 21 | 18 | 58 | 49 | 190 |
 | system (Arch) | 204 | 47 | 69 | 17 | 0 | 71 |
-| **All, each tool once** | **1,888** | **612** | **570** | **220** | **142** | **344** |
+| **All, each tool once** | **1,887** | **612** | **569** | **220** | **142** | **344** |
 
-So 1,544 of the 1,888 (82 %) are in the image, one command away, or covered by a Spectranox feature.
+So 1,543 of the 1,887 (82 %) are in the image, one command away, or covered by a Spectranox feature.
 
 ### What "cannot run here" is made of (344)
 
@@ -49,7 +49,7 @@ So 1,544 of the 1,888 (82 %) are in the image, one command away, or covered by a
 
 ## How each part was proven
 
-### Packages (570 tools): a real install of everything at once
+### Packages (569 tools): a real install of everything at once
 - On an unpacked copy of run 41, **2,295 packages were installed together** (the 1,530 of the full
   penetration-testing sets and what they need, then 179 more from the other systems' lists, one by one).
 - Result: 4,223 → 6,518 packages, 5,662 → 8,115 commands, **35.6 GB more on disk**. No package was removed.
@@ -116,6 +116,9 @@ So 1,544 of the 1,888 (82 %) are in the image, one command away, or covered by a
 | The PC restarted at 00:59 and stopped everything | Docker, the install and the helpers restarted |
 | My engine could not run start checks that use a pipe, and did not mark fetched programs as runnable | Fixed, the 8 failures re-tried: 6 work |
 | `sqlsus` does not start as packaged | The list adds the missing library when it is installed |
+| On a real start of run 42, tools fetched with sudo were unreadable for the ordinary user ("Permission denied") | The engine now makes what it fetches readable and startable for every user; re-tried on the real system, then baked |
+| On a freshly started live system a package install failed until the package list was refreshed by hand | The engine refreshes the list once by itself and tries again |
+| Some list texts used another system's own words ("qube", "dom0") | Rebuilt features are described in Spectranox's words ("box", "the main system"); one entry named after the base system is dropped |
 
 ## Decisions for the owner
 

@@ -296,7 +296,7 @@ def main() -> int:
     # Words of other systems, in what a user reads: a rebuilt feature is described in Spectranox's own
     # words (a "box", not a "qube"), and no entry carries the base system's name.
     words = [(r"\bQubes OS\b", "the compartment system"), (r"\bQubes\b", "the compartment system"),
-             (r"\bqubes\b", "boxes"), (r"\bqube\b", "box"), (r"\bdom0\b", "the main system"),
+             (r"\bqubes\b", "boxes"), (r"\bqube\b", "box"), (r"\bfull dom0 access\b", "full access to the main system"), (r"\bdom0\b", "the main system"),
              (r"\bTails\b", "the original live system"), (r"\bWhonix\b", "the Tor gateway system"),
              (r"\bSecurity Onion\b", "the monitoring platform")]
     renames = [("for-qubes", "for-boxes"), ("qubes-", "boxes-"), ("-qubes", "-boxes"), ("qube", "box"),
