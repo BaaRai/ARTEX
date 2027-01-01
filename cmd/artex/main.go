@@ -233,6 +233,10 @@ func run() int {
 		slog.Error("[config] invalid ARTEX_FRAME_ANCESTORS", "err", err)
 		return 1
 	}
+	if err := agent.ValidateBudgetEnv(); err != nil {
+		slog.Error("[config] a run budget variable cannot be read; not starting, because its limit would be off", "err", err)
+		return 1
+	}
 
 	// NewManager resolves the DSN too, but does so internally. Calling
 	// PostgresDSN here is idempotent (no connection, no side effects) and lets

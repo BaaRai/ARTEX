@@ -545,7 +545,9 @@ off on 429/503 and never raise the rate to meet a deadline.
 
 **Run budgets (off by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
 task's total spend (planner rounds and workers); `ARTEX_INTENT_BUDGET_TOKENS` /
-`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
+`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. Any other value
+must be a plain number (`500000`, not `500k`): the panel does not start with a value it cannot
+read, and the error names the variable. A worker is not
 started when the remaining task budget cannot cover its estimated cost (the average of finished
 workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
 tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal

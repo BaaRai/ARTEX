@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -303,6 +304,99 @@ func BudgetsFromEnv() (task, intent Budget) {
 			env("ARTEX_INTENT_BUDGET_TURNS"),
 			envCost("ARTEX_INTENT_BUDGET_COST", "ARTEX_INTENT_BUDGET_USD"),
 		)
+}
+
+func ValidateBudgetEnv() error {
+	var invalid []string
+	for _, v := range []struct {
+		name, alias string
+		cost        bool
+	}{
+		{name: "ARTEX_TASK_BUDGET_TOKENS"},
+		{name: "ARTEX_TASK_BUDGET_TURNS"},
+		{name: "ARTEX_TASK_BUDGET_COST", alias: "ARTEX_TASK_BUDGET_USD", cost: true},
+		{name: "ARTEX_INTENT_BUDGET_TOKENS"},
+		{name: "ARTEX_INTENT_BUDGET_TURNS"},
+		{name: "ARTEX_INTENT_BUDGET_COST", alias: "ARTEX_INTENT_BUDGET_USD", cost: true},
+	} {
+		name, raw := v.name, strings.TrimSpace(os.Getenv(v.name))
+		if raw == "" && v.alias != "" {
+			name, raw = v.alias, strings.TrimSpace(os.Getenv(v.alias))
+		}
+		if raw == "" {
+			continue
+		}
+		if problem := budgetEnvProblem(raw, v.cost); problem != "" {
+			invalid = append(invalid, fmt.Sprintf("%s=%q %s", name, raw, problem))
+		}
+	}
+	if len(invalid) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(invalid, "; ") + "; use 0 or leave the variable unset for no limit")
+}
+
+func budgetEnvProblem(raw string, cost bool) string {
+	want := "write a whole number such as 500000"
+	if cost {
+		want = "write an amount such as 12.50"
+		if parseCostMicros(raw) > 0 || isZeroCost(raw) {
+			return ""
+		}
+	} else if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
+		return ""
+	}
+	number, suffix := splitUnitSuffix(raw)
+	whole, frac, _ := strings.Cut(raw, ".")
+	var reason string
+	switch {
+	case strings.HasPrefix(raw, "-"):
+		reason = "is negative"
+	case cost && strings.ContainsAny(raw, "$€£¥₹"):
+		reason = "has a currency sign"
+	case cost && strings.Count(raw, ",") == 1 && isDigits(strings.Replace(raw, ",", "", 1)):
+		reason = "uses a comma where the decimal point belongs, or as a separator"
+	case strings.ContainsAny(raw, ",_ '"):
+		reason = "has a separator between the digits"
+	case suffix != "" && isDecimal(number):
+		reason = fmt.Sprintf("ends in %q, and a unit or multiplier is not read", suffix)
+	case isExponent(raw):
+		reason = "uses exponent notation"
+	case !cost && strings.Contains(raw, ".") && isDecimal(raw):
+		reason = "has a decimal point, and this limit counts whole units"
+	case cost && strings.Count(raw, ".") > 1:
+		reason = "has more than one decimal point"
+	case cost && isDigits(whole+frac) && len(strings.TrimRight(frac, "0")) > 6:
+		reason = "has more than 6 decimal places"
+	case isDigits(strings.TrimPrefix(whole+frac, "+")):
+		reason = "is too large"
+	default:
+		reason = "is not a number"
+	}
+	return reason + ": " + want
+}
+
+func isZeroCost(raw string) bool {
+	return strings.Contains(raw, "0") && strings.Trim(raw, "0.") == "" && strings.Count(raw, ".") <= 1
+}
+
+func isDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+func isDecimal(s string) bool {
+	whole, frac, _ := strings.Cut(s, ".")
+	return isDigits(whole + frac)
+}
+
+func splitUnitSuffix(s string) (number, suffix string) {
+	number = strings.TrimRightFunc(s, unicode.IsLetter)
+	return number, s[len(number):]
+}
+
+func isExponent(s string) bool {
+	mantissa, exponent, ok := strings.Cut(strings.ToLower(s), "e")
+	return ok && isDecimal(mantissa) && isDigits(strings.TrimLeft(exponent, "+-"))
 }
 
 // BudgetCacheFactorFromEnv reads ARTEX_BUDGET_CACHE_FACTOR, the weight applied
