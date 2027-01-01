@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // Replay sends an edited HTTP request through the local recording proxy, so the
@@ -115,7 +117,7 @@ type ReplayResult struct {
 	Headers    []ReplayHeader
 	Raw        string // status line, headers and (possibly truncated) body
 	DurationMS int64
-	Truncated  bool // the body exceeded maxReplayResponse and was cut
+	Truncated  bool // the body exceeded maxReplayResponse, or only its start could be decoded
 	// Recorded reports whether the proxy records this exchange: false for an
 	// https host the proxy tunnels without interception (passthrough).
 	Recorded bool
@@ -144,28 +146,11 @@ func (t *Traffic) replayRecorded(scheme, host string) bool {
 	if scheme != "https" {
 		return true
 	}
-	return !t.tunneling(hostOnly(host))
+	return !t.tunneling(host) && !t.tunneling(hostOnly(host))
 }
 
 func replayInvalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrReplayInvalid, fmt.Sprintf(format, args...))
-}
-
-// validHeaderName reports whether name is an RFC 9110 field name (a token).
-func validHeaderName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // Replay sends req through the recording proxy and returns the response. The
@@ -181,7 +166,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 	if method == "" || strings.EqualFold(method, http.MethodConnect) {
 		return ReplayResult{}, replayInvalid("method must be set and cannot be CONNECT")
 	}
-	if !validHeaderName(method) {
+	if !httpguts.ValidHeaderFieldName(method) {
 		return ReplayResult{}, replayInvalid("method %q is not a valid token", method)
 	}
 	target, err := url.Parse(strings.TrimSpace(req.URL))
@@ -221,7 +206,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 	host := ""
 	for _, h := range req.Headers {
 		name := strings.TrimSpace(h.Name)
-		if !validHeaderName(name) {
+		if !httpguts.ValidHeaderFieldName(name) {
 			return ReplayResult{}, replayInvalid("invalid header name %q", h.Name)
 		}
 		if strings.ContainsAny(h.Value, "\r\n\x00") {
@@ -307,6 +292,12 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 			res.Headers = append(res.Headers, ReplayHeader{Name: k, Value: v})
 		}
 	}
+	// A replayed Accept-Encoding makes the target compress its answer. Decode it
+	// for display; the headers stay as received.
+	if decoded, complete, ok := decodeBodyFull(resp.Header, bytes.NewReader(data), maxReplayResponse); ok && len(data) > 0 {
+		res.Truncated = !complete
+		data = decoded
+	}
 	if len(data) > maxReplayResponse {
 		data = data[:maxReplayResponse]
 		res.Truncated = true
@@ -317,10 +308,11 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 }
 
 // replayClient builds a one-shot client that goes through the local proxy and
-// trusts its CA. The system roots stay trusted too, so a passthrough host (whose
-// real certificate reaches the client) still verifies.
+// trusts its CA. It authenticates with the internal loopback panel credential
+// so replays succeed when recording proxy auth is enforced. The system roots
+// stay trusted too, so an explicitly bypassed passthrough host still verifies.
 func (t *Traffic) replayClient() (*http.Client, func(), error) {
-	proxyURL, err := url.Parse(t.ProxyAddr())
+	proxyURL, err := url.Parse(t.PanelProxyURL())
 	if err != nil {
 		return nil, nil, fmt.Errorf("proxy address: %w", err)
 	}

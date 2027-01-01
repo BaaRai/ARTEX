@@ -1,14 +1,6 @@
-import { createList, isListAction, type ListAction, type ListState, listReducer } from "@/lib/reducers/list";
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { selectionReducer } from "@/lib/reducers/selection";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { InterceptAction, InterceptRule, Tool } from "@/lib/types";
+import type { InterceptAction, InterceptRule } from "@/lib/types";
 
 export type RuleForm = {
   name: string;
@@ -49,40 +41,26 @@ export type RuleEditor = {
 
 export type ScopeDialog = {
   open: boolean;
-  allTools: Tool[];
   enabledTools: Set<string>;
 };
 
-export type InterceptRequestKey = "save" | "scopeLoad" | "scopeSave";
-
 export type InterceptPageState = {
-  /** Rules list; `loaded` false until the first load settles. */
-  list: ListState<InterceptRule>;
   editor: RuleEditor;
   scope: ScopeDialog;
-  scopeTools: string[];
-  requests: Requests<InterceptRequestKey>;
 };
 
 export type InterceptPageAction =
-  | ListAction<InterceptRule>
-  | RequestAction<InterceptRequestKey>
   | { type: "newRuleOpened" }
   | { type: "editRuleOpened"; rule: InterceptRule }
   | { type: "editorChanged"; patch: Partial<Pick<RuleEditor, "open" | "regexWarn">> }
   | { type: "formFieldChanged"; patch: Partial<RuleForm> }
-  | { type: "scopeToolsLoaded"; tools: string[] }
   | { type: "scopeOpenChanged"; open: boolean }
-  | { type: "scopeLoaded"; allTools: Tool[]; enabledTools: string[] }
-  | { type: "scopeToolChecked"; key: string; checked: boolean }
-  | { type: "scopeSaved"; tools: string[] };
+  | { type: "scopeLoaded"; enabledTools: string[] }
+  | { type: "scopeToolChecked"; key: string; checked: boolean };
 
 export const initialInterceptPageState: InterceptPageState = {
-  list: createList(),
   editor: { open: false, editing: null, form: defaultForm(), regexWarn: false },
-  scope: { open: false, allTools: [], enabledTools: new Set() },
-  scopeTools: [],
-  requests: createRequests(["save", "scopeLoad", "scopeSave"]),
+  scope: { open: false, enabledTools: new Set() },
 };
 
 function formFromRule(rule: InterceptRule): RuleForm {
@@ -102,10 +80,6 @@ function formFromRule(rule: InterceptRule): RuleForm {
 }
 
 export function interceptPageReducer(state: InterceptPageState, action: InterceptPageAction): InterceptPageState {
-  if (isListAction<InterceptRule>(action)) return setSlice(state, "list", listReducer(state.list, action));
-  if (isRequestAction<InterceptRequestKey>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "newRuleOpened":
       return { ...state, editor: { ...state.editor, open: true, editing: null, form: defaultForm() } };
@@ -118,16 +92,11 @@ export function interceptPageReducer(state: InterceptPageState, action: Intercep
       return setSlice(state, "editor", mergePatch<RuleEditor>(state.editor, action.patch));
     case "formFieldChanged":
       return { ...state, editor: { ...state.editor, form: { ...state.editor.form, ...action.patch } } };
-    case "scopeToolsLoaded":
-      return { ...state, scopeTools: action.tools };
     case "scopeOpenChanged":
       if (action.open === state.scope.open) return state;
       return { ...state, scope: { ...state.scope, open: action.open } };
     case "scopeLoaded":
-      return {
-        ...state,
-        scope: { ...state.scope, allTools: action.allTools, enabledTools: new Set(action.enabledTools) },
-      };
+      return { ...state, scope: { ...state.scope, enabledTools: new Set(action.enabledTools) } };
     case "scopeToolChecked": {
       const enabledTools = selectionReducer(state.scope.enabledTools, {
         type: "selection/changed",
@@ -136,7 +105,5 @@ export function interceptPageReducer(state: InterceptPageState, action: Intercep
       });
       return enabledTools === state.scope.enabledTools ? state : { ...state, scope: { ...state.scope, enabledTools } };
     }
-    case "scopeSaved":
-      return { ...state, scopeTools: action.tools, scope: { ...state.scope, open: false } };
   }
 }

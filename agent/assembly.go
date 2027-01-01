@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -17,12 +18,15 @@ import (
 // UnlockSkill unlocks a named skill's MCPs — hosts call it to rebuild the unlock set
 // from history on a resumed session (design doc C2).
 type DeferredInfo struct {
-	FindingGuidance string            // derived from the final permitted tools, including DB overrides
-	SkillIndex      string            // names-only skill index for the system prompt ("" when no skills)
-	Deferred        []string          // all MCP tool names (schema withheld)
-	GlobalNames     []string          // MCP names to list in the system-prompt block
-	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
-	UnlockSkill     func(skillName string)
+	DNSLogGuidance           string            // code-owned global callback policy, independent of skills
+	SSRFVerificationGuidance string            // operator-configured verification destination, independent of skills
+	FindingGuidance          string            // derived from the final permitted tools, including DB overrides
+	BuiltinNote              string            // how to use deferred built-in tools ("" when none is deferred)
+	SkillIndex               string            // names-only skill index for the system prompt ("" when no skills)
+	Deferred                 []string          // all MCP tool names (schema withheld)
+	GlobalNames              []string          // MCP names to list in the system-prompt block
+	Unlock                   *actool.UnlockSet // shared call-gate; nil when no MCP tools
+	UnlockSkill              func(skillName string)
 }
 
 // ToolAugmentFunc is the ToolAugment hook. If set, it returns the EXTRA tools
@@ -84,14 +88,26 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if resolve := ToolResolve(); resolve != nil {
 		out = resolve(ctx, agentKey, out)
 	}
-	// Tool RAG (off by default): lexical projection of the bound list; only removes.
-	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	out = filterRunTools(ctx, out)
+	if !deferBuiltinTools(agentKey, out, &def) {
+		// Tool RAG (off by default): lexical projection of the bound list; only removes.
+		out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
+	def.DNSLogGuidance = dnslogUnavailableGuidance
+	if hasResolvedTool(out, "dnslog") {
+		def.DNSLogGuidance = dnslogGuidance
+	}
 	for i, t := range out {
 		out[i] = guardPanic(t)
 	}
 	return out, def, cleanup
 }
+
+// Keep the public-service safeguards even when the external tool is absent.
+const dnslogUnavailableGuidance = "\n\n**DNSLog / OAST policy**: The operator-configured global platform for external DNSLog is disabled or unavailable for this run. Never choose a public callback service or silently fall back to one. Do not invent callback domains or expose service credentials. For scanners, disable automatic OAST registration (Nuclei: -no-interactsh; BBOT: -c interactsh_disable=true); do not launch a separate Interactsh client with its public defaults."
+
+const dnslogGuidance = "\n\n**DNSLog / OAST policy**: Use the dnslog tool and the operator-configured global platform for callback allocation and polling. Never choose a public callback service or silently fall back to one. If the tool is unavailable, disabled, or fails, report the blocker and continue non-OAST checks; ask the operator to configure DNSLog or bind the tool. Do not invent callback domains or expose service credentials. For scanners, disable automatic OAST registration (Nuclei: -no-interactsh; BBOT: -c interactsh_disable=true); do not launch a separate Interactsh client with its public defaults. Use the allocated domain only within the authorized assessment. A callback is evidence to correlate with the test, not automatic vulnerability confirmation."
 
 // guardPanic turns a panicking tool handler into an ordinary tool error. The
 // harness runs each tool on its own goroutine, so a panic inside a handler can't
@@ -117,5 +133,8 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 			res, err = actool.Errorf(fmt.Sprintf("internal error in tool %s: %v (this call has failed; try different arguments or another tool)", g.Name(), r)), nil
 		}
 	}()
+	if tc != nil && tc.ToolUseID != "" {
+		ctx = intercept.WithCoordinationCall(ctx, tc.ToolUseID)
+	}
 	return g.CoreTool.Call(ctx, in, tc)
 }

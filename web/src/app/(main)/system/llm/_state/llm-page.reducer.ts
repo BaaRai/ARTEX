@@ -1,9 +1,4 @@
-import type { LLMPoolStatus, LLMProfile } from "@/lib/types";
-
-export type LLMPageData = {
-  profiles: LLMProfile[];
-  pool: LLMPoolStatus | null;
-};
+import type { LLMProfile } from "@/lib/types";
 
 /**
  * The profile drawer. Its open flag and its content are stored separately: the profile stays put on close,
@@ -16,30 +11,22 @@ export type LLMProfileEditor = {
 };
 
 export type LLMPageState = {
-  data: LLMPageData;
   poolOpen: boolean;
   editor: LLMProfileEditor;
 };
 
 export type LLMPageAction =
-  | { type: "profilesLoaded"; profiles: LLMProfile[] }
-  | { type: "poolLoaded"; pool: LLMPoolStatus }
   | { type: "poolOpenChanged"; open: boolean }
   | { type: "editorOpened"; profile: LLMProfile | null }
   | { type: "editorOpenChanged"; open: boolean };
 
 export const initialLLMPageState: LLMPageState = {
-  data: { profiles: [], pool: null },
   poolOpen: false,
   editor: { open: false, profile: null },
 };
 
 export function llmPageReducer(state: LLMPageState, action: LLMPageAction): LLMPageState {
   switch (action.type) {
-    case "profilesLoaded":
-      return { ...state, data: { ...state.data, profiles: action.profiles } };
-    case "poolLoaded":
-      return { ...state, data: { ...state.data, pool: action.pool } };
     case "poolOpenChanged":
       return action.open === state.poolOpen ? state : { ...state, poolOpen: action.open };
     case "editorOpened":

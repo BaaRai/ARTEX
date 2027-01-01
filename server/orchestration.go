@@ -7,13 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/netip"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -33,6 +40,20 @@ func jsonResult(v any) (actool.Result, error) {
 // and Call its corresponding tool), reusing exactly the same logic; control tools (spawn/pause) call Manager/Engine directly.
 // Like the traffic tools, they are seeded into the tools table and bound per agent (visible only to agents they are bound to).
 
+// Read the current setting at assembly time. A catalog binding alone is
+// insufficient to advertise the external service.
+func (s *Server) dnslogToolEnabled() bool {
+	readCfg := s.dnslogCfgFn
+	if readCfg == nil {
+		if s.m == nil || s.m.pg == nil {
+			return false
+		}
+		readCfg = s.dnslogConfig
+	}
+	cfg, err := readCfg()
+	return err == nil && cfg.Enabled
+}
+
 // hostTools is the runtime host-tool provider fed to ToolAugment: traffic tools
 // (gated by capture) + cross-task orchestration tools + user-defined custom tools.
 // The second return is the names of custom tools flagged `deferred` (schema
@@ -40,10 +61,19 @@ func jsonResult(v any) (actool.Result, error) {
 // decides who actually sees any of them.
 //
 //nolint:unused // used as the hostTools provider in wireAgentAugment
-func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
+func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
+	if s.dnslogToolEnabled() {
+		tools = append(tools, s.dnslogTool())
+	}
+	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
+		tools = append(tools, s.oobProbeTool(), s.oobCheckTool())
+	}
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	if agent.SandboxContextMissing(ctx) {
+		return tools, nil
+	}
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
@@ -54,10 +84,9 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	// name into a deferred entry only for agents it's actually bound to (so we don't
 	// advertise a tool the per-agent binding will drop from the callable set).
 	deferred := map[string][]string{}
-	rows, _ := s.m.pg.ListCustomTools()
-	for _, t := range rows {
-		if t.Deferred && t.Enabled {
-			deferred[t.Key] = t.Agents
+	for _, t := range custom {
+		if ct, ok := t.(*customTool); ok && ct.deferred && ct.enabled {
+			deferred[ct.Name()] = ct.agents
 		}
 	}
 	return tools, deferred
@@ -146,20 +175,85 @@ func wrTool(name, desc string, schema map[string]any, run func(context.Context, 
 	})
 }
 
-// delegateToTask resolves the `task_id` in the input, builds a ToolSet bound to
-// that task's store, strips task_id, and calls the chosen per-task tool — so the
-// cross-task read reuses the exact in-task logic against another task.
-func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
+// taskAccessAllowedByCaller enforces server-owned caller task scope on
+// delegateToTask so triggered or task-scoped agents (such as the built-in
+// reporter) cannot open another engagement's graph, findings, evidence, or
+// worker traces by passing an arbitrary task_id.
+func (s *Server) taskAccessAllowedByCaller(ctx context.Context, rawTaskID string, write bool) error {
+	targetIDText := strings.TrimSpace(rawTaskID)
+	callerIDs := findingCallerTaskIDs(ctx)
+	if len(callerIDs) == 0 {
+		ri := agent.RunInfoFrom(ctx)
+		// Global cross-task delegation is permitted only for a manual
+		// (non-triggered) conversation with the built-in "auto" orchestrator.
+		// Triggered runs with empty sourceTaskIDs (e.g. scheduled triggers),
+		// "reporter", and unknown callers all fail closed.
+		if ri.AgentKey == "auto" && !ri.Triggered {
+			return nil
+		}
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	targetID, err := strconv.ParseInt(targetIDText, 10, 64)
+	if err != nil || targetID <= 0 {
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	inherited := false
+	for _, callerID := range callerIDs {
+		if callerID == targetID {
+			return nil
+		}
+		if s.m == nil {
+			continue
+		}
+		callerTask := s.m.ResolveTask(strconv.FormatInt(callerID, 10))
+		if callerTask == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(callerTask, &targetID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return nil
+		}
+		inherited = true
+	}
+	if inherited {
+		if write {
+			return fmt.Errorf("task %s is a read-only source task; modify the current task instead", targetIDText)
+		}
+		return nil
+	}
+	return fmt.Errorf("the current task cannot access task %s", targetIDText)
+}
+
+// delegateToTask resolves the `task_id` in the input, enforces caller task
+// scope, builds a ToolSet bound to that task's store, strips task_id, and calls
+// the chosen per-task tool — so the cross-task read/write reuses the exact
+// in-task logic against the permitted task.
+func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, write bool, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
 	var head struct {
 		TaskID string `json:"task_id"`
 	}
 	_ = json.Unmarshal(in, &head)
-	if strings.TrimSpace(head.TaskID) == "" {
+	taskID := strings.TrimSpace(head.TaskID)
+	if taskID == "" {
 		return actool.Errorf("task_id is required"), nil
 	}
-	t, ok := s.m.Task(head.TaskID)
+	if err := s.taskAccessAllowedByCaller(ctx, taskID, write); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if s.m == nil {
+		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	t, ok := s.m.Task(taskID)
 	if !ok {
 		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	if t.ID != taskID {
+		if err := s.taskAccessAllowedByCaller(ctx, t.ID, write); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
 	}
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(in, &m)
@@ -188,11 +282,11 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 	ts := agent.NewToolSet(nil, "")
 	sg := ts.SetGoalsTool()
 	reg["set_goals"] = wrTool("set_goals", sg.Description(), sg.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetGoalsTool)
 	})
 	sc := ts.SetConstraintsTool()
 	reg["set_constraints"] = wrTool("set_constraints", sc.Description(), sc.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetConstraintsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetConstraintsTool)
 	})
 	return reg
 }
@@ -247,7 +341,7 @@ func (s *Server) toolListTasks() actool.CoreTool {
 // orchestration agent can pick one for spawn_task's llm_profile. Never leaks keys.
 func (s *Server) toolListLLMProfiles() actool.CoreTool {
 	return roTool("list_llm_profiles",
-		"List the available LLM profiles: id, name, model, format, and whether one is the currently active profile. Use the id for spawn_task's llm_profile_id parameter to give a subtask its own LLM (e.g. a cheap model for recon, a strong model for exploitation). Never includes API keys.",
+		"List saved LLM profiles (id, name, model, format, active) and the engine's global default (configured, format, model). profiles can be empty while engine.configured is true when environment settings configure the engine. Task/agent profile pins and the failover pool can differ from the global default. Use a profile id for spawn_task's llm_profile_id. Never includes API keys, base URLs, or other secrets.",
 		objSchema(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			profs, err := s.m.pg.ListProfiles()
@@ -260,8 +354,400 @@ func (s *Server) toolListLLMProfiles() actool.CoreTool {
 					"id": p.ID, "name": p.Name, "model": p.Model, "format": p.Format, "is_active": p.IsDefault,
 				})
 			}
-			return jsonResult(map[string]any{"profiles": out})
+			return jsonResult(map[string]any{"profiles": out, "engine": s.globalEngineLLM()})
 		})
+}
+
+// isRFC2606ExampleDomain reports whether host is one of the RFC 2606 Section 3
+// reserved documentation domains (example.com, example.org, example.net) or a
+// subdomain of one.
+func isRFC2606ExampleDomain(host string) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	switch h {
+	case "example.com", "example.org", "example.net":
+		return true
+	}
+	return strings.HasSuffix(h, ".example.com") ||
+		strings.HasSuffix(h, ".example.org") ||
+		strings.HasSuffix(h, ".example.net")
+}
+
+// spawnScriptFileExtensions are common script/document extensions that also
+// happen to be ICANN ccTLDs (.py, .sh, .pl, .rs, .md, .so). A bare 2-label
+// token like "harvest.py" in a command example must not be mistaken for a real
+// target host unless that host is explicitly in the caller's approved scope.
+var spawnScriptFileExtensions = map[string]bool{
+	"py": true,
+	"sh": true,
+	"pl": true,
+	"rs": true,
+	"md": true,
+	"so": true,
+}
+
+func looksLikeBareScriptFilename(host, portStr string) bool {
+	if portStr != "" || strings.Count(host, ".") != 1 {
+		return false
+	}
+	_, ext, ok := strings.Cut(host, ".")
+	return ok && spawnScriptFileExtensions[ext]
+}
+
+func hostCoveredByScopeDomains(host string, scopeDomains []string) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	if h == "" {
+		return false
+	}
+	for _, entry := range scopeDomains {
+		if exact, ok := strings.CutPrefix(entry, "="); ok {
+			exact, _ = splitWireDomainPort(exact)
+			if h == db.DomainKey(exact) {
+				return true
+			}
+			continue
+		}
+		bare, _ := splitWireDomainPort(entry)
+		d := db.DomainKey(bare)
+		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostCoveredByApprovedTaskScopes(host string, scopes []db.TaskScope) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	if h == "" {
+		return false
+	}
+	for _, sc := range scopes {
+		if !sc.ApprovedByOperator {
+			continue
+		}
+		d := db.DomainKey(sc.Domain)
+		if d == "" {
+			d = db.DomainKey(sc.Value)
+		}
+		if d == "" {
+			continue
+		}
+		switch sc.Kind {
+		case "exact_host":
+			if h == d {
+				return true
+			}
+		case "domain", "root_domain", "subdomain":
+			if h == d || strings.HasSuffix(h, "."+d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	// reSpawnTaskURL matches http/https URLs case-insensitively and stops at
+	// comma/semicolon list delimiters or angle/backtick wrappers so adjacent
+	// URLs like "https://example.com,https://example.org" are parsed separately.
+	reSpawnTaskURL         = regexp.MustCompile("(?i)https?://[^\\s'\",;<>`]+")
+	reSpawnTaskBracketIPv6 = regexp.MustCompile(`\[([0-9a-fA-F:.]+(?:%[A-Za-z0-9._-]+)?)\](?::(\d{1,5}))?`)
+)
+
+func parseSpawnTaskIPv6Token(tok string) (string, bool) {
+	if !strings.Contains(tok, ":") {
+		return "", false
+	}
+	s := strings.TrimRight(tok, ".!?。，、；：！？")
+	if s == "" {
+		return "", false
+	}
+	tryParse := func(candidate string) (string, bool) {
+		if strings.Contains(candidate, "/") {
+			if pfx, err := netip.ParsePrefix(candidate); err == nil && pfx.Addr().Is6() && !pfx.Addr().IsUnspecified() {
+				return pfx.Addr().WithZone("").String(), true
+			}
+			return "", false
+		}
+		if addr, err := netip.ParseAddr(candidate); err == nil && addr.Is6() && !addr.IsUnspecified() {
+			return addr.WithZone("").String(), true
+		}
+		return "", false
+	}
+	if ip, ok := tryParse(s); ok {
+		return ip, true
+	}
+	if strings.HasSuffix(s, ":") && !strings.HasSuffix(s, "::") {
+		if ip, ok := tryParse(strings.TrimSuffix(s, ":")); ok {
+			return ip, true
+		}
+	}
+	return "", false
+}
+
+func isSpawnTaskIPv6Delim(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '\'', '"', '`', '=', '@':
+		return true
+	}
+	return false
+}
+
+func isASCIIHostLabelChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func singleLabelScopeHosts(scopeDomains []string, scopes []db.TaskScope) map[string]bool {
+	var hosts map[string]bool
+	add := func(raw string) {
+		h := strings.TrimPrefix(strings.TrimSpace(raw), "=")
+		h = strings.TrimPrefix(strings.TrimRight(db.DomainKey(h), "."), "*.")
+		if h == "" || strings.ContainsAny(h, ".:/") {
+			return
+		}
+		if hosts == nil {
+			hosts = make(map[string]bool)
+		}
+		hosts[h] = true
+	}
+	for _, entry := range scopeDomains {
+		add(entry)
+	}
+	for _, sc := range scopes {
+		if !sc.ApprovedByOperator {
+			continue
+		}
+		switch sc.Kind {
+		case "exact_host", "domain", "root_domain", "subdomain":
+			if sc.Domain != "" {
+				add(sc.Domain)
+			} else {
+				add(sc.Value)
+			}
+		}
+	}
+	return hosts
+}
+
+// extractSpawnTaskHostTargets extracts candidate target hosts from spawn_task's
+// description/goal text, separating RFC 2606 example domains from real targets.
+// Email addresses (user@example.com) and bare script filenames not covered by
+// caller scope are ignored.
+func extractSpawnTaskHostTargets(inCallerScope func(string) bool, singleLabelHosts map[string]bool, texts ...string) (exampleHosts, nonExampleHosts []string) {
+	seenExample := map[string]bool{}
+	seenOther := map[string]bool{}
+	addHost := func(raw string, isIP bool) {
+		h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(raw), "."), "*.")
+		if h == "" {
+			return
+		}
+		if !isIP && isRFC2606ExampleDomain(h) {
+			if !seenExample[h] {
+				seenExample[h] = true
+				exampleHosts = append(exampleHosts, h)
+			}
+			return
+		}
+		if !seenOther[h] {
+			seenOther[h] = true
+			nonExampleHosts = append(nonExampleHosts, h)
+		}
+	}
+
+	for _, text := range texts {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		urlRanges := reSpawnTaskURL.FindAllStringIndex(text, -1)
+		overlapsURL := func(start, end int) bool {
+			for _, r := range urlRanges {
+				if start < r[1] && end > r[0] {
+					return true
+				}
+			}
+			return false
+		}
+		for _, r := range urlRanges {
+			m := trimURLTail(text[r[0]:r[1]])
+			u, err := url.Parse(m)
+			if err != nil || u.Host == "" {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+			if host == "" {
+				continue
+			}
+			_, ipErr := netip.ParseAddr(host)
+			addHost(host, ipErr == nil || net.ParseIP(host) != nil)
+		}
+		for _, idx := range reIPPort.FindAllStringSubmatchIndex(maskIPv4PrefixedHosts(text), -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			host := text[idx[2]:idx[3]]
+			if net.ParseIP(host) != nil {
+				addHost(host, true)
+			}
+		}
+		for _, idx := range reSpawnTaskBracketIPv6.FindAllStringSubmatchIndex(text, -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			if addr, err := netip.ParseAddr(text[idx[2]:idx[3]]); err == nil && addr.Is6() && !addr.IsUnspecified() {
+				addHost(addr.WithZone("").String(), true)
+			}
+		}
+		for i := 0; i < len(text); {
+			r, size := utf8.DecodeRuneInString(text[i:])
+			if isSpawnTaskIPv6Delim(r) {
+				i += size
+				continue
+			}
+			start := i
+			for i < len(text) {
+				r, size = utf8.DecodeRuneInString(text[i:])
+				if isSpawnTaskIPv6Delim(r) {
+					break
+				}
+				i += size
+			}
+			end := i
+			if overlapsURL(start, end) {
+				continue
+			}
+			if ip, ok := parseSpawnTaskIPv6Token(text[start:end]); ok {
+				addHost(ip, true)
+			}
+		}
+		for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			hostStart, hostEnd := idx[2], idx[3]
+			before := text[:hostStart]
+			if strings.HasSuffix(before, "@") || (strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "*.")) {
+				continue
+			}
+			host := db.DomainKey(text[hostStart:hostEnd])
+			portStr := ""
+			if idx[4] >= 0 && idx[5] >= 0 {
+				portStr = text[idx[4]:idx[5]]
+			}
+			if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, nil, false) {
+				continue
+			}
+			if !isRFC2606ExampleDomain(host) && looksLikeBareScriptFilename(host, portStr) && (inCallerScope == nil || !inCallerScope(host)) {
+				continue
+			}
+			addHost(host, false)
+		}
+		if len(singleLabelHosts) > 0 {
+			for i := 0; i < len(text); {
+				if !isASCIIHostLabelChar(text[i]) {
+					i++
+					continue
+				}
+				start := i
+				for i < len(text) && isASCIIHostLabelChar(text[i]) {
+					i++
+				}
+				end := i
+				if overlapsURL(start, end) {
+					continue
+				}
+				tok := strings.ToLower(text[start:end])
+				if !singleLabelHosts[tok] {
+					continue
+				}
+				if start > 0 {
+					prevByte := text[start-1]
+					if prevByte == '.' || prevByte == '@' || prevByte == '/' || prevByte == '\\' {
+						continue
+					}
+					if prevRune, _ := utf8.DecodeLastRuneInString(text[:start]); unicode.IsLetter(prevRune) || unicode.IsDigit(prevRune) {
+						continue
+					}
+				}
+				if end < len(text) {
+					nextByte := text[end]
+					if nextByte == '@' {
+						continue
+					}
+					if nextByte == '.' && end+1 < len(text) {
+						nextAfterDot, _ := utf8.DecodeRuneInString(text[end+1:])
+						if nextAfterDot == '-' || nextAfterDot == '_' || unicode.IsLetter(nextAfterDot) || unicode.IsDigit(nextAfterDot) {
+							continue
+						}
+					}
+					if nextRune, _ := utf8.DecodeRuneInString(text[end:]); unicode.IsLetter(nextRune) || unicode.IsDigit(nextRune) {
+						continue
+					}
+				}
+				addHost(tok, false)
+			}
+		}
+	}
+	return exampleHosts, nonExampleHosts
+}
+
+func checkSpawnTaskPlaceholderScope(description, goal string, scopeDomains, scopeCIDRs []string, scopes []db.TaskScope) error {
+	hasCallerScope := len(scopeDomains) > 0 || len(scopeCIDRs) > 0
+	if !hasCallerScope {
+		for _, sc := range scopes {
+			if sc.ApprovedByOperator {
+				hasCallerScope = true
+				break
+			}
+		}
+	}
+	if !hasCallerScope {
+		return nil
+	}
+	inCallerScope := func(host string) bool {
+		return hostCoveredByScopeDomains(host, scopeDomains) || hostCoveredByApprovedTaskScopes(host, scopes)
+	}
+	singleLabelHosts := singleLabelScopeHosts(scopeDomains, scopes)
+	exampleHosts, nonExampleHosts := extractSpawnTaskHostTargets(inCallerScope, singleLabelHosts, description, goal)
+	if len(exampleHosts) == 0 || len(nonExampleHosts) > 0 {
+		return nil
+	}
+	var unapproved []string
+	for _, host := range exampleHosts {
+		if inCallerScope(host) {
+			continue
+		}
+		unapproved = append(unapproved, host)
+	}
+	if len(unapproved) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain(s) %v: not in the calling task's authorized scope; substitute the real in-scope target instead of documentation/example placeholders", unapproved)
+}
+
+func (s *Server) checkSpawnTaskPlaceholderDomain(ctx context.Context, callerID int64, description, goal string) error {
+	if callerID <= 0 || s == nil || s.m == nil || s.m.PG() == nil {
+		return nil
+	}
+	// Fast path: avoid DB lookups when the description/goal contains no RFC 2606
+	// example domain at all.
+	if ex, _ := extractSpawnTaskHostTargets(nil, nil, description, goal); len(ex) == 0 {
+		return nil
+	}
+	info, err := taskSandboxRunInfoCheckedContext(ctx, s.m.PG(), s.m.dir, strconv.FormatInt(callerID, 10))
+	if err != nil {
+		return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain: unable to verify calling task scope: %w", err)
+	}
+	var scopes []db.TaskScope
+	if as := s.m.Assets(); as != nil {
+		rows, scopeErr := as.ListTaskScopeWithSources(callerID)
+		if scopeErr != nil {
+			return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain: unable to verify calling task scope: %w", scopeErr)
+		}
+		scopes = rows
+	}
+	return checkSpawnTaskPlaceholderScope(description, goal, info.ScopeDomains, info.ScopeCIDRs, scopes)
 }
 
 func (s *Server) toolSpawnTask() actool.CoreTool {
@@ -348,7 +834,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
 			var callerID int64
+			turbo := true
 			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+				if scope.Turbo != nil {
+					turbo = scope.Turbo()
+				}
 				if id, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && id > 0 {
 					callerID = id
 				}
@@ -366,6 +856,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			if callerID > 0 {
+				if err := s.checkSpawnTaskPlaceholderDomain(ctx, callerID, a.Description, a.Goal); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
@@ -376,6 +871,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
+				Turbo:                turbo,
+				TurboChangedBy:       "system",
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -389,13 +886,13 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// Shared post-create flow: HTTP task creation (server.go createTask) reuses this same launchTask:
 			// seed + a visibly-in-background goal decomposition (round 0 / LLM steps / per-goal) + engine.Run.
 			// seed_first_intent defaults to false (the standard plan-then-execute flow); simple tasks may enable it to issue one work test directly.
-			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent)
+			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent, false)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
 }
 
 func (s *Server) toolPauseTask() actool.CoreTool {
-	return wrTool("pause_task", "Pause the given task (stops its planner/worker loops).",
+	return wrTool("pause_task", "Pause the given task by stopping its active planner and worker loops while preserving all graph progress and artifacts. Reversible via operator resume or adding a new goal with set_goals.",
 		objSchema(map[string]any{"task_id": strParam("the id of the task to pause")}, "task_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -417,7 +914,7 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 	return roTool("get_task_graph", "Read the exploration-graph overview of the given task (same as graph_overview: asset counts / frontier / findings / coverage etc.), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GraphOverviewTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GraphOverviewTool)
 		})
 }
 
@@ -425,7 +922,7 @@ func (s *Server) toolListTaskFindings() actool.CoreTool {
 	return roTool("list_task_findings", "Read the confirmed vulnerabilities of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListFindingsTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListFindingsTool)
 		})
 }
 
@@ -440,20 +937,20 @@ func (s *Server) toolAddHint() actool.CoreTool {
 			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "anchored asset ids (optional, 0/1/many; asset ids within that task)"},
 		}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).AddHintTool)
+			return s.delegateToTask(ctx, in, true, (*agent.ToolSet).AddHintTool)
 		})
 }
 
 func (s *Server) toolGetWorkerTrace() actool.CoreTool {
 	return roTool("get_task_worker_trace",
-		"View how one work (intent) in the given task ran: get_task_worker_trace(task_id, intent_id) shows step summaries; then pass step_ids=[...] to fetch the full content of those steps (at most 5 per call; passing more returns only the first 5).",
+		"View how one work (intent) in the given task ran: get_task_worker_trace(task_id, intent_id) shows step summaries; then pass step_ids=[...] to fetch the full content of those steps (at most 12 per call; long ones are shortened when read together, fetch such a step alone to get it in full).",
 		objSchema(map[string]any{
 			"task_id":   strParam("task id"),
 			"intent_id": map[string]any{"type": "integer", "description": "intent id (the work within that task)"},
-			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 5 per call; passing more returns only the first 5, the rest are listed in omitted_step_ids)"},
+			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 12 per call; the rest are listed in omitted_step_ids)"},
 		}, "task_id", "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GetWorkerTraceTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GetWorkerTraceTool)
 		})
 }
 
@@ -461,7 +958,7 @@ func (s *Server) toolListWorkerTraces() actool.CoreTool {
 	return roTool("list_task_worker_traces", "List which works (intents) have run in the given task + each one's step count, to find which works are worth reviewing (then use get_task_worker_trace).",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListWorkerTracesTool)
 		})
 }
 
@@ -469,7 +966,7 @@ func (s *Server) toolSearchWorkerTraces() actool.CoreTool {
 	return roTool("search_task_worker_traces", "Search the execution traces of all works in the given task by keyword (returns matching step summaries + intent_id).",
 		objSchema(map[string]any{"task_id": strParam("task id"), "q": strParam("search keyword")}, "task_id", "q"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).SearchWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).SearchWorkerTracesTool)
 		})
 }
 
@@ -481,7 +978,7 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 			"id":      map[string]any{"type": "integer", "description": "exploration-graph node id (not an asset id)"},
 		}, "task_id", "id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).NodeDetailTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).NodeDetailTool)
 		})
 }
 
@@ -543,6 +1040,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			if err := report.UnsupportedClaim(a.Report); err != nil {
+				return actool.Errorf("report not saved: " + err.Error()), nil
+			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -552,13 +1052,16 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
-			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
+			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			if err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
+			s.steerPocRepair(ctx, finding, status, note)
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
+			} else if startRetest != nil {
+				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}
@@ -618,6 +1121,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.seedTaskCredentialDomainFilter() // add optional domain filter + updated legacy credential tool descriptions (one-time)
+	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
@@ -629,15 +1134,31 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
-	s.seedFindingVerificationSchema() // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
-	s.seedFindingEvidenceSchema()     // optional counterevidence / confidence_rationale on report_finding, added once per DB
-	s.seedFactInputSchema()           // restore record_fact single/batch contracts
-	s.seedFactSourceSchema()          // source enum on record_fact, added once per DB
-	s.refreshRecordFactContract()     // record_fact publishes the current contract texts (one-time per flag)
-	s.seedTaskScopeDescription()      // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
+	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
+	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
+	s.seedFactInputSchema()            // restore record_fact single/batch contracts
+	s.seedFactSourceSchema()           // source enum on record_fact, added once per DB
+	s.refreshRecordFactContract()      // record_fact publishes the current contract texts (one-time per flag)
+	s.seedTaskScopeDescription()       // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
+	s.seedListLLMProfilesDescription() // list_llm_profiles: report the global engine default even when saved profiles are empty
 	// Note: pentest's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with
 	// pentest at fresh initialization (no old DBs exist in this project, so no migration).
+}
+
+// oldListLLMProfilesDescription is the list_llm_profiles description originally
+// seeded with the tool. Kept verbatim so operator-edited descriptions are preserved.
+const oldListLLMProfilesDescription = "List the available LLM profiles: id, name, model, format, and whether one is the currently active profile. Use the id for spawn_task's llm_profile_id parameter to give a subtask its own LLM (e.g. a cheap model for recon, a strong model for exploitation). Never includes API keys."
+
+// seedListLLMProfilesDescription upgrades only the original stored description.
+// SeedTool inserts once, while ToolResolve serves the stored row, so existing
+// installations otherwise never receive the engine-field documentation.
+func (s *Server) seedListLLMProfilesDescription() {
+	_, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now()
+WHERE key='list_llm_profiles' AND system AND description=$2`, s.toolListLLMProfiles().Description(), oldListLLMProfilesDescription)
+	if err != nil {
+		log.Printf("[tools] upgrade list_llm_profiles description: %v", err)
+	}
 }
 
 // seedFactSourceSchema adds the source property (closed enum) to the record_fact
@@ -859,66 +1380,75 @@ func (s *Server) reseedAutoPrompt() {
 	log.Printf("[prompts] auto prompt: appended a new default version (explicit dispatch rules, one-time)")
 }
 
-// reseedPlannerPrompt refreshes the planner prompt to [the current code default] — the default body was slimmed down and "restraint" demoted to
-// dedup-only, adding "depth over coverage" and the "hard floor: with unmet goals and no running intents, output is mandatory", and bounding the re-check of negative conclusions.
-// Bump the flag below (currently v2) whenever the default changes materially so existing old DBs refresh once more. SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management
-// [appends a new version] and switches to it (ResetPromptToDefault); old versions stay in history, and users who customized can recover from the version record.
-// settings flag guard → done only once. Fresh DBs need nothing (SeedPromptIfEmpty already seeds the latest default). Structurally identical to
-// reseedGoalsPrompt.
-func (s *Server) reseedPlannerPrompt() {
-	const flag = "planner_prompt_compact_realistic_v2"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("planner")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
-	}
-	tmpl := agent.BuiltinPromptSeeds()["planner"]
-	if tmpl == "" {
-		return
-	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
-		return
-	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh planner prompt to the new default: %v", err)
-		return
-	}
-	log.Printf("[prompts] planner prompt: appended a new default version (slimmed rework + restraint demoted to dedup + depth-first + bounded negative re-checks, one-time)")
+// promptReseedStore is the subset of *db.DB used by the default-prompt
+// refresh helpers, kept as an interface so the versioned refresh logic can be
+// unit tested without PostgreSQL.
+type promptReseedStore interface {
+	GetSetting(key string) (value string, ok bool, err error)
+	SetSetting(key, value string) error
+	GetAgentByKey(key string) (*db.Agent, error)
+	CurrentPrompt(agentID int64) (string, error)
+	ResetPromptToDefault(agentID int64, tmpl string) (int, error)
 }
 
-// reseedWorkerPrompt refreshes the worker prompt to [the current code default] — the record_fact section of the default body dropped the whole "for negative conclusions,
-// write observations + tentative readings" sentence and decoupled confidence (observed/inferred) from "whether this intent's options are exhausted" (these easily mislead the planner),
-// and tightened per-item facts arrays to the rare exception of "fully independent of each other, impossible to merge". v5: evidence quotes output lines only
-// and the command goes in detail, matching the provenance check. Bump the flag so existing old DBs refresh once more.
-// SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management [appends a new version] and switches to it; old versions stay in history and can be recovered.
-// settings flag guard → done only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
-func (s *Server) reseedWorkerPrompt() {
-	const flag = "worker_prompt_compact_v5"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+const (
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v8"
+	workerPromptReseedFlag  = "worker_prompt_compact_v9"
+)
+
+// reseedPromptDefault appends the current code default as a new prompt version
+// once per flag when the stored prompt differs. Fresh DBs seed the latest
+// default directly and need no duplicate version.
+func reseedPromptDefault(pg promptReseedStore, agentKey, flag, logFailure, logSuccess string) {
+	if pg == nil {
 		return
 	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("worker")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
+	if v, _, _ := pg.GetSetting(flag); v == "true" {
+		return
 	}
-	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	a, err := pg.GetAgentByKey(agentKey)
+	if err != nil {
+		return
+	}
+	if a == nil {
+		_ = pg.SetSetting(flag, "true")
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()[agentKey]
 	if tmpl == "" {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+	if cur, err := pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh worker prompt to the new default: %v", err)
+	if _, err := pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf(logFailure, err)
 		return
 	}
-	log.Printf("[prompts] worker prompt: appended a new default version (evidence quotes output lines only, the command goes in detail, one-time)")
+	_ = pg.SetSetting(flag, "true")
+	log.Print(logSuccess)
+}
+
+// reseedPlannerPrompt refreshes the planner prompt to the current code default,
+// adding the wire-tool RaceHTTP guidance (never re-dispatch a FALSIFIED_CLAIMS
+// hypothesis without new evidence, prioritize OBSERVED_DELTAS and
+// ADJACENT_PIVOTS). Bump the flag whenever the default changes materially.
+func (s *Server) reseedPlannerPrompt() {
+	reseedPromptDefault(s.m.pg, "planner", plannerPromptReseedFlag,
+		"[prompts] failed to refresh planner prompt to the new default: %v",
+		"[prompts] planner prompt: appended a new default version (wire tools / RaceHTTP guidance, one-time)")
+}
+
+// reseedWorkerPrompt refreshes the worker prompt to the current code default,
+// adding the RaceHTTP concurrency rule, falsification-first, mutation-budget, mandatory-oracle, and
+// structured-identifier discipline. Bump the flag whenever the default changes
+// materially.
+func (s *Server) reseedWorkerPrompt() {
+	reseedPromptDefault(s.m.pg, "worker", workerPromptReseedFlag,
+		"[prompts] failed to refresh worker prompt to the new default: %v",
+		"[prompts] worker prompt: appended a new default version (RaceHTTP / falsification-first discipline, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
@@ -1147,6 +1677,87 @@ func (s *Server) seedTaskCredentialBindings() {
 func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
+	}
+}
+
+const (
+	oldListTaskCredentialsDescription = "List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing."
+	oldSaveTaskCredentialDescription  = "Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\nReturns: {id, domain, username, source}."
+)
+
+// seedTaskCredentialDomainFilter upgrades already-seeded task-credential tool
+// rows ONCE (guarded by a settings flag) so existing installations expose the
+// optional domain property on list_task_credentials and receive the updated
+// descriptions when the stored description still matches the unchanged legacy
+// default. Operator edits, bindings, and enabled flags are preserved.
+func (s *Server) seedTaskCredentialDomainFilter() {
+	const flag = "task_credential_domain_filter_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	var listSeed, saveSeed *agent.ToolSeed
+	for _, sd := range agent.BuiltinToolSeeds() {
+		seed := sd
+		switch seed.Key {
+		case "list_task_credentials":
+			listSeed = &seed
+		case "save_task_credential":
+			saveSeed = &seed
+		}
+	}
+	if listSeed != nil {
+		row, err := s.m.pg.GetTool("list_task_credentials")
+		if err != nil {
+			log.Printf("[tools] load list_task_credentials: %v", err)
+			return
+		}
+		if row != nil && row.System {
+			var schema map[string]any
+			if err := json.Unmarshal(row.Schema, &schema); err != nil || schema == nil {
+				log.Printf("[tools] invalid schema for list_task_credentials: %v", err)
+				return
+			}
+			props := objectProperty(schema, "properties")
+			if _, exists := props["domain"]; !exists {
+				if seedProps, ok := listSeed.Schema["properties"].(map[string]any); ok {
+					if domProp, ok := seedProps["domain"]; ok {
+						props["domain"] = domProp
+					}
+				}
+				raw, err := json.Marshal(schema)
+				if err != nil {
+					log.Printf("[tools] marshal list_task_credentials schema: %v", err)
+					return
+				}
+				res, err := s.m.pg.Exec(`UPDATE tools SET schema=$2::jsonb, updated_at=now() WHERE key=$1 AND system AND schema=$3::jsonb`, "list_task_credentials", string(raw), string(row.Schema))
+				if err != nil {
+					log.Printf("[tools] upgrade list_task_credentials schema: %v", err)
+					return
+				}
+				if n, _ := res.RowsAffected(); n != 1 {
+					return // preserve concurrent operator edit; retry next startup
+				}
+			}
+			if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='list_task_credentials' AND system AND description=$2`, listSeed.Desc, oldListTaskCredentialsDescription); err != nil {
+				log.Printf("[tools] upgrade list_task_credentials description: %v", err)
+				return
+			}
+		}
+	}
+	if saveSeed != nil {
+		if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='save_task_credential' AND system AND description=$2`, saveSeed.Desc, oldSaveTaskCredentialDescription); err != nil {
+			log.Printf("[tools] upgrade save_task_credential description: %v", err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// One malformed tool can invalidate a whole model request. Repair old rows
+// with the same required-name rule used for new writes.
+func (s *Server) healToolSchemaRequired() {
+	if err := s.m.pg.HealToolSchemaRequired(); err != nil {
+		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
 

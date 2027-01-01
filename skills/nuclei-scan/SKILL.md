@@ -5,9 +5,16 @@ description: "Invoke this skill to run nuclei template scans on an authorized, i
 
 # nuclei-scan: template detection under program-policy gates
 
+> **Worker image availability**: `nuclei` and `/opt/nuclei-templates` are baked
+> into the panel image (`Dockerfile`, pinned **v3.11.1** at
+> `/usr/local/bin/nuclei`), **not** into isolated worker containers
+> (`Dockerfile.worker`). Always check `command -v nuclei` first. If `nuclei` is
+> unavailable in the worker container, do not attempt to download or install it;
+> fall back to targeted checks with `RawHTTP`, `ffuf`, `curl`, or `python3`.
+
 nuclei (projectdiscovery/nuclei, pinned **v3.11.1** at `/usr/local/bin/nuclei`) matches a
 target against a large library of YAML templates and emits one structured JSON object per
-match. The community templates are **baked into the image** at `/opt/nuclei-templates`
+match. The community templates are **baked into the panel image** at `/opt/nuclei-templates`
 (pinned, pointed to by `NUCLEI_TEMPLATES_DIR`); nuclei does **not** fetch them at runtime.
 
 Use nuclei for **breadth** over known issues — a wide sweep that says "these template
@@ -40,10 +47,17 @@ discovery. nuclei tells you *where to look*; it does not confirm a vulnerability
    the egress allowlist blocks, so blind/OAST polling returns nothing *and* leaks the target
    host to an outside server. Enable OAST only with a self-hosted `-iserver` the program
    explicitly permits.
-5. **The recording proxy stays on.** nuclei inherits `HTTP_PROXY` / `HTTPS_PROXY` → the
-   recording proxy (`:8788`) and the CA from the worker environment, so every request and
-   response it sends is **traced and bindable as evidence**. Do **not** pass `-proxy` to
-   bypass it, unset the proxy env, or strip the CA. Uncaptured traffic cannot back a finding.
+5. **Pass the environment's proxy on every scan: `-proxy "${HTTP_PROXY:?}"`.** nuclei ignores
+   `HTTP_PROXY` / `HTTPS_PROXY`. Without the flag it connects directly: nothing is captured, and
+   where only the proxy reaches the target the scan still exits 0 with "No results found".
+   - `:?` stops the command when the variable is empty, because an empty `-proxy` also connects
+     directly. In that case the environment has no proxy: do not set one yourself or drop the
+     flag. Record that nuclei was not run and why, and use single targeted checks.
+   - Never name another proxy, and do not add `-v`: it prints the proxy URL with its credentials.
+   - Only HTTP templates use an HTTP proxy. `tcp`, `ssl`, `dns` and `javascript` templates still
+     connect directly, so they are not captured, and where direct connections are blocked their
+     silence means nothing.
+   - Uncaptured traffic cannot back a finding.
 6. **Rate control.** Keep `-rl` (requests/second) within the program's limit; lower `-c`
    (template concurrency) and `-bulk-size` on sensitive targets. Split a big template set into
    smaller passes rather than one broad blast. Default `-rl` is 150 — too high for most
@@ -57,7 +71,7 @@ Common tail for every run — a **relative** output path inside this intent's wo
 (the default CWD), because `ingest_scan_output` refuses any path outside it:
 
 ```
--jsonl -o nuclei-out/<pass>.jsonl -duc -ni -nc -stats
+-proxy "${HTTP_PROXY:?}" -jsonl -o nuclei-out/<pass>.jsonl -duc -ni -nc -stats
 ```
 
 Targets: `-u https://host` (single) or `-l targets.txt` (an in-scope list you wrote). Name
@@ -135,8 +149,8 @@ troubleshooting.
   honor — use single targeted checks instead, and record the decision.
 - Never `-dast`, `dos` / `intrusive` / `brute-force` tags, `-headless`, or OOB polling without
   explicit written permission.
-- Never bypass the recording proxy, unset its env, or disable the CA — uncaptured traffic
-  cannot back a finding.
+- Never scan without `-proxy "${HTTP_PROXY:?}"`, name another proxy, or unset the proxy env —
+  uncaptured traffic cannot back a finding.
 - Never `-update-templates`; the pinned baked set at `/opt/nuclei-templates` is the source of
   truth.
 - Never report a raw nuclei match as a finding; reproduce and bind the exact traffic first.
@@ -149,6 +163,7 @@ troubleshooting.
 
 - [ ] Program policy checked; mode / severity / tags chosen accordingly (or nuclei skipped,
       with the reason recorded as a fact)
+- [ ] Every scan passed `-proxy "${HTTP_PROXY:?}"`
 - [ ] Targets were in-scope; output written with `-jsonl -o` to a **relative** path
 - [ ] Each pass ingested via `ingest_scan_output` (`nuclei-jsonl`); the summary was recorded
       and the raw jsonl was never read into context

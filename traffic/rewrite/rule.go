@@ -17,6 +17,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Autumn-27/artex/internal/proxyguard"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Limits. The save-time ones make Validate fail; the run-time ones skip the
@@ -62,7 +65,7 @@ type HeaderMatcher struct {
 // phase the request matchers see the request as it was sent to the target.
 type Matchers struct {
 	Methods       []string        `json:"methods,omitempty"`         // case-insensitive
-	Host          string          `json:"host,omitempty"`            // host name without port: exact, or "*.suffix"
+	Host          string          `json:"host,omitempty"`            // host name without port: exact, or "*.suffix"; "http://" or "https://" before it limits the rule to that scheme
 	URLRegex      string          `json:"url_regex,omitempty"`       // on URL.RequestURI()
 	Headers       []HeaderMatcher `json:"headers,omitempty"`         // request headers
 	BodyRegex     string          `json:"body_regex,omitempty"`      // request body
@@ -116,6 +119,10 @@ type compiledAction struct {
 	value     string
 	status    int
 	sensitive bool
+	// credential marks a request action that adds a credential: any sensitive
+	// value, or a header set whose name says so. A replace_header without a
+	// sensitive value only changes what the request already carried.
+	credential bool
 }
 
 type compiledRule struct {
@@ -124,6 +131,7 @@ type compiledRule struct {
 	snapshot string // rule_snapshot JSON
 
 	methods     map[string]bool // upper case
+	scheme      string          // "http", "https", or "" for both
 	host        string          // lower case; with hostGlob, the suffix including its leading dot
 	hostGlob    bool
 	urlRe       *regexp.Regexp
@@ -202,13 +210,14 @@ func (c *compiledRule) compileMatchers(m Matchers) (err error) {
 	if len(m.Methods) > 0 {
 		c.methods = map[string]bool{}
 		for _, method := range m.Methods {
-			if !validToken(method) {
+			if !httpguts.ValidHeaderFieldName(method) {
 				return errors.New("methods: invalid method")
 			}
 			c.methods[strings.ToUpper(method)] = true
 		}
 	}
 	if m.Host != "" {
+		c.scheme, m.Host = splitScheme(m.Host)
 		if c.host, c.hostGlob, err = compileHost(m.Host); err != nil {
 			return err
 		}
@@ -234,6 +243,18 @@ func (c *compiledRule) compileMatchers(m Matchers) (err error) {
 	}
 	c.respBodyRe, err = compilePattern("resp_body_regex", m.RespBodyRegex)
 	return err
+}
+
+// splitScheme takes a leading http:// or https:// off a host matcher. A rule
+// adds a credential to a clear HTTP request only when it names http:// here.
+func splitScheme(h string) (scheme, host string) {
+	h = strings.ToLower(strings.TrimSpace(h))
+	for _, s := range []string{"http", "https"} {
+		if rest, ok := strings.CutPrefix(h, s+"://"); ok {
+			return s, rest
+		}
+	}
+	return "", h
 }
 
 // compileHost accepts an exact host name or a suffix glob "*.example.com",
@@ -270,7 +291,7 @@ func compilePattern(field, expr string) (*regexp.Regexp, error) {
 func compileHeaderMatchers(field string, in []HeaderMatcher) ([]headerMatcher, error) {
 	var out []headerMatcher
 	for _, h := range in {
-		if !validToken(h.Name) {
+		if !httpguts.ValidHeaderFieldName(h.Name) {
 			return nil, fmt.Errorf("%s: invalid header name", field)
 		}
 		re, err := compilePattern(field, h.ValueRegex)
@@ -318,8 +339,8 @@ func compileAction(phase Phase, a Action) (compiledAction, error) {
 	}
 	switch a.Type {
 	case ActionSetMethod:
-		if !validToken(a.Value) || strings.EqualFold(a.Value, http.MethodConnect) {
-			return ca, errors.New("value must be an HTTP method other than CONNECT")
+		if !httpguts.ValidHeaderFieldName(a.Value) || strings.EqualFold(a.Value, http.MethodConnect) || proxyguard.EchoMethod(a.Value) {
+			return ca, errors.New("value must be an HTTP method other than CONNECT, TRACE and TRACK")
 		}
 	case ActionSetPathQuery:
 		if _, ok := parsePathQuery(a.Value); !ok {
@@ -350,6 +371,7 @@ func compileAction(phase Phase, a Action) (compiledAction, error) {
 	default:
 		return ca, errors.New("unknown action type")
 	}
+	ca.credential = phase == PhaseRequest && (a.Sensitive || a.Type == ActionSetHeader && credentialHeaders[proxyguard.PlainName(ca.name)])
 	return ca, err
 }
 
@@ -360,18 +382,25 @@ func requiredPattern(expr string) (*regexp.Regexp, error) {
 	return compilePattern("regex", expr)
 }
 
+// credentialHeaders are the request headers that carry a credential, by
+// proxyguard.PlainName.
+var credentialHeaders = map[string]bool{
+	"authorization": true, "cookie": true, "x-api-key": true, "api-key": true, "x-auth-token": true,
+	"x-access-token": true, "x-session-token": true,
+}
+
 // headerTarget refuses the headers a rule must not write: the framing and
 // destination ones net/http owns, and the hop-by-hop ones.
 func headerTarget(name string) (string, error) {
-	if !validToken(name) {
+	if !httpguts.ValidHeaderFieldName(name) {
 		return "", errors.New("invalid header name")
 	}
-	c := http.CanonicalHeaderKey(name)
-	switch c {
-	case "Host", "Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive", "Te", "Trailer", "Expect", "Upgrade":
+	c, plain := http.CanonicalHeaderKey(name), proxyguard.PlainName(name)
+	switch plain {
+	case "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "expect", "upgrade":
 		return "", fmt.Errorf("header %s cannot be rewritten", c)
 	}
-	if strings.HasPrefix(c, "Proxy-") {
+	if strings.HasPrefix(plain, "proxy-") {
 		return "", fmt.Errorf("header %s cannot be rewritten", c)
 	}
 	return c, nil
@@ -382,23 +411,6 @@ func headerValue(v string) error {
 		return errors.New("value contains a line break or a NUL byte")
 	}
 	return nil
-}
-
-// validToken reports whether s is an RFC 9110 token (a header name, a method).
-func validToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // parsePathQuery parses a path and query. Only those two parts of a URL are

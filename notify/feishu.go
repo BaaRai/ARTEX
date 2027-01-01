@@ -79,6 +79,10 @@ func (c feishuChannel) Send(ctx context.Context, cfg map[string]any, m Message) 
 		return 0, fmt.Errorf("failed to parse Feishu response: %w (%s)", err, snippet(raw))
 	}
 	if res.Code != 0 {
+		// 11232 is rate limiting: the same message can go through later.
+		if res.Code == 11232 {
+			return 0, fmt.Errorf("Feishu rate limited %d: %s", res.Code, res.Msg)
+		}
 		return 0, Permanent(fmt.Errorf("Feishu returned error %d: %s", res.Code, res.Msg))
 	}
 	if res.StatusCode != 0 {
@@ -228,7 +232,7 @@ func feishuButton(label, url string) map[string]any {
 // (single-lining + escaping) — otherwise a single vulnerability title could turn
 // into a clickable external link inside Feishu.
 func feishuItemLines(it Item, lim Limits) string {
-	out := fmt.Sprintf("**%s · %s**", SeverityLabel(it.Severity), markdownText(it.Title(), 0))
+	out := fmt.Sprintf("**%s**", withSeverityEscaped("%s · %s", it.Severity, markdownText(it.Title(), 0), markdownLabel))
 	if it.IsStatusChange() {
 		out += fmt.Sprintf("\n**Status change**: %s → %s",
 			markdownText(StatusLabel(it.FromStatus), 0), markdownText(StatusLabel(it.ToStatus), 0))
@@ -249,7 +253,7 @@ func feishuItemLines(it Item, lim Limits) string {
 
 // feishuBatchLine renders one entry of a digest card.
 func feishuBatchLine(it Item, index int, lim Limits) string {
-	line := fmt.Sprintf("**%d. %s · %s**", index, SeverityLabel(it.Severity), markdownText(it.Title(), 0))
+	line := fmt.Sprintf("**%d. %s**", index, withSeverityEscaped("%s · %s", it.Severity, markdownText(it.Title(), 0), markdownLabel))
 	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
 		line += " — " + markdownText(a, 0)
 	}

@@ -39,6 +39,9 @@ var (
 	ErrProxyPoolActive = errors.New("the active proxy pool entry cannot be disabled or deleted")
 	// ErrProxyPoolDisabled refuses to activate a disabled entry.
 	ErrProxyPoolDisabled = errors.New("a disabled proxy pool entry cannot be activated")
+	// ErrProxyPoolMoved discards a check result: the entry was edited while
+	// it was being checked, so the result may describe another address.
+	ErrProxyPoolMoved = errors.New("the entry changed during the check; the result was discarded")
 )
 
 // GlobalProxySetting is the settings key of the global egress proxy. The
@@ -153,9 +156,12 @@ func normalizeProxyPoolLabel(label string) (string, error) {
 	return label, nil
 }
 
-// proxyPoolKeyMu orders pool writes against a key rotation in this process
-// (proxyPoolTx, RotateSecretKey).
-var proxyPoolKeyMu sync.RWMutex
+// secretKeyMu orders writes that seal under the active secret key against a key
+// rotation in this process (proxyPoolTx, creation-time task-credential sealing,
+// RotateSecretKey). Writers hold it shared through their commit so they never
+// seal under a box the rotation is about to retire; RotateSecretKey holds it
+// exclusively from before its transaction until the new box is published.
+var secretKeyMu sync.RWMutex
 
 // proxyPoolHashDomain separates the address-hash key from the secret key it
 // is derived from.
@@ -272,13 +278,13 @@ func (d *DB) GetProxyPoolEntry(id int64) (ProxyPoolEntry, error) {
 // proxyPoolTx runs fn with the table locked against concurrent writers, so the
 // limit count and the row fn reads cannot change before it commits.
 //
-// It also holds proxyPoolKeyMu shared through commit. RotateSecretKey holds it
+// It also holds secretKeyMu shared through commit. RotateSecretKey holds it
 // exclusively from before its transaction until the new box is published, so
 // a write in this process never runs between the rotation's commit (which
 // releases the table lock) and the key swap.
 func (d *DB) proxyPoolTx(fn func(tx *sql.Tx) error) error {
-	proxyPoolKeyMu.RLock()
-	defer proxyPoolKeyMu.RUnlock()
+	secretKeyMu.RLock()
+	defer secretKeyMu.RUnlock()
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -433,12 +439,7 @@ func (d *DB) ActivateProxyPoolEntry(id int64, check func(address string) error) 
 // deactivates the pool, in one transaction: a value typed in is never
 // attributed to a pool entry. An empty value means direct.
 func (d *DB) SetManualGlobalProxy(value string) error {
-	return d.proxyPoolTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE proxy_pool SET active=false WHERE active`); err != nil {
-			return err
-		}
-		return writeGlobalProxy(tx, value)
-	})
+	return d.SaveSettings(context.Background(), nil, &value)
 }
 
 // ActiveProxyPoolEntry returns the active entry, nil when none is active.
@@ -451,6 +452,30 @@ func (d *DB) ActiveProxyPoolEntry() (*ProxyPoolEntry, error) {
 		return nil, err
 	}
 	return &e, nil
+}
+
+// RecordProxyPoolCheck stores the result of checking entry id, read as
+// address at version (its updated_at): when it ran, whether it passed, and
+// the exit IP it saw (nil: none seen, which clears the previous one, so
+// egress_ip always belongs to last_check_at). sql.ErrNoRows when the entry
+// does not exist, ErrProxyPoolMoved when it was written since: comparing
+// the version too catches an edit away and back (A to B to A).
+func (d *DB) RecordProxyPoolCheck(id int64, address string, version time.Time, ok bool, egressIP *string) (out ProxyPoolEntry, err error) {
+	err = d.proxyPoolTx(func(tx *sql.Tx) error {
+		stored, err := scanProxyPoolEntry(tx.QueryRow(`SELECT `+proxyPoolCols+` FROM proxy_pool WHERE id=$1`, id))
+		if err != nil {
+			return err
+		}
+		if stored.Address != address || !stored.UpdatedAt.Equal(version) {
+			return ErrProxyPoolMoved
+		}
+		out, err = scanProxyPoolEntry(tx.QueryRow(`
+UPDATE proxy_pool SET egress_ip=$2, last_check_at=now(), last_check_ok=$3
+ WHERE id=$1
+RETURNING `+proxyPoolCols, id, egressIP, ok))
+		return err
+	})
+	return out, err
 }
 
 // ActiveProxyPoolEntryLabel returns the id and label of the active entry,

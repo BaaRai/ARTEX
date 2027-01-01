@@ -51,6 +51,7 @@ Individual malformed entries (invalid `startedDateTime`, non-HTTP(S) URL, invali
 ### Deterministic IDs, round-trip fidelity, & idempotence
 
 - **ARTEX exports (`_artexExchangeId`)**: Every entry exported by ARTEX carries the HAR 1.2 custom field `_artexExchangeId` set to the exchange's stored ID. When a valid `_artexExchangeId` (`[A-Za-z0-9._:-]`, 1–128 chars) is present on import, ARTEX preserves it. This guarantees that two distinct ARTEX exchanges recorded within the same second with identical method, URL, status, and bodies do **not** collapse into one row when imported into a fresh store, and that re-importing an export into the source store stays idempotent (`skipped`).
+- **Order inside one second (`_artexOrdinal`)**: `startedDateTime` in an export has a resolution of one second. `_artexOrdinal` (a decimal string) keeps the order of the exchanges inside it, so an exchange that is exported, purged and imported again returns to its place. An entry without a valid value goes by the fraction of its `startedDateTime`. Without a fraction, the counter in a recorded `_artexExchangeId` decides, or else the position in the file. If the store was upgraded from a version without ordinals and still has rows of the same file in a second, the missing entries go back between these rows, in the order of the file. This needs the whole file: the entries of a filtered copy go right behind the nearest earlier row that the copy contains. The export marks the ordinals of such rows with `_artexOrdinalBackfilled: true`, and an entry with this mark counts as the row itself. If there is no room left between two rows, exchanges can share an ordinal, and their IDs decide the order.
 - **External HARs (no `_artexExchangeId`)**: Each entry receives a deterministic content-based ID:
 
 ```text
@@ -87,11 +88,23 @@ HAR import writes directly to the traffic store without passing through the MITM
 
 ### Request & filters
 
-Returns an `application/json` HAR 1.2 document (`Content-Disposition: attachment; filename="artex-traffic.har"`) ordered deterministically by `(ts ASC, id ASC)`.
+Returns an `application/json` HAR 1.2 document (`Content-Disposition: attachment; filename="artex-traffic.har"`) ordered by time. Exchanges of the same second keep the order in which they were recorded or imported.
 
 It reuses the same filter parser and SQL predicate builder as `GET /api/traffic`, supporting:
 
-- `host`, `method`, `path`, `status`, `q`, `body`, `rewritten` (`all` | `rewritten` | `original` | `true` | `false`), `resp_min`, `resp_max`.
+- `host`, `method`, `path`, `status`, `q`, `body`, `rewritten` (`all` | `rewritten` | `original` | `true` | `false`), `resp_min`, `resp_max`, `since`, `until`.
+
+`since` and `until` are optional, inclusive capture-time bounds in RFC 3339 format
+with a timezone, for example `2026-06-01T08:00:00Z`. Numeric offsets must be URL-encoded
+(for example, `+02:00` as `%2B02:00`). Bounds use the store's Unix-second precision;
+fractional seconds are truncated. Either bound can be used alone. Empty values are
+ignored, malformed timestamps return `400 Bad Request`, and an inverted range
+matches no exchanges. The bounds combine with the other filters and apply to the
+list, its matching total, and HAR export.
+
+The Traffic page's **Captured from** and **Captured until**
+inputs use the browser's local timezone and convert to UTC for API requests.
+**Export HAR** uses the same applied time bounds; **Clear filters** removes them.
 
 ### HAR 1.2 compliance & unknown placeholders
 

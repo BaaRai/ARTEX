@@ -63,6 +63,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     status: "running",
     target_gate: true,
     target_gate_opt_out: false,
+    turbo: false,
     created_at: T("2026-11-12T09:12:00Z"),
     created_unix: 1795079520,
     last_activity: T("2026-11-14T03:58:22Z"),
@@ -92,6 +93,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     status: "running",
     target_gate: true,
     target_gate_opt_out: false,
+    turbo: false,
     created_at: T("2026-11-13T14:05:00Z"),
     created_unix: 1795182900,
     last_activity: T("2026-11-14T03:40:10Z"),
@@ -121,6 +123,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     status: "paused",
     target_gate: false,
     target_gate_opt_out: true,
+    turbo: false,
     created_at: T("2026-11-10T08:30:00Z"),
     created_unix: 1794904200,
     last_activity: T("2026-11-11T18:40:10Z"),
@@ -149,6 +152,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     status: "done",
     target_gate: true,
     target_gate_opt_out: false,
+    turbo: false,
     created_at: T("2026-11-06T08:00:00Z"),
     created_unix: 1794556800,
     completed_at: T("2026-11-08T22:11:00Z"),
@@ -2978,6 +2982,13 @@ const exchanges = [
   ["x-sse", "api.acme.com", "GET", "https://api.acme.com/events", 200, "text/event-stream", 90],
 ] as const;
 
+const mockTrafficTaskIds: Partial<Record<string, string>> = {
+  "www.acme.com": "42",
+  "admin.acme.com": "42",
+  "shop.acme.com": "42",
+  "api.acme.com": "43",
+};
+
 export const traffic: TrafficResp = {
   enabled: true,
   proxy: ":8788",
@@ -2993,6 +3004,7 @@ export const traffic: TrafficResp = {
     status,
     content_type: ct,
     resp_len: len,
+    task_id: mockTrafficTaskIds[host],
     ts: T(`2026-11-14T0${1 + (i % 3)}:${String(10 + i).padStart(2, "0")}:00Z`),
   })),
 };
@@ -3503,7 +3515,7 @@ export const tools: Tool[] = [
 // ── Settings ─────────────────────────────────────────────────────────────────
 export const settings: Settings = {
   traffic_capture: true,
-  agent_traffic_binding: false,
+  agent_traffic_binding: true,
   llm_record: false,
   web_search_enabled: true,
   web_search_backend: "ddgs",
@@ -3683,6 +3695,22 @@ interceptHistory.unshift({
   reason: "[model] Write the existing check conclusions into a local report without modifying business data.",
   created_at: T("2026-11-14T08:00:00Z"),
   decided_at: T("2026-11-14T08:00:02Z"),
+  conv_title: "",
+  conv_agent_key: "",
+  rule_name: "",
+});
+
+// A pending target-gate request, so the approval queue can offer the egress grant.
+interceptHistory.unshift({
+  id: 95,
+  task_id: "t-acme-web",
+  agent_name: "work#2",
+  tool_name: "WebFetch",
+  tool_input: { url: "https://app.example.com/" },
+  status: "pending",
+  decision_source: "target",
+  reason: "target app.example.com:443 is not approved",
+  created_at: T("2026-11-14T09:00:00Z"),
   conv_title: "",
   conv_agent_key: "",
   rule_name: "",

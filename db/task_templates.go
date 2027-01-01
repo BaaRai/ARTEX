@@ -33,8 +33,12 @@ type TaskTemplate struct {
 	Goal           string                   `json:"goal"`
 	CategoryID     *int64                   `json:"category_id"`
 	InterceptRules []TaskInterceptRuleInput `json:"intercept_rules"`
-	CreatedAt      time.Time                `json:"created_at"`
-	UpdatedAt      time.Time                `json:"updated_at"`
+	// Builtin marks the seeded objective templates (#2086). It is set only by
+	// the seed; create/update payloads cannot set it, and editing a built-in
+	// keeps the mark (the row is the operator's to change or delete).
+	Builtin   bool      `json:"builtin"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // TaskTemplateInput is the create/update payload after normalization.
@@ -59,12 +63,12 @@ type TaskTemplatePatch struct {
 	SetInterceptRules bool
 }
 
-const taskTemplateCols = `id, name, nkey, description, goal, category_id, intercept_rules, created_at, updated_at`
+const taskTemplateCols = `id, name, nkey, description, goal, category_id, intercept_rules, builtin, created_at, updated_at`
 
 func scanTaskTemplate(row interface{ Scan(...any) error }) (TaskTemplate, error) {
 	var t TaskTemplate
 	var rulesRaw []byte
-	if err := row.Scan(&t.ID, &t.Name, &t.NKey, &t.Description, &t.Goal, &t.CategoryID, &rulesRaw, &t.CreatedAt, &t.UpdatedAt); err != nil {
+	if err := row.Scan(&t.ID, &t.Name, &t.NKey, &t.Description, &t.Goal, &t.CategoryID, &rulesRaw, &t.Builtin, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return t, err
 	}
 	t.InterceptRules = []TaskInterceptRuleInput{}
@@ -160,6 +164,12 @@ func taskTemplateUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// category_id is the only foreign key of task_templates.
+func taskTemplateCategoryViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
 // CreateTaskTemplate inserts one globally reusable preset.
 func (d *DB) CreateTaskTemplate(in TaskTemplateInput) (*TaskTemplate, error) {
 	in, nkey, err := normalizeTaskTemplateInput(in)
@@ -177,6 +187,9 @@ ON CONFLICT (nkey) DO NOTHING
 RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.CategoryID, rulesJSON))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskTemplateNameConflict
+	}
+	if taskTemplateCategoryViolation(err) {
+		return nil, ErrTaskCategoryNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -258,6 +271,9 @@ RETURNING `+taskTemplateCols,
 	}
 	if taskTemplateUniqueViolation(err) {
 		return nil, ErrTaskTemplateNameConflict
+	}
+	if taskTemplateCategoryViolation(err) {
+		return nil, ErrTaskCategoryNotFound
 	}
 	if err != nil {
 		return nil, err

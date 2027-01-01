@@ -35,7 +35,7 @@ type DiscoveryArtifact struct {
 func (a DiscoveryArtifact) MissingChecks() []string {
 	var missing []string
 	if strings.TrimSpace(a.WordlistRun.Wordlist) == "" || a.WordlistRun.EntriesTested < MinDiscoveryWordlistEntries {
-		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist (e.g. skills/api-recon/wordlists/api.txt) and entries_tested >= %d", MinDiscoveryWordlistEntries))
+		missing = append(missing, fmt.Sprintf("(a) wordlist_run with non-empty wordlist (e.g. /opt/wordlists/api.txt) and entries_tested >= %d", MinDiscoveryWordlistEntries))
 	}
 	if len(nonEmptyTrimmed(a.NestedPaths)) == 0 {
 		missing = append(missing, "(b) nested_paths under discovered routes")
@@ -162,14 +162,6 @@ type storedDiscoveryCoverage struct {
 	art     DiscoveryArtifact
 }
 
-func isDiscoveryCoverageNode(n *db.Node) (DiscoveryArtifact, bool) {
-	sc, ok := decodeDiscoveryCoverageNode(n)
-	if !ok {
-		return DiscoveryArtifact{}, false
-	}
-	return sc.art, true
-}
-
 func decodeDiscoveryCoverageNode(n *db.Node) (storedDiscoveryCoverage, bool) {
 	if n == nil || n.Kind != db.KindFact {
 		return storedDiscoveryCoverage{}, false
@@ -194,15 +186,11 @@ func decodeDiscoveryCoverageNode(n *db.Node) (storedDiscoveryCoverage, bool) {
 	}, true
 }
 
-func hasCompleteDiscoveryCoverage(ts *db.ExplorationStore) bool {
-	return hasCompleteDiscoveryCoverageForClaim(ts, "")
-}
-
 func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText string) bool {
 	if ts == nil {
 		return false
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
+	nodes, err := ts.FactsBySubtype(db.FactSubtypeDiscoveryCoverage)
 	if err != nil {
 		return false
 	}
@@ -245,27 +233,33 @@ func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText str
 	return true
 }
 
-func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surface string, art DiscoveryArtifact) (int64, error) {
-	if ts == nil {
-		return 0, nil
-	}
-	host := normalizeDiscoverySurfaceHost(surface)
-	payload := map[string]any{
+func discoveryCoverageFactPayload(surface string, art DiscoveryArtifact) map[string]any {
+	// A custom (non-method) vector keeps the request line as the ledger key.
+	address, _ := db.SplitMethodSurface(surface)
+	return map[string]any{
 		"subtype":    db.FactSubtypeDiscoveryCoverage,
 		"surface":    surface,
-		"host":       host,
+		"host":       normalizeDiscoverySurfaceHost(address),
 		"artifact":   art,
 		"summary":    fmt.Sprintf("Discovery quality coverage complete for %s (%s)", surface, art.CompactSummary()),
 		"source":     "tool_output",
 		"confidence": "observed",
 		"evidence":   art.CompactSummary(),
 	}
-	id, err := ts.AddNode(db.KindFact, payload, 0, "confirmed", "system", nil)
+}
+
+func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surface string, art DiscoveryArtifact) (int64, error) {
+	if ts == nil {
+		return 0, nil
+	}
+	payload := discoveryCoverageFactPayload(surface, art)
+	var links []db.NodeLink
+	if intentID > 0 {
+		links = append(links, db.NodeLink{From: intentID, Rel: db.RelYields})
+	}
+	id, err := ts.AddNodeWithLinks(db.KindFact, payload, 0, "confirmed", "system", nil, links...)
 	if err != nil {
 		return 0, err
-	}
-	if intentID > 0 {
-		_ = ts.Link(intentID, db.RelYields, id)
 	}
 	return id, nil
 }

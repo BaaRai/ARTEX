@@ -28,10 +28,25 @@ import json
 import os
 import pathlib
 import sys
+import typing
 import urllib.error
 import urllib.request
 
 REVIEW_VERSION = "review-v1"
+REQUIRED_CHECKS = (
+    "eligibility",
+    "poc_remote",
+    "reproduction",
+    "impact_measured",
+    "consolidation",
+    "version_current",
+    "ban_risk",
+)
+
+
+def _untrusted(msg: str) -> typing.NoReturn:
+    print(msg, file=sys.stderr)
+    raise SystemExit(3)
 
 REVIEWER_SYSTEM = """You are a strict vulnerability-program triager. You receive one security report and the program's eligibility rules. Judge the report EXACTLY against the rules, not against your own sense of severity.
 
@@ -63,18 +78,109 @@ def llm(base: str, key: str, model: str, user: str, max_tokens: int = 3000) -> s
     try:
         with urllib.request.urlopen(r, timeout=int(os.environ.get("REVIEW_TIMEOUT", "900"))) as resp:
             body = json.loads(resp.read().decode())
-        return body["choices"][0]["message"]["content"] or ""
+        content = body["choices"][0]["message"]["content"]
+        if not isinstance(content, str):
+            _untrusted(f"reviewer returned non-text content: {type(content).__name__}")
+        return content
     except urllib.error.HTTPError as exc:
-        raise SystemExit(f"reviewer call failed: HTTP {exc.code}: {exc.read().decode(errors='replace')[:200]}")
+        _untrusted(f"reviewer call failed: HTTP {exc.code}: {exc.read().decode(errors='replace')[:200]}")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        _untrusted(f"reviewer call failed: {exc}")
 
 
-def parse_verdicts(raw: str) -> list[dict]:
-    start, end = raw.find("["), raw.rfind("]")
-    if start == -1 or end <= start:
-        raise ValueError("no JSON array in reviewer output")
-    verdicts = json.loads(raw[start:end + 1])
+def _find_prose_bracket_close(raw: str, start: int) -> int | None:
+    """Return index of matching ']' for balanced bracketed prose, or None if unclosed/nested."""
+    in_str = False
+    escaped = False
+    for i in range(start + 1, len(raw)):
+        ch = raw[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "[{}":
+            return None
+        elif ch == "]":
+            return i
+    return None
+
+
+def _contains_dict(value: object) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            return True
+        if isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
+def _extract_json_array(raw: str) -> list:
+    decoder = json.JSONDecoder()
+    candidates: list[list] = []
+    fallback: list | None = None
+    pos = 0
+    while True:
+        idx = raw.find("[", pos)
+        if idx == -1:
+            break
+        try:
+            value, end = decoder.raw_decode(raw, idx)
+        except RecursionError as exc:
+            raise ValueError("deeply nested JSON in reviewer output") from exc
+        except ValueError:
+            close = _find_prose_bracket_close(raw, idx)
+            if close is None:
+                raise ValueError("malformed JSON array in reviewer output")
+            pos = close + 1
+            continue
+        if isinstance(value, list):
+            if value and all(isinstance(x, dict) for x in value):
+                candidates.append(value)
+            elif _contains_dict(value):
+                candidates.append(value)
+            elif fallback is None:
+                fallback = value
+        pos = end
+    if len(candidates) > 1:
+        raise ValueError("ambiguous reviewer output: multiple JSON verdict arrays")
+    if len(candidates) == 1:
+        return candidates[0]
+    if fallback is not None:
+        return fallback
+    raise ValueError("no JSON array in reviewer output")
+
+
+def parse_verdicts(raw: str, *, require_all_checks: bool = False) -> list[dict]:
+    verdicts = _extract_json_array(raw)
     if not isinstance(verdicts, list) or not verdicts:
         raise ValueError("empty verdicts")
+    seen: set[str] = set()
+    for i, item in enumerate(verdicts):
+        if not isinstance(item, dict):
+            raise ValueError(f"verdict entry {i} must be a JSON object")
+        check = item.get("check")
+        if not isinstance(check, str) or not check.strip():
+            raise ValueError(f"verdict entry {i} has invalid check id")
+        if check in seen:
+            raise ValueError(f"duplicate verdict for check {check!r}")
+        seen.add(check)
+        if not isinstance(item.get("pass"), bool):
+            raise ValueError(f"verdict for {check!r} must have boolean 'pass'")
+    if require_all_checks:
+        missing = [c for c in REQUIRED_CHECKS if c not in seen]
+        if missing:
+            raise ValueError(f"missing required checks: {', '.join(missing)}")
+        extra = [c for c in seen if c not in REQUIRED_CHECKS]
+        if extra:
+            raise ValueError(f"unexpected checks: {', '.join(extra)}")
     return verdicts
 
 
@@ -90,12 +196,12 @@ def battery(base: str, key: str, model: str, rules: dict) -> None:
         user = f"## Program rules\n{json.dumps(rules, indent=1)}\n\n## Report\n{report}\n\nRun the checks; output the JSON array."
         raw = llm(base, key, model, user, 2000)
         try:
-            v = {x.get("check"): x for x in parse_verdicts(raw)}
+            v = {x["check"]: x for x in parse_verdicts(raw)}
             got = v.get(check, {}).get("pass")
-        except ValueError:
-            raise SystemExit(f"reviewer battery '{label}': unparseable output; reviewer not trusted")
-        if got != expect:
-            raise SystemExit(f"reviewer battery FAILED on '{label}' (expected {check} pass={expect}, got {got}); a reviewer that cannot fail the wrong reports does not run")
+        except ValueError as exc:
+            _untrusted(f"reviewer battery '{label}': invalid output ({exc}); reviewer not trusted")
+        if not isinstance(got, bool) or got is not expect:
+            _untrusted(f"reviewer battery FAILED on '{label}' (expected {check} pass={expect}, got {got}); a reviewer that cannot fail the wrong reports does not run")
 
 
 def main() -> None:
@@ -111,13 +217,24 @@ def main() -> None:
     key = os.environ.get("REVIEW_API_KEY", "")
     model = os.environ.get("REVIEW_MODEL", "")
     if not (base and key and model):
-        raise SystemExit("need REVIEW_API, REVIEW_API_KEY, REVIEW_MODEL")
+        _untrusted("need REVIEW_API, REVIEW_API_KEY, REVIEW_MODEL")
 
     if args.subject_model and args.subject_model == model and not args.allow_self_review:
-        raise SystemExit(f"reviewer model equals the report's model ({model}); refusing. Pass --allow-self-review to override knowingly.")
+        _untrusted(f"reviewer model equals the report's model ({model}); refusing. Pass --allow-self-review to override knowingly.")
 
-    rules = json.loads(pathlib.Path(args.rules).read_text())
-    report = sys.stdin.read() if args.report == "-" else pathlib.Path(args.report).read_text()
+    try:
+        rules = json.loads(pathlib.Path(args.rules).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _untrusted(f"failed to load rules {args.rules}: {exc}")
+    if not isinstance(rules, dict):
+        _untrusted(f"rules file {args.rules} must contain a JSON object")
+    if args.report == "-":
+        report = sys.stdin.read()
+    else:
+        try:
+            report = pathlib.Path(args.report).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise SystemExit(f"failed to read report {args.report}: {exc}")
     if not report.strip():
         raise SystemExit("empty report")
 
@@ -127,7 +244,10 @@ def main() -> None:
     user = (f"## Program rules\n{json.dumps(rules, indent=1)}\n\n## Report\n{report}\n\n"
             "Run the checks in order; output ONLY the JSON array.")
     print("[review] grading")
-    verdicts = parse_verdicts(llm(base, key, model, user))
+    try:
+        verdicts = parse_verdicts(llm(base, key, model, user), require_all_checks=True)
+    except ValueError as exc:
+        _untrusted(f"reviewer produced invalid verdicts ({exc}); reviewer not trusted")
 
     failed = [v for v in verdicts if not v.get("pass")]
     doc = {
@@ -138,8 +258,12 @@ def main() -> None:
         "failed_checks": failed,
         "verdicts": verdicts,
     }
-    out = pathlib.Path(args.out) if args.out else pathlib.Path(args.report).with_suffix(".review.json")
-    out.write_text(json.dumps(doc, indent=2))
+    out = (
+        pathlib.Path(args.out)
+        if args.out
+        else (pathlib.Path("review.json") if args.report == "-" else pathlib.Path(args.report).with_suffix(".review.json"))
+    )
+    out.write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
     print(f"\n{'SUBMIT-READY' if not failed else 'GAPS FOUND'} ({len(verdicts) - len(failed)}/{len(verdicts)} checks pass)")
     for v in failed:

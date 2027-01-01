@@ -283,3 +283,13 @@ html {
     -webkit-print-color-adjust: exact;
   }
 }
+
+/*
+ * React Flow 13 colors itself with light-dark(), which follows the OS setting
+ * unless an ancestor sets color-scheme. xyflow already handles ".dark", but
+ * this app only adds ".dark" in dark mode, so in light mode on a dark OS the
+ * canvas turned dark. Pin light whenever the app is not in dark mode.
+ */
+:root:not(.dark) .react-flow {
+  color-scheme: light;
+}

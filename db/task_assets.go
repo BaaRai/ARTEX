@@ -175,12 +175,18 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 			TaskID: taskID,
 			Source: "manual",
 			Reason: manualTaskScopeSummary,
+			// This is the operator's "Add test assets" path, so its rows are
+			// operator-approved: the egress-scope builder only takes scope with
+			// approved_by_operator=true, and the approved upsert also promotes a
+			// row an agent/auto path left unapproved (#1392).
+			ApprovedByOperator: true,
 		}
 		var assetID int64
 		switch rule.Kind {
 		case "domain":
 			taskScope.Kind = "root_domain"
 			taskScope.Domain = rule.Domain
+			taskScope.Port = rule.Port
 			var alreadyLinked bool
 			err := tx.QueryRow(`SELECT id, $2=ANY(task_ids) FROM assets WHERE type='root_domain' AND domain=$1`, rule.Domain, taskID).
 				Scan(&assetID, &alreadyLinked)
@@ -199,6 +205,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		case "ip":
 			taskScope.Kind = "ip"
 			taskScope.Net = rule.Net
+			taskScope.Port = rule.Port
 			ip, _, parseErr := net.ParseCIDR(rule.Net)
 			if parseErr != nil {
 				return mutation, fmt.Errorf("%w: invalid IP: %s", ErrTaskAssetInvalid, rule.Raw)
@@ -222,6 +229,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		case "cidr":
 			taskScope.Kind = "cidr"
 			taskScope.Net = rule.Net
+			taskScope.Port = rule.Port
 		case "icp", "keyword":
 			taskScope.Kind = rule.Kind
 			taskScope.Value = rule.Value

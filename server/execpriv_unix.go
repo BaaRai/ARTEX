@@ -256,7 +256,8 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 // group read/write, umask 002): tasks/<id>/main, tasks/<id>/i<N> and sessions/<id>.
 // Their parents (tasks/, sessions/ and tasks/<id>) are root:root 0755, so the
 // executor cannot create, rename or remove a run directory, and no run directory is
-// an ancestor of another. Inside a run directory new subdirectories inherit the
+// an ancestor of another (with task containers, makeRunDir gives tasks/<id>
+// sandboxTaskDirMode instead). Inside a run directory new subdirectories inherit the
 // group. The entries a task directory held before this layout are shared with the
 // group too (shareTaskDir). Command-output spills leave the run directories for
 // <data>/spill, which the
@@ -398,12 +399,20 @@ func setDirOwner(dir string, gid int, mode os.FileMode) error {
 	return f.Chmod(mode)
 }
 
+// sandboxTaskDirMode is the mode of tasks/<id> when commands run in the containers
+// of the task, which mount it as /workspace and run as the executor: they can add
+// entries (an MCP server keeps its cache there), and the sticky bit keeps them from
+// renaming or removing the run directories, which root owns.
+const sandboxTaskDirMode = runDirMode | os.ModeSticky
+
 // makeRunDir creates the run directory leaf below base. Every directory between
 // base and the leaf is root:root 0755, and the leaf alone is shared with the
 // executor group. A parent is set before the next level is touched: once it is
-// root-only, the executor cannot swap what is below it.
+// root-only, the executor cannot swap what is below it. In sandbox mode the task
+// directory has sandboxTaskDirMode: artex-runner gives it to the worker only when
+// it starts a container, so a root-only one here would lock /workspace again.
 func makeRunDir(base, leaf string, gid int) error {
-	return makeLeafDir(base, leaf, gid, runDirMode)
+	return makeLeafDir(base, leaf, gid, runDirMode, agent.SandboxRequired())
 }
 
 // spillDirMode is the mode of a command-output spill directory: the executor group
@@ -414,7 +423,7 @@ const spillDirMode = 0o750
 // or <base>/spill/sessions/<id>): root-owned with the executor as its group, below
 // root:root 0755 parents.
 func makeSpillDir(base, dir string, gid int) error {
-	return makeLeafDir(base, dir, gid, spillDirMode)
+	return makeLeafDir(base, dir, gid, spillDirMode, false)
 }
 
 // shareSpillFiles lets the executor group read the spill files in dir. Norma writes
@@ -460,9 +469,10 @@ func shareRestoredSpillDir(p ExecPrivilege, dir string) error {
 }
 
 // makeLeafDir creates the directory leaf below base with mode and the group gid.
-// Every directory between base and the leaf is root:root 0755. A parent is set
-// before the next level is touched.
-func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
+// Every directory between base and the leaf is root:root 0755, except tasks/<id>
+// when sharedTask is set (sandboxTaskDirMode). A parent is set before the next
+// level is touched.
+func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode, sharedTask bool) error {
 	rel, err := filepath.Rel(base, leaf)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return fmt.Errorf("%s is not below %s", leaf, base)
@@ -474,6 +484,8 @@ func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
 		group, mode := 0, os.FileMode(0o755)
 		if i == len(parts)-1 {
 			group, mode = gid, leafMode
+		} else if sharedTask && i == 1 && parts[0] == "tasks" {
+			group, mode = gid, sandboxTaskDirMode
 		}
 		if err := os.Mkdir(dir, mode.Perm()); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
@@ -599,13 +611,25 @@ func shareRestoredTaskDir(p ExecPrivilege, taskDir string) error {
 // change entries in a run directory concurrently, so each entry is opened relative
 // to its already-open parent without following a symlink. Ownership and mode changes
 // use the descriptor: replacing a name after the open cannot redirect them to a
-// root-only key outside the run directory.
+// root-only key outside the run directory. Only regular files and directories are
+// opened and shared. Sockets, FIFOs and device nodes are left as they are, unopened:
+// opening a stale unix socket fails (ENXIO) and would stop the panel from starting,
+// and opening a device can have side effects. An entry that vanishes or changes
+// type during the walk is skipped and the walk reports the tree as changed, so the
+// migration is not recorded as complete and runs again on the next start.
 func shareWithExecGroup(root string, gid int) error {
+	if fi, err := os.Lstat(root); err == nil && specialExecType(fi.Mode().Type()) {
+		return nil
+	}
 	f, err := os.OpenFile(root, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if errors.Is(err, syscall.ELOOP) {
 		// Older task directories can contain symlinks. Like WalkDir, leave the
 		// target alone; only the link itself receives the executor group.
 		return os.Lchown(root, -1, gid)
+	}
+	if execEntryGone(err) {
+		logSkippedExecEntry(root, err)
+		return errExecPermissionTreeChanged
 	}
 	if err != nil {
 		return err
@@ -614,15 +638,49 @@ func shareWithExecGroup(root string, gid int) error {
 	return shareOpenedExecEntry(f, gid)
 }
 
+// specialExecType reports whether an entry of type t (fs.FileMode.Type()) is left
+// out of the walk: anything but a regular file, a directory or a symlink, that is a
+// socket, a FIFO or a device. Symlinks get the group on the link itself, unopened.
+func specialExecType(t fs.FileMode) bool {
+	return t != 0 && t != fs.ModeDir && t != fs.ModeSymlink
+}
+
+// execEntryGone reports an open that failed because the entry was removed or
+// replaced by a socket after the directory was read.
+func execEntryGone(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.EOPNOTSUPP)
+}
+
+// logSkippedExecEntry logs an entry the walk could not open because it turned
+// into a socket. A removed entry is ordinary churn in a live run directory and
+// is not logged.
+func logSkippedExecEntry(path string, err error) {
+	if !errors.Is(err, syscall.ENOENT) {
+		log.Printf("[exec] permission walk: skipped %s: %v", path, err)
+	}
+}
+
 func shareOpenedExecEntry(f *os.File, gid int) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
+	if specialExecType(info.Mode().Type()) {
+		// Replaced by a FIFO or another special file after it was listed: leave
+		// it unchanged and do not record this walk as complete.
+		return errExecPermissionTreeChanged
+	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Nlink > 1 {
-			return fmt.Errorf("refusing to share a file with another hard link")
+		if !ok {
+			return fmt.Errorf("no ownership information for %s", f.Name())
+		}
+		if st.Nlink > 1 {
+			// Leave the file exactly as it is: chown or chmod here would also
+			// change the file at its other name, outside this tree. The caller
+			// treats the walk as incomplete and retries it next start, but one
+			// hard-linked file no longer aborts the whole migration.
+			return errExecPermissionHardLinkSkipped
 		}
 	}
 	if err := f.Chown(-1, gid); err != nil {
@@ -642,14 +700,24 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if err != nil {
 		return err
 	}
-	changed := false
+	changed, skipped := false, false
 	for _, entry := range entries {
 		name := entry.Name() // one component, relative to the open directory
+		if specialExecType(entry.Type()) {
+			continue // a socket, FIFO or device: never opened, left as it is
+		}
 		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if errors.Is(err, syscall.ELOOP) {
-			if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, syscall.ENOENT) {
+				changed = true // removed after the open: do not cache this walk
+			} else if err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
+			continue
+		}
+		if execEntryGone(err) {
+			logSkippedExecEntry(filepath.Join(f.Name(), name), err)
+			changed = true // Finish the other entries, but do not cache this walk.
 			continue
 		}
 		if err != nil {
@@ -658,8 +726,12 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		child := os.NewFile(uintptr(fd), name)
 		childErr := shareOpenedExecEntry(child, gid)
 		closeErr := child.Close()
-		if errors.Is(childErr, errExecPermissionTreeChanged) {
-			changed = true // Finish the other entries, but do not cache this walk.
+		if errors.Is(childErr, errExecPermissionTreeChanged) || errors.Is(childErr, errExecPermissionHardLinkSkipped) {
+			// Finish the other entries, but do not cache this walk. Keep the
+			// hard-link skip distinct from a changed tree so the caller can
+			// log that the handoff for that inode is still incomplete.
+			changed = changed || errors.Is(childErr, errExecPermissionTreeChanged)
+			skipped = skipped || errors.Is(childErr, errExecPermissionHardLinkSkipped)
 		} else if childErr != nil {
 			return fmt.Errorf("%s: %w", name, childErr)
 		}
@@ -674,7 +746,13 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		return err
 	}
 	if changed || !info.ModTime().Equal(after.ModTime()) {
+		if skipped {
+			return errors.Join(errExecPermissionTreeChanged, errExecPermissionHardLinkSkipped)
+		}
 		return errExecPermissionTreeChanged
+	}
+	if skipped {
+		return errExecPermissionHardLinkSkipped
 	}
 	return nil
 }

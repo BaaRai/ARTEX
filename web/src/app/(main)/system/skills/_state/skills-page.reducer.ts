@@ -1,13 +1,5 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { type SelectionAction, selectionReducer } from "@/lib/reducers/selection";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { Agent, MCPServer, MissingSkill, SkillCall, SkillItem } from "@/lib/types";
 
 /** A skill (detail panel, `path: null`) or one of its files (editor). */
 export type Selected = { skill: string; path: null } | { skill: string; path: string };
@@ -24,18 +16,8 @@ export type PendingDelete =
   | { kind: "dir"; skill: string; path: string }
   | null;
 
-export type SkillsLibrary = {
-  skills: SkillItem[];
-  agents: Agent[];
-  mcpOptions: MCPServer[];
-  /** Skills invoked by name that do not exist (wanted but absent). */
-  missing: MissingSkill[];
-  visibility: Record<string, string[]>;
-};
-
 export type SkillFileEditor = {
   content: string;
-  loading: boolean;
   dirty: boolean;
 };
 
@@ -60,15 +42,7 @@ export type NewSkillDialog = {
   form: NewSkillForm;
 };
 
-export type SkillUsage = {
-  calls: SkillCall[];
-  loading: boolean;
-};
-
-export type SkillsRequest = "saveFile" | "createSkill" | "upload" | "delete";
-
 export type SkillsPageState = {
-  library: SkillsLibrary;
   /** Expanded tree nodes: skill names and `${skill}:${dirPath}` keys. */
   expanded: Set<string>;
   selected: Selected | null;
@@ -77,15 +51,10 @@ export type SkillsPageState = {
   newSkill: NewSkillDialog;
   /** MCPs linked to the selected skill (optimistic, rolled back on error). */
   detailMcps: string[];
-  usage: SkillUsage;
   pendingDelete: PendingDelete;
-  requests: Requests<SkillsRequest>;
 };
 
 export type SkillsPageAction =
-  | RequestAction<SkillsRequest>
-  | { type: "libraryChanged"; patch: Partial<SkillsLibrary> }
-  | { type: "visibilityLoaded"; skill: string; ids: string[] }
   | { type: "nodeToggled"; key: string }
   /** Expands a skill and every folder along `dirPath`. */
   | { type: "pathExpanded"; skill: string; dirPath: string }
@@ -94,7 +63,6 @@ export type SkillsPageAction =
   | { type: "skillDeleted"; skill: string }
   | { type: "pathDeleted"; skill: string; path: string }
   | { type: "fileCleared" }
-  | { type: "editorChanged"; patch: Partial<SkillFileEditor> }
   | { type: "fileLoaded"; content: string }
   | { type: "fileEdited"; content: string }
   | { type: "fileSaved" }
@@ -107,7 +75,6 @@ export type SkillsPageAction =
   | { type: "newSkillAgentToggled"; id: string; on: boolean }
   | { type: "newSkillCreated" }
   | { type: "detailMcpsSet"; mcps: string[] }
-  | { type: "usageChanged"; patch: Partial<SkillUsage> }
   | { type: "pendingDeleteChanged"; pendingDelete: PendingDelete };
 
 const EMPTY_NEW_SKILL_FORM: NewSkillForm = {
@@ -121,21 +88,14 @@ const EMPTY_NEW_SKILL_FORM: NewSkillForm = {
 };
 
 export const initialSkillsPageState: SkillsPageState = {
-  library: { skills: [], agents: [], mcpOptions: [], missing: [], visibility: {} },
   expanded: new Set(),
   selected: null,
-  editor: { content: "", loading: false, dirty: false },
+  editor: { content: "", dirty: false },
   inlineCreate: { creating: null, name: "" },
   newSkill: { open: false, form: EMPTY_NEW_SKILL_FORM },
   detailMcps: [],
-  usage: { calls: [], loading: false },
   pendingDelete: null,
-  requests: createRequests<SkillsRequest>(["saveFile", "createSkill", "upload", "delete"]),
 };
-
-function setLibrary(state: SkillsPageState, patch: Partial<SkillsLibrary>): SkillsPageState {
-  return setSlice(state, "library", mergePatch(state.library, patch));
-}
 
 function setEditor(state: SkillsPageState, patch: Partial<SkillFileEditor>): SkillsPageState {
   return setSlice(state, "editor", mergePatch(state.editor, patch));
@@ -164,14 +124,7 @@ function expandPath(expanded: Set<string>, skill: string, dirPath: string): Set<
 }
 
 export function skillsPageReducer(state: SkillsPageState, action: SkillsPageAction): SkillsPageState {
-  if (isRequestAction<SkillsRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
-    case "libraryChanged":
-      return setLibrary(state, action.patch);
-    case "visibilityLoaded":
-      return setLibrary(state, { visibility: { ...state.library.visibility, [action.skill]: action.ids } });
     case "nodeToggled": {
       const toggle: SelectionAction<string> = { type: "selection/toggled", id: action.key };
       return setSlice(state, "expanded", selectionReducer(state.expanded, toggle));
@@ -188,8 +141,6 @@ export function skillsPageReducer(state: SkillsPageState, action: SkillsPageActi
         : state;
     case "fileCleared":
       return setEditor(state, { content: "", dirty: false });
-    case "editorChanged":
-      return setEditor(state, action.patch);
     case "fileLoaded":
       return setEditor(state, { content: action.content, dirty: false });
     case "fileEdited":
@@ -220,8 +171,6 @@ export function skillsPageReducer(state: SkillsPageState, action: SkillsPageActi
       return { ...state, newSkill: { open: false, form: EMPTY_NEW_SKILL_FORM } };
     case "detailMcpsSet":
       return setSlice(state, "detailMcps", action.mcps);
-    case "usageChanged":
-      return setSlice(state, "usage", mergePatch(state.usage, action.patch));
     case "pendingDeleteChanged":
       return setSlice(state, "pendingDelete", action.pendingDelete);
   }

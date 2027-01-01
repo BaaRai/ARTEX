@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -52,6 +53,7 @@ func newTriageServer(t *testing.T, answers map[string]any, status int) (*httptes
 }
 
 func TestSystemOneClient_DuplicateNamesExistingFinding(t *testing.T) {
+	t.Parallel()
 	srv, got := newTriageServer(t, map[string]any{
 		"duplicate_of": map[string]any{"type": "choice", "choice": "98", "confidence": 0.91},
 	}, http.StatusOK)
@@ -86,6 +88,7 @@ func TestSystemOneClient_DuplicateNamesExistingFinding(t *testing.T) {
 }
 
 func TestSystemOneClient_DistinctFinding(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTriageServer(t, map[string]any{
 		"duplicate_of": map[string]any{"type": "choice", "choice": "none", "confidence": 0.88},
 	}, http.StatusOK)
@@ -102,6 +105,7 @@ func TestSystemOneClient_DistinctFinding(t *testing.T) {
 
 // An id the question never offered must not suppress a finding.
 func TestSystemOneClient_UnknownChoiceIsNotADuplicate(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTriageServer(t, map[string]any{
 		"duplicate_of": map[string]any{"choice": "777", "confidence": 0.99},
 	}, http.StatusOK)
@@ -118,6 +122,7 @@ func TestSystemOneClient_UnknownChoiceIsNotADuplicate(t *testing.T) {
 
 // Runtimes that fill only probabilities still yield a usable confidence.
 func TestParseDuplicateAnswer_FallsBackToProbability(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"answers":{"duplicate_of":{"type":"choice","choice":"98","probabilities":{"none":0.1,"98":0.8,"102":0.1}}}}`)
 	ans, err := parseDuplicateAnswer(raw, map[int64]bool{98: true, 102: true})
 	if err != nil {
@@ -129,6 +134,7 @@ func TestParseDuplicateAnswer_FallsBackToProbability(t *testing.T) {
 }
 
 func TestSystemOneClient_ErrorOnBadStatus(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTriageServer(t, nil, http.StatusInternalServerError)
 	c := &SystemOneClient{BaseURL: srv.URL + "/v1", APIKey: "testkey", Model: "decider"}
 	if _, err := c.Duplicate(context.Background(), triageCandidate(), triageExisting()); err == nil {
@@ -138,6 +144,7 @@ func TestSystemOneClient_ErrorOnBadStatus(t *testing.T) {
 
 // Nothing to judge: no existing findings or an empty summary must not cost a call.
 func TestSystemOneClient_NoCallWithoutInput(t *testing.T) {
+	t.Parallel()
 	called := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called++
@@ -163,6 +170,7 @@ func TestSystemOneClient_NoCallWithoutInput(t *testing.T) {
 // candidates from nodes as they come out of the store dropped every entry
 // ("nodes=6, no usable existing findings" on a live run) and triage never fired.
 func TestTriageCandidates_SkipsNodesWithoutFindingRow(t *testing.T) {
+	t.Parallel()
 	payload := func(name string) []byte {
 		b, _ := json.Marshal(map[string]any{"name": name, "vulnclass": "sqli", "severity": "high", "summary": name + " summary"})
 		return b
@@ -188,9 +196,41 @@ func TestTriageCandidates_SkipsNodesWithoutFindingRow(t *testing.T) {
 	}
 }
 
+// Dismissed findings (false_positive, duplicate, ignored) must not be offered to the
+// model as duplicate partners: the deterministic fingerprint path already treats them
+// as non-suppressing (finding_fingerprint.go), but the model pool included every finding.
+func TestTriageCandidatesSkipsDismissedFindings(t *testing.T) {
+	t.Parallel()
+	payload := func(name, status string) []byte {
+		m := map[string]any{"name": name, "vulnclass": "sqli", "severity": "high", "summary": name + " summary"}
+		if status != "" {
+			m["status"] = status
+		}
+		b, _ := json.Marshal(m)
+		return b
+	}
+	nodes := []*db.Node{
+		{ID: 20, Kind: db.KindFinding, Payload: payload("false positive", "false_positive"), FindingID: 201},
+		{ID: 19, Kind: db.KindFinding, Payload: payload("duplicate", "duplicate"), FindingID: 200},
+		{ID: 18, Kind: db.KindFinding, Payload: payload("ignored", "ignored"), FindingID: 199},
+		{ID: 17, Kind: db.KindFinding, Payload: payload("confirmed", "confirmed"), FindingID: 198},
+		{ID: 16, Kind: db.KindFinding, Payload: payload("pending", ""), FindingID: 197},
+	}
+	got := triageCandidates(nodes, db.RecordFindingInput{})
+	if len(got) != 2 {
+		t.Fatalf("want 2 candidates (dismissed findings skipped), got %d: %+v", len(got), got)
+	}
+	for _, c := range got {
+		if c.FindingID != 198 && c.FindingID != 197 {
+			t.Fatalf("dismissed finding %d was offered to the model: %+v", c.FindingID, c)
+		}
+	}
+}
+
 // The cap must be a SELECTION: with more candidates than fit, the ones matching the
 // candidate's class or endpoint come first, newest only breaking ties.
 func TestTriageRelevant_PrefersRelevanceOverRecency(t *testing.T) {
+	t.Parallel()
 	mk := func(id, findingID int64, class, summary string) *db.Node {
 		b, _ := json.Marshal(map[string]any{"vulnclass": class, "summary": summary})
 		return &db.Node{ID: id, Kind: db.KindFinding, Payload: b, FindingID: findingID}
@@ -211,6 +251,7 @@ func TestTriageRelevant_PrefersRelevanceOverRecency(t *testing.T) {
 }
 
 func TestBuildDuplicateState_CapsPerEntry(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("y", 500)
 	st := buildDuplicateState(
 		TriageCandidate{Summary: long},
@@ -230,6 +271,7 @@ func TestBuildDuplicateState_CapsPerEntry(t *testing.T) {
 }
 
 func TestBuildDuplicateState_Caps(t *testing.T) {
+	t.Parallel()
 	var many []TriageCandidate
 	for i := range 200 {
 		many = append(many, TriageCandidate{FindingID: int64(i), Summary: strings.Repeat("x", 200)})
@@ -306,5 +348,16 @@ func TestSetTriageMinConfidenceZeroRestoresDefault(t *testing.T) {
 	}
 	if !triageDuplicateHit(DuplicateAnswer{DuplicateOf: 5, Confidence: 0.5}) {
 		t.Fatal("0.5 must hit at the restored default")
+	}
+}
+
+func TestTriageFirstLineRespectsUTF8RuneBoundary(t *testing.T) {
+	t.Parallel()
+	line := triageFirstLine([]byte(strings.Repeat("a", 199) + "€tail"))
+	if !utf8.ValidString(line) {
+		t.Fatalf("triageFirstLine produced invalid UTF-8: %q", line)
+	}
+	if line != strings.Repeat("a", 199) {
+		t.Fatalf("got %d bytes (%q), want 199 ASCII bytes", len(line), line)
 	}
 }

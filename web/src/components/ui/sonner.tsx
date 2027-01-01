@@ -1,15 +1,20 @@
 "use client"
 
-import { useTheme } from "next-themes"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
 
-const Toaster = ({ ...props }: ToasterProps) => {
-  const { theme = "system" } = useTheme()
+import { t } from "@/i18n"
+import { usePreferencesStore } from "@/stores/preferences/preferences-provider"
+
+const Toaster = ({ toastOptions, ...props }: ToasterProps) => {
+  const theme = usePreferencesStore((s) => s.resolvedThemeMode)
+  // Match Sonner’s server label until the preferences provider has mounted.
+  const isSynced = usePreferencesStore((s) => s.isSynced)
 
   return (
     <Sonner
-      theme={theme as ToasterProps["theme"]}
+      theme={theme}
+      containerAriaLabel={isSynced ? t("Notifications") : undefined}
       className="toaster group"
       icons={{
         success: (
@@ -40,6 +45,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
         classNames: {
           toast: "cn-toast",
         },
+        closeButtonAriaLabel: t("Close"),
+        ...toastOptions,
       }}
       {...props}
     />

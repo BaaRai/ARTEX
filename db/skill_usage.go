@@ -56,10 +56,14 @@ type SkillStat struct {
 // that were never invoked are absent — callers merge against the skill list on disk.
 // Only resolved calls count; misses are reported separately by MissingSkillStats.
 func (d *DB) SkillStats() ([]SkillStat, error) {
+	return readArchiveDashboard(d, skillStats)
+}
+
+func skillStats(tx *sql.Tx) ([]SkillStat, error) {
 	// agent keys come back as one comma-joined string rather than text[]: the pgx
 	// stdlib driver has no database/sql Scan target for arrays, and agent keys are
 	// [a-z0-9_-] so a comma join is unambiguous.
-	rows, err := d.Query(`
+	out, err := queryList(tx, scanSkillStat, `
 SELECT skill, COUNT(*) AS calls,
        COUNT(DISTINCT task_id) AS tasks,
        COALESCE(STRING_AGG(DISTINCT agent_key, ','), '') AS agents,
@@ -71,29 +75,7 @@ ORDER BY COUNT(*) DESC, skill`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []SkillStat{}
-	for rows.Next() {
-		var s SkillStat
-		var agents string
-		var lastUsed sql.NullTime
-		if err := rows.Scan(&s.Skill, &s.Calls, &s.Tasks, &agents, &lastUsed); err != nil {
-			return nil, err
-		}
-		s.Agents = []string{}
-		if agents != "" {
-			s.Agents = strings.Split(agents, ",")
-		}
-		if lastUsed.Valid {
-			t := lastUsed.Time
-			s.LastUsed = &t
-		}
-		out = append(out, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := archivedTaskAggregates(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -104,11 +86,17 @@ ORDER BY COUNT(*) DESC, skill`)
 // most-requested first — the "wished it existed" gap list. Names come from the model
 // so they are shown as-is (already length-capped at insert time).
 func (d *DB) MissingSkillStats(limit int) ([]SkillStat, error) {
+	return readArchiveDashboard(d, func(tx *sql.Tx) ([]SkillStat, error) {
+		return missingSkillStats(tx, limit)
+	})
+}
+
+func missingSkillStats(tx *sql.Tx, limit int) ([]SkillStat, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 20
 	}
-	rows, err := d.Query(`
-SELECT skill, COUNT(*) AS calls,
+	out, err := queryList(tx, scanSkillStat, `
+SELECT skill, COUNT(*) AS calls, 0 AS tasks,
        COALESCE(STRING_AGG(DISTINCT agent_key, ','), '') AS agents,
        MAX(ts) AS last_used
 FROM skill_usage
@@ -118,29 +106,7 @@ ORDER BY COUNT(*) DESC, skill`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []SkillStat{}
-	for rows.Next() {
-		var s SkillStat
-		var agents string
-		var lastUsed sql.NullTime
-		if err := rows.Scan(&s.Skill, &s.Calls, &agents, &lastUsed); err != nil {
-			return nil, err
-		}
-		s.Agents = []string{}
-		if agents != "" {
-			s.Agents = strings.Split(agents, ",")
-		}
-		if lastUsed.Valid {
-			t := lastUsed.Time
-			s.LastUsed = &t
-		}
-		out = append(out, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := archivedTaskAggregates(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -214,4 +180,28 @@ ORDER BY COUNT(*) DESC, skill`, taskID)
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func scanSkillStat(rows *sql.Rows) (SkillStat, error) {
+	var s SkillStat
+	var agents string
+	var lastUsed sql.NullTime
+	err := rows.Scan(&s.Skill, &s.Calls, &s.Tasks, &agents, &lastUsed)
+	s.Agents = splitAgentKeys(agents)
+	s.LastUsed = nullTimePtr(lastUsed)
+	return s, err
+}
+
+func splitAgentKeys(joined string) []string {
+	if joined == "" {
+		return []string{}
+	}
+	return strings.Split(joined, ",")
+}
+
+func nullTimePtr(t sql.NullTime) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+	return &t.Time
 }

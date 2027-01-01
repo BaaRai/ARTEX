@@ -162,6 +162,7 @@ func auditFor(ctx context.Context, dec Decision, input []byte, status string) *d
 	a.ModelInput, a.ModelInputDigest = dec.ModelInput, dec.ModelInputDigest
 	a.RuleName, a.ConfigDigest, a.ProfileID = dec.RuleName, dec.ConfigDigest, dec.ProfileID
 	a.JudgeAnswers = dec.JudgeAnswers
+	a.HumanOnly = dec.HumanOnly
 	a.ExecutionStatus = "not_started"
 	if status == "allowed" {
 		a.EffectiveAction, a.ExecutionStatus = "allow", "awaiting_result"
@@ -199,6 +200,13 @@ func digestInput(input []byte) string {
 			input = canonical
 		}
 	}
+	h := sha256.Sum256(input)
+	return hex.EncodeToString(h[:])
+}
+
+// digestBytes hashes the exact bytes without JSON canonicalisation, for
+// composite digests whose concatenated parts are not themselves one JSON value.
+func digestBytes(input []byte) string {
 	h := sha256.Sum256(input)
 	return hex.EncodeToString(h[:])
 }

@@ -40,7 +40,7 @@ func (l *lockedBuffer) String() string {
 func captureLogSink(t *testing.T) (sink *logSinkT, passthrough *lockedBuffer) {
 	t.Helper()
 	passthrough = &lockedBuffer{}
-	sink = &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: passthrough}
+	sink = &logSinkT{cap: 3000, out: passthrough}
 	prevSink, prevOut := logSink, log.Writer()
 	logSink = sink
 	log.SetOutput(sink)
@@ -240,6 +240,7 @@ func TestInvalidStoredGlobalProxyIsLoggedWithoutCredentials(t *testing.T) {
 }
 
 func TestProxyWithoutCredentials(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{
 		"":                                     "",
 		"http://127.0.0.1:8788":                "http://127.0.0.1:8788",
@@ -259,6 +260,7 @@ func TestProxyWithoutCredentials(t *testing.T) {
 }
 
 func TestMaskURLCredentials(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"plain line, no URL":                                  "plain line, no URL",
 		"proxy http://user:pass@proxy.test:3128 attached":     "proxy http://user:xxxxx@proxy.test:3128 attached",
@@ -313,7 +315,7 @@ func TestLogsHistoryMasksCredentialsInOldRows(t *testing.T) {
 		t.Errorf("GET /api/logs/history: status=%d, want the old row with its password masked; password present=%v", rec.Code, strings.Contains(body, password))
 	}
 
-	sink := &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: &lockedBuffer{}}
+	sink := &logSinkT{cap: 3000, out: &lockedBuffer{}}
 	ctx := t.Context()
 	sink.SetDB(ctx, m.pg)
 	if got := sinkText(sink); strings.Contains(got, password) || !strings.Contains(got, "http://olduser:xxxxx@old.test:3128") {

@@ -23,6 +23,7 @@ func changePasswordRequest(remote, token string) *http.Request {
 }
 
 func TestPasswordChangeWaitBlocksByIPAndToken(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	s := &Server{pwdLimit: newLoginLimiter(clk.now)}
 	const tok = "stolen-session"
@@ -82,7 +83,8 @@ func changePasswordServer(t *testing.T, clk *fakeClock) (*Server, string, func(r
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pg.SetSetting(s.passwordHashKey(), string(hash)); err != nil {
+	t.Cleanup(clearArtexPassword(t, m))
+	if _, err := m.pg.Exec(`UPDATE users SET password_hash=$2 WHERE lower(username)=lower($1)`, artexUsername, string(hash)); err != nil {
 		t.Fatal(err)
 	}
 	s.applyPasswordVersion(0)
@@ -153,7 +155,7 @@ func TestChangePasswordSuccessResetsCounter(t *testing.T) {
 	if w := post(ip, changePasswordOK, "correct-horse-2"); w.Code != 200 {
 		t.Fatalf("status=%d want 200; body=%s", w.Code, w.Body.String())
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Fatal("token from before the password change is still accepted")
 	}
 

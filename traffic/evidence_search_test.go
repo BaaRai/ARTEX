@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -9,6 +10,7 @@ import (
 // a line that appears only in a request, or a capture outside the window, must
 // not classify a fact as target-authored (#124 row 1, step 3).
 func TestResponseContaining(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("target.example", "GET", "/login",
 		[]byte("request-only-marker-abc"),
@@ -32,5 +34,25 @@ func TestResponseContaining(t *testing.T) {
 	var nilStore *Traffic
 	if _, ok, err := nilStore.ResponseContaining([]string{"internal only"}, now-60, now+60); err != nil || ok {
 		t.Fatalf("nil store: ok=%v err=%v, want false", ok, err)
+	}
+}
+
+// A body over the inline limit spills to the blob store and Get returns only
+// its preview, while the index covers the whole body up to maxIndexBody. A
+// line past the preview must still match.
+func TestResponseContainingMatchesSpilledBody(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	line := "root:x:0:0:root:/root:/bin/bash"
+	body := []byte(strings.Repeat("x", 20*1024) + "\n" + line + "\n" + strings.Repeat("y", 300*1024))
+	from := time.Now().Unix() - 5
+	tr.record(newFlow("h.example", "GET", "/etc", nil, body, withRespType("text/plain")))
+	want := onlyExchangeID(t, tr)
+	if _, resp, err := tr.Get(want); err != nil || strings.Contains(resp, line) {
+		t.Fatalf("fixture: want a spilled body whose preview lacks the line (err=%v)", err)
+	}
+	got, ok, err := tr.ResponseContaining([]string{line}, from, time.Now().Unix()+5)
+	if err != nil || !ok || got != want {
+		t.Fatalf("ResponseContaining = (%q, %v, %v), want (%q, true, nil)", got, ok, err, want)
 	}
 }

@@ -12,6 +12,7 @@ import (
 // or url.Parse's raw error (which quotes the input), since the proxy URL may
 // carry credentials.
 func TestQuotaAwareHTTPClientProxyErrorsOmitAddress(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		"http://user:pw-secret@",                // missing host
 		"user:pw-secret@proxy.example:3128",     // missing scheme, url.Parse reads scheme "user"
@@ -21,7 +22,7 @@ func TestQuotaAwareHTTPClientProxyErrorsOmitAddress(t *testing.T) {
 		"//user:pw-secret@proxy.example:3128",   // missing scheme
 	}
 	for _, raw := range cases {
-		_, err := quotaAwareHTTPClient(raw, "", "")
+		_, err := (Config{Proxy: raw}).quotaAwareHTTPClient("")
 		if err == nil {
 			t.Errorf("quotaAwareHTTPClient(%q) expected error, got nil", raw)
 			continue
@@ -43,6 +44,7 @@ func TestQuotaAwareHTTPClientProxyErrorsOmitAddress(t *testing.T) {
 }
 
 func TestQuotaAwareHTTPClientAcceptsValidProxy(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		"",
 		"   ",
@@ -50,7 +52,7 @@ func TestQuotaAwareHTTPClientAcceptsValidProxy(t *testing.T) {
 		"https://proxy.example.com:3128",
 		"socks5://user:pass@10.0.0.1:1080",
 	} {
-		if _, err := quotaAwareHTTPClient(raw, "", ""); err != nil {
+		if _, err := (Config{Proxy: raw}).quotaAwareHTTPClient(""); err != nil {
 			t.Fatalf("quotaAwareHTTPClient(%q) unexpected error: %v", raw, err)
 		}
 	}

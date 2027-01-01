@@ -43,11 +43,7 @@ test("file editor tracks dirty across edit, load and save", () => {
     { type: "fileLoaded", content: "x" },
     { type: "fileEdited", content: "xy" },
   ]);
-  assert.deepEqual(edited.editor, { content: "xy", loading: false, dirty: true });
+  assert.deepEqual(edited.editor, { content: "xy", dirty: true });
   assert.equal(skillsPageReducer(edited, { type: "fileSaved" }).editor.dirty, false);
-  assert.deepEqual(skillsPageReducer(edited, { type: "fileCleared" }).editor, {
-    content: "",
-    loading: false,
-    dirty: false,
-  });
+  assert.deepEqual(skillsPageReducer(edited, { type: "fileCleared" }).editor, { content: "", dirty: false });
 });

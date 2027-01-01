@@ -51,6 +51,7 @@ func (p *innerHooksProbe) Stop(context.Context, []llm.Message) (bool, []string, 
 // hand the call, on the caller's context, to the inner hooks and return their
 // decision unchanged — a block decided by the Guard must not be lost on the way.
 func TestSteerHooksForwardInnerBlock(t *testing.T) {
+	t.Parallel()
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7"})
 	noSteer := func() (string, bool) { return "", false }
 	input := []byte(`{"command":"curl https://app.example.com/"}`)
@@ -239,7 +240,7 @@ func (f *targetScopeFixture) finalPlannerRound(t *testing.T, task *Task) scopePr
 	t.Helper()
 	probe := newScopeProbeProvider()
 	f.usePlanner(probe)
-	f.e.runFinalPlannerRound(context.Background(), task, false)
+	f.e.runFinalPlannerRound(context.Background(), task, false, nil)
 	return probe.first(t)
 }
 
@@ -272,12 +273,12 @@ func (f *targetScopeFixture) workerIntent(t *testing.T, task *Task) scopeProbe {
 	if _, err := task.Store.AddIntent(map[string]any{"summary": "scope probe"}, 1, nil, "planner"); err != nil {
 		t.Fatal(err)
 	}
-	intent, token := f.e.claimNext(task, "work#1")
+	intent, token, claimedAt := f.e.claimNext(task, "work#1")
 	if intent == nil {
 		t.Fatal("no intent claimed")
 	}
 	worker := agent.NewWorker(probe, "test-model", f.m.dir, nil, 0, 3)
-	f.e.runIntent(context.Background(), task, "work#1", worker, intent, token, "", "")
+	f.e.runIntent(context.Background(), task, "work#1", worker, intent, token, claimedAt, "", "")
 	return probe.first(t)
 }
 

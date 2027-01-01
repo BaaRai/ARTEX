@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -139,6 +140,60 @@ func TestLoadOrCreateJWTKeyGenerates(t *testing.T) {
 	}
 }
 
+func TestLoadOrCreateJWTKeyTightensExistingFile(t *testing.T) {
+	keyDir, dataDir, _ := jwtKeyDirs(t)
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(keyDir, jwtKeyFilename)
+	current := "current-key-0123456789abcdefghijk"
+	if err := os.WriteFile(path, []byte(current), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The umask may already have tightened the file; force the loose mode the
+	// check is about.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key, err := loadOrCreateJWTKey(keyDir, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(key) != current {
+		t.Fatalf("key=%q want the existing %q", key, current)
+	}
+	assertKeyFileMode(t, path)
+}
+
+func TestLoadOrCreateJWTKeyAcceptsOwnerOnlyFile(t *testing.T) {
+	keyDir, dataDir, _ := jwtKeyDirs(t)
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(keyDir, jwtKeyFilename)
+	current := "current-key-0123456789abcdefghijk"
+	if err := os.WriteFile(path, []byte(current), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	// The umask may already have tightened the file; force the owner-only mode
+	// a read-only secret mount would hand us.
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	key, err := loadOrCreateJWTKey(keyDir, dataDir)
+	if err != nil {
+		t.Fatalf("an owner-only key file must load without chmod: %v", err)
+	}
+	if string(key) != current {
+		t.Fatalf("key=%q want the existing %q", key, current)
+	}
+	if fi, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o400 {
+		t.Fatalf("mode=%v; a 0400 key must be left as-is, not chmodded", fi.Mode().Perm())
+	}
+}
+
 func TestLoadOrCreateJWTKeyNeverOverwrites(t *testing.T) {
 	keyDir, dataDir, baseDir := jwtKeyDirs(t)
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
@@ -250,13 +305,25 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	defer clearArtexPassword(t, m)()
 	clearPassword := func() {
-		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, authPassKey, authPwdVersionKey); err != nil {
+		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, authPassKey, authPwdVersionKey, authLegacyRefusedKey, authLegacyCutoffKey); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.pg.Exec(`UPDATE users SET password_hash=NULL WHERE lower(username)=lower($1)`, artexUsername); err != nil {
 			t.Fatal(err)
 		}
 	}
 	clearPassword()
 	defer clearPassword()
+	artexHash := func() string {
+		t.Helper()
+		u, err := m.pg.GetUserByUsername(artexUsername)
+		if err != nil || u == nil {
+			t.Fatalf("ARTEX user: %v, %v", u, err)
+		}
+		return u.PasswordHash
+	}
 
 	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	s.initSetupToken()
@@ -279,16 +346,16 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 			t.Fatalf("%s setup token: status=%d want 403 without a token; body=%s", name, w.Code, w.Body.String())
 		}
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash != "" {
-		t.Fatalf("a rejected request changed the password state: hash set=%v err=%v", hash != "", err)
+	if hash := artexHash(); hash != "" {
+		t.Fatal("a rejected request changed the password state")
 	}
 
 	ok := `{"password":"correct horse battery","setup_token":"` + setupToken + `"}`
 	if w := post(ok); w.Code != 200 || !strings.Contains(w.Body.String(), `"token"`) {
 		t.Fatalf("right setup token: status=%d want 200 with a token; body=%s", w.Code, w.Body.String())
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash == "" {
-		t.Fatalf("password not stored: err=%v", err)
+	if artexHash() == "" {
+		t.Fatal("password not stored")
 	}
 
 	// The token is spent: even with the password row removed, it is refused.
@@ -299,6 +366,7 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 }
 
 func TestValidatePassword(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, pw string
 		wantErr  bool
@@ -317,5 +385,76 @@ func TestValidatePassword(t *testing.T) {
 				t.Fatalf("validatePassword(%q)=%q, wantErr=%v", tc.pw, got, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestExtractTokenCaseInsensitiveBearer(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		header string
+		want   string
+	}{
+		{"Bearer tok123", "tok123"},
+		{"bearer tok123", "tok123"},
+		{"BEARER tok123", "tok123"},
+		{"  BeArEr   tok123  ", "tok123"},
+		{"Bearer   ", ""},
+		{"Basic tok123", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest("GET", "/api/mcp", nil)
+		if tc.header != "" {
+			r.Header.Set("Authorization", tc.header)
+		}
+		if got := extractToken(r); got != tc.want {
+			t.Errorf("extractToken(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}
+
+func TestOriginMatchesRequestValidation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		origin string
+		host   string
+		tls    bool
+		want   bool
+	}{
+		{"same origin default http port", "http://example.com", "example.com:80", false, true},
+		{"same origin default https port", "https://EXAMPLE.COM:443", "example.com", true, true},
+		{"ipv6 default port", "http://[::1]", "[::1]:80", false, true},
+		{"port-only origin with empty host", "http://:80", "", false, false},
+		{"port-only origin with port-only host", "http://:80", ":80", false, false},
+		{"origin with path rejected", "http://example.com/evil", "example.com", false, false},
+		{"origin with query rejected", "http://example.com?x=1", "example.com", false, false},
+		{"origin with fragment rejected", "http://example.com#frag", "example.com", false, false},
+		{"origin with userinfo rejected", "http://user@example.com", "example.com", false, false},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = tc.host
+		if tc.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		r.Header.Set("Origin", tc.origin)
+		if got := originMatchesRequest(r); got != tc.want {
+			t.Errorf("%s: originMatchesRequest() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLoopbackOriginValidation(t *testing.T) {
+	t.Parallel()
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Host = "localhost:8787"
+	r.Header.Set("Origin", "http://127.0.0.1:3000")
+	if !loopbackOrigin(r) {
+		t.Fatal("expected valid loopback origin to match")
+	}
+	r.Header.Set("Origin", "http://127.0.0.1:3000/path")
+	if loopbackOrigin(r) {
+		t.Fatal("expected origin with path to be rejected")
 	}
 }

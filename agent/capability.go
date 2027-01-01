@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -71,7 +72,7 @@ func isCapabilityNode(n *db.Node) (capabilityPayload, bool) {
 
 func (t *ToolSet) recordCapability() actool.CoreTool {
 	return t.writeExpTool("record_capability",
-		"Record an exploitation capability (held, required by an open goal, or closed/unreachable) in the exploitation capability ledger (#613). A capability is a power the operator has obtained over the target (an actor can now do an action on an object), not a permission granted to this agent: scope, constraints and the intercept gate remain the agent's permission model. Evidence and confidence are mandatory; held capabilities without a proving finding/fact/traffic reference are stored as unverified and cannot satisfy a goal.",
+		"Record an exploitation capability (held, required by an open goal, or closed/unreachable) in the exploitation capability ledger. A capability is a power the operator has obtained over the target (an actor can now do an action on an object), not a permission granted to this agent: scope, constraints and the intercept gate remain the agent's permission model. Evidence and confidence are mandatory; held capabilities without a proving finding/fact/traffic reference are stored as unverified and cannot satisfy a goal.",
 		obj(map[string]any{
 			"status":       map[string]any{"type": "string", "enum": []string{"held", "required", "closed"}, "description": "held (acquired), required (needed by open goal), or closed (proven unreachable)"},
 			"holder":       str("actor/principal holding or needing the capability (e.g. member_session, edge_peer)"),
@@ -132,13 +133,41 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 			if status != "held" {
 				verified = false
 			}
+			candidate := capabilityPayload{
+				Holder: strings.TrimSpace(a.Holder),
+				Verb:   strings.TrimSpace(a.Verb),
+				Object: strings.TrimSpace(a.Object),
+			}
+			if status == "held" && t.ts != nil {
+				if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
+					nodes = t.provenOnly(nodes)
+					if existing, ok := findDuplicateHeldCapability(nodes, candidate, validProving, verified); ok {
+						var mergeTraffic []string
+						if sameCapability(existing.cap, candidate) {
+							mergeTraffic = a.TrafficRefs
+						}
+						if _, err := t.mergeCapabilityProofs(&existing, validProving, mergeTraffic); err != nil {
+							return actool.Errorf(err.Error()), nil
+						}
+						return jsonResult(map[string]any{
+							"id":           existing.id,
+							"already_held": true,
+							"status":       "held",
+							"verified":     existing.cap.Verified,
+							"holder":       existing.cap.Holder,
+							"verb":         existing.cap.Verb,
+							"object":       existing.cap.Object,
+						})
+					}
+				}
+			}
 
 			p := map[string]any{
 				"subtype":      db.FactSubtypeCapability,
 				"status":       status,
-				"holder":       strings.TrimSpace(a.Holder),
-				"verb":         strings.TrimSpace(a.Verb),
-				"object":       strings.TrimSpace(a.Object),
+				"holder":       candidate.Holder,
+				"verb":         candidate.Verb,
+				"object":       candidate.Object,
 				"precondition": strings.TrimSpace(a.Precondition),
 				"evidence":     strings.TrimSpace(a.Evidence),
 				"confidence":   strings.TrimSpace(a.Confidence),
@@ -175,7 +204,7 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 func (t *ToolSet) checkIntentCapabilities(it intentItem) (warning string, err error) {
 	// Reject/flag assuming a closed capability.
 	if t.ts != nil && len(it.Consumes) > 0 {
-		nodes, _ := t.ts.ListByKind(db.KindFact, 500)
+		nodes, _ := t.ts.FactsBySubtype(db.FactSubtypeCapability)
 		closedByID := map[int64]capabilityPayload{}
 		for _, n := range nodes {
 			if p, ok := isCapabilityNode(n); ok && p.Status == "closed" {
@@ -211,11 +240,11 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 	if t.ts == nil {
 		return nil, nil, nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability)
 	if err != nil {
 		return nil, nil, nil
 	}
-	for _, n := range nodes {
+	for _, n := range t.provenOnly(nodes) {
 		p, ok := isCapabilityNode(n)
 		if !ok {
 			continue
@@ -241,4 +270,161 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 		}
 	}
 	return held, required, closed
+}
+
+// ledgerViewMax bounds how many entries of a ledger a prompt shows. The guards
+// and unlocked_chains read the whole ledger.
+const ledgerViewMax = 50
+
+// newestLedger returns the entries of a newest-first ledger list that a prompt
+// shows, and the size of the ledger when that is not all of them (0 otherwise).
+func newestLedger(list []map[string]any) ([]map[string]any, int) {
+	if len(list) <= ledgerViewMax {
+		return list, 0
+	}
+	return list[:ledgerViewMax], len(list)
+}
+
+// putLedger adds a ledger list to an overview, with <key>_total when only the
+// newest entries are shown.
+func putLedger(out map[string]any, key string, list []map[string]any) {
+	if len(list) == 0 {
+		return
+	}
+	shown, total := newestLedger(list)
+	out[key] = shown
+	if total > 0 {
+		out[key+"_total"] = total
+	}
+}
+
+// withOlderCapabilities adds to a newest-first window of facts the capabilities
+// that are older than it: a required or held capability stands however many facts
+// followed it.
+func (t *ToolSet) withOlderCapabilities(window []*db.Node) []*db.Node {
+	caps, err := t.ts.FactsBySubtype(db.FactSubtypeCapability)
+	if err != nil {
+		return t.provenOnly(window)
+	}
+	if len(window) == 0 {
+		return t.provenOnly(caps)
+	}
+	oldest := window[len(window)-1].ID
+	i := slices.IndexFunc(caps, func(n *db.Node) bool { return n.ID < oldest })
+	if i < 0 {
+		return t.provenOnly(window)
+	}
+	return t.provenOnly(slices.Concat(window, caps[i:]))
+}
+
+// mergeCapabilityProofs retains additional proving IDs and traffic references
+// on an existing held capability before deduplicating, so rejecting one proof
+// does not hide a capability that still has another valid proof.
+func (t *ToolSet) mergeCapabilityProofs(ref *capRef, provingIDs []int64, trafficRefs []string) (bool, error) {
+	if t.ts == nil || ref == nil || ref.id <= 0 {
+		return false, nil
+	}
+	hasNewProving := slices.ContainsFunc(provingIDs, func(id int64) bool {
+		return id > 0 && id != ref.id && !slices.Contains(ref.cap.ProvingIDs, id)
+	})
+	hasNewTraffic := slices.ContainsFunc(trafficRefs, func(tr string) bool {
+		tr = strings.TrimSpace(tr)
+		return tr != "" && !slices.Contains(ref.cap.TrafficRefs, tr)
+	})
+	if !hasNewProving && !hasNewTraffic {
+		return false, nil
+	}
+	n, err := t.ts.GetNode(ref.id)
+	if err != nil {
+		return false, err
+	}
+	if n == nil {
+		return false, fmt.Errorf("capability #%d not found", ref.id)
+	}
+	cur, ok := isCapabilityNode(n)
+	if !ok {
+		return false, fmt.Errorf("node #%d is not a capability", ref.id)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(n.Payload, &raw); err != nil {
+		return false, err
+	}
+	var addedProving []int64
+	for _, id := range provingIDs {
+		if id > 0 && id != ref.id && !slices.Contains(cur.ProvingIDs, id) {
+			cur.ProvingIDs = append(cur.ProvingIDs, id)
+			addedProving = append(addedProving, id)
+		}
+	}
+	addedTraffic := false
+	for _, tr := range trafficRefs {
+		tr = strings.TrimSpace(tr)
+		if tr != "" && !slices.Contains(cur.TrafficRefs, tr) {
+			cur.TrafficRefs = append(cur.TrafficRefs, tr)
+			addedTraffic = true
+		}
+	}
+	if len(addedProving) == 0 && !addedTraffic {
+		ref.cap.ProvingIDs = cur.ProvingIDs
+		ref.cap.TrafficRefs = cur.TrafficRefs
+		return false, nil
+	}
+	if len(cur.ProvingIDs) > 0 {
+		raw["proving_ids"] = cur.ProvingIDs
+	}
+	if len(cur.TrafficRefs) > 0 {
+		raw["traffic_refs"] = cur.TrafficRefs
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return false, err
+	}
+	if err := t.ts.UpdateNodePayload(ref.id, b); err != nil {
+		return false, err
+	}
+	for _, provID := range addedProving {
+		_ = t.ts.Link(provID, db.RelDerivedFrom, ref.id)
+	}
+	ref.cap.ProvingIDs = cur.ProvingIDs
+	ref.cap.TrafficRefs = cur.TrafficRefs
+	return true, nil
+}
+
+// findDuplicateHeldCapability returns an existing active held capability that
+// already represents candidate, so planner record_capability(status="held")
+// calls do not duplicate grants recorded by workers. An existing unverified
+// capability never suppresses a newly verified record.
+func findDuplicateHeldCapability(nodes []*db.Node, candidate capabilityPayload, provingIDs []int64, verified bool) (capRef, bool) {
+	normVerb := func(v string) string {
+		if k := capabilityKind(v); k != "" {
+			return k
+		}
+		return strings.ToLower(strings.TrimSpace(v))
+	}
+	wantVerb := normVerb(candidate.Verb)
+	compatibleHolder := func(a, b string) bool {
+		a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+		return strings.EqualFold(a, b) || strings.EqualFold(a, "attacker") || strings.EqualFold(b, "attacker")
+	}
+	for _, n := range nodes {
+		if n == nil || isInactiveChainNode(n) {
+			continue
+		}
+		existing, ok := isCapabilityNode(n)
+		if !ok || existing.Status != "held" {
+			continue
+		}
+		if verified && !existing.Verified {
+			continue
+		}
+		if sameCapability(existing, candidate) {
+			return capRef{id: n.ID, cap: existing}, true
+		}
+		if len(provingIDs) > 0 && wantVerb != "" && normVerb(existing.Verb) == wantVerb && compatibleHolder(existing.Holder, candidate.Holder) {
+			if slices.Contains(provingIDs, n.ID) || (len(existing.ProvingIDs) > 0 && sharesAny(existing.ProvingIDs, provingIDs)) {
+				return capRef{id: n.ID, cap: existing}, true
+			}
+		}
+	}
+	return capRef{}, false
 }

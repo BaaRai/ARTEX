@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -72,6 +73,7 @@ func onlyExchangeID(t *testing.T, tr *Traffic) string {
 // exchange produces no per-request directory at all, and its bodies are served
 // back out of SQLite.
 func TestRecordKeepsBodiesInIndex(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 
 	tr.record(newFlow("api.example.com", "POST", "/v1/login",
@@ -113,6 +115,7 @@ func TestRecordKeepsBodiesInIndex(t *testing.T) {
 // previous URL-only search: arbitrary substrings and CJK, across request and
 // response bodies.
 func TestFullTextSearchMatchesBodies(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if !tr.fts {
 		t.Skip("driver does not have FTS5 enabled")
@@ -155,6 +158,7 @@ func TestFullTextSearchMatchesBodies(t *testing.T) {
 // memory: the body lives in the blob store, only a preview is inline, and the
 // part past the preview is still findable.
 func TestLargeBodySpillsButStaysSearchable(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	if !tr.fts {
 		t.Skip("driver does not have FTS5 enabled")
@@ -240,6 +244,7 @@ func TestLargeBodySpillsButStaysSearchable(t *testing.T) {
 // TestBinaryBodyStaysOutOfIndex keeps the index spend on things worth searching:
 // binary payloads contribute nothing but a type tag.
 func TestBinaryBodyStaysOutOfIndex(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if !tr.fts {
 		t.Skip("driver does not have FTS5 enabled")
@@ -269,6 +274,7 @@ func TestBinaryBodyStaysOutOfIndex(t *testing.T) {
 // TestGetFallsBackToLegacyTree keeps pre-migration captures readable: their rows
 // carry a path and their bodies are still .http files on disk.
 func TestGetFallsBackToLegacyTree(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	const host = "old.example.com"
 	const id = "1-0001"
@@ -304,6 +310,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1, host, "GET", "/", "http://"+host+"/", 200
 // reference lookup now comes from blob_refs, and emptied buckets are removed
 // instead of accumulating forever.
 func TestGCCollectsBlobsAndEmptyBuckets(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	const host = "dump.example.com"
 	big := []byte(strings.Repeat("A", maxInlineBody+1024))
@@ -354,6 +361,7 @@ func TestGCCollectsBlobsAndEmptyBuckets(t *testing.T) {
 // TestPageSearchesBodies checks the UI-facing search box picks up the full-text
 // index too, not just metadata columns.
 func TestPageSearchesBodies(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if !tr.fts {
 		t.Skip("driver does not have FTS5 enabled")
@@ -378,6 +386,7 @@ func TestPageSearchesBodies(t *testing.T) {
 // filtering, response-size bounds, path (url_template) filtering, and
 // server-side sorting by resp_len.
 func TestPageFiltersAndSort(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	status := func(code int) flowOpt { return func(f *mproxy.Flow) { f.Response.StatusCode = code } }
 	// Three exchanges with distinct status codes and response sizes.
@@ -415,7 +424,63 @@ func TestPageFiltersAndSort(t *testing.T) {
 	}
 }
 
+func TestPageAndHARTimeRange(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	for _, ts := range []int64{0, 100, 101, 102, 103} {
+		id := fmt.Sprint(ts)
+		if err := tr.insertExchange(id, ts, "api.example.com", "GET", "/capture", "https://api.example.com/capture", 200, "text/plain", 0, 2,
+			"GET /capture HTTP/1.1\n", storedBody{}, "HTTP/1.1 200 OK\n", storedBody{inline: []byte("ok")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		since, until *int64
+		status       string
+		want         []int64
+	}{
+		{name: "unbounded", want: []int64{0, 100, 101, 102, 103}},
+		{name: "since inclusive", since: new(int64(102)), want: []int64{102, 103}},
+		{name: "until inclusive", until: new(int64(100)), want: []int64{0, 100}},
+		{name: "bounded", since: new(int64(101)), until: new(int64(102)), want: []int64{101, 102}},
+		{name: "epoch", until: new(int64(0)), want: []int64{0}},
+		{name: "same second", since: new(int64(101)), until: new(int64(101)), want: []int64{101}},
+		{name: "empty window", since: new(int64(104))},
+		{name: "inverted", since: new(int64(102)), until: new(int64(101))},
+		{name: "combined filter", since: new(int64(100)), status: "404"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := PageQuery{Since: tc.since, Until: tc.until, Status: tc.status, RespMin: -1, RespMax: -1, Order: "asc"}
+			// One row per page checks that totals and pagination share the bounds.
+			for page := 0; page <= len(tc.want); page++ {
+				rows, total, err := tr.Page(q, page, 1)
+				if err != nil || total != len(tc.want) {
+					t.Fatalf("page %d: total=%d err=%v, want %d", page, total, err, len(tc.want))
+				}
+				if page == len(tc.want) {
+					if len(rows) != 0 {
+						t.Fatalf("page past end: %+v", rows)
+					}
+				} else if len(rows) != 1 || rows[0].TS != tc.want[page] {
+					t.Fatalf("page %d: %+v, want ts %d", page, rows, tc.want[page])
+				}
+			}
+			doc, meta, err := tr.ExportHAR(q, HARExportOptions{})
+			if err != nil || meta.TotalMatched != len(tc.want) || len(doc.Log.Entries) != len(tc.want) {
+				t.Fatalf("export: meta=%+v err=%v, want %d entries", meta, err, len(tc.want))
+			}
+			for i, entry := range doc.Log.Entries {
+				if entry.StartedDateTime != time.Unix(tc.want[i], 0).UTC().Format(time.RFC3339) {
+					t.Fatalf("export entry %d: %s, want ts %d", i, entry.StartedDateTime, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestQueryHostPortAndURLForms(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("api.example.com:8082", "GET", "/admin", nil, []byte("8082")))
 	tr.record(newFlow("api.example.com:8088", "GET", "/admin", nil, []byte("8088")))
@@ -447,6 +512,7 @@ func TestQueryHostPortAndURLForms(t *testing.T) {
 // leave :80 and :443 out of the Host header, so the recorded URL carries no
 // port, and a search naming that port must still find them.
 func TestQueryHostDefaultPort(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tls := newFlow("x", "GET", "/", nil, []byte("tls"))
 	tls.Request.URL, _ = url.Parse("https://shop.example.com/login")
@@ -458,7 +524,7 @@ func TestQueryHostDefaultPort(t *testing.T) {
 	tr.record(v6)
 	ws := newFlow("x", "GET", "/", nil, nil)
 	ws.Request.URL, _ = url.Parse("https://chat.example.com/socket")
-	if _, err := tr.recordStreamStart(flowRequestView(ws.Request), responseView{}, "websocket", nil); err != nil {
+	if _, err := tr.recordStreamStart(flowRequestView(ws.Request), responseView{}, "websocket", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -491,6 +557,7 @@ func TestQueryHostDefaultPort(t *testing.T) {
 // A URL quoted in the query string must not satisfy a port search, and the
 // recorded host keeps the client's case while the search is lowercased.
 func TestQueryHostAnchoredAndCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	redir := newFlow("x", "GET", "/", nil, []byte("redir"))
 	redir.Request.URL, _ = url.Parse("http://go.example.com/r?next=http://go.example.com:8443/x")
@@ -523,6 +590,7 @@ func TestQueryHostAnchoredAndCaseInsensitive(t *testing.T) {
 }
 
 func TestNormalizeSearchHost(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw, host, port string
 	}{
@@ -543,6 +611,7 @@ func TestNormalizeSearchHost(t *testing.T) {
 
 // TestTruncateUTF8 guards the preview cut: never split a multi-byte rune.
 func TestTruncateUTF8(t *testing.T) {
+	t.Parallel()
 	s := "internal test account"
 	for n := 0; n <= len(s); n++ {
 		got := truncateUTF8([]byte(s), n)
@@ -561,6 +630,7 @@ func TestTruncateUTF8(t *testing.T) {
 // TestIsBinaryBody documents the classification: declared binary types, and the
 // NUL backstop for anything mislabeled.
 func TestIsBinaryBody(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		ct   string
 		body string
@@ -585,6 +655,7 @@ func TestIsBinaryBody(t *testing.T) {
 // TestRecordConcurrent exercises the write path under contention: ids stay
 // unique and every exchange lands in all three tables.
 func TestRecordConcurrent(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const n = 50
 	var wg sync.WaitGroup
@@ -608,6 +679,7 @@ func TestRecordConcurrent(t *testing.T) {
 }
 
 func TestTrafficPageRewrittenFlagAndFilter(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	insertEx := func(id string, ts int64, host string, status int) {
 		t.Helper()
@@ -701,6 +773,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, ts, host, "GET", "/p/"+id, "https://"+host+"
 // keeps only those hosts (the substring Host filter stays independent), and
 // MatchNone forces an empty result for a company that owns no host.
 func TestPageHostsAllowlist(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("api.example.com", "GET", "/a", nil, []byte("a")))
 	tr.record(newFlow("api.other.example", "GET", "/b", nil, []byte("b")))

@@ -17,6 +17,7 @@ func builtinAsk(enabled bool) db.InterceptRule {
 }
 
 func TestPersistenceToolsAreSixNamedTools(t *testing.T) {
+	t.Parallel()
 	if len(PersistenceTools) != 6 {
 		t.Fatalf("got %d persistence tools, want 6", len(PersistenceTools))
 	}
@@ -31,6 +32,7 @@ func TestPersistenceToolsAreSixNamedTools(t *testing.T) {
 }
 
 func TestBuiltinAskAnswersPersistenceCall(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{builtinAsk(true)})
 	dec, ok := ic.MatchPersistence("create_custom_tool", []byte(`{"key":"x"}`))
@@ -43,6 +45,7 @@ func TestBuiltinAskAnswersPersistenceCall(t *testing.T) {
 }
 
 func TestPersistenceIgnoresOtherTools(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{builtinAsk(true)})
 	if _, ok := ic.MatchPersistence("Bash", []byte(`{"command":"create_custom_tool"}`)); ok {
@@ -52,6 +55,7 @@ func TestPersistenceIgnoresOtherTools(t *testing.T) {
 
 // An operator-disabled built-in rule is not loaded, so nothing answers the call.
 func TestDisabledBuiltinAskDoesNotApply(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{builtinAsk(false)})
 	if _, ok := ic.MatchPersistence("create_custom_tool", nil); ok {
@@ -61,6 +65,7 @@ func TestDisabledBuiltinAskDoesNotApply(t *testing.T) {
 
 // An allow rule at a higher priority cannot skip the built-in approval.
 func TestUserAllowCannotBypassApproval(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{ID: 2, Name: "user allow all", Enabled: true, Priority: 500,
@@ -75,6 +80,7 @@ func TestUserAllowCannotBypassApproval(t *testing.T) {
 
 // A user deny that matches a persistence call wins over the built-in approval.
 func TestUserDenyWinsOverApproval(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{ID: 3, Name: "user deny custom tools", Enabled: true, Priority: 10,
@@ -84,5 +90,25 @@ func TestUserDenyWinsOverApproval(t *testing.T) {
 	dec, ok := ic.MatchPersistence("create_custom_tool", nil)
 	if !ok || dec.Action != "deny" {
 		t.Fatalf("got %+v ok=%v, want deny", dec, ok)
+	}
+}
+
+func TestFindingStatusApprovalIsHumanOnlyAndIndependentOfEnabledTools(t *testing.T) {
+	t.Parallel()
+	ic := New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{{
+		ID: 4, Name: "[built-in] Finding triage status change", Enabled: true, Priority: 95,
+		MatchTarget: "tool_name", MatchType: "regex", Pattern: `^set_finding_status$`,
+		Action: "ask", Message: "approve finding status",
+	}})
+	if enabledToolsFromSetting(`["Bash"]`, true)[FindingStatusTool] {
+		t.Fatal("saved enabled-tools fixture unexpectedly includes set_finding_status")
+	}
+	dec, ok := ic.MatchFindingStatusApproval(FindingStatusTool, []byte(`{"finding_ids":[7],"status":"confirmed"}`))
+	if !ok || dec.Action != "ask" || !dec.HumanOnly {
+		t.Fatalf("decision = %+v, ok=%v; want a human-only ask", dec, ok)
+	}
+	if _, ok := ic.MatchFindingStatusApproval("Bash", nil); ok {
+		t.Fatal("finding-status approval matched another tool")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"time"
@@ -99,6 +100,12 @@ func (c dingTalkChannel) Send(ctx context.Context, cfg map[string]any, m Message
 		return 0, fmt.Errorf("failed to parse DingTalk response: %w (%s)", err, snippet(raw))
 	}
 	if res.ErrCode != 0 {
+		// 410100 and 130101 are rate limiting and -1 is "system busy": the same
+		// message can go through later, so these stay retryable.
+		switch res.ErrCode {
+		case 410100, 130101, -1:
+			return 0, fmt.Errorf("DingTalk temporary error %d: %s", res.ErrCode, res.ErrMsg)
+		}
 		// 301000 is signature verification failure, 310000 is keyword mismatch —
 		// both are configuration errors that retries cannot fix.
 		return 0, Permanent(fmt.Errorf("DingTalk returned error %d: %s", res.ErrCode, res.ErrMsg))
@@ -166,8 +173,16 @@ func validateHTTPURL(raw string) error {
 	if u.Host == "" {
 		return errors.New("missing host name")
 	}
-	if ip := net.ParseIP(u.Hostname()); ip != nil && isBlockedDialIP(ip) && !allowLocalTargets() {
-		return fmt.Errorf("refusing to deliver to loopback/link-local address %s (if you really need to deliver to a local service, set %s=1)", ip, AllowLocalTargetsEnv)
+	if _, err := netip.ParseAddr(u.Hostname()); err == nil {
+		port := u.Port()
+		if port == "" {
+			port = "443"
+			if u.Scheme == "http" {
+				port = "80"
+			}
+		}
+		endpoint := net.JoinHostPort(u.Hostname(), port)
+		return checkDeliveryDial(endpoint, endpoint)
 	}
 	return nil
 }

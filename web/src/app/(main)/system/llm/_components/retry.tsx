@@ -11,15 +11,22 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, SaveIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
+
+import { humanMs } from "../_state/retry-interval";
 
 export const ZERO_RULE: LLMRetryRule = { attempts: 0, interval_ms: 0 };
 export const ZERO_OVERRIDE: LLMRetryOverride = {
@@ -136,14 +143,6 @@ export const RETRY_LAYERS = {
 } satisfies Record<string, LayerMeta>;
 
 type LayerKey = keyof typeof RETRY_LAYERS;
-
-/** Milliseconds in human terms, only echoed next to the input so nobody counts zeros. */
-function humanMs(ms: number) {
-  if (!Number.isFinite(ms) || ms <= 0) return "";
-  if (ms < 1000) return t("{n}ms", { n: ms });
-  if (ms < 60_000) return t("{n}s", { n: Number((ms / 1000).toFixed(2)) });
-  return t("{n}min", { n: Number((ms / 60_000).toFixed(2)) });
-}
 
 /** Controlled numeric input: empty string ↔ 0; intermediate states ("-", "1e") stay local and never bother the parent. */
 function NumField({
@@ -290,41 +289,37 @@ export function ProfileRetryFields({
 /** The "Retry & backoff" tab: global defaults for the five layers. */
 export function RetryPolicyPanel() {
   const [policy, setPolicy] = React.useState<LLMRetryPolicy>(ZERO_POLICY);
-  const [loading, setLoading] = React.useState(true);
-  const [saving, setSaving] = React.useState(false);
-
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const p = await api.llmRetryPolicy();
-      setPolicy({ ...ZERO_POLICY, ...p });
-    } catch (e) {
-      toast.error(t("Failed to load retry policy: {error}", { error: (e as Error).message }));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
+  const queryClient = useQueryClient();
+  const policyQuery = useQuery({ queryKey: queryKeys.llmRetryPolicy(), queryFn: api.llmRetryPolicy });
+  const policyFresh = useFreshRead(queryKeys.llmRetryPolicy());
+  const loading = !policyFresh && !policyQuery.isError;
   React.useEffect(() => {
-    void load();
-  }, [load]);
+    const p = policyQuery.data;
+    if (!p || !policyQuery.dataUpdatedAt) return;
+    setPolicy({ ...ZERO_POLICY, ...p });
+  }, [policyQuery.data, policyQuery.dataUpdatedAt]);
 
-  async function save() {
-    if (saving) return;
-    setSaving(true);
-    try {
-      // The backend clamps out-of-range values back into the interval and returns them; refresh straight from the reply so what you see is what is stored.
-      const saved = await api.saveLLMRetryPolicy(policy);
-      setPolicy({ ...ZERO_POLICY, ...saved });
+  // The backend clamps out-of-range values back into the interval and returns them; refresh straight from the reply so what you see is what is stored.
+  const saveMutation = useMutation({
+    mutationFn: api.saveLLMRetryPolicy,
+    onSuccess: (saved) => {
+      void writeQueryData(queryClient, queryKeys.llmRetryPolicy(), saved);
       toast.success(t("Saved; takes effect immediately (calls already in flight still use the old parameters)"));
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      setSaving(false);
-    }
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const saving = saveMutation.isPending;
+
+  function save() {
+    if (saving || !policyFresh) return;
+    saveMutation.mutate(policy);
   }
 
   const set = (k: LayerKey) => (r: LLMRetryRule) => setPolicy((p) => ({ ...p, [k]: r }));
+
+  if (policyQuery.isError && !policyQuery.data) {
+    return <ReadErrorNotice error={policyQuery.error} onRetry={() => void policyQuery.refetch()} />;
+  }
 
   if (loading) {
     return (
@@ -360,7 +355,7 @@ export function RetryPolicyPanel() {
       </div>
 
       <div className="flex gap-2">
-        <Button onClick={save} disabled={saving}>
+        <Button onClick={save} disabled={saving || !policyFresh}>
           {saving ? <Loader2Icon className="animate-spin" /> : <SaveIcon />}
           {t("Save")}
         </Button>

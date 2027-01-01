@@ -3,6 +3,7 @@ package traffic
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -27,33 +28,48 @@ func startProxy(t *testing.T, extra ...mproxy.Addon) (*Traffic, *sink, string) {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 	tr, err := Open(t.TempDir(), addr)
 	if err != nil {
+		_ = ln.Close()
 		t.Fatal(err)
 	}
 	s := tr.proxy.Addons[0].(*sink)
 	for _, a := range extra {
 		tr.proxy.AddAddon(a)
 	}
-	go func() { _ = tr.Start() }()
+	stopped := make(chan error, 1)
+	go func() { stopped <- tr.proxy.Serve(ln) }()
 	t.Cleanup(func() {
-		_ = tr.proxy.Close()
-		_ = tr.Close()
+		if err := tr.Close(); err != nil {
+			t.Errorf("close recording proxy: %v", err)
+		}
+		select {
+		case err := <-stopped:
+			if !errors.Is(err, http.ErrServerClosed) {
+				t.Errorf("recording proxy exited unexpectedly: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("recording proxy on %s still running after Close", addr)
+		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.Dial("tcp", addr)
-		if err == nil {
-			c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("proxy did not listen on %s: %v", addr, err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	return tr, s, "http://" + addr
+}
+
+// Replay fixtures in other packages only have access to Traffic.Close.
+// Wait for Start to return before checking that the port can be reused.
+func TestTrafficCloseReleasesRecordingPort(t *testing.T) {
+	var addr string
+	if !t.Run("fixture", func(t *testing.T) {
+		tr, _, _ := startProxy(t)
+		addr = tr.addr
+	}) {
+		return
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("rebind recording port after Traffic.Close: %v", err)
+	}
+	_ = ln.Close()
 }
 
 // proxyClient is a curl-like client: it sends the proxy URL's userinfo as
@@ -125,6 +141,8 @@ func TestBashPacingThroughProxy(t *testing.T) {
 	t.Cleanup(func() { egress.SetProfile(prev) })
 	// 2 req/s, burst 1, no jitter: from the second request on, each waits 500 ms.
 	egress.SetProfile(egress.Profile{Name: "test", RPS: 2, Burst: 1, MaxPerHost: 1, MaxGlobal: 8})
+	// The counters checked below must not be reset by the minute report.
+	t.Cleanup(egress.HoldReport())
 
 	var mu sync.Mutex
 	leaked := map[string]string{}
@@ -147,8 +165,8 @@ func TestBashPacingThroughProxy(t *testing.T) {
 
 	p := &probe{}
 	tr, s, proxyURL := startProxy(t, p)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
-	plain := proxyClient(t, tr, proxyURL)
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
+	plain := proxyClient(t, tr, tr.PanelProxyURL())
 
 	start := time.Now()
 	for range 3 {
@@ -219,7 +237,7 @@ func TestBashPacingOff(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
 	tr, _, proxyURL := startProxy(t)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
 	for range 3 {
 		get(t, bash, srv.URL+"/")
 	}

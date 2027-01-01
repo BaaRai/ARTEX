@@ -8,25 +8,6 @@ import (
 )
 
 func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
-	swapParentToSymlink := func(t *testing.T, workDir, subName, target string) func() {
-		t.Helper()
-		swapped := false
-		return func() {
-			if swapped {
-				return
-			}
-			swapped = true
-			subPath := filepath.Join(workDir, subName)
-			if err := os.RemoveAll(subPath); err != nil {
-				t.Errorf("remove %s: %v", subPath, err)
-				return
-			}
-			if err := os.Symlink(target, subPath); err != nil {
-				t.Errorf("symlink %s -> %s: %v", subPath, target, err)
-			}
-		}
-	}
-
 	t.Run("wsWrite_parent_swapped_outside_root", func(t *testing.T) {
 		base := t.TempDir()
 		workDir := filepath.Join(base, "work")
@@ -39,7 +20,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", outsideDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doJSONReq(t, http.MethodPost, "/api/workspace/write",
@@ -64,7 +45,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", outsideDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doJSONReq(t, http.MethodPost, "/api/workspace/mkdir",
@@ -89,7 +70,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", outsideDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doUploadReq(t, s, "sub", "escaped-upload.txt", "PWNED_UPLOAD")
@@ -113,7 +94,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", caDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), caDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doJSONReq(t, http.MethodPost, "/api/workspace/write",
@@ -138,7 +119,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", caDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), caDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doUploadReq(t, s, "sub", "ca-upload.pem", "EVIL_KEY")
@@ -175,6 +156,70 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 		if got, err := os.ReadFile(filepath.Join(workDir, "a", "b", "up.txt")); err != nil || string(got) != "UPLOADED" {
 			t.Fatalf("wsUpload file = %q (err=%v), want UPLOADED", got, err)
+		}
+	})
+
+	t.Run("wsWrite_post_pin_parent_swap_cannot_touch_denied_subtree", func(t *testing.T) {
+		workDir := t.TempDir()
+		caFile := filepath.Join(workDir, "traffic", "_ca", "mitmproxy-ca.pem")
+		subDir := filepath.Join(workDir, "sub")
+		mustWriteFile(t, caFile, "REAL_CA_KEY")
+		mustWriteFile(t, filepath.Join(subDir, "mitmproxy-ca.pem"), "TASK_FILE")
+
+		s := newTestWorkspaceServer(workDir)
+		wsBeforeWriteOpenHook = swapPinnedDirToSymlink(t, subDir, filepath.Join("traffic", "_ca"))
+		t.Cleanup(func() { wsBeforeWriteOpenHook = nil })
+
+		_ = doJSONReq(t, http.MethodPost, "/api/workspace/write",
+			map[string]string{"path": "sub/mitmproxy-ca.pem", "content": "EVIL_OVERWRITE"}, s.wsWrite)
+
+		got, err := os.ReadFile(caFile)
+		if err != nil || string(got) != "REAL_CA_KEY" {
+			t.Fatalf("wsWrite modified denied traffic/_ca file across post-pin parent swap: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("wsWrite_new_file_post_pin_parent_swap_cannot_create_in_denied_subtree", func(t *testing.T) {
+		workDir := t.TempDir()
+		caDir := filepath.Join(workDir, "traffic", "_ca")
+		subDir := filepath.Join(workDir, "sub")
+		if err := os.MkdirAll(caDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		s := newTestWorkspaceServer(workDir)
+		wsBeforeWriteOpenHook = swapPinnedDirToSymlink(t, subDir, filepath.Join("traffic", "_ca"))
+		t.Cleanup(func() { wsBeforeWriteOpenHook = nil })
+
+		_ = doJSONReq(t, http.MethodPost, "/api/workspace/write",
+			map[string]string{"path": "sub/planted.pem", "content": "EVIL_NEW"}, s.wsWrite)
+
+		if _, err := os.Lstat(filepath.Join(caDir, "planted.pem")); !os.IsNotExist(err) {
+			t.Fatalf("wsWrite created file in denied traffic/_ca across post-pin parent swap: err=%v", err)
+		}
+	})
+
+	t.Run("wsUpload_post_pin_parent_swap_cannot_touch_denied_subtree", func(t *testing.T) {
+		workDir := t.TempDir()
+		caFile := filepath.Join(workDir, "traffic", "_ca", "mitmproxy-ca.pem")
+		subDir := filepath.Join(workDir, "sub")
+		mustWriteFile(t, caFile, "REAL_CA_KEY")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		s := newTestWorkspaceServer(workDir)
+		wsBeforeWriteOpenHook = swapPinnedDirToSymlink(t, subDir, filepath.Join("traffic", "_ca"))
+		t.Cleanup(func() { wsBeforeWriteOpenHook = nil })
+
+		_ = doUploadReq(t, s, "sub", "mitmproxy-ca.pem", "EVIL_UPLOAD")
+
+		got, err := os.ReadFile(caFile)
+		if err != nil || string(got) != "REAL_CA_KEY" {
+			t.Fatalf("wsUpload modified denied traffic/_ca file across post-pin parent swap: got=%q err=%v", got, err)
 		}
 	})
 }

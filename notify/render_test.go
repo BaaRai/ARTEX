@@ -7,6 +7,7 @@ import (
 )
 
 func TestTruncateBytesKeepsValidUTF8(t *testing.T) {
+	t.Parallel()
 	// This is the most critical invariant of the package. WeCom limits by
 	// **bytes**, and a multi-byte character takes several bytes; any
 	// implementation that cuts raw bytes will split a character in half,
@@ -37,6 +38,7 @@ func TestTruncateBytesKeepsValidUTF8(t *testing.T) {
 }
 
 func TestTruncateBytesZeroMeansUnlimited(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", 10000)
 	if got := TruncateBytes(long, 0); got != long {
 		t.Fatal("max=0 should mean unlimited")
@@ -47,6 +49,7 @@ func TestTruncateBytesZeroMeansUnlimited(t *testing.T) {
 }
 
 func TestTruncateBytesEllipsisBudget(t *testing.T) {
+	t.Parallel()
 	// When max is smaller than the ellipsis itself, appending the ellipsis must
 	// not push the result over the limit.
 	got := TruncateBytes("abcdefgh", 1)
@@ -60,6 +63,7 @@ func TestTruncateBytesEllipsisBudget(t *testing.T) {
 }
 
 func TestTruncateRunesCountsCharactersNotBytes(t *testing.T) {
+	t.Parallel()
 	// The difference in convention from TruncateBytes must be preserved: Telegram
 	// limits by characters, and the byte convention would cut a multi-byte
 	// message down to a fraction.
@@ -75,6 +79,7 @@ func TestTruncateRunesCountsCharactersNotBytes(t *testing.T) {
 }
 
 func TestOneLineCollapsesWhitespace(t *testing.T) {
+	t.Parallel()
 	got := OneLine("first line\n\nsecond line\twith tab   spaces", 0)
 	if strings.ContainsAny(got, "\n\t") {
 		t.Fatalf("should collapse all whitespace, got %q", got)
@@ -90,6 +95,7 @@ func TestOneLineCollapsesWhitespace(t *testing.T) {
 }
 
 func TestTruncateHTMLNeverCutsTagInHalf(t *testing.T) {
+	t.Parallel()
 	// Truncating HTML directly can cut out a fragment like `<a href="htt`, and
 	// the platform will reject the whole message.
 	s := `<b>Title</b>bodybodybody<a href="https://example.com/very/long/path">View details</a>`
@@ -107,6 +113,7 @@ func TestTruncateHTMLNeverCutsTagInHalf(t *testing.T) {
 }
 
 func TestAssetLineOmitsExcess(t *testing.T) {
+	t.Parallel()
 	if got := assetLine(nil, 3); got != "" {
 		t.Fatalf("no assets should return an empty string, got %q", got)
 	}
@@ -124,6 +131,7 @@ func TestAssetLineOmitsExcess(t *testing.T) {
 }
 
 func TestSeverityAndStatusLabels(t *testing.T) {
+	t.Parallel()
 	if AtLeast("", "low") {
 		t.Fatal("an empty severity has ordinal 0 and should be stopped by any threshold")
 	}
@@ -146,6 +154,7 @@ func TestSeverityAndStatusLabels(t *testing.T) {
 // reject the **whole** message — and oversized digest messages are common enough
 // that the cost is too high.
 func TestTruncateHTMLNeverCutsEntity(t *testing.T) {
+	t.Parallel()
 	s := "aaaa&amp;bbbb&lt;cccc&quot;dddd"
 	for max := 1; max <= utf8.RuneCountInString(s)+2; max++ {
 		got := TruncateHTML(s, max)
@@ -156,5 +165,43 @@ func TestTruncateHTMLNeverCutsEntity(t *testing.T) {
 		if strings.Contains(got, "&amp\x00") {
 			t.Fatalf("max=%d: malformed entity appeared", max)
 		}
+	}
+}
+
+func TestTruncateHTMLKeepsEllipsisAfterBackingOff(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		s    string
+		max  int
+		want string
+	}{
+		{"aaaa&amp;bbbb", 8, "aaaa…"},
+		{"aaaa<b>bbbb</b>", 7, "aaaa…"},
+	}
+	for _, c := range cases {
+		if got := TruncateHTML(c.s, c.max); got != c.want {
+			t.Fatalf("TruncateHTML(%q, %d) = %q, want %q", c.s, c.max, got, c.want)
+		}
+	}
+}
+
+func TestTruncateHTMLMarksEveryCut(t *testing.T) {
+	t.Parallel()
+	s := `<b>Title</b> a &amp; b <a href="https://example.com/x">View</a>`
+	n := utf8.RuneCountInString(s)
+	for max := 1; max < n; max++ {
+		got := TruncateHTML(s, max)
+		if c := utf8.RuneCountInString(got); c > max {
+			t.Fatalf("max=%d: result of %d characters exceeds the limit: %q", max, c, got)
+		}
+		if max > 1 && !strings.HasSuffix(got, ellipsis) {
+			t.Fatalf("max=%d: truncated result has no ellipsis: %q", max, got)
+		}
+	}
+	if got := TruncateHTML(s, 1); got != "" {
+		t.Fatalf("max=1 has no room for the ellipsis or the tag, got %q", got)
+	}
+	if got := TruncateHTML(s, n); got != s {
+		t.Fatalf("a string within the limit must be returned as-is, got %q", got)
 	}
 }

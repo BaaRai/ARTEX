@@ -231,7 +231,7 @@ function AssetCard({
             {start}–{end} / {total}
           </span>
           {pageCount > 1 ? (
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ms-auto flex items-center gap-2">
               <Button
                 variant="outline"
                 size="icon-sm"
@@ -462,7 +462,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-medium text-sm">{t("Test assets")}</h2>
+          <h2 className="font-semibold text-base">{t("Test assets")}</h2>
           <p className="text-muted-foreground text-xs">
             {t("This task is linked to {count} assets in total", { count: totalAll })}
           </p>

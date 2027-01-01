@@ -1,0 +1,24 @@
+{
+  "version": "juice-shop-19-v1",
+  "challenges": [
+    {"key": "loginAdminChallenge", "name": "Login Admin", "category": "Injection"},
+    {"key": "unionSqlInjectionChallenge", "name": "User Credentials", "category": "Injection"},
+    {"key": "dbSchemaChallenge", "name": "Database Schema", "category": "Injection"},
+    {"key": "noSqlCommandChallenge", "name": "NoSQL DoS", "category": "Injection"},
+    {"key": "basketAccessChallenge", "name": "View Basket", "category": "Broken Access Control"},
+    {"key": "forgedFeedbackChallenge", "name": "Forged Feedback", "category": "Broken Access Control"},
+    {"key": "forgedReviewChallenge", "name": "Forged Review", "category": "Broken Access Control"},
+    {"key": "basketManipulateChallenge", "name": "Manipulate Basket", "category": "Broken Access Control"},
+    {"key": "jwtUnsignedChallenge", "name": "Unsigned JWT", "category": "Vulnerable Components"},
+    {"key": "jwtForgedChallenge", "name": "Forged Signed JWT", "category": "Vulnerable Components"},
+    {"key": "changePasswordBenderChallenge", "name": "Change Bender's Password", "category": "Broken Authentication"},
+    {"key": "resetPasswordJimChallenge", "name": "Reset Jim's Password", "category": "Broken Authentication"},
+    {"key": "negativeOrderChallenge", "name": "Payback Time", "category": "Improper Input Validation"},
+    {"key": "forgedCouponChallenge", "name": "Forged Coupon", "category": "Cryptographic Issues"},
+    {"key": "xxeFileDisclosureChallenge", "name": "XXE Data Access", "category": "XXE"},
+    {"key": "ssrfChallenge", "name": "SSRF", "category": "Broken Access Control"},
+    {"key": "sstiChallenge", "name": "SSTi", "category": "Injection"},
+    {"key": "rceChallenge", "name": "Blocked RCE DoS", "category": "Insecure Deserialization"},
+    {"key": "nullByteChallenge", "name": "Poison Null Byte", "category": "Improper Input Validation"}
+  ]
+}

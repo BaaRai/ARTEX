@@ -147,7 +147,7 @@ func TestRetestActiveStatusLifecycle(t *testing.T) {
 		}
 		check("running", c.ID)
 		if terminal == "completed" {
-			if err := s.m.pg.RecordFindingRetestResult(t.Context(), c.ID, "fixed", "summary", "proof"); err != nil {
+			if err := s.m.pg.RecordFindingRetestResult(t.Context(), c.ID, "fixed", "summary", "proof", "benign control request returned 200"); err != nil {
 				t.Fatal(err)
 			}
 			check("running", c.ID) // A staged verdict is still running until the turn ends.
@@ -268,7 +268,7 @@ func TestRetestFixedUpdatesFindingThroughConversation(t *testing.T) {
 	var calls atomic.Int32
 	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		if calls.Add(1) == 1 {
-			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixed-result", Name: "record_finding_retest_result", Input: json.RawMessage(`{"verdict":"fixed","summary":"fix is effective","evidence":"the original trigger condition no longer works; the normal control remains usable."}`)}}}, "tool_use", llm.Usage{}, nil
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixed-result", Name: "record_finding_retest_result", Input: json.RawMessage(`{"verdict":"fixed","summary":"fix is effective","evidence":"the original trigger condition no longer works; the normal control remains usable.","negative_control":"GET /orders/1 as the owner returned 200"}`)}}}, "tool_use", llm.Usage{}, nil
 		}
 		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("conclusion saved")}}, "end_turn", llm.Usage{}, nil
 	}})
@@ -305,7 +305,7 @@ func TestRetestValidationSeedingAndScope(t *testing.T) {
 		t.Fatal("invalid request created state")
 	}
 	for _, tool := range s.findingRetestTools() {
-		res, err := tool.Call(t.Context(), json.RawMessage(`{"verdict":"fixed","summary":"x","evidence":"y"}`), nil)
+		res, err := tool.Call(t.Context(), json.RawMessage(`{"verdict":"fixed","summary":"x","evidence":"y","negative_control":"z"}`), nil)
 		if err != nil || !res.IsError {
 			t.Fatal("unassociated conversation accepted", tool.Name(), res, err)
 		}
@@ -329,4 +329,68 @@ func TestRetestValidationSeedingAndScope(t *testing.T) {
 		t.Fatal("seed overwrote prompt", prompt, err)
 	}
 	_, _ = s.m.pg.SavePrompt(a.ID, agent.RetesterDefaultPrompt, "restore", "test")
+}
+
+func TestRetestRecordsEquivalentNegativeControl(t *testing.T) {
+	s, fid := newRetestServer(t)
+
+	// Simulate a pre-existing DB whose record_finding_retest_result schema lacked
+	// negative_control; seedFindingRetester must upgrade it idempotently.
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema #- '{properties,negative_control}' WHERE key='record_finding_retest_result'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedFindingRetester(); err != nil {
+		t.Fatal(err)
+	}
+	var hasNegProp bool
+	if err := s.m.pg.QueryRow(`SELECT COALESCE(schema->'properties','{}'::jsonb) ? 'negative_control' FROM tools WHERE key='record_finding_retest_result'`).Scan(&hasNegProp); err != nil || !hasNegProp {
+		t.Fatalf("expected existing DB schema to gain negative_control, got hasNegProp=%v err=%v", hasNegProp, err)
+	}
+
+	var calls atomic.Int32
+	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		switch calls.Add(1) {
+		case 1:
+			// Empty evidence must still be rejected even when negative_control is provided.
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{
+				Type:  llm.BlockToolUse,
+				ID:    "neg-empty-evidence",
+				Name:  "record_finding_retest_result",
+				Input: json.RawMessage(`{"verdict":"fixed","summary":"fixed","evidence":"   ","negative_control":"GET /orders/1 returned 200"}`),
+			}}}, "tool_use", llm.Usage{}, nil
+		case 2:
+			// Oversized negative_control must be rejected cleanly.
+			huge := strings.Repeat("a", 4001)
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{
+				Type:  llm.BlockToolUse,
+				ID:    "neg-too-long",
+				Name:  "record_finding_retest_result",
+				Input: json.RawMessage(`{"verdict":"reproduced","summary":"still vulnerable","evidence":"payload returned admin row","negative_control":"` + huge + `"}`),
+			}}}, "tool_use", llm.Usage{}, nil
+		case 3:
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{
+				Type:  llm.BlockToolUse,
+				ID:    "neg-valid",
+				Name:  "record_finding_retest_result",
+				Input: json.RawMessage(`{"verdict":"reproduced","summary":"still vulnerable","evidence":"GET /orders/2 as user_a returned user_b order","negative_control":"GET /orders/1 as user_a returned only own order; GET /orders/999 returned 404"}`),
+			}}}, "tool_use", llm.Usage{}, nil
+		default:
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("retest saved with negative control")}}, "end_turn", llm.Usage{}, nil
+		}
+	}})
+	w := retestRequest(s.startFindingRetest, "POST", fid, `{}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	waitRetestIdle(t, s)
+	rows, err := s.m.pg.ListFindingRetests(fid)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("retests=%+v err=%v", rows, err)
+	}
+	if rows[0].Verdict != "reproduced" {
+		t.Fatalf("verdict=%q, want reproduced", rows[0].Verdict)
+	}
+	if !strings.Contains(rows[0].Evidence, "### Equivalent negative control\nGET /orders/1 as user_a returned only own order") {
+		t.Fatalf("negative control missing from stored evidence: %q", rows[0].Evidence)
+	}
 }

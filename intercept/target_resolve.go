@@ -41,7 +41,40 @@ type systemResolver struct{}
 func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return lookupBothFamilies(ctx, net.DefaultResolver.LookupNetIP, host)
+}
+
+// lookupBothFamilies asks for the A and AAAA answers of host at once. Go
+// merges the two and can report "not found" when one failed (SERVFAIL) and the
+// other was empty, so a name is reported as not found only when each family,
+// asked on its own, says so too. The two are asked in parallel, within the
+// same deadline. Any other answer is returned, and a failure stays a failure
+// that may pass.
+func lookupBothFamilies(ctx context.Context, lookup func(context.Context, string, string) ([]netip.Addr, error), host string) ([]netip.Addr, error) {
+	ips, err := lookup(ctx, "ip", host)
+	if !isNotFound(err) {
+		return ips, err
+	}
+	var ip4, ip6 []netip.Addr
+	var err4, err6 error
+	var wg sync.WaitGroup
+	wg.Go(func() { ip4, err4 = lookup(ctx, "ip4", host) })
+	ip6, err6 = lookup(ctx, "ip6", host)
+	wg.Wait()
+	switch {
+	case err4 == nil || err6 == nil:
+		return append(ip4, ip6...), nil
+	case !isNotFound(err4):
+		return nil, err4
+	case !isNotFound(err6):
+		return nil, err6
+	}
+	return nil, err
+}
+
+func isNotFound(err error) bool {
+	var dns *net.DNSError
+	return errors.As(err, &dns) && dns.IsNotFound
 }
 
 const (
@@ -51,6 +84,12 @@ const (
 	// and resolver load when several calls name one host, and adds at most this
 	// much to the time a changed address goes unnoticed.
 	resolveCacheTTL = 10 * time.Second
+	// resolveCacheMax is the most names the cache keeps. One gate serves every
+	// task of the process, so without a bound the names of every task it ever
+	// ran stay in its map for the life of the process, and a scan of many names
+	// is a scan that never ends. An answer dropped before its TTL costs one
+	// lookup.
+	resolveCacheMax = 2048
 )
 
 // resolution is one positive answer: canonical addresses, sorted, never empty.
@@ -137,11 +176,44 @@ func (c *resolveCache) fly(r Resolver, host string, f *resolveFlight) {
 	c.mu.Lock()
 	delete(c.flights, host)
 	if f.err == nil {
+		if _, ok := c.entries[host]; !ok {
+			// Only a new name needs room. A refreshed answer replaces the one
+			// the cache already holds, so it must not cost another name its place.
+			c.pruneLocked()
+		}
 		c.entries[host] = f.res
 	}
 	c.mu.Unlock()
 	close(f.done)
 }
+
+// pruneLocked makes room for one more answer, so the map holds at most
+// resolveCacheMax of them. It runs before the insert, so the answer that was
+// just paid for is never the one dropped. It drops the answers past their TTL
+// first: those are stale, so dropping them changes no answer the cache would
+// still give. If the live answers alone fill the bound, the first ones the map
+// hands back go, which costs their next caller one lookup. The caller holds c.mu.
+func (c *resolveCache) pruneLocked() {
+	if len(c.entries) < resolveCacheMax {
+		return
+	}
+	now := c.now()
+	for host, e := range c.entries {
+		if now.Sub(e.at) >= resolveCacheTTL {
+			delete(c.entries, host)
+		}
+	}
+	for host := range c.entries {
+		if len(c.entries) < resolveCacheMax {
+			return
+		}
+		delete(c.entries, host)
+	}
+}
+
+// errNoSuchHost is a lookup the resolver answered: the name does not exist.
+// Unlike a timeout or a failing resolver, trying again does not change it.
+var errNoSuchHost = errors.New("no such host")
 
 // lookupError keeps the part of a resolver error that says what went wrong.
 func lookupError(err error) error {
@@ -151,7 +223,7 @@ func lookupError(err error) error {
 			return fmt.Errorf("lookup timed out after %s", resolveTimeout)
 		}
 		if dns.IsNotFound {
-			return errors.New("no such host")
+			return errNoSuchHost
 		}
 		return errors.New(dns.Err)
 	}

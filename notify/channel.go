@@ -31,6 +31,9 @@ type Channel interface {
 	//
 	// A returned error means delivery failed; *PermanentError means do not retry.
 	// On failure kept is meaningless and the caller should ignore it.
+	//
+	// *PartialError is the exception: the message went out and kept is valid, but
+	// some recipients were refused. It must not be retried.
 	Send(ctx context.Context, cfg map[string]any, m Message) (int, error)
 	// DefaultRatePerMin returns the channel's officially recommended per-minute
 	// delivery cap, used as the default rate limit when a channel instance is
@@ -66,6 +69,8 @@ var registry = map[string]Channel{
 	KindTelegram: telegramChannel{},
 	KindEmail:    emailChannel{},
 	KindSlack:    slackChannel{},
+	KindTeams:    teamsChannel{},
+	KindLine:     lineChannel{},
 }
 
 // Get returns the channel implementation for a type.
@@ -114,6 +119,13 @@ func IsPermanent(err error) bool {
 	var pe *PermanentError
 	return errors.As(err, &pe)
 }
+
+// PartialError reports a message that was sent, but not to every recipient.
+// Sending it again would reach the accepted recipients twice.
+type PartialError struct{ Err error }
+
+func (e *PartialError) Error() string { return "sent, except: " + e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
 
 // ---- config-reading helpers ----
 //

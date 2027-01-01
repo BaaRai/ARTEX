@@ -13,7 +13,7 @@ const code = ts.transpileModule(readFileSync(sourceURL, "utf8"), {
 }).outputText;
 const context = { exports: {}, require, AbortController, setTimeout, clearTimeout, Promise, Error };
 vm.runInNewContext(code, context, { filename: "target-gate-posture.js" });
-const { createPostureRefresher } = context.exports;
+const { createPostureRefresher, readPostureCounts } = context.exports;
 const neverSettles = () => new Promise(() => undefined);
 
 test("a hung initial request becomes unavailable within the deadline", async () => {
@@ -112,4 +112,23 @@ test("successful direct task revival paths refresh posture, failed mutations do 
   responseStatus = 500;
   await assert.rejects(http("/tasks/7/goals", { method: "POST" }), /fixture failure/);
   assert.equal(events.length, 5);
+});
+
+test("posture counts read Turbo separately and treat a missing or invalid Turbo count as 0", () => {
+  const gate = { ungated_unfinished_tasks: 2, explicit_opt_out_tasks: 1 };
+  assert.deepEqual({ ...readPostureCounts(gate) }, { ungated: 2, optedOut: 1, turbo: 0 });
+  assert.deepEqual(
+    { ...readPostureCounts({ ...gate, turbo_unfinished_tasks: 3 }) },
+    { ungated: 2, optedOut: 1, turbo: 3 },
+  );
+  for (const turbo of [-1, 1.5, Number.NaN, "4", null, 2 ** 60]) {
+    assert.equal(readPostureCounts({ ...gate, turbo_unfinished_tasks: turbo }).turbo, 0);
+  }
+  const turboOnly = { ungated_unfinished_tasks: 0, explicit_opt_out_tasks: 0, turbo_unfinished_tasks: 1 };
+  assert.deepEqual({ ...readPostureCounts(turboOnly) }, { ungated: 0, optedOut: 0, turbo: 1 });
+  assert.equal(
+    readPostureCounts({ ungated_unfinished_tasks: 1, explicit_opt_out_tasks: 2, turbo_unfinished_tasks: 1 }),
+    null,
+  );
+  assert.equal(readPostureCounts({ ungated_unfinished_tasks: "1", explicit_opt_out_tasks: 0 }), null);
 });

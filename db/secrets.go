@@ -103,7 +103,7 @@ var (
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
 // Every other setting stays in clear.
-var secretSettingKeys = []string{"brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy"}
+var secretSettingKeys = []string{"dnslog_config", "brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy", "proxy_check_url"}
 
 func secretSettingColumns() []secretColumn {
 	out := make([]secretColumn, 0, len(secretSettingKeys))
@@ -300,15 +300,8 @@ func (d *DB) InitSecrets(keyDir string) error {
 			return err
 		}
 		// A key other than the one that sealed the data fails here, at startup.
-		for _, c := range secretColumns {
-			var v string
-			err := conn.QueryRowContext(ctx, `SELECT `+c.valueExpr()+` FROM `+c.table+` WHERE `+c.valueExpr()+` LIKE 'enc:v1:%'`+c.rowFilter()+` LIMIT 1`).Scan(&v)
-			if err == nil {
-				_, err = box.decrypt(c.aad(), v)
-			}
-			if err != nil && err != sql.ErrNoRows {
-				return fmt.Errorf("secret key check: %w", err)
-			}
+		if err := checkSecretKey(ctx, conn, box); err != nil {
+			return err
 		}
 		n, err := backfillSecrets(ctx, conn, box)
 		if err != nil {
@@ -322,6 +315,37 @@ func (d *DB) InitSecrets(keyDir string) error {
 	})
 }
 
+// checkSecretKey opens every sealed value once, so a key that cannot read any
+// row fails at startup. Checking only the first value per column is not enough:
+// an interrupted rotation can leave one column sealed under two keys, and the
+// sampled row may be the one the current key still opens.
+func checkSecretKey(ctx context.Context, conn *sql.Conn, box *secretBox) error {
+	for _, c := range secretColumns {
+		if err := checkSecretColumn(ctx, conn, box, c); err != nil {
+			return fmt.Errorf("secret key check: %w", err)
+		}
+	}
+	return nil
+}
+
+func checkSecretColumn(ctx context.Context, conn *sql.Conn, box *secretBox, c secretColumn) error {
+	rows, err := conn.QueryContext(ctx, `SELECT `+c.valueExpr()+` FROM `+c.table+` WHERE `+c.valueExpr()+` LIKE 'enc:v1:%'`+c.rowFilter())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return err
+		}
+		if _, err := box.decrypt(c.aad(), v); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, error) {
 	if v := strings.TrimSpace(os.Getenv(secretKeyEnv)); v != "" {
 		k, err := parseSecretKey(v)
@@ -332,6 +356,18 @@ func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, 
 	}
 	path := filepath.Join(keyDir, secretKeyFile)
 	if data, err := os.ReadFile(path); err == nil {
+		// A key file restored from a backup or copied by hand may still be
+		// group- or world-readable: tighten it to 0600 before using it.
+		// An owner-only file (0400 on a read-only mount, say) is already
+		// safe, and chmod would fail there with EROFS, so only change the
+		// mode when it actually exposes the key.
+		if fi, statErr := os.Stat(path); statErr != nil {
+			return nil, fmt.Errorf("stat secret key: %w", statErr)
+		} else if perm := fi.Mode().Perm(); perm&0o077 != 0 || perm&0o400 == 0 {
+			if err := os.Chmod(path, 0o600); err != nil {
+				return nil, fmt.Errorf("chmod secret key: %w", err)
+			}
+		}
 		k, err := parseSecretKey(string(data))
 		if err != nil {
 			return nil, fmt.Errorf("secret key %s %w", path, err)
@@ -449,11 +485,12 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 	if err != nil {
 		return 0, 0, fmt.Errorf("new secret key: %w", err)
 	}
-	// Held until the new box is published: a pool write in this process
-	// waits for it, so it never seals or hashes under the old key after the
-	// rotation commits (see proxyPoolTx).
-	proxyPoolKeyMu.Lock()
-	defer proxyPoolKeyMu.Unlock()
+	// Held until the new box is published: a seal-under-active-key write in this
+	// process (proxy pool, creation-time task credentials) waits for it, so it
+	// never seals or hashes under the old key after the rotation commits
+	// (see proxyPoolTx and CreateTaskWithContext).
+	secretKeyMu.Lock()
+	defer secretKeyMu.Unlock()
 	err = withSchemaMigrationLock(ctx, d.DB, func(conn *sql.Conn) error {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -466,6 +503,11 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		// write in between would be sealed or hashed under the old key.
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE proxy_pool IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("lock proxy_pool: %w", err)
+		}
+		// Wait for pending task creations before scanning their encrypted
+		// credentials. A plain SELECT would skip uncommitted inserts.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("lock task_credentials: %w", err)
 		}
 
 		for _, c := range secretColumns {

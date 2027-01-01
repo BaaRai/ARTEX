@@ -35,6 +35,8 @@ type proxyPoolDTO struct {
 	// Applied reports how the global proxy was applied, when the call
 	// changed it (activation, or a new address on the active entry).
 	Applied *globalProxyApply `json:"applied,omitempty"`
+	// Check is the result of POST /api/proxy-pool/{id}/check.
+	Check *proxyCheckResult `json:"check,omitempty"`
 }
 
 func proxyPoolEntryDTO(e db.ProxyPoolEntry) proxyPoolDTO {
@@ -62,7 +64,8 @@ func proxyPoolWriteErr(w http.ResponseWriter, err error) {
 		writeErr(w, 404, "proxy pool entry not found")
 	case errors.Is(err, db.ErrProxyPoolInvalid), errors.Is(err, db.ErrProxyPoolLimit):
 		writeErr(w, 400, err.Error())
-	case errors.Is(err, db.ErrProxyPoolDuplicate), errors.Is(err, db.ErrProxyPoolActive), errors.Is(err, db.ErrProxyPoolDisabled):
+	case errors.Is(err, db.ErrProxyPoolDuplicate), errors.Is(err, db.ErrProxyPoolActive), errors.Is(err, db.ErrProxyPoolDisabled),
+		errors.Is(err, db.ErrProxyPoolMoved):
 		writeErr(w, 409, err.Error())
 	default:
 		proxyPoolStoreErr(w, err)
@@ -176,13 +179,11 @@ func (s *Server) proxyPoolActivate(w http.ResponseWriter, r *http.Request) {
 // rebuildAgentsForProxy rebuilds the agents so capture-off Bash and WebFetch
 // take the new global proxy, as PUT /api/settings does. Best effort.
 func (s *Server) rebuildAgentsForProxy() string {
-	s.cfgMu.Lock()
-	cfg, on := s.llmCfg, s.llmOn
-	s.cfgMu.Unlock()
+	_, on, err := s.reloadLLM(s.currentLLMConfig)
 	if !on {
 		return applySkipped
 	}
-	if err := s.applyLLM(cfg); err != nil {
+	if err != nil {
 		log.Printf("[proxy-pool] agent rebuild after a global proxy change failed: %v", err)
 		return applyFailed
 	}

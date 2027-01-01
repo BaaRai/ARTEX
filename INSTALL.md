@@ -1,5 +1,7 @@
 # Install ARTEX
 
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+
 ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
 together. You need an LLM API key for exploration, but the console starts without one and you can
 add it later in the UI.
@@ -7,8 +9,8 @@ add it later in the UI.
 | Path | Needs | Use it when |
 | --- | --- | --- |
 | One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
-| Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
-| Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL | You cannot run Docker or want a single binary |
+| Docker Compose | Docker Engine 28+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
+| Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL, Linux started as root | You cannot run Docker or want a single binary |
 
 ## Requirements
 
@@ -18,8 +20,9 @@ add it later in the UI.
   The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
   side from `ARTEX_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
   (`podman info`), validate it, and write it to `.env`. Set `ARTEX_DOCKER_SOCK` yourself for any other
-  engine path. Task networking, cgroup limits and port publishing under rootless Podman are not
-  verified yet (#742), so the scripts still warn rather than claiming full support.
+  engine path. Task networking, cgroup limits, port publishing and workspace ownership under
+  rootless Podman are not verified yet (#799; follow-up to #742), so the scripts still warn rather
+  than claiming full support.
 - PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
   existing database.
 - An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
@@ -49,13 +52,25 @@ docker compose logs artex | grep "Setup token"
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
+[ -f .env ] || cp .env.example .env   # set POSTGRES_PASSWORD, optionally an LLM key
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 docker compose logs artex | grep "Setup token"
+```
+
+`ARTEX_RUNNER_TOKEN` is empty in `.env.example` on purpose: it is a secret shared by the panel and
+the runner, so each installation needs its own value. Paste what `openssl rand -hex 32` prints after
+`ARTEX_RUNNER_TOKEN=` before the first `docker compose` command. In PowerShell, where `cp` and
+`openssl` may be missing, the same two steps are:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # keeps an existing .env
+$b = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+-join ($b | ForEach-Object { $_.ToString('x2') })   # paste the output after ARTEX_RUNNER_TOKEN=
 ```
 
 The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
@@ -87,7 +102,10 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
+Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows, `./install.sh`
+(Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later `docker compose`
+commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deployment's keys, it
+leaves `COMPOSE_FILE` unset: seed the volumes as the README section below describes, then set it. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
 [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
@@ -122,8 +140,25 @@ not the console afterwards.
 - Build the binary from source: see option 4 in the same section.
 - Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
   [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+- Kubernetes: the Helm chart in [`deploy/helm/artex`](deploy/helm/artex/README.md) runs the panel,
+  PostgreSQL and the sandbox runner with its Kubernetes backend: each task runs in its own pods, and
+  no container runtime socket is mounted. It needs Kubernetes 1.31 or later, a CNI that enforces
+  NetworkPolicy and images of 0.7.2 or later.
 
 ## Troubleshooting
+
+### `required variable ARTEX_RUNNER_TOKEN is missing a value`
+
+Compose stops before it builds or starts anything because `.env` is missing or its
+`ARTEX_RUNNER_TOKEN=` line is empty. `.env.example` ships no token, and only `install.sh` and
+`update.sh` generate one. Run Compose from the checkout, create `.env` if it does not exist, and set
+the token as shown in [Option 2](#option-2-docker-compose-manual), which has the PowerShell commands
+for Windows. Paste the printed value itself: Compose runs no command it finds in `.env`, so a line
+such as `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` is refused at start.
+
+If `.env` holds a token and the message stays, the shell has an empty `ARTEX_RUNNER_TOKEN` of its
+own, and Compose reads the shell before `.env`. Remove it with `unset ARTEX_RUNNER_TOKEN`, or
+`Remove-Item Env:ARTEX_RUNNER_TOKEN` in PowerShell.
 
 ### `http://localhost:8787` does not answer
 
@@ -145,14 +180,29 @@ Windows or 9p mount.
 ### SELinux denies access to `./data`, `./keys` or `./skills`
 
 On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+overlay, which applies private `:Z` labels to `./data` and `./keys` so only the ARTEX container can
+read the keys, and a shared `:z` label to `./skills`, which the sandbox workers read too:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Do not add `:z` to the base file: a shared label lets other containers on the host read the
-encryption keys.
+Do not add `:z` to `./data` or `./keys`: a shared label lets other containers on the host read the
+encryption keys. Keep secrets out of `./skills` for the same reason. The shared label also lets
+processes in other containers write `./skills` where its file permissions allow.
+
+A file in `./skills` can still end up with a label the sandbox workers cannot read. A skill created
+in the panel (a new skill, or a new file in one) may get the panel container's private label, and a
+file moved into `./skills` on the host keeps the label it had before (`mv` and `cp -a` keep it,
+and so does copying over an existing file; only a new file created or copied there gets the shared
+label). Restarting a container does not reliably fix this: Podman skips relabeling a volume it has
+already relabeled. Relabel the tree on the host (`-H` follows `./skills` if it is a symlink), then
+check that the files show `container_file_t:s0`:
+
+```bash
+sudo chcon -R -H -t container_file_t -l s0 ./skills
+ls -RZ ./skills/
+```
 
 ### `docker buildx version` fails
 
@@ -161,6 +211,21 @@ Install the buildx plugin:
 - Debian/Ubuntu: `sudo apt-get install docker-buildx-plugin`
 - Fedora: `sudo dnf install docker-buildx-plugin`
 - macOS with Colima: `brew install docker-buildx`
+
+### A local build stops with `agent isolation self-test failed`
+
+A binary started outside Docker (`./install.sh` option 2, `./start.sh`, `./artex`) runs agent
+processes as an unprivileged executor (uid 10001), and startup is fail-closed when that isolation
+cannot be checked:
+
+- `the server is not root` or `the privilege drop is off`: start ARTEX as root, for example
+  `sudo ./start.sh`.
+- `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: the key
+  directory is the directory of the `artex` binary, which the server makes 0700, so the executor
+  cannot run the binary. Builds from this checkout default to `keys/` next to the binary. With an
+  older build, start it with `ARTEX_JWT_KEY_DIR="$PWD/keys"`, after moving any existing `jwt.key` and
+  `secret.key` into `keys/` (without `secret.key` the stored secrets cannot be decrypted), and
+  `chmod 755` the binary's directory once.
 
 ### `fork/exec /usr/bin/bash: no such file or directory`
 
@@ -203,8 +268,8 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
+`ghcr.io/baarai/artex:0.7.3` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.3` or
 `latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up

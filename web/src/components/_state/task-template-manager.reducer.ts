@@ -41,8 +41,8 @@ export type TaskTemplateManagerAction =
   | { type: "templateSelected"; template: TaskTemplate }
   | { type: "newStarted" }
   | { type: "draftChanged"; patch: Partial<TemplateDraft> }
-  | { type: "templateCreated"; template: TaskTemplate }
-  | { type: "templateUpdated"; template: TaskTemplate }
+  | { type: "templateCreated"; template: TaskTemplate; submitted: TemplateEditor }
+  | { type: "templateUpdated"; template: TaskTemplate; submitted: TemplateEditor }
   /** `templates` is the list from before the deletion. */
   | { type: "templateDeleted"; id: number; templates: TaskTemplate[] }
   | { type: "categoriesLoaded"; categories: TaskCategory[] }
@@ -107,9 +107,8 @@ export function taskTemplateManagerReducer(
     case "draftChanged":
       return { ...state, editor: { ...state.editor, draft: { ...state.editor.draft, ...action.patch } } };
     case "templateCreated":
-      return edit(state, action.template);
     case "templateUpdated":
-      return { ...state, editor: { ...state.editor, draft: templateDraft(action.template) } };
+      return state.editor === action.submitted ? edit(state, action.template) : state;
     case "templateDeleted": {
       const next = action.templates.find((template) => template.id !== action.id) ?? null;
       return { ...edit(state, next), deleteOpen: false };

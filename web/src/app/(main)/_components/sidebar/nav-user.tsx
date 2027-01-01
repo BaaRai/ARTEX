@@ -15,7 +15,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import {
+  focusSidebarTrigger,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { signOut } from "@/lib/api-fetch";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
@@ -47,6 +53,7 @@ export function NavUser({
   // (onCloseAutoFocus): opened earlier, the menu's own closing click and focus
   // return count as an interaction outside the panel and close it again.
   const openingPrefs = React.useRef(false);
+  const profileButton = React.useRef<HTMLButtonElement>(null);
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
 
@@ -67,7 +74,7 @@ export function NavUser({
       <SidebarMenuItem>
         <DropdownMenu>
           <LayoutControls open={prefsOpen} onOpenChange={setPrefsOpen} side={isMobile ? "top" : "right"}>
-            <DropdownMenuTrigger asChild>
+            <DropdownMenuTrigger ref={profileButton} asChild>
               <SidebarMenuButton
                 size="lg"
                 className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
@@ -78,11 +85,11 @@ export function NavUser({
                     <UserRound className="size-4" />
                   </AvatarFallback>
                 </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
+                <div className="grid flex-1 text-start text-sm leading-tight">
                   <span className="truncate font-medium">{user.name}</span>
                   <span className="truncate text-muted-foreground text-xs">{user.email}</span>
                 </div>
-                <EllipsisVertical className="ml-auto size-4" />
+                <EllipsisVertical className="ms-auto size-4" />
               </SidebarMenuButton>
             </DropdownMenuTrigger>
           </LayoutControls>
@@ -96,18 +103,21 @@ export function NavUser({
                 e.preventDefault();
                 openingPrefs.current = false;
                 setPrefsOpen(true);
+              } else if (profileButton.current?.closest("[inert]")) {
+                e.preventDefault();
+                focusSidebarTrigger(profileButton.current);
               }
             }}
           >
             <DropdownMenuLabel className="p-0 font-normal">
-              <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
+              <div className="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
                 <Avatar className="h-8 w-8 rounded-lg">
                   <AvatarImage src={user.avatar || undefined} alt={user.name} />
                   <AvatarFallback className="rounded-lg">
                     <UserRound className="size-4" />
                   </AvatarFallback>
                 </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
+                <div className="grid flex-1 text-start text-sm leading-tight">
                   <span className="truncate font-medium">{user.name}</span>
                   <span className="truncate text-muted-foreground text-xs">{user.email}</span>
                 </div>

@@ -10,11 +10,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
+	t.Parallel()
 	// command: string params shell-quoted; array → JSON (also quoted).
 	got := renderTemplate("nmap -p {ports} {target}", map[string]any{
 		"target": "10.0.0.1; rm -rf /", // injection attempt → must be single-quoted
@@ -32,6 +37,7 @@ func TestRenderTemplateCommand(t *testing.T) {
 }
 
 func TestRenderTemplateHTTP(t *testing.T) {
+	t.Parallel()
 	// http: identity (no shell quoting) — raw substitution into url/body.
 	// abc is a real param; braces inside the flag value must stay literal.
 	got := renderTemplate("https://x/submit?flag={flag}", map[string]any{
@@ -44,6 +50,7 @@ func TestRenderTemplateHTTP(t *testing.T) {
 }
 
 func TestRenderTemplateDoesNotRescanValues(t *testing.T) {
+	t.Parallel()
 	got := renderTemplate("cmd {a} {missing}", map[string]any{
 		"a": "{b}",
 		"b": "; id",
@@ -54,6 +61,7 @@ func TestRenderTemplateDoesNotRescanValues(t *testing.T) {
 }
 
 func TestScalarStr(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		v    any
 		want string
@@ -63,7 +71,11 @@ func TestScalarStr(t *testing.T) {
 		{true, "true", true},
 		{float64(80), "80", true},   // integer-valued float → no decimal
 		{float64(1.5), "1.5", true}, // real float
-		{[]any{1, 2}, "", false},    // array → not scalar
+		{json.Number("9007199254740993"), "9007199254740993", true},
+		{json.Number("80.0"), "80", true},
+		{json.Number("1e3"), "1000", true},
+		{json.Number("1.50"), "1.5", true},
+		{[]any{1, 2}, "", false}, // array → not scalar
 		{map[string]any{}, "", false},
 	}
 	for _, c := range cases {
@@ -75,6 +87,7 @@ func TestScalarStr(t *testing.T) {
 }
 
 func TestEnsureSchema(t *testing.T) {
+	t.Parallel()
 	// empty → thin {args:string}
 	m := ensureSchema(nil)
 	props, _ := m["properties"].(map[string]any)
@@ -91,6 +104,7 @@ func TestEnsureSchema(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
+	t.Parallel()
 	if got := shellQuote("a'b"); got != `'a'\''b'` {
 		t.Fatalf("shellQuote(a'b) = %q", got)
 	}
@@ -100,6 +114,7 @@ func TestShellQuote(t *testing.T) {
 // stdin JSON and the mirrored env var, then print — verifying the whole script
 // param-passing path. Skips if no python3.
 func TestExecPython(t *testing.T) {
+	t.Parallel()
 	interp, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 unavailable")
@@ -140,6 +155,7 @@ func findWorkingPython() string {
 // so a planted json.py in the workspace or .tools directory cannot shadow stdlib
 // imports when running a custom script tool.
 func TestExecPythonIgnoresPlantedWorkspaceModule(t *testing.T) {
+	t.Parallel()
 	interp := findWorkingPython()
 	if interp == "" {
 		t.Skip("python 3.11+ unavailable")
@@ -171,6 +187,7 @@ func TestExecPythonIgnoresPlantedWorkspaceModule(t *testing.T) {
 // With the privilege drop on and no script directory, execPython fails closed: it
 // must not fall back to writing the script under the run directory.
 func TestExecPythonNeedsScriptDirWhenDropping(t *testing.T) {
+	t.Parallel()
 	work := t.TempDir()
 	_, err := execPython(context.Background(), "python3", "test", "print(1)", nil, work, nil, time.Second,
 		ExecPrivilege{Enabled: true, UID: DefaultExecUID, GID: DefaultExecGID})
@@ -232,6 +249,7 @@ func TestRunHTTPTool(t *testing.T) {
 }
 
 func TestDetectPython(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 unavailable")
 	}
@@ -258,5 +276,126 @@ func TestHTTPToolTruncatesLargeBody(t *testing.T) {
 	out := res.Flatten()
 	if len(out) >= 40000 {
 		t.Fatalf("oversized http body was not truncated: len=%d", len(out))
+	}
+}
+
+// A numeric tool parameter must reach the rendered request as the number the
+// model sent: integers above 2^53 must not be rounded and large integers must
+// not be printed in exponent notation.
+func TestCustomToolRendersNumericParamsVerbatim(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotQuery = r.URL.RawQuery
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL + "/item?id={id}"})
+	tool := (&Server{}).buildCustomTool(&db.Tool{
+		Key:    "get_item",
+		Kind:   "http",
+		Exec:   execRaw,
+		Schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"integer"}}}`),
+	})
+
+	for _, id := range []string{"9007199254740993", "1234567890123456789", "100000000000000000000000"} {
+		res, err := tool.Call(context.Background(), json.RawMessage(`{"id":`+id+`}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("id %s: call failed: %v %s", id, err, res.Flatten())
+		}
+		mu.Lock()
+		q := gotQuery
+		mu.Unlock()
+		if q != "id="+id {
+			t.Errorf("id %s rendered as %q, want %q", id, q, "id="+id)
+		}
+	}
+}
+
+func TestCustomToolRendersScalarParams(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotQuery = r.URL.RawQuery
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL + "/item?id={id}"})
+	tool := (&Server{}).buildCustomTool(&db.Tool{
+		Key:    "get_item",
+		Kind:   "http",
+		Exec:   execRaw,
+		Schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}}}`),
+	})
+
+	cases := []struct{ input, want string }{
+		{`{"id":42}`, "id=42"},
+		{`{"id":1.5}`, "id=1.5"},
+		{`{"id":80.0}`, "id=80"},
+		{`{"id":true}`, "id=true"},
+		{`{"id":"hello"}`, "id=hello"},
+	}
+	for _, c := range cases {
+		res, err := tool.Call(context.Background(), json.RawMessage(c.input), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("%s: call failed: %v %s", c.input, err, res.Flatten())
+		}
+		mu.Lock()
+		q := gotQuery
+		mu.Unlock()
+		if q != c.want {
+			t.Errorf("%s rendered as %q, want %q", c.input, q, c.want)
+		}
+	}
+}
+
+// A script that exits non-zero or times out is a failed tool call, and the agent
+// still gets what the script printed.
+func TestScriptToolFailureIsError(t *testing.T) {
+	if findWorkingPython() == "" {
+		t.Skip("python 3.11+ unavailable")
+	}
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	s := &Server{m: m}
+	for _, tc := range []struct {
+		name, code string
+		timeoutMs  int
+		want       []string
+		isError    bool
+	}{
+		{"success", "print('partial')", 0, []string{"partial"}, false},
+		{"exit", "print('partial'); raise SystemExit(3)", 0, []string{"partial", "[exit: exit status 3]"}, true},
+		{"whitespace", "print('  detail'); raise SystemExit(3)", 0, []string{"  detail", "[exit: exit status 3]"}, true},
+		{"silent exit", "raise SystemExit(3)", 0, []string{"[exit: exit status 3]"}, true},
+		{"timeout", "import time\nprint('partial', flush=True)\ntime.sleep(30)", 1500, []string{"partial", "[terminated on timeout]"}, true},
+		{"long output", "print('x' * 200000); raise SystemExit(3)", 0, []string{"xxx", "[exit: exit status 3]"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(scriptExec{Code: tc.code, TimeoutMs: tc.timeoutMs})
+			res, err := s.runScriptTool(context.Background(), "test", raw, nil, &actool.ToolContext{WorkingDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.IsError != tc.isError {
+				t.Errorf("IsError = %v, want %v", res.IsError, tc.isError)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(res.Flatten(), want) {
+					t.Errorf("result misses %q", want)
+				}
+			}
+		})
 	}
 }

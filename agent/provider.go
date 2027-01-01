@@ -12,6 +12,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -72,6 +72,9 @@ type Config struct {
 	// losing live progress / live token counts during the run. Mapped to
 	// agentcore.Options.NonStreaming = !Stream.
 	Stream bool
+	// RequestTimeout overrides both LLM stall timers. Zero inherits the
+	// separate server defaults. A negative value disables both timers.
+	RequestTimeout time.Duration
 	// MaxTokens is the per-reply output cap (tokens). 0 = don't send the field and let
 	// the server default decide (historical behavior). Unlike ContextWindowK, which is
 	// the model's total capacity used only locally to size compaction thresholds and
@@ -85,6 +88,9 @@ type Config struct {
 	// max_tokens outright with unsupported_parameter, while most compatible gateways
 	// accept only the former — so no auto-detection; the user picks per endpoint.
 	MaxTokensField string
+	// ExtraBody adds top-level fields to OpenAI Responses requests. Empty means
+	// the provider sends its normal request unchanged.
+	ExtraBody string
 	// SessionHeaderKey names the header used in custom mode; its value is the
 	// current logical session ID (or a recovered routing binding). Auto mode
 	// resolves endpoint defaults, and off sends no session header. A nonempty
@@ -169,13 +175,13 @@ const DefaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
 const ollamaPlaceholderKey = "ollama"
 
 // normalizeOllamaBaseURL maps whatever the operator typed onto the /v1 root the
-// OpenAI-compatible provider expects: it strips a pasted "/chat/completions"
-// suffix, an empty value becomes the local default, and a missing "/v1" is
-// appended so the natural "http://host:11434" also works. Shared by the saved
-// profile path (ConfigFrom) and the environment path (FromEnv): both used to
-// differ, and only the profile path normalized.
+// OpenAI-compatible provider expects: it trims trailing slashes, strips a pasted
+// "/chat/completions" suffix, an empty value becomes the local default, and a
+// missing "/v1" is appended so the natural "http://host:11434" also works.
+// Shared by the saved profile path (ConfigFrom) and the environment path
+// (FromEnv): both used to differ, and only the profile path normalized.
 func normalizeOllamaBaseURL(raw string) string {
-	b := strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(raw), "/chat/completions"), "/")
+	b := strings.TrimRight(strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(raw), "/ "), "/chat/completions"), "/")
 	if b == "" {
 		return DefaultOllamaBaseURL
 	}
@@ -275,7 +281,13 @@ func FromEnv() (Config, bool) {
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			if openAIUsesOfficialEndpoint(c.BaseURL) {
+				c.Model = DefaultOpenAIModel
+			} else {
+				// Custom gateways keep the old fallback: they may not serve
+				// the OpenAI replacement model.
+				c.Model = "gpt-4o"
+			}
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -307,6 +319,7 @@ func FromEnv() (Config, bool) {
 			c.Model = "claude-opus-4-8"
 		}
 	}
+	ApplyOpenAIDefaults(&c)
 	// Ollama runs without a key: only the cloud formats gate on one.
 	if c.APIKey == "" && c.NeedsAPIKey() {
 		return Config{}, false
@@ -332,7 +345,11 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			if openAIUsesOfficialEndpoint(c.BaseURL) {
+				c.Model = DefaultOpenAIModel
+			} else {
+				c.Model = "gpt-4o"
+			}
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -363,6 +380,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 			c.Model = "claude-opus-4-8"
 		}
 	}
+	ApplyOpenAIDefaults(&c)
 	return c
 }
 
@@ -418,14 +436,9 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
 	}
-	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent)
+	client, err := c.quotaAwareHTTPClient(sessionHeader)
 	if err != nil {
 		return nil, err
-	}
-	if c.HTTPTransport != nil {
-		qt := client.Transport.(quotaAwareTransport)
-		qt.base = c.HTTPTransport
-		client.Transport = qt
 	}
 	if c.RedirectPolicy != nil {
 		client.CheckRedirect = c.RedirectPolicy.CheckRedirect
@@ -464,6 +477,25 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
+	openAIReasoningNone := c.Format == llm.FormatOpenAI && strings.EqualFold(strings.TrimSpace(c.ReasoningEffort), DefaultOpenAIReasoningEffort)
+	if wireFormat == llm.FormatOpenAI {
+		// Keep the compatibility layer outside quotaAwareTransport so the LLM
+		// recorder still captures the provider's raw response body.
+		client.Transport = openAIContentCompatTransport{base: client.Transport}
+		if openAIReasoningNone {
+			client.Transport = openAIReasoningEffortNoneTransport{base: client.Transport}
+		}
+	}
+	extraBody, err := ParseExtraBody(c.ExtraBody)
+	if err != nil {
+		return nil, err
+	}
+	if len(extraBody) > 0 {
+		if wireFormat != llm.FormatOpenAIResponses {
+			return nil, errors.New("extra arguments require the OpenAI Responses format")
+		}
+		client.Transport = extraBodyTransport{base: client.Transport, extraBody: extraBody}
+	}
 	lc := llm.Config{
 		Format:     wireFormat,
 		BaseURL:    baseURL,
@@ -476,6 +508,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	// effort, both, or neither.
 	lc.ThinkingType = c.ThinkingType
 	lc.ReasoningEffort = c.ReasoningEffort
+	if openAIReasoningNone {
+		// Sent by openAIReasoningEffortNoneTransport instead; passing "none" to
+		// Norma would enable its thinking-mode message rewriting.
+		lc.ReasoningEffort = ""
+	}
 	// Field-name selection for the output cap (empty = use max_tokens). The cap's
 	// VALUE is not here: it travels per round with agentcore.Options.MaxTokens; the
 	// provider only decides which key to put it under.
@@ -503,43 +540,92 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	return &affinityProvider{inner: inner}, nil
 }
 
-// IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
-// billing, credit, or quota-exhaustion signals. Generic 429/rate-limit text,
-// authentication failures, network errors, and server failures are excluded.
-var nonFailoverHTTPStatus = regexp.MustCompile(`(?:status(?:\s+code)?|http(?:\s+status)?)\s*[=:]?\s*(?:401|403|5\d\d)\b`)
-var transientQuotaLimit = regexp.MustCompile(`(?i)(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|(?:per|/)\s*(?:second|minute)\s+(?:requests?|tokens?)|generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second)|tokens?[_\s-]*per[_\s-]*(?:minute|second))`)
-
+// IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
+// quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
 func IsQuotaExhaustedMessage(message string) bool {
-	message = strings.ToLower(message)
-	// Authentication/authorization and provider-side 5xx failures never rotate,
-	// even when a gateway happens to echo a quota-looking phrase in the body.
-	if nonFailoverHTTPStatus.MatchString(message) {
-		return false
+	return llmpolicy.IsQuotaExhaustedMessage(message)
+}
+
+// IsQuotaExhaustedResponse classifies an HTTP response using its real HTTP
+// status code alongside the body; see llmpolicy.IsQuotaExhaustedResponse.
+func IsQuotaExhaustedResponse(statusCode int, message string) bool {
+	return llmpolicy.IsQuotaExhaustedResponse(statusCode, message)
+}
+
+// ParseExtraBody accepts only additional request fields, not fields that ARTEX
+// itself owns when constructing a Responses API call.
+func ParseExtraBody(raw string) (map[string]json.RawMessage, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
 	}
-	// Provider APIs frequently describe an ordinary rate limit as "quota
-	// exceeded", especially Google-style responses containing a quota metric.
-	// These limits recover with time and must stay on the current provider.
-	if transientQuotaLimit.MatchString(message) {
-		return false
+	if len(raw) > 4096 {
+		return nil, errors.New("extra arguments exceed 4096 bytes")
 	}
-	markers := []string{
-		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted", "quota has been exhausted",
-		"exceeded your current quota", "billing_hard_limit_reached",
-		"billing hard limit", "billing_not_active", "credit balance", "insufficient credit",
-		"insufficient balance", "balance is too low", "payment required", "status 402",
-		"insufficient funds", "out of credit", "credit used up", "in arrears",
+	var extra map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &extra); err != nil || extra == nil {
+		return nil, errors.New("extra arguments must be a JSON object")
 	}
-	for _, marker := range markers {
-		if strings.Contains(message, marker) {
-			return true
+	for key := range extra {
+		switch key {
+		case "model", "input", "instructions", "tools", "tool_choice", "stream", "store", "prompt_cache_key", "max_output_tokens", "previous_response_id", "conversation":
+			return nil, fmt.Errorf("extra arguments cannot replace %q", key)
 		}
 	}
-	// gRPC RESOURCE_EXHAUSTED is overloaded for both account quota and ordinary
-	// request-rate limiting. Preserve it as an explicit exhaustion signal only
-	// when the same error does not identify a transient rate limit.
-	return strings.Contains(message, "resource_exhausted") &&
-		!strings.Contains(message, "rate limit") &&
-		!strings.Contains(message, "too many requests")
+	return extra, nil
+}
+
+func mergeExtraBody(req *http.Request, extra map[string]json.RawMessage) (*http.Request, error) {
+	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/responses") {
+		return req, nil
+	}
+	if req.Body == nil {
+		return nil, errors.New("Responses request has no body")
+	}
+	raw, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read Responses request: %w", err)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+		return nil, errors.New("Responses request is not a JSON object")
+	}
+	for key, value := range extra {
+		if current, exists := body[key]; exists {
+			var a, b bytes.Buffer
+			_ = json.Compact(&a, current)
+			_ = json.Compact(&b, value)
+			if !bytes.Equal(a.Bytes(), b.Bytes()) {
+				return nil, fmt.Errorf("extra arguments cannot replace request field %q", key)
+			}
+			continue // a same-origin redirect may resend an already-merged body
+		}
+		body[key] = value
+	}
+	merged, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode Responses request: %w", err)
+	}
+	copy := req.Clone(req.Context())
+	copy.Body = io.NopCloser(bytes.NewReader(merged))
+	copy.ContentLength = int64(len(merged))
+	copy.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(merged)), nil }
+	return copy, nil
+}
+
+// extraBodyTransport merges profile fields before the inner transport records
+// or sends a Responses request. The inner transport is already configured.
+type extraBodyTransport struct {
+	base      http.RoundTripper
+	extraBody map[string]json.RawMessage
+}
+
+func (t extraBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req, err := mergeExtraBody(req, t.extraBody)
+	if err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(req)
 }
 
 // quotaAwareTransport preserves Norma's normal retry behavior except for a 429
@@ -599,7 +685,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if readErr != nil {
 		return resp, nil
 	}
-	if IsQuotaExhaustedMessage(string(body)) {
+	if IsQuotaExhaustedResponse(resp.StatusCode, string(body)) {
 		resp.StatusCode = http.StatusPaymentRequired
 		resp.Status = "402 Payment Required"
 	}
@@ -625,9 +711,25 @@ func requestBodySnapshot(req *http.Request) string {
 	return string(b)
 }
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Client, error) {
+// ResponseTimeouts returns the header and idle limits for this profile.
+// The server also uses the header limit on its own guarded transport.
+// Precedence: the profile's RequestTimeout, then ARTEX_LLM_REQUEST_TIMEOUT
+// (one bound for both), then the separate header and idle settings.
+func (c Config) ResponseTimeouts() (header, idle time.Duration) {
+	if c.RequestTimeout == 0 {
+		if timeout := LLMRequestTimeout(); timeout > 0 {
+			return timeout, timeout
+		}
+		return LLMResponseHeaderTimeout(), LLMStreamIdleTimeout()
+	}
+	timeout := max(c.RequestTimeout, 0)
+	return timeout, timeout
+}
+
+func (c Config) quotaAwareHTTPClient(sessionHeaderKey string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	proxy = strings.TrimSpace(proxy)
+	ApplyLLMTransportTimeouts(transport)
+	proxy := strings.TrimSpace(c.Proxy)
 	if proxy == "" {
 		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
 	} else {
@@ -650,7 +752,17 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}}, nil
+	header, idle := c.ResponseTimeouts()
+	base := c.HTTPTransport
+	if base == nil {
+		transport.ResponseHeaderTimeout = header
+		base = transport
+	}
+	return &http.Client{Transport: quotaAwareTransport{
+		base:             newLLMTimeoutTransport(base, header, idle),
+		sessionHeaderKey: strings.TrimSpace(sessionHeaderKey),
+		userAgent:        strings.TrimSpace(c.UserAgent),
+	}}, nil
 }
 
 // MaxUserAgentLen bounds a custom User-Agent value. Generous for real UA strings

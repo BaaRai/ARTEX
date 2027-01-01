@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/traffic/hookvm"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 )
@@ -344,7 +345,7 @@ func (s *HookSet) runOne(h *compiledHook, phase rewrite.Phase, req rewrite.Reque
 		Host:     req.URL.Hostname(),
 		Port:     req.URL.Port(),
 		Method:   req.Method,
-		Path:     req.URL.Path,
+		Path:     req.URL.EscapedPath(),
 		RawQuery: req.URL.RawQuery,
 		Headers:  cloneHeaderMap(req.Header),
 		Body:     append([]byte(nil), req.Body...),
@@ -385,7 +386,7 @@ func (s *HookSet) commitRequest(h *compiledHook, origReq rewrite.Request, origRe
 
 	// 1. Method
 	if vmReq.Method != origReq.Method {
-		if !rewrite.ValidToken(vmReq.Method) || strings.EqualFold(vmReq.Method, http.MethodConnect) {
+		if !rewrite.ValidToken(vmReq.Method) || strings.EqualFold(vmReq.Method, http.MethodConnect) || proxyguard.EchoMethod(vmReq.Method) {
 			return origReq, origResp, nil, "forbidden_method"
 		}
 		nextReq.Method = vmReq.Method
@@ -393,18 +394,25 @@ func (s *HookSet) commitRequest(h *compiledHook, origReq rewrite.Request, origRe
 	}
 
 	// 2. Path & RawQuery (never Scheme/Host/Port)
-	origURI := origReq.URL.RequestURI()
-	wantURI := vmReq.Path
-	if vmReq.RawQuery != "" {
-		wantURI += "?" + vmReq.RawQuery
+	origPath := origReq.URL.EscapedPath()
+	if origPath == "" {
+		origPath = "/"
 	}
-	if wantURI != origURI {
+	if vmReq.Path != origPath || vmReq.RawQuery != origReq.URL.RawQuery {
+		origURI := origReq.URL.RequestURI()
+		wantURI := vmReq.Path
+		if vmReq.RawQuery != "" {
+			wantURI += "?" + vmReq.RawQuery
+		}
 		u, ok := rewrite.ParsePathQuery(wantURI)
 		if !ok {
 			return origReq, origResp, nil, rewrite.ErrClassInvalidURL
 		}
 		cp := *origReq.URL
-		cp.Path, cp.RawPath, cp.RawQuery = u.Path, u.RawPath, u.RawQuery
+		cp.Path, cp.RawPath, cp.RawQuery, cp.ForceQuery = u.Path, u.RawPath, u.RawQuery, u.ForceQuery
+		if vmReq.RawQuery == "" && origReq.URL.RawQuery == "" && origReq.URL.ForceQuery && !u.ForceQuery {
+			cp.ForceQuery = true
+		}
 		nextReq.URL = &cp
 		emit("url", []byte(origURI), []byte(cp.RequestURI()))
 	}

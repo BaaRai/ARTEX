@@ -13,7 +13,11 @@ import (
 // Every directory under transcripts and noa keeps at most 0700 and every file
 // at most 0600; a narrower mode is never widened; a missing noa is created 0700.
 func TestLockDownPrivateDataDirsNarrowsTree(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
+	index := filepath.Join(dir, "traffic", "_index")
+	mkModeDir(t, index, 0o755)
+	writeMode(t, filepath.Join(index, "index.sqlite"), 0o644)
 	tr := filepath.Join(dir, "transcripts")
 	mkModeDir(t, filepath.Join(tr, "exp1-main"), 0o755)
 	mkModeDir(t, tr, 0o755)
@@ -26,6 +30,8 @@ func TestLockDownPrivateDataDirsNarrowsTree(t *testing.T) {
 	if err := LockDownPrivateDataDirs(dir); err != nil {
 		t.Fatal(err)
 	}
+	wantMode(t, index, 0o700)
+	wantMode(t, filepath.Join(index, "index.sqlite"), 0o600)
 	wantMode(t, tr, 0o700)
 	wantMode(t, filepath.Join(tr, "exp1-main"), 0o700)
 	wantMode(t, filepath.Join(tr, "exp1-worker.jsonl"), 0o600)
@@ -45,6 +51,7 @@ func TestLockDownPrivateDataDirsNarrowsTree(t *testing.T) {
 // symlinked subdirectory or a hard-linked file inside; the outside modes stay
 // as they were, and the rest of the tree is still narrowed.
 func TestLockDownPrivateDataDirsRefusesLinks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	outside := t.TempDir()
 	outDir := filepath.Join(outside, "dir")
@@ -98,6 +105,7 @@ func TestLockDownPrivateDataDirsRefusesLinks(t *testing.T) {
 // swapped for symlinks to a file and a directory elsewhere, and back. The
 // outside file and directory keep their modes however the swaps land.
 func TestLockDownPrivateDataDirsSymlinkSwapRace(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("long race test")
 	}

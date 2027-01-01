@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net"
@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,9 +35,9 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
-	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
+	"gopkg.in/yaml.v3"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -132,6 +133,12 @@ func (b *bodyLimitWriter) Flush() {
 	if f, ok := b.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// FlushError lets http.ResponseController report a failed flush. Without it the
+// controller stops at Flush above, which has no error to return.
+func (b *bodyLimitWriter) FlushError() error {
+	return http.NewResponseController(b.ResponseWriter).Flush()
 }
 
 func (b *bodyLimitWriter) Unwrap() http.ResponseWriter { return b.ResponseWriter }
@@ -232,6 +239,13 @@ func (s *Server) abortTaskDelete(taskID string) {
 			keepPaused = false
 		}
 	}
+	// An automatic hold can still be waiting for cleanup or its queue
+	// write. The running row alone cannot authorize lifting that barrier.
+	if !keepPaused && s.m != nil {
+		if task, ok := s.m.Task(taskID); ok {
+			keepPaused = task.localPauseIncomplete || task.pendingQueueMode != "" || task.mirroredStopCleanupOwed()
+		}
+	}
 	s.engine.AbortDelete(taskID, keepPaused)
 }
 
@@ -271,13 +285,10 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if s.sandboxClient != nil && s.sandboxMode == sandbox.ModeRequired {
-		dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		_, derr := s.sandboxClient.Delete(dctx, id)
-		cancel()
-		if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
-			log.Printf("[sandbox] delete task %s container resources: %v", id, derr)
-		}
+	if err := s.releaseTaskSandbox(r.Context(), id); err != nil {
+		slog.Warn("[task-delete] sandbox cleanup failed", "task_id", id, "err", err)
+		writeErr(w, http.StatusServiceUnavailable, "sandbox cleanup failed; retry task deletion when the runner is available")
+		return
 	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {
@@ -557,12 +568,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	// web search). Rebuild them even when no global profile is configured.
 	s.invalidateTaskAgents()
 	// rebuild the live agents so the new max_turns/run_seconds/binding apply without a restart.
-	s.cfgMu.Lock()
-	cfg, on := s.llmCfg, s.llmOn
-	s.cfgMu.Unlock()
-	if on {
-		_ = s.applyLLM(cfg)
-	}
+	_, _, _ = s.reloadLLM(s.currentLLMConfig)
 	resp := map[string]any{"ok": true}
 	if req.MaxTurns != nil {
 		resp["max_turns"] = *req.MaxTurns
@@ -841,6 +847,79 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 
 // ---------- tools (built-in tool catalog) ----------
 
+const oldTraceSearchDescription = "Keyword-search (q) across the execution traces of this task's other intents - use when task_brief and recorded facts are missing a raw detail (a path, token, or error) that an earlier worker observed. " +
+	"Your own intent's steps are automatically excluded (those are already in your context)." +
+	"Returns only the matching steps' summaries (summary≤100 chars), each with its intent_id; then fetch full content via get_worker_trace(intent_id, step_ids=[...])."
+
+func isTraceSearchTool(row *db.Tool) bool {
+	return row.System && row.Kind == "builtin" && row.Key == "search_all_worker_traces"
+}
+
+// The editor historically accepted arbitrary numbers for integer defaults.
+// Omit invalid defaults from the in-memory copy and reject them on save.
+func decodeTraceSearchSchema(raw json.RawMessage) (schema map[string]any, validLimit bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&schema); err != nil {
+		return nil, false
+	}
+	props, _ := schema["properties"].(map[string]any)
+	limit, _ := props["limit"].(map[string]any)
+	if limit["default"] == nil {
+		return schema, true
+	}
+	number, _ := limit["default"].(json.Number)
+	// JSONB can retain a zero fraction (5.0). Accept it without rounding
+	// a fractional default like 5.0000000000000001 to an integer.
+	if whole, fraction, ok := strings.Cut(number.String(), "."); ok && strings.Trim(fraction, "0") == "" {
+		number = json.Number(whole)
+	}
+	n, err := number.Int64()
+	if err != nil || n < 1 || n > 100 {
+		delete(limit, "default")
+		return schema, false
+	}
+	return schema, true
+}
+
+// Present the current search contract to both catalog readers without writing
+// it back. A rollback can then read the original row with its old semantics.
+func applyTraceSearchDefaults(row *db.Tool) {
+	if !isTraceSearchTool(row) {
+		return
+	}
+	schema, validLimit := decodeTraceSearchSchema(row.Schema)
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		return
+	}
+	tool := agent.NewToolSet(nil, "").SearchWorkerTracesTool()
+	if row.Description == oldTraceSearchDescription {
+		row.Description = tool.Description()
+	}
+	changed := !validLimit
+	defaults := tool.InputSchema()["properties"].(map[string]any)
+	if _, present := props["include_detail"]; !present {
+		props["include_detail"] = defaults["include_detail"]
+		changed = true
+	}
+	for name, old := range map[string]string{
+		"q":     "keyword (searched in all work steps' summaries + full output)",
+		"limit": "return cap, default 100 (optional)",
+	} {
+		field, _ := props[name].(map[string]any)
+		if field["description"] == old {
+			field["description"] = defaults[name].(map[string]any)["description"]
+			changed = true
+		}
+	}
+	if changed {
+		if raw, err := json.Marshal(schema); err == nil {
+			row.Schema = raw
+		}
+	}
+}
+
 func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -855,6 +934,7 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 		ts = []*db.Tool{}
 	}
 	for _, tool := range ts {
+		applyTraceSearchDefaults(tool)
 		if !tool.System {
 			tool.Exec = maskToolExec(tool.Exec)
 		}
@@ -901,8 +981,18 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if isTraceSearchTool(cur) && len(body.Schema) > 0 {
+		if _, ok := decodeTraceSearchSchema(body.Schema); !ok {
+			writeErr(w, 400, "limit default must be an integer from 1 to 100")
+			return
+		}
+	}
 	agents, _ := json.Marshal(body.Agents)
 	if err := pg.UpdateTool(key, body.Description, body.Schema, agents, body.Enabled); err != nil {
+		if errors.Is(err, db.ErrInvalidToolSchema) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -929,6 +1019,16 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	if key == "dnslog" {
+		tool := s.dnslogTool()
+		schema, _ := json.Marshal(tool.InputSchema())
+		if err := pg.UpsertToolForce(key, tool.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
 	// orchestration/platform tools (auto agent) — default-bind to "auto".
@@ -1326,11 +1426,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	// mcps: MCP servers this skill unlocks on load (skill-gated deferred tools).
 	if mcps := cleanStrs(body.MCPs); len(mcps) > 0 {
-		quoted := make([]string, len(mcps))
-		for i, m := range mcps {
-			quoted[i] = yamlScalar(m)
-		}
-		fmt.Fprintf(&sb, "mcps: %s\n", strings.Join(quoted, ", "))
+		fmt.Fprintf(&sb, "mcps: %s\n", yamlNameList(mcps))
 	}
 	sb.WriteString("---\n")
 	if strings.TrimSpace(body.Instructions) != "" {
@@ -1360,8 +1456,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 // fsUpdateSkillMeta rewrites the SKILL.md frontmatter fields that are safe to
 // change without touching the instruction body: mcps, license, compatibility,
 // description. Only fields present in the request body are updated; omitted
-// fields are left as-is (the whole frontmatter is reconstructed from the
-// parsed values, so the write is a clean replace, not a line-patch).
+// fields are left as-is, byte for byte.
 func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validSkillName(name) {
@@ -1409,13 +1504,33 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 }
 
 // yamlScalar renders one frontmatter scalar so the emitted YAML is valid by
-// construction: plain-safe tokens stay bare, everything else is single-quoted
+// construction: tokens that read back as written stay bare, everything else is single-quoted
 // with internal quotes doubled (YAML single-quote escaping).
 func yamlScalar(s string) string {
 	if s != "" && !strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,\n") && !strings.HasPrefix(s, " ") && !strings.HasSuffix(s, " ") {
-		return s
+		var m map[string]any // "- x" would start a list, and "null" is no text
+		if yaml.Unmarshal([]byte("k: "+s), &m) == nil && m["k"] == s {
+			return s
+		}
+	}
+	if strings.ContainsAny(s, "\r\n\u0085\u2028\u2029") { // single quotes would fold the line breaks
+		b, _ := json.Marshal(s) // a JSON string is a double-quoted YAML scalar
+		return strings.ReplaceAll(string(b), "\u0085", `\u0085`)
 	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// yamlNameList renders names as a comma-separated scalar, or as a YAML list when
+// a name needs quotes: the skill loader reads both, and keeps list items as written.
+func yamlNameList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = yamlScalar(n)
+	}
+	if slices.Equal(quoted, names) {
+		return strings.Join(names, ", ")
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 // verifySkillFile re-loads a written SKILL.md with the real skill parser and
@@ -1432,7 +1547,7 @@ func verifySkillFile(skillPath, wantName string, wantMCPs []string) error {
 		if s.Name != wantName {
 			return fmt.Errorf("parsed name %q != written %q (frontmatter did not parse; the name fell back to the directory)", s.Name, wantName)
 		}
-		if len(wantMCPs) > 0 && len(s.MCPs) != len(wantMCPs) {
+		if len(wantMCPs) > 0 && !slices.Equal(s.MCPs, wantMCPs) {
 			return fmt.Errorf("parsed mcps %v != written %v", s.MCPs, wantMCPs)
 		}
 		return nil
@@ -1456,17 +1571,45 @@ func warnBrokenSkills(dir string) {
 	}
 }
 
-// rewriteSkillFrontmatter parses the SKILL.md YAML frontmatter and replaces the
-// fields given as non-nil pointers. The instruction body (after the closing ---) is
-// preserved verbatim. Returns an error if the file has no recognisable frontmatter.
+// frontmatterKeys returns the top-level keys of the frontmatter lines by line
+// index, and the indentation they share. The YAML parser finds them, so a value
+// that continues on lines that look like keys is not split. In a header that is
+// not a valid block mapping every unindented "key:" line counts, so an update
+// can repair it.
+func frontmatterKeys(lines []string) (keys map[int]string, indent string) {
+	keys = map[int]string{}
+	// YAML also breaks lines at these runes, which would shift the numbers.
+	src := strings.NewReplacer("\r", "", "\u0085", " ", "\u2028", " ", "\u2029", " ").Replace(strings.Join(lines, "\n"))
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(src), &doc); err == nil && len(doc.Content) == 1 &&
+		doc.Content[0].Kind == yaml.MappingNode && doc.Content[0].Style&yaml.FlowStyle == 0 {
+		root := doc.Content[0].Content
+		for i := 0; i < len(root); i += 2 {
+			keys[root[i].Line-1] = root[i].Value
+		}
+		return keys, strings.Repeat(" ", root[0].Column-1)
+	}
+	for i, l := range lines {
+		if key, _, ok := strings.Cut(l, ":"); ok && !strings.ContainsAny(l[:1], " \t#") && !strings.HasPrefix(l, "- ") {
+			keys[i] = strings.TrimSpace(key)
+		}
+	}
+	return keys, ""
+}
+
+// rewriteSkillFrontmatter replaces the SKILL.md frontmatter fields given as
+// non-nil pointers. Every other line, including the instruction body after the
+// closing ---, is preserved verbatim. Returns an error if the file has no
+// recognisable frontmatter, or has valid YAML that a line edit would damage.
 func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, license, compatibility *string) ([]byte, error) {
 	lines := strings.Split(string(content), "\n")
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
 		return nil, fmt.Errorf("SKILL.md has no YAML frontmatter")
 	}
+	// Close where the skill loader does: an indented --- is block scalar content.
 	fmEnd := -1
 	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
+		if strings.HasPrefix(lines[i], "---") {
 			fmEnd = i
 			break
 		}
@@ -1474,67 +1617,106 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	if fmEnd < 0 {
 		return nil, fmt.Errorf("SKILL.md frontmatter is not closed")
 	}
-	// Collect existing key → value from frontmatter (preserve unknown keys)
-	type kv struct{ k, v string }
-	var pairs []kv
-	for _, l := range lines[1:fmEnd] {
-		if before, after, ok := strings.Cut(l, ":"); ok {
-			pairs = append(pairs, kv{strings.TrimSpace(before), strings.TrimSpace(after)})
-		} else if strings.TrimSpace(l) != "" {
-			pairs = append(pairs, kv{"", l}) // preserve non-key lines verbatim
+	// Group the lines into entries: the line of a top-level key plus everything
+	// up to the next one (block scalars, nested maps and lists, comments).
+	type entry struct {
+		key   string
+		lines []string
+	}
+	keys, indent := frontmatterKeys(lines[1:fmEnd])
+	var entries []entry
+	for i, l := range lines[1:fmEnd] {
+		if key, ok := keys[i]; ok {
+			entries = append(entries, entry{key: key})
+		} else if len(entries) == 0 {
+			entries = append(entries, entry{})
 		}
+		last := &entries[len(entries)-1]
+		last.lines = append(last.lines, l)
+	}
+	eol := ""
+	if strings.HasSuffix(lines[0], "\r") {
+		eol = "\r"
+	}
+	// want is what the edited header must parse to.
+	var want map[any]any
+	valid := yaml.Unmarshal([]byte(strings.Join(lines[1:fmEnd], "\n")), &want) == nil && want != nil
+	expect := func(key, val string) {
+		if valid {
+			delete(want, key)
+			_ = yaml.Unmarshal([]byte(key+": "+val), &want)
+		}
+	}
+	// trailing returns the blank and top-level comment lines that close an entry.
+	// They introduce what follows, so replacing the entry keeps them. A quoted
+	// value can also end on a line that starts with #: without it, the entry no
+	// longer parses, and nothing is kept.
+	trailing := func(ls []string) []string {
+		i, comment := len(ls), false
+		for i > 1 && (strings.TrimSpace(ls[i-1]) == "" || strings.HasPrefix(ls[i-1], "#") || strings.HasPrefix(ls[i-1], indent+"#")) {
+			i--
+			comment = comment || strings.TrimSpace(ls[i]) != ""
+		}
+		if comment {
+			var n yaml.Node
+			err := yaml.Unmarshal([]byte(strings.Join(ls[:i], "\n")), &n)
+			if err != nil && !strings.Contains(err.Error(), "unknown anchor") {
+				return nil
+			}
+		}
+		return ls[i:]
+	}
+	add := func(key, val string) {
+		entries = append(entries, entry{key, []string{indent + key + ": " + val + eol}})
 	}
 	// Apply updates (nil pointer = no change)
 	applyStr := func(key string, val *string) {
 		if val == nil {
 			return
 		}
-		for i, p := range pairs {
-			if p.k == key {
-				pairs[i].v = yamlScalar(strings.TrimSpace(*val))
+		v := yamlScalar(strings.TrimSpace(*val))
+		expect(key, v)
+		for i, e := range entries {
+			if e.key == key {
+				entries[i].lines = append([]string{indent + key + ": " + v + eol}, trailing(e.lines)...)
 				return
 			}
 		}
-		pairs = append(pairs, kv{key, yamlScalar(strings.TrimSpace(*val))})
+		add(key, v)
 	}
 	applyStr("description", description)
 	applyStr("license", license)
 	applyStr("compatibility", compatibility)
 	if mcps != nil {
-		cleaned := cleanStrs(*mcps)
-		// Remove existing mcps line
-		filtered := pairs[:0]
-		for _, p := range pairs {
-			if p.k != "mcps" {
-				filtered = append(filtered, p)
+		// Remove the existing mcps entry
+		delete(want, "mcps")
+		for i, e := range entries {
+			if e.key == "mcps" {
+				entries[i] = entry{lines: trailing(e.lines)}
 			}
 		}
-		pairs = filtered
-		if len(cleaned) > 0 {
-			quoted := make([]string, len(cleaned))
-			for i, m := range cleaned {
-				quoted[i] = yamlScalar(m)
-			}
-			pairs = append(pairs, kv{"mcps", strings.Join(quoted, ", ")})
+		if cleaned := cleanStrs(*mcps); len(cleaned) > 0 {
+			v := yamlNameList(cleaned)
+			expect("mcps", v)
+			add("mcps", v)
 		}
 	}
-	// Reconstruct
-	var sb strings.Builder
-	sb.WriteString("---\n")
-	for _, p := range pairs {
-		if p.k == "" {
-			sb.WriteString(p.v)
-		} else {
-			fmt.Fprintf(&sb, "%s: %s", p.k, p.v)
+	// Reconstruct: opening line, entries, then the closing line and body
+	out := []string{lines[0]}
+	for _, e := range entries {
+		out = append(out, e.lines...)
+	}
+	// Some valid layouts cannot be edited line by line: a {...} header, "? key"
+	// entries, a "..." marker, an anchor used by another field. Refuse them.
+	if valid {
+		got := map[any]any{}
+		// Compared as text, where a NaN equals itself.
+		if err := yaml.Unmarshal([]byte(strings.Join(out[1:], "\n")), &got); err != nil || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
+			return nil, fmt.Errorf("SKILL.md frontmatter has a layout that cannot be edited here; edit the file directly")
 		}
-		sb.WriteByte('\n')
 	}
-	sb.WriteString("---\n")
-	// Body (lines after closing ---)
-	if fmEnd+1 < len(lines) {
-		sb.WriteString(strings.Join(lines[fmEnd+1:], "\n"))
-	}
-	return []byte(sb.String()), nil
+	out = append(out, lines[fmEnd:]...)
+	return []byte(strings.Join(out, "\n")), nil
 }
 
 // zip-upload safety caps (defeat zip bombs / runaway archives).
@@ -1543,28 +1725,66 @@ const (
 	maxSkillTotalBytes = 100 << 20 // 100MB total uncompressed
 	maxSkillFileBytes  = 20 << 20  // 20MB per extracted file
 	maxSkillEntries    = 4000      // max files in the archive
+	maxSkillYAMLBytes  = 16 << 10  // frontmatter read as YAML: its parser compares every pair of keys
 )
 
 // skillNameFromFrontmatter extracts the `name:` value from a SKILL.md's YAML
 // frontmatter (the block between the first two `---` lines). "" if absent.
-func skillNameFromFrontmatter(md []byte) string {
-	lines := strings.Split(string(md), "\n")
-	inFM := false
-	for _, ln := range lines {
-		t := strings.TrimSpace(ln)
-		if t == "---" {
+// It fails when a field has a type the skill loader refuses: the loader would
+// silently drop the whole frontmatter, mcps included. It also fails when the
+// frontmatter is too long to read as YAML: any other reading could give another
+// name than the loader does.
+func skillNameFromFrontmatter(md []byte) (string, error) {
+	// The loader reads frontmatter only at the very start of the file, up to the
+	// first line that starts with "---", whatever follows on that line.
+	raw, loaded := strings.CutPrefix(string(md), "---")
+	if loaded {
+		raw, _, loaded = strings.Cut(strings.TrimLeft(raw, "\r\n"), "\n---")
+	}
+	if !loaded { // not frontmatter for the loader: take the first block between --- lines
+		inFM := false
+		var block []string
+		for ln := range strings.SplitSeq(string(md), "\n") {
 			if !inFM {
-				inFM = true
+				inFM = strings.TrimSpace(ln) == "---"
 				continue
 			}
-			break // end of frontmatter
+			if strings.TrimRight(ln, " \t\r") == "---" { // indented, it is part of a value
+				break
+			}
+			block = append(block, ln)
 		}
-		if inFM && strings.HasPrefix(t, "name:") {
-			v := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
-			return strings.Trim(v, `"'`) // a quoted Chinese name is accepted too
+		raw = strings.Join(block, "\n")
+	}
+	// Read it as YAML, like the skill parser does. These are its text fields.
+	var fm struct {
+		Name          string `yaml:"name"`
+		Description   string `yaml:"description"`
+		License       string `yaml:"license"`
+		Compatibility string `yaml:"compatibility"`
+		WhenToUse     string `yaml:"whenToUse"`
+		WhenToUseUS   string `yaml:"when_to_use"`
+	}
+	if len(raw) <= maxSkillYAMLBytes {
+		err := yaml.Unmarshal([]byte(raw), &fm)
+		if err == nil {
+			return fm.Name, nil // as the loader reads it: validSkillName rejects outer spaces
+		}
+		var typeErr *yaml.TypeError
+		if loaded && errors.As(err, &typeErr) {
+			return "", err
+		}
+	} else if loaded {
+		return "", fmt.Errorf("longer than %d KiB", maxSkillYAMLBytes>>10)
+	}
+	// Invalid YAML (an unquoted ": " in the description, say), or not frontmatter
+	// for the loader: take the name line.
+	for ln := range strings.SplitSeq(raw, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // fsUploadSkill installs a skill from an uploaded .zip. The archive must contain a
@@ -1625,7 +1845,11 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "failed to read SKILL.md: "+err.Error())
 		return
 	}
-	name := skillNameFromFrontmatter(md)
+	name, err := skillNameFromFrontmatter(md)
+	if err != nil {
+		writeErr(w, 400, "invalid SKILL.md frontmatter: "+err.Error())
+		return
+	}
 	if name == "" && prefix != "" {
 		name = path.Base(strings.TrimSuffix(prefix, "/"))
 	}
@@ -1696,7 +1920,7 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		out, err := os.Create(dst)
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 		if err != nil {
 			rc.Close()
 			writeErr(w, 500, err.Error())
@@ -1720,6 +1944,21 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := filepath.WalkDir(tmp, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return os.Chmod(p, 0o755)
+		}
+		if d.Type().IsRegular() {
+			return os.Chmod(p, 0o644)
+		}
+		return nil
+	}); err != nil {
+		writeErr(w, 500, "installation failed: "+err.Error())
+		return
+	}
 	if overwrite {
 		_ = os.RemoveAll(skillPath)
 	}
@@ -1936,9 +2175,17 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Content string `json:"content"`
+		// Create asks for a new, empty file: an existing one is refused, not
+		// overwritten. Content is saved by a second request, so a failed write
+		// cannot leave a partial file that the next attempt trips over.
+		Create bool `json:"create"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if body.Create && body.Content != "" {
+		writeErr(w, 400, "create makes an empty file, save the content afterwards")
 		return
 	}
 	skillExists, cp, err := resolveSkillFile(s.skillDir, name, file)
@@ -1956,14 +2203,42 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
 	if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if err := os.WriteFile(cp.realPath, []byte(body.Content), 0o644); err != nil {
+	if body.Create {
+		err = createEmptyFile(cp.realPath, 0o644)
+	} else {
+		err = os.WriteFile(cp.realPath, []byte(body.Content), 0o644)
+	}
+	if body.Create && errors.Is(err, fs.ErrExist) {
+		writeErr(w, 409, "file already exists")
+		return
+	}
+	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// parentIsFileErr reports whether os.MkdirAll failed on a file in the path. It
+// returns ErrExist when another request creates that file at the same moment.
+func parentIsFileErr(err error) bool {
+	return isNotDirErr(err) || errors.Is(err, fs.ErrExist)
+}
+
+// createEmptyFile creates a file that must not exist yet.
+func createEmptyFile(path string, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
@@ -1998,6 +2273,10 @@ func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(cp.realPath, 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
@@ -2138,14 +2417,16 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// would get wrong — legacy/partial clients that never send it stay streaming.
 	var body struct {
 		db.LLMProfile
-		SessionHeaderKey    *string `json:"session_header_key"`
-		SessionHeaderMode   *string `json:"session_header_mode"`
-		SessionRecoveryMode *string `json:"session_recovery_mode"`
-		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
-		APIKey              string  `json:"api_key"`
-		CustomHeaders       string  `json:"custom_headers"`
-		ClearCustomHeaders  bool    `json:"clear_custom_headers"`
-		Streaming           *bool   `json:"streaming"`
+		SessionHeaderKey      *string `json:"session_header_key"`
+		SessionHeaderMode     *string `json:"session_header_mode"`
+		SessionRecoveryMode   *string `json:"session_recovery_mode"`
+		PromptCacheKeyMode    *string `json:"prompt_cache_key_mode"`
+		APIKey                string  `json:"api_key"`
+		CustomHeaders         string  `json:"custom_headers"`
+		ClearCustomHeaders    bool    `json:"clear_custom_headers"`
+		Streaming             *bool   `json:"streaming"`
+		ExtraBody             *string `json:"extra_body"`
+		RequestTimeoutSeconds *int    `json:"request_timeout_seconds"`
 		// Prices shadow the embedded fields so an omitted one keeps the stored
 		// value instead of resetting it to 0 (every save rewrites all four).
 		PriceInputPerM      *float64 `json:"price_input_per_m"`
@@ -2184,40 +2465,47 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
-	// The list returns the proxy masked: resolve it before comparing the
-	// credential route so an unchanged masked proxy keeps stored secrets while
-	// a newly supplied proxy triggers re-entry.
+	// Resolve a masked proxy before comparing routes, so omitted extra arguments
+	// are kept only when the request still targets the saved endpoint and proxy.
 	if isMaskedSecret(p.Proxy) {
-		stored, err := pg.ProfileByID(p.ID)
-		if p.ID == 0 || err != nil || stored == nil {
+		if stored == nil {
 			writeErr(w, 400, "proxy is a masked placeholder but no stored proxy to keep; enter the proxy or clear it")
 			return
 		}
 		p.Proxy = stored.Proxy
 	}
+	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	if sameRoute && strings.TrimSpace(p.APIKey) == "" {
+		// SaveProfile compares exact URLs. Keep the saved spelling if the
+		// form supplied an equivalent URL (e.g. with a trailing slash).
+		p.BaseURL = stored.BaseURL
+	}
+	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
+	extra, err := agent.ParseExtraBody(p.ExtraBody)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(extra) > 0 && p.Format != "openai-responses" {
+		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
+		return
+	}
 	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
 	// stay with the provider, endpoint and proxy it was saved for, whatever the
 	// format: a changed route needs the key entered again.
-	if p.ID != 0 {
-		stored, err := pg.ProfileByID(p.ID)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
+	if stored != nil && !sameRoute {
+		if strings.TrimSpace(p.APIKey) == "" {
+			if p.Format == "bedrock-gateway" {
+				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
+				return
+			}
+			if stored.APIKey != "" {
+				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
+				return
+			}
 		}
-		if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
-			if strings.TrimSpace(p.APIKey) == "" {
-				if p.Format == "bedrock-gateway" {
-					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
-					return
-				}
-				if stored.APIKey != "" {
-					writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
-					return
-				}
-			}
-			if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
-				p.ClearCustomHeaders = true
-			}
+		if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
+			p.ClearCustomHeaders = true
 		}
 	}
 	if p.Format == "bedrock-gateway" {
@@ -2232,6 +2520,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.ClearCustomHeaders = true
 	}
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
+	if body.RequestTimeoutSeconds != nil {
+		p.RequestTimeoutSeconds = *body.RequestTimeoutSeconds
+	}
 	// Output cap: negative values are meaningless, clamp to zero (= do not send the
 	// field). The field-name switch only matters for Chat Completions — anthropic and
 	// openai-responses hard-code their field names; storing it would only mislead later readers, so it is cleared for any non-openai format. Unknown values are cleared too, to avoid throwing DB CHECK errors at the user.
@@ -2259,6 +2551,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
+	}
+	if p.Format == "openai" && p.Model == agent.DefaultOpenAIModel && p.MaxTokensField == "" {
+		p.MaxTokensField = llm.MaxTokensFieldCompletion
 	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.
@@ -2298,15 +2593,20 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// Editing a profile rebuilds any task pinned to it on its next round. Reapply
-	// the active profile too: the global fallback and explicit task chains must
-	// repopulate the same provider-cache entry and therefore share one limiter.
-	s.invalidateProfileAgents()
-	// Hot-apply. Not just when the ACTIVE profile changed: with failover on, any
-	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
-	// engine's provider has to be rebuilt either way.
-	s.reapplyActiveProfile()
-	writeJSON(w, 200, map[string]any{"id": id})
+	// Even a standby edit can change the active failover chain.
+	writeJSON(w, 200, map[string]any{
+		"id":                      id,
+		"request_timeout_seconds": p.RequestTimeoutSeconds,
+		"active_profile_reload":   s.reapplyActiveProfile(),
+	})
+}
+
+// A retry must not resubmit an old draft or change which profile is active.
+func (s *Server) pgReloadActiveProfile(w http.ResponseWriter, r *http.Request) {
+	if s.pg(w) == nil {
+		return
+	}
+	writeJSON(w, 200, map[string]any{"active_profile_reload": s.reapplyActiveProfile()})
 }
 
 // pgGetLLMRetryPolicy returns the global retry policy (per-layer counts +
@@ -2408,9 +2708,7 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.invalidateProfileAgents() // active change may affect pinned-task fallbacks
-	s.reapplyActiveProfile()    // switch the running engine to the newly activated profile
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "active_profile_reload": s.reapplyActiveProfile()})
 }
 
 // pgLLMPoolStatus reports the failover ("round-robin") switches, the resolved chain order
@@ -2524,6 +2822,13 @@ func sameRedirectHost(a, b *url.URL) bool {
 	return ha != "" && ha == hb
 }
 
+// Addresses a container runtime gives its host that the checks below would
+// refuse. An allow-listed endpoint may resolve to one. Add single addresses
+// only, never a range.
+var modelHostGatewayAddrs = []netip.Addr{
+	netip.MustParseAddr("0.250.250.254"), // OrbStack host.docker.internal
+}
+
 // Ranges that are not public Internet addresses and that
 // intercept.IsNonPublicAddr does not cover. The shared ones are in use on
 // private networks (overlay networks, fake-IP resolvers), so an allow-listed
@@ -2585,7 +2890,8 @@ func (s *Server) isBlockedModelAddr(addr netip.Addr, allowPrivate bool) bool {
 		// unique-local private addresses, or the shared ranges above, but never
 		// link-local, unspecified, multicast, reserved, or instance-metadata
 		// addresses (such as 169.254.169.254, 100.100.100.200 or fd00:ec2::254).
-		if addr.IsLoopback() {
+		// The listed host gateway addresses are allowed too.
+		if addr.IsLoopback() || slices.Contains(modelHostGatewayAddrs, addr) {
 			return false
 		}
 		if (addr.IsPrivate() || shared) && intercept.ValidateExemptionHost(addr.String()) == nil {
@@ -2658,6 +2964,12 @@ func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {
 // resolve strictly to public addresses unless their exact host:port is listed
 // in ARTEX_LLM_PRIVATE_ENDPOINTS. Errors never include resolved IP addresses.
 func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*url.URL, error) {
+	return g.validateModelURL(ctx, rawURL, role, false)
+}
+
+// The search probe has no dial hook. Pin its proxy to a validated address
+// so a second lookup cannot change the destination. TLS verification stays on.
+func (g *modelURLGuard) validateModelURL(ctx context.Context, rawURL, role string, pin bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}
@@ -2688,6 +3000,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		if allowPrivate {
 			g.allowDialAddr(addr, port)
 		}
+		if pin {
+			u.Host = hostPort
+		}
 		return u, nil
 	}
 	if !allowPrivate && !(g.s != nil && g.s.allowLoopbackModels) && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
@@ -2706,6 +3021,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		for _, addr := range addrs {
 			g.allowDialAddr(addr, port)
 		}
+	}
+	if pin {
+		u.Host = net.JoinHostPort(addrs[0].String(), strconv.Itoa(port))
 	}
 	return u, nil
 }
@@ -2774,6 +3092,7 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		dialCtx = s.modelDialContext
 	}
 	transport.DialContext = dialCtx
+	agent.ApplyLLMTransportTimeouts(transport)
 	return transport
 }
 
@@ -2820,7 +3139,9 @@ func (s *Server) guardModelConfig(cfg agent.Config) agent.Config {
 	if u, err := url.Parse(proxy); proxy != "" && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		proxyURL = u
 	}
-	cfg.HTTPTransport = &guardedModelTransport{guard: guard, base: s.modelTransport(guard, proxyURL), proxy: proxy, checkURL: checkURL}
+	transport := s.modelTransport(guard, proxyURL)
+	transport.ResponseHeaderTimeout, _ = cfg.ResponseTimeouts()
+	cfg.HTTPTransport = &guardedModelTransport{guard: guard, base: transport, proxy: proxy, checkURL: checkURL}
 	cfg.RedirectPolicy = sameOriginModelRedirects{guard: guard}
 	return cfg
 }
@@ -2864,6 +3185,25 @@ func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.R
 		return http.ErrUseLastResponse
 	}
 	return p.guard.CheckRedirect(req, via)
+}
+
+type modelTokenLimits struct {
+	ContextWindow   int `json:"context_window,omitempty"`
+	MaxOutputTokens int `json:"max_output_tokens,omitempty"`
+}
+
+// Keep optional metadata independent of ID decoding. Only accept positive JSON
+// integers that fit the profile's integer fields, with model-level values first.
+func firstTokenCount(fields ...json.RawMessage) int {
+	for _, field := range fields {
+		if len(field) == 0 {
+			continue
+		}
+		if n, err := strconv.ParseInt(string(field), 10, 32); err == nil && n > 0 {
+			return int(n)
+		}
+	}
+	return 0
 }
 
 // pgListModels fetches available models from the provider's API endpoint.
@@ -3020,7 +3360,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{
 		Transport:     transport,
 		Timeout:       30 * time.Second,
-		CheckRedirect: guard.CheckRedirect,
+		CheckRedirect: sameOriginModelRedirects{guard: guard}.CheckRedirect,
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.
@@ -3060,7 +3400,14 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
 		var parsed struct {
 			Data []struct {
-				ID string `json:"id"`
+				ID              string          `json:"id"`
+				ContextWindow   json.RawMessage `json:"context_window"`
+				ContextLength   json.RawMessage `json:"context_length"`
+				MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
+				TopProvider     json.RawMessage `json:"top_provider"`
+				// Gateways that follow the models.dev catalogue shape (for example
+				// opencode.ai/inference/go) nest the model's limits under "limit".
+				Limit json.RawMessage `json:"limit"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
@@ -3068,13 +3415,42 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		models := make([]string, 0, len(parsed.Data))
+		limits := make(map[string]modelTokenLimits)
 		for _, m := range parsed.Data {
-			if m.ID != "" {
-				models = append(models, m.ID)
+			if m.ID == "" {
+				continue
+			}
+			models = append(models, m.ID)
+			var top struct {
+				ContextLength       json.RawMessage `json:"context_length"`
+				MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+			}
+			if len(m.TopProvider) > 0 {
+				_ = json.Unmarshal(m.TopProvider, &top)
+			}
+			var limit struct {
+				Context json.RawMessage `json:"context"`
+				Output  json.RawMessage `json:"output"`
+			}
+			if len(m.Limit) > 0 {
+				_ = json.Unmarshal(m.Limit, &limit)
+			}
+			// Model-level fields win over the provider-level default; limit.* is
+			// the model's own figure, so it comes before top_provider.
+			l := modelTokenLimits{
+				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, limit.Context, top.ContextLength),
+				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, limit.Output, top.MaxCompletionTokens),
+			}
+			if l != (modelTokenLimits{}) {
+				limits[m.ID] = l
 			}
 		}
 		if len(models) > 0 {
-			writeJSON(w, 200, map[string]any{"ok": true, "models": models})
+			result := map[string]any{"ok": true, "models": models}
+			if len(limits) > 0 {
+				result["limits"] = limits
+			}
+			writeJSON(w, 200, result)
 			return
 		}
 		emptyOK = true // 200 but no model ids — keep trying other candidates

@@ -20,11 +20,23 @@ const _rule = {
   created_at: "x",
 };
 
-test("saving the scope updates the info bar and closes the dialog", () => {
-  const s = reduce([
+test("the scope dialog starts from the loaded tools and toggles one tool at a time", () => {
+  const loaded = reduce([
     { type: "scopeOpenChanged", open: true },
-    { type: "scopeSaved", tools: ["Bash"] },
+    { type: "scopeLoaded", enabledTools: ["Bash", "Read"] },
   ]);
-  assert.deepEqual(s.scopeTools, ["Bash"]);
-  assert.equal(s.scope.open, false);
+  assert.equal(loaded.scope.open, true);
+  assert.deepEqual([...loaded.scope.enabledTools].sort(), ["Bash", "Read"]);
+  const off = reduce([{ type: "scopeToolChecked", key: "Read", checked: false }], loaded);
+  assert.deepEqual([...off.scope.enabledTools], ["Bash"]);
+  assert.equal(reduce([{ type: "scopeToolChecked", key: "Bash", checked: true }], off), off);
+});
+
+test("editing a rule fills the form from it; a new rule starts from the defaults", () => {
+  const editing = reduce([{ type: "editRuleOpened", rule: _rule }]);
+  assert.equal(editing.editor.editing, _rule);
+  assert.equal(editing.editor.form.pattern, "rm -rf");
+  const fresh = reduce([{ type: "newRuleOpened" }], editing);
+  assert.equal(fresh.editor.editing, null);
+  assert.equal(fresh.editor.form.pattern, initialInterceptPageState.editor.form.pattern);
 });

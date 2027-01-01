@@ -44,7 +44,7 @@ func TestSandboxHTTPToolProxyRefusesTargetDNSError(t *testing.T) {
 	ctx := proxyDNSCtx(map[string][]string{"ok.allowed.example": {"203.0.113.10"}})
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://nxdomain.allowed.example/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
+	if !res.IsError || !strings.Contains(res.Flatten(), "TARGET_RESOLVE_FAILED") {
 		t.Fatalf("target with a failed lookup not refused: isError=%v text=%q", res.IsError, res.Flatten())
 	}
 	if n := proxyHits.Load(); n != 0 {
@@ -77,6 +77,7 @@ func TestSandboxHTTPToolProxyRefusesDualAMetadataTarget(t *testing.T) {
 // and the sandbox dialer: direct with the gate off or on, an operator proxy,
 // and the recording proxy setting falling back to the global proxy.
 func TestSandboxHTTPTransportKeepAlivesOff(t *testing.T) {
+	t.Parallel()
 	policy := agent.SandboxEgressPolicy(sandboxCtx([]string{"allowed.example"}, []string{"127.0.0.1/32"}))
 	gateOn := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return true }})
 	s := &Server{m: &Manager{globalProxy: "http://127.0.0.1:3128"}}

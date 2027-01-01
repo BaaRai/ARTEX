@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	"golang.org/x/net/http/httpguts"
 )
 
 // BedrockGatewayHeaders are newline-separated HTTP headers, stored encrypted with
@@ -35,32 +36,26 @@ func ParseBedrockGatewayHeaders(raw string) (http.Header, error) {
 		name, value, ok := strings.Cut(line, ":")
 		name = strings.TrimSpace(name)
 		value = strings.TrimSpace(value)
-		if !ok || !validHeaderName(name) || !validHeaderValue(value) {
+		if !ok || !httpguts.ValidHeaderFieldName(name) || !validHeaderValue(value) {
 			return nil, errors.New("invalid custom header")
 		}
-		switch strings.ToLower(name) {
+		// Fold _ and . to - before comparing: servers that map header names
+		// to variables read X_Api_Key as X-Api-Key, so an exact-name check
+		// alone lets a reserved header through under an alias.
+		plain := strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(name))
+		switch plain {
 		case "authorization", "proxy-authorization", "host", "x-api-key", "content-type", "accept", "content-length", "transfer-encoding", "connection", "proxy-connection", "keep-alive", "te", "trailer", "upgrade", "cookie", "anthropic-version", "x-amzn-bedrock-accept", "x-amzn-bedrock-content-type":
 			return nil, fmt.Errorf("custom header %q is reserved", name)
 		}
 		name = textproto.CanonicalMIMEHeaderKey(name)
-		if _, exists := h[name]; exists {
-			return nil, fmt.Errorf("duplicate custom header %q", name)
+		for existing := range h {
+			if strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(existing)) == plain {
+				return nil, fmt.Errorf("duplicate custom header %q", name)
+			}
 		}
 		h.Set(name, value)
 	}
 	return h, nil
-}
-
-func validHeaderName(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, c := range []byte(s) {
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c))) {
-			return false
-		}
-	}
-	return true
 }
 
 func validHeaderValue(s string) bool {
@@ -170,7 +165,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		quotaExhausted := false
 		if resp.StatusCode == http.StatusTooManyRequests {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			quotaExhausted = IsQuotaExhaustedMessage(string(raw))
+			quotaExhausted = IsQuotaExhaustedResponse(resp.StatusCode, string(raw))
 		}
 		_ = resp.Body.Close()
 		message := fmt.Sprintf("Bedrock gateway returned HTTP %d", resp.StatusCode)
@@ -766,7 +761,7 @@ func chatCompletionToSSE(raw []byte) (string, bool, error) {
 	if err := c.write(raw); err != nil {
 		return "", true, err
 	}
-	if err := c.finish(""); err != nil {
+	if err := c.finish(c.stop); err != nil {
 		return "", true, err
 	}
 	return b.String(), true, nil
@@ -807,7 +802,11 @@ type chatChunkWriter struct {
 	finished bool
 	input    int
 	output   int
-	tools    map[int]*chatToolState
+	// stop is the mapped finish_reason. The message is finished only at the
+	// end of the stream: OpenAI-style streams send usage in a last chunk with
+	// no choices, after the finish_reason chunk.
+	stop  string
+	tools map[int]*chatToolState
 }
 
 type chatToolState struct {
@@ -843,7 +842,7 @@ func (c *chatChunkWriter) write(payload []byte) error {
 		return err
 	}
 	if ch.FinishReason != "" {
-		return c.finish(mapFinishReason(ch.FinishReason))
+		c.stop = mapFinishReason(ch.FinishReason)
 	}
 	return nil
 }
@@ -964,11 +963,14 @@ func (c *chatChunkWriter) finish(stop string) error {
 	return writeSSE(c.w, "message_stop", map[string]string{"type": "message_stop"})
 }
 
+// close finishes the message at the end of the stream, with the finish reason
+// and the last usage seen. A stream that produced nothing, not even a finish
+// reason, writes nothing.
 func (c *chatChunkWriter) close() error {
-	if c.finished || !c.started {
+	if c.finished || (!c.started && c.stop == "") {
 		return nil
 	}
-	return c.finish("end_turn")
+	return c.finish(c.stop)
 }
 
 func mustURLPath(raw string) string { u, _ := url.Parse(raw); return u.Path }

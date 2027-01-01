@@ -4,8 +4,8 @@
 #
 # Triggers (see bot.yml):
 #   - issue opened: exactly one triage comment per issue
-#   - comment containing @artex-bot: answers that comment (works in PR
-#     threads too, since issue_comment fires there)
+#   - comment that mentions @artex-bot outside quoted text and code: answers
+#     that comment (works in PR threads too, since issue_comment fires there)
 #   - pull request opened: one first-look review comment
 # The bot never posts an approving review and never replies to itself,
 # to the maintainer, or to other bots (enforced in bot.yml).
@@ -116,6 +116,108 @@ already_triaged() { # $1 = issue number
     | grep -q 'automated reply from the repo bot'
 }
 
+# mention_question reads a comment and prints what it asks the bot. It fails
+# when the comment does not ping the bot. A ping is a mention in the
+# commenter's own words: outside quoted lines, fenced code blocks and code
+# spans. Every bot reply ends with a footer that names the mention, and a
+# reply by email or a quote reply carries that footer back in quoted lines, so
+# matching the string anywhere in the body made the bot answer people who had
+# not asked it anything.
+#
+# The question is the whole comment, because the mention can come last ("where
+# is the proxy configured? cc @artex-bot"). A comment too long for the model's
+# input is cut down to half of it, which leaves the other half to the
+# repository summary: first its quoted lines and code blocks go, each run
+# leaving a one-line note, then the text farthest from the mention on either
+# side.
+#
+# It reads line by line and is not a Markdown parser: a code span ends on the
+# line it starts on, and an indented code block is plain text.
+mention_question() {
+  local limit=$((MAX_CHARS / 2)) body own before after side room
+  body=$(cat)
+  # awk prints the comment without its quoted lines and code blocks, and puts
+  # a unit separator (octal 037) after the mention that counted.
+  own=$(awk '
+    # blank(s) is s with every code span replaced by spaces, so a position in
+    # the result is the same position in s. A run of backticks opens a span
+    # that ends at the next run of the same length; without one it is literal.
+    function blank(s,    rest, off, n, pos, len, last, i, j, out, done) {
+      rest = s
+      while (match(rest, /`+/)) { # every run: where it starts, how long it is
+        n++
+        pos[n] = off + RSTART
+        len[n] = RLENGTH
+        last[RLENGTH] = n         # the last run of a length has none to close it
+        off += RSTART + RLENGTH - 1
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      for (i = 1; i <= n; i++) {
+        if (last[len[i]] == i) continue
+        j = i + 1
+        while (len[j] != len[i]) j++
+        out = out substr(s, done + 1, pos[i] - done - 1) sprintf("%" (pos[j] + len[j] - pos[i]) "s", "")
+        done = pos[j] + len[j] - 1 # characters of s dealt with so far
+        i = j
+      }
+      return out substr(s, done + 1)
+    }
+    # note(what) stands in for a run of quoted lines or for a code block.
+    function note(what) { if (gone != what) print "[" what " left out]"; gone = what }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      lead = line
+      sub(/[^ \t].*/, "", lead)           # the whitespace the line starts with
+      line = substr(line, length(lead) + 1)
+      gsub(/\t/, "    ", lead)
+      indent = length(lead)               # in columns, a tab counted as four
+      # A code block that opens a list item ends with the item, closed or not:
+      # at the first line that is not blank and is indented less than its text.
+      if (fence_len && line != "" && indent < fence_item) fence_len = 0
+      if (fence_len) { # inside a fenced code block, up to a closing fence at least as long
+        if (match(line, "^" fence_char "+") && RLENGTH >= fence_len && substr(line, RLENGTH + 1) ~ /^[ \t]*$/) fence_len = 0
+        note("code block")
+        next
+      }
+      # List markers: an item can open with a fence or a quote. item is the
+      # column where the text of an item that opens on this line starts.
+      item = 0
+      if (match(line, /^(([-*+]|[0-9]+[.)])[ \t]+)+/)) { item = indent + RLENGTH; line = substr(line, RLENGTH + 1) }
+      if (match(line, /^(```+|~~~+)/)) {
+        fence_char = substr(line, 1, 1)
+        # A backtick fence has no backtick after its opening run; a line that
+        # has one is a paragraph starting with a code span.
+        if (fence_char == "~" || !index(substr(line, RLENGTH + 1), "`")) { fence_len = RLENGTH; fence_item = item; note("code block"); next }
+      }
+      if (line ~ /^>/) { note("quoted text"); next }
+      gone = ""
+      gsub(/\037/, "")                    # the separator below has to be the only one
+      if (!asked && match(blank($0), /@[Aa][Rr][Tt][Ee][Xx]-[Bb][Oo][Tt]/)) {
+        asked = 1
+        print substr($0, 1, RSTART + RLENGTH - 1) "\037" substr($0, RSTART + RLENGTH)
+      } else print
+    }
+    END { exit !asked }' <<<"$body") || return 1
+  # The model reads MAX_CHARS characters, 10 of them the "Question:" line.
+  if [ "${#body}" -le $((MAX_CHARS - 10)) ]; then printf '%s\n' "$body"; return; fi
+  # Split at the separator with read, in one pass: ${own%%...} can take tens of
+  # seconds on a comment of the 65,536 characters GitHub allows.
+  IFS=$'\037' read -r -d '' before after <<<"$own"
+  after=${after%$'\n'} # the newline the here-string adds
+  if [ $((${#before} + ${#after})) -gt "$limit" ]; then
+    # Each side of the mention may keep half; what one side leaves, the other takes.
+    side=$((limit / 2))
+    if [ "${#before}" -le "$side" ]; then room=${#before}
+    elif [ "${#after}" -le $((limit - side)) ]; then room=$((limit - ${#after}))
+    else room=$side; fi
+    if [ "${#before}" -gt "$room" ]; then before="[...]${before: -$((room - 5))}"; fi
+    room=$((limit - room))
+    if [ "${#after}" -gt "$room" ]; then after="${after:0:$((room - 5))}[...]"; fi
+  fi
+  printf '%s%s\n' "$before" "$after"
+}
+
 answer=""
 
 case "$event_name" in
@@ -158,8 +260,7 @@ $(repo_context)" json)
   issue_comment)
     number=$(jq -r '.issue.number' <<<"$ev")
     body=$(jq -r '.comment.body' <<<"$ev")
-    question="${body#*@artex-bot}"            # strip up to the mention
-    echo "$body" | grep -qi '@artex-bot' || { log "no mention; skipping"; exit 0; }
+    question=$(mention_question <<<"$body") || { log "no mention outside quoted text and code; skipping"; exit 0; }
     eyes "$number"
     answer=$(ask_model \
       'You are the helper bot of an open-source Go + Next.js repository (an autonomous penetration testing agent system; AGPL-3.0). Someone pinged you with a question about this repository. Answer it concisely from the repository summary, saying plainly when you are not sure and suggesting a proper issue. Never state that a file, directory or feature does not exist because it is missing from that summary: it lists directories, not every file. Maximum 180 words, plain markdown, reply in the language of the question.' \

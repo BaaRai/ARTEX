@@ -4,13 +4,100 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/traffic"
 )
+
+func TestTrafficHARExportMatchesCompanyView(t *testing.T) {
+	s, request := ingestServer(t)
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	company := func(name string) int64 {
+		t.Helper()
+		id, _, err := s.m.pg.Companies().UpsertCompany("HAR "+name+" "+stamp, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = s.m.pg.Companies().DeleteCompanyWithAssets(id, true) })
+		return id
+	}
+	a, b, empty := company("A"), company("B"), company("empty")
+	for _, asset := range []struct {
+		kind, domain, ip string
+		company          int64
+	}{
+		{"root_domain", "har-" + stamp + ".example", "", a},
+		{"subdomain", "api.har-" + stamp + ".example", "", a},
+		{"ip", "", "203.0.113.42", a},
+		{"root_domain", "other-har-" + stamp + ".example", "", b},
+	} {
+		if _, err := s.m.pg.Exec(`INSERT INTO assets(type, domain, ip, company_id)
+			VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), $4)`, asset.kind, asset.domain, asset.ip, asset.company); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hosts := []string{"har-" + stamp + ".example", "api.har-" + stamp + ".example", "203.0.113.42", "other-har-" + stamp + ".example", "unassigned.example"}
+	for i, host := range hosts {
+		body := fmt.Sprintf(`{"exchanges":[{"method":"GET","url":"https://%s/fixture","status":200,"responseBody":"fixture"}]}`, host)
+		w := request(http.MethodPost, "/api/traffic/ingest", body)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ingested":1`) {
+			t.Fatalf("ingest %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	for _, tc := range []struct {
+		name, company string
+		want          []string
+	}{
+		{"company A", strconv.FormatInt(a, 10), hosts[:3]},
+		{"company B", strconv.FormatInt(b, 10), hosts[3:4]},
+		{"company without hosts", strconv.FormatInt(empty, 10), nil},
+		{"all companies", "", hosts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := url.Values{}
+			if tc.company != "" {
+				q.Set("company", tc.company)
+			}
+			listed := request(http.MethodGet, "/api/traffic?"+q.Encode(), "")
+			var list struct {
+				Exchanges []TrafficExchangeDTO `json:"exchanges"`
+			}
+			if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &list) != nil {
+				t.Fatalf("list: %d %s", listed.Code, listed.Body)
+			}
+			w := request(http.MethodGet, "/api/traffic/export/har?"+q.Encode(), "")
+			var doc traffic.HAR
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &doc) != nil || doc.Log == nil {
+				t.Fatalf("export: %d %s", w.Code, w.Body)
+			}
+			got := []string{}
+			for _, entry := range doc.Log.Entries {
+				u, err := url.Parse(entry.Request.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, u.Hostname())
+			}
+			want := slices.Clone(tc.want)
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) || len(list.Exchanges) != len(want) {
+				t.Fatalf("export hosts=%v list count=%d want hosts=%v", got, len(list.Exchanges), want)
+			}
+			if w.Header().Get("X-ARTEX-HAR-Matched") != strconv.Itoa(len(want)) {
+				t.Fatalf("matched header=%q want %d", w.Header().Get("X-ARTEX-HAR-Matched"), len(want))
+			}
+		})
+	}
+}
 
 func TestTrafficHAREndpointsRoundTripFilterAndErrors(t *testing.T) {
 	s, request := ingestServer(t)
@@ -142,6 +229,32 @@ func TestTrafficHAREndpointsRoundTripFilterAndErrors(t *testing.T) {
 	decoded, err := base64.StdEncoding.DecodeString(entry.Response.Content.Text)
 	if err != nil || !bytes.Equal(decoded, binPayload) {
 		t.Fatalf("exported binary bytes mismatch: got=%x err=%v", decoded, err)
+	}
+
+	// Both endpoints use the same time bounds, including timezone offsets.
+	bounds := url.Values{"since": {"2026-06-01T10:00:05+02:00"}, "until": {"2026-06-01T03:00:10-05:00"}}
+	for _, endpoint := range []string{"/api/traffic", "/api/traffic/export/har"} {
+		wTime := request(http.MethodGet, endpoint+"?"+bounds.Encode(), "")
+		if wTime.Code != http.StatusOK {
+			t.Fatalf("%s time filter: status=%d body=%s", endpoint, wTime.Code, wTime.Body)
+		}
+		if endpoint == "/api/traffic" {
+			if err := json.Unmarshal(wTime.Body.Bytes(), &listResp); err != nil || listResp.Total != 1 || len(listResp.Exchanges) != 1 || listResp.Exchanges[0].Host != "har-b.example" {
+				t.Fatalf("time-filtered list = %+v, err=%v", listResp, err)
+			}
+		} else {
+			var doc traffic.HAR
+			if err := json.Unmarshal(wTime.Body.Bytes(), &doc); err != nil || doc.Log == nil || len(doc.Log.Entries) != 1 || doc.Log.Entries[0].Request.URL != entry.Request.URL {
+				t.Fatalf("time-filtered export = %+v, err=%v", doc.Log, err)
+			}
+		}
+		for _, name := range []string{"since", "until"} {
+			// A timezone is required; never silently widen a malformed filter.
+			wBad := request(http.MethodGet, endpoint+"?"+url.Values{name: {"2026-06-01T08:00:00"}}.Encode(), "")
+			if wBad.Code != http.StatusBadRequest || !strings.Contains(wBad.Body.String(), name) {
+				t.Fatalf("%s invalid %s: status=%d body=%s", endpoint, name, wBad.Code, wBad.Body)
+			}
+		}
 	}
 
 	// Re-importing the exported HAR via HTTP is idempotent.

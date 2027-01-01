@@ -4,19 +4,21 @@
 # Usage:
 #   scripts/verify.sh [--full] [--security] [--go-only] [--web-only] [--keep-going]
 #
-#   --full       also run `go test -race` (the CI package list) and the web static build
+#   --full       add selected Go race tests, Biome CI and the web static build
 #   --security   run `govulncheck ./...` (requires govulncheck in PATH)
 #   --go-only    run only the Go checks
 #   --web-only   run only the web checks
 #   --keep-going continue after a failed step and report every failure at the end
 #   -h, --help   show this help
 #
-# The default is the fast set: gofmt, build, vet, tests, web type-check and web
+# The default checks gofmt, Go modules, build, vet, tests, web type-check and web
 # unit tests, shellcheck and the shell/python checks. It does not need Docker.
+# Set ARTEX_GO_TEST_P to control `go test -p` package parallelism (default: 2
+# when ARTEX_PG_DSN is set, 1 otherwise).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \?//'; }
+usage() { sed -n '2,17p' scripts/verify.sh | sed 's/^# \?//'; }
 
 FULL=0
 SECURITY=0
@@ -43,19 +45,22 @@ if [ "$SECURITY" -eq 1 ] && [ "$WEB_ONLY" -eq 1 ]; then
   exit 2
 fi
 
-FAILED=0
+FAILED_STEPS=()
 run_step() {
-  local label="$1"
+  local label="$1" status
   shift
   printf '\n==> %s\n' "$label"
   if "$@"; then
     return 0
+  else
+    status=$?
   fi
-  printf 'FAILED: %s\n' "$label" >&2
-  FAILED=1
+  printf 'FAILED: %s (exit %d)\n' "$label" "$status" >&2
   if [ "$KEEP_GOING" -eq 0 ]; then
     exit 1
   fi
+  # Keep just the step name and status. Arguments and output may be sensitive.
+  FAILED_STEPS+=("$label (exit $status)")
   return 0
 }
 
@@ -71,11 +76,40 @@ want_go() { [ "$WEB_ONLY" -eq 0 ]; }
 want_web() { [ "$GO_ONLY" -eq 0 ]; }
 
 if want_go; then
-  require_cmd go
+  if [ -n "${ARTEX_GO_TEST_P:-}" ]; then
+    GO_TEST_P=$ARTEX_GO_TEST_P
+  elif [ -n "${ARTEX_PG_DSN:-}" ]; then
+    # Every PG-using package calls db.SuffixTestDatabase when ARTEX_PG_DSN is
+    # set, isolating per-package databases so parallel package runs are safe.
+    # Without ARTEX_PG_DSN, a config-file or ARTEX_PG_* DSN is not suffixed, so
+    # default to serial (-p 1) to avoid cross-package database contention.
+    GO_TEST_P=2
+  else
+    GO_TEST_P=1
+  fi
+  case "$GO_TEST_P" in
+    ''|*[!0-9]*|0*)
+      printf 'ARTEX_GO_TEST_P must be a positive integer, got: %s\n' "$GO_TEST_P" >&2
+      exit 2
+      ;;
+  esac
+  GO_CMD=${GO_CMD:-go}
+  if ! command -v "$GO_CMD" >/dev/null 2>&1; then
+    if [ "$GO_CMD" = go ]; then
+      GO_CMD=go.exe
+    fi
+  fi
+  require_cmd "$GO_CMD"
   require_cmd git
+  GOFMT_CMD=${GOFMT_CMD:-gofmt}
+  if ! command -v "$GOFMT_CMD" >/dev/null 2>&1; then
+    if [ "$GOFMT_CMD" = gofmt ]; then
+      GOFMT_CMD=gofmt.exe
+    fi
+  fi
 
   want=$(awk '/^go /{print $2; exit}' go.mod)
-  got=$(go env GOVERSION | sed 's/^go//')
+  got=$("$GO_CMD" env GOVERSION | sed 's/^go//')
   # Numeric compare, portable to macOS (no GNU `sort -V`). A newer toolchain
   # is fine: CI deliberately runs a `go-stable` job alongside the pinned floor.
   version_ge() {
@@ -83,7 +117,7 @@ if want_go; then
       split(a, A, "."); split(b, B, ".")
       for (i = 1; i <= 3; i++) {
         if (A[i] + 0 > B[i] + 0) exit 0
-        if (A[i] + 0 < B[i] + 0) exit 1
+        if (A[i] + 0 < B[i] + 0) exit 1 
       }
       exit 0
     }'
@@ -94,17 +128,24 @@ if want_go; then
   fi
 
   if [ -z "${ARTEX_PG_DSN:-}" ]; then
-    printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip themselves\n'
+    printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip unless a DSN is configured via ARTEX_PG_* or config.json\n'
   fi
 
+  existing_go_files() {
+    local path
+    while IFS= read -r -d '' path; do
+      if [ -f "$path" ]; then
+        printf '%s\0' "$path"
+      fi
+    done
+  }
+
   check_gofmt() {
-    local -a files=()
     local out
-    mapfile -t files < <(git ls-files '*.go')
-    if [ "${#files[@]}" -eq 0 ]; then
-      return 0
-    fi
-    out=$(gofmt -l "${files[@]}")
+    # Check the files contributors can still edit, including new untracked
+    # files. Batch paths for Git Bash's command-line limit.
+    out=$(git ls-files -z --cached --others --exclude-standard -- '*.go' \
+      | existing_go_files | xargs -0 -n 100 "$GOFMT_CMD" -l --) || return "$?"
     if [ -n "$out" ]; then
       printf 'gofmt required:\n%s\n' "$out"
       return 1
@@ -112,9 +153,11 @@ if want_go; then
   }
 
   run_step "gofmt" check_gofmt
-  run_step "go build" go build ./...
-  run_step "go vet" go vet ./...
-  run_step "go test -p 1" go test -p 1 ./...
+  run_step "go mod tidy -diff" "$GO_CMD" mod tidy -diff
+  run_step "go mod verify" "$GO_CMD" mod verify
+  run_step "go build" "$GO_CMD" build ./...
+  run_step "go vet" "$GO_CMD" vet ./...
+  run_step "go test -p $GO_TEST_P" "$GO_CMD" test -p "$GO_TEST_P" ./...
 
   if [ "$SECURITY" -eq 1 ]; then
     require_cmd govulncheck
@@ -127,27 +170,49 @@ if want_go; then
       ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server
       ./sidequestion ./traffic ./traffic/rewrite
     )
-    run_step "go test -race -p 1" go test -race -p 1 "${RACE_PKGS[@]}"
+    # -race automatically enables -d=checkptr=1 across every package; disable
+    # it only for third-party C-to-Go transpiled modernc.org/sqlite/lib while
+    # keeping full -race and checkptr=1 coverage on all ARTEX packages.
+    run_step "go test -race -p $GO_TEST_P" "$GO_CMD" test -race -p "$GO_TEST_P" \
+      -gcflags=modernc.org/sqlite/lib=-d=checkptr=0 "${RACE_PKGS[@]}"
   fi
 fi
 
 if want_web; then
+  require_cmd node
   require_cmd npm
   require_cmd npx
 
-  if [ ! -d web/node_modules ] || [ web/package-lock.json -nt web/node_modules ]; then
-    run_step "npm ci" npm --prefix web ci
-  fi
-  run_step "tsc --noEmit" bash -c 'cd web && npx tsc --noEmit'
-  run_step "web navigation tests" bash -c 'cd web && npm run test:navigation'
-  run_step "web reducer tests" bash -c 'cd web && npm run test:reducers'
-  run_step "web polling tests" bash -c 'cd web && npm run test:polling'
-  run_step "web replay tests" bash -c 'cd web && npm run test:replay'
-  run_step "web upload tests" bash -c 'cd web && npm run test:upload'
-  run_step "web traffic stream tests" bash -c 'cd web && npm run test:traffic-stream'
-  if [ "$FULL" -eq 1 ]; then
-    run_step "web static build" bash -c 'cd web && npm run build:static'
-  fi
+  in_web() ( cd web && "$@" )
+  web_step() {
+    local command
+    printf -v command '%q ' "$@"
+    run_step "(cd web && ${command% })" in_web "$@"
+  }
+
+  check_web() {
+    local before=${#FAILED_STEPS[@]}
+    if [ ! -d web/node_modules ] || [ web/package-lock.json -nt web/node_modules ]; then
+      web_step npm ci
+      if [ "${#FAILED_STEPS[@]}" -gt "$before" ]; then
+        printf 'Skipping dependent web checks after npm ci failed.\n' >&2
+        return 0
+      fi
+    fi
+    if [ "$FULL" -eq 1 ]; then
+      web_step npx biome ci .
+    fi
+    web_step npx tsc --noEmit
+    if [ "$KEEP_GOING" -eq 1 ]; then
+      web_step node scripts/run-tests.mjs --keep-going
+    else
+      web_step node scripts/run-tests.mjs
+    fi
+    if [ "$FULL" -eq 1 ]; then
+      web_step npm run build:static
+    fi
+  }
+  check_web
 fi
 
 # The shell/python checks are part of neither --go-only nor --web-only: they
@@ -156,24 +221,38 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   require_cmd python3
   if command -v shellcheck >/dev/null 2>&1; then
     run_step "shellcheck" shellcheck -S warning \
-      install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh \
+      install.sh update.sh start.sh build.sh scripts/backup.sh scripts/test-backup-env.sh \
+      scripts/rotate-secrets.sh \
+      scripts/test-rotate-secrets.sh scripts/verify.sh \
       wordlists/fetch-seclists.sh \
-      reset-password.sh scripts/extract-changelog-section.sh \
+      reset-password.sh scripts/test-reset-password.sh scripts/extract-changelog-section.sh \
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
-      scripts/test-bot-context.sh scripts/test-docker-sock.sh
+      scripts/test-bot-context.sh scripts/test-bot-mention.sh \
+      scripts/test-docker-sock.sh scripts/test-verify.sh \
+      scripts/test-build-packaging.sh scripts/test-runner-token.sh scripts/test-backup-publication.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
   run_step "posture check" python3 scripts/posture_check_test.py
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+  run_step "submission review tests" python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
+  run_step "backup publication tests" bash scripts/test-backup-publication.sh
   run_step "bot context tests" bash scripts/test-bot-context.sh
+  run_step "bot mention tests" bash scripts/test-bot-mention.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
+  run_step "runner token tests" bash scripts/test-runner-token.sh
+  run_step "build packaging tests" bash scripts/test-build-packaging.sh
+  run_step "rotate secrets tests" bash scripts/test-rotate-secrets.sh
+  run_step "reset password tests" bash scripts/test-reset-password.sh
+  run_step "backup env tests" bash scripts/test-backup-env.sh
+  run_step "verification script tests" bash scripts/test-verify.sh
 fi
 
 printf '\n'
-if [ "$FAILED" -ne 0 ]; then
-  printf 'verification FAILED (one or more steps above)\n' >&2
+if [ "${#FAILED_STEPS[@]}" -ne 0 ]; then
+  printf 'verification FAILED, %d failed step(s)\n' "${#FAILED_STEPS[@]}" >&2
+  printf '  - %s\n' "${FAILED_STEPS[@]}" >&2
   exit 1
 fi
 printf 'verification passed\n'

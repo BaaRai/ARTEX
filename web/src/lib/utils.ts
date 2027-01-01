@@ -79,20 +79,35 @@ export async function copyText(text: string): Promise<boolean> {
       // continue with the fallback
     }
   }
+  const previousFocus = document.activeElement as HTMLElement | null;
+  let textarea: HTMLTextAreaElement | undefined;
   try {
-    const textarea = document.createElement("textarea");
+    textarea = document.createElement("textarea");
     textarea.value = text;
     textarea.style.position = "fixed";
     textarea.style.left = "-9999px";
     textarea.style.top = "0";
+    // A textarea normalizes CRLF and CR to LF, so put the original text on the clipboard.
+    textarea.addEventListener("copy", (event) => {
+      if (!event.clipboardData) return;
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+    });
     document.body.appendChild(textarea);
     textarea.focus();
     textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    textarea?.remove();
+    if (previousFocus?.isConnected) {
+      try {
+        previousFocus.focus({ preventScroll: true });
+      } catch {
+        // Restoring focus is best effort and must not change the copy result.
+      }
+    }
   }
 }
 

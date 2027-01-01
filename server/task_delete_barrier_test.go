@@ -14,9 +14,11 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestEngineDeleteBarrierRejectsNewTaskOperations(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	const taskID = "42"
 
@@ -54,6 +56,7 @@ func TestEngineDeleteBarrierRejectsNewTaskOperations(t *testing.T) {
 }
 
 func TestAbortDeletePreservesExistingPause(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.Pause("42", agent.AbortPausedByUser)
 	if !e.BeginDelete("42") {
@@ -66,6 +69,7 @@ func TestAbortDeletePreservesExistingPause(t *testing.T) {
 }
 
 func TestBeginTaskDeleteSerializesWithLifecycleLock(t *testing.T) {
+	t.Parallel()
 	s := &Server{engine: NewEngine(nil)}
 	s.concMu.Lock()
 	done := make(chan bool, 1)
@@ -92,6 +96,7 @@ func TestBeginTaskDeleteSerializesWithLifecycleLock(t *testing.T) {
 }
 
 func TestDeletingRunningTaskKeepsConcurrencySlotUntilCommit(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "42", Status: "running"}
 	s := &Server{engine: NewEngine(nil)}
 	if !s.engine.BeginDelete(task.ID) {
@@ -104,6 +109,7 @@ func TestDeletingRunningTaskKeepsConcurrencySlotUntilCommit(t *testing.T) {
 }
 
 func TestTaskLifecycleRechecksDeleteBarrierAfterConcLock(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "42", notify: make(chan struct{}, 1)}
 	m := &Manager{tasks: map[string]*Task{task.ID: task}}
 	s := &Server{m: m, engine: NewEngine(m)}
@@ -184,6 +190,7 @@ func TestAbortTaskDeleteUsesPersistedPauseAndQueueState(t *testing.T) {
 }
 
 func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	const taskID = "42"
 	e.deleteMu.RLock()
@@ -229,6 +236,7 @@ func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
 }
 
 func TestCanonicalTaskID(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{"42": "42", "00042": "42", "+42": "42"} {
 		if got, ok := canonicalTaskID(raw); !ok || got != want {
 			t.Fatalf("canonicalTaskID(%q)=(%q,%v), want (%q,true)", raw, got, ok, want)
@@ -242,6 +250,7 @@ func TestCanonicalTaskID(t *testing.T) {
 }
 
 func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	chatCtx, chatCancel := context.WithCancelCause(context.Background())
 	s := &Server{
@@ -289,6 +298,7 @@ func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
 }
 
 func TestWaitTaskQuiescentHonorsContext(t *testing.T) {
+	t.Parallel()
 	s := &Server{
 		engine:     NewEngine(nil),
 		chatBusy:   map[string]bool{"9": true},
@@ -302,6 +312,7 @@ func TestWaitTaskQuiescentHonorsContext(t *testing.T) {
 }
 
 func TestTaskChatStatusUsesAuthoritativeBusyState(t *testing.T) {
+	t.Parallel()
 	m := &Manager{tasks: map[string]*Task{"7": {ID: "7"}}}
 	s := &Server{
 		m:          m,
@@ -328,6 +339,7 @@ func TestTaskChatStatusUsesAuthoritativeBusyState(t *testing.T) {
 }
 
 func TestTaskChatUploadRejectsDeleteBarrierBeforeCreatingDirectory(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7"}}}
 	s := &Server{m: m, engine: NewEngine(m)}
@@ -346,7 +358,51 @@ func TestTaskChatUploadRejectsDeleteBarrierBeforeCreatingDirectory(t *testing.T)
 	}
 }
 
+func TestDeleteTaskRetriesSandboxCleanupBeforeRemovingTask(t *testing.T) {
+	s, task, id, file := newArchiveSandboxFixture(t)
+	runnerErr := errors.New("worker still attached")
+	client := &archiveSandboxClient{deleteFn: func(_ context.Context, gotID string) error {
+		if gotID != task.ID {
+			t.Fatalf("runner delete for task %s, want %s", gotID, task.ID)
+		}
+		return runnerErr
+	}}
+	s.sandboxClient = client
+	deleteTask := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/api/tasks/"+task.ID, strings.NewReader(`{"delete_files":true}`))
+		req.SetPathValue("id", task.ID)
+		rec := httptest.NewRecorder()
+		s.pgDeleteTask(rec, req)
+		return rec
+	}
+
+	if rec := deleteTask(); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cleanup failure: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got, err := s.m.pg.GetTask(id); err != nil || got == nil || !got.Paused {
+		t.Fatalf("expected paused task after cleanup failure: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("task file after cleanup failure: %v", err)
+	}
+
+	runnerErr = sandbox.ErrNotFound
+	if rec := deleteTask(); rec.Code != http.StatusOK {
+		t.Fatalf("retry: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got, err := s.m.pg.GetTask(id); err != nil || got != nil {
+		t.Fatalf("expected task deleted after retry: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("expected task file deleted after retry, got %v", err)
+	}
+	if len(client.deletes) != 2 {
+		t.Fatalf("expected both requests to call the runner, got %v", client.deletes)
+	}
+}
+
 func TestCommittedTaskDeleteReturnsSuccessWithCleanupWarning(t *testing.T) {
+	t.Parallel()
 	rec := httptest.NewRecorder()
 	result := DeleteTaskResult{Deleted: "7", FilesDeleted: true}
 	err := &taskDeleteCommittedError{err: errors.New("remove staged task files: permission denied")}

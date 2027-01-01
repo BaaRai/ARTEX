@@ -1,7 +1,7 @@
 package db
 
 import (
-	"database/sql"
+	"context"
 	"fmt"
 )
 
@@ -27,10 +27,19 @@ func scanTaskInterceptRule(row interface{ Scan(...any) error }) (AssetInterceptR
 // AssetInterceptRule (Builtin always false; Action carries block/allow). taskID
 // <= 0 returns nothing.
 func (s *AssetStore) ListTaskInterceptRules(taskID int64) ([]AssetInterceptRule, error) {
+	return s.ListTaskInterceptRulesContext(context.Background(), taskID)
+}
+
+// ListTaskInterceptRulesContext is ListTaskInterceptRules honoring ctx
+// cancellation and deadlines.
+func (s *AssetStore) ListTaskInterceptRulesContext(ctx context.Context, taskID int64) ([]AssetInterceptRule, error) {
 	if taskID <= 0 {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT `+taskInterceptRuleCols+` FROM task_intercept_rules WHERE task_id=$1 ORDER BY action, id`, taskID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskInterceptRuleCols+` FROM task_intercept_rules WHERE task_id=$1 ORDER BY action, id`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +58,13 @@ func (s *AssetStore) ListTaskInterceptRules(taskID int64) ([]AssetInterceptRule,
 // TaskInterceptRulesSplit loads a task's rules and splits them into block and
 // allow sets, for the enforcement gate.
 func (s *AssetStore) TaskInterceptRulesSplit(taskID int64) (block, allow []AssetInterceptRule, err error) {
-	rules, err := s.ListTaskInterceptRules(taskID)
+	return s.TaskInterceptRulesSplitContext(context.Background(), taskID)
+}
+
+// TaskInterceptRulesSplitContext is TaskInterceptRulesSplit honoring ctx
+// cancellation and deadlines.
+func (s *AssetStore) TaskInterceptRulesSplitContext(ctx context.Context, taskID int64) (block, allow []AssetInterceptRule, err error) {
+	rules, err := s.ListTaskInterceptRulesContext(ctx, taskID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -110,7 +125,7 @@ func (s *AssetStore) ToggleTaskInterceptRule(taskID, ruleID int64, enabled bool)
 
 // insertTaskInterceptRules inserts task-level rules within the task-creation
 // transaction (mirrors insertTaskCompanies).
-func insertTaskInterceptRules(tx *sql.Tx, taskID int64, rules []TaskInterceptRuleInput) error {
+func insertTaskInterceptRules(tx scopeQuerier, taskID int64, rules []TaskInterceptRuleInput) error {
 	for _, r := range rules {
 		if _, err := tx.Exec(`
 INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note)
