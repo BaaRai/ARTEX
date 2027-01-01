@@ -1445,8 +1445,12 @@ def check(tree, iso=None):
         path = os.path.join(tree, rel)
         if not os.path.isfile(path):
             continue
-        with gzip.open(path, "rb") as fh:
-            data = fh.read()
+        try:
+            with gzip.open(path, "rb") as fh:
+                data = fh.read()
+        except (OSError, EOFError):
+            found.append(f"the installer image ({rel}) is not a readable gzip file")
+            continue
         listing = subprocess.run(["cpio", "-it", "--quiet"], input=data, capture_output=True).stdout.decode("utf-8", "replace")
         names = [n[2:] if n.startswith("./") else n for n in listing.split("\n") if n]
         if rel in GTK_INITRDS and MARKER not in names:

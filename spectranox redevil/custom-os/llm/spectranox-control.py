@@ -846,7 +846,7 @@ class ControlServer:
             _detail("internal", f"serving a connection failed: {_exc_text(exc)}")
             try:
                 conn.sendall(_json_line(_fail("internal")))
-            except OSError:
+            except Exception:                    # sending the error reply must never crash the connection thread
                 pass
         finally:
             try:
