@@ -1658,7 +1658,7 @@ func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.Eg
 	if baseDial == nil {
 		baseDial = (&net.Dialer{}).DialContext
 	}
-	conn, err := baseDial(ctx, network, hop)
+	conn, err := baseDial(intercept.WithRecordingProxyHop(ctx, hop), network, hop)
 	if err != nil {
 		return nil, err
 	}
