@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 type fakeSandboxEgress struct {
@@ -92,5 +95,61 @@ func TestSyncSandboxProxyRestoresAnEmptySetting(t *testing.T) {
 	s.syncSandboxProxy(ctx)
 	if sink.restored != 1 {
 		t.Fatalf("restored=%d, want the startup upstream restored", sink.restored)
+	}
+}
+
+// A candidate the runner cannot take must not end the whole failover: a healthy
+// entry further down the list is still worth activating. This asserts the shape
+// of the loop, which is what decides whether the search continues: an activation
+// refused for the pool error is skipped, and every other error stops it.
+func TestProxyFailoverTreatsAnInvalidCandidateAsSkippable(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		skip bool
+	}{
+		{"pool moved", db.ErrProxyPoolMoved, true},
+		{"invalid for the runner", db.ErrProxyPoolInvalid, true},
+		{"anything else", errors.New("runner unavailable"), false},
+		{"no error", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := failoverSkipsCandidate(tc.err)
+			if got != tc.skip {
+				t.Errorf("failoverSkipsCandidate(%v) = %v, want %v", tc.err, got, tc.skip)
+			}
+		})
+	}
+}
+
+// An invalid entry really is refused with the pool error the loop keys on, not
+// with a generic failure that would stop the search.
+func TestProxyPoolActivationReportsThePoolErrorForARunnerRejectedAddress(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-ppinv-%'`) }
+	clean()
+	t.Cleanup(func() {
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+		clean()
+	})
+
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
+
+	resp := request("POST", "/api/proxy-pool", `{"label":"t-ppinv-a","address":"http://127.0.0.1:8080","enabled":true}`)
+	if resp.Code != 200 {
+		t.Fatalf("create: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+	entry := decodeProxyPoolDTO(t, resp.Body.Bytes())
+
+	if _, _, err := s.m.ActivateProxyPoolEntry(entry.ID); !errors.Is(err, db.ErrProxyPoolInvalid) {
+		t.Fatalf("activation error = %v, want ErrProxyPoolInvalid so the failover skips it", err)
+	}
+	if got := s.m.GlobalProxy(); got != "" {
+		t.Errorf("the rejected entry became the global proxy: %q", got)
 	}
 }

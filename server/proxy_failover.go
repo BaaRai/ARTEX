@@ -110,6 +110,14 @@ func (s *Server) failoverProxyPool(ctx context.Context) {
 			}
 			continue
 		}
+		if errors.Is(err, db.ErrProxyPoolInvalid) {
+			// The candidate passed its probe but the runner would refuse its
+			// address, so activating it would leave every task on the previous
+			// route. Skip it and keep looking: a healthy candidate further down
+			// the list is still worth activating.
+			log.Printf("[proxy-pool] failover skipped entry %d: the runner cannot take its address", checked.ID)
+			continue
+		}
 		if err != nil {
 			log.Printf("[proxy-pool] failover could not activate entry %d", checked.ID)
 			return
@@ -245,4 +253,13 @@ func (s *Server) checkPoolEntry(ctx context.Context, e db.ProxyPoolEntry) (db.Pr
 	}
 	log.Printf("[proxy-pool] checked entry %d: ok=%t", e.ID, res.OK)
 	return stored, res.OK, true
+}
+
+// failoverSkipsCandidate reports whether an activation error means "this entry
+// cannot be used, try the next one" rather than "stop the whole attempt". A
+// candidate the runner rejects is skippable: leaving the pool stuck on a dead
+// entry because a later one had an unusable address would keep every task on the
+// route it was trying to replace.
+func failoverSkipsCandidate(err error) bool {
+	return errors.Is(err, db.ErrProxyPoolMoved) || errors.Is(err, db.ErrProxyPoolInvalid)
 }
