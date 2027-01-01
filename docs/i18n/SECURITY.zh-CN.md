@@ -1,6 +1,6 @@
 # 安全策略
 
-[English](SECURITY.md) · [Deutsch](SECURITY.de.md) · [日本語](SECURITY.ja.md) · [Русский](SECURITY.ru.md) · [简体中文](SECURITY.zh-CN.md)
+[English](../../SECURITY.md) · [Deutsch](SECURITY.de.md) · [日本語](SECURITY.ja.md) · [Русский](SECURITY.ru.md) · [简体中文](SECURITY.zh-CN.md)
 
 ## 支持的版本
 
@@ -180,4 +180,4 @@ Docker 镜像不含 setuid 程序，`docker-compose.yml` 设置了 `no-new-privi
 ## 密钥轮换与隔离失败时拒绝启动
 
 - **启动检查**。ARTEX 在启动时将密钥目录的权限收紧至 `0700`，以免宿主机绑定挂载覆盖镜像中的 `0700` 设置。`IsolationSelfTest` 会验证执行用户的 UID 无法读取 `keys/`、`jwt.key`、`secret.key` 和 `config.json`。除非显式设置 `ARTEX_ALLOW_UNISOLATED=1`，否则隔离检查失败时服务会拒绝启动。
-- **密钥轮换**。使用 `scripts/rotate-secrets.sh`（见 [`docs/OPS.md`](docs/OPS.md)）可以原子方式轮换 `jwt.key` 和 `secret.key`，在单个事务中重新加密数据库中保存的所有敏感信息，并使所有活跃的 JWT 会话失效。
+- **密钥轮换**。使用 `scripts/rotate-secrets.sh`（见 [`docs/OPS.md`](../OPS.md)）可以原子方式轮换 `jwt.key` 和 `secret.key`，在单个事务中重新加密数据库中保存的所有敏感信息，并使所有活跃的 JWT 会话失效。

@@ -1,8 +1,8 @@
 # Instal ARTEX
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+[English](../../INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
-> Terjemahan bahasa Indonesia dari [INSTALL.md](INSTALL.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
+> Terjemahan bahasa Indonesia dari [INSTALL.md](../../INSTALL.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
 
 ARTEX di-host sendiri. Setup yang didukung adalah Docker Compose, yang menjalankan ARTEX dan
 PostgreSQL sekaligus. Kamu membutuhkan API key LLM untuk eksplorasi, tetapi konsol tetap bisa start
@@ -108,7 +108,7 @@ docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 Gunakan pasangan `-f` yang sama untuk perintah berikutnya (`logs`, `up -d artex`, `down`). Docker
 Engine di dalam WSL2 dengan repository di `/mnt/c` mengalami masalah yang sama: gunakan overlay
 atau pindahkan checkout ke filesystem native WSL2. Lihat bagian README
-[Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) untuk migrasi
+[Docker Desktop on Windows and macOS](../DEPLOYMENT.md#docker-desktop-on-windows-and-macos) untuk migrasi
 direktori `keys` dan `data` yang sudah ada.
 
 ### Akses dari mesin lain
@@ -136,10 +136,10 @@ konsol setelahnya.
 
 ## Jalur instalasi lain
 
-- Binary siap pakai dan arsip rilis: lihat [Installation](README.md#installation) opsi 3 dan 5.
+- Binary siap pakai dan arsip rilis: lihat [Installation](../DEPLOYMENT.md#installation) opsi 3 dan 5.
 - Build binary dari sumber: lihat opsi 4 di bagian yang sama.
 - Image GHCR siap pakai: `0.7.1` dan setelahnya sudah terbit dan bisa di-pull tanpa autentikasi;
-  lihat [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+  lihat [Compose stack from the prebuilt image](../DEPLOYMENT.md#compose-stack-from-the-prebuilt-image).
 
 ## Pemecahan masalah
 
@@ -264,7 +264,7 @@ Perbarui build dari checkout dengan `./update.sh`, atau setelah `git pull` bangu
 dua perintah `docker compose … build` dari [Opsi 2](#opsi-2-docker-compose-manual) (yang
 `--profile build-only` juga membangun ulang image sandbox per tugas) lalu jalankan
 `docker compose up -d`. Backup PostgreSQL, `./data` dan `./keys`: lihat
-[Backups](README.md#backups). Dump database tanpa `keys/secret.key` tidak dapat memulihkan secret
+[Backups](../DEPLOYMENT.md#backups). Dump database tanpa `keys/secret.key` tidak dapat memulihkan secret
 yang terenkripsi.
 
 ## Mendapatkan bantuan
