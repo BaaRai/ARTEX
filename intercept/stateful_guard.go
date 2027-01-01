@@ -4587,6 +4587,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 	}
 
+	prints := terminalPrints(f)
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if wi, ok := n.(*syntax.WordIter); ok {
 			// Loop items assign the loop variable, so they filter
@@ -4967,7 +4968,8 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 					hasLiveHTTP = true
 				}
 				addSegment(shallow, "")
-				addUses(refs, false, -1)
+				// A value that is only shown reaches no host.
+				addUses(refs, prints[stmt], -1)
 			}
 		} else {
 			if p := strings.ToLower(strings.TrimSpace(prog)); httpClientProgs[p] || isScriptInterpreter(p) {
@@ -5117,9 +5119,21 @@ func arithmIsAtSubscript(expr syntax.ArithmExpr) bool {
 // option name, word that can split or shift runtime argument boundaries, or
 // missing required value fails closed and returns changed=false.
 //
-// This affects only StatefulTargetGuard baseline/lease host extraction;
-// ExtractTargets / target-gate scope enforcement is unchanged.
+// This affects only StatefulTargetGuard baseline/lease host extraction; the
+// target gate reads the same split under its own rules (readSentValues).
 func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []callWord, stdinDataOnly, changed bool) {
+	kept, stripped, stdinDataOnly, ok := splitHTTPClientWords(prog, rest, false)
+	if !ok || len(stripped) == 0 {
+		return rest, nil, false, false
+	}
+	return kept, stripped, stdinDataOnly, true
+}
+
+// splitHTTPClientWords is the option walk of filterHTTPClientHostWords. ok is
+// false when a word could not be read. A word that holds the value of an option
+// names that option as it is written, one letter for a short one. Only with
+// requestTarget is --request-target an option it knows.
+func splitHTTPClientWords(prog string, rest []callWord, requestTarget bool) (kept, stripped []callWord, stdinDataOnly, ok bool) {
 	p := strings.ToLower(strings.TrimSpace(prog))
 	isCurl := false
 	switch p {
@@ -5159,7 +5173,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 		}
 		if isCurl {
 			base := stripExpandPrefix(name)
-			return curlOptions.longArgs[base] || base == "variable" || base == "config"
+			return curlOptions.longArgs[base] || base == "variable" || base == "config" || requestTarget && base == "request-target"
 		}
 		return wgetOptions.longArgs[name] || name == "config"
 	}
@@ -5227,6 +5241,14 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 	}
 
 	kept = make([]callWord, 0, len(rest))
+	keep := func(w callWord, option string) {
+		w.option = option
+		kept = append(kept, w)
+	}
+	strip := func(w callWord, option string) {
+		w.option = option
+		stripped = append(stripped, w)
+	}
 	endOfOptions := false
 	sawStdinData := false
 	sawNonBodyStdin := false
@@ -5260,8 +5282,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					if sawAmbiguousOptWord {
 						return rest, nil, false, false
 					}
-					stripped = append(stripped, w)
-					changed = true
+					strip(w, name)
 					continue
 				}
 				if isNonStrippedValueLong(name) {
@@ -5272,7 +5293,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					if base == "config" || base == "variable" || !isOutputOnlyLong(name) {
 						sawNonBodyStdin = true
 					}
-					kept = append(kept, w)
+					keep(w, name)
 					continue
 				}
 				return rest, nil, false, false
@@ -5293,8 +5314,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 						if j == len(tok)-1 && attachedExpansionMayBeEmpty(w) && i+1 < len(rest) {
 							return rest, nil, false, false
 						}
-						stripped = append(stripped, w)
-						changed = true
+						strip(w, string(c))
 						handled = true
 					case isNonStrippedValueShort(c):
 						if !isOutputOnlyShort(c) {
@@ -5303,7 +5323,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 						if j == len(tok)-1 && attachedExpansionMayBeEmpty(w) {
 							return rest, nil, false, false
 						}
-						kept = append(kept, w)
+						keep(w, string(c))
 						handled = true
 					case isBoolShort(c):
 						if j == len(tok)-1 {
@@ -5352,8 +5372,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					if isCurl && isStrippedDataLong(name) && val == "@-" {
 						sawStdinData = true
 					}
-					stripped = append(stripped, w)
-					changed = true
+					strip(w, name)
 				} else {
 					if i+1 >= len(rest) || !wordIsSingleShellArg(rest[i+1]) {
 						return rest, nil, false, false
@@ -5362,8 +5381,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 						sawStdinData = true
 					}
 					kept = append(kept, w)
-					stripped = append(stripped, rest[i+1])
-					changed = true
+					strip(rest[i+1], name)
 					i++
 				}
 			case isNonStrippedValueLong(name):
@@ -5371,7 +5389,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 				if isCurl {
 					base = stripExpandPrefix(name)
 				}
-				kept = append(kept, w)
+				keep(w, name)
 				if hasEq {
 					if base == "config" || base == "variable" || (!isOutputOnlyLong(name) && valueReadsStdin(val, true)) {
 						sawNonBodyStdin = true
@@ -5383,7 +5401,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					if base == "config" || base == "variable" || (!isOutputOnlyLong(name) && valueReadsStdin(rest[i+1].Value, rest[i+1].Literal)) {
 						sawNonBodyStdin = true
 					}
-					kept = append(kept, rest[i+1])
+					keep(rest[i+1], name)
 					i++
 				}
 			case isBoolLong(name):
@@ -5410,8 +5428,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					if isStrippedDataShort(c) && tok[j+1:] == "@-" {
 						sawStdinData = true
 					}
-					stripped = append(stripped, w)
-					changed = true
+					strip(w, string(c))
 				} else {
 					if i+1 >= len(rest) || !wordIsSingleShellArg(rest[i+1]) {
 						return rest, nil, false, false
@@ -5420,13 +5437,12 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 						sawStdinData = true
 					}
 					kept = append(kept, w)
-					stripped = append(stripped, rest[i+1])
-					changed = true
+					strip(rest[i+1], string(c))
 					i++
 				}
 				clusterDone = true
 			case isNonStrippedValueShort(c):
-				kept = append(kept, w)
+				keep(w, string(c))
 				if j < len(tok)-1 {
 					if (isCurl && c == 'K') || (!isOutputOnlyShort(c) && valueReadsStdin(tok[j+1:], true)) {
 						sawNonBodyStdin = true
@@ -5438,7 +5454,7 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 					if (isCurl && c == 'K') || (!isOutputOnlyShort(c) && valueReadsStdin(rest[i+1].Value, rest[i+1].Literal)) {
 						sawNonBodyStdin = true
 					}
-					kept = append(kept, rest[i+1])
+					keep(rest[i+1], string(c))
 					i++
 				}
 				clusterDone = true
@@ -5454,9 +5470,6 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 		if !clusterDone {
 			kept = append(kept, w)
 		}
-	}
-	if !changed {
-		return rest, nil, false, false
 	}
 	return kept, stripped, sawStdinData && !sawNonBodyStdin, true
 }
@@ -5520,6 +5533,51 @@ type wireRequestShape struct {
 // wireRawRequestLineRe finds request-line shaped runs anywhere in raw bytes,
 // including a method hidden after another HTTP/1.1 token on the same line.
 var wireRawRequestLineRe = regexp.MustCompile(`(?i)(?:^|[[:space:]])([^[:space:]]+)[[:space:]]+[^[:space:]]+[[:space:]]+HTTP/[0-9]+\.[0-9]+`)
+
+// isReadOnlyWireHeaderName reports whether name is a strict HTTP token,
+// rejecting obfuscated header names that rely on AllowAmbiguousFraming.
+func isReadOnlyWireHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c <= 0x20 || c >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// isReadOnlyWAFShape reports whether a waf_differential calibration request is
+// strictly read-only so CompileWAFDifferential can only compile read-only
+// variants with no body and no framing headers.
+func isReadOnlyWAFShape(r wireRequestShape) bool {
+	if r.RawWire != "" || r.Body != "" {
+		return false
+	}
+	upper := strings.ToUpper(strings.TrimSpace(r.Method))
+	if upper != "" && !isReadOnlyHTTPMethod(upper) {
+		return false
+	}
+	if !structuredWireBoundaryVerified(r) {
+		return false
+	}
+	for _, h := range r.Headers {
+		if !isReadOnlyWireHeaderName(h.Name) || strings.ContainsAny(h.Value, "\r\n\x00") {
+			return false
+		}
+		switch strings.ToLower(h.Name) {
+		case "content-length", "transfer-encoding":
+			return false
+		case "x-http-method-override", "x-method-override", "x-http-method":
+			if !isReadOnlyHTTPMethod(h.Value) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // structuredWireBoundaryVerified reports whether a structured RawHTTP/RaceHTTP
 // request is safely read-only: no body and no framing header that can hide or
@@ -5878,10 +5936,18 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			if err := addShape(*wd.BlockedProbe); err != nil {
 				return action, err
 			}
-			// Compiled variants can carry bodies and chunked framing; require the
-			// mutation lease on the pinned blocked_probe authority.
-			if err := addRequest("AMBIGUOUS", wd.BlockedProbe.URL); err != nil {
-				return action, err
+			// Compiled variants can carry bodies, chunked framing, or mutating
+			// methods unless both calibration shapes are strictly read-only
+			// with no body, no raw_wire, and no framing headers.
+			if !isReadOnlyWAFShape(*wd.BenignBaseline) {
+				if err := addRequest("AMBIGUOUS", wd.BenignBaseline.URL); err != nil {
+					return action, err
+				}
+			}
+			if !isReadOnlyWAFShape(*wd.BenignBaseline) || !isReadOnlyWAFShape(*wd.BlockedProbe) {
+				if err := addRequest("AMBIGUOUS", wd.BlockedProbe.URL); err != nil {
+					return action, err
+				}
 			}
 			return action, nil
 		}

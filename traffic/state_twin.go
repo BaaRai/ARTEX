@@ -839,7 +839,7 @@ func stUnwrapResourceEnvelope(m map[string]any, vault *SessionVault) (map[string
 			}
 			mapCount++
 			norm := stNormalizeKey(k)
-			if stEnvelopeKeys[norm] && nextMap == nil {
+			if stEnvelopeKeys[norm] && (nextMap == nil || !stEnvelopeKeys[stNormalizeKey(nextKey)]) {
 				nextMap = child
 				nextKey = k
 			} else if nextMap == nil {
@@ -1596,9 +1596,9 @@ func stParseSignalRow(x signalExchange, reqHeaders, respHeaders []HARHeader, dec
 func (a *stAnalyzer) ingest(r stExchangeRow) {
 	_, reqHeaders := parseStoredRequestHead(r.reqHead)
 	_, _, respHeaders := parseStoredResponseHead(r.respHead)
-	decodedResp := r.respBody
-	if enc := findHeaderValue(respHeaders, "Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-		if dec, derr := identityResponseBody(bytes.NewReader(r.respBody), enc); derr == nil {
+	decodedResp := accessDechunk(respHeaders, r.respBody)
+	if enc := contentEncodingHeader(respHeaders); enc != "" && !strings.EqualFold(enc, "identity") {
+		if dec, derr := identityResponseBody(bytes.NewReader(decodedResp), enc); derr == nil {
 			if len(dec) > stBodyReadCap {
 				dec = dec[:stBodyReadCap]
 			}

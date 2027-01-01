@@ -45,6 +45,35 @@ func chatUploadLimitError(limit int64) string {
 // session ids are alnum/_/- ; anything with "/" or ".." is rejected.
 var safeChatID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// resolveSessionUploadID maps a scope=session id to the on-disk session
+// directory name. Conversation references ("conv-<id>") resolve through the
+// database to the conversation's immutable session key, falling back to the
+// legacy "conv-<id>" directory for pre-existing rows without a session key.
+func (s *Server) resolveSessionUploadID(id string) (string, int, string) {
+	if !safeChatID.MatchString(id) {
+		return "", http.StatusBadRequest, "invalid id"
+	}
+	if raw, isConv := strings.CutPrefix(id, "conv-"); isConv {
+		if convID, err := strconv.ParseInt(raw, 10, 64); err == nil && convID > 0 && strconv.FormatInt(convID, 10) == raw {
+			if s.m != nil && s.m.pg != nil {
+				c, err := s.m.pg.GetConversation(convID)
+				if err != nil {
+					return "", http.StatusInternalServerError, err.Error()
+				}
+				if c == nil {
+					return "", http.StatusNotFound, "conversation not found"
+				}
+				resolved := c.TranscriptKey()
+				if !safeChatID.MatchString(resolved) || !agent.ValidChatSessionID(resolved) {
+					return "", http.StatusInternalServerError, "invalid conversation session key"
+				}
+				return resolved, 0, ""
+			}
+		}
+	}
+	return id, 0, ""
+}
+
 // Optional test hooks for deterministic chat-upload TOCTOU regression tests
 // (always nil in production).
 var (
@@ -120,7 +149,12 @@ func (s *Server) chatUploadWithLimit(w http.ResponseWriter, r *http.Request, lim
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 		base = agent.EnsureRunDir(s.m.dir, taskID, 0)
 	} else if sub == "sessions" {
-		base = agent.EnsureSessionDir(s.m.dir, id)
+		resolvedID, errCode, errMsg := s.resolveSessionUploadID(id)
+		if errCode != 0 {
+			writeErr(w, errCode, errMsg)
+			return
+		}
+		base = agent.EnsureSessionDir(s.m.dir, resolvedID)
 	}
 	root, err := os.OpenRoot(s.m.dir)
 	if err != nil {

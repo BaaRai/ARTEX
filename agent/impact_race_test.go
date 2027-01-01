@@ -247,3 +247,25 @@ func TestRaceHTTPToolRemembersItsBatch(t *testing.T) {
 		t.Errorf("two accepted attempts of four: %+v %+v", v, b.attempts)
 	}
 }
+
+func TestRaceWonOnceIgnoresTransientAndSingleAttempt(t *testing.T) {
+	t.Parallel()
+	req := [32]byte{1}
+	ok := raceAttempt{request: req, status: 200, accepted: true}
+	for _, tc := range []struct {
+		name     string
+		attempts []raceAttempt
+		want     bool
+	}{
+		{"single_attempt", []raceAttempt{ok}, false},
+		{"with_401", []raceAttempt{ok, {request: req, status: 401}}, false},
+		{"with_408", []raceAttempt{ok, {request: req, status: 408}}, false},
+		{"with_429", []raceAttempt{ok, {request: req, status: 429}}, false},
+		{"with_409_conflict", []raceAttempt{ok, {request: req, status: 409}}, true},
+	} {
+		b := &raceBatch{attempts: tc.attempts}
+		if got := b.wonOnce(); got != tc.want {
+			t.Errorf("%s: wonOnce()=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -58,6 +58,7 @@ type callWord struct {
 	// sees that the next word may be the option value.
 	prefix        string
 	attachedEmpty bool
+	option        string       // the client option whose value the word holds, set by splitHTTPClientWords
 	word          *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 

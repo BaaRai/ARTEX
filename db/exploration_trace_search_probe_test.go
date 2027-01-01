@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func traceProbeStore(t *testing.T) (*DB, *ExplorationStore, int64) {
@@ -131,7 +134,116 @@ func TestTraceSearchProbeMatchesLegacy(t *testing.T) {
 	}
 }
 
+func TestTraceSearchSummaryProbe(t *testing.T) {
+	d, store, intent := traceProbeStore(t)
+	owner := mustIntent(t, store, "owner")
+	appendProbeStep(t, store, &owner, "tool_result", "hit", "")
+	appendProbeStep(t, store, &intent, "thinking", "hit", "")
+	appendProbeStep(t, store, nil, "tool_result", "hit", "")
+	first, err := store.AppendActivity(Activity{NodeID: &intent, Kind: "tool_result", Tool: "test", IsError: true, Summary: "HIT early"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendProbeStep(t, store, &intent, "tool_result", `100xyzX\A`, "hit")
+	appendProbeStep(t, store, &intent, "usage", "hit", "")
+	third := appendProbeStep(t, store, &intent, "tool_result", `100%_\A 中文`, "")
+	appendProbeStep(t, store, &intent, "tool_result", "", "hit")
+	fifth := appendProbeStep(t, store, &intent, "tool_result", "hit late", "")
+	sixth := appendProbeStep(t, store, &intent, "tool_result", "hit later", "")
+
+	scope := traceScope{expID: store.ID(), excludeNodeID: owner}
+	for _, tc := range []struct {
+		q        string
+		k, calls int
+		ids      []int64
+	}{
+		{"hit", 1, 1, []int64{first}},
+		{`100%_\a`, 1, 2, []int64{third}},
+		{"中文", 1, 2, []int64{third}},
+		{"early", 2, 3, []int64{first}},
+		{"hit", 2, 3, []int64{first, fifth}},
+		{"late", 2, 3, []int64{fifth, sixth}},
+		{"missing", 2, 3, nil},
+		{"hit", 3, 1, []int64{first, fifth, sixth}},
+	} {
+		t.Run(fmt.Sprintf("%s/k=%d", tc.q, tc.k), func(t *testing.T) {
+			t.Setenv(traceSearchProbeLimitEnv, "0")
+			want, err := store.ActivityTraceSearchAllWithSourcesContext(t.Context(), owner, tc.q, tc.k, false)
+			if err != nil || !slices.Equal(traceIDs(want), tc.ids) {
+				t.Fatalf("legacy ids=%v want=%v err=%v", traceIDs(want), tc.ids, err)
+			}
+			t.Setenv(traceSearchProbeLimitEnv, "2")
+			probed, err := store.ActivityTraceSearchAllWithSourcesContext(t.Context(), owner, tc.q, tc.k, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			compareTraceResults(t, tc.q, probed, want)
+
+			counter := &countingTraceQueryer{inner: traceQueryFunc(func(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+				if strings.Contains(strings.ToLower(query), "detail") {
+					t.Fatal("summary-only query references detail")
+				}
+				return d.QueryContext(ctx, query, args...)
+			})}
+			got, err := scope.search(t.Context(), counter, tc.q, tc.k, false, 2)
+			if err != nil || counter.count != tc.calls {
+				t.Fatalf("calls=%d want=%d err=%v", counter.count, tc.calls, err)
+			}
+			compareTraceResults(t, tc.q, got, want)
+			if tc.q == `100%_\a` && !slices.Equal(counter.lastArgs, []any{store.ID(), `%100\%\_\\a%`, owner, third, 2, 1}) {
+				t.Fatalf("continuation must recheck the sentinel with a literal pattern: %v", counter.lastArgs)
+			}
+			if tc.q == "hit" && tc.k == 2 && !slices.Equal(counter.lastArgs, []any{store.ID(), "%hit%", owner, fifth, 1}) {
+				t.Fatalf("suffix must start at first unchecked id and request only remaining hits: %v", counter.lastArgs)
+			}
+		})
+	}
+
+	// Failure after an early match must discard that match, including on the exact suffix.
+	for _, tc := range []struct {
+		at  int
+		err error
+	}{
+		{2, context.DeadlineExceeded},
+		{2, context.Canceled},
+		{3, errors.New("suffix failed")},
+	} {
+		calls := 0
+		reader := traceQueryFunc(func(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+			calls++
+			if calls == tc.at {
+				return nil, tc.err
+			}
+			return d.QueryContext(ctx, query, args...)
+		})
+		got, err := scope.search(t.Context(), reader, "hit", 2, false, 2)
+		if got != nil || !errors.Is(err, tc.err) || calls != tc.at {
+			t.Fatalf("failure at %d: ids=%v err=%v calls=%d", tc.at, traceIDs(got), err, calls)
+		}
+	}
+
+	// Both pages miss. The suffix yields one row before PostgreSQL fails on the next.
+	calls := 0
+	reader := traceQueryFunc(func(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+		calls++
+		if calls == 3 {
+			return d.QueryContext(ctx, `SELECT i,1,'worker','tool_result','',false,(1/(2-i))::text
+				FROM generate_series(1,2) i`)
+		}
+		return d.QueryContext(ctx, query, args...)
+	})
+	got, err := scope.search(t.Context(), reader, "late", 2, false, 2)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "22012" || got != nil {
+		t.Fatalf("interrupted suffix: ids=%v err=%v", traceIDs(got), err)
+	}
+}
+
 func TestTraceSearchProbeInheritedSources(t *testing.T) {
+	t.Run("detail", func(t *testing.T) { testTraceSearchProbeInheritedSources(t, true) })
+	t.Run("summary", func(t *testing.T) { testTraceSearchProbeInheritedSources(t, false) })
+}
+
+func testTraceSearchProbeInheritedSources(t *testing.T, detail bool) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		SkipPGUnavailable(t, err)
@@ -177,7 +289,7 @@ func TestTraceSearchProbeInheritedSources(t *testing.T) {
 	appendProbeStep(t, s1, &srcIntent1, "tool_result", "source-one detail", "source-probe detail tail")
 	appendProbeStep(t, s2, &srcIntent2Done, "tool_result", "source-two terminal source-probe", "plain")
 	appendProbeStep(t, s1, &srcIntent1, "tool_result", "source-one extra", "plain source-probe")
-	appendProbeStep(t, s1, &srcIntent1, "tool_result", "source-one later", "plain source-probe later")
+	lateSource := appendProbeStep(t, s1, &srcIntent1, "tool_result", "source-one later", "plain source-probe later")
 	appendProbeStep(t, s2, &srcIntent2Done, "tool_result", "source-two terminal later", "plain source-probe later")
 
 	for _, tc := range []struct {
@@ -188,18 +300,23 @@ func TestTraceSearchProbeInheritedSources(t *testing.T) {
 		{"source-probe", 4, "4"},
 		{"source-probe", 2, "2"},
 		{"source-probe", 1, "1"},
+		// Source one needs the suffix, source two finds a later hit on page two.
+		{"later", 1, "1"},
 	} {
 		t.Setenv(traceSearchProbeLimitEnv, "0")
-		want, err := cur.ActivityTraceSearchAllWithSourcesContext(context.Background(), 0, tc.q, tc.k, true)
+		want, err := cur.ActivityTraceSearchAllWithSourcesContext(context.Background(), 0, tc.q, tc.k, detail)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(traceSearchProbeLimitEnv, tc.probe)
-		got, err := cur.ActivityTraceSearchAllWithSourcesContext(context.Background(), 0, tc.q, tc.k, true)
+		got, err := cur.ActivityTraceSearchAllWithSourcesContext(context.Background(), 0, tc.q, tc.k, detail)
 		if err != nil {
 			t.Fatal(err)
 		}
 		compareTraceResults(t, fmt.Sprintf("sources k=%d", tc.k), got, want)
+		if tc.q == "later" && (len(got) != 1 || got[0].ID != lateSource || !got[0].Inherited || got[0].SourceTaskID != source1.ID) {
+			t.Fatalf("earliest inherited suffix hit: %+v", got)
+		}
 		var source2TerminalHits, source2NonTerminalHits int
 		for _, a := range got {
 			if a.Inherited && a.SourceTaskID == source2.ID && a.Summary == "source-two terminal source-probe" {
@@ -225,7 +342,7 @@ func TestTraceSearchProbeInheritedSources(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		search := func() ([]Activity, error) {
-			return reader.Exploration(current.ExplorationID).ActivityTraceSearchAllWithSourcesContext(ctx, 0, "snapshot", 4, true)
+			return reader.Exploration(current.ExplorationID).ActivityTraceSearchAllWithSourcesContext(ctx, 0, "snapshot", 4, detail)
 		}
 
 		// Block source discovery after the local search fixes the snapshot.
@@ -252,7 +369,7 @@ func TestTraceSearchProbeInheritedSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		var late int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO activity (exploration_id,node_id,kind,detail)
+		if err := tx.QueryRowContext(ctx, `INSERT INTO activity (exploration_id,node_id,kind,summary)
 			VALUES ($1,$2,'tool_result','snapshot late') RETURNING id`, s1.ID(), srcIntent1).Scan(&late); err != nil {
 			t.Fatal(err)
 		}
@@ -393,16 +510,19 @@ func TestTraceSearchProbeLimitParsing(t *testing.T) {
 }
 
 func TestTraceSearchProbeCancellationReleasesConnection(t *testing.T) {
+	t.Run("detail", func(t *testing.T) { testTraceSearchProbeCancellation(t, true) })
+	t.Run("summary", func(t *testing.T) { testTraceSearchProbeCancellation(t, false) })
+}
+
+func testTraceSearchProbeCancellation(t *testing.T, detail bool) {
 	d, store, intentID := traceProbeStore(t)
 	for i := range 5 {
 		appendProbeStep(t, store, &intentID, "tool_result", fmt.Sprintf("plain %d", i), "plain")
 	}
 	t.Setenv(traceSearchProbeLimitEnv, "2")
-	oldMaxConns := d.Stats().MaxOpenConnections
-	t.Cleanup(func() { d.SetMaxOpenConns(oldMaxConns) })
-	// One connection for the lock tx, one for the blocked search, one for
-	// pg_stat_activity polling (plus headroom).
-	d.SetMaxOpenConns(4)
+	// Wait for this reader's backend, even when PostgreSQL query tracking is off.
+	reader, pid := openSingleConnectionTestDB(t, testDSN(t))
+	search := reader.Exploration(store.ID()).ActivityTraceSearchAllWithSourcesContext
 
 	// Hold an ACCESS EXCLUSIVE lock so the real all-sources search blocks in
 	// PostgreSQL on its first query; then cancel its context and verify the
@@ -415,53 +535,43 @@ func TestTraceSearchProbeCancellationReleasesConnection(t *testing.T) {
 	if _, err := lockTx.Exec(`LOCK TABLE activity IN ACCESS EXCLUSIVE MODE`); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, searchErr := store.ActivityTraceSearchAllWithSourcesContext(ctx, 0, "anything", 2, true)
+		hits, searchErr := search(ctx, 0, "anything", 2, detail)
+		if hits != nil {
+			searchErr = fmt.Errorf("canceled search returned hits %v", traceIDs(hits))
+		}
 		done <- searchErr
 	}()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		var waiting int
-		pollCtx, pollCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		err := d.QueryRowContext(pollCtx, `SELECT count(*) FROM pg_stat_activity
-WHERE datname=current_database() AND state='active' AND wait_event_type='Lock'
-  AND query LIKE 'WITH page AS (%'`).Scan(&waiting)
-		pollCancel()
-		if err != nil {
-			cancel()
-			_ = lockTx.Rollback()
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			_ = lockTx.Rollback()
-			t.Fatal("search query did not block on activity lock")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := waitForBackendBlock(d, pid, done); err != nil {
+		t.Fatal(err)
 	}
 	cancel()
 	select {
 	case err := <-done:
-		if err == nil || !errors.Is(err, context.Canceled) {
-			_ = lockTx.Rollback()
+		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled search error=%v, want context.Canceled", err)
 		}
 	case <-time.After(5 * time.Second):
-		_ = lockTx.Rollback()
 		t.Fatal("canceled search did not return")
+	}
+	if !detail {
+		timeoutCtx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer stop()
+		hits, err := search(timeoutCtx, 0, "plain", 2, false)
+		if hits != nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("blocked summary probe: hits=%v err=%v", traceIDs(hits), err)
+		}
 	}
 	if err := lockTx.Rollback(); err != nil && err != sql.ErrTxDone {
 		t.Fatal(err)
 	}
-	d.SetMaxOpenConns(1)
-	qctx, cancelQ := context.WithTimeout(context.Background(), 5*time.Second)
+	qctx, cancelQ := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelQ()
-	if _, err := store.ActivityTraceSearchAllWithSourcesContext(qctx, 0, "anything", 2, true); err != nil {
-		t.Fatalf("valid search after canceled transaction: %v", err)
+	hits, err := search(qctx, 0, "plain", 2, detail)
+	if err != nil || len(hits) != 2 || hits[0].Summary != "plain 0" || hits[1].Summary != "plain 1" {
+		t.Fatalf("search after cancellation: hits=%+v err=%v", hits, err)
 	}
 }

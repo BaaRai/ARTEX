@@ -160,9 +160,12 @@ func (b *raceBatch) wonTwice(cited string, controlRefused func(exchangeID string
 // others. A coupon that every round redeems once was redeemed too often, and wrong
 // codes that are all refused can be more than the target lets anyone try.
 func (b *raceBatch) wonOnce() bool {
+	if len(b.attempts) < 2 {
+		return false
+	}
 	wins := 0
 	for _, a := range b.attempts {
-		if a.request != b.attempts[0].request || !a.accepted && (a.status < 400 || a.status > 499) {
+		if a.request != b.attempts[0].request || !a.accepted && !refusedBySecond(a.status) {
 			return false
 		}
 		if a.accepted {
