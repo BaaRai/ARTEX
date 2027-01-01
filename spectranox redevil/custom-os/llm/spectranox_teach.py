@@ -95,6 +95,18 @@ GLOSSARY: list[tuple[tuple[str, ...], str, str]] = [
      "a password, API key or token that should stay private — sometimes left in code by mistake"),
     (("api",), "API",
      "the behind-the-scenes way one program talks to another, such as a phone app talking to its server"),
+    (("ssti", "server-side template injection", "server side template injection", "template injection"),
+     "SSTI (server-side template injection)",
+     "a flaw where text you enter is run as part of the template a site uses to build a page — at worst it "
+     "runs commands on the server"),
+    (("ssrf", "server-side request forgery", "server side request forgery"), "SSRF (server-side request forgery)",
+     "a flaw where you can make the server fetch a web address you choose, reaching systems you could not "
+     "reach yourself"),
+    (("out-of-band", "out of band", "oob", "call-back", "call back"), "out-of-band / call-back",
+     "catching a flaw by making the target quietly contact an address you control, instead of showing a "
+     "visible result"),
+    (("cors", "cross-origin", "cross origin"), "CORS (cross-origin)",
+     "the rules that say which other websites may read a site's data; a loose rule can leak private data"),
 ]
 
 # ----------------------------------------------------------------------------------------
@@ -2439,6 +2451,124 @@ TEACH: dict[str, dict[str, Any]] = {
         "safety": "Sends many DNS queries. Use public resolvers responsibly and act on results only against "
                   "authorized targets.",
         "see_also": ["dnsx", "subfinder", "crtsh"],
+    },
+    "autopsy": {
+        "category": "forensics_stego",
+        "aliases": ["autopsy", "forensic browser", "disk forensics", "analyse a disk image"],
+        "concept": "Autopsy is a digital-forensics tool with a web interface for examining a disk image: it "
+                   "lists files (deleted ones included), timelines, and lets you search the contents. The "
+                   "version Kali ships starts a local web page you open in your browser.",
+        "when": "Use it to investigate a disk or memory image — recover deleted files, build a timeline, and "
+                "search for evidence.",
+        "options": [
+            ("(launch)", "run 'autopsy' to start the local forensic web server"),
+            ("-p", "use a different port (default 9999)"),
+            ("(then the browser)", "open the address it prints and create a Case, then add your image"),
+        ],
+        "examples": [
+            ("Start Autopsy and open a case",
+             "sudo autopsy",
+             "Starts the Autopsy Forensic Browser on your own machine and prints a link. Open "
+             "http://localhost:9999/autopsy in your browser, create a new case, and add the disk image you "
+             "want to examine."),
+        ],
+        "safety": "Examine only images you are authorized to investigate. Autopsy listens on localhost only, "
+                  "so it stays on your machine.",
+        "see_also": ["foremost", "binwalk", "exiftool"],
+    },
+    "kismet": {
+        "category": "wireless",
+        "aliases": ["kismet", "wifi sniffer", "wireless detector", "wifi monitor"],
+        "concept": "Kismet passively watches the airwaves: it detects Wi-Fi (and other wireless) networks "
+                   "and devices just by listening, without sending anything. It shows everything through a "
+                   "web interface and logs it for later.",
+        "when": "Use it to survey the wireless networks and devices around you — a quiet, listen-only map of "
+                "the air, on your own equipment.",
+        "options": [
+            ("-c", "the capture source (adapter), e.g. -c wlan0"),
+            ("(web UI)", "open http://localhost:2501 ; the first run asks you to create a login"),
+        ],
+        "examples": [
+            ("Start Kismet watching an adapter",
+             "sudo kismet -c wlan0",
+             "Listens with the wlan0 adapter and serves its dashboard at http://localhost:2501 . Open that, "
+             "make the login it asks for, and watch the networks appear. Use a monitor-capable adapter and "
+             "change wlan0 to yours."),
+        ],
+        "safety": "Kismet only listens, so it is passive — but monitoring airwaves can still be regulated. "
+                  "Use it on your own equipment and networks.",
+        "see_also": ["wifite", "aircrack-ng", "airodump-ng"],
+    },
+    "sstimap": {
+        "category": "web_exploitation",
+        "aliases": ["sstimap", "ssti", "server side template injection", "template injection"],
+        "concept": "SSTImap finds and exploits server-side template injection (SSTI) — a flaw where a site "
+                   "builds a page from a template and accidentally runs your input as template code. At worst "
+                   "it leads to running commands on the server.",
+        "when": "Use it when a value you enter is reflected in a way that might be evaluated (for example a "
+                "name that comes back as a calculation), to test for SSTI.",
+        "options": [
+            ("-u", "the target URL, including the parameter, in quotes"),
+            ("-X POST -d", "test a POST form by giving its method and body"),
+            ("-i", "interactive mode: set the URL, then type 'run' to test it"),
+            ("--os-shell", "try for a command shell if injection succeeds"),
+        ],
+        "examples": [
+            ("Test a parameter for template injection",
+             "sstimap -u \"http://{target}/?name=test\"",
+             "Checks the 'name' parameter for SSTI and reports the template engine and what it could do if "
+             "it is injectable."),
+        ],
+        "safety": "This actively tests for and can exploit a serious flaw. Use only on your own lab or a "
+                  "target you have written permission to test.",
+        "see_also": ["commix", "sqlmap", "dalfox"],
+    },
+    "interactsh-client": {
+        "category": "web_exploitation",
+        "aliases": ["interactsh", "interactsh-client", "out of band", "oob testing", "blind vulnerability"],
+        "concept": "interactsh-client gives you a throwaway web/DNS address and shows you whenever anything "
+                   "contacts it. That is how you catch 'blind' flaws — ones with no visible response — by "
+                   "making the target reach out to your address if the flaw fires.",
+        "when": "Use it for blind SSRF, blind XSS, blind command injection and similar: plant your address "
+                "in the target, then watch for a call-back here.",
+        "options": [
+            ("(run it)", "start it and it prints a unique address to use"),
+            ("-json", "print interactions as JSON"),
+            ("-v", "show full details of each interaction"),
+        ],
+        "examples": [
+            ("Get a call-back address and watch it",
+             "interactsh-client",
+             "Prints a unique address such as abc123.oast.fun and then waits. Put that address where you "
+             "suspect a blind flaw in the target; if the target contacts it, the hit (with its type and "
+             "source) appears here."),
+        ],
+        "safety": "The address is yours to use in authorized testing only. Seeing a call-back proves the "
+                  "target reached out — act on it only against targets you may test.",
+        "see_also": ["ssrfmap", "dalfox", "nuclei"],
+    },
+    "ssrfmap": {
+        "category": "web_exploitation",
+        "aliases": ["ssrfmap", "ssrf", "server side request forgery"],
+        "concept": "SSRFMap exploits server-side request forgery (SSRF) — a flaw where you can make the "
+                   "server fetch a URL of your choosing. That can reach internal systems the server can see "
+                   "but you cannot. It works from a saved request, so you mark the vulnerable parameter.",
+        "when": "Use it when you have found a parameter that makes the server fetch a URL, to explore what "
+                "the server can reach from the inside.",
+        "options": [
+            ("-r", "a saved HTTP request file (for example exported from Burp)"),
+            ("-p", "the parameter in that request that is vulnerable to SSRF"),
+            ("-m", "the module to run, e.g. -m portscan or -m readfiles"),
+        ],
+        "examples": [
+            ("Explore an SSRF from a saved request",
+             "ssrfmap -r request.txt -p url -m portscan",
+             "Reads the request in request.txt, injects into the 'url' parameter, and port-scans the "
+             "server's internal network through the flaw. Save the request from your proxy first."),
+        ],
+        "safety": "SSRF can reach internal systems — powerful and sensitive. Use only on your own lab or a "
+                  "target you have written permission to test.",
+        "see_also": ["interactsh-client", "burpsuite", "commix"],
     },
 }
 

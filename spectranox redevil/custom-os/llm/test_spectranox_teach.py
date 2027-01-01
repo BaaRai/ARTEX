@@ -205,7 +205,7 @@ class WiderToolCoverage(unittest.TestCase):
 
     def test_coverage_has_grown(self):
         # A guard so the curriculum does not silently shrink.
-        self.assertGreaterEqual(len(teach.TEACH), 80)
+        self.assertGreaterEqual(len(teach.TEACH), 95)
 
     def test_every_lesson_says_how_to_get_the_tool(self):
         for tool in teach.TEACH:
