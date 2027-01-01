@@ -70,6 +70,7 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   FrontierKey,
+  IntelOverview,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -1758,6 +1759,9 @@ export const api = {
       warnings: string[] | null;
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
+
+  // ---- system intel (freshness gate / audit trail / fingerprints) ----
+  intelOverview: () => get<IntelOverview>("/intel/overview"),
 
   // ---- skills (file system) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),
