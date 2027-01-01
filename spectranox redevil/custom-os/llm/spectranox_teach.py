@@ -2756,6 +2756,101 @@ TEACH: dict[str, dict[str, Any]] = {
                   "authorized to. Install its certificate (in your test browser only) to read https.",
         "see_also": ["burpsuite", "zaproxy", "mitmproxy"],
     },
+    "subzy": {
+        "category": "subdomain_enum",
+        "aliases": ["subzy", "subdomain takeover check", "modern takeover"],
+        "concept": "Subzy checks a list of subdomains for subdomain takeover — the same idea as subjack, but "
+                   "a newer tool with up-to-date fingerprints. It flags names that point at a service which "
+                   "has been removed and could be claimed by someone else.",
+        "when": "Use it after collecting subdomains, to find dangling ones vulnerable to takeover.",
+        "options": [
+            ("run --targets", "run a scan against a file of subdomains"),
+            ("run --target", "scan one subdomain (or a comma-separated list)"),
+            ("--concurrency", "how many to check at once (default 10)"),
+            ("--vuln", "show only the vulnerable ones"),
+        ],
+        "examples": [
+            ("Check a list of subdomains for takeover",
+             "subzy run --targets subs.txt",
+             "Goes through each name in subs.txt and flags any that point at an unclaimed service — a "
+             "possible takeover. Confirm by hand before reporting. (Older builds use -targets with a single "
+             "dash — run 'subzy run -h' to check.)"),
+        ],
+        "safety": "Checking is light, but never claim a subdomain that is not yours. Report findings to the "
+                  "owner. Authorized targets only.",
+        "see_also": ["subjack", "crtsh", "subfinder"],
+    },
+    "puredns": {
+        "category": "dns",
+        "aliases": ["puredns", "pure dns", "dns bruteforce", "bruteforce subdomains"],
+        "concept": "PureDNS brute-forces subdomains and resolves huge name lists accurately, carefully "
+                   "filtering out 'wildcard' DNS that would otherwise give false hits. It uses massdns "
+                   "underneath for speed.",
+        "when": "Use it to discover subdomains by trying a big wordlist against a domain, with clean results "
+                "you can trust.",
+        "options": [
+            ("bruteforce <wordlist> <domain>", "try every name in the wordlist against the domain"),
+            ("resolve <file>", "resolve a list of full names you already have"),
+            ("-r", "the resolvers file (DNS servers to ask); keep a fresh list"),
+            ("--rate-limit", "slow down to be gentle on the resolvers"),
+        ],
+        "examples": [
+            ("Brute-force subdomains of a domain",
+             "puredns bruteforce wordlist.txt {target} -r resolvers.txt",
+             "Tries every name in wordlist.txt against {target}, checks them with the DNS servers in "
+             "resolvers.txt, and prints the real, existing subdomains (wildcards filtered out)."),
+        ],
+        "safety": "Brute-forcing sends many DNS queries. Use public resolvers responsibly and only against "
+                  "domains you are authorized to test.",
+        "see_also": ["massdns", "dnsx", "subfinder"],
+    },
+    "kiterunner": {
+        "category": "web_content",
+        "aliases": ["kiterunner", "kr", "api routes", "find api endpoints", "api content discovery"],
+        "concept": "Kiterunner (run as kr) is a content-discovery tool built for APIs. Instead of guessing "
+                   "plain folder names, it sends real API-style requests (right methods, headers and paths) "
+                   "to uncover hidden API endpoints that ordinary directory brute-forcers miss.",
+        "when": "Use it on a web API to find undocumented routes, after a normal directory scan.",
+        "options": [
+            ("scan <url>", "scan a target for API routes"),
+            ("-w", "a routes wordlist (a .kite or .txt file of API paths)"),
+            ("-A", "use a built-in Assetnote wordlist by name, e.g. -A=apiroutes-latest"),
+            ("-x", "how many requests at once"),
+        ],
+        "examples": [
+            ("Scan a site for hidden API routes",
+             "kr scan https://{target} -w routes.kite",
+             "Sends API-style requests to {target} using the routes wordlist and lists the endpoints that "
+             "answer. Get a routes wordlist from the kiterunner project, or use -A with a built-in one."),
+        ],
+        "safety": "This sends a lot of requests and can look like an attack. Use only on sites you own or "
+                  "are authorized to test.",
+        "see_also": ["ffuf", "dirsearch", "arjun"],
+    },
+    "chaos": {
+        "category": "subdomain_enum",
+        "aliases": ["chaos", "chaos-client", "projectdiscovery chaos", "subdomains from chaos"],
+        "concept": "Chaos is ProjectDiscovery's subdomain dataset: their 'chaos' command asks that online "
+                   "database for the known subdomains of a domain. It needs a free API key, and returns a "
+                   "lot of names very quickly.",
+        "when": "Use it as one more subdomain source, alongside crtsh and subfinder, when you have a free "
+                "ProjectDiscovery key.",
+        "options": [
+            ("-d", "the domain to look up"),
+            ("-silent", "print only the names"),
+            ("-key", "your API key (or set it once in the PDCP_API_KEY environment variable)"),
+        ],
+        "examples": [
+            ("Get subdomains from the Chaos dataset",
+             "chaos -d {target} -silent",
+             "Lists subdomains of {target} from ProjectDiscovery's database. Set your free key first with "
+             "'export PDCP_API_KEY=your-key' (get one at cloud.projectdiscovery.io). The service is rate-"
+             "limited, so it is a supplement to crtsh and subfinder, not a replacement."),
+        ],
+        "safety": "Reads a public dataset; quiet. Keep your API key private and act on results only against "
+                  "authorized targets.",
+        "see_also": ["subfinder", "crtsh", "assetfinder"],
+    },
 }
 
 # ----------------------------------------------------------------------------------------
