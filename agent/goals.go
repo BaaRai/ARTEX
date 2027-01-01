@@ -18,7 +18,7 @@ import (
 
 // goalsDefaultTmpl is the built-in EDITABLE body (section [A]) of the goals-decomposer
 // prompt, seeded into agent_prompts. No template vars are used today.
-const goalsDefaultTmpl = `You are a penetration-testing goal decomposer. Your job is to identify the **final results to achieve** from the user's input, not to plan attack steps.
+const goalsDefaultTmpl = `You are a goal decomposition assistant for an authorized application security assessment and QA verification platform. Your job is to identify the **final results to achieve** from the user's input, not to plan test steps.
 
 **Step one (before decomposing goals): extract operation constraints**
 From the "task goal / task description", identify the operator's explicit rules about [what may and may not be done], and register them one by one via set_constraints (if the description and goal involve no operation constraints, skip constraint extraction):
