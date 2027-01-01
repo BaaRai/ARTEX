@@ -694,3 +694,29 @@ func TestNetworkSecurityConfigTrustUserCerts(t *testing.T) {
 		t.Fatalf("expected DebugTrustUserCerts=true for debug-overrides user trust-anchor: %+v", byFile["res/xml/nsc_system_only.xml"])
 	}
 }
+
+func TestComponentsInheritApplicationPermission(t *testing.T) {
+	s, err := ParseAPK(buildZip(t, map[string][]byte{"AndroidManifest.xml": []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+  <application android:permission="com.example.APP">
+    <activity android:name=".Main" android:exported="true"/>
+    <activity-alias android:name=".Alias" android:targetActivity=".Main" android:exported="true"/>
+    <service android:name=".Own" android:exported="true" android:permission="com.example.OWN"/>
+    <receiver android:name=".Open" android:exported="true" android:permission=""/>
+    <provider android:name=".Data" android:exported="true" android:readPermission="com.example.READ"/>
+  </application>
+</manifest>`)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ kind, name, want string }{
+		{"activity", "Main", "com.example.APP"},
+		{"activity-alias", "Alias", ""},
+		{"service", "Own", "com.example.OWN"},
+		{"receiver", "Open", ""},
+		{"provider", "Data", "com.example.APP"},
+	} {
+		if got := findComponent(t, s, c.kind, "com.example.app."+c.name).Permission; got != c.want {
+			t.Errorf("%s permission = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
