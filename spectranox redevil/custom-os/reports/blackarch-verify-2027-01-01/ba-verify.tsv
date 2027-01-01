@@ -1,0 +1,1233 @@
+adaptix-c2	go-install	FAIL	go: github.com/Adaptix-Framework/AdaptixC2@latest: module github.com/A	
+adfind	go-install	FAIL	go: github.com/sahakkhotsanyan/adfind@latest: module github.com/sahakk	
+aimap	go-install	FAIL	         but was required as: github.com/Nicholas-Kloster/aimap	
+alterx	go-install	FAIL	package github.com/projectdiscovery/alterx is not a main package	
+apacket	go-install	FAIL	If this is a private repository, see https://go.dev/doc/faq#git_https 	
+apkurlgrep	go-install	PASS	apkurlgrep	
+aquatone	go-install	FAIL	 it to be interpreted differently than if it were the main module.	
+artex	go-install	FAIL	go: github.com/BaaRai/ARTEX@latest: module github.com/BaaRai/ARTEX@lat	
+asnmap	go-install	FAIL	go: github.com/projectdiscovery/asnmap@latest: module github.com/proje	
+assassingo	go-install	FAIL	         but was required as: github.com/AmyangXYZ/AssassinGo	
+autovpn	go-install	PASS	autovpn	
+backoori	go-install	PASS	backoori	
+bloodhound-cli	go-install	FAIL	         but was required as: github.com/SpecterOps/bloodhound-cli	
+botb	go-install	PASS	botb	
+cameradar	go-install	FAIL	package github.com/Ullaakut/cameradar is not a main package	
+cariddi	go-install	PASS	cariddi	
+cent	go-install	PASS	cent	
+cero	go-install	PASS	cero	
+chaos-client	go-install	PASS	integration-test,chaos	
+clair	go-install	PASS	clairctl,quaybackstop,clair,webhookd	
+cloudlist	go-install	PASS	cloudlist	
+cnamulator	go-install	PASS	cnamulator	
+commonspeak	go-install	PASS	commonspeak2	
+cook	go-install	FAIL	go: github.com/giteshnxtlvl/cook@latest: module github.com/giteshnxtlv	
+cvemap	go-install	PASS	vulnx,integration-test	
+dcrawl	go-install	PASS	dcrawl	
+ddosify	go-install	FAIL	         but was required as: github.com/ddosify/ddosify	
+der-ascii	go-install	PASS	der2ascii,ascii2der	
+dirstalk	go-install	PASS	testserver,dirstalk	
+dns-reverse-proxy	go-install	PASS	dns-reverse-proxy	
+dnsgrep	go-install	FAIL	/tmp/baw/dnsgrep/gp/pkg/mod/github.com/erbbysam/!d!n!s!grep@v0.0.0-201	
+dnsobserver	go-install	PASS	dnsobserver	
+dnsprobe	go-install	PASS	dnsprobe	
+dnssearch	go-install	PASS	dnssearch	
+dockerscan	go-install	PASS	nvd2sqlite,dockerscan,nvd2sqlite-cvelistV5	
+domained	go-install	FAIL	go: github.com/TypeError/domained@latest: module github.com/TypeError/	
+dontgo403	go-install	PASS	nomore403	
+dorkscout	go-install	PASS	dorkscout	
+emp3r0r	go-install	FAIL	 server response: not found:	
+evine	go-install	PASS	evine	
+find3	go-install	PASS	find3	
+fockcache	go-install	PASS	fockcache	
+fortiscan	go-install	FAIL	/tmp/baw/fortiscan/gp/pkg/mod/github.com/anasbousselham/fortiscan@v0.0	
+fscan	go-install	PASS	fscan	
+gau	go-install	PASS	gau	
+gene	go-install	PASS	gene	
+gf	go-install	PASS	gf	
+girsh	go-install	PASS	src,nc-shell	
+git-hound	go-install	PASS	git-hound	
+githound	go-install	PASS	git-hound	
+github-subdomains	go-install	PASS	github-subdomains	
+go-exploitdb	go-install	PASS	go-exploitdb	
+go-windapsearch	go-install	PASS	windapsearch	
+gobd	go-install	PASS	GoBD	
+gomapenum	go-install	PASS	src,tests	
+goop-dump	go-install	FAIL	         but was required as: github.com/nyancrimew/goop	
+gosint	go-install	FAIL	go: github.com/Nhoya/gOSINT@latest: module github.com/Nhoya/gOSINT@lat	
+gspy	go-install	PASS	demo	
+hakrevdns	go-install	PASS	hakrevdns	
+hashpeek	go-install	PASS	hashpeek	
+hercules-payload	go-install	FAIL	/tmp/baw/hercules-payload/gp/pkg/mod/github.com/!ege!balci/!h!e!r!c!u!	
+hetty	go-install	FAIL	package github.com/dstotijn/hetty: build constraints exclude all Go fi	
+honeydet	go-install	PASS	honeydet	
+horusec	go-install	PASS	app	
+http2smugl	go-install	PASS	http2smugl	
+hulk	go-install	PASS	hulk	
+hyperfox	go-install	PASS	hyperfox	
+ilo4-toolbox	go-install	FAIL	go: github.com/airbus-seclab/ilo4_toolbox@latest: module github.com/ai	
+interactsh-client	go-install	PASS	interactsh-client,examples,duration-testing,verify,interactsh-server,l	
+ipv666	go-install	PASS	ipv666	
+jaeles	go-install	PASS	jaeles	
+jinjector	go-install	FAIL	go: github.com/giovanni-iannaccone/Jinjector@latest: no matching versi	
+katana-pd	go-install	PASS	functional-test,integration-test,katana,crawl-bench,crawl-maze-score	
+kerbrute	go-install	PASS	kerbrute	
+kiterunner	go-install	PASS	kiterunner,testServer	
+kscan	go-install	PASS	kscan	
+ldsview	go-install	PASS	ldsview	
+leaker	go-install	PASS	leaker	
+limelighter	go-install	PASS	Limelighter	
+local-php-security-checker	go-install	PASS	local-php-security-checker	
+logmepwn	go-install	PASS	lmp	
+mailsend-go	go-install	PASS	mailsend-go	
+maldoctrace	go-install	PASS	maldoctrace	
+mallory	go-install	PASS	mallory,forward	
+mantra	go-install	PASS	mantra	
+mapcidr	go-install	PASS	integration-test,mapcidr	
+meg	go-install	PASS	meg	
+metabigor	go-install	PASS	metabigor	
+mildew	go-install	PASS	mildew	
+modlishka	go-install	PASS	Modlishka	
+monsoon	go-install	PASS	monsoon	
+msmailprobe	go-install	PASS	msmailprobe	
+mubeng	go-install	PASS	mubeng	
+muraena	go-install	PASS	muraena	
+mylg	go-install	PASS	mylg	
+navgix	go-install	PASS	navgix	
+nerva	go-install	PASS	nerva,examples	
+netscout	go-install	PASS	netscout	
+netz	go-install	PASS	netz,docker	
+nosqli	go-install	PASS	nosqli	
+nray	go-install	PASS	nray	
+oniongrok	go-install	PASS	onionpipe	
+onionscan	go-install	PASS	onionscan	
+openrisk	go-install	PASS	openrisk	
+operative	go-install	FAIL	go: github.com/graniet/operative-framework@latest: module github.com/g	
+padre	go-install	PASS	padre	
+pax-oracle	go-install	PASS	pax	
+pentestswarm	go-install	PASS	pentestswarm,apiserver,metrics	
+php-malware-finder	go-install	FAIL	Package 'yara' not found	
+pius-pi	go-install	PASS	pius	
+platypus	go-install	PASS	stage_system_plugins,plugin_index,resign_system_plugins,testedition,ap	
+ppmap	go-install	FAIL	/tmp/baw/ppmap/gp/pkg/mod/github.com/kleiton0x00/ppmap@v1.2.0/ppmap.go	
+procscope	go-install	FAIL	go: github.com/Mutasem-mk4/procscope@latest: module github.com/Mutasem	
+puredns	go-install	PASS	puredns	
+pwndrop	go-install	PASS	pwndrop	
+rbac-lookup	go-install	PASS	rbac-lookup	
+rita	go-install	PASS	rita	
+rtlamr	go-install	PASS	rtlamr	
+ruler	go-install	PASS	ruler	
+s3-fuzzer	go-install	FAIL	         but was required as: github.com/Sirupsen/logrus	
+s3enum	go-install	PASS	s3enum	
+second-order	go-install	PASS	second-order	
+sgn	go-install	FAIL	go: github.com/EgeBalci/sgn@latest: module github.com/EgeBalci/sgn@lat	
+shhgit	go-install	PASS	shhgit	
+shortscan	go-install	PASS	shortscan,shortutil	
+shosubgo	go-install	PASS	shosubgo	
+shuffledns	go-install	PASS	shuffledns	
+sipbrute	go-install	PASS	sipbrute	
+sipshock	go-install	PASS	sipshock	
+sj	go-install	PASS	sj	
+smap-scanner	go-install	PASS	smap,generate	
+sourcemapper	go-install	PASS	sourcemapper	
+spfmap	go-install	PASS	spfmap	
+ssllabs-scan	go-install	PASS	ssllabs-scan	
+ssrf-sheriff	go-install	FAIL	/tmp/baw/ssrf-sheriff/gp/pkg/mod/github.com/teknogeek/ssrf-sheriff@v0.	
+stowaway	go-install	PASS	agent,admin	
+stunner	go-install	PASS	stunner	
+subjs	go-install	PASS	subjs	
+subover	go-install	PASS	SubOver	
+subzy	go-install	PASS	subzy	
+talon	go-install	PASS	Talon	
+teamsuserenum	go-install	PASS	src	
+tempomail	go-install	PASS	tempomail	
+tfsec	go-install	PASS	tfsec-docs,tfsec-checkgen,tfsec	
+titus	go-install	PASS	titus,titus-migrate-scores,titus-score-lint	
+tlsx	go-install	PASS	examples,update-rootcerts,update-cipherstatus,ctlogs,tlsx	
+turner	go-install	PASS	turner	
+uff	go-install	PASS	uff	
+uncover	go-install	PASS	integration-tests,examples,uncover	
+venom	go-install	PASS	agent,admin	
+volana	go-install	PASS	volana,volana-encr	
+vuls	go-install	PASS	vuls,scanner,cmd	
+waybackurls	go-install	PASS	waybackurls	
+webanalyze	go-install	PASS	webanalyze	
+webborer	go-install	PASS	webborer	
+whoxyrm	go-install	PASS	whoxyrm	
+xray	go-install	PASS	xray	
+xxeserv	go-install	PASS	xxeserv	
+zdns	go-install	PASS	zdns	
+zgrab	go-install	PASS	zgrab	
+zgrab2	go-install	PASS	zgrab2,h2i	
+zipexec	go-install	PASS	ZipExec	
+0d1n	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/CoolerVoid/0d1n' when g	
+3proxy	git-pip	FAIL	ERROR: git+https://github.com/3proxy/3proxy@418a0a1a2c74adf2e1b18345c5	418a0a1a2c74adf2e1b18345c51d079d63541165
+abuse-ssl-bypass-waf	git-pip	FAIL	ERROR: git+https://github.com/LandGrey/abuse-ssl-bypass-waf@c28f98eff5	c28f98eff50e2b10e37846f087ce8a513b88307f
+aclpwn	git-pip	PASS	cmd=aclpwn	81480cc5a386d5bd1ce1f13905ef26b2d8e3494e
+activedirectoryenum	git-pip	PASS	cmd=(lib/72scripts)	6c68dec9d58977cc6495300126140396c262d2a3
+ad-ldap-enum	git-pip	PASS	cmd=ad-ldap-enum	caee43d49103bcf9578b33af525cd40a2e3d24be
+ad-miner	git-pip	PASS	cmd=AD-miner	ac3d47319213566e268bee16ae33335705c1b89d
+adape-script	git-pip	FAIL	ERROR: git+https://github.com/hausec/ADAPE-Script@4d0b9ff4f1f94f824364	4d0b9ff4f1f94f824364fc846102048b7ac71ea4
+adenum	git-pip	FAIL	ERROR: git+https://github.com/SecuProject/ADenum@fbbe14d85cc0fb9e65ac6	fbbe14d85cc0fb9e65ac6e4ad8896ad3c8449ff4
+adexplorersnapshot	git-pip	PASS	cmd=adexplorersnapshot	4772430ced2e4c0bc3cdf21ad6b4f9428f32501c
+adfspray	git-pip	FAIL	ERROR: git+https://github.com/xFreed0m/ADFSpray@3d7745d50857254365251b	3d7745d50857254365251b443aad701c8c0f0783
+adidnsdump	git-pip	PASS	cmd=adidnsdump	c6bff9a9cc14761eb9ce8e68fa032df0bec05213
+adpeas	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/ajm4n/adpeas@0bfcedc9f6	0bfcedc9f62bb553af6aa7d12ea389ef86cc82b7
+adversarial-robustness-toolbox	git-pip	PASS	cmd=(lib/4scripts)	265ae3664b7381c76f32cec4fe59c76db7227f4a
+agafi	git-pip	FAIL	ERROR: git+https://github.com/CoreSecurity/Agafi@8007d3deaa01a23c03a9e	8007d3deaa01a23c03a9e904a3836719a412264e
+aiodnsbrute	git-pip	PASS	cmd=aiodnsbrute	e773a4c790b7177cad212d24ee8d0787d04e5b39
+airopy	git-pip	FAIL	ERROR: git+https://github.com/Josue87/Airopy@b83f11d876cfbfd42ba0f71f2	b83f11d876cfbfd42ba0f71f21c9d8ceea3719b0
+ajpfuzzer	git-pip	FAIL	ERROR: git+https://github.com/doyensec/ajpfuzzer@6bbb47d4bafefa0813507	6bbb47d4bafefa0813507999e4aec670df85b22b
+amoco	git-pip	PASS	cmd=amoco	3e36c5247283a7abba57ce3c06910a7271ab1b9a
+analyzemft	git-pip	PASS	cmd=analyzemft	d82bc980af51ba57dd3fdad80b4ee5be93d29729
+android-apktool	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/iBotPeaches/Apktool/rel	
+android-backup-extractor	git-pip	FAIL	ERROR: git+https://github.com/nelenkov/android-backup-extractor@510033	510033bfef3542d192eade352591ba2a119b26c7
+androidmeda	git-pip	FAIL	ERROR: git+https://github.com/In3tinct/androidmeda@e2e5084d24a5fefbf27	e2e5084d24a5fefbf278208eb73523b92a3f259e
+androidpincrack	git-pip	FAIL	ERROR: git+https://github.com/PentesterES/AndroidPINCrack@6439bd2de974	6439bd2de974623a2e5c2e614d331c9f841a3f87
+androwarn	git-pip	FAIL	ERROR: git+https://github.com/maaaaz/androwarn@626c02d1e73392e502f0830	626c02d1e73392e502f0830a02ac00cb98aac4e5
+angr-management	git-pip	FAIL	ERROR: No matching distribution found for angr==10.0.11.dev0 (from ang	60c40a14097c5bf0292dc9ca93f26f5ff13e9ced
+angrop	git-pip	PASS	cmd=(lib/15scripts)	32908f1f7b525cc04dffb4925789070291976250
+anonify	git-pip	FAIL	ERROR: git+https://github.com/grubberdubber/anonify@a98fec616eb23ae4ef	a98fec616eb23ae4ef3c440fe425acf81ba1d5ee
+anubis-netsec	git-pip	PASS	cmd=(lib/12scripts)	2f77f987cd5d1dc92a176fd858e60ebb77dddf2e
+apachetomcatscanner	git-pip	PASS	cmd=apachetomcatscanner	af5077ce3aeae4c7df3be909998bb54e3812c742
+apkhunt	git-pip	FAIL	ERROR: git+https://github.com/Cyber-Buddy/apkhunt@d7531720471681474842	d7531720471681474842c2154ee0d6630ac4da26
+apkleaks	git-pip	PASS	cmd=apkleaks	dd5271a3f3302732f7ad9f5c36e9704fff49193f
+appmon	git-pip	FAIL	ERROR: git+https://github.com/dpnishant/appmon@f753c4d287cd752fe926d20	f753c4d287cd752fe926d2087236a98c3810d3e4
+aptdec	git-pip	FAIL	ERROR: git+https://github.com/Xerbo/aptdec@7db20300e54d52eacc30d8875f9	7db20300e54d52eacc30d8875f960ba233a557ab
+aranea	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/TigerSecurity' when git	
+arcane	git-pip	FAIL	ERROR: git+https://github.com/tokyoneon/Arcane@750cb9f4bd6864c254d0e89	750cb9f4bd6864c254d0e89f416e43966a8b896e
+archivebox	git-pip	FAIL	ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/lat	7fd9bca6a9996b6a33331905890192261187bc9f
+armor	git-pip	FAIL	ERROR: git+https://github.com/tokyoneon/Armor@bae27a639d9fe4afc903fb6c	bae27a639d9fe4afc903fb6c31e1da790fbf61a1
+arpspoof-smikims	git-pip	FAIL	ERROR: git+https://github.com/smikims/arpspoof@ef5f0b11f9787f824ba0969	ef5f0b11f9787f824ba0969601feb7718b423267
+arptools	git-pip	FAIL	ERROR: git+https://github.com/Lab-Zjt/ARPTools@41cdb233457bdca1def4dbc	41cdb233457bdca1def4dbcfa51f1b1256e292d8
+assetnote-wordlists	git-pip	FAIL	ERROR: git+https://github.com/assetnote/wordlists@6dea231f4cbd356a6378	6dea231f4cbd356a637851b1c13b83de4da00adb
+atscan	git-pip	FAIL	ERROR: git+https://github.com/AlisamTechnology/ATSCAN-V3.1@06521a950c9	06521a950c90b500c6fe57d2d346ae83ed0566a4
+attacksurfacemapper	git-pip	FAIL	ERROR: git+https://github.com/superhedgy/AttackSurfaceMapper@8a402edeb	8a402edebc9d45b53916ec05454c92a15d5df0ec
+aurebeshjs	git-pip	FAIL	ERROR: git+https://github.com/aemkei/aurebesh.js@75a8fc611509ab6d483eb	75a8fc611509ab6d483ebb2623266215f24e81bf
+auto-xor-decryptor	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/MRGEffitas/scripts' whe	
+autonse	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/m4ll0k/AutoNSE' when gi	
+autopwn	git-pip	PASS	cmd=autopwn	fc80cef2eb55bfd65b39e07a8a9a1348504b7164
+avaloniailspy	git-pip	FAIL	ERROR: git+https://github.com/icsharpcode/AvaloniaILSpy@21d4939501a6ca	21d4939501a6ca126f05b460c9d614f9fc124de0
+avet	git-pip	FAIL	ERROR: git+https://github.com/govolution/avet@6da43bff14a81327143fd674	6da43bff14a81327143fd67433b821a9c85d99f8
+avml	git-pip	FAIL	ERROR: git+https://github.com/microsoft/avml@58cf55cf33d3256a58858c156	58cf55cf33d3256a58858c156f0739ded6e8b797
+aws-extender-cli	git-pip	FAIL	ERROR: git+https://github.com/VirtueSecurity/aws-extender-cli@a3511546	a35115468193e6339b6b031f1f09a48074001864
+aws-iam-privesc	git-pip	FAIL	ERROR: git+https://github.com/cyberqueenmeg/aws_iam_privesc@2983efdf2b	2983efdf2b822738cbf165c2c87fee8a7173fe73
+awsbucketdump	git-pip	FAIL	ERROR: git+https://github.com/jordanpotti/AWSBucketDump@468467063413fd	468467063413fd23f438e11d80591eedb004da70
+aztarna	git-pip	FAIL	╰─> cffi, lxml, uvloop	84482c139f3b9a7e15dc3ddaa063d69f02e99e96
+backdoor-apk	git-pip	FAIL	ERROR: git+https://github.com/dana-at-cp/backdoor-apk@271012653a0eb650	271012653a0eb650940f0a8d3960b0f8eda2afd0
+backdoorme	git-pip	FAIL	ERROR: git+https://github.com/Kkevsterrr/backdoorme@f9755ca6cec600335e	f9755ca6cec600335e681752e7a1c5c617bb5a39
+bactl	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/bactl@6062356c319f50f5f800d7c1	6062356c319f50f5f800d7c1f6e3f89c37dbb16c
+bad-pdf	git-pip	FAIL	ERROR: git+https://github.com/deepzec/Bad-Pdf@4b42f6678e0ba1ea56cb2543	4b42f6678e0ba1ea56cb2543df9e0d1d9457c845
+badkarma	git-pip	FAIL	ERROR: git+https://github.com/r3vn/badKarma@2c463346d5e7d9b5a843e7deeb	2c463346d5e7d9b5a843e7deebfe7d830848bddb
+badsecrets	git-pip	PASS	cmd=badsecrets	78176c21cf9b8fb6a289114c11359b02429745e6
+barf	git-pip	PASS	cmd=(lib/11scripts)	9547ef843b8eb021c2c32c140e36173c0b4eafa3
+barmie	git-pip	FAIL	ERROR: git+https://github.com/NickstaDB/BaRMIe@41f2f0b587ed2fe008271e1	41f2f0b587ed2fe008271e1f7b5ddec82ac0a0af
+barq	git-pip	FAIL	ERROR: git+https://github.com/Voulnet/barq@6f1a68c57a4b6a88c587f7baea8	6f1a68c57a4b6a88c587f7baea8f8b2f076a52ac
+bashfuscator	git-pip	PASS	cmd=bashfuscator	7487348da2d0112213f8540ae28bf12b652f924a
+bashscan	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/astryzia/BashScan' when	
+bbot	git-pip	PASS	cmd=bbot	a12d40cb7e7ff390c9bdde14a8a5ea338ec569df
+beanshooter	git-pip	FAIL	ERROR: git+https://github.com/qtc-de/beanshooter@fd37fa78850a71b24c832	fd37fa78850a71b24c8322b85af43c56c0f5e46f
+beebug	git-pip	FAIL	ERROR: git+https://github.com/invictus1306/beebug@cddb375748dfc07ba18a	cddb375748dfc07ba18a9517e0b24be990d2e5db
+beleth	git-pip	FAIL	ERROR: git+https://github.com/chokepoint/Beleth@09636990795807c821449f	09636990795807c821449fb181be569bc479c6a0
+beroot	git-pip	FAIL	ERROR: git+https://github.com/AlessandroZ/BeRoot@4c0b64808f3328cd0cc25	4c0b64808f3328cd0cc252910622735dab6a2dce
+bfac	git-pip	PASS	cmd=bfac	18fb0b5dc05005d4f39c242609bbf2347ca0d421
+billcipher	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/GitHackTools/BillCipher	
+binflow	git-pip	FAIL	ERROR: git+https://github.com/elfmaster/binflow@7fb02a93ac09211945dc8f	7fb02a93ac09211945dc8f1e286b26489091629e
+bingoo	git-pip	FAIL	ERROR: git+https://github.com/Hood3dRob1n/BinGoo@698132f0c3daae663938e	698132f0c3daae663938ed046a5298cb9e17620f
+binnavi	git-pip	FAIL	ERROR: git+https://github.com/google/binnavi@4cfdd91cdda2a6150f537df91	4cfdd91cdda2a6150f537df91a8c4221ae50bb6d
+bitdump	git-pip	FAIL	ERROR: git+https://github.com/nbshelton/bitdump@6a5cbd8397f56518c5679a	6a5cbd8397f56518c5679a59ddd58040b2864f9b
+bkcrack	git-pip	FAIL	ERROR: git+https://github.com/kimci86/bkcrack@e2e6fe303714e740876c6147	e2e6fe303714e740876c614707731997f60fdc7d
+blackarch-config-awesome	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-awesome@ea882	ea88207866b5bdfdb150a5483f62be601fc53827
+blackarch-config-bash	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-bash@f7ad26a3	f7ad26a362dde680f6effd721c05bb5ffba080aa
+blackarch-config-calamares	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-calamares@bb2	bb26f2f8105644c91bad7291d7278282ab811a5a
+blackarch-config-cursor	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-cursor@08b06e	08b06e56ef6483ab589f10d835a3ec04b37239a3
+blackarch-config-fluxbox	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-fluxbox@a1729	a17292856a89c00ea998e5a4baf26b8aa6a81c25
+blackarch-config-gtk	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-gtk@f9f6a21cc	f9f6a21cc05e314e6829b6b7ece5704d6fd62ae0
+blackarch-config-i3	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-i3@01edbd9848	01edbd9848ac522459b1ef51c00ae9857fecf337
+blackarch-config-icons	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-icons@f4bf107	f4bf1077fd31d11488b41c49317dc8e7fbd099cc
+blackarch-config-lxdm	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-lxdm@b1094572	b1094572e34df7fc4d2259ca75d17f985c19c6f8
+blackarch-config-openbox	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-openbox@69146	6914684c823c161e4fd7b47436380132515cf01b
+blackarch-config-spectrwm	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-spectrwm@e41d	e41da5afcb87f517fc31fc484f8ca3486ebedb11
+blackarch-config-vim	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-vim@620775fcc	620775fcc79c25ac7f3fcd0abc95a8bdf7be7fde
+blackarch-config-x11	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-x11@e38cf846d	e38cf846def260be9a48e155fb1b9033bd23d219
+blackarch-config-xfce	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-xfce@996cb2d1	996cb2d11e13532211f26c619009cf3df5682280
+blackarch-config-zsh	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-config-zsh@308cc4a3c	308cc4a3c7022c1f1c467ca2d38de99a68cee2de
+blackarch-menus	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/blackarch-menus@433affce74c7aa	433affce74c7aa495783abb44c15b22360c4c749
+blackeye	git-pip	FAIL	ERROR: git+https://github.com/Git-Ankitraj/blackeye-im@bdc11a2027f6c61	bdc11a2027f6c61296ef49cfe6e5bc7523610a3e
+blacknurse	git-pip	FAIL	ERROR: git+https://github.com/jedisct1/blacknurse@934b6a255d1a6ea9cf4a	934b6a255d1a6ea9cf4aa159666107d81ebfe5d7
+bless	git-pip	FAIL	ERROR: git+https://github.com/afrantzis/bless@103fbd6f4e449666e72fe21d	103fbd6f4e449666e72fe21d3151a94adef5b880
+blindy	git-pip	FAIL	ERROR: git+https://github.com/missDronio/blindy@59de8f23877e4c6abe0abd	59de8f23877e4c6abe0abd35c02d299e8e498ea0
+blisqy	git-pip	FAIL	ERROR: git+https://github.com/JohnTroony/Blisqy@e9995fcb1fab62b3206b38	e9995fcb1fab62b3206b388bc6fb25db31505457
+bluepot	git-pip	FAIL	ERROR: git+https://github.com/andrewmichaelsmith/bluepot@6b38da2b7192e	6b38da2b7192ee493bae26a8be0f29295cf803b9
+bluffy	git-pip	FAIL	ERROR: git+https://github.com/ad-995/bluffy@180ed5b57120d617fce02b6669	180ed5b57120d617fce02b6669927503a632d984
+bluphish	git-pip	FAIL	ERROR: git+https://github.com/olivo/BluPhish@a7200bd1fd5a055c2e50db297	a7200bd1fd5a055c2e50db2979f38f5da03d4bd3
+bonesi	git-pip	FAIL	ERROR: git+https://github.com/Markus-Go/bonesi@40317aa24a3520f8dc5b118	40317aa24a3520f8dc5b1182b3ce794d5a7802f4
+boofuzz	git-pip	PASS	cmd=(lib/6scripts)	41a808ef6bdb19ba64d811dc5d882b66a1033316
+brainstorm	git-pip	FAIL	ERROR: git+https://github.com/s7x/brainstorm@c5b66c62cb7cdb5dcf8c949ea	c5b66c62cb7cdb5dcf8c949eae25931837e02929
+bridgekeeper	git-pip	PASS	cmd=bridgekeeper	55c390ca7858bcecc42dd6b451b27a72aaa9682b
+brute-force	git-pip	FAIL	ERROR: git+https://github.com/Matrix07ksa/Brute_Force@78d1d8e4cf0d4e97	78d1d8e4cf0d4e97a8cee7a6e8f185fe0c3abda1
+brutex	git-pip	FAIL	ERROR: git+https://github.com/1N3/BruteX@eacd0842199ae59a4d0a4576ef031	eacd0842199ae59a4d0a4576ef03147f24dc3a20
+btlejack	git-pip	PASS	cmd=btlejack	c487859888450f6a33f618180bac5358f104e367
+buster	git-pip	PASS	cmd=buster	131437e6128b6ad85fa2a9f17ad51311c885b8c2
+byepass	git-pip	FAIL	ERROR: git+https://github.com/webpwnized/byepass@259a2bddbac5131a01ad7	259a2bddbac5131a01ad76bd00a9c04726f00872
+bypass-firewall-dns-history	git-pip	FAIL	ERROR: git+https://github.com/vincentcox/bypass-firewalls-by-DNS-histo	c55b7cedc4fc45926cc1aa975011704aee82a506
+camover	git-pip	PASS	cmd=camover	483befd1d0d2c21f1fb6ca2c1fa6cda839138d4f
+canalyzat0r	git-pip	FAIL	ERROR: git+https://github.com/schutzwerk/CANalyzat0r@6bc251e69f73d9f85	6bc251e69f73d9f8554bcc6134354e18ab8ca426
+cansina	git-pip	PASS	cmd=cansina	ee7806a79890869f6e3befaa53ca4dceba1eb4f6
+cantoolz	git-pip	PASS	cmd=cantoolz	82d330b835b90598f7289cdfe083f7f66309f915
+capfuzz	git-pip	FAIL	ERROR: Failed to build 'cryptography' when getting requirements to bui	acd8ba1c7fbb99d567887d870b7f5763a75ca94e
+cardpwn	git-pip	FAIL	ERROR: git+https://github.com/itsmehacker/CardPwn@166abf9a9dfef0da1576	166abf9a9dfef0da1576572d6635a4fd431a0539
+catana	git-pip	FAIL	ERROR: git+https://github.com/D3vil0p3r/catana@9ea1f0d4c0cb7a682f1653a	9ea1f0d4c0cb7a682f1653ab63d72b18ff687950
+ccrawldns	git-pip	FAIL	ERROR: git+https://github.com/lgandx/CCrawlDNS@dfd506253745680a5d63a0c	dfd506253745680a5d63a0c50f38aa71cea37ab6
+cdpsnarf	git-pip	FAIL	ERROR: git+https://github.com/Zapotek/cdpsnarf@4f8064788dd411892d96cb2	4f8064788dd411892d96cb2488004ee616699f73
+centry	git-pip	FAIL	ERROR: git+https://github.com/0xPoly/Centry@6de2868cf261c2c80eefc24914	6de2868cf261c2c80eefc24914643930f6f25fef
+certsync	git-pip	PASS	cmd=certsync	7c4efc5930201cdf13c13a7cbd4846331b405cf3
+chameleonmini	git-pip	FAIL	ERROR: git+https://github.com/emsec/ChameleonMini@ad0eece83f051459cb99	ad0eece83f051459cb99b88a69f09b167ad88630
+checkov	git-pip	PASS	cmd=checkov	3def99d2922cfd020760ef446dd5c346b03944a9
+chiasm-shell	git-pip	PASS	cmd=chiasm-shell	e20ed9fdf3fcb87d9469aa6fd52bf9e3eed92bc7
+chipsec	git-pip	FAIL	╰─> chipsec	add242f9d36f165f791a175932c2e30fd03ae38a
+chw00t	git-pip	FAIL	ERROR: git+https://github.com/earthquake/chw00t@1fd1016eb957264ca45fe0	1fd1016eb957264ca45fe091c4c7e68e352fd65f
+ciphertest	git-pip	FAIL	ERROR: git+https://github.com/OpenSecurityResearch/ciphertest@e33eb4ae	e33eb4aeedde3a08a172ec9d741e705504835d88
+cisco-snmp-enumeration	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/cisco-snmp-enumeration@ad06f574	ad06f574d1c707ede9f9291136760e45d3b240b2
+cisco5crack	git-pip	FAIL	ERROR: git+https://github.com/madrisan/cisco5crack@c4b228c8029f6fe209f	c4b228c8029f6fe209f5c75b8951f368f9b4235f
+cjexploiter	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/enddo/CJExploiter' when	
+clairvoyance	git-pip	PASS	cmd=clairvoyance	3492afd418c5761876b557f781cd387088c1af5b
+cleverhans	git-pip	PASS	cmd=(lib/10scripts)	574efc1d2f5c7e102c78cf0e937654e847267522
+cloud-audit	git-pip	PASS	cmd=cloud-audit	0207aa0a82bf217e3fe68fc5ebb69625d304032c
+cloud-buster	git-pip	FAIL	ERROR: git+https://github.com/SageHack/cloud-buster@b55e4a166d3e53ff14	b55e4a166d3e53ff1497451b60e3b8199e755235
+cloudfail	git-pip	FAIL	ERROR: git+https://github.com/m0rtem/CloudFail@c84219f8e204df0bcbb4b43	c84219f8e204df0bcbb4b43b775a88128841fcb8
+cloudmare	git-pip	FAIL	ERROR: git+https://github.com/MrH0wl/Cloudmare@9c5a39f4e528bd99517037c	9c5a39f4e528bd99517037c09930068764d654b3
+cloudunflare	git-pip	FAIL	ERROR: git+https://github.com/greycatz/CloudUnflare@b91a8a72a9a18c2dc9	b91a8a72a9a18c2dc9817b02fc0c312c43560b75
+cminer	git-pip	FAIL	ERROR: git+https://github.com/EgeBalci/Cminer@d766f7e249610bbf62fdbd2c	d766f7e249610bbf62fdbd2ccc30d11835e98b1f
+cms-explorer	git-pip	FAIL	ERROR: git+https://github.com/FlorianHeigl/cms-explorer@23b58cd8d0e7e6	23b58cd8d0e7e6a2bf3d48854ce9fade3604070c
+cmsscan	git-pip	FAIL	ERROR: git+https://github.com/ajinabraham/CMSScan@f060b4b5c5f46deaeee8	f060b4b5c5f46deaeee89579e347b481177e6765
+codeql	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/codeql' when git clone 	
+comission	git-pip	FAIL	ERROR: git+https://github.com/Intrinsec/comission@67b890efea94c4dde543	67b890efea94c4dde543750366d46c33150f01d5
+commentor	git-pip	FAIL	ERROR: git+https://github.com/D3vil0p3r/comMENTOR@45826746222abb366dad	45826746222abb366dada189d8e5504ffb5f5a9b
+compp	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/sec-it/ComPP@06615f13a7	06615f13a7cbfa946beb0498a0d9edb6ab8837fa
+conpass	git-pip	PASS	cmd=conpass	21895b789fee26c5551a66aa0d0820f7ce2403ef
+corscanner	git-pip	PASS	cmd=(lib/7scripts)	593043f836a158246fc6a13a89a5a1401cbff0b5
+corstest	git-pip	FAIL	ERROR: git+https://github.com/RUB-NDS/CORStest@beffd0b3162c9c5020f2395	beffd0b3162c9c5020f23952bd6373df43c4f469
+corsy	git-pip	FAIL	ERROR: git+https://github.com/s0md3v/Corsy@2985ae24da524ba6905d36bfbad	2985ae24da524ba6905d36bfbadca7fe71a9f199
+cottontail	git-pip	PASS	cmd=cottontail	b7f5222959cf6229ef33d7369e5e8881e6181727
+country-ip-blocks	git-pip	FAIL	ERROR: git+https://github.com/herrbischoff/country-ip-blocks@a9d7c57cd	a9d7c57cd76d4aef5b8cc2be965abbe6fef249df
+cpp2il	git-pip	FAIL	ERROR: git+https://github.com/SamboyCoding/Cpp2IL@5dceb929917288f7a956	5dceb929917288f7a956618968da4a9a95e9978f
+cr3dov3r	git-pip	FAIL	ERROR: git+https://github.com/D4Vinci/Cr3dOv3r@49bbdbef44d6e339615cb38	49bbdbef44d6e339615cb38d45fe3b0b0e747503
+crabstick	git-pip	FAIL	ERROR: git+https://github.com/Hack-Hut/CrabStick@bb7827fcef915adb1e45c	bb7827fcef915adb1e45ce823a4fc3a071888799
+cracken	git-pip	FAIL	ERROR: git+https://github.com/shmuelamar/cracken@7a325ff799b5d542b756e	7a325ff799b5d542b756e2a72496c8dd28dc9260
+crackhor	git-pip	FAIL	ERROR: git+https://github.com/CoalfireLabs/crackHOR@5cfc8f850903011f68	5cfc8f850903011f68d6fd4e6bcbc7f58a16da3f
+crackmapexec-pingcastle	git-pip	FAIL	ERROR: git+https://github.com/TRIKKSS/CrackMapExec-PingCastle@16340d2a	16340d2ae4ec300186b6c763fd1269db9960f7e4
+crackpkcs12	git-pip	FAIL	ERROR: git+https://github.com/crackpkcs12/crackpkcs12@c7dedb1ce85f5301	c7dedb1ce85f530198e2dd6cb2254fc64dad19b4
+crackql	git-pip	PASS	cmd=crackql	ac26a44c2dd201f65da0d1c3f95eaf776ed1b2dd
+create_ap	git-pip	FAIL	ERROR: git+https://github.com/oblique/create_ap@462c09fc88d9d6a6037e8f	462c09fc88d9d6a6037e8f5b64f14492508bba90
+credmaster	git-pip	FAIL	ERROR: git+https://github.com/knavesec/CredMaster@0a79f34dd224f36b4b0c	0a79f34dd224f36b4b0c36236249f10759896b0d
+credsniper	git-pip	FAIL	ERROR: git+https://github.com/ustayready/CredSniper@f52461bff24dad2b0c	f52461bff24dad2b0c81ce0bc02baa7124d0d54b
+crosslinked	git-pip	FAIL	ERROR: Failed to build 'lxml' when getting requirements to build wheel	2ae8d7bd5b1e9378f45cbf6ed38a3e79ded3acaf
+crozono	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/crozono/crozono-free' w	
+crypthook	git-pip	FAIL	ERROR: git+https://github.com/chokepoint/CryptHook@690dcae5e86c2363a4f	690dcae5e86c2363a4f0c2a574ab4da2738865a5
+csdr	git-pip	FAIL	ERROR: git+https://github.com/jketterl/csdr@1f15b8c5177cb348602da19e82	1f15b8c5177cb348602da19e82bf0d62426ab8eb
+ct-exposer	git-pip	FAIL	ERROR: git+https://github.com/chris408/ct-exposer@71252ac0cadb8cc95226	71252ac0cadb8cc9522628c20ff816645e4f30b4
+ctypes-sh	git-pip	FAIL	ERROR: git+https://github.com/taviso/ctypes.sh@ca66ae5299e12407a6cae98	ca66ae5299e12407a6cae98be4a01b45b648e24d
+daredevil	git-pip	FAIL	ERROR: git+https://github.com/SideChannelMarvels/Daredevil@81cb57f7bee	81cb57f7bee16ea37becd7f68bbbefc433786390
+darkarmour	git-pip	FAIL	ERROR: git+https://github.com/bats3c/darkarmour@f10228a973469847f88c24	f10228a973469847f88c2479725b19514643b602
+darkdump	git-pip	FAIL	ERROR: git+https://github.com/josh0xA/darkdump@59912f64af8173993d82771	59912f64af8173993d827710a9e2b8b4de174365
+darkspiritz	git-pip	FAIL	ERROR: git+https://github.com/M4cs/DarkSpiritz@4d23e94e767d7d50589eaf6	4d23e94e767d7d50589eaf63b5566d12b883d37e
+datajackproxy	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/DatajackProxy@f75f3a3fcddd908f3	f75f3a3fcddd908f33ec23acc4f2803879f10703
+dbusmap	git-pip	FAIL	ERROR: git+https://github.com/taviso/dbusmap@6bb2831d0ce0443e2ccc33f94	6bb2831d0ce0443e2ccc33f9493716d731c11937
+de4dot	git-pip	FAIL	ERROR: git+https://github.com/de4dot/de4dot@b7d5728fc0c82fb0ad758e3a4c	b7d5728fc0c82fb0ad758e3a4c0fbb70368a4853
+de4dotex	git-pip	FAIL	ERROR: git+https://github.com/GDATAAdvancedAnalytics/de4dotEx@ee602ca7	ee602ca73474cdd8c7d23f487bc0c588a2b2bbeb
+deathstar	git-pip	PASS	cmd=deathstar	d7bcbfd140d0894ee2137e25021ac4faf5f2a097
+decodify	git-pip	FAIL	ERROR: git+https://github.com/UltimateHackers/Decodify@4f82883718b7f34	4f82883718b7f34ccbf0940020c7f445277c8035
+deen	git-pip	PASS	cmd=deen	fd9aebeb94d3298dc7077088d546f6bbea577527
+deepce	git-pip	FAIL	ERROR: git+https://github.com/stealthcopter/deepce@420b1d1ddb636f6bd27	420b1d1ddb636f6bd277a105f580cd09b03517cc
+deepzero	git-pip	PASS	cmd=deepzero	d31be0a793bcdb6eb1152b9f2dbb65741d26d046
+demiguise	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/demiguise@58d5681e738d7ac85e664	58d5681e738d7ac85e664958952dfac768abe63f
+dependency-check	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/jeremylong/DependencyCh	
+depix	git-pip	FAIL	ERROR: git+https://github.com/beurtschipper/Depix@850b26862a0d606c9962	850b26862a0d606c9962c7639330bf7fd57cf694
+deskhpsdr	git-pip	FAIL	ERROR: git+https://github.com/dl1bz/deskhpsdr@fb7973c8095d7ae6c4c3a8df	fb7973c8095d7ae6c4c3a8df31b8edd3b092fef0
+detect-secrets	git-pip	PASS	cmd=detect-secrets	5e141933554a0b74e7341841f318be21e895339c
+detectem	git-pip	PASS	cmd=(lib/7scripts)	bc5f073575643c4c95a778ef576a5f0cbb1d3852
+devaudit	git-pip	FAIL	ERROR: git+https://github.com/sonatype-nexus-community/DevAudit@ca0a68	ca0a68efacb0e29f817aff5950b0a85bcc5326aa
+dexpatcher	git-pip	FAIL	ERROR: git+https://github.com/DexPatcher/dexpatcher-tool@e301fb823a857	e301fb823a857e684c1dd4503a92fee30f966785
+dfir-ntfs	git-pip	PASS	cmd=(lib/5scripts)	ec3ae0884048ade106c91a68dab7c9fb3af393bf
+dftimewolf	git-pip	PASS	cmd=dftimewolf	cc97bb94564e1fa1b08d2502a582c04bb41866a3
+dharma	git-pip	PASS	cmd=dharma	6b1e5119646064a80122ca18944a98238d5eadb1
+dhcpf	git-pip	FAIL	ERROR: git+https://github.com/elceef/dhcpf@a770b209d65909659c50f8cdacd	a770b209d65909659c50f8cdacdf5ec0fa66ca93
+didier-stevens-suite	git-pip	FAIL	ERROR: git+https://github.com/DidierStevens/DidierStevensSuite@6ed6567	6ed6567ae89e11ebea82d3673b6461b1378d986a
+dirble	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/dirble@e2dea9f16dee2ba208b455f6	e2dea9f16dee2ba208b455f6fa61ca109bf9de2b
+dirhunt	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/hahwul/dirhunt' when gi	
+dirscraper	git-pip	FAIL	ERROR: git+https://github.com/Cillian-Collins/dirscraper@e752450d996a2	e752450d996a22ccbb8a94ee576a7be51e59f95b
+dns-spoof	git-pip	FAIL	ERROR: git+https://github.com/maurotfilho/dns-spoof@81ba29fde54c35f015	81ba29fde54c35f015e0f3dc7b0de93b72107cea
+dnscan	git-pip	FAIL	ERROR: git+https://github.com/rbsec/dnscan@281721e84f18512a574da0a4917	281721e84f18512a574da0a4917a2eff1ec9549d
+dnscobra	git-pip	FAIL	ERROR: git+https://github.com/dmitescu/dnscobra@6bf553deb1e56c4fe76efd	6bf553deb1e56c4fe76efda4a96d360e49de5723
+dnspy	git-pip	FAIL	ERROR: git+https://github.com/0xd4d/dnSpy@2b6dcfaf602fb8ca6462b8b6237f	2b6dcfaf602fb8ca6462b8b6237fdfc0c74ad994
+dnsvalidator	git-pip	PASS	cmd=dnsvalidator	46f0f3209c40d542816695cdee2c1f8eaca57d6e
+dnswatch	git-pip	PASS	cmd=dnswatch	7ee12c9690b9d8992c618c479d67432e22232922
+docem	git-pip	FAIL	ERROR: git+https://github.com/whitel1st/docem@59db436045fcee10f5e733ef	59db436045fcee10f5e733ef543fdbfde612964a
+domain-stats	git-pip	PASS	cmd=domain-stats	759c52c84c8bdc98ad49a70e8828d8a91a9a9a3d
+domainhunter	git-pip	FAIL	ERROR: git+https://github.com/threatexpress/domainhunter@38cb7ef4ddcc5	38cb7ef4ddcc5c45078553f68b2076c84337f3ca
+domato	git-pip	FAIL	ERROR: git+https://github.com/googleprojectzero/domato@fadff396cc45d52	fadff396cc45d521cc594d3e2396e27e887b1963
+domi-owned	git-pip	FAIL	ERROR: git+https://github.com/coldfusion39/domi-owned@583d0a5ade9305c4	583d0a5ade9305c40329916e0ecf1540a089c9be
+donpapi	git-pip	PASS	cmd=donpapi	4f01e2b893d3dfbc327b68797943cc2f00c5dd94
+dorkbot	git-pip	PASS	cmd=dorkbot	2b61966ac836927ba2ae22bf98a52220e88aa3a7
+dorkme	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/blueudp/DorkMe' when gi	
+doxxx	git-pip	PASS	cmd=doxxx	5707979ed3836d1e0df69f75f5a12fd4750ff7ea
+dracnmap	git-pip	FAIL	ERROR: git+https://github.com/screetsec/Dracnmap@09d39452c73534e1079e6	09d39452c73534e1079e6db540e60193edba389b
+dragon-backdoor	git-pip	FAIL	ERROR: git+https://github.com/Shellntel/backdoors@c7416b7d15f627f9ed15	c7416b7d15f627f9ed1521c2e22d436cff340e10
+dragonrepo	git-pip	PASS	cmd=dragonrepo	8d9448407b215afd8a464c6c8c4c16d53444452d
+drinkme	git-pip	FAIL	ERROR: git+https://github.com/emptymonkey/drinkme@acf1a1452369ec63347a	acf1a1452369ec63347a19fe62cf6f5412628da5
+dripcap	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/dripcap/dripcap' when g	
+droopescan	git-pip	PASS	cmd=droopescan	7d61a537e2c2f9b794c0ce7f94f6a5c4f059bbd4
+drupwn	git-pip	PASS	cmd=drupwn	818673219d50853fea4a0e23d5ab48cde99a880e
+dsd	git-pip	FAIL	ERROR: git+https://github.com/szechyjs/dsd@59423fa46be8b41ef0bd2f3d2b4	59423fa46be8b41ef0bd2f3d2b45590600be29f0
+dsfs	git-pip	FAIL	ERROR: git+https://github.com/stamparm/DSFS@8e9f8e9deb80ea759fd6602edb	8e9f8e9deb80ea759fd6602edb1e5c9384117b1c
+dsjs	git-pip	FAIL	ERROR: git+https://github.com/stamparm/DSJS@df6b75ed1ef099f5c9062f6acb	df6b75ed1ef099f5c9062f6acb034e8c4fec569d
+dsss	git-pip	FAIL	ERROR: git+https://github.com/stamparm/DSSS@26b9cf90230ef13d1eff26922a	26b9cf90230ef13d1eff26922a3dc8001f7ea3a8
+dsstore-crawler	git-pip	FAIL	ERROR: git+https://github.com/anantshri/DS_Store_crawler_parser@efa51f	efa51f5dfa950b80b9074540f4063f5698085b1c
+dsxs	git-pip	FAIL	ERROR: git+https://github.com/stamparm/DSXS@9d7785fe04e3395ca0ef72ea6c	9d7785fe04e3395ca0ef72ea6c37946a17b4fb87
+ducktoolkit	git-pip	PASS	cmd=(lib/5scripts)	42da733b9640a17cb2435c595da1efd091a3c726
+dumb0	git-pip	FAIL	ERROR: git+https://github.com/0verl0ad/Dumb0@7f2ca017a2f97116d243cee94	7f2ca017a2f97116d243cee94643fbd9368dda90
+dump1090	git-pip	FAIL	ERROR: git+https://github.com/MalcolmRobb/dump1090@bff92c4ad772a0a8d43	bff92c4ad772a0a8d433f788d39dae97e00e4dbe
+dumpsmbshare	git-pip	FAIL	ERROR: git+https://github.com/p0dalirius/DumpSMBShare@1e5ceb1690d01b9e	1e5ceb1690d01b9e15e95b6c15c3af7b61b76d3d
+duplicut	git-pip	FAIL	ERROR: git+https://github.com/nil0x42/duplicut@d04c56cdcc4d616dfb84e46	d04c56cdcc4d616dfb84e4604b712c59bdb92e8c
+dvcs-ripper	git-pip	FAIL	ERROR: git+https://github.com/kost/dvcs-ripper@2c1bbc669549e64c096107f	2c1bbc669549e64c096107f0586d748e43156a1e
+dwarf	git-pip	PASS	cmd=dwarf	fd859aeeb9fd14d97db1d95a194eb632ae109a46
+dynamorio	git-pip	FAIL	ERROR: git+https://github.com/DynamoRIO/dynamorio@c2e3c44f31b6c3e82f79	c2e3c44f31b6c3e82f79921bece43d46e3663a0e
+easy-creds	git-pip	FAIL	ERROR: git+https://github.com/brav0hax/easy-creds@bf9f00c08b1e26d8ff44	bf9f00c08b1e26d8ff44ef27c7bcf59d3122ebcc
+easyda	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/easyda@0867f9be3198386ae981c74a	0867f9be3198386ae981c74a56859ce510943edc
+ecfs	git-pip	FAIL	ERROR: git+https://github.com/elfmaster/ecfs@175806336b9c1b815e03e0b8c	175806336b9c1b815e03e0b8c06f949aa333da51
+elevate	git-pip	FAIL	ERROR: git+https://github.com/Healdb/Elevate@1272d51a47d486b222183189c	1272d51a47d486b222183189c444b5c8a98f4913
+elfparser	git-pip	FAIL	ERROR: git+https://github.com/jacob-baines/elfparser@39d21ca812d5f5663	39d21ca812d5f5663b2d7de0b2f7c0a7b6cb4f20
+enteletaor	git-pip	PASS	cmd=(lib/6scripts)	5b0174e32c67291e9ec987c4a166178b44dedfa4
+entropy	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/entynetproject/entropy'	
+enumerate-iam	git-pip	FAIL	ERROR: git+https://github.com/andresriancho/enumerate-iam@4529114002d1	4529114002d1571035c31980162e401112f356da
+eresi	git-pip	FAIL	ERROR: git+https://github.com/thorkill/eresi@4769c1750918742d3e18bf879	4769c1750918742d3e18bf879acb7bbf85978d1e
+erl-matter	git-pip	FAIL	ERROR: git+https://github.com/gteissier/erl-matter@ab793cd4252f0c4cfe4	ab793cd4252f0c4cfe4e7543620b0c56d5f3b7be
+espionage	git-pip	FAIL	ERROR: git+https://github.com/josh0xA/Espionage@2d57edddcd6f5ed2ad8337	2d57edddcd6f5ed2ad83375646fbf62fbe355e5c
+eternal-scanner	git-pip	FAIL	ERROR: git+https://github.com/peterpt/eternal_scanner@3979b0fe90a73d3b	3979b0fe90a73d3b0d03110b244fcf07a334844f
+evillimiter	git-pip	PASS	cmd=evillimiter	46d2033b022f4a51fb2f419393a5344ad3edea4a
+evilpdf	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/thelinuxchoice/evilpdf'	
+exabgp	git-pip	PASS	cmd=exabgp	0c8883e95c34128396e9781e57022ad9c18889fb
+exe2image	git-pip	FAIL	ERROR: git+https://github.com/OsandaMalith/Exe2Image@b075ed62a5b6eca5c	b075ed62a5b6eca5ced4eeb8be2cf8d2678be507
+exploitpack	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/juansacco/exploitpack' 	
+extended-ssrf-search	git-pip	FAIL	ERROR: git+https://github.com/Damian89/extended-ssrf-search@680f815c47	680f815c47350eeb5f735ce37b297c4e77bd91e0
+extractbitlockerkeys	git-pip	FAIL	ERROR: git+https://github.com/p0dalirius/extractbitlockerkeys@54730e45	54730e4564b76c2c0836b7fbedaf085c46eda985
+extractusnjrnl	git-pip	FAIL	ERROR: git+https://github.com/jschicht/ExtractUsnJrnl@362d429023f92656	362d429023f92656f84c6cffd6188a684a59e939
+eyeballer	git-pip	FAIL	ERROR: git+https://github.com/BishopFox/eyeballer@52992277a13c1cc4b8d9	52992277a13c1cc4b8d9e37c050f0c6c8ed7d94f
+facebash	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/thelinuxchoice/facebash	
+facebookosint	git-pip	FAIL	ERROR: git+https://github.com/tomoneill19/facebookOSINT@3fb03f5e59d5ce	3fb03f5e59d5cef8acbe552d83a7f5c6841f38d1
+facebrok	git-pip	FAIL	ERROR: git+https://github.com/PowerScript/facebrok@0f6fe8db6908d0ebd7b	0f6fe8db6908d0ebd7b85056977e020754cf64e0
+factordb-pycli	git-pip	PASS	cmd=(lib/4scripts)	f2f1d797490d4a7197c41926568d3065f5e58864
+fakenetbios	git-pip	FAIL	ERROR: git+https://github.com/mubix/FakeNetBIOS@b83701e637ebba5f2e259a	b83701e637ebba5f2e259a54b84fd6c8ea43d5a0
+fav-up	git-pip	FAIL	ERROR: git+https://github.com/pielco11/fav-up@5ce68a8fdc6a53827835616c	5ce68a8fdc6a53827835616c9305c212e1ba4c78
+favfreak	git-pip	FAIL	ERROR: git+https://github.com/devanshbatham/FavFreak@8acea5ef7e2dba9a9	8acea5ef7e2dba9a92e6fcec15404022a70315e5
+fdsploit	git-pip	FAIL	ERROR: git+https://github.com/chrispetrou/FDsploit@4522f536319b9d6ef80	4522f536319b9d6ef802b3b5f0acd91ce129b564
+fernflower	git-pip	FAIL	ERROR: git+https://github.com/fesh0r/fernflower@5df81564b73f31e4032be0	5df81564b73f31e4032be0fb6d9c1c66215a75a4
+fernmelder	git-pip	FAIL	ERROR: git+https://github.com/stealth/fernmelder@030212e1718bbc4196268	030212e1718bbc419626809026f3eaed832af919
+ffdec	git-pip	FAIL	ERROR: git+https://github.com/jindrapetrik/jpexs-decompiler@aaae75d311	aaae75d311fb449a3b0e2dfce6c14b8cf8661075
+ffm	git-pip	FAIL	ERROR: git+https://github.com/JusticeRage/FFM@c7dadab13a13c4a9ba38c93e	c7dadab13a13c4a9ba38c93eb7598bbc522bbaea
+ffuf-scripts	git-pip	FAIL	ERROR: git+https://github.com/ffuf/ffuf-scripts@2192bf7545c11eac1ac5a6	2192bf7545c11eac1ac5a62d97e9fe16f23f6eb6
+fi6s	git-pip	FAIL	ERROR: git+https://github.com/sfan5/fi6s@765fcf34d724b443fe3373102ca8b	765fcf34d724b443fe3373102ca8b7ea5f40a026
+filebuster	git-pip	FAIL	ERROR: git+https://github.com/henshin/filebuster@f2b04c7058fa9fb117a52	f2b04c7058fa9fb117a52b2dbe70ca5f23df4bc9
+findsploit	git-pip	FAIL	ERROR: git+https://github.com/1N3/findsploit@3e61d8d338446b36eaf06de2b	3e61d8d338446b36eaf06de2b61859960d840181
+finduncommonshares	git-pip	FAIL	ERROR: git+https://github.com/p0dalirius/pyFindUncommonShares@aef0f0de	aef0f0dedc6b6191ce3a156258fe12dea8eba981
+firebaseenum	git-pip	FAIL	ERROR: git+https://github.com/Sambal0x/firebaseEnum@1cbd19cef549e076e7	1cbd19cef549e076e7ed694e7553d57797c9427f
+firecat	git-pip	FAIL	ERROR: git+https://github.com/BishopFox/firecat@b5205c86c118aa01a912b2	b5205c86c118aa01a912b2dceed533d76a0c2411
+firefox-decrypt	git-pip	PASS	cmd=firefox-decrypt	17403633c1413e0937134ca2233a54fbe6ea6865
+firefox-security-toolkit	git-pip	FAIL	ERROR: git+https://github.com/mazen160/Firefox-Security-Toolkit@d356ab	d356ab813a91b9071b533048e5b4d1e7fa0b60e0
+fireprox	git-pip	FAIL	ERROR: git+https://github.com/ustayready/fireprox@a6e1300ce40fbfba93d8	a6e1300ce40fbfba93d8e03f18803b6e07c39dbb
+firmwalker	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/craigz28/firmwalker' wh	
+firstexecution	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/firstexecution@a275793be8adf708	a275793be8adf708e4bc0c4fa95b7d3203cc1fa4
+flare-floss	git-pip	PASS	cmd=(lib/13scripts)	27384f211ce9dce32fe6bd86a90ba66c30131634
+flashscanner	git-pip	FAIL	ERROR: git+https://github.com/riusksk/FlashScanner@6815b0215e49a07b2a0	6815b0215e49a07b2a04459dc47223a57ba36bc2
+flashsploit	git-pip	FAIL	ERROR: git+https://github.com/thewhiteh4t/flashsploit@c465a6dac5af564d	c465a6dac5af564d4f0754e0bd8eea88bce03ca4
+flask-unsign	git-pip	PASS	cmd=flask-unsign	6e6e91d63fd2327fcfa139ffef6194e5643c52ff
+flyr	git-pip	FAIL	ERROR: git+https://github.com/zznop/flyr@4926ecc654b8dd10b60f2ddf6ca5e	4926ecc654b8dd10b60f2ddf6ca5e8a24af1c29d
+forager	git-pip	FAIL	ERROR: git+https://github.com/byt3smith/Forager@7439b0aa2c013d4e41f697	7439b0aa2c013d4e41f6972419b4ec46c87861f2
+foresight	git-pip	PASS	cmd=(lib/3scripts)	6f4898470a24d04391bb8a15c78a306ce5cb4fa1
+formatstringexploiter	git-pip	PASS	cmd=(lib/61scripts)	281029354789280e6d703e05c64e56645cb06375
+fraud-bridge	git-pip	FAIL	ERROR: git+https://github.com/stealth/fraud-bridge@88a5baa938578f1d662	88a5baa938578f1d662def0bc337bc3f9d5902c4
+freewifi	git-pip	FAIL	ERROR: git+https://github.com/kylemcdonald/FreeWifi@1cb752bcebde63efa1	1cb752bcebde63efa1399e7b34d2c077df1431a6
+fssb	git-pip	FAIL	ERROR: git+https://github.com/adtac/fssb@51d2ac27e9511e78a5d13c69e92d7	51d2ac27e9511e78a5d13c69e92d7a09d16beff6
+ftpscout	git-pip	PASS	cmd=ftpscout	cf1dff1c51395663f9cf721a7811dbe6807da10f
+fuddly	git-pip	FAIL	╰─> pycups	d0b33f1f561ba7b13650c699693173b2bf53ab19
+fuxploider	git-pip	FAIL	ERROR: git+https://github.com/almandin/fuxploider@75a81fffc784205b23a9	75a81fffc784205b23a9237be7ef295ddbcc6ab2
+fuzzbunch	git-pip	FAIL	ERROR: git+https://github.com/mdiazcl/fuzzbunch-debian@a27780cabbaa682	a27780cabbaa682c8431988278ccd0222ed19313
+fuzzowski	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/fuzzowski@e39f665b52d8adf391d3f	e39f665b52d8adf391d3f9ca81be1778d82e5213
+gadgetinspector	git-pip	FAIL	ERROR: git+https://github.com/JackOfMostTrades/gadgetinspector@ac7832d	ac7832d4220b50e9e1d9855b5cc21936466b33e6
+gadgettojscript	git-pip	FAIL	ERROR: git+https://github.com/med0x2e/GadgetToJScript@98f50984015c29ee	98f50984015c29eecb11c6c4ddc3c2cc3a6669da
+garak	git-pip	FAIL	timeout	
+gasmask	git-pip	FAIL	ERROR: git+https://github.com/twelvesec/gasmask@252737157d98f84b77d876	252737157d98f84b77d876045509006373ba00d1
+gcpbucketbrute	git-pip	FAIL	ERROR: git+https://github.com/RhinoSecurityLabs/GCPBucketBrute@6866bd2	6866bd2754b0c8b883e1a24021ee9af1199aa42e
+gcrypt	git-pip	FAIL	ERROR: git+https://gitlab.com/GasparVardanyan/gcrypt@d3f9f065cb032d8eb	d3f9f065cb032d8eb0bc2dfccfb5bd26b418b1ab
+gdbgui	git-pip	PASS	cmd=gdbgui	773b9161729e75a6de57fb47bd084576e31de59a
+gdir.pl	git-pip	FAIL	ERROR: git+https://gitlab.com/GasparVardanyan/gdir.pl@d2cc05db6ade7b33	d2cc05db6ade7b3316d3e09293f4939266bf6f5b
+genisys	git-pip	FAIL	ERROR: git+https://github.com/ahayder/Genisys@d53bb0c4695300f83a4c0177	d53bb0c4695300f83a4c01775868c2bb992efec4
+gh-dork	git-pip	FAIL	ERROR: git+https://github.com/molly/gh-dork@799f86fae7e32574647ddca7ae	799f86fae7e32574647ddca7ae0da195c761ac31
+ghauri	git-pip	PASS	cmd=ghauri	18e367781caca5f9783a242f34aa90164edc902a
+ghidriff	git-pip	PASS	cmd=ghidriff	e7606178e691c3faffe8229d9a62792b8b7d5802
+ghost	git-pip	PASS	cmd=ghost	bf38c7e62e510caa1229e797ca3276e426235b03
+ghost-phisher	git-pip	FAIL	ERROR: git+https://github.com/Obsidian-Covenant/ghost-phisher@7ce5a7fb	7ce5a7fba779c8b47e4c6fbf9c560d0a3400b418
+ghostpack	git-pip	FAIL	ERROR: git+https://github.com/r3motecontrol/Ghostpack-CompiledBinaries	20a5f0a81456358b2bdc9846774949a7fb25acd8
+ghunt	git-pip	PASS	cmd=ghunt	5ee893929c51c7a8a665b199bbae04ce85a662b4
+gibberish-detector	git-pip	PASS	cmd=gibberish-detector	ecac96918e72fbf702cfee3274dbf280009171ad
+giskard	git-pip	PASS	cmd=(lib/13scripts)	175b15fb75f88da8e06629f1bbfb55c130447918
+git-dumper	git-pip	PASS	cmd=git-dumper	2bdae3c73d5ce3aa7b9e527a2b9f3fac99cb0b3c
+git-wild-hunt	git-pip	FAIL	ERROR: git+https://github.com/d1vious/git-wild-hunt@6495672cb5b6ff3867	6495672cb5b6ff386710e36593b28412fd59d4b3
+gitdorker	git-pip	FAIL	ERROR: git+https://github.com/obheda12/GitDorker@819937584c5687fe50e57	819937584c5687fe50e5764feb4c10f6cad305fa
+gitdump	git-pip	FAIL	ERROR: git+https://github.com/Ebryx/GitDump@a8b618857d0d661ea315f51f01	a8b618857d0d661ea315f51f011f8ddb427097cd
+gitem	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/mschwager/gitem@d40a1c9	d40a1c9ba27270f043440372ccfe0cd18c83706c
+gitgraber	git-pip	FAIL	ERROR: git+https://github.com/hisxo/gitGraber@aab48399917a122111995d9e	aab48399917a122111995d9ecdd619c1332355d4
+github-dorks	git-pip	PASS	cmd=github-dorks	16dc1732d961d460a7a60387f32b05840973856d
+githubcloner	git-pip	FAIL	ERROR: git+https://github.com/mazen160/GithubCloner@20203e7d7f42603449	20203e7d7f42603449863f96615b8e4090ec8c0d
+gitmails	git-pip	FAIL	ERROR: git+https://github.com/giovanifss/gitmails@8aa8411a745268cfe7fc	8aa8411a745268cfe7fcdc4515a51b550d378ecf
+gitminer	git-pip	FAIL	ERROR: git+https://github.com/UnkL4b/Gitminer3@071385f52cbca4588501bf9	071385f52cbca4588501bf92ba666ba3651f5f58
+gitrecon	git-pip	FAIL	ERROR: git+https://github.com/GONZOsint/gitrecon@6467e7868477b7d3950c2	6467e7868477b7d3950c2f5f0909b3b41fc79da8
+glpwnme	git-pip	PASS	cmd=glpwnme	9a37e56eb8bebb57692734afe5ff49c110d5d2c0
+gmsadumper	git-pip	FAIL	ERROR: git+https://github.com/micahvandeusen/gMSADumper@e03187ca5c2b38	e03187ca5c2b38b8742a20b919ebe38633c0b084
+goddi	git-pip	FAIL	ERROR: git+https://github.com/NetSPI/goddi@5fd5409a0e0a142d04450188352	5fd5409a0e0a142d044501883527c5bf001995e2
+goofuzz	git-pip	FAIL	ERROR: git+https://github.com/m3n0sd0n4ld/GooFuzz@c32df394328a0b13a5a2	c32df394328a0b13a5a27d0d4006a9d7a1152212
+google-explorer	git-pip	FAIL	ERROR: git+https://github.com/anarcoder/google_explorer@0b21b57ef6fb7b	0b21b57ef6fb7b9182fb13d00508164d007b2d19
+goohak	git-pip	FAIL	ERROR: git+https://github.com/1N3/Goohak@815a31e487c5f76d1e9b28c0f982d	815a31e487c5f76d1e9b28c0f982d4807459db7f
+goop	git-pip	PASS	cmd=(lib/3scripts)	39b34ebe5130377cabd2750b63328d80c8c1f113
+gostringsr2	git-pip	PASS	cmd=gostringsr2	2490e95cc885726ced727031558d6de6cc72e1c8
+gpocrack	git-pip	FAIL	ERROR: git+https://github.com/MartinIngesen/gpocrack@cf63c86cf8143d90a	cf63c86cf8143d90a5f3ce57253144de6ae7c7fe
+gpowned	git-pip	FAIL	ERROR: git+https://github.com/X-C3LL/gpowned@5de0c77ea46fd9feff7bc8fab	5de0c77ea46fd9feff7bc8fabbceb246ec66f9d1
+gr-dect2	git-pip	FAIL	ERROR: git+https://github.com/pavelyazev/gr-dect2@0d973fe433eebfe3eee6	0d973fe433eebfe3eee6e7f2eeb1322f8976ab42
+gr-gsm	git-pip	FAIL	ERROR: git+https://github.com/ptrkrysik/gr-gsm@7f37c7a067d041ce3e26c13	7f37c7a067d041ce3e26c1387cad095ab4087793
+grammarinator	git-pip	PASS	cmd=(lib/10scripts)	a6a75d576d97fb1462b84e4469f3fbeb439184a7
+graphinder	git-pip	PASS	cmd=graphinder	467fac059ff68f410a9193364fdf47c834f2975d
+graphql-cop	git-pip	FAIL	ERROR: git+https://github.com/dolevf/graphql-cop@2b7e086efae672f28b419	2b7e086efae672f28b419c7fcdfe6b48d846c9dc
+graphql-path-enum	git-pip	FAIL	ERROR: git+https://gitlab.com/dee-see/graphql-path-enum@5450280f75b9e3	5450280f75b9e3b0f68b46b0ac350a793458e86c
+graphqlmap	git-pip	PASS	cmd=graphqlmap	59305d7570c8fbbb04a324e869ec9a196c150936
+graphw00f	git-pip	FAIL	ERROR: git+https://github.com/dolevf/graphw00f@4901f824140a2da16887641	4901f824140a2da168876412593c213afbdd75fb
+grpc-pentest-suite	git-pip	FAIL	ERROR: git+https://github.com/nxenon/grpc-pentest-suite@928b9c3c2405e8	928b9c3c2405e86c24cc0e410f62febf43f0b49a
+grr	git-pip	FAIL	ERROR: git+https://github.com/trailofbits/grr@76f6ee96cedbd6b7c4f0c0b9	76f6ee96cedbd6b7c4f0c0b9481a5e1601e6a710
+gsmevil2	git-pip	FAIL	ERROR: git+https://github.com/ninjhacks/gsmevil2@ce64fa55e26617e1613a5	ce64fa55e26617e1613a5a0b25acadd736413d3f
+gtfo	git-pip	FAIL	ERROR: git+https://github.com/mzfr/gtfo@873d86286b0adddbea9eff262e266b	873d86286b0adddbea9eff262e266b28b2e3e9bb
+gtfoblookup	git-pip	PASS	cmd=gtfoblookup	cc50e6e71abfa9ba7b367c0aff24bdcc3c5fd9c8
+h2buster	git-pip	FAIL	ERROR: git+https://github.com/00xc/h2buster@6c4dd1c56e0170e7ad55f6816c	6c4dd1c56e0170e7ad55f6816c1c12340ffc6184
+h2csmuggler	git-pip	FAIL	ERROR: git+https://github.com/BishopFox/h2csmuggler@7ea573a9b13bfce6d0	7ea573a9b13bfce6d0f5d4a96a82e637a9dafe2e
+h2t	git-pip	FAIL	ERROR: git+https://github.com/gildasio/h2t@56e1447848f5382b8a5a7dfd00e	56e1447848f5382b8a5a7dfd00e84b1a0335a589
+habu	git-pip	PASS	cmd=(lib/77scripts)	9868861bd728a06bd1df58079311c9245d53ef1a
+haka	git-pip	FAIL	ERROR: git+https://github.com/haka-security/haka@37ae3090ba8fd3fe82de5	37ae3090ba8fd3fe82de5a765fab4d8656bdbcc2
+hakku	git-pip	FAIL	ERROR: git+https://github.com/4shadoww/hakkuframework@409a11fc3819d251	409a11fc3819d251f86faa3473439f8c19066a21
+harness	git-pip	FAIL	ERROR: git+https://github.com/Rich5/Harness@ed2a6aaa2c4350853f5bda2f6d	ed2a6aaa2c4350853f5bda2f6d514d7eb429f27e
+harpoon	git-pip	FAIL	ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/lat	1835cd7538e295dafb0a0fba889295bc6e97183b
+hasere	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/galkan/hasere' when git	
+hash-buster	git-pip	FAIL	ERROR: git+https://github.com/UltimateHackers/Hash-Buster@befb02a7cf69	befb02a7cf69aff1f1dcbed7c99f71eac19c20ea
+hash-extender	git-pip	FAIL	ERROR: git+https://github.com/iagox86/hash_extender@f00b1a02eca02b0907	f00b1a02eca02b0907e26726f7efe437bc396aa4
+hashcatch	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/staz0t/hashcatch/releas	
+hashpump	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/bwall/HashPump' when gi	
+hate-crack	git-pip	PASS	cmd=hate_crack	5689bd72e93b9712c31d238fa1308aca2abdb055
+heaptrace	git-pip	FAIL	ERROR: git+https://github.com/Arinerron/heaptrace@06f43fc06bd40d3db5d4	06f43fc06bd40d3db5d4dae5ab0928b7bb5583f7
+helix-osint	git-pip	PASS	cmd=helix-osint	157002d34b25142b40a5cc941bdc83a0cafa0fca
+hexhttp	git-pip	PASS	cmd=hexhttp	20df13b4ce17a88b2d34d39603246d7fbb1ef780
+hexodus	git-pip	PASS	cmd=hexodus	69a96f69f2dedc1c814fc8171bf7f8c1da3ff42c
+hiddeneye	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/DarkSecDevelopers/Hidde	
+hiddeneye-legacy	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/DarkSecDevelopers/Hidde	
+hikpwn	git-pip	FAIL	ERROR: git+https://github.com/4n4nk3/HikPwn@5a7d69c9ade732599731cf7e53	5a7d69c9ade732599731cf7e53e5364871a49313
+holehe	git-pip	PASS	cmd=holehe	14da70f588538936b20d238783c5e28a0772a2b3
+hollows-hunter	git-pip	FAIL	ERROR: git+https://github.com/hasherezade/hollows_hunter@5d933f2314ce3	5d933f2314ce3643ab801c49b9c13270e4764177
+homepwn	git-pip	FAIL	ERROR: git+https://github.com/ElevenPaths/HomePWN@080398174159f856f415	080398174159f856f4155dcb155c6754d1f85ad8
+honeycreds	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/Ben0xA/HoneyCreds' when	
+hookshot	git-pip	FAIL	ERROR: git+https://github.com/andrew-vii/hookshot@df30b8596c2637e3f8e5	df30b8596c2637e3f8e58da9f6c48c21015d302f
+hoover	git-pip	FAIL	ERROR: git+https://github.com/xme/hoover@9bda8609a00d62a613a90c060476f	9bda8609a00d62a613a90c060476ff72bf18af74
+howmanypeoplearearound	git-pip	PASS	cmd=howmanypeoplearearound	b05e06a78c8182d2a92a5a817ba5ad3cb373ee10
+htcap	git-pip	FAIL	ERROR: git+https://github.com/segment-srl/htcap@a59c592b40e32ee9a40224	a59c592b40e32ee9a4022418c81d65eb5b691f0c
+htpwdscan	git-pip	FAIL	ERROR: git+https://github.com/lijiejie/htpwdScan@e995d6f5f188bca9a3ab4	e995d6f5f188bca9a3ab45a83d416e2ca0fe0998
+htrosbif	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/lkarsten/htrosbif' when	
+httpscreenshot	git-pip	FAIL	ERROR: git+https://github.com/breenmachine/httpscreenshot@f081c69ad6cb	f081c69ad6cb9f066270bbb86f14db83a6745b18
+hubbit-sniffer	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/cthit/hubbIT-sniffer' w	
+hurl-encoder	git-pip	FAIL	ERROR: git+https://github.com/fnord0/hURL@afca9c54c72426c52d317cb921b6	afca9c54c72426c52d317cb921b6965320e2f5bb
+hyde	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/CoolerVoid/Hyde' when g	
+icloudbrutter	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/m4ll0k/iCloudBrutter' w	
+identywaf	git-pip	FAIL	ERROR: git+https://github.com/stamparm/identYwaf@3e535b758918d2f8ff171	3e535b758918d2f8ff1712f7c96ea9ed9ea918e8
+imagegrep	git-pip	FAIL	ERROR: git+https://github.com/coderofsalvation/imagegrep-bash@1f14af27	1f14af279c1ec8fda0cf04f77ec0ba838936d33f
+imagemounter	git-pip	PASS	cmd=(lib/3scripts)	383b30b17fe24df64ccef071ffb5443abf203368
+impacket-ba	git-pip	PASS	cmd=(lib/78scripts)	b2a46ae1482c36c696c71ca83e406fcfe0b6b071
+impulse	git-pip	FAIL	ERROR: git+https://github.com/LimerBoy/Impulse@592a91b16a40e912655199b	592a91b16a40e912655199be51f10ae4f76287aa
+indx2csv	git-pip	FAIL	ERROR: git+https://github.com/jschicht/Indx2Csv@129a411efd829418c2a3dc	129a411efd829418c2a3dc36502bfb6ed45feab0
+indxcarver	git-pip	FAIL	ERROR: git+https://github.com/jschicht/IndxCarver@dee36608185b68c7acb6	dee36608185b68c7acb6be8dd489bc76ee42e263
+infection-monkey	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/guardicore/monkey@bea2f	bea2f415c8966de235798bbf9d2dbcd06fd37ae4
+infoga	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/m4ll0k/infoga' when git	
+injectus	git-pip	FAIL	ERROR: git+https://github.com/BountyStrike/Injectus@3c01fa009c3ccfda07	3c01fa009c3ccfda07d1edfe375f3fb6e6963e03
+instagramosint	git-pip	FAIL	ERROR: git+https://github.com/sc1341/InstagramOSINT@30b5735180a0be2f3d	30b5735180a0be2f3d39cc520230258c68b0aa1b
+instashell	git-pip	FAIL	ERROR: git+https://github.com/maxrooted/instashell@8f867bd0763f7de948a	8f867bd0763f7de948ae34eeea025513174a7468
+intelmq	git-pip	PASS	cmd=(lib/149scripts)	4a84bf137cfafddb46e4723f66ee0523e3100c8d
+intelplot	git-pip	FAIL	ERROR: git+https://github.com/itsmehacker/IntelPlot@4dd9fc091be7f141d2	4dd9fc091be7f141d220fa6a1f5b4da572ba9b50
+intensio-obfuscator	git-pip	PASS	cmd=intensio_obfuscator	f66a22b50c19793edac673cfd7dc319405205c39
+interlace	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/codingo/Interlace/relea	
+interrogate	git-pip	FAIL	ERROR: git+https://github.com/carmaa/interrogate@eb5f0719cc97a8664ad98	eb5f0719cc97a8664ad98675a9b959dfaa140a09
+intersect	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/ohdae/Intersect-2.5' wh	
+invoke-cradlecrafter	git-pip	FAIL	ERROR: git+https://github.com/danielbohannon/Invoke-CradleCrafter@3ff8	3ff8bacd5fb6aa14a0b757808437c9e230932379
+invoke-dosfuscation	git-pip	FAIL	ERROR: git+https://github.com/danielbohannon/Invoke-DOSfuscation@6260f	6260f5b5848b967446371ee7800aaa0409ea23cc
+invoke-obfuscation	git-pip	FAIL	ERROR: git+https://github.com/danielbohannon/Invoke-Obfuscation@f20e7f	f20e7f843edd0a3a7716736e9eddfa423395dd26
+iotaudit	git-pip	PASS	cmd=iotaudit	1c8301f35fff079a8917f7577220ce685cd65fb4
+ip-tracer	git-pip	FAIL	ERROR: git+https://github.com/Rajkumrdusad/IP-Tracer@6b9c454657eb2faee	6b9c454657eb2faee7e01f351ada5b04e41e502d
+ipobfuscator	git-pip	FAIL	ERROR: git+https://github.com/OsandaMalith/IPObfuscator@f005262995b7fa	f005262995b7fadcf380083325942be1d1fd139e
+ipsourcebypass	git-pip	FAIL	ERROR: git+https://github.com/p0dalirius/ipsourcebypass@d89edb18919f67	d89edb18919f6747f758be69fb4393e4fdb83605
+issniff	git-pip	FAIL	ERROR: git+https://github.com/juphoff/issniff@98cb3d0324275c4609124c01	98cb3d0324275c4609124c01a82dafaa7848ef27
+ja3	git-pip	FAIL	ERROR: git+https://github.com/salesforce/ja3@502cc6395811c54743b056141	502cc6395811c54743b0561419d61900a6df3ff7
+jaadas	git-pip	FAIL	ERROR: git+https://github.com/flankerhqd/JAADAS@c2bcdf5b85d37db472951d	c2bcdf5b85d37db472951d9dd5f084bb9a6de112
+jackdaw	git-pip	PASS	cmd=jackdaw	19e38d18647c7c841d4641cb2ffb34669d708d75
+jast	git-pip	FAIL	ERROR: git+https://github.com/mikehacksthings/jast@361ecde663600d6f649	361ecde663600d6f64953c920e1b3a6d61575297
+jd-cli	git-pip	FAIL	ERROR: git+https://github.com/kwart/jd-cli@fec85aad8b4616b364e77dde6ae	fec85aad8b4616b364e77dde6aeb3eaa1d913453
+jdeserialize	git-pip	FAIL	ERROR: git+https://github.com/frohoff/jdeserialize@20635ba4f1622ba453b	20635ba4f1622ba453ba5a320e5b42cb6ee933ce
+jdwp-knife	git-pip	PASS	cmd=jdwp-knife	af97735183d8c5e35e7e0429229ab737f04df87f
+jeangrey	git-pip	FAIL	ERROR: git+https://github.com/SideChannelMarvels/JeanGrey@9bf3cf43ba3a	9bf3cf43ba3ac874507dac560172cba58c9b26c6
+jeopardize	git-pip	FAIL	ERROR: git+https://github.com/utkusen/jeopardize@34f1d0702c0523365fd86	34f1d0702c0523365fd8651febb82b253e738253
+jndi-injection-exploit	git-pip	FAIL	ERROR: git+https://github.com/welk1n/JNDI-Injection-Exploit@3fdc510ed7	3fdc510ed7467b144170603dc70859234c2fed1f
+jok3r	git-pip	FAIL	ERROR: git+https://github.com/koutto/jok3r@076199667835c29f6f7128dc6e8	076199667835c29f6f7128dc6e89e36aae089981
+jpexs-decompiler	git-pip	FAIL	ERROR: git+https://github.com/jindrapetrik/jpexs-decompiler@aaae75d311	aaae75d311fb449a3b0e2dfce6c14b8cf8661075
+jsearch	git-pip	FAIL	ERROR: git+https://github.com/incogbyte/jsearch@87cf9c1e1437501251a371	87cf9c1e1437501251a371f2d7d66ddc21de9f12
+jsfuck	git-pip	FAIL	ERROR: git+https://github.com/aemkei/jsfuck@6f8fdf31f18a4f2df3bf2576f3	6f8fdf31f18a4f2df3bf2576f313b3abeca4c89d
+jshell	git-pip	FAIL	ERROR: git+https://github.com/s0md3v/JShell@ee3c92df7731c6d7541deb36bc	ee3c92df7731c6d7541deb36bc328ccbff017e5e
+jsonbee	git-pip	FAIL	ERROR: git+https://github.com/zigoo0/JSONBee@c0c87fc6b9d7dc6e6e46a7925	c0c87fc6b9d7dc6e6e46a79255af67add7034c1b
+juicy-potato	git-pip	FAIL	ERROR: git+https://github.com/ohpe/juicy-potato@744d32127f9bcedd3b7e2b	744d32127f9bcedd3b7e2b11bcd409b62189e112
+junkie	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/securactive/junkie' whe	
+justdecompile	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/telerik/JustDecompileEn	
+juumla	git-pip	FAIL	ERROR: git+https://github.com/oppsec/juumla@4c6f746bf2c088a1daaf9bcc16	4c6f746bf2c088a1daaf9bcc16b2db74a94bcdd0
+jwscan	git-pip	FAIL	ERROR: git+https://github.com/katjahahn/JWScan@874b3a57bfcf02cd08c8035	874b3a57bfcf02cd08c8035292ef7ceedb62593a
+jwt-cracker	git-pip	FAIL	ERROR: git+https://github.com/brendan-rius/c-jwt-cracker@813087989eeef	813087989eeefe4ebb910ba38f52c9389fe4986c
+jwt-hack	git-pip	FAIL	ERROR: git+https://github.com/hahwul/jwt-hack@0cdc905675b135929b62e3c5	0cdc905675b135929b62e3c5b394fb17fcfe6e5b
+jwt-key-recovery	git-pip	FAIL	ERROR: git+https://github.com/FlorianPicca/JWT-Key-Recovery@094df956d3	094df956d34e1c00ae79e4999bb714103952bca8
+jwt-tool	git-pip	FAIL	ERROR: git+https://github.com/ticarpi/jwt_tool@3bc7407cf2222d6a821dcc1	3bc7407cf2222d6a821dcc19c776e5a1b1cb9a9b
+jwtcat	git-pip	FAIL	ERROR: git+https://github.com/aress31/jwtcat@f80f3d9352b82f0e7da504b2e	f80f3d9352b82f0e7da504b2ee11f4a61f23c385
+jynx2	git-pip	FAIL	ERROR: git+https://github.com/chokepoint/Jynx2@2bcbebfc0ff0c484e41b25c	2bcbebfc0ff0c484e41b25ca0cbfc9f2addae065
+k55	git-pip	FAIL	ERROR: git+https://github.com/josh0xA/K55@b3c4aa93b51ee2e73e0f1a21f709	b3c4aa93b51ee2e73e0f1a21f7096f187d7141e4
+kadimus	git-pip	FAIL	ERROR: git+https://github.com/P0cL4bs/Kadimus@ac5f438663d39cb2dbee3d77	ac5f438663d39cb2dbee3d771b246dc5c2cc469f
+kamerka	git-pip	FAIL	ERROR: git+https://github.com/s7x/kamerka@1f301e870b802384dc57b15fc4a8	1f301e870b802384dc57b15fc4a8139d89cb9be9
+kekeo	git-pip	FAIL	ERROR: git+https://github.com/gentilkiwi/kekeo@d3ee2ae2fdeb5581fe2be1d	d3ee2ae2fdeb5581fe2be1d53838f66729c3de16
+kernelpop	git-pip	FAIL	ERROR: git+https://github.com/spencerdodd/kernelpop@b3467d3c64f9657a82	b3467d3c64f9657a822c1f3c0d70769efabebf60
+keye	git-pip	FAIL	ERROR: git+https://github.com/clirimemini/Keye@d44a57860f3cc8816a2e4c3	d44a57860f3cc8816a2e4c346197a92894f760d8
+keyhound	git-pip	FAIL	ERROR: git+https://github.com/legitbizXYZ/keyhound@83b128e313642095c67	83b128e313642095c67dea5e747df7ff7ba00a1e
+kickthemout	git-pip	FAIL	ERROR: git+https://github.com/k4m4/kickthemout@861aea2102369b2e8c5d86d	861aea2102369b2e8c5d86db39d6a5a4d130d02f
+killcast	git-pip	FAIL	ERROR: git+https://github.com/thewhiteh4t/killcast@ee81cfa03c963d47d33	ee81cfa03c963d47d3335770fcea2ca48bddeabf
+killerbee	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/riverloopsec/killerbee@	748740d1198d9edba55d25614a84e39cf20bf414
+klar	git-pip	FAIL	ERROR: git+https://github.com/optiopay/klar@4c05f4d8a74169e3a626ddc6f2	4c05f4d8a74169e3a626ddc6f21dfadd4a3cb241
+klee	git-pip	FAIL	ERROR: git+https://github.com/klee/klee@a01dff0132caf705de7678c97af272	a01dff0132caf705de7678c97af2721a734efdc1
+knxmap	git-pip	PASS	cmd=knxmap	6f40dd1d598426ce8ead7a99bf58790e8f38cba5
+krbjack	git-pip	PASS	cmd=krbjack	fbb97506e26d307c2248f96322344fff72986c46
+kube-hunter	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/aquasecurity/kube-hunte	bc47f08e88ea2a5fb059bf3b8a8edb1aefb4c6cc
+kubesploit	git-pip	FAIL	ERROR: git+https://github.com/cyberark/kubesploit@ab2a57a25a81bb75543d	ab2a57a25a81bb75543d25c7f7b60f6ce0654f05
+kubestriker	git-pip	FAIL	ERROR: No matching distribution found for figlet==0.0.1 (from kubestri	e1776ea4afe74e6a8a1ffc8b037513dfefe8147c
+kubolt	git-pip	FAIL	ERROR: git+https://github.com/averonesis/kubolt@002723917e85237bdd6555	002723917e85237bdd65554c722ac0e0ccf9cd02
+lanmap2	git-pip	FAIL	ERROR: git+http://github.com/rflynn/lanmap2@1197999ad55e32a402ed5da61d	1197999ad55e32a402ed5da61d74559cd1efe6d1
+lazagne	git-pip	FAIL	ERROR: git+https://github.com/AlessandroZ/LaZagne@858ff6f95f5176ae3c3c	858ff6f95f5176ae3c3c50a3ffc86723bf500a99
+lazydroid	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/LazyDroid@0f559ec9f97a45aebbc55	0f559ec9f97a45aebbc55f5c8dd57844fe86ddea
+lbmap	git-pip	FAIL	ERROR: git+https://github.com/wireghoul/lbmap@2d15ace54266ecf146fdf8a0	2d15ace54266ecf146fdf8a06f4d226398ddd19c
+ld-shatner	git-pip	FAIL	ERROR: git+https://github.com/sduverger/ld-shatner@5c215c488d261a6d3a4	5c215c488d261a6d3a421de0429e8ade990ddce2
+ldapconsole	git-pip	FAIL	ERROR: git+https://github.com/p0dalirius/ldapconsole@1b0886aeaff6fc8be	1b0886aeaff6fc8bef3bd5d16f9a868adf00f9e7
+ldapmonitor	git-pip	FAIL	ERROR: git+https://github.com/p0dalirius/ldapmonitor@6f9dfcbaacd30d68d	6f9dfcbaacd30d68d1f040c705c3b536722faa80
+ldapwordlistharvester	git-pip	FAIL	ERROR: git+https://github.com/p0dalirius/pyLDAPWordlistHarvester@78cd1	78cd116f56554b0fface83f4074a29447fa35c54
+leaklooker	git-pip	FAIL	ERROR: git+https://github.com/woj-ciech/LeakLooker@48a3448235195ce781a	48a3448235195ce781a0b29f713f15362143ae34
+lethalhta	git-pip	FAIL	ERROR: git+https://github.com/codewhitesec/LethalHTA@5602402db6477a6a1	5602402db6477a6a1225df761e9be2749ab209f2
+levye	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/galkan/levye' when git 	
+lfimap	git-pip	PASS	cmd=lfimap	ac1f29c2bafcc8c8b16f46c3f6363dc438c99d38
+libc-database	git-pip	FAIL	ERROR: git+https://github.com/niklasb/libc-database@1262381022b7dee52b	1262381022b7dee52b85d393a824d1e8dfa33ff5
+libparistraceroute	git-pip	FAIL	ERROR: git+https://github.com/libparistraceroute/libparistraceroute@2f	2f364a6a8474161671665f9061b8a00f0626f06c
+libtins	git-pip	FAIL	ERROR: git+https://github.com/mfontanini/libtins@3111a90bc9d4dd0ad68f9	3111a90bc9d4dd0ad68f9e95b686cc03f6aa8f23
+liffy	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/mzfr/liffy@718171c4b7c6	718171c4b7c6e88b47ea89ed9864e0de6193a99e
+limeaide	git-pip	FAIL	ERROR: git+https://github.com/kd8bny/LiMEaide@ce3c9b7729a3c0bc46988348	ce3c9b7729a3c0bc4698834863ee5de33d540097
+linenum	git-pip	FAIL	ERROR: git+https://github.com/rebootuser/LinEnum@c47f9b226d3ce2848629f	c47f9b226d3ce2848629f25fe142c1b2986bc427
+linikatz	git-pip	FAIL	ERROR: git+https://github.com/portcullislabs/linikatz@b06ec5f3310fa962	b06ec5f3310fa962823e00ff55661fc4b6799705
+linkedint	git-pip	FAIL	ERROR: git+https://github.com/vysecurity/LinkedInt@89ab1d32d1227d6cc8f	89ab1d32d1227d6cc8feb3ac2b82822e94bc7c5d
+linkfinder	git-pip	PASS	cmd=(lib/4scripts)	1debac5dace4724fd6187c06f133578dae51c86f
+linset	git-pip	FAIL	ERROR: git+https://github.com/vk496/linset@8746b1f94626f84947183d1e821	8746b1f94626f84947183d1e8217c7a6c21e2095
+linux-exploit-suggester.sh	git-pip	FAIL	ERROR: git+https://github.com/mzet-/linux-exploit-suggester@ac83741d8f	ac83741d8fd315ad5b3aae0cb3c32a715edee76a
+linux-inject	git-pip	FAIL	ERROR: git+https://github.com/gaffe23/linux-inject@268d4e41bba8b4dfda1	268d4e41bba8b4dfda19d732a3860983c8af563f
+linux-smart-enumeration	git-pip	FAIL	ERROR: git+https://github.com/diego-treitos/linux-smart-enumeration@b8	b83a26f91641f85705c802f44aacb2ec42002157
+littlebrother	git-pip	FAIL	ERROR: git+https://github.com/lulz3xploit/LittleBrother@338cf821c3e051	338cf821c3e051deedef1cbcf5f516dfef385a84
+loadlibrary	git-pip	FAIL	ERROR: git+https://github.com/taviso/loadlibrary@f8336c23df62438ca1ca2	f8336c23df62438ca1ca27a0479e18f61ba5a70c
+log-file-parser	git-pip	FAIL	ERROR: git+https://github.com/jschicht/LogFileParser@30827368f305b3b7f	30827368f305b3b7f98417ad06fb1e299e6aef7e
+log4j-bypass	git-pip	FAIL	ERROR: git+https://github.com/cyberqueen-meg/log4j-bypass@f5c92f90e925	f5c92f90e925b4c1f1a6f133dbbe999a49ccdfca
+log4j-scan	git-pip	FAIL	ERROR: git+https://github.com/fullhunt/log4j-scan@07f7e32810b8f3b2133c	07f7e32810b8f3b2133c17948641530ab4b7124c
+logkeys	git-pip	FAIL	ERROR: git+https://github.com/kernc/logkeys@98aac72b91bcfc1fe9ed4a1500	98aac72b91bcfc1fe9ed4a15006676642a7d9024
+logspecter	git-pip	PASS	cmd=logspecter	ab90bbb7a8af8b75f84ffc031ec2a703827a6eb7
+loic	git-pip	FAIL	ERROR: git+https://github.com/NewEraCracker/LOIC@9fc3f00d33fa6358917e4	9fc3f00d33fa6358917e4ddc0fb57b6d788e8cde
+lolbas	git-pip	FAIL	ERROR: git+https://github.com/api0cradle/LOLBAS@d148d278f5f205ce67cfaf	d148d278f5f205ce67cfaf49afdfb68071c7252a
+loot	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/GuerrillaWarfare/Loot' 	
+lorg	git-pip	FAIL	ERROR: git+https://github.com/jensvoid/lorg@aa4f1a359d3b7cda8913fa5560	aa4f1a359d3b7cda8913fa55606b73842b70b67a
+lorsrf	git-pip	FAIL	ERROR: git+https://github.com/knassar702/lorsrf@5c69453537664fde1de4db	5c69453537664fde1de4db946c3d1c2c9e44ccbf
+lte-cell-scanner	git-pip	FAIL	ERROR: git+https://github.com/JiaoXianjun/LTE-Cell-Scanner@e7f71cbd4fa	e7f71cbd4fa9f5ee5b97a58b2fb236ac13e4b8b1
+luyten	git-pip	FAIL	ERROR: git+https://github.com/deathmarine/Luyten@64af8d1df1d2cab029779	64af8d1df1d2cab029779142726fbcd8bc482956
+lyricpass	git-pip	FAIL	ERROR: git+https://github.com/initstring/lyricpass@fd31d07b33abe78baad	fd31d07b33abe78baada945e308823d98063cf61
+machinae	git-pip	PASS	cmd=machinae	148375244a75e448b5aff9ea59dac7e90bd3b563
+maclookup	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/paraxor/maclookup' when	
+magescan	git-pip	FAIL	ERROR: git+https://github.com/steverobbins/magescan@5751592463eb244af2	5751592463eb244af24522751dc5c1a008634efb
+maigret	git-pip	PASS	cmd=maigret	ea04ca2f7a8681cd07c20c1a676d82de29138dbd
+mailcat	git-pip	PASS	cmd=mailcat	7f61a59b68c594ea894bfc364517f08d23b07752
+malboxes	git-pip	PASS	cmd=malboxes	f9f310ec8f851ef16b666a33eb94cd75c80f51d2
+malice	git-pip	FAIL	ERROR: git+https://github.com/maliceio/malice@c6aae51388e69af4f5e5b1b6	c6aae51388e69af4f5e5b1b6deb9001bc473f2c9
+malicious-pdf	git-pip	FAIL	ERROR: git+https://github.com/jonaslejon/malicious-pdf@2eb05aff309ee78	2eb05aff309ee78fd163f9e705b63414417d887f
+maltrail	git-pip	FAIL	ERROR: git+https://github.com/stamparm/maltrail@a52de59b0dbb95301691b2	a52de59b0dbb95301691b22a69334eeefb58e94e
+mando.me	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/z0noxz/mando.me' when g	
+manspider	git-pip	PASS	cmd=manspider	db08c40017d583d96a82ed1d7aabe1371be8b814
+manticore	git-pip	FAIL	╰─> pysha3	cdf6c4b49603cc1d70a09cabe74e0f786df1e13f
+manul	git-pip	FAIL	ERROR: git+https://github.com/mxmssh/manul@f525df9e16dc4533b39537c8443	f525df9e16dc4533b39537c8443d6301eb30234f
+marshalsec	git-pip	FAIL	ERROR: git+https://github.com/mbechler/marshalsec@243c5aa878b7385ca91c	243c5aa878b7385ca91c6c17c31eef6dc39f6a6b
+massbleed	git-pip	FAIL	ERROR: git+https://github.com/1N3/Sn1per@0e1cbf4155660901d69f0301161f2	0e1cbf4155660901d69f0301161f2b92981e7246
+massexpconsole	git-pip	FAIL	ERROR: git+https://github.com/jm33-m0/massExpConsole@530c880edea3d488b	530c880edea3d488b5c197dc7d9041645176355c
+meanalyzer	git-pip	FAIL	ERROR: git+https://github.com/platomav/MEAnalyzer@d27ccdba0aadbad490f4	d27ccdba0aadbad490f47b5b631c369b682a7ef5
+medusa-ai	git-pip	PASS	cmd=(lib/7scripts)	5f217edf8b09b960a32311982754dd2717a70c9b
+mentalist	git-pip	PASS	cmd=mentalist	8223d8eafb9a5ffe7ca1151dbe6cc076bd0018f4
+metafinder	git-pip	PASS	cmd=metafinder	30c8475dbe02d4ae6655ddfaa1fcc177d9823b83
+metaforge	git-pip	FAIL	ERROR: git+https://github.com/chriswmorris/Metaforge@7b326932d21abdce9	7b326932d21abdce93de696bf629c17e83cbe350
+metame	git-pip	PASS	cmd=metame	b24bed5034185fa8094e72827c94198299088a16
+metasploit-autopwn	git-pip	FAIL	ERROR: git+https://github.com/hahwul/metasploit-autopwn@09320cc637bf36	09320cc637bf363a79a565e4ff3a58a50020ac6f
+mft2csv	git-pip	FAIL	ERROR: git+https://github.com/jschicht/Mft2Csv@e6c16004fcf3a90647278be	e6c16004fcf3a90647278be7ef3b2ee0c2e20a0e
+mftcarver	git-pip	FAIL	ERROR: git+https://github.com/jschicht/MftCarver@7bfcc0a209e259e41d922	7bfcc0a209e259e41d9222d561635738613c0c5f
+mftrcrd	git-pip	FAIL	ERROR: git+https://github.com/jschicht/MftRcrd@35c3ac2fc413a0b69168d55	35c3ac2fc413a0b69168d55e938224d823cdcfcf
+mftref2name	git-pip	FAIL	ERROR: git+https://github.com/jschicht/MftRef2Name@7df9eebb1f481feae60	7df9eebb1f481feae60bd75ca034658996b5d70b
+mibble	git-pip	FAIL	ERROR: git+https://github.com/cederberg/mibble@bd66730ad9566487e1cbb06	bd66730ad9566487e1cbb06a5bebbae3968c80a1
+microsploit	git-pip	FAIL	ERROR: git+https://github.com/Screetsec/Microsploit@441e132499a3057695	441e132499a30576952a49aef84cc1f793554f61
+mimipenguin	git-pip	FAIL	ERROR: git+https://github.com/huntergregal/mimipenguin@ecb2ffcccaa32d7	ecb2ffcccaa32d7af039c6b22a4c25a88feb14e7
+mitm	git-pip	FAIL	ERROR: git+https://github.com/Th3Hurrican3/mitm@bd2b351546fd8cb3651d20	bd2b351546fd8cb3651d20338738db7f6c8f5fbb
+mitm-relay	git-pip	FAIL	ERROR: git+https://github.com/jrmdev/mitm_relay@2d168b28d5b325effbcebb	2d168b28d5b325effbcebbd8ff89f83001ea923c
+mitmap	git-pip	FAIL	ERROR: git+https://github.com/xdavidhu/mitmAP@b590f9aae835b700850ab632	b590f9aae835b700850ab632f946a327dd5795cf
+mkyara	git-pip	PASS	cmd=mkyara	8147f91809db815687e55ddcdc88d18538940704
+mobsf	git-pip	PASS	cmd=mobsf	3ac37e74e5e7a10b55701c56daa120a2d26a7703
+modifycerttemplate	git-pip	FAIL	ERROR: git+https://github.com/fortalice/modifyCertTemplate@4c35708799d	4c35708799db94e1eb3c4852429572ff227b7eb6
+mongoaudit	git-pip	PASS	cmd=mongoaudit	70b83e8d1d1a18dc82aa45bc30e1136855d18f33
+moonwalk	git-pip	FAIL	ERROR: git+https://github.com/mufeedvh/moonwalk@68d5be14be7ebbab6c4b91	68d5be14be7ebbab6c4b91adc8d7fc46d9430bc9
+mooscan	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/vortexau/mooscan' when 	
+mosca	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/CoolerVoid/Mosca' when 	
+mqtt-pwn	git-pip	FAIL	ERROR: git+https://github.com/akamai-threat-research/mqtt-pwn@40368e53	40368e531660339fca1562a6c609c35f7ae4f989
+mrkaplan	git-pip	FAIL	ERROR: git+https://github.com/Idov31/MrKaplan@0fed7b2c7721f4a320a6a3bc	0fed7b2c7721f4a320a6a3bc2aa96bba6ea57b7b
+msf-mpc	git-pip	FAIL	ERROR: git+https://github.com/g0tmi1k/mpc@8007ef2142e43dc5e97edf84f40a	8007ef2142e43dc5e97edf84f40ac012f94a3e8f
+msfdb	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/msfdb@09c603b80129d28ca83cb5d1	09c603b80129d28ca83cb5d16c34bc9fcdcb97b1
+mssqlrelay	git-pip	PASS	cmd=mssqlrelay	1e03c96f0d05f7aed0abd89186bfe58e1a4f54c4
+mtscan	git-pip	FAIL	ERROR: git+https://github.com/kkonradpl/mtscan@dd44f0e2e393220140ca7ec	dd44f0e2e393220140ca7ec8a0a37df49bcbeef0
+munin-hashchecker	git-pip	FAIL	ERROR: git+https://github.com/Neo23x0/munin@9f6b7f60ee63c8c321278c7e3c	9f6b7f60ee63c8c321278c7e3cd9c9f3e3293e88
+mxtract	git-pip	FAIL	ERROR: git+https://github.com/rek7/mXtract@0b34376fad643b6e5dc203d252d	0b34376fad643b6e5dc203d252d207ca8e21b387
+myjwt	git-pip	PASS	cmd=(lib/7scripts)	d2f4c8ab114c56074a6344d705fbb512c33fdede
+mysql2sqlite	git-pip	FAIL	ERROR: git+https://gist.github.com/esperlu/943776@be469f0a0ab8962350f3	be469f0a0ab8962350f3c5ebe8459218b915f817
+n1qlmap	git-pip	FAIL	ERROR: git+https://github.com/FSecureLABS/N1QLMap@5365444565e1e7e65025	5365444565e1e7e65025021bd50a98f041b55f23
+narthex	git-pip	FAIL	ERROR: git+https://github.com/MichaelDim02/Narthex@38ea128712da6fd1022	38ea128712da6fd102284318094b79df86c6efde
+nasnum	git-pip	FAIL	ERROR: git+https://github.com/tcstool/nasnum.git@df5df19a2a56270d60f17	df5df19a2a56270d60f174c56fa482069cb560b5
+neglected	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/GuerrillaWarfare/neglec	
+neighbor-cache-fingerprinter	git-pip	FAIL	ERROR: git+https://github.com/PherricOxide/Neighbor-Cache-Fingerprinte	f1e596f7646e353d4033dc8274c67b56eba8d319
+nemesis	git-pip	FAIL	ERROR: git+https://github.com/troglobit/nemesis@2ffa2f1e8c3319a7faeffa	2ffa2f1e8c3319a7faeffa42ff4940933cb4a238
+neo-regeorg	git-pip	FAIL	ERROR: git+https://github.com/L-codes/Neo-reGeorg@5357264a5bdd13d50eb9	5357264a5bdd13d50eb9d845bc6e86556b533d0b
+netcon	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/netcon@5d6a04c4222dd5db3fbbc96	5d6a04c4222dd5db3fbbc9651d3a91320e39b46d
+netexec-pingcastle	git-pip	FAIL	ERROR: git+https://github.com/TRIKKSS/CrackMapExec-PingCastle@16340d2a	16340d2ae4ec300186b6c763fd1269db9960f7e4
+netripper	git-pip	FAIL	ERROR: git+https://github.com/NytroRST/NetRipper@c763bd0131aab96734f12	c763bd0131aab96734f12872ca8451339f1815ed
+netspionage	git-pip	FAIL	ERROR: git+https://github.com/ANG13T/netspionage@c24f995d003d4f04e9c1b	c24f995d003d4f04e9c1bf4087914533bfaf24cb
+nettacker	git-pip	FAIL	ERROR: Package 'nettacker' requires a different Python: 3.14.11 not in	295d2a4a5ce7a3257ab79aae916becb63a2ab779
+network-app-stress-tester	git-pip	FAIL	ERROR: git+https://github.com/PherricOxide/Network-App-Stress-Tester@d	df75391c0b43291bf49a7716490b3ac9fb9895c3
+netzob	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/netzob/netzob@088fe769e	088fe769e98e0bfbd3ed99e66b3982446bf8d197
+nexfil	git-pip	PASS	cmd=nexfil	c540238dd510b865daac1eb59a328f8fa68b1ce5
+nfcutils	git-pip	FAIL	ERROR: git+https://github.com/nfc-tools/nfcutils@49aa1781205f4c4a5b059	49aa1781205f4c4a5b0598635cebc6429a1f5626
+nili	git-pip	PASS	cmd=nili	285220aba2d9a27c852e7471011d9f6cd7e0daae
+nimrm	git-pip	FAIL	ERROR: git+https://github.com/blue0x1/nimrm@322c6704bc2a41f17fe6b5cb59	322c6704bc2a41f17fe6b5cb5963417bfb6a9382
+nimux	git-pip	FAIL	ERROR: git+https://github.com/blue0x1/nimux@93fa86f44a5f3219bd46c4efe8	93fa86f44a5f3219bd46c4efe818e21f9f5b70cd
+nipe	git-pip	FAIL	ERROR: git+https://github.com/GouveaHeitor/nipe@eded31da8d1dad00414ddb	eded31da8d1dad00414ddb8b72b54a9c5fc29100
+nmap-parse-output	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/hahwul/nmap-parse-outpu	
+noriben	git-pip	FAIL	ERROR: git+https://github.com/Rurik/Noriben@4c84a98601fd7a9559c8b225b5	4c84a98601fd7a9559c8b225b5968159efb7dcc0
+nosqli-user-pass-enum	git-pip	FAIL	ERROR: git+https://github.com/an0nlk/Nosql-MongoDB-injection-username-	1b3713ab2221a9f9c4c42187980883a55980db11
+nox-framework	git-pip	PASS	cmd=(lib/12scripts)	0814bfed2e291f3f2d12fb14a21ed39215605ea4
+nsec3map	git-pip	PASS	cmd=(lib/6scripts)	d145b134742e88dc74579e2252db827a321316c7
+ntfs-file-extractor	git-pip	FAIL	ERROR: git+https://github.com/jschicht/NtfsFileExtractor@f2b23d72fe3d4	f2b23d72fe3d48d9df1c2805ee7f01d68e6025ca
+ntlm-challenger	git-pip	FAIL	ERROR: git+https://github.com/b17zr/ntlm_challenger@bd61ef65c7692fb196	bd61ef65c7692fb1968383894da662bf99026aec
+ntlm-theft	git-pip	PASS	cmd=ntlm_theft	7ef7fb5cda5cc3b03d512f2a9bc4d17bb93d0656
+ntlmrecon	git-pip	PASS	cmd=ntlmrecon	64d7f9d9fccc124211af88b6aa047a8409bb79ee
+ntlmv1-multi	git-pip	PASS	cmd=ntlmv1-multi	c17f17df4c0355eb32c0392cdf0fc6178c99a10d
+ntpdos	git-pip	FAIL	ERROR: git+https://github.com/sepehrdaddev/ntpdos@3fe389b65ffbff7b9bb6	3fe389b65ffbff7b9bb6c120965e59d55d3a5e03
+nuclei-templates	git-pip	FAIL	ERROR: git+https://github.com/projectdiscovery/nuclei-templates@e440b5	e440b50c5670c42beae4e6ebcbaad563643778eb
+nullinux	git-pip	FAIL	ERROR: git+https://github.com/m8r0wn/nullinux@9f8727a51ae0af44148d752b	9f8727a51ae0af44148d752b67bc1f5ccbc1c98b
+nxcrypt	git-pip	FAIL	ERROR: git+https://github.com/Hadi999/NXcrypt@6ae06b578fd3276552e35cd7	6ae06b578fd3276552e35cd7852c1974015e5c31
+o365enum	git-pip	FAIL	ERROR: git+https://github.com/gremwell/o365enum@522a54c2b6178eabe18591	522a54c2b6178eabe1859171b51c08c88d87a6c3
+o365spray	git-pip	PASS	cmd=o365spray	28d8d1b18ca98030f2c140f16a2ed3b41018525b
+objdump2shellcode	git-pip	FAIL	ERROR: git+https://github.com/wetw0rk/objdump2shellcode@adb2193cc73784	adb2193cc73784ab03c570a111bd63e9e802e827
+octopwnweb	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/skelsec/octopwnweb' whe	
+office-dde-payloads	git-pip	FAIL	ERROR: git+https://github.com/0xdeadbeefJERKY/Office-DDE-Payloads@5329	53291f9e0245d3ad291183aaf8c44cc76604f13d
+ofp-sniffer	git-pip	FAIL	ERROR: git+https://github.com/amlight/ofp_sniffer@6ed5842a1a707309adda	6ed5842a1a707309addaf822787c81cf303fafbd
+okadminfinder	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/mIcHyAmRaNe/okadminfind	
+omen	git-pip	FAIL	ERROR: git+https://github.com/RUB-SysSec/OMEN@10aa99e30bb88a10052d389f	10aa99e30bb88a10052d389feb53f739254eb1d1
+one-lin3r	git-pip	PASS	cmd=one-lin3r	711a040205f27255cb59c356c8a90f3978f7f902
+onetwopunch	git-pip	FAIL	ERROR: git+https://github.com/superkojiman/onetwopunch@d4ab4e800264506	d4ab4e8002645068381585bd5f5c7bcee8006b7d
+onioff	git-pip	FAIL	ERROR: git+https://github.com/k4m4/onioff@34dc3093a451194432928ac14477	34dc3093a451194432928ac144778591f8cefd72
+onionsearch	git-pip	PASS	cmd=onionsearch	fc9d62c84f9cac9cd260d727bdac770ce3c4c743
+opendoor	git-pip	PASS	cmd=opendoor	70ed15e2872134cd7feba48883a56113415e13af
+openstego	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/syvaidya/openstego/rele	
+openwebrx	git-pip	PASS	cmd=openwebrx	640c5b0b3e19b10d823a7ee703f2a683ec848eac
+orakelcrackert	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/vanhauser-thc/THC-Archi	
+orjail	git-pip	FAIL	ERROR: git+https://github.com/orjail/orjail@ae38ba25a72555bf1bfd427d6f	ae38ba25a72555bf1bfd427d6f6862d5ffc02216
+osi.ig	git-pip	FAIL	ERROR: git+https://github.com/th3unkn0n/osi.ig@4debaa28229517e11b5a21b	4debaa28229517e11b5a21bee2fc632e2b1f1769
+osint-spy	git-pip	FAIL	ERROR: git+https://github.com/SharadKumar97/OSINT-SPY@03dcf4868f7a63a2	03dcf4868f7a63a2d863996c4bbc62db1c60bc82
+osinterator	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/guitarmanj/OSINTerator'	
+osintgram	git-pip	FAIL	ERROR: git+https://github.com/Datalux/Osintgram@a560498be79a3bf40d7f3b	a560498be79a3bf40d7f3b203ad174661b8e81e7
+outguess	git-pip	FAIL	ERROR: git+https://github.com/resurrecting-open-source-projects/outgue	24810e14327c2bbeedeaadd3e24491f2a4425c02
+owasp-bywaf	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/depasonico/OWASP-ByWaf'	
+packerid	git-pip	FAIL	ERROR: git+https://github.com/sooshie/packerid@bc54e6d5204ebe83db8d871	bc54e6d5204ebe83db8d87125d677035d9f456a7
+pagodo	git-pip	FAIL	ERROR: git+https://github.com/opsdisk/pagodo@26fbf13ae117391a6cac8be81	26fbf13ae117391a6cac8be81cef7524a1cb9dfa
+parampampam	git-pip	FAIL	ERROR: git+https://github.com/Bo0oM/ParamPamPam@91710182b415347760d1ab	91710182b415347760d1ab08d4665ad3aee42868
+parse-evtx	git-pip	FAIL	ERROR: git+https://github.com/KasperskyLab/ForensicsTools@a4b02b90ac13	a4b02b90ac136e35023bfb61b7dbcd33fb6de7a8
+passgan	git-pip	FAIL	ERROR: git+https://github.com/D3vil0p3r/PassGAN@592715876103b876292a33	592715876103b876292a33a184bf3ee0b6dbf480
+passivedns	git-pip	FAIL	ERROR: git+https://github.com/gamelinux/passivedns@de009032ff7a01ab899	de009032ff7a01ab899e8c0eb12c01d5d06d1b97
+pastejacker	git-pip	FAIL	╰─> readline	85a29f9dc7f1f72bff697c0903eee062afabac67
+pastemonitor	git-pip	FAIL	ERROR: git+https://github.com/pixelbubble/PasteMonitor@bc5d32604b2efda	bc5d32604b2efda270a9136f6d6508548de8fbc1
+pathzuzu	git-pip	FAIL	ERROR: git+https://github.com/ShotokanZH/Pa-th-zuzu@4f4533c09c3c0212f5	4f4533c09c3c0212f5ae6ed7567f77a2523a4bf9
+payloadmask	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/CoolerVoid/payloadmask'	
+pbscan	git-pip	FAIL	ERROR: git+https://github.com/gvb84/pbscan@566c3d78d954b2164441dfd7b25	566c3d78d954b2164441dfd7b2593667a1b9e2c5
+pcapxray	git-pip	FAIL	ERROR: git+https://github.com/Srinivas11789/PcapXray@a454d12300156038a	a454d12300156038a1591a44cded227346ceecc1
+pcredz	git-pip	FAIL	ERROR: git+https://github.com/lgandx/PCredz@a07051d392b50bded1a19734cb	a07051d392b50bded1a19734cb70f97010cd90a5
+pdblaster	git-pip	FAIL	ERROR: git+https://github.com/SecurityRiskAdvisors/PDBlaster@fc8abb35b	fc8abb35b6fc79e7e4ec5dd4639580f72e0e6cd2
+pdfgrab	git-pip	FAIL	ERROR: git+https://github.com/c0decave/pdfgrab@132750867fab3a9129c06ec	132750867fab3a9129c06ecbddd3de06b804f6e2
+pe-bear	git-pip	FAIL	ERROR: git+https://github.com/hasherezade/pe-bear@6762f2e56cf8e6dd646f	6762f2e56cf8e6dd646fee910a9107a160aa64fd
+pe-sieve	git-pip	FAIL	ERROR: git+https://github.com/hasherezade/pe-sieve@24856e6911419013c96	24856e6911419013c963a1d8b25165d056d16e7a
+pemcrack	git-pip	FAIL	ERROR: git+https://github.com/robertdavidgraham/pemcrack@66e02b8e6d04e	66e02b8e6d04ecb8404db937c4f7854db6b5a3a3
+pemcracker	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/bwall/pemcracker.git' w	
+pentestgpt	git-pip	PASS	cmd=(lib/16scripts)	d3174834b526c8a94d1bf8517380cc3daa9a45bf
+pentmenu	git-pip	FAIL	timeout	
+pepe	git-pip	FAIL	ERROR: git+https://github.com/woj-ciech/pepe@b81889ba1976c0186d2987793	b81889ba1976c0186d2987793598bff1ebe1fb55
+pepper	git-pip	FAIL	ERROR: git+https://github.com/Th3Hurrican3/PEpper@9dfcade04b41422b5c84	9dfcade04b41422b5c8457956f984cd25fe3e6d2
+persistencesniper	git-pip	FAIL	ERROR: git+https://github.com/last-byte/PersistenceSniper@13006aa8aa31	13006aa8aa311cb593bb5cf43aa7b3cff8ece1b0
+petools	git-pip	FAIL	ERROR: git+https://github.com/petoolse/petools@ada39c3a701fad53651c62e	ada39c3a701fad53651c62e477b93e315832d4ac
+phantap	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/phantap@bf127fbdbbbe90c27fd1721	bf127fbdbbbe90c27fd1721000379e08cd6634c3
+phantom-evasion	git-pip	FAIL	ERROR: git+https://github.com/oddcod3/Phantom-Evasion@2cd0673245d9d625	2cd0673245d9d6257733cb62cb6bdbeb88e6873a
+phantomcollect	git-pip	PASS	cmd=phantomcollect	a98f901b57c38f3047e233fe0b46d618b5900faf
+phishingkithunter	git-pip	FAIL	ERROR: git+https://github.com/t4d/PhishingKitHunter@ac9bd1e314a9ad3995	ac9bd1e314a9ad3995e769b49212307bf9d2b0a7
+phoneinfoga	git-pip	FAIL	ERROR: git+https://github.com/sundowndev/PhoneInfoga@55807b05b753dab7b	55807b05b753dab7bc6fe67403ca385668dda179
+phonia	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/entynetproject/phonia' 	
+php-findsock-shell	git-pip	FAIL	ERROR: git+https://github.com/pentestmonkey/php-findsock-shell@b8a984f	b8a984fd2bbf4f5f8d1a37013e7f12ef2a9eb1cd
+php-rfi-payload-decoder	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/bwall/PHP-RFI-Payload-D	
+phpstan	git-pip	FAIL	ERROR: git+https://github.com/phpstan/phpstan@be3a46d198aab9ae8f3de6a7	be3a46d198aab9ae8f3de6a784b60200aa911130
+phpstress	git-pip	FAIL	ERROR: git+https://github.com/nightlionsecurity/phpstress@f987a7e29335	f987a7e29335ee6284a613be760bc7d5ceaafe7c
+pinkerton	git-pip	FAIL	ERROR: git+https://github.com/oppsec/Pinkerton@6deb355f7956d279e82bbe2	6deb355f7956d279e82bbe24f4f75851534d563e
+pipeline	git-pip	FAIL	ERROR: git+https://github.com/hirnschallsebastian/Pipeline2@f4935c91a1	f4935c91a1d8310fd9904d7973fa986e9ef016a5
+pivotsuite	git-pip	PASS	cmd=pivotsuite	5640666dea88423c388b470bdab94c9d481f5ad6
+pixd	git-pip	FAIL	ERROR: git+https://github.com/FireyFly/pixd@f49add4626b12b85ed20da831a	f49add4626b12b85ed20da831a6741580d0b18f6
+pixload	git-pip	FAIL	ERROR: git+https://github.com/chinarulezzz/pixload@a8f58a77bf9dd0c67f4	a8f58a77bf9dd0c67f4c2e58258aa481262259aa
+pkinittools	git-pip	FAIL	ERROR: git+https://github.com/dirkjanm/PKINITtools@0f0cfa542b0348609ad	0f0cfa542b0348609ad494713e84744234b2d3b0
+pkt2flow	git-pip	FAIL	ERROR: git+https://github.com/caesar0301/pkt2flow@e4cd57b2da1b9b6a30f9	e4cd57b2da1b9b6a30f957d44e3809c336083ba1
+plasma-disasm	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/joelpx/plasma@ec7df9b2b	ec7df9b2b9b356dd5d8caf01b7e68c0ab5a1ef42
+plecost	git-pip	PASS	cmd=plecost	54e61475306d859bbd0a44f2f64960a13e8cfcfc
+plumber.py	git-pip	FAIL	ERROR: git+https://github.com/cybereason/linux_plumber@3f1be68359a34b6	3f1be68359a34b6fccb9b7c5a78f4e25f74cea6f
+pmapper	git-pip	PASS	cmd=pmapper	91d2e60102bdadf346d77b60d90ddaa4a678f037
+polyswarm	git-pip	PASS	cmd=(lib/6scripts)	fa8fea6fbaa04891f6fdc77ac29e243897065462
+postenum	git-pip	FAIL	ERROR: git+https://github.com/mbahadou/postenum@f91ba1cb22f7d7ae53a90a	f91ba1cb22f7d7ae53a90a8226b57f264fb75316
+powercloud	git-pip	FAIL	ERROR: git+https://github.com/mantvydasb/Invoke-PowerCloud@0928303761b	0928303761b8e177e5904dfb0fa8d5a8ab8c7018
+powermft	git-pip	FAIL	ERROR: git+https://github.com/jschicht/PowerMft@765745432d295805a36e9d	765745432d295805a36e9d0fc6fee14e00784a90
+powerops	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/fdiskyou/PowerOPS' when	
+powershdll	git-pip	FAIL	ERROR: git+https://github.com/p3nt4/PowerShdll@62cfa172fb4e1f7f4ac00ca	62cfa172fb4e1f7f4ac00ca942685baeb88ff356
+powerstager	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/z0noxz/powerstager' whe	
+ppfuzz	git-pip	FAIL	ERROR: git+https://github.com/dwisiswant0/ppfuzz@80982ec3984dd2ae4ab16	80982ec3984dd2ae4ab16a701e39aaee8027f9be
+praeda	git-pip	FAIL	ERROR: git+https://github.com/percx/Praeda@b0b17d3a72645a21160eb6fd77b	b0b17d3a72645a21160eb6fd77b149c6fc2b3a4b
+pre2k	git-pip	FAIL	ERROR: git+https://github.com/garrettfoster13/pre2k-TS@ff51b3b8f1ce6b0	ff51b3b8f1ce6b0edbe6bbc18a4f02b6aeff6184
+preeny	git-pip	FAIL	ERROR: git+https://github.com/zardus/preeny@4da22d3e8be9fb1dd8b9361044	4da22d3e8be9fb1dd8b936104455e195d3f44881
+pret	git-pip	FAIL	ERROR: git+https://github.com/RUB-NDS/PRET@a04bd04b5490ea6a88d11951a55	a04bd04b5490ea6a88d11951a55997113f526b77
+proctal	git-pip	FAIL	ERROR: git+https://github.com/daniel-araujo/proctal@5be19d8b202783519c	5be19d8b202783519cc43ca1dad742d66aebc069
+protosint	git-pip	FAIL	ERROR: git+https://github.com/pixelbubble/ProtOSINT@34e570ae0ac21821f8	34e570ae0ac21821f8f4903dc3ac68c14fddad97
+prowler	git-pip	FAIL	ERROR: Package 'prowler' requires a different Python: 3.14.11 not in '	50184419c39a1caa9ca26386e2f9e1449d5544f6
+proxybroker2	git-pip	PASS	cmd=(lib/5scripts)	7ec3157b301bcde9208294f514ae4e22b76df9dd
+ptf	git-pip	FAIL	ERROR: git+https://github.com/trustedsec/ptf@74f58d6b6557de115d0286a5d	74f58d6b6557de115d0286a5d5c1849ba6048258
+pth-toolkit	git-pip	FAIL	ERROR: git+https://github.com/byt3bl33d3r/pth-toolkit@3641cdc76c0f5227	3641cdc76c0f52275315c9b18bf08b22521bd4d7
+pulledpork	git-pip	FAIL	ERROR: git+https://github.com/shirkdog/pulledpork@5ccf5c51d233b24d151e	5ccf5c51d233b24d151e4046cb22e551bb625d24
+punk	git-pip	FAIL	ERROR: git+https://github.com/r3vn/punk.py@c2bc4205e13e9824933b1c7ba5c	c2bc4205e13e9824933b1c7ba5c8b16ad968afeb
+pureblood	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/cr4shcod3/pureblood' wh	
+pwdlogy	git-pip	FAIL	ERROR: git+https://github.com/tch1001/pwdlogy@8b92bcfee396144c16c9961a	8b92bcfee396144c16c9961a9c59c1b174dc2ca4
+pwdlyser	git-pip	FAIL	ERROR: git+https://github.com/ins1gn1a/pwdlyser@b84c635b4b319f9963ba38	b84c635b4b319f9963ba38ef94b51a405f990929
+pwfuzz-rs	git-pip	FAIL	ERROR: git+https://github.com/mttaggart/pwfuzz-rs@ac56f42c154abd71194a	ac56f42c154abd71194ac05cf94ee4493d57128f
+pwncat-caleb	git-pip	PASS	cmd=(lib/19scripts)	37f04d4e16ff47c7fd70e95162f9fccd327cca7e
+pwndora	git-pip	FAIL	ERROR: git+https://github.com/alechilczenko/pwndora@ba7f6e65fc669362ef	ba7f6e65fc669362efbab7b18a263d6730413c04
+pwned-search	git-pip	FAIL	ERROR: git+https://github.com/mikepound/pwned-search@04c14391c72ee2208	04c14391c72ee22086a096ff46bf9d019d0cc3d5
+pwnedornot	git-pip	FAIL	ERROR: git+https://github.com/thewhiteh4t/pwnedOrNot@c388d26ca3576d164	c388d26ca3576d1649133ca0709446f42685335a
+pwnedpasswords	git-pip	PASS	cmd=pwnedpasswords	e33d4bb08653793453e73c24b884325355bff90c
+pwnloris	git-pip	FAIL	ERROR: git+https://github.com/h0ussni/pwnloris@8a9a90c37e31a3f122bfa34	8a9a90c37e31a3f122bfa344e6dc896b7ba9ea63
+pyadrecon	git-pip	PASS	cmd=pyadrecon	97a7efb703430d7f49ef11fd30b4222a8246bf0b
+pybozocrack	git-pip	PASS	cmd=pybozocrack	ceb0cd94328e41a319f63a5bf8312db709de3e64
+pyersinia	git-pip	FAIL	ERROR: Failed to build 'pcapy' when getting requirements to build whee	73f405695ea60bae003418d71947540424761092
+pyfiscan	git-pip	FAIL	ERROR: git+https://github.com/fgeek/pyfiscan@b9fd06b2bd8063ab07704dde4	b9fd06b2bd8063ab07704dde495a770d4cf00908
+pyfuscation	git-pip	FAIL	ERROR: git+https://github.com/CBHue/PyFuscation@6d8d53f2b649e32c33d815	6d8d53f2b649e32c33d815ebd209c9cb54fec052
+pygpoabuse	git-pip	PASS	cmd=pygpoabuse	c18e1de919ed465f6b55104d596f7eabba6b9668
+pymeta	git-pip	PASS	cmd=pymeta	db8a80b036653cae3d4a55d4c0d374d6a23e699d
+pyrdp	git-pip	PASS	cmd=(lib/32scripts)	b610809260778cf1bfb15ad3c6493bd318dbb508
+pytbull	git-pip	FAIL	ERROR: git+https://github.com/netrunn3r/pytbull-ng@3d82a54b805a4bb4f9f	3d82a54b805a4bb4f9f0b9b2d86f96f2b6561b54
+python-api-dnsdumpster	git-pip	PASS	cmd=(lib/3scripts)	7c60722db3d3bd36423d09e195d69bfb33c0e1ed
+python-flow.record	git-pip	PASS	cmd=(lib/4scripts)	8cdcff6e588857d4573be7480218c83c3dc003f0
+python-keylogger	git-pip	FAIL	ERROR: git+https://github.com/GiacomoLaw/Keylogger@b04a1255419da650148	b04a1255419da65014836266ff3a1c73b1cd7412
+python-lief	git-pip	FAIL	ERROR: git+https://github.com/lief-project/lief@333fe3be17013d8f757bc2	333fe3be17013d8f757bc2eb2039b470dfed3ef0
+python-mmbot	git-pip	PASS	cmd=(lib/22scripts)	f5f54780695e4394b3afcd729c7f8c7f332ea7e5
+python-trackerjacker	git-pip	PASS	cmd=(lib/5scripts)	3cc7c87a40a32ab35a685fb78c457fe7b403b123
+qbdi	git-pip	FAIL	╰─> PyQBDI	82934e9ed69622492085cfec94cbfa6d178f6ae1
+qradiolink	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/qradiolink/qradiolink' 	
+qrgen	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/h0nus/QRGen' when git c	
+qrljacker	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/OWASP/QRLJacking/tree/m	
+quicksand-lite	git-pip	FAIL	ERROR: git+https://github.com/tylabs/quicksand_lite@c3edf92ef09ebdac64	c3edf92ef09ebdac64f4f96f0456bceeccabc3f3
+quickscope	git-pip	FAIL	ERROR: git+https://github.com/CYB3RMX/Qu1cksc0pe@180d44f44725bbce0296d	180d44f44725bbce0296dc5346554fcf8852bbb2
+radare2-keystone	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/radare/radare2-extras/t	
+radare2-unicorn	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/radare/radare2-extras/t	
+rapidscan	git-pip	PASS	cmd=(lib/2scripts)	296a20bebfdcdbe70798f37132fa9f809862ce04
+rawsec-cli	git-pip	PASS	cmd=rawsec-cli	f7a08c6e04dee9c643b369d22705f5a0d4aa386e
+rbasefind	git-pip	FAIL	ERROR: git+https://github.com/sgayou/rbasefind@a661118d19f0e2b282c48f2	a661118d19f0e2b282c48f2e8019d493868d4dd2
+rbndr	git-pip	FAIL	ERROR: git+https://github.com/taviso/rbndr@a189ffd9447ba78aa2702c5649d	a189ffd9447ba78aa2702c5649d853b6fb612e3b
+rcrdcarver	git-pip	FAIL	ERROR: git+https://github.com/jschicht/RcrdCarver@54507d212f355b24c0d2	54507d212f355b24c0d2f44d4fd9a7fb28bdc819
+rdp-sec-check	git-pip	FAIL	ERROR: git+https://github.com/portcullislabs/rdp-sec-check@d0cc143ecc1	d0cc143ecc1bdcb13f27aecaa9dc7def9e4fd9e2
+rdpassspray	git-pip	FAIL	ERROR: git+https://github.com/xFreed0m/RDPassSpray@c1ba58e14143c903fae	c1ba58e14143c903faeeb9cf77454370fe437c24
+rdwatool	git-pip	PASS	cmd=rdwatool	75e6267a8eea83eaa964481a508a06e948a2aa32
+recaf	git-pip	FAIL	ERROR: git+https://github.com/Col-E/Recaf@01d07bd5c824febe1ad4f21961cd	01d07bd5c824febe1ad4f21961cde9a0d39b0789
+recollapse	git-pip	PASS	cmd=recollapse	090d71193cb2fd0557c38547604210ce45d2ccbd
+reconnoitre	git-pip	PASS	cmd=reconnoitre	f62afba99132a1b63c14f0aedef26d4bf26a831b
+reconscan	git-pip	FAIL	ERROR: git+https://github.com/RoliSoft/ReconScan@afbcfc0d42db277893678	afbcfc0d42db277893678d1d2b59103933f35c2f
+recsech	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/radenvodka/Recsech' whe	
+red-hawk	git-pip	FAIL	ERROR: git+https://github.com/Tuhinshubhra/RED_HAWK@fa54e23a97bd025b73	fa54e23a97bd025b735a53de3445a9c3dfd96d01
+redasm	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/REDasmOrg/REDasm' when 	
+redpoint	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/digitalbond/Redpoint3' 	
+regipy	git-pip	PASS	cmd=(lib/8scripts)	9dfd0c4d0c7fb03a4360a34cce86d01055124037
+rekall	git-pip	FAIL	ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/lat	55d1925f2df9759a989b35271b4fa48fc54a1c86
+remot3d	git-pip	FAIL	ERROR: git+https://github.com/KeepWannabe/Remot3d@a707ef754de0f6bd653b	a707ef754de0f6bd653bea55e7d3031adbf81bb3
+remote-method-guesser	git-pip	FAIL	ERROR: git+https://github.com/qtc-de/remote-method-guesser@3398ec6abc0	3398ec6abc0af18c71c1f90b0c85702469eabf75
+reptor	git-pip	PASS	cmd=reptor	c60889b4540d09e7f34c99919ef848559814937f
+restler-fuzzer	git-pip	FAIL	ERROR: git+https://github.com/microsoft/restler-fuzzer@6d984deedbc54aa	6d984deedbc54aad957fa3da0c7e9e5df23a2aee
+revsh	git-pip	FAIL	ERROR: git+https://github.com/emptymonkey/revsh@36a9a9070db06af7a6a0da	36a9a9070db06af7a6a0da240fbc2d3a0a7e71bd
+rext	git-pip	FAIL	ERROR: git+https://github.com/j91321/rext@5f0f6266eec445b00ef4aeba3cff	5f0f6266eec445b00ef4aeba3cfffbca022e7f43
+rfcrack	git-pip	FAIL	ERROR: git+https://github.com/cclabsInc/RFCrack@db73830d11c0e3b547366c	db73830d11c0e3b547366c38fb9693aa8692fc10
+richsploit	git-pip	FAIL	ERROR: git+https://github.com/redtimmy/Richsploit@6b15e0ffa7bb6fd52e38	6b15e0ffa7bb6fd52e387624443dc65d5c916738
+rickshell	git-pip	FAIL	ERROR: git+https://github.com/Rickidevs/RickShell@c2b32b8bdecb715a3f30	c2b32b8bdecb715a3f30804cba37f347382efebf
+ridrelay	git-pip	FAIL	ERROR: git+https://github.com/skorov/ridrelay@f2fa99c2a199781ef25f7fa7	f2fa99c2a199781ef25f7fa7d2e25fb6700fc2dd
+rombuster	git-pip	PASS	cmd=rombuster	4592b7a2f547cade8974f89e3c0b74eb73d87d5f
+rookie	git-pip	FAIL	ERROR: git+https://github.com/thewh1teagle/rookie@60ba7ae7f748c5b423de	60ba7ae7f748c5b423deb608bacf42e6b96e03cc
+rp	git-pip	FAIL	ERROR: git+https://github.com/0vercl0k/rp@0b39cac50be0ba6f824c70165e8b	0b39cac50be0ba6f824c70165e8bd59b5bef10f6
+rsactftool	git-pip	PASS	cmd=RsaCtfTool	0f7bb57fdde4c305334f8280ca39974eeaf3404c
+rsatool	git-pip	PASS	cmd=rsatool.py	b34862a820eb7e2bf98c798f8ba0e53d27488b67
+rshack	git-pip	FAIL	ERROR: git+https://github.com/zweisamkeit/RSHack@cf197e359178aeef6a031	cf197e359178aeef6a031143830b5c89ab505bb2
+rtfm	git-pip	FAIL	ERROR: git+https://github.com/leostat/rtfm@a807a8019994a7be9570b232a55	a807a8019994a7be9570b232a55d951d183af472
+rtl8814au-dkms-git	git-pip	FAIL	ERROR: git+https://github.com/morrownr/8814au@1840d7b23bf2350a3e9e2244	1840d7b23bf2350a3e9e22448a93c251d2fec73c
+rtlizer	git-pip	FAIL	ERROR: git+https://github.com/csete/rtlizer@5614163583df1fdea05cfbfcfa	5614163583df1fdea05cfbfcfaa81a5376f0b17b
+rulesfinder	git-pip	FAIL	ERROR: git+https://github.com/synacktiv/rulesfinder@cf8255bb0ce2bf757e	cf8255bb0ce2bf757ee359e46f8f8c43e9b35ff9
+rustbuster	git-pip	FAIL	ERROR: git+https://github.com/phra/rustbuster@4a243d4a5b943c88adcc1b2e	4a243d4a5b943c88adcc1b2e55201234cb456900
+rustcat	git-pip	FAIL	ERROR: git+https://github.com/robiot/rustcat@3f80eaf968a4bf046dc329acf	3f80eaf968a4bf046dc329acf9a6154f388a5f79
+rusthound	git-pip	FAIL	ERROR: git+https://github.com/NH-RED-TEAM/RustHound@467dc17e08a85e6399	467dc17e08a85e6399cc5f05c58b30098b095375
+rusthound-ce	git-pip	FAIL	ERROR: git+https://github.com/g0h4n/RustHound-CE@00fdbb94443a8af65eac9	00fdbb94443a8af65eac98160d94dab1b03b8e45
+rustpad	git-pip	FAIL	ERROR: git+https://github.com/Kibouo/rustpad@11ce343bad6ef23658890f616	11ce343bad6ef23658890f6162a714abc9983222
+rvi-capture	git-pip	FAIL	ERROR: git+https://github.com/gh2o/rvi_capture@df7f14d12bdbb2fbb9e13e0	df7f14d12bdbb2fbb9e13e0c3d367dfb676349db
+samesame	git-pip	FAIL	ERROR: git+https://github.com/TheTarquin/samesame@a9bcd7bb3d1a81ab75e3	a9bcd7bb3d1a81ab75e31b994159884deb7ac8a7
+samplicator	git-pip	FAIL	ERROR: git+https://github.com/sleinen/samplicator@ceeb1d280188c155b71d	ceeb1d280188c155b71d819282490be86190f6f6
+samydeluxe	git-pip	FAIL	ERROR: git+http://github.com/jensp/samydeluxe@2ed1bac59ce96f4afe1df6f3	2ed1bac59ce96f4afe1df6f3a8b2ebed14bd7f35
+sandmap	git-pip	FAIL	ERROR: git+https://github.com/trimstray/sandmap@5be99d4f225d7c703d0bfb	5be99d4f225d7c703d0bfbd283b381a4758e0950
+saruman	git-pip	FAIL	ERROR: git+https://github.com/elfmaster/saruman@42316d26e9d27e501db5cc	42316d26e9d27e501db5cceace675b8957927535
+sc-make	git-pip	FAIL	ERROR: git+https://github.com/t00sh/sc-make@7e397180a96bac9b347c282d70	7e397180a96bac9b347c282d702dd9dc8ce0bf92
+scanless	git-pip	PASS	cmd=scanless	3da40e9c19153563b5ef190a23405cb3c6bf1a70
+scannerl	git-pip	FAIL	ERROR: git+https://github.com/kudelskisecurity/scannerl@8133065030d014	8133065030d014401c47b2470e67a36e9df81b1e
+scanqli	git-pip	FAIL	ERROR: git+https://github.com/bambish/ScanQLi@40a028d9481f41a29a065462	40a028d9481f41a29a065462845e9dada2b26885
+scansploit	git-pip	FAIL	ERROR: git+https://github.com/huntergregal/scansploit@a0890afeba7f5a7b	a0890afeba7f5a7b00c74aa031f15b28ee4d74f9
+scavenger	git-pip	FAIL	ERROR: git+https://github.com/rndinfosecguy/Scavenger@f67fcf393074225c	f67fcf393074225cd421d0a99afa9a857271a19a
+sccmhunter	git-pip	PASS	cmd=sccmhunter.py	7ab9f8c5fe0bc600d15b8bf72b067ba59e298cc6
+scoutsuite	git-pip	PASS	cmd=(lib/24scripts)	7909f2fc6186063e5c9e7ddef8c4d7d1072c8f3d
+scrape-dns	git-pip	FAIL	ERROR: git+https://github.com/304GEEK/Scrape-DNS@3df392f86e61f2709705c	3df392f86e61f2709705ca9f9e0a7930ad1283db
+scratchabit	git-pip	FAIL	ERROR: git+https://github.com/pfalcon/ScratchABit@e52ba4b64394f677edff	e52ba4b64394f677edff329b460868a1712006b4
+screamer	git-pip	PASS	cmd=screamer	26b2e6730309761770dfd99dfb77a53a815126d7
+scrying	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/scrying@9d50adeaf81733374de843f	9d50adeaf81733374de843f04fb9c985cea30368
+sdnpwn	git-pip	FAIL	ERROR: git+https://github.com/smythtech/sdnpwn@6f9fb651b60cbfa6c71f3eb	6f9fb651b60cbfa6c71f3eb136aa928c1314551c
+sdrtrunk	git-pip	FAIL	ERROR: git+https://github.com/DSheirer/sdrtrunk@d122b04c76f94a4378979e	d122b04c76f94a4378979e971e04bca8ee3c8793
+secretfinder	git-pip	FAIL	ERROR: git+https://github.com/m4ll0k/SecretFinder@d06119dedd9c1505137d	d06119dedd9c1505137d1ec4792d5d5b65c7425d
+secure2csv	git-pip	FAIL	ERROR: git+https://github.com/jschicht/Secure2Csv@b16fdb529986effe152f	b16fdb529986effe152fc6427f044b9d0b9934f4
+see-surf	git-pip	FAIL	ERROR: git+https://github.com/In3tinct/See-SURF@2d15238cfa43c8d968f70e	2d15238cfa43c8d968f70e951bb1830cef7c262c
+seeker	git-pip	FAIL	ERROR: git+https://github.com/thewhiteh4t/seeker@47298d99d81b7746a1abb	47298d99d81b7746a1abb0bfff4dd89e6eb25ec7
+seekr	git-pip	FAIL	ERROR: git+https://github.com/seekr-osint/seekr@55e05e31592554246e2c2c	55e05e31592554246e2c2cc75f33c17783e9cb20
+serializationdumper	git-pip	FAIL	ERROR: git+https://github.com/NickstaDB/SerializationDumper@6d161cdc01	6d161cdc019cc5746298191ee4f608cd01ae02aa
+server-status-pwn	git-pip	FAIL	ERROR: git+https://github.com/mazen160/server-status_PWN@841d55dda9548	841d55dda95483ce6632a0581a0008d99873bd15
+seth	git-pip	FAIL	ERROR: git+https://github.com/SySS-Research/Seth@6e869cd090875b1279458	6e869cd090875b127945856fc313d95f2112cd32
+sh00t	git-pip	FAIL	ERROR: git+https://github.com/pavanw3b/sh00t@8c7321f2d2399b3a75a5d19de	8c7321f2d2399b3a75a5d19de2cbe7dced2b3962
+sha1collisiondetection	git-pip	FAIL	ERROR: git+https://github.com/cr-marcstevens/sha1collisiondetection@a0	a06f1adbe5522f3c939cd6a3f13d5ec7f4c1a988
+shad0w	git-pip	FAIL	ERROR: git+https://github.com/bats3c/shad0w@d35b9dc74319800bbab1678aba	d35b9dc74319800bbab1678aba69258532ec0200
+shadowfinder	git-pip	FAIL	╰─> cffi	5a96f17e9280a3abbf4edf2b4f84bb429038d9aa
+shard	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/philwantsfish/shard/rel	
+shareenum	git-pip	FAIL	ERROR: git+https://github.com/CroweCybersecurity/shareenum@db728dda209	db728dda2097a759232b9cc860c2dd58dd2360c7
+sharesniffer	git-pip	FAIL	ERROR: git+https://github.com/shirosaidev/sharesniffer@a0c5ed69de14411	a0c5ed69de144118503ab6702a5adbb212c85103
+sharpfuzz	git-pip	FAIL	ERROR: git+https://github.com/Metalnem/sharpfuzz@7dde242459c5459cb988f	7dde242459c5459cb988fb8ace4397a9485d720f
+shellcode-compiler	git-pip	FAIL	ERROR: git+https://github.com/NytroRST/ShellcodeCompiler@8a254632e9951	8a254632e995183da9d7478951b8bacf69dda3fd
+shellen	git-pip	PASS	cmd=shellen	c0c5f8325dd3f0decf03e55d57c4714c797a2dea
+shellerator	git-pip	PASS	cmd=shellerator	6af7f361542ea63dda2a16b8164833e0b1f036a1
+shelling	git-pip	FAIL	ERROR: git+https://github.com/ewilded/shelling@0a6c1352c4a9f32bd450e07	0a6c1352c4a9f32bd450e07519da492b8d88834d
+shellz	git-pip	FAIL	ERROR: git+https://github.com/4ndr34z/shells@6a66d496ae9aabd18c62e853e	6a66d496ae9aabd18c62e853e57877f11f0de6ad
+sherlocked	git-pip	FAIL	ERROR: git+https://github.com/elfmaster/sherlocked@f190c2bd062dfb63605	f190c2bd062dfb63605aaa64cc6172284d8bf162
+shreder	git-pip	PASS	cmd=shreder	a108575e58ef0abb916c51ebfcfe5bc8dc6b97c3
+sign	git-pip	FAIL	ERROR: git+https://github.com/appium/sign@417897275d5abd2b1945ceef8aa4	417897275d5abd2b1945ceef8aa46d7eee9dd5fe
+sigthief	git-pip	FAIL	ERROR: git+https://github.com/secretsquirrel/SigThief@ffb501bcd86acd43	ffb501bcd86acd439e4458a33e9fc5ebed4b59a8
+silenteye	git-pip	FAIL	ERROR: git+https://github.com/achorein/silenteye@a53a7ff9e0fa9d9785981	a53a7ff9e0fa9d97859819a19e9ffe9019f6ab8f
+simplify	git-pip	FAIL	ERROR: git+https://github.com/CalebFenton/simplify@c57b0342dcb55cb6e11	c57b0342dcb55cb6e1152e5a3bea8fea84a02a86
+sipffer	git-pip	FAIL	ERROR: git+https://github.com/xenomuta/SIPffer@efc3ff15ec58f790db7f0dd	efc3ff15ec58f790db7f0dd2e5d494ac2515e2d7
+sireprat	git-pip	PASS	cmd=(lib/2scripts)	b8ef60ba40e3581ffc28441a16509ad8ffe5963d
+sitadel	git-pip	PASS	cmd=sitadel	077c4e48bc25bfd4097b5f5284f16f76edf705cf
+skul	git-pip	FAIL	ERROR: git+https://github.com/cryptcoffee/skul@7bd83f1a0f71da6f7187e73	7bd83f1a0f71da6f7187e73be8f398ab33b9a471
+skydive	git-pip	FAIL	ERROR: git+https://github.com/skydive-project/skydive@a4452f21475423ba	a4452f21475423ba507db191901357fec8ac98fe
+skyjack	git-pip	FAIL	ERROR: git+https://github.com/samyk/skyjack@24e387852666f122b1dc3d8983	24e387852666f122b1dc3d8983a74fc481a46943
+slackpirate	git-pip	FAIL	ERROR: git+https://github.com/emtunc/SlackPirate@99e470ff5c0772db1a0eb	99e470ff5c0772db1a0eb42eac3448bda06b1e30
+sleuthql	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/RhinoSecurityLabs/Sleut	
+slipit	git-pip	PASS	cmd=slipit	90ffe9115b11d1407d0976d6bc1f2b5f9937cbeb
+slither	git-pip	PASS	cmd=slither	6010f363d426e5e9e005e6b35e480362241e61ea
+sloth-fuzzer	git-pip	FAIL	ERROR: git+https://github.com/mfontanini/sloth-fuzzer@0f0cf2e21321b064	0f0cf2e21321b064cdceaaf1c8fc95416851ded4
+slowloris-py	git-pip	PASS	cmd=(lib/3scripts)	890f72df2757530a7ef44ce5ed1d026bc9ba318c
+smartphone-pentest-framework	git-pip	FAIL	ERROR: git+https://github.com/georgiaw/Smartphone-Pentest-Framework@3b	3bbd1c42d96fb4229cddf5998f8de9f82504b33c
+smbcrunch	git-pip	FAIL	ERROR: git+https://github.com/Raikia/SMBCrunch@313400ee089295bc040dd9c	313400ee089295bc040dd9c7ae5518be685bd591
+smbsr	git-pip	FAIL	ERROR: git+https://github.com/oldboy21/SMBSR@7f86241bdd2949ffc9af3f322	7f86241bdd2949ffc9af3f322c90ea6e222492f3
+smtptester	git-pip	FAIL	ERROR: git+https://github.com/xFreed0m/SMTPTester@231deea2f0c09f792493	231deea2f0c09f792493bb653c5b678d23205322
+smuggler	git-pip	FAIL	ERROR: git+https://github.com/defparam/smuggler@2be871e6151ce85167a277	2be871e6151ce85167a277fab21c74c851d8b20b
+smuggler-py	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/gwen001/pentest-tools/b	
+snallygaster	git-pip	PASS	cmd=snallygaster	1819e2796cb92241166e3e4f2d78e1b45c85c859
+snare	git-pip	PASS	cmd=snare	b17fdfe7c2ba3ac540548763d73fc475cfc185c4
+sniff-probe-req	git-pip	PASS	cmd=(lib/5scripts)	0dacf88f072a31cae481e662015136ae72caa5bc
+sniffer	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/julioreynaga/sniffer' w	
+snmp-brute	git-pip	FAIL	ERROR: git+https://github.com/SECFORCE/SNMP-Brute@830bb0a1f63b3cc56dd5	830bb0a1f63b3cc56dd51a6fcbb285d6b7454c1e
+snscrape	git-pip	PASS	cmd=snscrape	614d4c2029a62d348ca56598f87c425966aaec66
+snuck	git-pip	FAIL	ERROR: git+https://github.com/mauro-g/snuck@76196b689740dac1924d308580	76196b689740dac1924d3085803dab72abb3f8d6
+snyk	git-pip	FAIL	ERROR: git+https://github.com/snyk/cli@09f235de5d102c4bfe094cd25201e30	09f235de5d102c4bfe094cd25201e304079d5bb6
+social-mapper	git-pip	FAIL	ERROR: git+https://github.com/SpiderLabs/social_mapper@92be8daebd850f8	92be8daebd850f865d26306fe9bcd20562f9364f
+social-vuln-scanner	git-pip	FAIL	ERROR: git+https://github.com/Betawolf/social-vuln-scanner@91794c6150a	91794c6150a706948bcf0799abd2d711021ebca1
+socialfish	git-pip	FAIL	hint: See above for details.	3589ef30407e901e01f25cf6db7fe68e095baae1
+socialpwned	git-pip	FAIL	ERROR: git+https://github.com/MrTuxx/SocialPwned@333d759ece49beeb69785	333d759ece49beeb69785e06cef234bfecb7ffd2
+socialscan	git-pip	PASS	cmd=socialscan	5ae42d0f82b0ebd717b3ae52b693b4ececa902b1
+sooty	git-pip	FAIL	ERROR: git+https://github.com/TheresAFewConors/Sooty@6236fd155e07260cb	6236fd155e07260cb24d03409c887cf6fdc16f35
+spektrum	git-pip	FAIL	ERROR: git+https://github.com/pavels/spektrum@5ac7b06566d1dde5f0d217db	5ac7b06566d1dde5f0d217db3de93f9cbbe86389
+sploitctl	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/sploitctl@45c02a3f3c148d7735e6	45c02a3f3c148d7735e604f0388dbd010f3c18d6
+spoofy	git-pip	PASS	cmd=spoofy	83854fa32f66ff657dfcdd73f0fc548751c63c89
+spookflare	git-pip	FAIL	ERROR: git+https://github.com/hlldz/SpookFlare@19491b5e0e0b12eb57c6e1d	19491b5e0e0b12eb57c6e1d6679ffc8c277d6880
+spotbugs	git-pip	FAIL	ERROR: git+https://github.com/spotbugs/spotbugs@afd01a4214bef1e1a4c8c0	afd01a4214bef1e1a4c8c00e2b37ac0e9ffad20a
+spray365	git-pip	FAIL	ERROR: git+https://github.com/MarkoH17/Spray365@22b39af5e6682bf23662c0	22b39af5e6682bf23662c03cf17c2967152e3192
+spraycharles	git-pip	PASS	cmd=spraycharles	131f8c63a1b0b11984efb69c809ad1323539c152
+spyse	git-pip	PASS	cmd=spyse	cd11ba9d4a15396cc84a43d728588a733a3a93f8
+sr-71	git-pip	FAIL	ERROR: git+https://gitlab.com/Edu0x01/SR-71@6a17150b3c4a8915dd758d9bfe	6a17150b3c4a8915dd758d9bfe690e10fb047b4f
+ssh-honeypot	git-pip	FAIL	ERROR: git+https://github.com/droberson/ssh-honeypot@4bda71c71daffc77d	4bda71c71daffc77db14bfd346cb423ac1e2b8da
+ssh-mitm	git-pip	FAIL	ERROR: git+https://github.com/jtesta/ssh-mitm@70998ba1b671268b641c2081	70998ba1b671268b641c2081d519107bf62cfa42
+sslnuke	git-pip	FAIL	ERROR: git+https://github.com/jtripper/sslnuke@c5faeaa4b3d0fbbbcc5736b	c5faeaa4b3d0fbbbcc5736bd876c44867ba9d293
+sslscan2	git-pip	FAIL	ERROR: git+https://github.com/rbsec/sslscan@4be2904ac2cc5a31078e6f1b9a	4be2904ac2cc5a31078e6f1b9afc21637599dfa0
+ssma	git-pip	FAIL	ERROR: git+https://github.com/secrary/SSMA@2a2b6bdc6c388b3dcd51dd9884c	2a2b6bdc6c388b3dcd51dd9884c631c32aaf9d69
+ssrfmap	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/swisskyrepo/SSRFmap@290	290e07d75c52d68e021b6d0b4200c2a41ea20365
+stacoan	git-pip	FAIL	ERROR: git+https://github.com/vincentcox/StaCoAn@bb05ce5c845ec2aa3ca48	bb05ce5c845ec2aa3ca48dec648acd9479caf9e4
+stacs	git-pip	FAIL	╰─> stacs	11f350344a8971f7d1d7a4af39f978d938165487
+stardox	git-pip	FAIL	ERROR: git+https://github.com/0xPrateek/Stardox@aa0a5710666e1de1ef575b	aa0a5710666e1de1ef575b9873520299aad73c8f
+stegdetect	git-pip	FAIL	ERROR: git+https://github.com/redNixon/stegdetect@28a4f074a71c68258131	28a4f074a71c682581314491224f9f41511c82e7
+stegolego	git-pip	FAIL	ERROR: git+https://github.com/razc411/StegoLeggo@85354f645095c965b919a	85354f645095c965b919a7231226d032a775207c
+stegsolve	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/zardus/ctf-tools/blob/m	
+stews	git-pip	FAIL	ERROR: git+https://github.com/PalindromeLabs/STEWS@c7bba5a3970c031a9a0	c7bba5a3970c031a9a0bc199c722b667167393e8
+sticky-keys-hunter	git-pip	FAIL	ERROR: git+https://github.com/ztgrace/sticky_keys_hunter@c816fc96e382c	c816fc96e382c8a5bc50d9406e11cf4cdab6f6ab
+stoq	git-pip	PASS	cmd=stoq	8bfc78b226ee6500eb78e1bdf361fc83bc5005b7
+striker	git-pip	FAIL	ERROR: git+https://github.com/UltimateHackers/Striker@87c184d2cdfb1096	87c184d2cdfb10967282ce5980b28f80c00d9dfe
+stringsifter	git-pip	FAIL	ERROR: Failed to build 'numpy' when calling build backend hook get_req	33c0cd5538bf4dc499505b63f89bc045b191a0df
+strutscan	git-pip	FAIL	ERROR: git+https://github.com/riusksk/StrutScan@8712c12ac9f92f0cc77a79	8712c12ac9f92f0cc77a79e8bf44589e4c00e3da
+subbrute	git-pip	FAIL	ERROR: git+https://github.com/TheRook/subbrute@07d29259c337787bf33626d	07d29259c337787bf33626ddc1a713275cf9bc9b
+sublert	git-pip	PASS	cmd=(lib/4scripts)	56d2a125b3e0d8bb15c43d90fe1bf8a47c678da8
+subscraper	git-pip	PASS	cmd=subscraper	29aa5ccb44aa57ef97e25dd01546662876744659
+suid3num	git-pip	FAIL	ERROR: git+https://github.com/Anon-Exploiter/SUID3NUM@34296a70040776f6	34296a70040776f655b15861fb2b97a5a2496a26
+suricata-verify	git-pip	FAIL	ERROR: git+https://github.com/OISF/suricata-verify@4419875ec20d86ac129	4419875ec20d86ac1291ff84addab489aa38870a
+svn-extractor	git-pip	FAIL	ERROR: git+https://github.com/anantshri/svn-extractor@68298048d560722d	68298048d560722d0f3d90f161655576fb2ef725
+swamp	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/jakecreps/swamp' when g	
+swap-digger	git-pip	FAIL	ERROR: git+https://github.com/sevagas/swap_digger@4d18ce0b93f0f82ea96d	4d18ce0b93f0f82ea96dd74c8a70f7ff3f805f7f
+syborg	git-pip	FAIL	ERROR: git+https://github.com/MilindPurswani/Syborg@5cd010b941920965f4	5cd010b941920965f48a886cdcf0c23d817ed5f7
+sylkie	git-pip	FAIL	ERROR: git+https://github.com/dlrobertson/sylkie@1cf170f4ab75a1554ab81	1cf170f4ab75a1554ab810689780a338a1fed22c
+syringe	git-pip	FAIL	ERROR: git+https://github.com/securestate/syringe@79a703e302320bd72d0e	79a703e302320bd72d0e35a39dffa7c8c3fd83d2
+tachyon-scanner	git-pip	PASS	cmd=(lib/6scripts)	ba0fe61c957a950a1d8fd22fcb543ab68a81d6b9
+tactical-exploitation	git-pip	FAIL	ERROR: git+https://github.com/0xdea/tactical-exploitation@2789e9fd7354	2789e9fd735464dafb1b86c5836abf207d105289
+taipan	git-pip	FAIL	ERROR: git+https://github.com/enkomio/Taipan@9861eeb6137b50550b06e667f	9861eeb6137b50550b06e667f70ed1ad88f19713
+takeover	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/m4ll0k/takeover' when g	
+targetedkerberoast	git-pip	FAIL	ERROR: git+https://github.com/ShutdownRepo/targetedkerberoast@5857fb41	5857fb41300e934068f500fa545b2f005be0df11
+tchunt-ng	git-pip	FAIL	ERROR: git+https://github.com/antagon/TCHunt-ng@b8cf7fcf9c01228999c2d3	b8cf7fcf9c01228999c2d3869cead276d829abbe
+tcpcopy	git-pip	FAIL	ERROR: git+https://github.com/session-replay-tools/tcpcopy@929511d8dcf	929511d8dcf020afd024083e08279971437df083
+tcpdstat	git-pip	FAIL	ERROR: git+https://github.com/netik/tcpdstat@be5bd28daab852e5d79ea95e8	be5bd28daab852e5d79ea95e8932c4d7e49d7063
+tell-me-your-secrets	git-pip	FAIL	ERROR: Failed to build 'pandas' when getting requirements to build whe	5434b9d5a00b027791bdaa3d6e531b6e32be1a67
+thedorkbox	git-pip	FAIL	ERROR: git+https://github.com/cybersafeblr/thedorkbox@43852d3cb2104702	43852d3cb2104702a8f1d6ee54a87e2b2b04b384
+threat-finder	git-pip	FAIL	ERROR: git+https://github.com/offseq/threat-finder@23b6f7accd45556d832	23b6f7accd45556d832a9537a3b984a0b53cedca
+threatspec	git-pip	PASS	cmd=threatspec	0c03d6076eabc226cbe9f126e299871cbcda5a0f
+tidos-framework	git-pip	PASS	cmd=(lib/11scripts)	ccef7b67fa6b0c35a0d3f042c52c3d6247c2fd1c
+timeverter	git-pip	FAIL	ERROR: git+https://github.com/D3vil0p3r/timeverter@24b715eef6cdc378284	24b715eef6cdc378284cbc7c7d83fb438e135eb5
+tls-attacker	git-pip	FAIL	ERROR: git+https://github.com/RUB-NDS/TLS-Attacker@5ab7d3d6a0a82e2fef8	5ab7d3d6a0a82e2fef8a298a7a59da61d0da979e
+tlsfuzzer	git-pip	PASS	cmd=(lib/5scripts)	51aad6e9ae42f5b045fa9b76129fe0746631784d
+tlshelpers	git-pip	FAIL	ERROR: git+https://github.com/hannob/tlshelpers@e8914caffbb3f17c5fafdb	e8914caffbb3f17c5fafdbc98aa8992bb3367c6a
+token-hunter	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/GitLab-Red-Team/token-h	
+token-reverser	git-pip	FAIL	ERROR: git+https://github.com/dariusztytko/token-reverser@cbb4528c6d1b	cbb4528c6d1be04a425f7927e628d22a0d9d3b0b
+tor-router	git-pip	FAIL	ERROR: git+https://github.com/Edu4rdSHL/tor-router@5b79c1ce4944a0baf73	5b79c1ce4944a0baf7361d841493db8c7148351c
+torcrawl	git-pip	PASS	cmd=torcrawl	2fb5d7842ab5f1bd3aae38e9d3bac21c30ae92f9
+torctl	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/torctl@202e4b2f9a6766b69fd92a2	202e4b2f9a6766b69fd92a2184263d4e8f536256
+torpy	git-pip	PASS	cmd=(lib/5scripts)	ebf000cc93d2d7b3ddf68f2604afd46c998ae1c1
+trape	git-pip	FAIL	ERROR: git+https://github.com/jofpin/trape@6baae245691997742a519797672	6baae245691997742a51979767254d7da580eadd
+traxss	git-pip	FAIL	ERROR: git+https://github.com/M4cs/traxss@48dee2eb086790e52f3b0f902531	48dee2eb086790e52f3b0f90253191911c1dc00e
+trevorproxy	git-pip	PASS	cmd=trevorproxy	a7e9b02b61032076397c1c86ca66caca4f7a1ca4
+trevorspray	git-pip	PASS	cmd=trevorspray	33637c4b5e565c157fc0ea9321197159b5246494
+triton	git-pip	FAIL	╰─> triton-library	c1e57f0132d78e0ed5fc6b1aeb059baf7b7f7986
+truegaze	git-pip	PASS	cmd=truegaze	c3f26bcde2014f474528da59a1506dff9c5be8d5
+trusttrees	git-pip	FAIL	╰─> pygraphviz	a9b7399f2b30f556e64ae76e9aadde8910fb7238
+tsh-sctp	git-pip	FAIL	ERROR: git+https://github.com/infodox/tsh-sctp@850a2da4bfc13d691dafba6	850a2da4bfc13d691dafba60de4ca3c388f14544
+ttpassgen	git-pip	PASS	cmd=ttpassgen	70e87907eb9750cd3426af4d1d7bbb2f33ca80c4
+tweetshell	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/thelinuxchoice/tweetshe	
+twint	git-pip	PASS	cmd=twint	e7c8a0c764f6879188e5c21e25fb6f1f856a7221
+typo3scan	git-pip	FAIL	ERROR: git+https://github.com/whoot/Typo3Scan@0c4ec73efb30e13431753c8b	0c4ec73efb30e13431753c8ba216826ce66a28b6
+tyton	git-pip	FAIL	ERROR: git+https://github.com/nbulischeck/tyton@f7400760107e93e498fc3a	f7400760107e93e498fc3a300f1c5f5baca5478c
+uberfile	git-pip	PASS	cmd=uberfile	4414c2a5fdbbab9a604b92e76eab54fe15a70dd3
+udork	git-pip	FAIL	ERROR: git+https://github.com/m3n0sd0n4ld/uDork@1a0aab023ba76bc921907b	1a0aab023ba76bc921907b04c8dcf3200170cebd
+udp-hunter	git-pip	FAIL	ERROR: git+https://github.com/NotSoSecure/udp-hunter@b95cce5cdfd8512be	b95cce5cdfd8512bee37adc8183afc7526e2f015
+udpastcp	git-pip	FAIL	ERROR: git+https://github.com/Hello71/udpastcp@683b5e32217bb057d8d50a4	683b5e32217bb057d8d50a47805d3d40cc5288b8
+udsim	git-pip	FAIL	ERROR: git+https://github.com/zombieCraig/UDSim@b3794644313ffe778be150	b3794644313ffe778be150121fe38a3da67e9367
+uefi-firmware-parser	git-pip	PASS	cmd=uefi-firmware-parser	eaaa3e4d5f39397e4a8efe701840f83073d2c82e
+ufonet	git-pip	FAIL	hint: See above for details.	0f248d346bac8b1ce3fa6c658ae476c79bd5e796
+uhoh365	git-pip	FAIL	ERROR: git+https://github.com/Raikia/UhOh365@110277a551aadbd896ce23371	110277a551aadbd896ce233716db2760ee707a1c
+ultimate-facebook-scraper	git-pip	FAIL	ERROR: git+https://github.com/harismuneer/Ultimate-Facebook-Scraper@21	21976a3eb127699cf07e107f767711ae42b656c3
+unicorn-powershell	git-pip	FAIL	ERROR: git+https://github.com/trustedsec/unicorn@c1d914d245d93080a3f72	c1d914d245d93080a3f72f8bc90fbae3a3e6424b
+unifuzzer	git-pip	FAIL	ERROR: git+https://github.com/rk700/uniFuzzer@3385a3b63c77e17d0f35c3a6	3385a3b63c77e17d0f35c3a69819bdc1ea1bd759
+unredact-tools	git-pip	PASS	cmd=(lib/10scripts)	9825add581d44ff545b77ec105047759f7e7fdd2
+unstrip	git-pip	FAIL	ERROR: git+https://github.com/pzread/unstrip@05e00c21c31ff9a5db90eed42	05e00c21c31ff9a5db90eed425c1bdf1d960bd64
+untwister	git-pip	FAIL	ERROR: git+https://github.com/altf4/untwister@a42b8f8481b80fefc79d020b	a42b8f8481b80fefc79d020bdf10fb062e76a232
+upnp-pentest-toolkit	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/UPnP-Pentest-Toolkit@b5b18683ce	b5b18683ce039a704c623f5f2d85248d29a70deb
+uptux	git-pip	FAIL	ERROR: git+https://github.com/initstring/uptux@85ccfd0f2e9edfd46003be4	85ccfd0f2e9edfd46003be4a4875a9452ea956b4
+urx	git-pip	FAIL	ERROR: git+https://github.com/hahwul/urx@736b875f606adda7925dc452b7bb7	736b875f606adda7925dc452b7bb733267a1c05e
+user-scanner	git-pip	PASS	cmd=user-scanner	62d0ecaa2608bd5960f3501a806d763cf58360c8
+userrecon	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/thelinuxchoice/userreco	
+userrecon-py	git-pip	PASS	cmd=userrecon-py	eebd422fa1a7d51980ad9e5b861d522eadf15934
+usnjrnl2csv	git-pip	FAIL	ERROR: git+https://github.com/jschicht/UsnJrnl2Csv@1ecbddc583f74ca80c3	1ecbddc583f74ca80c3aec607a4de919b37c3471
+v3n0m	git-pip	FAIL	╰─> venom	16b629fcc6c18ea46b514329171c352033a5c9d9
+valhalla-api	git-pip	PASS	cmd=(lib/4scripts)	b5f495c28dbf1ae26c3df03688a4d0419673c934
+vault-scanner	git-pip	FAIL	ERROR: git+https://github.com/abhisharma404/vault@0303cf425f028ce38cfa	0303cf425f028ce38cfaf40640d625861b7c805a
+vbrute	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/vbrute@11dda8bde18f42b864a0a553	11dda8bde18f42b864a0a5533d2352debf06c85e
+vbscan	git-pip	FAIL	ERROR: git+https://github.com/rezasp/vbscan@2b1ce48c11b2d73127da25c6e2	2b1ce48c11b2d73127da25c6e2bb66edf8236b2d
+verinice	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/SerNet/verinice@15eae36	15eae36d0f6e65ba24c8e3afafc3f377e76b6ce2
+vhostscan	git-pip	PASS	cmd=VHostScan	acc7890071fac294b2b8be4f22fb7c609c837daa
+viper	git-pip	FAIL	╰─> pydeep	fdd7855249340cdf114447822026ded66f17d6a3
+visualize-logs	git-pip	PASS	cmd=(lib/6scripts)	d2e370e8099eebd334a19d7f096c2c6ec900c20c
+vlan-hopping	git-pip	FAIL	ERROR: git+https://github.com/nccgroup/vlan-hopping@a37ba4e84fa125b196	a37ba4e84fa125b19687b2cb54035c621e29dac3
+vmcloak	git-pip	PASS	cmd=vmcloak	fae1f294d347a735c7c1bfb6a301eb241c75306f
+vpnpivot	git-pip	FAIL	ERROR: git+https://github.com/0x36/VPNPivot@37bbde07326ab322e8de9c6d17	37bbde07326ab322e8de9c6d172841569bd95879
+vscan	git-pip	FAIL	ERROR: git+https://github.com/pasjtene/Vscan@da4e47e39884a5f1bc6449033	da4e47e39884a5f1bc6449033d2977e30461574a
+vulmap	git-pip	FAIL	ERROR: git+https://github.com/vulmon/Vulmap@a167c4739ee7bad6019c9eb097	a167c4739ee7bad6019c9eb097e76153f66877c3
+vulnerabilities-spider	git-pip	FAIL	ERROR: git+https://github.com/muhammad-bouabid/Vulnerabilities-spider@	426e70f6ad751d871f9a2c5c87de759d744154cb
+vulnx	git-pip	FAIL	ERROR: git+https://github.com/anouarbensaad/vulnx@bcf451d20941c674005f	bcf451d20941c674005f2b42407cb24fb69cfdab
+vulture-black	git-pip	PASS	cmd=(lib/6scripts)	8b7a1ce5ab6e3f0fff562da302667d7d239747a5
+w13scan	git-pip	FAIL	ERROR: git+https://github.com/boy-hack/w13scan@432b835a47e5dea0358af2f	432b835a47e5dea0358af2f1001f2fb75cf2d0e2
+wafpass	git-pip	FAIL	ERROR: git+https://github.com/wafpassproject/wafpass@4211785b1e370282b	4211785b1e370282ba1578633cb3252f0325a8e2
+waybackpack	git-pip	PASS	cmd=waybackpack	c5507a08e47fa918030923792f4858f31c993328
+wayparam	git-pip	PASS	cmd=wayparam	903da9aaeda6707da9bf9a46332704bd1ac078a8
+wdict	git-pip	FAIL	ERROR: git+https://github.com/pyqlsa/wdict@3b7f75328ac604c1db8eb56ab09	3b7f75328ac604c1db8eb56ab098f77972bc935e
+webfixy	git-pip	FAIL	ERROR: git+https://github.com/takeshixx/webfixy@5d477b05eb863035b7ea50	5d477b05eb863035b7ea50c2c6062005bdc3b685
+webkiller	git-pip	FAIL	ERROR: git+https://github.com/ultrasecurity/webkiller@d680598ded223238	d680598ded2232383c1d7a7419344df329946a91
+webrute	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/webrute@cda179d986ab75cd9947fb	cda179d986ab75cd9947fbd896fc7b5ffc04cbb8
+webxploiter	git-pip	FAIL	ERROR: git+https://github.com/xionsec/WebXploiter@c03fe6b04ab7349460aa	c03fe6b04ab7349460aa83666635956ca0589a99
+weebdns	git-pip	FAIL	ERROR: git+https://github.com/WeebSec/weebdns@c01c04fa3de7d1636e52bcdb	c01c04fa3de7d1636e52bcdb3d89dc4c789180a6
+weirdaal	git-pip	FAIL	ERROR: git+https://github.com/carnal0wnage/weirdAAL@c14e36d7bb82447f38	c14e36d7bb82447f38a43da203f4bc29429f4cf4
+wesng	git-pip	PASS	cmd=(lib/4scripts)	a65dfb9455b4122c4b8ff41d77ac72d14898b155
+whapa	git-pip	FAIL	ERROR: git+https://github.com/B16f00t/whapa@c17ca34e570411280fa2ccd3db	c17ca34e570411280fa2ccd3db0b08394da246b3
+whatportis	git-pip	PASS	cmd=whatportis	59a1718bf7c531f2a5a4e213cad0c047ce9c1c94
+whatsmyname	git-pip	FAIL	ERROR: git+https://github.com/WebBreacher/WhatsMyName@abcb19d6809f0e96	abcb19d6809f0e963e353819c571133b45b6a106
+whatwaf	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/Ekultek/WhatWaf@06c815a	06c815ac541c9bba5c1a0f43ad8abfd44d6abcde
+whichcdn	git-pip	PASS	cmd=whichCDN	5fc6dddb8bfe144135d43e1c7d7705eb823dfd3c
+whispers	git-pip	FAIL	ERROR: Failed to build 'lxml' when getting requirements to build wheel	24ee0f03490c0a6607e4d6fd960a791d1a7ff50f
+wifi-autopwner	git-pip	FAIL	ERROR: git+https://github.com/Mi-Al/WiFi-autopwner@faa4d0197037c522861	faa4d0197037c5228612837ea2f2d170a177a1be
+wifi-pumpkin	git-pip	PASS	cmd=(lib/28scripts)	344a47588f622730bc38b498b915e584cef4a19b
+wificurse	git-pip	FAIL	ERROR: git+https://github.com/oblique/wificurse@f9cfa0968d215cc03b9f83	f9cfa0968d215cc03b9f835a6bdfe61dca0c95bb
+wifit3	git-pip	PASS	cmd=wifit3	5c8b604e7ebd6fb95efcbe038b37d4df57994325
+windapsearch	git-pip	FAIL	ERROR: git+https://github.com/ropnop/windapsearch@7724ec4191d72ef6c26f	7724ec4191d72ef6c26f59cf1ba61ea971718dea
+windivert	git-pip	FAIL	ERROR: git+https://github.com/basil00/Divert@f71a360cb0f0d75b9ead41a2a	f71a360cb0f0d75b9ead41a2a5d052613aae6db8
+windows-prefetch-parser	git-pip	PASS	cmd=(lib/3scripts)	bc1fa58e82918c887d61981ec400e290ecbc6d1e
+windowsspyblocker	git-pip	FAIL	ERROR: git+https://github.com/crazy-max/WindowsSpyBlocker@87266541e57a	87266541e57a5f4332d8fd939f2a03675566e17c
+winpwn	git-pip	FAIL	ERROR: git+https://github.com/S3cur3Th1sSh1t/WinPwn@cba1769c2d425a4dde	cba1769c2d425a4ddeaae63d7c4441e53be59092
+wmi-forensics	git-pip	FAIL	ERROR: git+https://github.com/davidpany/WMI_Forensics@0ab08dca7938d268	0ab08dca7938d26846497be9e450b7bb2ca7fff3
+wondershaper	git-pip	FAIL	ERROR: git+https://github.com/magnific0/wondershaper@98792b55c2ebf4ab4	98792b55c2ebf4ab4cafffb0780e0c4185fdc03d
+wordlistctl	git-pip	FAIL	ERROR: git+https://github.com/BlackArch/wordlistctl@868b17c5e94691ff22	868b17c5e94691ff22eec3f6fa07c323357a614b
+wordlister	git-pip	FAIL	ERROR: git+https://github.com/4n4nk3/Wordlister@7457c21bb5c589670ed808	7457c21bb5c589670ed808917b19abbc11fa874e
+wpbullet	git-pip	FAIL	ERROR: git+https://github.com/webarx-security/wpbullet@6185112f0a29847	6185112f0a298473ca403f198e8ed686a652da2f
+wpintel	git-pip	FAIL	ERROR: git+https://github.com/Tuhinshubhra/WPintel@a2541934bb0606c82bb	a2541934bb0606c82bbaae9d76c60eabf7640fb7
+wpseku	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/m4ll0k/WPSeku' when git	
+wreckuests	git-pip	FAIL	ERROR: git+https://github.com/JamesJGoodwin/wreckuests@69b6c2762f03782	69b6c2762f037827b83ce1593a90a3ba26f9562d
+wsuspect-proxy	git-pip	FAIL	ERROR: git+https://github.com/ctxis/wsuspect-proxy@89f93756e6617e4798a	89f93756e6617e4798a16e6fc8c4e2b186765328
+x-rsa	git-pip	FAIL	ERROR: git+https://github.com/X-Vector/X-RSA@291d4c74a528d3c5c5e55207c	291d4c74a528d3c5c5e55207cdc4ceda001142bc
+x64dbg	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/x64dbg/x64dbg/releases'	
+x8	git-pip	FAIL	ERROR: git+https://github.com/Sh1Yo/x8@c78f246a497196d1658aec32ab7ed76	c78f246a497196d1658aec32ab7ed76fbac0a11e
+xcat	git-pip	PASS	cmd=xcat	d0b12cce8531d57c039f1cfd23619fd04b5e6cb0
+xmlrpc-bruteforcer	git-pip	FAIL	ERROR: git+https://github.com/kavishgr/xmlrpc-bruteforcer@6a463710f187	6a463710f1878c12f43052e6879895bb0b5e9bf4
+xpl-search	git-pip	FAIL	ERROR: git+https://github.com/CoderPirata/XPL-SEARCH@d4dbc9765645d71b5	d4dbc9765645d71b59a944d6699a43eaeb3ddbc6
+xrop	git-pip	FAIL	ERROR: git+https://github.com/acama/xrop@0083e9464218e709df70477579965	0083e9464218e709df70477579965fbf3dd46fd4
+xss-freak	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/hacker900123/XSS-Freak'	
+xsscon	git-pip	FAIL	ERROR: git+https://github.com/menkrep1337/XSSCon@ce91fd6ff3a3e9057ea97	ce91fd6ff3a3e9057ea97b67792497a5be73383e
+xssscan	git-pip	FAIL	ERROR: git+https://github.com/gwroblew/detectXSSlib@7f1ea90279f5075b17	7f1ea90279f5075b17b49a0993f0ca2a6289c78f
+xwaf	git-pip	FAIL	ERROR: git+https://github.com/3xp10it/bypass_waf@c6f6bb71af100efb0904c	c6f6bb71af100efb0904c224a12baf0a737ae38c
+yaaf	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/RomeuG/YAAF' when git c	
+yeti	git-pip	FAIL	ERROR: Failed to build 'git+https://github.com/yeti-platform/yeti@7d5b	7d5b08615c05b38f82ea4bc0dca121398efe85e9
+ysoserial	git-pip	FAIL	ERROR: git+https://github.com/frohoff/ysoserial@218bcffcaaa904a4e392f0	218bcffcaaa904a4e392f0c15d9e2874533635a3
+zarn	git-pip	FAIL	ERROR: git+https://github.com/htrgouvea/zarn@15e2f2d52591db5ec54563f0b	15e2f2d52591db5ec54563f0b18a95f574d65c98
+zeek-aux	git-pip	FAIL	ERROR: git+https://github.com/zeek/zeek-aux@5fc29c8cc8954398aab000e549	5fc29c8cc8954398aab000e54981209d682a7d5e
+zelos	git-pip	FAIL	ERROR: Failed to build 'pypacker' when getting requirements to build w	506554d20656c0d4c64c4d326baec179eede211a
+zeratool	git-pip	PASS	cmd=(lib/50scripts)	3fb3262907d5ca7ed9f858472abaabd5e6a45637
+zeus	git-pip	FAIL	ERROR: git+https://github.com/DenizParlak/Zeus@97db15273f7143b17670738	97db15273f7143b17670738589655281706ba1a7
+zeus-scanner	git-pip	FAIL	ERROR: git+https://github.com/Ekultek/Zeus-Scanner@21b87563062326cd480	21b87563062326cd480669f2922f650173a2a18e
+zirikatu	git-pip	FAIL	ERROR: git+https://github.com/pasahitz/zirikatu@afe1d9c6542fd5e45130f2	afe1d9c6542fd5e45130f2bcba1aba5ce86a1de3
+zizzania	git-pip	FAIL	ERROR: git+https://github.com/cyrus-and/zizzania@c275231755bddfe0d1ff8	c275231755bddfe0d1ff8830d98b817eba16df32
+zond	git-pip	FAIL	ERROR: git+https://github.com/zond-rs/zond@c57ba9237ab2a909f0a83e2bbe2	c57ba9237ab2a909f0a83e2bbe28cd8919adf8db
+automato	git-bundle	SKIP	method deferred	
+backdoorppt	git-bundle	SKIP	method deferred	
+binproxy	git-bundle	SKIP	method deferred	
+bqm	git-bundle	SKIP	method deferred	
+bsqlinjector	git-bundle	SKIP	method deferred	
+c7decrypt	git-bundle	SKIP	method deferred	
+catphish	git-bundle	SKIP	method deferred	
+chronoleak	git-bundle	SKIP	method deferred	
+ciphr	git-bundle	SKIP	method deferred	
+cmsfuzz	git-bundle	SKIP	method deferred	
+cve-api	git-bundle	SKIP	method deferred	
+dawnscanner	git-bundle	SKIP	method deferred	
+dcdetector	git-bundle	SKIP	method deferred	
+fingerprinter	git-bundle	SKIP	method deferred	
+gocabrito	git-bundle	SKIP	method deferred	
+hatcloud	git-bundle	SKIP	method deferred	
+hellraiser	git-bundle	SKIP	method deferred	
+hoper	git-bundle	SKIP	method deferred	
+jira-scan	git-bundle	SKIP	method deferred	
+joomlavs	git-bundle	SKIP	method deferred	
+kautilya	git-bundle	SKIP	method deferred	
+kh2hc	git-bundle	SKIP	method deferred	
+origami	git-bundle	SKIP	method deferred	
+osert	git-bundle	SKIP	method deferred	
+pdfwalker	git-bundle	SKIP	method deferred	
+penbox	git-bundle	SKIP	method deferred	
+poracle	git-bundle	SKIP	method deferred	
+prometheus-firewall	git-bundle	SKIP	method deferred	
+proxenet	git-bundle	SKIP	method deferred	
+ps1encode	git-bundle	SKIP	method deferred	
+pwcrack	git-bundle	SKIP	method deferred	
+rbkb	git-bundle	SKIP	method deferred	
+reverseip	git-bundle	SKIP	method deferred	
+seccomp-tools	git-bundle	SKIP	method deferred	
+sitediff	git-bundle	SKIP	method deferred	
+smbexec	git-bundle	SKIP	method deferred	
+sn1per	git-bundle	SKIP	method deferred	
+snapception	git-bundle	SKIP	method deferred	
+ssrf-proxy	git-bundle	SKIP	method deferred	
+staekka	git-bundle	SKIP	method deferred	
+thefatrat	git-bundle	SKIP	method deferred	
+tlspretense	git-bundle	SKIP	method deferred	
+ubiquiti-probing	git-bundle	SKIP	method deferred	
+vane	git-bundle	SKIP	method deferred	
+vcsmap	git-bundle	SKIP	method deferred	
+vsaudit	git-bundle	SKIP	method deferred	
+whitewidow	git-bundle	SKIP	method deferred	
+wordpress-exploit-framework	git-bundle	SKIP	method deferred	
+wpbrute-rpc	git-bundle	SKIP	method deferred	
+xerosploit	git-bundle	SKIP	method deferred	
+xspear	git-bundle	SKIP	method deferred	
+xxeinjector	git-bundle	SKIP	method deferred	
+yasuo	git-bundle	SKIP	method deferred	
+zackattack	git-bundle	SKIP	method deferred	
+zsteg	git-bundle	SKIP	method deferred	
+bagbak	npm-git	SKIP	method deferred	
+bluebox-ng	npm-git	SKIP	method deferred	
+brosec	npm-git	SKIP	method deferred	
+cloudsploit	npm-git	SKIP	method deferred	
+expose	npm-git	SKIP	method deferred	
+git-dump	npm-git	SKIP	method deferred	
+leena	npm-git	SKIP	method deferred	
+moloch	npm-git	SKIP	method deferred	
+novahot	npm-git	SKIP	method deferred	
+padoracle	npm-git	SKIP	method deferred	
+pown	npm-git	SKIP	method deferred	
+promptfoo	npm-git	SKIP	method deferred	
+pwned	npm-git	SKIP	method deferred	
+roadlib	npm-git	SKIP	method deferred	
+roadoidc	npm-git	SKIP	method deferred	
+roadrecon	npm-git	SKIP	method deferred	
+roadtx	npm-git	SKIP	method deferred	
+rupture	npm-git	SKIP	method deferred	
+shuji	npm-git	SKIP	method deferred	
+snarf-mitm	npm-git	SKIP	method deferred	
+uppwn	npm-git	SKIP	method deferred	
+wscript	npm-git	SKIP	method deferred	
+wssip	npm-git	SKIP	method deferred	
+xxexploiter	npm-git	SKIP	method deferred	

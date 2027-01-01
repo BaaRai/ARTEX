@@ -309,7 +309,14 @@ def install(name: str, dry_run: bool = False) -> dict[str, Any]:
                     "output": out, "steps": steps}
 
     if method == "pip":
-        rc, out = _run([sys.executable, "-m", "pip", "install", "--break-system-packages", name],
+        # Install from the tool's own source, never a bare name on PyPI: a different project can
+        # own the same name there (e.g. "dissector" is a font tool), so a name install fetches the
+        # wrong program. The manifest's url is the real project.
+        if url and ("github.com" in url or "gitlab.com" in url or url.endswith(".git")):
+            target = "git+" + url
+        else:
+            target = name
+        rc, out = _run([sys.executable, "-m", "pip", "install", "--break-system-packages", target],
                        env=env)
         return {"ok": rc == 0, "tool": name, "method": method, "output": out, "steps": steps}
     if method == "gem":
