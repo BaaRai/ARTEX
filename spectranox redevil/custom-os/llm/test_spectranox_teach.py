@@ -173,6 +173,19 @@ class LabSetupContent(unittest.TestCase):
         self.assertIn("mariadb", out.lower())
         self.assertIn("sudo mysql", out)
 
+    def test_mysql_lab_teaches_sql_queries_hands_on(self):
+        out = teach.render_lab("mysql")
+        for kw in ("CREATE DATABASE", "INSERT INTO", "SELECT", "JOIN", "ORDER BY"):
+            self.assertIn(kw, out, kw)
+        # and ties the query level back to why SQL injection works
+        self.assertIn("OR '1'='1", out)
+
+    def test_dvwa_has_file_upload_and_csrf_exercises(self):
+        out = teach.render_lab("dvwa")
+        self.assertIn("File Upload", out)
+        self.assertIn("CSRF", out)
+        self.assertGreaterEqual(out.count("Exercise: "), 6)
+
     def test_vuln_apps_have_a_usage_walkthrough(self):
         # DVWA/Juice Shop/Mutillidae/WebGoat must teach how to USE them, step by step, not just install.
         for lab in ("dvwa", "juice-shop", "mutillidae", "webgoat"):

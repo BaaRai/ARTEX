@@ -2946,17 +2946,34 @@ LABS: dict[str, dict[str, Any]] = {
                      "The '../' steps up folders to reach the file from anywhere — 'path traversal'. Raising "
                      "the level blocks these patterns."),
                 ]},
+                {"name": "File Upload -> web shell (Low)", "steps": [
+                    ("Make a tiny file called  shell.php  containing exactly:  <?php system($_GET['c']); ?>",
+                     "That one line runs whatever command is given in a 'c' parameter — a minimal 'web "
+                     "shell'."),
+                    ("Open 'File Upload' and upload shell.php.",
+                     "At Low it is accepted and the page prints the path it was saved to, such as "
+                     "../../hackable/uploads/shell.php ."),
+                    ("Browse to it with a command, e.g.  http://localhost/hackable/uploads/shell.php?c=id",
+                     "The server runs 'id' and shows the result — you are now running commands on the "
+                     "server. The Medium/High levels check the file type and block a .php upload."),
+                ]},
+                {"name": "CSRF -> change the password with a link (Low)", "steps": [
+                    ("Open 'CSRF'. It is a change-password form with no hidden secret (no anti-CSRF token).",
+                     "That missing token is the flaw: the server cannot tell a real form submit from a "
+                     "forged one."),
+                    ("While logged in, load this address:  "
+                     "http://localhost/vulnerabilities/csrf/?password_new=hacked&password_conf=hacked&Change=Change",
+                     "The password changes just because you visited a URL. An attacker could hide that link "
+                     "on another page; higher levels add a token that makes the forged request fail."),
+                ]},
             ],
             "more": [
-                ("File upload",
-                 "on the 'File Upload' page at Low, upload a tiny .php file, then browse to it — the higher "
-                 "levels check the file type and block it"),
                 ("Brute force",
                  "the 'Brute Force' login page pairs with the hydra lesson — practise guessing the password "
-                 "against it"),
-                ("CSRF",
-                 "the 'CSRF' page lets you change the admin password with a crafted link — see how a request "
-                 "can be forged from another site"),
+                 "against it (hydra's http-get-form mode, using your logged-in cookie)"),
+                ("Blind SQL injection",
+                 "the 'SQL Injection (Blind)' page returns yes/no instead of data — try sqlmap against it to "
+                 "see how a scanner handles a blind flaw"),
             ],
         },
         "safety": "DVWA is deliberately insecure. Run it only on your own machine and never put it on the "
@@ -3149,6 +3166,9 @@ LABS: dict[str, dict[str, Any]] = {
                  "point of WebGoat, unlike the free-for-all of DVWA."),
             ],
             "more": [
+                ("Start with the Introduction lessons",
+                 "the 'Introduction' and 'General -> HTTP Basics' lessons are the gentlest start — they "
+                 "teach how a request and response work, which every later lesson builds on"),
                 ("Work the lesson menu top to bottom",
                  "the left menu is grouped by weakness (Injection, Authentication, XSS, Access Control) — "
                  "each lesson is self-marking, so you always know when you solved it"),
@@ -3195,9 +3215,57 @@ LABS: dict[str, dict[str, Any]] = {
                   "  GRANT ALL ON labdb.* TO 'labuser'@'localhost'; FLUSH PRIVILEGES;\n"
                   "On Windows, install MySQL Community Server or run the Docker command above.",
         "stop": "docker rm -f lab-mysql   (only if you used the Docker option)",
+        "walkthrough": {
+            "intro": "Learn SQL queries hands-on in the shell you just opened (sudo mysql, or the Docker "
+                     "shell). Type each line and press Enter; every SQL statement ends with a semicolon.",
+            "steps": [
+                ("Make a database and a table",
+                 "CREATE DATABASE shop;  then  USE shop;  then  CREATE TABLE users (id INT PRIMARY KEY "
+                 "AUTO_INCREMENT, name VARCHAR(50), email VARCHAR(100), city VARCHAR(50));",
+                 "You now have an empty table called users with four columns. AUTO_INCREMENT fills the id "
+                 "for you."),
+                ("Add some rows",
+                 "INSERT INTO users (name, email, city) VALUES ('Asha','asha@x.com','Pune'), "
+                 "('Ravi','ravi@x.com','Delhi'), ('Meena','meena@x.com','Pune');",
+                 "Three people are stored. One INSERT can add several rows separated by commas."),
+                ("Read the data back",
+                 "SELECT * FROM users;   then try   SELECT name, city FROM users WHERE id = 1;",
+                 "The first shows every column of every row; the second shows only the name and city of the "
+                 "user whose id is 1. WHERE filters the rows."),
+            ],
+            "exercises": [
+                {"name": "Filter, sort and search", "steps": [
+                    ("SELECT name FROM users WHERE city = 'Pune';",
+                     "Only the people in Pune. '=' matches exactly."),
+                    ("SELECT * FROM users ORDER BY name ASC;   and   SELECT * FROM users WHERE email LIKE "
+                     "'%@x.com';",
+                     "ORDER BY sorts the results (ASC = A->Z); LIKE with % matches a pattern — here any "
+                     "email ending in @x.com."),
+                ]},
+                {"name": "Join two tables", "steps": [
+                    ("CREATE TABLE orders (id INT PRIMARY KEY AUTO_INCREMENT, user_id INT, item VARCHAR(50)); "
+                     " INSERT INTO orders (user_id, item) VALUES (1,'Book'),(1,'Pen'),(2,'Bag');",
+                     "A second table linking each order to a user by user_id."),
+                    ("SELECT users.name, orders.item FROM users JOIN orders ON users.id = orders.user_id;",
+                     "A JOIN stitches the two tables together on the matching id, so you see each person's "
+                     "name next to the item they ordered."),
+                ]},
+                {"name": "See WHY SQL injection works", "steps": [
+                    ("Picture the query a login page builds by gluing your input into text:  SELECT * FROM "
+                     "users WHERE name = '<what you typed>';",
+                     "If you type  Asha , it becomes  WHERE name = 'Asha'  — normal."),
+                    ("Now imagine typing   ' OR '1'='1   so the query becomes:  SELECT * FROM users WHERE "
+                     "name = '' OR '1'='1';   — run that exact line in your shop database.",
+                     "It returns EVERY user: your quote closed the text early and OR '1'='1' is always "
+                     "true. That is SQL injection at the query level — and why real code must use "
+                     "parameterised queries instead of gluing input into the text. Now go try it for real "
+                     "on DVWA's SQL Injection page."),
+                ]},
+            ],
+        },
         "safety": "Use simple passwords only on a local lab database. Never open the database port to the "
                   "internet, and use strong passwords anywhere real.",
-        "see_also": ["dvwa", "custom-project"],
+        "see_also": ["dvwa", "custom-project", "sqlmap"],
     },
     "custom-project": {
         "aliases": ["custom project", "custom web project", "my own project", "my project", "my web app",
