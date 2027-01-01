@@ -73,6 +73,21 @@ export function approvalArgumentsPreview(row: ApprovalCommandRow | null | undefi
 // A quoted key and its separator, as in "outcome": (same rule as db/like.go).
 const jsonKeyPattern = /"[^"]*"\s*:/;
 
+// PostgreSQL's text form of a jsonb value: ": " and ", " as separators, and object
+// keys by UTF-8 length, then bytewise.
+function jsonbText(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(jsonbText).join(", ")}]`;
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  const utf8 = new TextEncoder();
+  const members = Object.entries(value).map(([key, item]) => ({ key, item, bytes: utf8.encode(key) }));
+  members.sort((a, b) => {
+    if (a.bytes.length !== b.bytes.length) return a.bytes.length - b.bytes.length;
+    const at = a.bytes.findIndex((byte, i) => byte !== b.bytes[i]);
+    return at < 0 ? 0 : a.bytes[at] - b.bytes[at];
+  });
+  return `{${members.map(({ key, item }) => `${JSON.stringify(key)}: ${jsonbText(item)}`).join(", ")}}`;
+}
+
 // approvalInputSearchText flattens a tool input into text for keyword search:
 // its keys and decoded values, so a query such as C:\Users\a.txt matches an input
 // whose JSON form doubles the backslashes. The JSON form itself is added only for
@@ -80,8 +95,8 @@ const jsonKeyPattern = /"[^"]*"\s*:/;
 export function approvalInputSearchText(input: unknown, query: string): string {
   const parts: string[] = [];
   const walk = (value: unknown, depth: number) => {
-    if (value === null || value === undefined) return;
-    if (typeof value !== "object") parts.push(String(value));
+    if (value === undefined) return;
+    if (value === null || typeof value !== "object") parts.push(String(value));
     else if (depth >= 8) parts.push(JSON.stringify(value));
     else if (Array.isArray(value)) for (const item of value) walk(item, depth + 1);
     else
@@ -92,8 +107,8 @@ export function approvalInputSearchText(input: unknown, query: string): string {
   };
   walk(input, 0);
   if (input !== undefined && jsonKeyPattern.test(query)) {
-    // Compact, and spaced the way the stored JSON reads: "key": value.
-    parts.push(JSON.stringify(input), JSON.stringify(input, null, 1).replace(/\n\s*/g, " "));
+    // The query's backslashes are literal, so undouble the ones JSON adds.
+    parts.push(jsonbText(input).replaceAll("\\\\", "\\"));
   }
   return parts.join(" ");
 }

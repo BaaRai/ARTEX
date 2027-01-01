@@ -90,9 +90,9 @@ test("approvalArgumentsPreview prefers effective_command and falls back to seria
 });
 
 test("search text carries decoded values, also nested ones", () => {
-  const input = { path: "C:\\Users\\alice.txt", opts: [{ note: 'say "hi"', port: 8443 }] };
+  const input = { path: "C:\\Users\\alice.txt", opts: [{ note: 'say "hi"', port: 8443, tls: null }] };
   const text = approvalInputSearchText(input, "");
-  for (const part of ["C:\\Users\\alice.txt", 'say "hi"', "note", "8443"]) assert.ok(text.includes(part), part);
+  for (const part of ["C:\\Users\\alice.txt", 'say "hi"', "note", "8443", "null"]) assert.ok(text.includes(part), part);
   assert.equal(approvalInputSearchText(undefined, '"a": 1'), "");
 });
 
@@ -102,6 +102,9 @@ test("JSON delimiters are searchable only with a quoted key", () => {
   assert.equal(matches('"'), false);
   assert.equal(matches('"id"'), false);
   assert.equal(matches('"command": "id"'), true);
-  assert.equal(matches('"command":"id"'), true);
   assert.equal(matches('"port": 80'), true);
+  // Nested values read as PostgreSQL prints jsonb: shorter keys first, then bytewise.
+  const nested = { opts: { port: 80, b: 1, a: [80, 443] }, path: "C:\\Users", empty: {} };
+  for (const query of ['"opts": {"a": [80, 443], "b": 1, "port": 80}', '"path": "C:\\Users"', '"empty": {}'])
+    assert.ok(approvalInputSearchText(nested, query).includes(query), query);
 });
