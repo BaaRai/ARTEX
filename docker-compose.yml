@@ -238,6 +238,10 @@ services:
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
+      # The gate's audit trail (gate_events.jsonl, deploy_state.json). The server
+      # looks for it under the data dir first, so bind it there instead of the
+      # repo path that only exists on the host. Read-only: only the gate writes.
+      - ./audit_logs:/app/data/audit_logs:ro
     logging: *default-logging
     restart: unless-stopped
 
