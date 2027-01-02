@@ -1178,8 +1178,12 @@ def resolve_target(step, base_url):
 def remap_expected_location(exp_loc, orig_origin, override_origin):
     if not exp_loc or not override_origin or not orig_origin:
         return exp_loc
-    if exp_loc == orig_origin or exp_loc.startswith(orig_origin + "/"):
-        return override_origin + exp_loc[len(orig_origin):]
+    if orig_origin.lower() == override_origin.lower():
+        return exp_loc
+    # The prefix is spelled as the server sent it, such as HTTPS://App.example/cb
+    n = len(orig_origin)
+    if exp_loc[:n].lower() == orig_origin.lower() and exp_loc[n:n + 1] in ("", "/", "?", "#"):
+        return override_origin + exp_loc[n:]
     return exp_loc
 
 
@@ -1542,7 +1546,8 @@ def main():
                     watchdog.cancel()
                 ct = resp.getheader("Content-Type", "")
                 ce = resp.getheader("Content-Encoding", "")
-                loc = resp.getheader("Location", "")
+                # http.client reads header bytes as latin-1
+                loc = resp.getheader("Location", "").encode("latin-1").decode("utf-8", "replace")
                 decoded = decode_body(raw, ce)
                 latency_ms = int((time.monotonic() - t0) * 1000)
                 results.append(evaluate_step(step, resp.status, ct, loc, decoded, latency_ms, "", orig_origin, override_origin))
@@ -3988,40 +3993,55 @@ func buildAssertion(status int, ct string, respHeaders []rawHeader, respBody []b
 	return a
 }
 
+// reLocationUserInfo also finds user info where a browser reads it but url.Parse
+// does not: /\user:pass@host, https:/user:pass@host, https:user:pass@host.
+var reLocationUserInfo = regexp.MustCompile(`(?i)^(?:(?:https?|wss?|ftp):[/\\]*|[/\\]{2,})[^/\\?#]*@`)
+
 func sanitizeLocationAssertion(loc string) string {
 	// Never emit raw secrets inside Location assertions.
-	if looksLikeSecretValue(loc) {
-		if u, err := url.Parse(loc); err == nil && u.Scheme != "" && u.Hostname() != "" {
-			u.User = nil
-			u.RawQuery = ""
-			u.Fragment = ""
-			cand := u.String()
-			if !looksLikeSecretValue(cand) {
-				return cand
-			}
-		}
+	if reLocationUserInfo.MatchString(loc) {
 		return ""
 	}
-	if u, err := url.Parse(loc); err == nil {
-		if u.User != nil {
+	// Neither raw nor percent-encoded. What cannot be decoded cannot be checked.
+	hasSecret := func(s string) bool {
+		decoded, err := url.PathUnescape(s)
+		return err != nil || looksLikeSecretValue(s) || looksLikeSecretValue(decoded)
+	}
+	// Snapshots and JSON turn bytes that are not UTF-8 into U+FFFD, so a recorded
+	// U+FFFD may have been another byte: only the text before it can be compared.
+	prefix := func(s string) string {
+		if i := strings.IndexRune(s, utf8.RuneError); i >= 0 {
+			s = s[:i]
+		}
+		return truncateRunes(s, 160)
+	}
+	sensitive := hasSecret(loc)
+	u, err := url.Parse(loc)
+	if err != nil {
+		if sensitive {
 			return ""
 		}
-		for k, vals := range u.Query() {
-			if isSensitiveFieldName(k) {
-				u.RawQuery = ""
-				u.Fragment = ""
-				return u.String()
-			}
-			for _, v := range vals {
-				if looksLikeSecretValue(v) {
-					u.RawQuery = ""
-					u.Fragment = ""
-					return u.String()
-				}
-			}
+		return prefix(loc)
+	}
+	if u.User != nil {
+		return ""
+	}
+	for k, vals := range u.Query() {
+		if sensitive = sensitive || isSensitiveFieldName(k) || slices.ContainsFunc(vals, looksLikeSecretValue); sensitive {
+			break
 		}
 	}
-	return truncateRunes(loc, 160)
+	if sensitive {
+		// Cut the header as sent: u.String() may spell the same address differently,
+		// and a replay compares this prefix with the raw header.
+		if i := strings.IndexAny(loc, "?#"); i >= 0 {
+			loc = loc[:i]
+		}
+		if hasSecret(loc) {
+			return ""
+		}
+	}
+	return prefix(loc)
 }
 
 func extractSafeBodyMarkers(respText, ct string, reqURL *url.URL, findingQuotes, baselineTexts []string) []string {
