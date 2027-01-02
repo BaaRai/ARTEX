@@ -451,11 +451,13 @@ LIMIT ?`
 }
 
 // markExchanges says for each exchange of a group why it is suspected.
-func markExchanges(marks map[string]string, records []decoyRow, decoys map[string][]string, honeypot *PassiveSignal) {
+func markExchanges(marks map[string]string, records []decoyRow, decoys map[string][]string, mirrored map[string][]string, honeypot *PassiveSignal) {
 	for _, rec := range records {
 		reason := ""
 		if _, ok := decoys[rec.path]; ok {
 			reason = guessedDecoyReason
+		} else if _, ok := mirrored[rec.path]; ok {
+			reason = mirroredDecoyReason
 		} else if honeypot != nil {
 			families, _, _ := strings.Cut(strings.TrimPrefix(honeypot.Detail, "corroborated="), " ")
 			reason = "suspected_llm_honeypot: the host shows " + families
