@@ -25,6 +25,8 @@ type fakeBridgeTransport struct {
 	onSend   func(chatID, text string)
 	pollErr  error
 	identity int
+	// buttonsErr, when set, fails every SendButtons call.
+	buttonsErr error
 	// buttons are the messages sent with buttons, edits the edited texts by
 	// message id, toasts the answers to button presses.
 	buttons []fakeButtonMessage
@@ -79,6 +81,9 @@ func (f *fakeBridgeTransport) Send(_ context.Context, _ map[string]any, chatID, 
 func (f *fakeBridgeTransport) SendButtons(_ context.Context, _ map[string]any, chatID, text string, rows [][]chatbridge.Button) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.buttonsErr != nil {
+		return "", f.buttonsErr
+	}
 	id := strconv.Itoa(1000 + len(f.buttons))
 	f.buttons = append(f.buttons, fakeButtonMessage{chatID: chatID, messageID: id, text: text, rows: rows})
 	return id, nil

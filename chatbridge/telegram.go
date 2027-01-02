@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/notify"
 )
 
@@ -64,10 +65,14 @@ type telegramTransport struct{}
 func (telegramTransport) Kind() string { return KindTelegram }
 
 // The bot token is the whole credential. base_url decides where it is sent, so
-// changing base_url requires entering the token again.
-func (telegramTransport) SecretKeys() []string      { return []string{"bot_token"} }
-func (telegramTransport) DestinationKeys() []string { return []string{"base_url"} }
-func (telegramTransport) TextLimitUTF16() int       { return telegramTextLimit }
+// changing base_url requires entering the token again. The lists live
+// in package db, whose identity hash needs them without importing
+// this package back.
+func (telegramTransport) SecretKeys() []string { return db.ChatBridgeSecretKeys(KindTelegram) }
+func (telegramTransport) DestinationKeys() []string {
+	return db.ChatBridgeDestinationKeys(KindTelegram)
+}
+func (telegramTransport) TextLimitUTF16() int { return telegramTextLimit }
 
 func (telegramTransport) Validate(cfg map[string]any) error {
 	token := cfgString(cfg, "bot_token")
