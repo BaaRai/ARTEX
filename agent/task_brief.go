@@ -264,7 +264,7 @@ var (
 	onceExplanatoryRe     = regexp.MustCompile(`(?i)^\s*once\s+(?:was|is|were|has|had)\b`)
 	providedByRe          = regexp.MustCompile(`(?i)^\s*provided\s+by\b`)
 	sentenceBoundaryRe    = regexp.MustCompile(`[.!?]`)
-	abbrevEndRe           = regexp.MustCompile(`(?i)\b(?:[a-z]\.[a-z]|etc|vs|dr|mr|ms)$`)
+	abbrevEndRe           = regexp.MustCompile(`(?i)(?:^|\s)(?:[a-z]\.[a-z]|etc|vs|dr|mr|ms)$`)
 	// An order to change something in words that mutatingVerb leaves out. It counts
 	// next to a prohibition ("do not modify users, add one").
 	changeOrderRe = regexp.MustCompile(`(?i)^\s*(?:(?:then|first|instead|just|only)\s+)?(?:add|insert|remove|edit|change|set|reset|replace|send|enable|disable|drop)\b`)
@@ -280,7 +280,7 @@ func isAttachedConditional(clause string) bool {
 }
 
 func isSentenceBoundary(before, sep string) bool {
-	return sentenceBoundaryRe.MatchString(sep) && !abbrevEndRe.MatchString(before)
+	return sentenceBoundaryRe.MatchString(sep) && (strings.TrimSpace(sep) != "." || !abbrevEndRe.MatchString(before))
 }
 
 func splitClausesWithSeps(s string, re *regexp.Regexp) (clauses, seps []string) {
