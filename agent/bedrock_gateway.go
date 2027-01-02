@@ -72,7 +72,7 @@ func validHeaderValue(s string) bool {
 
 func validateBedrockGateway(baseURL, token, model, headers string) (http.Header, error) {
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
 		return nil, errors.New("Bedrock gateway requires an HTTPS base URL (HTTP only for localhost)")
 	}
 	if !validHeaderValue(strings.TrimSpace(token)) {
