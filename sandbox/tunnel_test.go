@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1661,5 +1662,80 @@ func TestTunnelListOfTheLargestSizeIsRead(t *testing.T) {
 func TestTunnelFailedNil(t *testing.T) {
 	if TunnelFailed(nil) {
 		t.Fatal("TunnelFailed(nil) = true, want false")
+	}
+}
+
+// A request that must not go into a tunnel is refused at an address behind one. It does
+// not go out directly either: throughTunnels lets a direct connection fail the test.
+func TestPanelDialWithoutTunnels(t *testing.T) {
+	pol, logFile := captureTestPolicy(t)
+	target := serveProxy(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
+	scoped, err := NewEgressPolicy("cap-1", nil, []string{"127.0.0.0/8"}, pol.Logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := newOperatorProxy(t, "socks5", false)
+	path := throughTunnels(t, scoped, Tunnel{Type: "socks5", Port: int(listener.addr.Port()), CIDRs: []string{"127.0.0.1/32"}})
+	token, err := newPanelDialToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := NewPanelDialProxy(scoped, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(proxy)
+	defer srv.Close()
+	dial := func(addr, pinned string) (net.Conn, error) {
+		return DialPanelProxyPinned(WithoutTunnels(t.Context()), srv.Listener.Addr().String(), token, "rawhttp", addr, pinned)
+	}
+	refused := func(name, pinned string) {
+		t.Helper()
+		if _, err := dial(target.String(), pinned); !errors.Is(err, ErrEgressDenied) || TunnelFailed(err) || errors.Is(err, ErrPanelDialUnavailable) {
+			t.Errorf("%s: %v, want ErrEgressDenied", name, err)
+		}
+	}
+	refused("behind the tunnel", "")
+	refused("behind the tunnel, pinned", "127.0.0.1")
+	// A list that cannot be read may lead anywhere.
+	if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused("unreadable list", "")
+	if n, targets := listener.asked(); n != 0 {
+		t.Errorf("the listener got %d connections for %v", n, targets)
+	}
+
+	// Without a tunnel to the address nothing changes.
+	throughTunnels(t, scoped, Tunnel{Type: "socks5", Port: int(listener.addr.Port()), CIDRs: []string{"127.0.0.2/32"}})
+	scoped.Dialer = nil
+	conn, err := dial(target.String(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoes(t, conn, conn)
+	conn.Close()
+	waitOpen(t, proxy, 0)
+	want := []string{"panel-rawhttp deny_tunnel", "panel-rawhttp deny_tunnel", "panel-rawhttp deny_tunnel", "panel-rawhttp allow"}
+	if got := decisions(t, logFile); !slices.Equal(got, want) {
+		t.Errorf("audit %v, want %v", got, want)
+	}
+
+	// An egress proxy that does not know the request would use the tunnel.
+	old := serveProxy(t, func(c net.Conn) {
+		_, _ = http.ReadRequest(bufio.NewReader(c))
+		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		if rest, _ := io.ReadAll(c); len(rest) != 0 {
+			t.Errorf("sent through an older egress proxy: %q", rest)
+		}
+	})
+	_, err = DialPanelProxyPinned(WithoutTunnels(t.Context()), old.String(), token, "rawhttp", target.String(), "")
+	if !errors.Is(err, ErrEgressDenied) || !strings.Contains(err.Error(), "older than the panel") {
+		t.Errorf("older egress proxy: %v, want ErrEgressDenied", err)
+	}
+	if conn, err := DialPanelProxyPinned(t.Context(), old.String(), token, "rawhttp", target.String(), ""); err != nil {
+		t.Errorf("older egress proxy without the request: %v", err)
+	} else {
+		conn.Close()
 	}
 }

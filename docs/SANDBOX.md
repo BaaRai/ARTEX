@@ -832,6 +832,11 @@ equal ones the first in the list, which is the newest.
   go through the egress proxy of the task ([list](#upstream-proxy-for-task-egress)) and therefore into its
   tunnels. They need no running worker, but a tunnel does: without one, connections to the addresses
   behind it are refused, and all others work.
+- **Custom HTTP tools with stored values stay out of tunnels.** A custom HTTP tool with stored headers, a
+  stored body or a credential in its URL connects to no address behind a tunnel, because the listener would
+  read those values. The call fails, and the audit log has the decision `deny_tunnel`. Such a tool needs an
+  `artex-egress-proxy` image as new as the panel. Header values and a body that are only a `{param}` are
+  not stored values.
 - **The audit log** gets one more entry per connection, `tunnel`, written before the listener is asked; the
   entry with the outcome follows. For recorded traffic these entries have a protocol that begins with
   `capture-`, and for panel tools with `panel-`.

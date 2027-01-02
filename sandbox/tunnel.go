@@ -216,6 +216,21 @@ func TunnelFailed(err error) bool {
 	return strings.Contains(err.Error(), errTunnel.Error()+": ")
 }
 
+type withoutTunnelsKey struct{}
+
+// WithoutTunnels marks a request whose connections must not go into a tunnel of the
+// task, because it carries values that the listener, a program of the agent, must not
+// see. A connection to an address behind a tunnel is then refused. It does not go out
+// directly instead: another host can have the same private address.
+func WithoutTunnels(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutTunnelsKey{}, true)
+}
+
+func withoutTunnels(ctx context.Context) bool {
+	v, _ := ctx.Value(withoutTunnelsKey{}).(bool)
+	return v
+}
+
 // throughTunnel returns what opens connections to addr and port when a tunnel of the
 // task leads there, and nil otherwise. The most exact entry wins, and of equal ones the
 // first in the list. A list that cannot be read leads everywhere and opens nothing: a

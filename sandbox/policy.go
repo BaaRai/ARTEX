@@ -1460,6 +1460,10 @@ const (
 	// did not open, without saying that the target refused it. Target health ignores
 	// it like EgressDecisionUpstreamProxyError.
 	EgressDecisionTunnelError = "tunnel_error"
+	// EgressDecisionDenyTunnel records a request that must not go into a tunnel
+	// (WithoutTunnels) to an address behind one. The scope allows the address, so
+	// it is not a scope refusal.
+	EgressDecisionDenyTunnel = "deny_tunnel"
 	// EgressDecisionBusy records a tunnel refused because the proxy already
 	// relays its maximum. It is neither a scope refusal nor a target failure.
 	EgressDecisionBusy = "proxy_busy"
@@ -1832,6 +1836,10 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	// upstream proxy could not reach its local address.
 	if !(strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port)) {
 		if tunnel := p.throughTunnel(addr, port); tunnel != nil {
+			if withoutTunnels(ctx) {
+				p.logDecision(host, port, addr.String(), protocol, EgressDecisionDenyTunnel, 0)
+				return nil, deniedf("%s is behind a tunnel of this task, and a request with stored headers, body or credentials does not go into a tunnel", target)
+			}
 			dialFn = tunnel
 			p.logDecision(host, port, addr.String(), protocol, EgressDecisionTunnel, 0)
 		} else if p.upstream != nil {
