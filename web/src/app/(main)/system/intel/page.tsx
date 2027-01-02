@@ -27,7 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
-import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import type { IntelDeployState, IntelFingerprint, IntelOverview, IntelSourceInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -631,8 +631,12 @@ function DeploymentPanel({ overview }: { overview: IntelOverview }) {
 
 export default function IntelPage() {
   const query = useQuery({ queryKey: queryKeys.intelOverview(), queryFn: api.intelOverview });
+  // One watcher for this key. useFreshRead would subscribe a second one to the
+  // same key, and two watchers cancel each other's in-flight read — the
+  // CancelledError that lands afterwards is what used to surface as the empty
+  // "Load failed: " banner. The guard in ReadErrorNotice swallows it now; this
+  // removes the cause.
   const read = useReadState(queryKeys.intelOverview());
-  const fresh = useFreshRead(queryKeys.intelOverview());
   const [state, dispatch] = React.useReducer(intelPageReducer, undefined, initIntelPageState);
 
   return (
@@ -644,7 +648,7 @@ export default function IntelPage() {
             {query.data.freshness.stale ? t("Stale") : t("Fresh")}
           </Badge>
         ) : null}
-        {fresh ? (
+        {read.fresh ? (
           <Badge variant="outline" className="text-xs">
             {t("Auto-refreshed")}
           </Badge>
