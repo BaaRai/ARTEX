@@ -784,7 +784,7 @@ func redactURLUserinfo(raw string) string {
 			u.User = nil
 			return u.String()
 		}
-		if u.Host == "" && u.Opaque != "" && !strings.EqualFold(u.Scheme, "mailto") && strings.Contains(u.Opaque, "@") {
+		if u.Host == "" && u.Opaque != "" && !strings.EqualFold(u.Scheme, "mailto") && !strings.EqualFold(u.Scheme, "data") && strings.Contains(s, "@") {
 			prefixEnd = 0
 		} else {
 			return s

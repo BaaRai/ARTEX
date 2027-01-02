@@ -1500,3 +1500,27 @@ func TestSessionVaultRedactURLCredentialEmbeddingPlaceholder(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionVaultRedactMalformedWholeSecretWithAt(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	secret := "abc123@def456"
+	_, err := v.Upsert(SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "tok", Value: secret, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := v.RedactURL(secret + "/%zz")
+	if strings.Contains(got, "def456") || strings.Contains(got, "abc123") {
+		t.Fatalf("RedactURL leaked secret with @: %q", got)
+	}
+	if !strings.Contains(got, vaultRedactedPlaceholder) {
+		t.Fatalf("RedactURL missing placeholder: %q", got)
+	}
+}

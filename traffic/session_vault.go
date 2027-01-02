@@ -1582,7 +1582,7 @@ func redactURLWithRedactors(rawURL string, r vaultRedactors) string {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return redactPlainTextWith(redactURLUserinfo(trimmed), r.repl)
+		return redactURLUserinfo(redactPlainTextWith(trimmed, r.repl))
 	}
 	// Non-hierarchical opaque URIs (e.g. "secret:tok" or "mailto:a@b") carry no
 	// host to preserve; redact the whole value so secrets spanning ':' are caught.
