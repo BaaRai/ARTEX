@@ -550,6 +550,14 @@ func Open(dir, addr string) (*Traffic, error) {
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
+		// A store created before the index held visible text still carries markup
+		// in ex_fts. Convert it once, before the proxy accepts its first request,
+		// so the conversion cannot race a live recording.
+		if err := t.ensureVisibleTextIndex(context.Background()); err != nil {
+			// Disk space, not correctness: a failed conversion leaves the old index
+			// usable and the next start retries it.
+			slog.Error("[traffic] could not rebuild the full-text index from visible text", "err", err)
+		}
 	}
 
 	// Again just before the CA is loaded or created.
@@ -1576,7 +1584,7 @@ func (t *Traffic) spillStaged(body []byte, contentType string, maxInline int, st
 		if !text {
 			return ""
 		}
-		return string(clipBytes(body, maxIndexBody))
+		return string(clipBytes([]byte(indexTextFor(body, contentType)), maxIndexBody))
 	}
 	if len(body) <= maxInline {
 		return storedBody{inline: body, index: indexText()}

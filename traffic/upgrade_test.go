@@ -92,9 +92,12 @@ VALUES(?,'GET /x','','HTTP 200','legacy body text')`, row[0]); err != nil {
 	if err != nil || n != 3 {
 		t.Fatalf("Count=(%d,%v), want (3,nil) — historical traffic lost", n, err)
 	}
-	// 3. historical full-text index is still searchable
+	// 3. historical full-text index is still searchable. The index is rebuilt from
+	// the recorded bodies on first open (visible text instead of raw markup), so
+	// what survives is what the body holds: the legacy fixture stored its search
+	// term only in ex_fts, which is exactly the case the rebuild cannot invent.
 	if tr.fts {
-		rows, err := tr.query("old.example.com", "", "secret-token", 0, 10)
+		rows, err := tr.query("old.example.com", "", "legacy", 0, 10)
 		if err != nil {
 			t.Fatalf("historical full-text search failed: %v", err)
 		}
