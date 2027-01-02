@@ -21,6 +21,10 @@ const prefixedNodeCols = `n.id, n.kind, n.payload, n.priority, n.state, ` +
 // duplicates across two tasks, all answered "distinct" because the question never
 // offered them. Assets are the join that catches them.
 //
+// A private address is one asset row for every network that uses it. So findings of a
+// task are left out when the operator approved companies for both tasks and they have
+// none in common: the same address is then another company's machine.
+//
 // Returned nodes carry Inherited=true and SourceTaskID so callers can mark them as
 // belonging to another task (read-only for extension).
 func (s *ExplorationStore) FindingsSharingAssets(assetIDs []int64, excludeTask int64, limit int) ([]*Node, error) {
@@ -47,6 +51,12 @@ func (s *ExplorationStore) FindingsSharingAssets(assetIDs []int64, excludeTask i
 	      FROM findings f
 	      JOIN exploration_nodes n ON n.id = f.node_id
 	      WHERE f.task_id <> $1 AND (` + strings.Join(ors, " OR ") + `)
+	        AND NOT (
+	          EXISTS (SELECT 1 FROM task_scope o WHERE o.task_id = $1 AND o.kind = 'company' AND o.approved_by_operator)
+	          AND EXISTS (SELECT 1 FROM task_scope x WHERE x.task_id = f.task_id AND x.kind = 'company' AND x.approved_by_operator)
+	          AND NOT EXISTS (SELECT 1 FROM task_scope o JOIN task_scope x ON x.company_id = o.company_id
+	            WHERE o.task_id = $1 AND o.kind = 'company' AND o.approved_by_operator
+	              AND x.task_id = f.task_id AND x.kind = 'company' AND x.approved_by_operator))
 	      ORDER BY f.id DESC LIMIT $` + itoa(int64(len(args)))
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
