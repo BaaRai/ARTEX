@@ -117,10 +117,14 @@ func (s *Server) targetProbeDialPinned(ctx context.Context, ev traffic.TargetHea
 	if err != nil || port <= 0 || port > 65535 {
 		return nil, "", false
 	}
-	// taskSandboxRunInfo attaches the RefreshScope/ResolveDeny callbacks, so
-	// SandboxEgressPolicy reloads the current approved scope and block rules on
-	// every Check instead of reusing a startup snapshot.
-	info := taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)
+	// The live builder: it fails closed on a caps or scope read error AND keeps
+	// the RefreshScope/ResolveDeny callbacks, so SandboxEgressPolicy reloads the
+	// current approved scope and block rules on every Check instead of reusing a
+	// build-time snapshot (the bare checked builder has no callbacks).
+	info, infoErr := taskSandboxRunInfoLiveContext(ctx, s.m.pg, s.m.dir, taskID)
+	if infoErr != nil {
+		return nil, "", false
+	}
 	pctx := agent.WithSandboxRunInfo(ctx, info)
 	pol := agent.SandboxEgressPolicy(pctx)
 	if pol == nil {

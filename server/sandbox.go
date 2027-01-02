@@ -183,16 +183,40 @@ func (s *Server) releaseTaskSandbox(ctx context.Context, taskID string) error {
 }
 
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
-// domains and CIDRs for the per-task egress proxy) from PostgreSQL.
+// domains and CIDRs for the per-task egress proxy) from PostgreSQL. It is the
+// best-effort form: it drops the read error. A caller that must fail closed on a
+// read error (and still needs the live-reload callbacks) uses
+// taskSandboxRunInfoLiveContext.
 func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
 	// A policy error clears the initial grants. Refreshes also return the
 	// error so callers can distinguish an unavailable policy from an empty one.
-	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	info, _ := taskSandboxRunInfoLiveContext(context.Background(), pg, dataDir, taskID)
+	return info
+}
+
+// taskSandboxRunInfoLiveContext is the checked builder WITH the live-reload
+// callbacks (RefreshScope, ResolveDeny, NetworkAccessRules, PinPathGrants). It
+// returns both the read error, so a caller can fail closed, and the callbacks a
+// long-lived egress policy needs to pick up a scope or block change made after
+// the policy was built. The bare taskSandboxRunInfoChecked has no callbacks, so
+// a caller that reuses the policy must not use it directly.
+func taskSandboxRunInfoLiveContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	info, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
+	attachSandboxReloadCallbacks(&info, pg, dataDir, taskID)
+	return info, err
+}
+
+// attachSandboxReloadCallbacks wires the live-reload callbacks onto info so
+// SandboxEgressPolicy reloads the current approved scope and block rules on
+// every Check instead of reusing the build-time snapshot.
+func attachSandboxReloadCallbacks(info *agent.SandboxRunInfo, pg *db.DB, dataDir, taskID string) {
 	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
+		// Scope-only: a refresh re-reads the live scope, never the caps (which
+		// never change during a run and need no per-Check database read).
+		fresh, err := taskSandboxRunInfoScopeContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -209,7 +233,8 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
+		// Scope-only: a refresh re-reads the live block rules, never the caps.
+		fresh, err := taskSandboxRunInfoScopeContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -239,7 +264,6 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return append(rules, block...), nil
 	}
-	return info
 }
 
 // taskSandboxRunInfoChecked is taskSandboxRunInfo plus the read errors it met.
@@ -249,7 +273,13 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	return taskSandboxRunInfoCheckedContext(context.Background(), pg, dataDir, taskID)
 }
 
-func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+// taskSandboxRunInfoScopeContext reads a task's egress scope and block rules
+// (domains, CIDRs, deny rules), with their read errors. It holds only what the
+// egress policy reloads during a run. The run caps are NOT read here: they never
+// change during a run, so they are added once on top by the checked and live
+// builders. Keeping them out means the live-reload callbacks, which re-read this
+// on every Check, do not re-read the caps and cannot fail on a caps read mid-run.
+func taskSandboxRunInfoScopeContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
@@ -463,6 +493,50 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
 	return info, errors.Join(errs...)
+}
+
+// taskSandboxRunInfoCheckedContext is the scope/block builder plus the task's run
+// caps, read once. Every one-time builder of the sandbox run info (the agent
+// path, verify-replay, the retest via its source task id, the health probe, the
+// clean-room replay and the fingerprint) gets the caps here, so no caller renders
+// an uncapped proxy. Caps are set once at create, so this row read matches the
+// live task; the engine path still overrides from the live task, which wins if
+// the two ever diverge. A caps read error fails closed the same way a scope read
+// does: the grants are cleared and the error returned. The live-reload callbacks
+// do NOT use this builder; they use taskSandboxRunInfoScopeContext, so a refresh
+// never re-reads the unchanging caps.
+func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	info, err := taskSandboxRunInfoScopeContext(ctx, pg, dataDir, taskID)
+	if pg == nil {
+		return info, err
+	}
+	rctx := ctx
+	if rctx == nil {
+		rctx = context.Background()
+	}
+	if rctx.Err() != nil {
+		// Cancelled after the scope read: the caps are unread, so this cannot be a
+		// successful checked result. Clear the grants and return the cancellation,
+		// so a caller never sees scope with nil caps and a nil error (fail closed).
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, errors.Join(err, rctx.Err())
+	}
+	tid, perr := strconv.ParseInt(taskID, 10, 64)
+	if perr != nil || tid <= 0 {
+		return info, err
+	}
+	rate, mutation, cerr := pg.TaskCapsContext(rctx, tid)
+	if cerr != nil {
+		// A caps read failure cannot confirm the run's limits, so fail closed the
+		// same way a scope read error does: no grants, error returned.
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, errors.Join(err, fmt.Errorf("read run caps: %w", cerr))
+	}
+	info.RateCap = rate
+	info.MutationCap = mutation
+	return info, err
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task

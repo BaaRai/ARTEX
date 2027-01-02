@@ -274,6 +274,26 @@ func ValidateExecRequest(req *ExecRequest) error {
 			return fmt.Errorf("%w: deny_rules[%d]: %v", ErrBadRequest, i, err)
 		}
 	}
+	if req.RateCap != nil {
+		// The same check the egress proxy makes at startup, so an invalid cap is
+		// refused as a bad request here instead of stopping the proxy later.
+		if err := req.RateCap.Validate(); err != nil {
+			return fmt.Errorf("%w: rate_cap: %v", ErrBadRequest, err)
+		}
+	}
+	if req.MutationCap != nil {
+		if err := req.MutationCap.Validate(); err != nil {
+			return fmt.Errorf("%w: mutation_cap: %v", ErrBadRequest, err)
+		}
+		// The mutation cap sees request verbs inside TLS only through the
+		// recording proxy, which runs only when capture is on. Without capture
+		// an enabled cap would miss every HTTPS request and enforce on plain
+		// HTTP alone, a silent half-cap. Refuse it rather than persist a task
+		// whose cap cannot hold. The zero cap (off) is always fine.
+		if !req.MutationCap.Off() && req.Capture == nil {
+			return fmt.Errorf("%w: mutation_cap needs traffic capture; set capture, or leave the cap off", ErrBadRequest)
+		}
+	}
 	if len(req.DenyRules) > 0 {
 		raw, err := json.Marshal(req.DenyRules)
 		if err != nil {

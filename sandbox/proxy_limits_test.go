@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"time"
 )
 
 // limitedProxy serves a proxy on policy 127.0.0.0/8 over HTTP and SOCKS5, with
 // an echo server behind it.
-func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy, httpAddr, socksAddr, echo, logPath string) {
+func limitedProxy(t *testing.T, tunnels int, idle time.Duration, rate ...*ratecap.RunLimiter) (p *EgressProxy, httpAddr, socksAddr, echo, logPath string) {
 	t.Helper()
 	logPath = filepath.Join(t.TempDir(), "egress.jsonl")
 	pol, err := NewEgressPolicy("limits", nil, []string{"127.0.0.0/8"}, NewEgressLogger("limits", logPath, io.Discard))
@@ -44,6 +46,9 @@ func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy
 	}()
 	p = NewEgressProxy(pol)
 	p.maxTunnels, p.tunnelIdle = tunnels, idle
+	if len(rate) > 0 {
+		p.Rate = rate[0] // set before serving, so the handler never races the field
+	}
 	h, s := listen(), listen()
 	go func() { _ = p.httpServer.Serve(h) }()
 	t.Cleanup(func() { p.httpServer.Close() })

@@ -361,7 +361,13 @@ func (s *Server) replayAllowed(ctx context.Context, tid int64, x replayExchange,
 	if err := task.Store.CheckDenyConstraintsForStart(ctx, start, hasStart); err != nil {
 		return err
 	}
-	pol := agent.SandboxEgressPolicy(agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)))
+	// The live builder (callbacks + error): fails closed on a caps or scope read
+	// error and keeps the live scope/deny reload the policy needs.
+	info, infoErr := taskSandboxRunInfoLiveContext(ctx, s.m.pg, s.m.dir, taskID)
+	if infoErr != nil {
+		return fmt.Errorf("the egress policy of the task is unavailable: %w", infoErr)
+	}
+	pol := agent.SandboxEgressPolicy(agent.WithSandboxRunInfo(ctx, info))
 	if pol == nil {
 		return errors.New("the egress policy of the task does not allow the request")
 	}

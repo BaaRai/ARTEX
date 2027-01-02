@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/proxyguard"
+	"github.com/Autumn-27/artex/internal/ratecap"
 )
 
 // clientIdleTimeout closes a keep-alive client connection of the HTTP proxy
@@ -53,6 +55,19 @@ type EgressProxy struct {
 	// and is refused. The token is compared in constant time, never forwarded to
 	// the target, and never logged.
 	CaptureDirectToken string
+	// Rate, when set, is the enforced per-run rate cap. The front proxy of a run
+	// holds one; the direct leg leaves it nil. The direct leg is the recording
+	// proxy's return path, not a fresh egress path, so it does not add a cap.
+	// Per-request capping inside a tunnel belongs to the recording proxy.
+	// Off (nil, or an off cap) leaves every path unchanged.
+	Rate *ratecap.RunLimiter
+	// Mutation, when set, is the enforced per-run pause for loops of
+	// state-changing requests. The egress proxy applies it to plain HTTP, where
+	// it sees the verb; HTTPS verbs are the recording proxy's part. SOCKS5 carries
+	// no verb, so under a mutation cap it stays open for the connection only: the
+	// dial answers a scan, but no client payload reaches the target. Nil or an off
+	// cap changes nothing.
+	Mutation *ratecap.MutationGuard
 
 	// panelDialMode restricts this EgressProxy instance to authenticated raw
 	// TCP CONNECT tunnels for panel-executed target dialers (NewPanelDialProxy).
@@ -195,6 +210,34 @@ func (c *bufferedConn) CloseWrite() error {
 }
 
 func (p *EgressProxy) proto(name string) string { return p.LogPrefix + name }
+
+// rateAcquire waits for the run's rate cap to admit a request to a target, or
+// decides to refuse it. It returns nil to forward the request, ratecap.ErrRateLimited
+// (with retryAfter set, for a Retry-After header) to refuse it, or ctx.Err()
+// when the client went away during the bounded wait. A nil cap, an off cap, or
+// the direct leg of a chained proxy admits at once: the direct leg is the
+// recording proxy's return path, not a fresh egress path.
+//
+// The per-host bucket is keyed by the pinned address when the caller already
+// has it (the CONNECT path, after Check), so two names of one address share one
+// bucket; otherwise by the host name. The port is never part of the key: a
+// target behind many ports is one host for the cap, so a scan of ports cannot
+// multiply the rate.
+func (p *EgressProxy) rateAcquire(ctx context.Context, host string, addr netip.Addr) (retryAfter time.Duration, err error) {
+	if p.Rate == nil || p.FromRecorder {
+		return 0, nil
+	}
+	key := strings.ToLower(strings.TrimSuffix(host, "."))
+	if addr.IsValid() {
+		key = addr.Unmap().String()
+	} else if ip, err := netip.ParseAddr(key); err == nil {
+		// An IP-literal host with no resolved address: key by its canonical form
+		// so two spellings of one IP (127.0.0.1 and ::ffff:127.0.0.1) share one
+		// per-host bucket rather than getting two allowances for one destination.
+		key = ip.Unmap().String()
+	}
+	return p.Rate.Acquire(ctx, key)
+}
 
 // NewEgressProxy creates an EgressProxy bound to Policy.
 func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
@@ -347,6 +390,19 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
 	}
+	// The run's rate cap gates opening the tunnel. One tunnel can carry many
+	// requests, so this is a coarse per-connection brake; per-request capping
+	// inside a tunnel belongs to the recording proxy. Gated here, before a tunnel
+	// slot is taken, so a waiting connection holds no slot.
+	if retry, err := p.rateAcquire(r.Context(), host, addr); err != nil {
+		if errors.Is(err, ratecap.ErrRateLimited) {
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionRateLimited, 0)
+			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
+			http.Error(w, "egress rate cap exceeded, retry later", http.StatusTooManyRequests)
+		}
+		// A cancelled context means the client left; answer nothing.
+		return
+	}
 	release, ok := p.tunnels.Acquire(p.maxTunnels)
 	if !ok {
 		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionBusy, 0)
@@ -437,6 +493,31 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	if override != "" {
 		if err := p.checkHostOverride(r.Context(), override, port); err != nil {
 			fail(err.Error(), egressErrorStatus(err))
+			return
+		}
+	}
+	// The run's rate cap gates the request. The egress proxy sees the verb for
+	// plain HTTP, so this path carries the cap for plain-HTTP requests; HTTPS and
+	// SOCKS5 are gated at the connection instead. The direct leg does not gate
+	// (rateAcquire returns at once there): it is the recording proxy's return
+	// path, where per-request capping belongs.
+	if retry, err := p.rateAcquire(r.Context(), host, netip.Addr{}); err != nil {
+		if errors.Is(err, ratecap.ErrRateLimited) {
+			p.Policy.logDecision(host, port, "", p.proto("http"), EgressDecisionRateLimited, 0)
+			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
+			fail("egress rate cap exceeded, retry later", http.StatusTooManyRequests)
+		}
+		return
+	}
+	// The run's mutation cap holds a loop of state-changing requests to one
+	// endpoint. The egress proxy sees the verb for plain HTTP, so it enforces the
+	// cap here; GET and the other safe verbs are never held. The direct leg does
+	// not enforce: its requests are the recording proxy's, which enforces there.
+	if p.Mutation != nil && !p.FromRecorder {
+		if retry, ok := p.Mutation.Check(host, r.Method, r.URL.Path); !ok {
+			p.Policy.logDecision(host, port, "", p.proto("http"), EgressDecisionMutationPaused, 0)
+			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
+			fail("egress mutation cap: this endpoint is paused after a loop of state-changing requests, retry later", http.StatusTooManyRequests)
 			return
 		}
 	}
@@ -641,6 +722,28 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
+	// The run's rate cap gates opening the SOCKS5 connection. SOCKS5 carries no
+	// verb and no Retry-After, so a refusal is a general failure reply; the
+	// decision in the audit log records the cause. Gated before a tunnel slot is
+	// taken, as the CONNECT path is. When the connection bucket is set, opening
+	// takes a connection token (so a scan that opens many connections is paced by
+	// the connection rate) and the request token is taken on the first byte
+	// below; when it is off, opening takes a request token, as before.
+	if p.Rate.HasConnRate() && !p.FromRecorder {
+		if _, err := p.Rate.ConnAcquire(ctx); err != nil {
+			if errors.Is(err, ratecap.ErrRateLimited) {
+				pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionRateLimited, 0)
+				_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			}
+			return
+		}
+	} else if _, err := p.rateAcquire(ctx, host, netip.Addr{}); err != nil {
+		if errors.Is(err, ratecap.ErrRateLimited) {
+			pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionRateLimited, 0)
+			_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		}
+		return
+	}
 	release, ok := p.tunnels.Acquire(p.maxTunnels)
 	if !ok {
 		pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionBusy, 0)
@@ -673,8 +776,112 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	if p.Mutation != nil && !p.FromRecorder {
+		// A run with a mutation cap keeps SOCKS5 open for the connection only.
+		// The dial above already answered the scanner with the reply code
+		// (open/closed); close the upstream now so no client byte can reach the
+		// target, then wait for the client's first byte (a dropped payload) or
+		// its close. A no-payload scan works; any request over SOCKS5 is cut off.
+		up.Close()
+		n := p.socks5ScanOnly(c, br)
+		decision := "allow_scan_only"
+		if n > 0 {
+			decision = "deny_mutation_payload" // the client tried to send over SOCKS5; dropped
+		}
+		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		return
+	}
+	if p.Rate.HasConnRate() && !p.FromRecorder {
+		// The connection opened on a connection token. Relay server to client at
+		// once (a server that speaks first, an SSH/SMTP/FTP banner, is not held
+		// waiting for the client); the first byte the client sends takes a request
+		// token (run and host) before it is relayed. A connection that sends
+		// nothing (a scan) spends no request token; a refused token closes the
+		// connection without relaying the client's bytes.
+		n, denied := p.socks5ConnGatedRelay(ctx, c, br, up, host)
+		decision := "allow"
+		switch {
+		case denied:
+			decision = EgressDecisionRateLimited
+		case n == 0:
+			decision = "allow_conn_only"
+		}
+		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		return
+	}
 	n := p.relay(c, br, up)
 	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+}
+
+// socksScanOnlyWindow bounds how long a SOCKS5 connection is kept open for the
+// connection only (under a mutation cap) before it is closed, so an idle client
+// cannot hold a tunnel slot.
+const socksScanOnlyWindow = 15 * time.Second
+
+// socks5ConnGatedRelay relays a SOCKS5 connection whose open spent a connection
+// token, gating only the client-to-server direction on a request token. Server
+// to client relays at once, so a server that speaks first is delivered without
+// waiting for the client. The first byte the client sends takes a request token
+// (run and host) before it is relayed; a client that sends nothing spends no
+// request token, and a refused token closes the connection without relaying the
+// client's bytes. It returns the bytes relayed and whether a token was refused.
+func (p *EgressProxy) socks5ConnGatedRelay(ctx context.Context, c net.Conn, clientBuf io.Reader, up net.Conn, host string) (total int64, denied bool) {
+	idle := proxyguard.WatchIdle(p.tunnelIdle, func() {
+		_ = c.Close()
+		_ = up.Close()
+	})
+	defer idle.Stop()
+	clientR := idle.Reader(clientBuf)
+	upR := idle.Reader(up)
+	key := strings.ToLower(strings.TrimSuffix(host, "."))
+
+	var wg sync.WaitGroup
+	var c2u, u2c int64
+	wg.Add(2)
+	// Server to client: relay at once, no request token.
+	go func() {
+		defer wg.Done()
+		u2c, _ = io.Copy(c, upR)
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	// Client to server: the first byte takes a request token before it is sent.
+	go func() {
+		defer wg.Done()
+		var first [1]byte
+		n, _ := io.ReadFull(clientR, first[:])
+		if n == 0 { // the client sent nothing: half-close to the server, keep server to client
+			if tc, ok := up.(interface{ CloseWrite() error }); ok {
+				_ = tc.CloseWrite()
+			}
+			return
+		}
+		if _, err := p.Rate.Acquire(ctx, key); err != nil {
+			denied = true // no request token in time: close the connection, relay nothing
+			_ = c.Close()
+			_ = up.Close()
+			return
+		}
+		c2u, _ = io.Copy(up, io.MultiReader(bytes.NewReader(first[:n]), clientR))
+		if tc, ok := up.(interface{ CloseWrite() error }); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	wg.Wait()
+	return c2u + u2c, denied
+}
+
+// socks5ScanOnly keeps a SOCKS5 connection open for the connection only. The
+// caller has already closed the upstream, so no client byte can reach the
+// target. It returns once the client sends its first byte (a payload attempt,
+// which reaches nothing) or closes, bounded by a read deadline. The return is
+// the number of client bytes seen (0 for a no-payload scan), for the audit log.
+func (p *EgressProxy) socks5ScanOnly(c net.Conn, br io.Reader) int64 {
+	_ = c.SetReadDeadline(time.Now().Add(socksScanOnlyWindow))
+	var buf [1]byte
+	n, _ := br.Read(buf[:])
+	return int64(n)
 }
 
 // relay is relayBidirectional for one tunnel, closed once neither side has sent

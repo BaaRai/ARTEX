@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/ratecap"
 )
 
 const (
@@ -94,6 +96,12 @@ type Task struct {
 	WorkerMemoryProfile string   `json:"worker_memory_profile"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	// RateCap and MutationCap are the per-task enforced egress caps, nil = off
+	// (the default). They are set from the create request and passed to the
+	// task's egress proxy; existing rows read back nil and keep today's
+	// behaviour.
+	RateCap     *ratecap.RateCap     `json:"rate_cap,omitempty"`
+	MutationCap *ratecap.MutationCap `json:"mutation_cap,omitempty"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -228,6 +236,11 @@ type TaskCreateOptions struct {
 	WorkerMemoryProfile string
 	CoverageProfile     string
 	CoverageRiskClasses []string
+	// RateCap and MutationCap are the per-task enforced egress caps, nil = off.
+	// A non-nil cap is validated at creation (ratecap.Validate) and rejected if
+	// invalid.
+	RateCap     *ratecap.RateCap
+	MutationCap *ratecap.MutationCap
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
 	Credentials    []TaskCredentialInput
@@ -331,6 +344,29 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if len(coverageRiskClasses) == 0 {
 		riskClassesJSON = []byte("[]")
 	}
+	// Caps are nil by default (off). A non-nil cap is validated and stored as
+	// JSON; a nil cap is written as SQL NULL via the any-typed nil.
+	var rateCapArg, mutationCapArg any
+	if opts.RateCap != nil {
+		if err := opts.RateCap.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid rate_cap: %w", err)
+		}
+		b, err := json.Marshal(opts.RateCap)
+		if err != nil {
+			return nil, fmt.Errorf("marshal rate_cap: %w", err)
+		}
+		rateCapArg = string(b)
+	}
+	if opts.MutationCap != nil {
+		if err := opts.MutationCap.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid mutation_cap: %w", err)
+		}
+		b, err := json.Marshal(opts.MutationCap)
+		if err != nil {
+			return nil, fmt.Errorf("marshal mutation_cap: %w", err)
+		}
+		mutationCapArg = string(b)
+	}
 	var categoryName string
 	if opts.CategoryID != nil {
 		if *opts.CategoryID <= 0 {
@@ -366,6 +402,8 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		WorkerMemoryProfile: opts.WorkerMemoryProfile,
 		CoverageProfile:     coverageProfile,
 		CoverageRiskClasses: coverageRiskClasses,
+		RateCap:             opts.RateCap,
+		MutationCap:         opts.MutationCap,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -381,9 +419,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, worker_memory_profile, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, opts.WorkerMemoryProfile, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, worker_memory_profile, coverage_profile, coverage_risk_classes, turbo, rate_cap, mutation_cap)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, opts.WorkerMemoryProfile, coverageProfile, string(riskClassesJSON), opts.Turbo, rateCapArg, mutationCapArg).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -645,16 +683,31 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(worker_memory_profile,'standard'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(worker_memory_profile,'standard'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, rate_cap, mutation_cap`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.WorkerMemoryProfile, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	var rawRateCap, rawMutationCap []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.WorkerMemoryProfile, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &rawRateCap, &rawMutationCap); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
 		_ = json.Unmarshal(rawRiskClasses, &t.CoverageRiskClasses)
+	}
+	if len(rawRateCap) > 0 {
+		var rc ratecap.RateCap
+		if err := json.Unmarshal(rawRateCap, &rc); err != nil {
+			return nil, fmt.Errorf("task %d: unreadable rate_cap: %w", t.ID, err)
+		}
+		t.RateCap = &rc
+	}
+	if len(rawMutationCap) > 0 {
+		var mc ratecap.MutationCap
+		if err := json.Unmarshal(rawMutationCap, &mc); err != nil {
+			return nil, fmt.Errorf("task %d: unreadable mutation_cap: %w", t.ID, err)
+		}
+		t.MutationCap = &mc
 	}
 	if t.TaskMode == "" {
 		t.TaskMode = TaskModeGoal
@@ -860,6 +913,39 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 		return nil, err
 	}
 	return t, nil
+}
+
+// TaskCapsContext returns a task's enforced egress caps from its row (nil = off).
+// An existing task with no cap configured returns nil caps and no error; a
+// missing or deleted task returns ErrTaskNotFound, so a caller that must cap
+// fails closed instead of treating absence as uncapped. Caps are set once at
+// create and never updated, so this row read matches the live task.
+func (d *DB) TaskCapsContext(ctx context.Context, id int64) (*ratecap.RateCap, *ratecap.MutationCap, error) {
+	var rawRate, rawMutation []byte
+	err := d.QueryRowContext(ctx, `SELECT rate_cap, mutation_cap FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id).Scan(&rawRate, &rawMutation)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, ErrTaskNotFound
+		}
+		return nil, nil, err
+	}
+	var rate *ratecap.RateCap
+	if len(rawRate) > 0 {
+		var rc ratecap.RateCap
+		if err := json.Unmarshal(rawRate, &rc); err != nil {
+			return nil, nil, fmt.Errorf("unmarshal rate_cap: %w", err)
+		}
+		rate = &rc
+	}
+	var mutation *ratecap.MutationCap
+	if len(rawMutation) > 0 {
+		var mc ratecap.MutationCap
+		if err := json.Unmarshal(rawMutation, &mc); err != nil {
+			return nil, nil, fmt.Errorf("unmarshal mutation_cap: %w", err)
+		}
+		mutation = &mc
+	}
+	return rate, mutation, nil
 }
 
 // SetPaused persists a task's paused flag.

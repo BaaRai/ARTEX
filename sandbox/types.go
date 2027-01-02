@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -110,6 +111,29 @@ const (
 	PanelDialAuthErrHeader  = "X-Artex-Auth-Error"
 	MinPanelDialTokenLen    = 32
 	MaxPanelDialTokenLen    = 128
+
+	// Enforced per-run rate cap (egress.RateCap), set by the runner from the
+	// task's scope and read by the egress proxy. All unset or empty leaves the
+	// proxy a strict passthrough, so a run with no cap behaves as before. A value
+	// that is present but malformed stops the proxy, as the other settings here
+	// do. The agent cannot change them: they are in the proxy's environment, set
+	// by the runner, not in the sandbox the agent runs in.
+	EnvRateRunRPS    = "ARTEX_RATE_RUN_RPS"    // run-wide requests per second; <= 0 off
+	EnvRateRunBurst  = "ARTEX_RATE_RUN_BURST"  // run-wide bucket size
+	EnvRateHostRPS   = "ARTEX_RATE_HOST_RPS"   // per-host requests per second; <= 0 off
+	EnvRateHostBurst = "ARTEX_RATE_HOST_BURST" // per-host bucket size
+	EnvRateConnRPS   = "ARTEX_RATE_CONN_RPS"   // run-wide connection-open rate, connections per second; <= 0 off
+	EnvRateConnBurst = "ARTEX_RATE_CONN_BURST" // run-wide connection bucket size
+	EnvRateMaxWait   = "ARTEX_RATE_MAX_WAIT"   // Go duration a request waits before refusal; empty is 0, refuse at once
+
+	// Enforced per-run mutation cap (egress.MutationCap): a pause for loops of
+	// state-changing requests. Same handling as the rate cap: set by the runner,
+	// invalid stops the proxy, off by default. The egress proxy enforces it on
+	// plain HTTP; HTTPS verbs are visible only to the recording proxy, so with a
+	// mutation cap on the egress proxy does not open its verb-blind SOCKS5 path.
+	EnvMutationWindow = "ARTEX_MUTATION_WINDOW" // Go duration of the sliding window
+	EnvMutationMax    = "ARTEX_MUTATION_MAX"    // most state-changing requests per endpoint per window
+	EnvMutationPause  = "ARTEX_MUTATION_PAUSE"  // Go duration an endpoint is held once the count is passed
 
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
@@ -285,6 +309,14 @@ type ExecRequest struct {
 	// WorkerMemoryProfile selects the task's worker memory profile; empty means
 	// standard. Heavy is only accepted when configured on the runner.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
+	// RateCap is the enforced per-run rate cap. It comes with the create request
+	// and is handed to the egress proxy by the runner; the agent cannot set or
+	// raise it from inside the sandbox. Nil or an off cap leaves the proxy a
+	// strict passthrough. An invalid cap is refused by ValidateExecRequest.
+	RateCap *ratecap.RateCap `json:"rate_cap,omitempty"`
+	// MutationCap is the enforced per-run pause for loops of state-changing
+	// requests. Same source and rules as RateCap.
+	MutationCap *ratecap.MutationCap `json:"mutation_cap,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
@@ -350,6 +382,14 @@ type EgressDialRequest struct {
 	ScopeCIDRs   []string     `json:"scope_cidrs,omitempty"`
 	DenyRules    []DenyRule   `json:"deny_rules,omitempty"`
 	Capture      *ExecCapture `json:"capture,omitempty"`
+	// RateCap and MutationCap are the run's enforced caps, same source and rules
+	// as on ExecRequest. The panel sends them on every dial so a dial that is the
+	// first request to render the task's proxy brings it up capped, instead of
+	// leaving an uncapped window until the first exec. A nil field leaves a cap
+	// the task already holds unchanged (an older panel that omits them cannot
+	// drop a live cap); a present field may hold or tighten but never loosen.
+	RateCap     *ratecap.RateCap     `json:"rate_cap,omitempty"`
+	MutationCap *ratecap.MutationCap `json:"mutation_cap,omitempty"`
 }
 
 // EgressDialResponse is the response body for POST /v1/tasks/{id}/egress-dial.

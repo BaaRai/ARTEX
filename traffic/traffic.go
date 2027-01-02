@@ -39,6 +39,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/internal/proxyguard"
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -420,6 +421,12 @@ type Traffic struct {
 	backoff *egress.Backoff
 	// relaxed names the tasks whose Bash loops and not-found runs stop nothing.
 	relaxed atomic.Pointer[func(taskID string) bool]
+	// runCaps resolves a task's enforced per-run rate and mutation caps; the
+	// server sets it from the task's stored caps. runEnforcers caches the
+	// per-task enforcer built from it, so the resolver is asked at most once per
+	// task and a run's buckets persist across its requests (run_cap.go).
+	runCaps      atomic.Pointer[func(taskID string) (ratecap.RateCap, ratecap.MutationCap, bool)]
+	runEnforcers sync.Map // taskID -> *runEnforcer
 	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
 	hints *hintTracker
 	// leads keeps the parsed exchanges that the planner reads (observer_state.go).

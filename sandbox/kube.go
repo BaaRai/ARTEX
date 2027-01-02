@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -161,6 +162,10 @@ type kubeTask struct {
 	// task's current proxy pod and NetworkPolicy.
 	capture      bool
 	captureToken string
+	// rateCap and mutationCap are the enforced per-run caps the create request
+	// carried, set into the proxy pod's environment. The zero values are off.
+	rateCap     ratecap.RateCap
+	mutationCap ratecap.MutationCap
 	// selinuxStale marks an adopted task with a pod that does not run at the
 	// configured SELinux level: its pods are replaced on first use.
 	selinuxStale bool
@@ -195,9 +200,14 @@ type kubeTaskLock struct {
 // comes from pod security settings and per-task NetworkPolicies.
 type KubernetesBackend struct {
 	*kubeClient
-	cfg            KubeConfig
-	mu             sync.Mutex
-	tasks          map[string]*kubeTask
+	cfg   KubeConfig
+	mu    sync.Mutex
+	tasks map[string]*kubeTask
+	// caps holds each task's accepted run caps, the retained source of truth for
+	// the no-loosen guard and the proxy render. It outlives the kubeTask record
+	// (which a failed setup replaces or clears) and is dropped only when the task
+	// is deleted, so a dial that renders after a setup failure stays capped.
+	caps           map[string]runCaps
 	inventoryReady bool // protected by mu
 	// locks serialises ensureTask, Kill and Delete per task so they never race to
 	// delete and recreate each other's pods. Entries are reference counted and
@@ -411,6 +421,7 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		kubeClient:  client,
 		cfg:         cfg,
 		tasks:       map[string]*kubeTask{},
+		caps:        map[string]runCaps{},
 		locks:       map[string]*kubeTaskLock{},
 		never:       never,
 		capturePort: capturePort,
@@ -946,6 +957,12 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 		map[string]any{"name": EnvPanelDialPort, "value": strconv.Itoa(DefaultPanelDialPort)},
 		map[string]any{"name": EnvPanelDialToken, "value": panelToken},
 	}
+	for _, kv := range RateCapEnvPairs(kt.rateCap) {
+		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
+	}
+	for _, kv := range MutationCapEnvPairs(kt.mutationCap) {
+		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
+	}
 	ports := []any{
 		map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
 		map[string]any{"name": "socks", "containerPort": DefaultSocksPort, "protocol": "TCP"},
@@ -1435,6 +1452,41 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 	}
 }
 
+// runCaps is a task's retained accepted caps, kept in b.caps independent of the
+// kubeTask record's lifecycle.
+type runCaps struct {
+	rate     ratecap.RateCap
+	mutation ratecap.MutationCap
+}
+
+// loadCaps returns the task's retained run caps (zero values when none).
+func (b *KubernetesBackend) loadCaps(taskID string) (ratecap.RateCap, ratecap.MutationCap) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.caps[taskID]
+	return c.rate, c.mutation
+}
+
+// storeCaps records the task's accepted run caps, dropping the entry when both
+// are off so an uncapped task keeps none.
+func (b *KubernetesBackend) storeCaps(taskID string, rate ratecap.RateCap, mutation ratecap.MutationCap) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rate.Off() && mutation.Off() {
+		delete(b.caps, taskID)
+		return
+	}
+	b.caps[taskID] = runCaps{rate: rate, mutation: mutation}
+}
+
+// dropCaps forgets a task's caps. Only task deletion calls it: a failed setup
+// keeps the caps so a later render is still capped.
+func (b *KubernetesBackend) dropCaps(taskID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.caps, taskID)
+}
+
 // cleanupTask deletes every object labelled for the task: pods first, waiting
 // until they are gone, then the service and, last, the network policies. When a
 // pod cannot be removed the policies stay so it never runs without isolation.
@@ -1533,10 +1585,31 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 			captureToken = ""
 		}
 	}
+	// A run keeps its cap: a later request may hold or tighten it, never loosen
+	// or drop it. The accepted cap goes into the fingerprint, so a run that gains
+	// or tightens its cap gets a new proxy that reads the new cap.
+	// The current caps come from b.caps (retained across a failed setup that
+	// clears the kubeTask record), not from kt.
+	curRate, curMutation := b.loadCaps(taskID)
+	newRate := curRate
+	newMutation := curMutation
+	if capture != nil {
+		if !curRate.Off() && capture.rate.LooserThan(curRate) {
+			return nil, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
+		if !curMutation.Off() && capture.mutation.LooserThan(curMutation) {
+			return nil, fmt.Errorf("%w: the mutation cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
+		newRate = capture.rate
+		newMutation = capture.mutation
+	}
+	// Persist before setupTask below, so a failed setup keeps the caps.
+	b.storeCaps(taskID, newRate, newMutation)
 	rawScope := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
 	}
+	rawScope += capsFingerprint(newRate, newMutation)
 	// Pods of another level lose the shared volume. Only a set level is added,
 	// so the pods of installations without one keep their hash.
 	if b.cfg.SELinuxLevel != "" {
@@ -1563,6 +1636,8 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	kt.verified = false
 	kt.capture = captureOn
 	kt.captureToken = captureToken
+	kt.rateCap = newRate
+	kt.mutationCap = newMutation
 	// A scope, capture or SELinux level change replaces both pods, so the probes
 	// run in a worker no command has touched (a hostile process in a used worker
 	// could fake them).
@@ -1657,10 +1732,27 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 	if captureOn {
 		captureToken = state.token
 	}
+	// Apply the run's caps before the fingerprint and the pod render, so a dial
+	// that is the first request for a capped task renders a pod whose proxy reads
+	// the caps from its environment, and a refused loosening changes nothing. The
+	// current caps come from b.caps (retained across a failed setup that clears
+	// the kubeTask record), not from kt.
+	curRate, curMutation := b.loadCaps(taskID)
+	newRate, newMutation, err := enforceRunCaps(taskID, curRate, curMutation, req.RateCap, req.MutationCap)
+	if err != nil {
+		return EgressDialResponse{}, err
+	}
+	// Persist before the render below: a setup failure must not drop the caps.
+	b.storeCaps(taskID, newRate, newMutation)
+	kt.rateCap, kt.mutationCap = newRate, newMutation
 	rawScope := scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
 	}
+	// The task's run caps are part of the fingerprint, as on the execution path,
+	// so a capped task's panel egress dial matches its existing proxy and worker
+	// instead of recreating them (which could kill a running command).
+	rawScope += capsFingerprint(kt.rateCap, kt.mutationCap)
 	if b.cfg.SELinuxLevel != "" {
 		rawScope += "|selinux=" + b.cfg.SELinuxLevel
 	}
@@ -2013,6 +2105,12 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	if capture {
 		state.token, state.caPEM = req.Capture.Token, req.Capture.CACertPEM
 	}
+	if req.RateCap != nil {
+		state.rate = *req.RateCap
+	}
+	if req.MutationCap != nil {
+		state.mutation = *req.MutationCap
+	}
 	start := time.Now()
 	kt, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.WorkerMemoryProfile)
 	if err != nil {
@@ -2192,6 +2290,9 @@ func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID, generation s
 	// The capture CA is a public certificate; nothing else lives there.
 	_ = os.RemoveAll(b.localCaptureDir(taskID))
 	b.setTask(taskID, nil)
+	// Deleting the task is the one place the run's caps are forgotten. A failed
+	// setup clears the kubeTask record but keeps the caps in b.caps.
+	b.dropCaps(taskID)
 	b.fenceQueuedExecs(taskID)
 	if !found && tracked == nil {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)

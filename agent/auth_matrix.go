@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
 	"github.com/Autumn-27/norma/permission"
@@ -497,7 +498,7 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		if shown.Error != "" {
 			cell.Reasons = []string{shown.Error}
 			row.Results = append(row.Results, cell)
-			if s.stopped != "" || (row.Mutation && shown.Error != "login_held") {
+			if s.stopped != "" || (row.Mutation && shown.Error != "login_held" && shown.Error != "rate_limited") {
 				return // a mutation without an answer may have been applied
 			}
 			continue
@@ -620,6 +621,14 @@ func (s *authMatrixSender) deliverExchange(req wire.RawHTTPRequest, mutation, bl
 		}
 	}
 	if err != nil || res.StatusCode == 0 {
+		// A panel-dial rate-cap refusal is transient and happens before the target
+		// is dialed, so nothing was applied. It is not a transport failure and not
+		// a policy block: report it, leave the failure counter and the stop flag
+		// untouched, and let the sweep continue so the caller can retry.
+		if errors.Is(err, sandbox.ErrPanelDialRateLimited) {
+			shown.Error = "rate_limited"
+			return traffic.AccessAnswer{}, shown
+		}
 		shown.Error = "transport_error"
 		if s.failures++; s.failures >= authMatrixMaxFailures {
 			s.stopped = "transport_failures"

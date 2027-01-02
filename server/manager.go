@@ -27,6 +27,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/jepa"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
@@ -79,6 +80,8 @@ type Task struct {
 	WorkerMemoryProfile  string                 `json:"worker_memory_profile"`  // immutable worker memory profile (standard|heavy)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
+	RateCap              *ratecap.RateCap       `json:"-"` // per-task enforced egress rate cap, nil = off; exposed in API via dto human shape
+	MutationCap          *ratecap.MutationCap   `json:"-"` // per-task enforced mutation (loop) pause, nil = off
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
 	Store                *pgdb.ExplorationStore `json:"-"`
@@ -414,6 +417,17 @@ type Manager struct {
 	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
 	oob         *oobLink               // opt-in task-scoped OOB callback listener (oob.go); nil while off
 	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
+
+	// retestCaps holds a running clean-room retest's caps, keyed by its traffic
+	// id ("retest-<conv>"), resolved from the source task where the traffic id is
+	// set (the turn fails closed if the source cannot be read). The recording-leg
+	// runCaps reads this in-memory entry instead of a hot-path DB read, so a read
+	// error never falls back to no caps; an absent entry means no running retest.
+	// Set by applyRetestTrafficCaps in conversations.go and kept for the life of
+	// the process (not cleared at turn end, so a lingering retest browser's
+	// post-turn request is still capped); dropping it on conversation deletion,
+	// after the browser lease is gone, is a tracked follow-up.
+	retestCaps sync.Map // string -> retestRunCaps
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
 
@@ -820,6 +834,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
 		m.traffic.SetRelaxedTasks(m.ctfTask)
+		m.traffic.SetRunCapResolver(m.runCaps)
 		m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	}
 	m.initOOB()
@@ -1509,6 +1524,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		WorkerMemoryProfile: pt.WorkerMemoryProfile,
 		CoverageProfile:     pt.CoverageProfile,
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
+		RateCap:             pt.RateCap,
+		MutationCap:         pt.MutationCap,
 		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
@@ -2570,6 +2587,9 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 
 func (m *Manager) forgetTask(id string, numericID int64) {
 	agent.DropRaceBatches(numericID)
+	if m.traffic != nil {
+		m.traffic.ForgetRun(id) // drop the recording proxy's cached per-run cap enforcer
+	}
 	if m.oob != nil {
 		m.oob.store.ReleaseTask(strconv.FormatInt(numericID, 10))
 	}

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -100,6 +101,38 @@ func main() {
 	}
 	proxy := sandbox.NewEgressProxy(policy)
 
+	// Enforced per-run rate cap, set by the runner from the task's scope. An
+	// invalid value stops the proxy, as the other settings above do. An off cap
+	// (every value unset) leaves the proxy a strict passthrough.
+	rateCap, err := sandbox.RateCapFromEnv()
+	if err != nil {
+		log.Fatalf("[egress-proxy] invalid rate cap: %v", err)
+	}
+	var runLimiter *ratecap.RunLimiter
+	if !rateCap.Off() {
+		runLimiter = ratecap.NewRunLimiter(rateCap, nil)
+		proxy.Rate = runLimiter
+	}
+
+	// Enforced per-run mutation cap: a pause for loops of state-changing requests.
+	// The egress proxy enforces it on plain HTTP, where it sees the verb. HTTPS
+	// request verbs are visible only to the recording proxy, so a mutation cap
+	// needs traffic capture on; without it the proxy stops rather than run with a
+	// cap that cannot see HTTPS. SOCKS5 carries no verb, so it stays open for the
+	// connection only under a mutation cap: the dial answers a scan, but no client
+	// payload reaches the target (see handleSOCKS5Conn and socksAddr below).
+	mutationCap, err := sandbox.MutationCapFromEnv()
+	if err != nil {
+		log.Fatalf("[egress-proxy] invalid mutation cap: %v", err)
+	}
+	mutationOn := !mutationCap.Off()
+	if mutationOn {
+		if strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)) == "" {
+			log.Fatalf("[egress-proxy] a mutation cap is set but traffic capture is off: HTTPS request verbs would be invisible, so the cap cannot be honored; enable capture or drop the mutation cap")
+		}
+		proxy.Mutation = ratecap.NewMutationGuard(mutationCap, nil)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -139,6 +172,15 @@ func main() {
 		if err != nil {
 			log.Fatalf("[egress-proxy] %v", err)
 		}
+		// Panel-dial is a third egress leg: raw CONNECT tunnels for the agent's
+		// wire tools. It shares the front proxy's rate limiter, so its opens draw
+		// from the SAME per-run connection and request budget rather than a second
+		// independent one (which would reproduce the two-leg gap on a third leg).
+		// Under a mutation cap its raw tunnels are scan-only: a raw tunnel shows no
+		// request verb, so the dial answers a scan but no client payload reaches
+		// the target, the same shape SOCKS5 takes under a mutation cap.
+		panelProxy.Rate = runLimiter
+		panelProxy.Mutation = proxy.Mutation
 		panelAddr := fmt.Sprintf(":%d", panelDialPort)
 		go func() {
 			if err := panelProxy.ListenAndServe(ctx, panelAddr, ""); err != nil {
@@ -150,6 +192,17 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
+	if mutationOn {
+		// SOCKS5 carries no request verb, so the mutation cap cannot pace it by
+		// verb. SOCKS5 stays open for the connection only: the proxy dials the
+		// target and answers with the reply code (so a connect scan still reads
+		// open or closed), then forwards no client byte to the target and closes
+		// as soon as the client sends one. A no-payload scan (the nmap wrapper)
+		// works; any tool that sends a request over SOCKS5 is cut off, and the
+		// target sees nothing. This is enforced in handleSOCKS5Conn when
+		// proxy.Mutation is set. ADB endpoints keep their own filter.
+		log.Printf("[egress-proxy] task=%s mutation cap on: SOCKS5 stays open for the connection only (no client payload reaches the target)", taskID)
+	}
 	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t upstream_proxy=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", upstreamProxy != "")
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)

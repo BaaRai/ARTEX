@@ -577,7 +577,44 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			return
 		}
 		if r != nil {
-			ctx = agent.WithTrafficTaskID(ctx, "retest-"+strconv.FormatInt(c.ID, 10))
+			retestID := "retest-" + strconv.FormatInt(c.ID, 10)
+			ctx = agent.WithTrafficTaskID(ctx, retestID)
+			// Pace the retest's recording leg like its source run, in every sandbox
+			// mode and on every turn: resolve the source task's caps where the
+			// traffic id is set and hold them for runCaps. Fail closed if a source
+			// task's caps cannot be read (a deleted source included); a retest with
+			// no source task has nothing to cap and runs as before.
+			//
+			// The read uses a bounded background context, NOT the turn ctx: a turn
+			// stop cancels the turn ctx, and a canceled caps read is not a "cannot
+			// read caps" security condition. Using the turn ctx would turn a normal
+			// stop into a spurious fail-closed (the retest marked failed with a caps
+			// error instead of stopping). The read is one fast row; the timeout only
+			// bounds a stuck pool.
+			//
+			// The caps entry is NOT cleared at turn end. A lingering shared browser
+			// can send its first recording-leg request after the turn; the entry must
+			// still be there for the recorder to build the enforcer, or that request
+			// runs uncapped. applyRetestTrafficCaps therefore only stores and errs.
+			capsCtx, capsCancel := context.WithTimeout(context.Background(), capsReadTimeout)
+			capErr := s.m.applyRetestTrafficCaps(capsCtx, retestID)
+			capsCancel()
+			if capErr != nil {
+				log.Printf("[conv %d] retest source caps: %v", c.ID, capErr)
+				const capsFailReason = "This retest could not run because its source task could not be read. Please start a new retest."
+				if ferr := s.m.pg.FailPendingRetestForConversation(c.ID, capsFailReason); ferr != nil {
+					log.Printf("[conv %d] seal retest: %v", c.ID, ferr)
+				}
+				// FailPendingRetestForConversation only seals a pending or running
+				// retest. A follow-up turn on an already-finished retest must still tell
+				// the user why it will not re-run, so add an error activity in every
+				// case, the way an agent error does below. Plain reason, no internals.
+				if _, aerr := s.m.pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+					Summary: "(" + capsFailReason + ")", Detail: capsFailReason}); aerr != nil {
+					log.Printf("[conv %d] append caps error activity: %v", c.ID, aerr)
+				}
+				return
+			}
 		}
 		if r != nil && r.Status == "pending" {
 			defer func() {

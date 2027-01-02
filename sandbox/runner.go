@@ -277,6 +277,8 @@ func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request)
 		ScopeCIDRs:   req.ScopeCIDRs,
 		DenyRules:    req.DenyRules,
 		Capture:      req.Capture,
+		RateCap:      req.RateCap,
+		MutationCap:  req.MutationCap,
 	}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
@@ -292,6 +294,8 @@ func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request)
 	req.ScopeCIDRs = scope.ScopeCIDRs
 	req.DenyRules = scope.DenyRules
 	req.Capture = scope.Capture
+	req.RateCap = scope.RateCap
+	req.MutationCap = scope.MutationCap
 	b, ok := rs.backend.(EgressDialRunner)
 	if !ok {
 		writeRunnerErr(w, http.StatusBadRequest, "panel egress dial is not supported by this backend")
