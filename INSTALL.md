@@ -44,7 +44,7 @@ Open <http://localhost:8787>. On the first visit, `/setup` asks for the one-time
 at startup:
 
 ```bash
-docker compose logs artex | grep "Setup token"
+docker compose logs artex 2>&1 | grep -F 'Setup token for the /setup page:' | tail -n 1
 ```
 
 ## Option 2: Docker Compose manual
@@ -58,13 +58,15 @@ cd ARTEX
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
-docker compose logs artex | grep "Setup token"
+docker compose logs artex 2>&1 | grep -F 'Setup token for the /setup page:' | tail -n 1
 ```
 
 `ARTEX_RUNNER_TOKEN` is empty in `.env.example` on purpose: it is a secret shared by the panel and
 the runner, so each installation needs its own value. Paste what `openssl rand -hex 32` prints after
-`ARTEX_RUNNER_TOKEN=` before the first `docker compose` command. In PowerShell, where `cp` and
-`openssl` may be missing, the same two steps are:
+`ARTEX_RUNNER_TOKEN=` before the first `docker compose` command. On Linux without OpenSSL,
+use `od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n'` to generate the value.
+
+In PowerShell, where `cp` and `openssl` may be missing, the same two steps are:
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # keeps an existing .env
@@ -113,14 +115,20 @@ migration of an existing `keys` and `data` directory.
 
 ### Access from another machine
 
-The console binds `127.0.0.1` by default. To reach it from Windows when ARTEX runs in WSL, from a
-remote server, or from another host, either keep the loopback binding and use a tunnel:
+The console listens on `127.0.0.1` by default. To reach ARTEX on a NAS, a remote server
+or a WSL instance over SSH, run this command on the computer with the browser.
+Replace `user@server` with the SSH login for the Docker host.
 
 ```bash
 ssh -L 8787:127.0.0.1:8787 user@server
 ```
 
-then open <http://localhost:8787> on your machine, or expose it deliberately:
+Open <http://localhost:8787>. If local port 8787 is busy, use
+`ssh -L 9999:127.0.0.1:8787 user@server` and open <http://localhost:9999>.
+The SSH server must permit local port forwarding.
+
+For direct LAN access, edit the existing `ARTEX_BIND_ADDR` line in `.env` and recreate
+the service. Leave `docker-compose.yml` unchanged.
 
 ```bash
 # .env
@@ -146,6 +154,20 @@ not the console afterwards.
   NetworkPolicy and images of 0.7.2 or later.
 
 ## Troubleshooting
+
+### `mkdir /root/.docker: read-only file system` during a build
+
+If Buildx cannot write to `$HOME/.docker` (for example, on ZimaOS), point `BUILDX_CONFIG`
+at a private, writable directory outside the checkout. Replace `/DATA/buildx` with your
+own path and run this in the same shell before `./install.sh`, `docker compose build`
+or `./update.sh`:
+
+```bash
+export BUILDX_CONFIG=/DATA/buildx
+```
+
+Check the server version with `docker version`. ZimaOS 1.8.1 ships Docker Engine 27.5.1,
+below the documented minimum of Engine 28 for Docker Compose.
 
 ### `required variable ARTEX_RUNNER_TOKEN is missing a value`
 
@@ -257,11 +279,15 @@ Stop the process using the port (`ss -ltnp | grep 8787`) or change the host side
 
 ### I lost the setup token
 
-The token is printed at startup. Read it again from the current container log:
+Read the latest setup token from the container logs. If the command prints nothing during
+startup, wait for `/api/health` to return `{"ok":true}` and try again.
 
 ```bash
-docker compose logs artex | grep -i "setup token"
+docker compose logs artex 2>&1 | grep -F 'Setup token for the /setup page:' | tail -n 1
 ```
+
+Enter the token at `/setup`. For API clients, `POST /api/auth/init` expects the JSON
+fields `setup_token` and `password`. Keep the token out of shared logs and issue reports.
 
 If the first-run setup is already complete, use the console password instead. Restarting the stack
 does not reset an existing password.
@@ -282,6 +308,8 @@ dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help
 
-Open an installation issue with your OS, Docker setup, installation method, `docker compose ps`,
-the exact error and the last 120 log lines. Remove the setup token, passwords, API keys and target
-data first. The issue form asks for these fields.
+Installation issues are public. Include your OS, Docker setup, installation method, the exact
+error and only the relevant excerpts from `docker compose ps` and the last 120 log lines.
+Replace secrets (including setup and runner tokens, passwords and API keys), private URLs,
+personal information and target data with `[REDACTED]` in commands and output. Check screenshots
+and attachments too. [Report vulnerabilities privately](SECURITY.md#reporting-a-vulnerability).

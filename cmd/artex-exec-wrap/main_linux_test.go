@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -265,6 +266,26 @@ func copyWrapper(t *testing.T) string {
 	return cachedWrapperPath
 }
 
+// wrapperPath is the PATH of the wrapped commands: directories the worker policy
+// lets a command execute from.
+const wrapperPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// wrapperPathFor returns the PATH for a wrapped bash. Some hosts (NixOS) keep bash
+// outside wrapperPath. An unconfined command can use the PATH of the host there, but
+// bash cannot start under the worker policy.
+func wrapperPathFor(t *testing.T, args []string) string {
+	t.Helper()
+	for _, dir := range filepath.SplitList(wrapperPath) {
+		if _, err := exec.LookPath(filepath.Join(dir, "bash")); err == nil {
+			return wrapperPath
+		}
+	}
+	if slices.Contains(args, "--landlock="+landlockEnforce) || slices.Contains(args, "--landlock="+landlockRequired) {
+		skipOrFail(t, "no bash in %s, the directories the worker policy lets it run from", wrapperPath)
+	}
+	return wrapperPath + ":" + os.Getenv("PATH")
+}
+
 // runWrappedPrepared runs the wrapper copy with args and env.
 func runWrappedPrepared(t *testing.T, args []string, env map[string]string) string {
 	t.Helper()
@@ -272,7 +293,7 @@ func runWrappedPrepared(t *testing.T, args []string, env map[string]string) stri
 	cmd := exec.Command(self, args...)
 	cmd.Dir = "/tmp"
 	cmd.Env = []string{
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"PATH=" + wrapperPathFor(t, args),
 		"HOME=/tmp",
 		testMainEnv + "=1",
 	}
