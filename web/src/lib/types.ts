@@ -2264,3 +2264,147 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+// ── System Intel (/system/intel, GET /api/intel/overview) ──────────────────
+
+/** One entry of the target CVE hints pack. */
+export interface IntelHint {
+  cve_id: string;
+  vendor_product: string;
+  name: string;
+  date_added: string;
+  required_action: string;
+  target: string;
+}
+
+/** One embedded knowledge pack source (ATT&CK / WSTG / CWE). */
+export interface IntelSourceInfo {
+  source: string;
+  title: string;
+  license: string;
+  license_url?: string;
+  source_url?: string;
+  retrieved_at: string;
+  entries: number;
+}
+
+export interface IntelFreshness {
+  available: boolean;
+  generated_at: string;
+  pack_age_days: number;
+  max_pack_age_days: number;
+  stale: boolean;
+  kev: { catalog_version: string; date_released: string; count: number };
+  attack_pack: { generated_at: string; entries: number };
+  hints: IntelHint[];
+  sources: IntelSourceInfo[];
+  pack_stale: boolean;
+}
+
+/** Gate/approval audit trail records are forwarded raw from the jsonl files. */
+export interface IntelGateEvent {
+  ts: string;
+  verdict: string;
+  blocked: number;
+  report: string;
+}
+/** One container's health check as recorded by scripts/deploy_state.py. */
+export interface IntelHealthCheck {
+  status: string;
+  at?: string;
+  detail?: string;
+}
+export interface IntelStageRecord {
+  from?: string;
+  to?: string;
+  at?: string;
+}
+/** audit_logs/deploy_state.json (SKILL.md §七.1) — absent when never run. */
+export interface IntelDeployState {
+  available: boolean;
+  run_id?: string;
+  current_stage: string;
+  updated_at?: string;
+  stage_started_at?: string;
+  source_commit?: string;
+  report_sha256?: string;
+  target_image_digest?: string;
+  previous_image_digest?: string;
+  approval_id?: string;
+  rollback_status?: string;
+  note?: string;
+  unsettled: boolean;
+  health_checks: Record<string, IntelHealthCheck>;
+  stage_history: IntelStageRecord[];
+  problems: string[];
+}
+
+export interface IntelApproval {
+  ts: string;
+  run: string;
+  decision: string;
+  by: string;
+  content_sha256: string;
+  note?: string;
+}
+export interface IntelLatestFinding {
+  level: string;
+  check: string;
+  detail: string;
+}
+export interface IntelLatest {
+  timestamp: string;
+  verdict: string;
+  blocked: number;
+  findings: IntelLatestFinding[];
+}
+
+export interface IntelDeployment {
+  version: string;
+  commit?: string;
+  go_version?: string;
+  build_time?: string;
+  gate_events: IntelGateEvent[];
+  approvals: IntelApproval[];
+  latest: IntelLatest | null;
+  deploy_state: IntelDeployState;
+  state_file: string;
+  events_file: string;
+  approvals_file: string;
+  latest_file: string;
+}
+
+/** One task's newest target fingerprint fact. */
+export interface IntelFingerprint {
+  task_id: string;
+  fact_id: number;
+  created_at: string;
+  url: string;
+  final_url: string;
+  status: number;
+  content_type: string;
+  title: string;
+  server: string;
+  canonical_host: string;
+  probe_paths: Record<string, number>;
+  probe_exists: Record<string, boolean>;
+  warnings: string[];
+}
+export interface IntelFingerprintTask {
+  task_id: string;
+  facts: IntelFingerprint[];
+}
+
+export interface IntelCWEMapping {
+  findings_total: number;
+  findings_mapped: number;
+  unmapped_vulnclasses: string[];
+  mapped_cwes: Record<string, number>;
+}
+
+export interface IntelOverview {
+  freshness: IntelFreshness;
+  deployment: IntelDeployment;
+  fingerprints: IntelFingerprintTask[];
+  cwe_mapping: IntelCWEMapping;
+}

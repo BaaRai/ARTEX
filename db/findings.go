@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/cvss"
+	"github.com/Autumn-27/artex/knowledge"
 )
 
 // MaxDerivedFindingNameRunes bounds a finding name auto-derived from summary or
@@ -97,6 +98,7 @@ type DBFinding struct {
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
 	CVSSVector          string // canonical CVSS v3.1 base vector; "" = none (NULL). Score/rating are derived, never stored.
+	CWE                 string // reporter-cited MITRE CWE id; "" = none (NULL). Canonicalized on read, never inferred from VulnClass.
 }
 
 // Finding triage states (findings.status).
@@ -234,7 +236,7 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.report_state, 'none'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
-	       f.counterevidence, f.confidence_rationale, COALESCE(f.cvss_vector, ''),
+	       f.counterevidence, f.confidence_rationale, COALESCE(f.cvss_vector, ''), COALESCE(f.cwe, ''),
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
 // scanFindings materializes rows selected via findingSelectCols.
@@ -248,7 +250,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.CWE, &f.TrafficCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -731,7 +733,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.CWE, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -952,7 +954,7 @@ func (d *DB) GetFindingContext(ctx context.Context, id int64) (*DBFinding, error
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.CWE, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1173,6 +1175,13 @@ type FindingPatch struct {
 	// archive snapshot would otherwise discard it). There is deliberately
 	// no score field: score and rating are always derived.
 	CVSSVector *string
+	// CWE is the reporter-cited MITRE CWE id. It is canonicalized through the
+	// embedded catalog before anything is written and "" clears it (NULL), so
+	// a hand edit cannot introduce an id the catalog does not resolve. The
+	// archive gate does not apply: unlike a CVSS vector, the cited id is not
+	// part of the vector's derived score, and a stale snapshot restores the
+	// id the operator cited rather than discarding it.
+	CWE *string
 }
 
 // PatchFinding applies every set field in one transaction, together with the
@@ -1193,6 +1202,14 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 			return "", false, false, err
 		}
 		p.CVSSVector = &canonical
+	}
+	// Canonicalize only when the catalog resolves the id: an off-catalog id
+	// is stored verbatim (the HTTP handler rejects it with a 400 first), so
+	// a direct caller never has its value silently blanked.
+	if p.CWE != nil && strings.TrimSpace(*p.CWE) != "" {
+		if id := knowledge.CanonicalCWE(*p.CWE); id != "" {
+			p.CWE = &id
+		}
 	}
 	inTx := d.withTx
 	if p.Status != nil {
@@ -1249,6 +1266,11 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 		}
 		if p.CVSSVector != nil {
 			if err := setFindingCVSSVectorTx(ctx, tx, id, nodeID, strings.TrimSpace(*p.CVSSVector)); err != nil {
+				return err
+			}
+		}
+		if p.CWE != nil {
+			if err := setFindingCWE(ctx, tx, id, nodeID, strings.TrimSpace(*p.CWE)); err != nil {
 				return err
 			}
 		}
@@ -1317,6 +1339,29 @@ func setFindingCVSSVectorTx(ctx context.Context, tx *sql.Tx, id int64, nodeID sq
 	return err
 }
 
+// setFindingCWE mirrors the same shape as setFindingCVSSVectorTx: "" clears
+// the column to NULL, and the node payload loses the key entirely rather than
+// holding an empty string — a payload without "cwe" is what "never cited"
+// looks like, and compactFinding treats "" as absent anyway.
+func setFindingCWE(ctx context.Context, tx *sql.Tx, id int64, nodeID sql.NullInt64, cwe string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET cwe=NULLIF($1, '') WHERE id=$2`, cwe, id); err != nil {
+		return err
+	}
+	if !nodeID.Valid {
+		return nil
+	}
+	if cwe == "" {
+		_, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+			SET payload = payload - 'cwe'
+			WHERE id = $1`, nodeID.Int64)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+		SET payload = jsonb_set(payload, '{cwe}', to_jsonb($1::text))
+		WHERE id = $2`, cwe, nodeID.Int64)
+	return err
+}
+
 // SetFindingSeverity updates one finding's severity (+ node payload sync). Returns
 // rows affected (0 when no finding has that id).
 func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
@@ -1341,6 +1386,7 @@ type FindingMeta struct {
 	Status     string
 	AssetIDs   []int64
 	CVSSVector string // canonical CVSS v3.1 base vector; "" = none
+	CWE        string // reporter-cited MITRE CWE id; "" = none
 }
 
 // FindingQuality is the report-only view of one standalone row: the triage meta
@@ -1386,7 +1432,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, COALESCE(cvss_vector,'')
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, COALESCE(cvss_vector,''), COALESCE(cwe,'')
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1397,7 +1443,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.CVSSVector); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.CVSSVector, &m.CWE); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)
@@ -1424,7 +1470,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, COALESCE(cvss_vector,''),
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, COALESCE(cvss_vector,''), COALESCE(cwe,''),
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
@@ -1437,7 +1483,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var nid int64
 		var q FindingQuality
 		var aidsJSON string
-		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &q.CVSSVector,
+		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &q.CVSSVector, &q.CWE,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err

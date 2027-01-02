@@ -1,0 +1,58 @@
+# Single source of truth for egress freshness-gate URLs and egress-guard.
+# Every line is a domain suffix (a suffix covers all subdomains).
+#
+# The gate (scripts/pre_deploy_gate.sh) compares every URL it downloads
+# against this list; the egress-guard compose overlay uses lists/base-domains.txt
+# which must be kept consistent with the entries marked SYNC in that file.
+# When adding/removing a domain here, mirror it in egress-guard/lists/base-domains.txt.
+
+# --- Intel sources used by the freshness gate (阶段 0-2) ---
+raw.githubusercontent.com      # MITRE ATT&CK STIX data
+api.github.com                 # ATT&CK release metadata
+cwe.mitre.org                  # CWE 1000.csv
+www.cisa.gov                   # CISA KEV feed (Akamai front needs browser UA)
+owasp.org                      # OWASP WSTG
+raw.owasp.org                  # WSTG checklist mirror paths
+
+# --- ARTEX runtime intel tools ---
+services.nvd.nist.gov          # NVD REST 2.0 (cve_lookup keyword search via WebFetch)
+api.osv.dev                    # OSV (knowledge README dynamic-feed candidate)
+# cve_lookup hardcodes: raw.githubusercontent.com/cisagov/vulnrichment/develop
+
+# --- LLM providers ---
+api.deepseek.com
+api.anthropic.com
+api.openai.com
+
+# --- Passive recon (seen in past runs) ---
+crt.sh
+rapiddns.io
+api.certspotter.com
+api.hackertarget.com
+api.threatminer.org
+web.archive.org
+archive.org
+otx.alienvault.com
+urlscan.io
+
+# --- Code hosting / advisories ---
+github.com
+objects.githubusercontent.com
+release-assets.githubusercontent.com
+codeload.github.com
+gist.githubusercontent.com
+
+# --- Package registries ---
+pypi.org
+files.pythonhosted.org
+registry.npmjs.org
+proxy.golang.org
+deb.debian.org
+
+# --- Nuclei / Interactsh OAST ---
+oast.pro
+oast.live
+oast.site
+oast.online
+oast.fun
+oast.me

@@ -1,6 +1,7 @@
 ---
 name: ad-network-audit
 description: "Invoke this skill when the task is an authorized audit of Active Directory or of internal network segmentation: inventory of SMB, LDAP, Kerberos and WinRM services, SMB and LDAP signing, anonymous sessions, share permissions, Kerberos delegation and weak service accounts, domain trusts, and the boundaries between network segments."
+mcps: ScopeSentry, browser
 ---
 
 # Active Directory and internal network audit

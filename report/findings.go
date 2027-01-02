@@ -92,7 +92,7 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 		fmt.Fprintf(b, "- **Class**: %s\n", f.VulnClass)
 	}
 	fmt.Fprintf(b, "- **Status**: %s\n", nz(f.Status, "pending"))
-	if cwe := knowledge.CanonicalCWE(f.VulnClass); cwe != "" {
+	if cwe := findingCWE(f); cwe != "" {
 		fmt.Fprintf(b, "- **CWE**: %s\n", cwe)
 	}
 	writeCVSSLine(b, f.CVSSVector, f.Severity)
@@ -211,6 +211,17 @@ func writeCVSSLine(b *strings.Builder, vector, severity string) {
 	b.WriteString("\n")
 }
 
+// findingCWE returns the CWE id a findings export shows: the one the reporter
+// cited, falling back to an id a vuln class happens to carry. Both surfaces
+// ask this one function, so an export never names a different weakness than
+// the task report does.
+func findingCWE(f *db.DBFinding) string {
+	if cwe := knowledge.CanonicalCWE(f.CWE); cwe != "" {
+		return cwe
+	}
+	return knowledge.CanonicalCWE(f.VulnClass)
+}
+
 // FindingsCSV renders a batch of findings as CSV (with a UTF-8 BOM so Excel detects the encoding correctly).
 // It omits the long report/evidence full text and keeps only summary-level fields; use Markdown/JSON export for full text.
 func FindingsCSV(fs []*db.DBFinding) []byte {
@@ -240,7 +251,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			csvCell(strings.TrimSpace(f.Summary)),
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
-			csvCell(knowledge.CanonicalCWE(f.VulnClass)),
+			csvCell(findingCWE(f)),
 			csvCell(cvssVector),
 			csvCell(cvssScore),
 			csvCell(cvssRating),

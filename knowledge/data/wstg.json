@@ -4,8 +4,8 @@
   "license": "CC-BY-SA-4.0",
   "license_url": "https://raw.githubusercontent.com/OWASP/wstg/master/LICENSE",
   "source_url": "https://raw.githubusercontent.com/OWASP/wstg/master/checklists/checklist.json",
-  "retrieved_at": "2026-11-24",
-  "sha256": "c87aaa4566b6dae46e217b2630eb0c4eed9ff8317d094bc9dd2a22e8c19cb21c",
+  "retrieved_at": "2027-01-02",
+  "sha256": "0c7a63f610aa55b542639e3741bccca3093b091f5fad2a99c57542ef80129aab",
   "entries": [
     {
       "id": "WSTG-APIT-01",
@@ -13,9 +13,9 @@
       "category": [
         "API Testing"
       ],
-      "description": "Find all API endpoints supported by the backend server code, documented or undocumented. Find all parameters for each endpoint supported by the backend server, documented or undocumented. Discover interesting data related to APIs in HTML and JavaScript sent to clients.",
+      "description": "Find all API endpoints supported by the back-end server code, documented or undocumented. Find all parameters for each endpoint supported by the back-end server, documented or undocumented. Discover interesting data related to APIs in HTML and JavaScript sent to clients.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/16-API_Testing/01-API_Reconnaissance"
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/01-Reconnaissance"
     },
     {
       "id": "WSTG-APIT-02",
@@ -23,9 +23,9 @@
       "category": [
         "API Testing"
       ],
-      "description": "The objective of this test is to identify whether the API enforces proper **object-level authorization** checks, ensuring that users can only access and manipulate objects they are authorized to interact with.",
+      "description": "The objective of this test is to identify whether the API enforces proper object-level authorization checks, ensuring that users can only access and manipulate objects they are authorized to interact with.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/16-API_Testing/02-API_Broken_Object_Level_Authorization"
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/02-Broken_Object_Level_Authorization"
     },
     {
       "id": "WSTG-APIT-03",
@@ -43,9 +43,9 @@
       "category": [
         "API Testing"
       ],
-      "description": "The goal of this test is to determine if the API enforces **role or privilege-based access control** to restrict users from accessing or executing functions they are not authorized to use. This ensures that function-level security boundaries are properly enforced.",
+      "description": "The goal of this test is to determine if the API enforces role or privilege-based access control to restrict users from accessing or executing functions they are not authorized to use. This ensures that function-level security boundaries are properly enforced.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/16-API_Testing/04-API_Broken_Function_Level_Authorization"
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/04-Broken_Function_Level_Authorization"
     },
     {
       "id": "WSTG-APIT-05",
@@ -55,7 +55,7 @@
       ],
       "description": "Assess whether API keys are scoped, rotated, and transmitted securely. Determine whether bearer tokens are revocable after logout or credential change. Verify that OAuth 2.0 token scope is enforced at the authorization server and the resource server. Evaluate whether APIs that accept session cookies enforce CSRF defenses. Test whether authentication is enforced for every HTTP method on an endpoin…",
       "truncated": true,
-      "url": "https://wstg.owasp.org/latest/16-API_Testing/05-Testing_API_Authentication_Mechanisms"
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/05-Authentication_Mechanisms"
     },
     {
       "id": "WSTG-APIT-06",
@@ -65,7 +65,7 @@
       ],
       "description": "Verify that per-client and per-endpoint rate limits are enforced. Identify bypass techniques for existing rate limits. Confirm that pagination, batch operations, and query complexity are bounded. Verify that upload size, response size, and timeout controls exist.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/16-API_Testing/06-API_Rate_Limiting_and_Resource_Consumption"
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/06-Rate_Limiting_and_Resource_Consumption"
     },
     {
       "id": "WSTG-APIT-07",
@@ -75,7 +75,17 @@
       ],
       "description": "Identify API endpoints that accept structured input (JSON, XML, form-encoded) for object creation or modification. Determine which object properties can be set through client-supplied data by comparing API responses across methods. Confirm whether privileged or internal-only properties are accepted through REST-specific vectors (PUT vs PATCH, nested JSON, content-type switching). Test GraphQL mut…",
       "truncated": true,
-      "url": "https://wstg.owasp.org/latest/16-API_Testing/07-API_Mass_Assignment"
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/07-Mass_Assignment"
+    },
+    {
+      "id": "WSTG-APIT-08",
+      "name": "GraphQL",
+      "category": [
+        "API Testing"
+      ],
+      "description": "Assess that a secure and production-ready configuration is deployed. Validate all input fields against generic attacks. Ensure that proper access controls are applied.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/08-GraphQL"
     },
     {
       "id": "WSTG-APIT-09",
@@ -98,14 +108,34 @@
       "url": "https://wstg.owasp.org/latest/16-API_Testing/10-gRPC"
     },
     {
-      "id": "WSTG-APIT-99",
-      "name": "GraphQL",
+      "id": "WSTG-APIT-11",
+      "name": "Unsafe Consumption of APIs",
       "category": [
         "API Testing"
       ],
-      "description": "Assess that a secure and production-ready configuration is deployed. Validate all input fields against generic attacks. Ensure that proper access controls are applied.",
+      "description": "Identify the third-party services that the API consumes, the data it exchanges with them, and who can influence what they return. Assess whether the API validates data from third parties and handles their redirects and errors safely. Assess whether the API encrypts its calls to third parties, verifies the server certificate, and applies timeouts and size limits. Determine whether the API sends cr…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/11-Unsafe_Consumption_of_APIs"
+    },
+    {
+      "id": "WSTG-APIT-12",
+      "name": "SOAP Web Services",
+      "category": [
+        "API Testing"
+      ],
+      "description": "Identify SOAP endpoints, and recover the service description and the full list of operations. Assess whether filters and the service agree on the operation that a message calls. Assess whether the service enforces authentication and authorization for every operation and entry point. Assess whether the service requires and validates WS-Security tokens, timestamps, signatures, and encryption, and w…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/12-SOAP_Web_Services"
+    },
+    {
+      "id": "WSTG-APIT-13",
+      "name": "JSON-RPC and HTTP-Based MCP Endpoints",
+      "category": [
+        "API Testing"
+      ],
+      "description": "Identify JSON-RPC and MCP endpoints and recover the available methods. Assess whether authentication and authorization are enforced for every method. Determine how the endpoint handles malformed requests, unexpected versions, and batches. Assess the transport controls of HTTP-based MCP servers, such as version handling, header validation, and origin checks.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/16-API_Testing/99-GraphQL"
+      "url": "https://wstg.owasp.org/latest/16-API_Testing/13-JSON-RPC_and_MCP"
     },
     {
       "id": "WSTG-ATHN-01",
@@ -173,8 +203,8 @@
       "category": [
         "Authentication"
       ],
-      "description": "Determine the complexity and how straight-forward the questions are. Assess possible user answers and brute force capabilities.",
-      "truncated": false,
+      "description": "Determine the complexity and how straight-forward the questions are. Assess possible user answers and brute force capabilities. Identify whether security questions are used at all (as an authenticator, as a recovery step, or as step-up verification) and whether they can be the sole factor for account recovery. Determine whether answers can be discovered through open source intelligence (OSINT) or…",
+      "truncated": true,
       "url": "https://wstg.owasp.org/latest/08-Authentication/07-Weak_Security_Question_Answer"
     },
     {
@@ -288,12 +318,22 @@
       "url": "https://wstg.owasp.org/latest/09-Authorization/05-OAuth_Weaknesses"
     },
     {
+      "id": "WSTG-ATHZ-06",
+      "name": "Tenant Isolation",
+      "category": [
+        "Authorization"
+      ],
+      "description": "Identify how the application decides which tenant a request belongs to, and which values from the client influence that decision. Assess whether a user of one tenant can read, change, or delete the data, the settings, or the users of another tenant, directly or through a feature that all tenants share. Assess whether the application limits roles and administrative functions to the tenant in which…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/09-Authorization/06-Tenant_Isolation"
+    },
+    {
       "id": "WSTG-BUSL-01",
       "name": "Business Logic Data Validation",
       "category": [
         "Business Logic"
       ],
-      "description": "Identify data injection points. Validate that all checks are occurring on the backend and can't be bypassed. Attempt to break the format of the expected data and analyze how the application is handling it. Determine whether parameters that the frontend restricts (type, range, set of allowed values, or relationship to other fields) are restricted again on the server.",
+      "description": "Identify data injection points. Validate that all checks are occurring on the back end and can't be bypassed. Attempt to break the format of the expected data and analyze how the application is handling it. Determine whether parameters that the front end restricts (type, range, set of allowed values, or relationship to other fields) are restricted again on the server.",
       "truncated": false,
       "url": "https://wstg.owasp.org/latest/14-Business_Logic/01-Business_Logic_Data_Validation"
     },
@@ -399,13 +439,13 @@
     },
     {
       "id": "WSTG-CLNT-01",
-      "name": "DOM-Based Cross Site Scripting",
+      "name": "Cross Site Scripting",
       "category": [
         "Client-side"
       ],
-      "description": "Identify DOM sinks. Build payloads that pertain to every sink type.",
+      "description": "Identify input that is reflected in responses, stored and later returned to users, or read by client-side code from a DOM source. Assess the input accepted and the encoding or sanitization applied for each output context. Identify DOM sinks and build payloads that pertain to each sink type.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/15-Client-side/01-DOM-based_Cross_Site_Scripting"
+      "url": "https://wstg.owasp.org/latest/15-Client-side/01-Cross_Site_Scripting"
     },
     {
       "id": "WSTG-CLNT-02",
@@ -653,7 +693,7 @@
       "category": [
         "Configuration and Deployment Management"
       ],
-      "description": "Review the HSTS header, its directives, and their values for consistency with current best practice. Confirm the site is protected against the first-request trust gap, either via preload or an otherwise hardened HTTP-to-HTTPS path. Confirm HSTS is applied consistently across the domain and relevant subdomains, and does not mask mixed-content issues.",
+      "description": "Review the HSTS header, its directives, and their values for consistency with current best practice. Assess the first-request trust gap and whether a preloaded policy protects the domain. Confirm HSTS is applied consistently across the domain and relevant subdomains, and does not mask mixed-content issues.",
       "truncated": false,
       "url": "https://wstg.owasp.org/latest/06-Configuration_and_Deployment_Management/06-HTTP_Strict_Transport_Security"
     },
@@ -723,7 +763,7 @@
       "category": [
         "Configuration and Deployment Management"
       ],
-      "description": "Identify feature flags and kill-switches that control security-relevant functionality. Determine whether feature flag states can be manipulated by an unauthorized client, and verify that backend security controls remain enforced independently of client-side flag state. Verify that security controls remain consistently enforced across flag transitions, rollbacks, staged deployments, and services o…",
+      "description": "Identify feature flags and kill-switches that control security-relevant functionality. Determine whether feature flag states can be manipulated by an unauthorized client, and verify that back-end security controls remain enforced independently of client-side flag state. Verify that security controls remain consistently enforced across flag transitions, rollbacks, staged deployments, and services…",
       "truncated": true,
       "url": "https://wstg.owasp.org/latest/06-Configuration_and_Deployment_Management/13-Feature_Flag_Security_Bypass"
     },
@@ -773,7 +813,7 @@
       "category": [
         "Weak Cryptography"
       ],
-      "description": "Provide a guideline for the identification weak encryption or hashing uses and implementations. Identify weak digital signature algorithms and missing or incorrect signature verification.",
+      "description": "Provide a guideline for the identification of weak encryption or hashing uses and implementations. Identify weak digital signature algorithms and missing or incorrect signature verification.",
       "truncated": false,
       "url": "https://wstg.owasp.org/latest/13-Weak_Cryptography/04-Weak_Cryptographic_Primitives"
     },
@@ -783,7 +823,7 @@
       "category": [
         "Error Handling"
       ],
-      "description": "Identify existing error output. Analyze the different output returned. Determine whether errors expose sensitive information or cause the application to fail open.",
+      "description": "Identify existing error output. Analyze the different types of error output. Determine whether errors expose sensitive information or cause the application to fail open.",
       "truncated": false,
       "url": "https://wstg.owasp.org/latest/12-Error_Handling/01-Improper_Error_Handling"
     },
@@ -813,8 +853,8 @@
       "category": [
         "Identity Management"
       ],
-      "description": "Verify which accounts may provision other accounts and of what type.",
-      "truncated": false,
+      "description": "Verify which accounts may provision other accounts and of what type. Identify every channel that creates, changes, or removes accounts. Assess whether the SCIM API authenticates its clients, and limits each client to its own tenant and to the roles it may grant. Assess whether JIT provisioning limits who can get an account, which roles they get, and which existing accounts they can reach. Verify…",
+      "truncated": true,
       "url": "https://wstg.owasp.org/latest/07-Identity_Management/03-Account_Provisioning_Process"
     },
     {
@@ -823,7 +863,7 @@
       "category": [
         "Identity Management"
       ],
-      "description": "Review processes that pertain to user identification (*e.g.* registration, login, etc.). Enumerate users where possible through response analysis. Determine whether look-alike or differently normalized identifiers can impersonate, duplicate or take over an existing account.",
+      "description": "Review processes that pertain to user identification, such as registration and login. Enumerate users where possible through response analysis. Determine whether look-alike or differently normalized identifiers can impersonate, duplicate, or take over an existing account.",
       "truncated": false,
       "url": "https://wstg.owasp.org/latest/07-Identity_Management/04-Account_Enumeration_and_Guessable_User_Account"
     },
@@ -883,7 +923,7 @@
       "category": [
         "Information Gathering"
       ],
-      "description": "Review web page comments, metadata, and redirect bodies to find any information leakage. Gather JavaScript files and review the JS code to better understand the application and to find any information leakage. Identify if source map files or other frontend debug files exist.",
+      "description": "Review web page comments, metadata, and redirect bodies to find any information leakage. Gather JavaScript files and review the JS code to better understand the application and to find any information leakage. Identify if source map files or other front-end debug files exist.",
       "truncated": false,
       "url": "https://wstg.owasp.org/latest/05-Information_Gathering/05-Review_Web_Page_Content_for_Information_Leakage"
     },
@@ -929,273 +969,253 @@
     },
     {
       "id": "WSTG-INJT-01",
-      "name": "Reflected Cross Site Scripting",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify variables that are reflected in responses. Assess the input they accept and the encoding that gets applied on return (if any).",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/01-Reflected_Cross_Site_Scripting"
-    },
-    {
-      "id": "WSTG-INJT-02",
-      "name": "Stored Cross Site Scripting",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify stored input that is reflected on the client-side. Assess the input they accept and the encoding that gets applied on return (if any).",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/02-Stored_Cross_Site_Scripting"
-    },
-    {
-      "id": "WSTG-INJT-03",
-      "name": "HTTP Parameter Pollution",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify the back end and the parsing method used. Assess injection points and try bypassing input filters using HPP.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/03-HTTP_Parameter_Pollution"
-    },
-    {
-      "id": "WSTG-INJT-04",
       "name": "SQL Injection",
       "category": [
         "Injection"
       ],
       "description": "Identify SQL injection points. Assess the severity of the injection and the level of access that can be achieved through it.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/04-SQL_Injection"
+      "url": "https://wstg.owasp.org/latest/11-Injection/01-SQL_Injection"
     },
     {
-      "id": "WSTG-INJT-05",
+      "id": "WSTG-INJT-02",
+      "name": "NoSQL Injection",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify NoSQL injection points. Assess whether query operators or server-side JavaScript can be injected. Assess the severity of the injection and the level of access that can be achieved through it.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/02-NoSQL_Injection"
+    },
+    {
+      "id": "WSTG-INJT-03",
       "name": "LDAP Injection",
       "category": [
         "Injection"
       ],
       "description": "Identify LDAP injection points. Assess the severity of the injection.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/05-LDAP_Injection"
+      "url": "https://wstg.owasp.org/latest/11-Injection/03-LDAP_Injection"
     },
     {
-      "id": "WSTG-INJT-06",
-      "name": "XML Injection",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify XML injection points. Assess the types of exploits that can be attained and their severities.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/06-XML_Injection"
-    },
-    {
-      "id": "WSTG-INJT-07",
-      "name": "SSI Injection",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify SSI injection points. Assess the severity of the injection.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/07-SSI_Injection"
-    },
-    {
-      "id": "WSTG-INJT-08",
+      "id": "WSTG-INJT-04",
       "name": "XPath Injection",
       "category": [
         "Injection"
       ],
       "description": "Identify XPATH injection points.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/08-XPath_Injection"
+      "url": "https://wstg.owasp.org/latest/11-Injection/04-XPath_Injection"
     },
     {
-      "id": "WSTG-INJT-09",
-      "name": "IMAP SMTP Injection",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify IMAP/SMTP injection points. Understand the data flow and deployment structure of the system. Assess the injection impacts.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/09-IMAP_SMTP_Injection"
-    },
-    {
-      "id": "WSTG-INJT-10",
+      "id": "WSTG-INJT-05",
       "name": "Code Injection",
       "category": [
         "Injection"
       ],
       "description": "Identify injection points where you can inject code into the application. Assess the injection severity.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/10-Code_Injection"
+      "url": "https://wstg.owasp.org/latest/11-Injection/05-Code_Injection"
     },
     {
-      "id": "WSTG-INJT-11",
+      "id": "WSTG-INJT-06",
       "name": "Command Injection",
       "category": [
         "Injection"
       ],
       "description": "Identify and assess command injection points. Bypass special characters and OS commands filter.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/11-Command_Injection"
+      "url": "https://wstg.owasp.org/latest/11-Injection/06-Command_Injection"
     },
     {
-      "id": "WSTG-INJT-12",
-      "name": "Format String Injection",
-      "category": [
-        "Injection"
-      ],
-      "description": "Assess whether injecting format string conversion specifiers into user-controlled fields causes undesired behavior from the application.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/12-Format_String_Injection"
-    },
-    {
-      "id": "WSTG-INJT-13",
-      "name": "Incubated Vulnerability",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify injections that are stored and require a recall step to the stored injection. Understand how a recall step could occur. Set listeners or activate the recall step if possible.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/13-Incubated_Vulnerability"
-    },
-    {
-      "id": "WSTG-INJT-14",
-      "name": "HTTP Response Splitting",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify user-controlled input that is reflected into HTTP response headers. Assess whether CR (`\\r`) and LF (`\\n`) characters can be injected into response headers. Determine the potential impact of successful HTTP Response Splitting attacks, such as cache poisoning or client-side exploitation.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/14-HTTP_Response_Splitting"
-    },
-    {
-      "id": "WSTG-INJT-15",
-      "name": "HTTP Request Smuggling",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify request boundary inconsistencies between frontend and backend components Detect classic CL/TE desynchronization vulnerabilities Evaluate protocol translation logic (HTTP/2 → HTTP/1.1) Assess H2C upgrade handling and downgrade safety Identify endpoints that ignore the request body (CL.0) and whether a browser can be made to desynchronize its own connection Confirm backend request queue po…",
-      "truncated": true,
-      "url": "https://wstg.owasp.org/latest/11-Injection/15-HTTP_Request_Smuggling"
-    },
-    {
-      "id": "WSTG-INJT-16",
-      "name": "Host Header Injection",
-      "category": [
-        "Injection"
-      ],
-      "description": "Assess if the Host header is being parsed dynamically in the application. Bypass security controls that rely on the header.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/16-Host_Header_Injection"
-    },
-    {
-      "id": "WSTG-INJT-17",
+      "id": "WSTG-INJT-07",
       "name": "Server-side Template Injection",
       "category": [
         "Injection"
       ],
       "description": "Detect template injection vulnerability points. Identify the templating engine. Build the exploit.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/17-Server-side_Template_Injection"
+      "url": "https://wstg.owasp.org/latest/11-Injection/07-Server-side_Template_Injection"
     },
     {
-      "id": "WSTG-INJT-18",
-      "name": "Server-Side Request Forgery",
+      "id": "WSTG-INJT-08",
+      "name": "SSI Injection",
       "category": [
         "Injection"
       ],
-      "description": "Identify SSRF injection points. Test if the injection points are exploitable. Asses the severity of the vulnerability.",
+      "description": "Identify SSI injection points. Assess the severity of the injection.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/18-Server-Side_Request_Forgery"
+      "url": "https://wstg.owasp.org/latest/11-Injection/08-SSI_Injection"
     },
     {
-      "id": "WSTG-INJT-19",
-      "name": "Mass Assignment",
+      "id": "WSTG-INJT-09",
+      "name": "Format String Injection",
       "category": [
         "Injection"
       ],
-      "description": "Identify requests that modify objects Assess if it is possible to modify fields never intended to be modified from outside",
+      "description": "Assess whether injecting format string conversion specifiers into user-controlled fields causes undesired behavior from the application.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/19-Mass_Assignment"
+      "url": "https://wstg.owasp.org/latest/11-Injection/09-Format_String_Injection"
     },
     {
-      "id": "WSTG-INJT-20",
-      "name": "CSV Injection",
+      "id": "WSTG-INJT-10",
+      "name": "XML Injection",
       "category": [
         "Injection"
       ],
-      "description": "Identify CSV/spreadsheet export features that include untrusted input. Verify whether attacker-controlled values are interpreted as formulas when the export is opened in common spreadsheet applications. Check whether separator/quote injection can move a dangerous prefix to the start of a cell. Validate whether mitigations remain effective in Microsoft Excel after saving and re-opening the CSV. As…",
-      "truncated": true,
-      "url": "https://wstg.owasp.org/latest/11-Injection/20-CSV_Injection"
-    },
-    {
-      "id": "WSTG-INJT-21",
-      "name": "Prototype Pollution",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify functions and libraries that recursively merge, clone, or assign user-controlled properties. Determine whether user input can reach and modify `Object.prototype`. Identify gadgets that turn prototype pollution into a concrete impact.",
+      "description": "Identify XML injection points. Assess the types of exploits that can be attained and their severities.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/21-Prototype_Pollution"
+      "url": "https://wstg.owasp.org/latest/11-Injection/10-XML_Injection"
     },
     {
-      "id": "WSTG-INJT-22",
-      "name": "Insecure Deserialization",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify entry points where the application accepts serialized objects from untrusted urces (for example, HTTP headers, parameters, or cookies). Determine the serialization format used by the application. Assess whether serialized input is validated or restricted prior to deserialization. Evaluate whether manipulation of serialized data leads to unsafe behavior or security pact.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/22-Insecure_Deserialization"
-    },
-    {
-      "id": "WSTG-INJT-23",
-      "name": "Server-side URL Redirect",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify request parameters, path segments and headers that control a redirect or forward. Assess whether the validation of redirect targets can be bypassed to reach an external site. Assess whether a redirect can be used to run script, or chained with OAuth, SSO or SSRF.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/23-Server-side_URL_Redirect"
-    },
-    {
-      "id": "WSTG-INJT-24",
-      "name": "Unicode Normalization and Case Mapping",
-      "category": [
-        "Injection"
-      ],
-      "description": "Identify where the application normalizes or changes the case of input. Determine whether validation, filtering or length checks run before that transformation. Assess whether the transformation can be used to bypass filters for injection, path traversal or length limits.",
-      "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/24-Unicode_Normalization_and_Case_Mapping"
-    },
-    {
-      "id": "WSTG-INJT-25",
+      "id": "WSTG-INJT-11",
       "name": "JSON Parser Differentials",
       "category": [
         "Injection"
       ],
       "description": "Identify places where the same JSON document is parsed by more than one component. Determine whether those components disagree on duplicate keys, key matching, invalid characters, non-standard syntax, numbers or trailing data. Assess whether a disagreement lets a request pass a check with one value and be processed with another.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/25-JSON_Parser_Differentials"
+      "url": "https://wstg.owasp.org/latest/11-Injection/11-JSON_Parser_Differentials"
     },
     {
-      "id": "WSTG-INJT-26",
+      "id": "WSTG-INJT-12",
+      "name": "CSV Injection",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify CSV/spreadsheet export features that include untrusted input. Verify whether attacker-controlled values are interpreted as formulas when the export is opened in common spreadsheet applications. Check whether separator/quote injection can move a dangerous prefix to the start of a cell. Validate whether mitigations remain effective in Microsoft Excel after saving and re-opening the CSV. As…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/11-Injection/12-CSV_Injection"
+    },
+    {
+      "id": "WSTG-INJT-13",
+      "name": "Insecure Deserialization",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify entry points where the application accepts serialized objects from untrusted urces (for example, HTTP headers, parameters, or cookies). Determine the serialization format used by the application. Assess whether serialized input is validated or restricted prior to deserialization. Evaluate whether manipulation of serialized data leads to unsafe behavior or security pact.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/13-Insecure_Deserialization"
+    },
+    {
+      "id": "WSTG-INJT-14",
       "name": "Server-side Document Rendering Injection",
       "category": [
         "Injection"
       ],
       "description": "Identify features that render user-controlled content into documents or images on the server. Identify the rendering engine and determine whether it processes HTML, CSS, JavaScript, external resources or style sheets supplied by the user. Assess whether the renderer can be used to read local files, reach internal services or run code.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/26-Server-side_Document_Rendering_Injection"
+      "url": "https://wstg.owasp.org/latest/11-Injection/14-Server-side_Document_Rendering_Injection"
     },
     {
-      "id": "WSTG-INJT-27",
+      "id": "WSTG-INJT-15",
+      "name": "Prototype Pollution",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify functions and libraries that recursively merge, clone, or assign user-controlled properties. Determine whether user input can reach and modify `Object.prototype`. Identify gadgets that turn prototype pollution into a concrete impact.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/15-Prototype_Pollution"
+    },
+    {
+      "id": "WSTG-INJT-16",
+      "name": "Mass Assignment",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify requests that modify objects Assess if it is possible to modify fields never intended to be modified from outside",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/16-Mass_Assignment"
+    },
+    {
+      "id": "WSTG-INJT-17",
+      "name": "Unicode Normalization and Case Mapping",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify where the application normalizes or changes the case of input. Determine whether validation, filtering or length checks run before that transformation. Assess whether the transformation can be used to bypass filters for injection, path traversal or length limits.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/17-Unicode_Normalization_and_Case_Mapping"
+    },
+    {
+      "id": "WSTG-INJT-18",
+      "name": "HTTP Parameter Pollution",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify the back end and the parsing method used. Assess injection points and try bypassing input filters using HPP.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/18-HTTP_Parameter_Pollution"
+    },
+    {
+      "id": "WSTG-INJT-19",
+      "name": "HTTP Response Splitting",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify user-controlled input that is reflected into HTTP response headers. Assess whether CR (`\\r`) and LF (`\\n`) characters can be injected into response headers. Determine the potential impact of successful HTTP Response Splitting attacks, such as cache poisoning or client-side exploitation.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/19-HTTP_Response_Splitting"
+    },
+    {
+      "id": "WSTG-INJT-20",
+      "name": "HTTP Request Smuggling",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify request boundary inconsistencies between front-end and back-end components Detect classic CL/TE desynchronization vulnerabilities Evaluate protocol translation logic (HTTP/2 → HTTP/1.1) Assess H2C upgrade handling and downgrade safety Identify endpoints that ignore the request body (CL.0) and whether a browser can be made to desynchronize its own connection Confirm back-end request queue…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/11-Injection/20-HTTP_Request_Smuggling"
+    },
+    {
+      "id": "WSTG-INJT-21",
+      "name": "Host Header Injection",
+      "category": [
+        "Injection"
+      ],
+      "description": "Assess if the Host header is being parsed dynamically in the application. Bypass security controls that rely on the header.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/21-Host_Header_Injection"
+    },
+    {
+      "id": "WSTG-INJT-22",
+      "name": "IMAP SMTP Injection",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify IMAP/SMTP injection points. Understand the data flow and deployment structure of the system. Assess the injection impacts.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/22-IMAP_SMTP_Injection"
+    },
+    {
+      "id": "WSTG-INJT-23",
+      "name": "Server-Side Request Forgery",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify SSRF injection points. Test if the injection points are exploitable. Assess the severity of the vulnerability.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/23-Server-Side_Request_Forgery"
+    },
+    {
+      "id": "WSTG-INJT-24",
+      "name": "Server-side URL Redirect",
+      "category": [
+        "Injection"
+      ],
+      "description": "Identify request parameters, path segments and headers that control a redirect or forward. Assess whether the validation of redirect targets can be bypassed to reach an external site. Assess whether a redirect can be used to run script, or chained with OAuth, SSO or SSRF.",
+      "truncated": false,
+      "url": "https://wstg.owasp.org/latest/11-Injection/24-Server-side_URL_Redirect"
+    },
+    {
+      "id": "WSTG-INJT-25",
       "name": "Regular Expression Denial of Service",
       "category": [
         "Injection"
       ],
       "description": "Identify inputs that are validated or processed with regular expressions. Determine whether any of those regular expressions take super-linear time on crafted input. Determine whether users can supply their own regular expressions and whether those are run with any limits.",
       "truncated": false,
-      "url": "https://wstg.owasp.org/latest/11-Injection/27-Regular_Expression_Denial_of_Service"
+      "url": "https://wstg.owasp.org/latest/11-Injection/25-Regular_Expression_Denial_of_Service"
     },
     {
       "id": "WSTG-SESS-01",
@@ -1313,7 +1333,7 @@
       "category": [
         "WebAssembly Testing"
       ],
-      "description": "Find all WebAssembly modules loaded by the target application, including those not named `.wasm`, compressed, lazy-loaded, loaded through `fetch`, and manual instantiation, or embedded in JavaScript. Identify the compiler toolchain and source language (e.g., C/C++, Rust, Go, .NET) from section metadata, imports, exports, and glue code. Detect exposed debugging artifacts: source maps, DWARF inform…",
+      "description": "Find all WebAssembly modules loaded by the target application, including those not named `.wasm`, compressed, lazy-loaded, loaded through `fetch`, and manual instantiation, or embedded in JavaScript. Identify the compiler toolchain and source language (such as C/C++, Rust, Go, or .NET) from section metadata, imports, exports, and glue code. Detect exposed debugging artifacts: source maps, DWARF i…",
       "truncated": true,
       "url": "https://wstg.owasp.org/latest/17-WebAssembly_Testing/01-WebAssembly_Reconnaissance"
     },
@@ -1336,6 +1356,36 @@
       "description": "Intercept the module loading pipeline (`WebAssembly.instantiate`, `WebAssembly.instantiateStreaming`, and `new WebAssembly.Instance`) to capture references to active instances and memory segments. Capture and log bidirectional function calls, arguments, memory pointers, and return values crossing the JS/Wasm boundary without violating runtime proxy invariants. Dereference numeric memory pointers…",
       "truncated": true,
       "url": "https://wstg.owasp.org/latest/17-WebAssembly_Testing/03-WebAssembly_Dynamic_Analysis"
+    },
+    {
+      "id": "WSTG-WASM-04",
+      "name": "WebAssembly Memory Corruption",
+      "category": [
+        "WebAssembly Testing"
+      ],
+      "description": "Exploit stack buffer overflows to overwrite adjacent variables, authorization flags, or command buffers in linear memory. Trigger shadow-stack exhaustion via deep recursion or oversized stack frames to overwrite global (`.data` and `.bss`) state. Corrupt static `.data` segments or stack buffers passed to JavaScript sinks and inline macros (such as `EM_ASM`) to achieve XSS or host code execution.…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/17-WebAssembly_Testing/04-WebAssembly_Memory_Corruption"
+    },
+    {
+      "id": "WSTG-WASM-05",
+      "name": "WebAssembly Host Boundary and WASI Misconfigurations",
+      "category": [
+        "WebAssembly Testing"
+      ],
+      "description": "Enumerate all host imports and WASI capabilities granted to a Wasm module and identify overly permissive bindings. Audit browser Content Security Policy (CSP) headers to verify that Wasm execution does not rely on `'unsafe-eval'` or overly broad source allowlists. Test whether attacker-controlled data crossing the JS/Wasm boundary or Foreign Function Interface (FFI) glue code triggers Cross-Site…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/17-WebAssembly_Testing/05-WebAssembly_Host_Boundary_and_WASI_Misconfigurations"
+    },
+    {
+      "id": "WSTG-WASM-06",
+      "name": "WebAssembly Resource Exhaustion and Concurrency",
+      "category": [
+        "WebAssembly Testing"
+      ],
+      "description": "Verify whether linear memory and table growth (`memory.grow`, `table.grow`) are bounded by explicit maximum limits and host resource caps. Test whether long-running loops or algorithmic complexity in Wasm exports can starve browser threads or server-side runtimes lacking fuel metering or epoch interruption. Assess platforms that compile user-supplied Wasm modules for compilation-time and memory-u…",
+      "truncated": true,
+      "url": "https://wstg.owasp.org/latest/17-WebAssembly_Testing/06-WebAssembly_Resource_Exhaustion_and_Concurrency"
     }
   ]
 }

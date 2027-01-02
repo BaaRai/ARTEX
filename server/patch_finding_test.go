@@ -27,6 +27,7 @@ func TestPatchFindingValidatesEveryFieldBeforeWriting(t *testing.T) {
 		{"valid report_state, bad severity", `{"report_state":"submitted","severity":"bogus"}`},
 		{"valid status, NUL in name", `{"status":"confirmed","name":"a\u0000b"}`},
 		{"valid severity, NUL in vulnclass", `{"severity":"high","vulnclass":"xss\u0000"}`},
+		{"valid severity, unknown CWE", `{"severity":"high","cwe":"CWE-99999"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,6 +77,47 @@ func TestPatchFindingRequestValidation(t *testing.T) {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
 			}
 		})
+	}
+}
+
+// cwe alone counts as an update (the old nil-check rejected it as "nothing to
+// update"), and "" clears the cited id rather than writing an empty string.
+// Needs the database: the handler must reach the write to prove the field got
+// through, and the node-less Manager would panic on it.
+func TestPatchFindingCWEAloneIsValid(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	var id int64
+	if err := m.pg.QueryRow(`INSERT INTO findings(vulnclass,name,severity,status,cwe) VALUES ('sqli','cwe-alone','high','pending','CWE-89') RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.pg.Exec(`DELETE FROM findings WHERE id=$1`, id) }()
+
+	patch := func(body string) *httptest.ResponseRecorder {
+		s := &Server{m: m}
+		req := httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/x", strings.NewReader(body))
+		req.SetPathValue("id", strconv.FormatInt(id, 10))
+		rec := httptest.NewRecorder()
+		s.patchFinding(rec, req)
+		return rec
+	}
+
+	if rec := patch(`{"cwe":"cwe-77"}`); rec.Code != http.StatusOK {
+		t.Fatalf("cwe-only patch: status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	f, err := m.pg.GetFinding(id)
+	if err != nil || f == nil || f.CWE != "CWE-77" {
+		t.Fatalf("finding after cwe-only patch: %+v, %v; want CWE-77 (canonicalized from cwe-77)", f, err)
+	}
+
+	if rec := patch(`{"cwe":""}`); rec.Code != http.StatusOK {
+		t.Fatalf("clearing patch: status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if f, err := m.pg.GetFinding(id); err != nil || f == nil || f.CWE != "" {
+		t.Fatalf("finding after clearing patch: %+v, %v; want CWE \"\"", f, err)
 	}
 }
 

@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import http.client
 import io
 import json
+import subprocess
 import sys
 import urllib.request
 import zipfile
@@ -50,10 +52,35 @@ Full terms: https://cwe.mitre.org/about/termsofuse.html
 """
 
 
-def fetch(url: str) -> bytes:
+def fetch(url: str, dest: Path | None = None) -> bytes:
+    """Fetch a URL with retries. cwe.mitre.org resets connections intermittently
+    (urllib AND curl), so retry a few times and fall back to the last good copy
+    in `dest` (a cache under DATA/.cache or LICENSES/.cache) when all fail."""
     req = urllib.request.Request(url, headers={"User-Agent": "artex-knowledge-build/1"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return resp.read()
+    attempts = [
+        lambda: urllib.request.urlopen(req, timeout=120).read(),
+        lambda: subprocess.run(["curl", "-sSm", "180", "--retry", "3",
+                                "--retry-all-errors", "-A",
+                                "artex-knowledge-build/1", url],
+                               capture_output=True, check=True).stdout,
+        lambda: subprocess.run(["curl", "-sS", "--http1.1", "-m", "300",
+                                "-A", "artex-knowledge-build/1", url],
+                               capture_output=True, check=True).stdout,
+        lambda: urllib.request.urlopen(req, timeout=120).read(),
+    ]
+    for attempt in attempts:
+        try:
+            data = attempt()
+            if data:
+                if dest:
+                    dest.write_bytes(data)
+                return data
+        except (ConnectionResetError, TimeoutError, OSError,
+                subprocess.CalledProcessError, http.client.HTTPException):
+            continue
+    if dest and dest.exists():
+        return dest.read_bytes()
+    raise RuntimeError(f"fetch failed for {url} and no cached copy at {dest}")
 
 
 def digest(raw: bytes) -> str:
@@ -157,7 +184,9 @@ def main() -> int:
 
     attack_raw = fetch(ATTACK_URL)
     wstg_raw = fetch(WSTG_URL)
-    cwe_raw = fetch(CWE_URL)
+    cache_dir = DATA / ".cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cwe_raw = fetch(CWE_URL, cache_dir / "1000.csv")
 
     attack = attack_entries(attack_raw)
     wstg = wstg_entries(wstg_raw)
@@ -227,9 +256,11 @@ def main() -> int:
     write_json(DATA / "sources.json", manifest)
 
     LICENSES.mkdir(parents=True, exist_ok=True)
-    (LICENSES / "ATTACK-LICENSE.txt").write_bytes(fetch(ATTACK_LICENSE_URL).replace(b"\r\n", b"\n"))
-    (LICENSES / "WSTG-LICENSE.txt").write_bytes(fetch(WSTG_LICENSE_URL).replace(b"\r\n", b"\n"))
-    (LICENSES / "CWE-TERMS.html").write_bytes(fetch(CWE_TERMS_URL).replace(b"\r\n", b"\n"))
+    lic_cache = LICENSES / ".cache"
+    lic_cache.mkdir(parents=True, exist_ok=True)
+    (LICENSES / "ATTACK-LICENSE.txt").write_bytes(fetch(ATTACK_LICENSE_URL, lic_cache / "ATTACK-LICENSE.txt").replace(b"\r\n", b"\n"))
+    (LICENSES / "WSTG-LICENSE.txt").write_bytes(fetch(WSTG_LICENSE_URL, lic_cache / "WSTG-LICENSE.txt").replace(b"\r\n", b"\n"))
+    (LICENSES / "CWE-TERMS.html").write_bytes(fetch(CWE_TERMS_URL, lic_cache / "CWE-TERMS.html").replace(b"\r\n", b"\n"))
     (LICENSES / "CWE-TERMS.txt").write_text(CWE_TERMS_TEXT, encoding="utf-8", newline="\n")
     (LICENSES / "CWE-TERMS.url").write_text(CWE_TERMS_URL + "\n", encoding="utf-8", newline="\n")
 

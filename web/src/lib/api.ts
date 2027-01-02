@@ -70,6 +70,7 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   FrontierKey,
+  IntelOverview,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -1039,6 +1040,7 @@ export const api = {
       status?: FindingStatus;
       report_state?: FindingReportState;
       cvss_vector?: string; // canonical CVSS v3.1 base vector; "" clears it
+      cwe?: string; // MITRE CWE id the reporter cited; "" clears it
     },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
@@ -1758,6 +1760,9 @@ export const api = {
       warnings: string[] | null;
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
+
+  // ---- system intel (freshness gate / audit trail / fingerprints) ----
+  intelOverview: () => get<IntelOverview>("/intel/overview"),
 
   // ---- skills (file system) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),

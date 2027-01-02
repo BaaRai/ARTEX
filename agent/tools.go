@@ -1819,6 +1819,12 @@ func compactFinding(n *db.Node) map[string]any {
 			}
 		}
 	}
+	// The reporter-cited id wins over any class-derived guess.
+	if raw, ok := p["cwe"].(string); ok && raw != "" {
+		if cwe := knowledge.CanonicalCWE(raw); cwe != "" {
+			m["cwe"] = cwe
+		}
+	}
 	if sv, ok := p["severity"].(string); ok {
 		m["severity"] = db.NormalizeSeverity(sv)
 	}
@@ -3183,6 +3189,41 @@ func cvssErrorWithOutcome(cvssErr string, duplicate bool) string {
 	return cvssErr + "; the finding was recorded without a CVSS vector"
 }
 
+// cweErrorWithOutcome mirrors cvssErrorWithOutcome for the optional cwe id:
+// an unknown id must not lose a confirmed finding, so it is dropped with a
+// diagnostic saying what happened to the report.
+func cweErrorWithOutcome(cweErr string, duplicate bool) string {
+	if cweErr == "" {
+		return ""
+	}
+	if duplicate {
+		return cweErr + "; the submitted CWE id was dropped, no new finding was registered, and the existing finding was left unchanged"
+	}
+	return cweErr + "; the finding was recorded without a CWE id"
+}
+
+// decodeCWEInput decodes the optional cwe argument of report_finding: a MITRE
+// CWE id the model cited from knowledge_lookup(source="cwe"). Only an id the
+// embedded catalog actually resolves is kept, so a wrong or invented id is
+// dropped instead of silently mis-mapping the finding. Like an invalid CVSS
+// vector, the drop is reported and the finding is still recorded.
+func decodeCWEInput(raw json.RawMessage) (id, cweErr string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", "invalid CWE: cwe must be a string holding a CWE id (e.g. \"CWE-89\"), not a number, object, array, or boolean"
+	}
+	if s = strings.TrimSpace(s); s == "" {
+		return "", ""
+	}
+	if id = knowledge.CanonicalCWE(s); id != "" {
+		return id, ""
+	}
+	return "", "invalid CWE: " + s + " is not in the embedded MITRE CWE catalog"
+}
+
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeRawTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
 		"vulnclass": str("vulnerability class"), "name": str("concise vulnerability name/title"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
@@ -3192,6 +3233,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"cvss_vector":          str("optional: CVSS v3.1 base vector, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The score and rating are computed from the vector; never supply a score. An invalid vector is dropped with an error note and the finding is still recorded; severity stays as given either way."),
+		"cwe":                  str("optional: the MITRE CWE id of this finding's weakness, e.g. CWE-89, taken from knowledge_lookup(source=\"cwe\"). Cite it only when the catalog named it; a vulnerability class is a description, not an id, so omitting it is better than guessing. An unknown id is dropped with an error note and the finding is still recorded."),
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"grants":               capabilityGrantsSchema(),
@@ -3200,6 +3242,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		var a struct {
 			VulnClass, Name, Title, Severity, Summary, Evidence string
 			CVSSVector                                          json.RawMessage   `json:"cvss_vector"`
+			CWE                                                 json.RawMessage   `json:"cwe"`
 			Counterevidence                                     string            `json:"counterevidence"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
 			ForceRegister                                       bool              `json:"force_register"`
@@ -3296,7 +3339,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// without it, and report the rejection in the result. Severity is
 		// untouched.
 		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
+		// An unknown CWE id is dropped the same way: it must not lose the
+		// finding, and a class name is never turned into an id.
+		cweID, cweErr := decodeCWEInput(a.CWE)
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector, CWE: cweID}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -3323,6 +3369,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			if cvssErr != "" {
 				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
+			}
+			if cweErr != "" {
+				res["cwe_error"] = cweErrorWithOutcome(cweErr, true)
 			}
 			if granted := grantOn(dup.NodeID); len(granted) > 0 {
 				res["capability_grants"] = granted
@@ -3353,6 +3402,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			if cvssErr != "" {
 				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
+			}
+			if cweErr != "" {
+				res["cwe_error"] = cweErrorWithOutcome(cweErr, true)
 			}
 			if granted := grantOn(ans.DuplicateOfNode); len(granted) > 0 {
 				res["capability_grants"] = granted
@@ -3409,7 +3461,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			Repair           *pocRepair       `json:"repair,omitempty"`
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
 			CVSSError        string           `json:"cvss_error,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false)}
+			CWEError         string           `json:"cwe_error,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted,
+			CVSSError: cvssErrorWithOutcome(cvssErr, false), CWEError: cweErrorWithOutcome(cweErr, false)}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). The reporter agent binds matching HTTP traffic asynchronously (check get_finding_traffic), or traffic can be bound on the findings page; do not call bind_finding_traffic (reporter-only) and do not create the finding again. For non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message."

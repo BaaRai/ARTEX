@@ -1480,6 +1480,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/change-password") return { ok: true };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
+  // ── System intel: single aggregate, must match before the read fallback ──
+  if (path === "/intel/overview" && m === "GET") return structuredClone(D.intel);
+
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
     const page = Math.max(1, Number(q.get("page")) || 1);
