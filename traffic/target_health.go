@@ -559,22 +559,27 @@ func (t *TargetHealthTracker) ResetEscalation(taskID, host string, outage uint64
 	return true
 }
 
-// OtherHealthyTarget reports whether the task has another host:port with a
-// healthy baseline and no active gateway/transport outage. It is used before
-// pausing an entire task for one unreachable host.
+// OtherHealthyTarget reports whether the task has another host with a
+// healthy baseline and no active gateway/transport outage or ban. It is used
+// before pausing an entire task for one unreachable host.
 func (t *TargetHealthTracker) OtherHealthyTarget(taskID, exceptHost string) bool {
 	if t == nil {
 		return false
 	}
 	taskID = strings.TrimSpace(taskID)
-	except, _ := canonicalTransportHost(exceptHost)
+	var except string
+	if canon, ok := canonicalTransportHost(exceptHost); ok {
+		except = canon
+	} else {
+		except = normalizeTargetHost(exceptHost)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for key, st := range t.hosts {
 		if key.taskID != taskID || key.host == except || st == nil {
 			continue
 		}
-		if st.hasHealthy && !st.warned && !st.transportWarned && !st.transportEscalated {
+		if st.hasHealthy && !st.warned && !st.transportWarned && !st.transportEscalated && st.ban == nil {
 			return true
 		}
 	}

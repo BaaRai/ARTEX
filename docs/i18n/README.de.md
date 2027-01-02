@@ -103,12 +103,13 @@ Die Rotation weist aufeinanderfolgende Worker-Intents A, B, A, B zu, unabhängig
 des Abschlusses. Getrennte Intents können gleichzeitig bei verschiedenen Providern laufen; jeder Intent
 behält seinen gewählten Provider, sofern kein Failover eintritt. Planner und andere ungebundene Rollen
 verwenden weiterhin das aktuelle Profil der Aufgabe. Das Ausschalten der Rotation stellt das geordnete
-Failover auf Aufgabenebene wieder her. Ein ausgeschlossener Provider wird übersprungen, sodass ein an ein
-erschöpftes Profil gebundener Intent auf das aktuelle Profil der Aufgabe zurückfällt, statt es erneut zu versuchen;
-die Rotation läuft weiter durch die gesamte Liste und gleicht nicht um einen toten Provider herum aus.
-Das Speichern der Chain setzt deren Fehlerzustand zurück. Änderungen unterbrechen laufende
-Aufrufe nicht. Der Rotationszeiger beginnt nach einem Server-Neustart von vorn, und das Speichern der Chain
-setzt ihn nicht zurück; Profilreihenfolge und Schalter bleiben gespeichert.
+Failover auf Aufgabenebene wieder her. Die Rotation überspringt einen ausgeschlossenen Provider, sodass
+neue Intents gleichmäßig auf die übrigen verteilt werden. Ein Intent, der einem Provider bei dessen
+Ausschluss bereits zugewiesen war, fällt auf das aktuelle Profil der Aufgabe zurück, statt ihn erneut zu
+versuchen. Das Speichern der Chain setzt den Fehlerzustand zurück, und alle Provider sind wieder an der
+Reihe. Änderungen unterbrechen laufende Aufrufe nicht. Der Rotationszeiger beginnt nach einem
+Server-Neustart von vorn, und das Speichern der Chain setzt ihn nicht zurück; Profilreihenfolge und
+Schalter bleiben gespeichert.
 
 Die APIs zum Erstellen von Aufgaben und `PUT /api/tasks/{id}/llm` akzeptieren `llm_rotate: true` zusammen mit
 den geordneten `llm_profile_ids`. Wird `llm_rotate` bei einer Aktualisierung weggelassen, bleibt sein Wert erhalten.

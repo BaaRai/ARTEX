@@ -74,7 +74,7 @@ Supported flags:
 | `1` | `not_reproduced` | Baseline controls passed and all proof step assertions failed cleanly; fix verified. |
 | `2` | `inconclusive` | Transport/timeout error, unsupported encoding, unexpected `429/502/503/504`, baseline control failure, partial proof match, baseline-indistinguishable proof assertions, missing/invalid credential env var, mutating guard refusal, non-replayable/truncated step, or `narrative_only` bundle. |
 
-`repro.sh` uses strict POSIX single-quoting, per-step origins (overridden only when `$1` or `ARTEX_BASE_URL` is explicitly passed), `--path-as-is --globoff`, stdin body streaming (`--data-binary @-`), context-aware POSIX encoding helpers, and `${VAR:?set VAR}` guards for parameterized secrets. Set `ALLOW_MUTATING=1` to run mutating requests.
+`repro.sh` uses strict POSIX single-quoting, per-step origins (overridden only when `$1` or `ARTEX_BASE_URL` is explicitly passed), `--path-as-is --globoff`, stdin body streaming (`--data-binary @-`), context-aware POSIX encoding helpers, and `${VAR:?set VAR}` guards for parameterized secrets. Set `ALLOW_MUTATING=1` to run mutating requests. curl cannot replay a `HEAD` request with a body, so a script with such a step refuses to run and points to `repro.py`.
 
 ## Deterministic Zero-LLM Fix Verification API
 

@@ -339,12 +339,18 @@ func AccessReplayRefusal(x AccessExchange, owner []HARHeader) (refusal string, m
 	if err != nil {
 		return "invalid_url", false
 	}
-	if host := findHeaderValue(x.Headers, "Host"); host != "" && AccessOrigin(u.Scheme+"://"+host) != AccessOrigin(x.URL) {
-		return "other_host_header", false
-	}
-	for _, name := range []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"} {
-		if findHeaderValue(x.Headers, name) != "" {
-			return "method_override", false // another request without this header
+	for _, h := range x.Headers {
+		name := strings.TrimSpace(h.Name)
+		if strings.EqualFold(name, "Host") {
+			if host := strings.TrimSpace(h.Value); host != "" && AccessOrigin(u.Scheme+"://"+host) != AccessOrigin(x.URL) {
+				return "other_host_header", false
+			}
+			continue
+		}
+		for _, ov := range []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"} {
+			if strings.EqualFold(name, ov) && strings.TrimSpace(h.Value) != "" {
+				return "method_override", false // another request without this header
+			}
 		}
 	}
 	path := strings.ToLower(u.Path)
