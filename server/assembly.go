@@ -392,6 +392,34 @@ func seedPrompts(pg *db.DB) {
 	}
 }
 
+// refreshPromptOpenings replaces the default opening of an earlier release in the
+// stored prompts and keeps the rest of each text. An edited opening does not match
+// and stays. Each change is a new version, so the prompt history keeps the old
+// text. No flag is needed: a refreshed prompt no longer matches.
+func refreshPromptOpenings(pg *db.DB) {
+	agents, err := pg.ListAgents()
+	if err != nil {
+		log.Printf("[prompts] refresh of default openings skipped: %v", err)
+		return
+	}
+	for _, a := range agents {
+		stored, err := pg.CurrentPrompt(a.ID)
+		if err != nil {
+			log.Printf("[prompts] read %s failed: %v", a.Key, err)
+			continue
+		}
+		text, changed := agent.RefreshPromptOpening(a.Key, stored)
+		if !changed {
+			continue
+		}
+		if _, err := pg.SavePrompt(a.ID, text, "default opening updated", "system"); err != nil {
+			log.Printf("[prompts] refresh %s failed: %v", a.Key, err)
+			continue
+		}
+		log.Printf("[prompts] %s prompt: default opening updated, the rest is unchanged", a.Key)
+	}
+}
+
 // wireTools seeds the built-in tool catalog (idempotent, first-insert only so page
 // edits survive restart) and wires the DB tools table into the agent runtime: at
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled

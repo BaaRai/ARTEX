@@ -87,6 +87,12 @@ func pinnedDial(ctx context.Context, toolName string, scoped bool, network, addr
 	case scope.Interceptor == nil:
 		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
 	}
+	if at == "" && isRecordingProxyHop(ctx, addr) {
+		if dial == nil {
+			dial = scope.Interceptor.baseDialer()
+		}
+		return dial(ctx, network, addr)
+	}
 	return scope.Interceptor.dialTargetVia(ctx, scope, toolName, network, addr, at, dial)
 }
 

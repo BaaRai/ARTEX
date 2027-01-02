@@ -1,6 +1,6 @@
 # Zu ARTEX beitragen
 
-[English](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh-CN.md)
+[English](../../CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh-CN.md)
 
 ## Dein erster Beitrag
 

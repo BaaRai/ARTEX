@@ -84,3 +84,20 @@ func persistenceDecision(r compiledRule) Decision {
 		TimeoutAction:  r.TimeoutAction,
 	}
 }
+
+// decisionWithMatchedLiteral names the literal that triggered a network
+// argument rule. A block that only says "DELETE is forbidden" leaves the agent
+// guessing which value of a compound call was read; the literal makes the
+// refused argument explicit.
+func decisionWithMatchedLiteral(d Decision, literal string) Decision {
+	literal = strings.TrimSpace(literal)
+	if literal == "" {
+		return d
+	}
+	if d.Message == "" {
+		d.Message = "blocked literal " + literal
+		return d
+	}
+	d.Message = d.Message + ` (matched literal "` + literal + `")`
+	return d
+}

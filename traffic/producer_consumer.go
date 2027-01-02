@@ -331,8 +331,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 
 		// Decode compressed response if needed, bounded to pcBodyReadCap.
 		_, _, respHeaders := parseStoredResponseHead(r.respHead)
-		body := r.respBody
-		if enc := findHeaderValue(respHeaders, "Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		body := accessDechunk(respHeaders, r.respBody)
+		if enc := contentEncodingHeader(respHeaders); enc != "" && !strings.EqualFold(enc, "identity") {
 			if dec, derr := identityResponseBody(bytes.NewReader(body), enc); derr == nil {
 				body = dec
 			}

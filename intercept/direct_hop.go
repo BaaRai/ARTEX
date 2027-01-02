@@ -19,3 +19,18 @@ func DirectHop(ctx context.Context) bool {
 	v, _ := ctx.Value(directHopKey{}).(bool)
 	return v
 }
+
+type recordingProxyHopKey struct{}
+
+// WithRecordingProxyHop marks the one connection that opens ARTEX's own recording proxy
+// at addr. The target gate does not decide on it: a block rule for loopback is about
+// targets, and the target behind the proxy is decided on its own (at the call, at each
+// redirect hop and at the proxy's pinned upstream connection).
+func WithRecordingProxyHop(ctx context.Context, addr string) context.Context {
+	return context.WithValue(ctx, recordingProxyHopKey{}, addr)
+}
+
+func isRecordingProxyHop(ctx context.Context, addr string) bool {
+	hop, _ := ctx.Value(recordingProxyHopKey{}).(string)
+	return hop != "" && hop == addr
+}

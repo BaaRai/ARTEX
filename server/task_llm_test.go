@@ -208,7 +208,7 @@ func TestTaskLLMStateSnapshotIsConcurrentAndDetached(t *testing.T) {
 			defer wg.Done()
 			for i := range 500 {
 				id := int64(offset*1000 + i + 1)
-				task.setLLMState(&id, &id, []int64{id, id + 1}, int64(i), "ready", "")
+				task.setLLMState(&id, &id, []int64{id, id + 1}, []int64{id, id + 1}, int64(i), "ready", "")
 			}
 		}(writer)
 	}
@@ -235,10 +235,10 @@ func TestTaskLLMStateRejectsOlderRevision(t *testing.T) {
 	task := &Task{ID: "7"}
 	current := int64(22)
 	stale := int64(11)
-	if !task.setLLMState(&current, &current, []int64{current}, 2, "ready", "") {
+	if !task.setLLMState(&current, &current, []int64{current}, []int64{current}, 2, "ready", "") {
 		t.Fatal("initial LLM state was rejected")
 	}
-	if task.setLLMState(&stale, &stale, []int64{stale}, 1, "ready", "stale") {
+	if task.setLLMState(&stale, &stale, []int64{stale}, []int64{stale}, 1, "ready", "stale") {
 		t.Fatal("older LLM snapshot was accepted")
 	}
 	state := task.llmStateSnapshot()
@@ -572,7 +572,7 @@ func TestResolvedTaskStatusKeepsExhaustedStartedTaskRunning(t *testing.T) {
 	engine.started.Store("7", true)
 	task := &Task{ID: "7", Status: "running"}
 	profileID := int64(11)
-	task.setLLMState(&profileID, nil, []int64{profileID}, 1, "chain_exhausted", "quota exhausted")
+	task.setLLMState(&profileID, nil, []int64{profileID}, nil, 1, "chain_exhausted", "quota exhausted")
 	s := &Server{engine: engine}
 	if got := s.resolvedTaskStatus(task); got != "running" {
 		t.Fatalf("exhausted started status=%q, want running", got)
@@ -604,7 +604,7 @@ func TestTaskRuntimeAvailableUnboundRoleFollowsChainThenGlobal(t *testing.T) {
 	}
 
 	profileID := int64(11)
-	task.setLLMState(&profileID, nil, []int64{profileID}, 1, "chain_exhausted", "quota exhausted")
+	task.setLLMState(&profileID, nil, []int64{profileID}, nil, 1, "chain_exhausted", "quota exhausted")
 	if s.taskRuntimeAvailable(task, "worker") {
 		t.Fatal("exhausted chain must not fall back to the global provider")
 	}

@@ -1,8 +1,8 @@
 # Установка ARTEX
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+[English](../../INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
-> Это перевод файла [INSTALL.md](INSTALL.md) на русский язык. В случае расхождений официальным источником является английская версия.
+> Это перевод файла [INSTALL.md](../../INSTALL.md) на русский язык. В случае расхождений официальным источником является английская версия.
 
 ARTEX предназначен для самостоятельного хостинга (self-hosted). Поддерживаемый способ установки — Docker Compose, который запускает ARTEX и PostgreSQL вместе. Для исследования целей требуется API-ключ LLM, но консоль запускается и без него, а ключ можно добавить позже в UI.
 
@@ -86,7 +86,7 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Используйте ту же пару `-f` для последующих команд (`logs`, `up -d artex`, `down`). На Windows `./install.sh` (Git Bash) сам подключает оверлей, записывая `COMPOSE_FILE` в `.env`, который затем подхватывают команды `docker compose` и `./update.sh`. Если в `./keys` уже лежат ключи развертывания с bind-монтом, `COMPOSE_FILE` остается незаданным: инициализируйте тома согласно разделу README ниже, а затем задайте переменную. Docker Engine внутри WSL2 с репозиторием под `/mnt/c` имеет ту же проблему: используйте оверлей или перенесите чекаут в нативную файловую систему WSL2. Перенос существующих каталогов `keys` и `data` описан в разделе README [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos).
+Используйте ту же пару `-f` для последующих команд (`logs`, `up -d artex`, `down`). На Windows `./install.sh` (Git Bash) сам подключает оверлей, записывая `COMPOSE_FILE` в `.env`, который затем подхватывают команды `docker compose` и `./update.sh`. Если в `./keys` уже лежат ключи развертывания с bind-монтом, `COMPOSE_FILE` остается незаданным: инициализируйте тома согласно разделу README ниже, а затем задайте переменную. Docker Engine внутри WSL2 с репозиторием под `/mnt/c` имеет ту же проблему: используйте оверлей или перенесите чекаут в нативную файловую систему WSL2. Перенос существующих каталогов `keys` и `data` описан в разделе README [Docker Desktop on Windows and macOS](../DEPLOYMENT.md#docker-desktop-on-windows-and-macos).
 
 ### Доступ с другой машины
 
@@ -111,10 +111,10 @@ docker compose up -d artex
 
 ## Другие способы установки
 
-- Готовые бинарники и архивы релизов: см. [Installation](README.md#installation), варианты 3 и 5.
+- Готовые бинарники и архивы релизов: см. [Installation](../DEPLOYMENT.md#installation), варианты 3 и 5.
 - Сборка бинарника из исходников: см. вариант 4 в том же разделе.
-- Готовые образы GHCR: версии `0.7.1` и новее опубликованы и скачиваются анонимно; см. [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
-- Kubernetes: Helm-чарт в [`deploy/helm/artex`](deploy/helm/artex/README.md) запускает панель, PostgreSQL и sandbox-раннер с бэкендом Kubernetes: каждая задача выполняется в своих Pod, и сокет контейнерного рантайма не монтируется. Требуется Kubernetes 1.31 или новее, CNI с поддержкой NetworkPolicy и образы версии 0.7.2 или новее.
+- Готовые образы GHCR: версии `0.7.1` и новее опубликованы и скачиваются анонимно; см. [Compose stack from the prebuilt image](../DEPLOYMENT.md#compose-stack-from-the-prebuilt-image).
+- Kubernetes: Helm-чарт в [`deploy/helm/artex`](../../deploy/helm/artex/README.md) запускает панель, PostgreSQL и sandbox-раннер с бэкендом Kubernetes: каждая задача выполняется в своих Pod, и сокет контейнерного рантайма не монтируется. Требуется Kubernetes 1.31 или новее, CNI с поддержкой NetworkPolicy и образы версии 0.7.2 или новее.
 
 ## Устранение неполадок
 
@@ -204,7 +204,7 @@ docker compose logs artex | grep -i "setup token"
 
 ## Обновление и резервное копирование
 
-Обновляйте сборку из чекаута с помощью `./update.sh`, либо после `git pull` пересоберите образы двумя командами `docker compose … build` из [Варианта 2](#вариант-2-ручная-установка-через-docker-compose) (команда с `--profile build-only` также пересобирает sandbox-образы задач) и выполните `docker compose up -d`. Делайте резервные копии PostgreSQL, `./data` и `./keys`: см. [Backups](README.md#backups). Дамп базы данных без `keys/secret.key` не позволит восстановить зашифрованные секреты.
+Обновляйте сборку из чекаута с помощью `./update.sh`, либо после `git pull` пересоберите образы двумя командами `docker compose … build` из [Варианта 2](#вариант-2-ручная-установка-через-docker-compose) (команда с `--profile build-only` также пересобирает sandbox-образы задач) и выполните `docker compose up -d`. Делайте резервные копии PostgreSQL, `./data` и `./keys`: см. [Backups](../DEPLOYMENT.md#backups). Дамп базы данных без `keys/secret.key` не позволит восстановить зашифрованные секреты.
 
 ## Получение помощи
 

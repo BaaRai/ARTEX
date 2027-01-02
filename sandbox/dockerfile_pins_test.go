@@ -476,7 +476,7 @@ func TestReleaseWorkflowVerifiesGHCRComposeTagPin(t *testing.T) {
 	}
 	composeText := strings.ReplaceAll(string(rawCompose), "\r\n", "\n")
 	tagDefaultRe := regexp.MustCompile(`ARTEX_IMAGE_TAG:-([^}]+)`)
-	semverRe := regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	versionPinRe := regexp.MustCompile(`^\d+\.\d+\.\d+(?:\.\d+)?$`)
 	matches := tagDefaultRe.FindAllStringSubmatch(composeText, -1)
 	if len(matches) < 6 {
 		t.Fatalf("docker-compose.ghcr.yml has %d ARTEX_IMAGE_TAG defaults, want at least 6", len(matches))
@@ -484,8 +484,8 @@ func TestReleaseWorkflowVerifiesGHCRComposeTagPin(t *testing.T) {
 	pinned := ""
 	for _, m := range matches {
 		ver := m[1]
-		if ver == "latest" || !semverRe.MatchString(ver) {
-			t.Errorf("docker-compose.ghcr.yml pins ARTEX_IMAGE_TAG:-%s, want a concrete X.Y.Z semver default", ver)
+		if ver == "latest" || !versionPinRe.MatchString(ver) {
+			t.Errorf("docker-compose.ghcr.yml pins ARTEX_IMAGE_TAG:-%s, want a concrete X.Y.Z or X.Y.Z.W version default", ver)
 			continue
 		}
 		if pinned == "" {
@@ -504,6 +504,74 @@ func TestReleaseWorkflowVerifiesGHCRComposeTagPin(t *testing.T) {
 		}
 		if pinned != "" && !strings.Contains(trimmed, "ARTEX_IMAGE_TAG:-"+pinned) {
 			t.Errorf("docker-compose.ghcr.yml:%d does not pin ARTEX_IMAGE_TAG:-%s: %s", i+1, pinned, trimmed)
+		}
+	}
+}
+
+// Both image-publishing jobs in release.yml must publish the bare version tag
+// (leading 'v' stripped) for 3-part and 4-part hotfix tags alike. Relying on
+// docker/metadata-action type=semver skips 4-part tags such as v0.7.3.1,
+// leaving docker-compose.ghcr.yml's ARTEX_IMAGE_TAG:-0.7.3.1 default broken.
+func TestReleaseWorkflowPublishesBareTagForHotfixVersions(t *testing.T) {
+	rawWorkflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read release.yml: %v", err)
+	}
+	wfText := strings.ReplaceAll(string(rawWorkflow), "\r\n", "\n")
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID   string            `yaml:"id"`
+				Name string            `yaml:"name"`
+				If   string            `yaml:"if"`
+				Uses string            `yaml:"uses"`
+				With map[string]string `yaml:"with"`
+				Run  string            `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(wfText), &wf); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+
+	for _, jobName := range []string{"sandbox-images", "docker"} {
+		job, ok := wf.Jobs[jobName]
+		if !ok {
+			t.Fatalf("release.yml missing job %q", jobName)
+		}
+		var sawDerive, sawMeta, sawPullVerify bool
+		for _, step := range job.Steps {
+			if step.ID == "ver" && strings.Contains(step.Run, "GITHUB_REF_NAME#v") {
+				sawDerive = true
+				if !strings.Contains(step.If, "github.event_name == 'push'") || !strings.Contains(step.If, "refs/tags/v") {
+					t.Errorf("%s: derive-tag step must gate on refs/tags/v push, got if=%q", jobName, step.If)
+				}
+			}
+			if strings.HasPrefix(step.Uses, "docker/metadata-action@") {
+				sawMeta = true
+				tags := step.With["tags"]
+				if strings.Contains(tags, "type=semver") {
+					t.Errorf("%s: metadata-action must not rely on type=semver (drops 4-part hotfix tags)", jobName)
+				}
+				if !strings.Contains(tags, "type=raw,value=${{ steps.ver.outputs.bare }},enable=${{ steps.ver.outputs.bare != '' }}") {
+					t.Errorf("%s: metadata-action missing raw bare-version tag rule; got tags:\n%s", jobName, tags)
+				}
+			}
+			if step.Name == "Verify the image pulls anonymously" {
+				sawPullVerify = true
+				if !strings.Contains(step.Run, "GITHUB_REF_NAME#v") {
+					t.Errorf("%s: anonymous pull verification must check the bare tag (${GITHUB_REF_NAME#v}) too", jobName)
+				}
+			}
+		}
+		if !sawDerive {
+			t.Errorf("%s: missing step with id 'ver' deriving bare tag via GITHUB_REF_NAME#v", jobName)
+		}
+		if !sawMeta {
+			t.Errorf("%s: missing docker/metadata-action step", jobName)
+		}
+		if !sawPullVerify {
+			t.Errorf("%s: missing anonymous pull verification step", jobName)
 		}
 	}
 }
