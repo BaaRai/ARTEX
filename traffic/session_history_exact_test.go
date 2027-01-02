@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +15,12 @@ func TestSessionHistoryDoesNotMatchSubstringOr404Logout(t *testing.T) {
 	// Record one valid page for sid=abcd1234.
 	seedStateExchange(t, tr, "1", "GET", "https://app.example/dashboard",
 		http.Header{"Cookie": {"sid=abcd1234"}}, nil, 200, http.Header{"Content-Type": {"text/plain"}}, []byte("ok"))
+	// Record 64 non-matching rows with an overlapping token and large headers.
+	pad := strings.Repeat("x", 1024)
+	for range 64 {
+		seedStateExchange(t, tr, "1", "GET", "https://app.example/noise",
+			http.Header{"Cookie": {"sid=abcd1234567890"}, "X-Pad": {pad}}, nil, 200, http.Header{"Content-Type": {"text/plain"}}, []byte("ok"))
+	}
 	// Record a 200 /logout carrying a longer token that merely contains abcd1234.
 	seedStateExchange(t, tr, "1", "GET", "https://app.example/logout",
 		http.Header{"Cookie": {"sid=abcd1234567890"}}, nil, 200, http.Header{"Content-Type": {"text/plain"}}, []byte("bye"))

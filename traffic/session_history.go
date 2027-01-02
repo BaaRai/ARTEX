@@ -222,26 +222,22 @@ func (t *Traffic) SessionHistory(ctx context.Context, taskID int64, rawURL strin
 			return h, err
 		}
 	}
-	rows, err := t.sessionRowsWithHead(ctx, `SELECT e.id, e.url, e.method, e.status, COALESCE(b.req_head, '') FROM (`+sessionRowsQuery+`) e JOIN exchange_bodies b ON b.id=e.id WHERE instr(b.req_head, ?)>0`,
-		taskID, rawURL, h.Session.Value)
+	rows, err := t.sessionRowsMatching(ctx, `SELECT e.id, e.url, e.method, e.status, COALESCE(b.req_head, '') FROM (`+sessionRowsQuery+`) e JOIN exchange_bodies b ON b.id=e.id WHERE instr(b.req_head, ?)>0`,
+		taskID, rawURL, func(reqHead string) bool {
+			_, hdrs := parseStoredRequestHead(reqHead)
+			return slices.Contains(SessionCredentials(hdrs), h.Session)
+		}, h.Session.Value)
 	if err != nil {
 		return h, err
 	}
 	refused := map[string]bool{}
-	matched := rows[:0]
 	for _, row := range rows {
-		_, hdrs := parseStoredRequestHead(row.reqHead)
-		if !slices.Contains(SessionCredentials(hdrs), h.Session) {
-			continue
-		}
-		matched = append(matched, row)
 		if row.status < 400 && hasAccessWord(strings.ToLower(row.url), accessLogoutWords) {
 			h.LoggedOut = true
 			return h, nil
 		}
 		refused[row.url] = refused[row.url] || row.status >= 300 && row.status < 400 || row.status == http.StatusUnauthorized
 	}
-	rows = matched
 	rows = slices.DeleteFunc(rows, func(row sessionRow) bool { return row.method != http.MethodGet || row.status/100 != 2 })
 	// A page that is refused by now says more than one that may be open to everybody.
 	slices.SortStableFunc(rows, func(a, b sessionRow) int {
@@ -302,8 +298,8 @@ func (t *Traffic) sessionLogin(ctx context.Context, taskID int64, rawURL string,
 }
 
 type sessionRow struct {
-	id, url, method, reqHead string
-	status                   int
+	id, url, method string
+	status          int
 }
 
 // sessionRowsQuery reads the newest complete exchanges of a task with a host.
@@ -335,7 +331,7 @@ func (t *Traffic) sessionRows(ctx context.Context, query string, taskID int64, r
 	return out, rows.Err()
 }
 
-func (t *Traffic) sessionRowsWithHead(ctx context.Context, query string, taskID int64, rawURL string, args ...any) ([]sessionRow, error) {
+func (t *Traffic) sessionRowsMatching(ctx context.Context, query string, taskID int64, rawURL string, match func(reqHead string) bool, args ...any) ([]sessionRow, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -348,10 +344,11 @@ func (t *Traffic) sessionRowsWithHead(ctx context.Context, query string, taskID 
 	var out []sessionRow
 	for rows.Next() {
 		var row sessionRow
-		if err := rows.Scan(&row.id, &row.url, &row.method, &row.status, &row.reqHead); err != nil {
+		var reqHead string
+		if err := rows.Scan(&row.id, &row.url, &row.method, &row.status, &reqHead); err != nil {
 			return nil, err
 		}
-		if AccessOrigin(row.url) == AccessOrigin(rawURL) {
+		if AccessOrigin(row.url) == AccessOrigin(rawURL) && (match == nil || match(reqHead)) {
 			out = append(out, row)
 		}
 	}
