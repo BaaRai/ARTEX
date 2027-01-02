@@ -15,9 +15,9 @@ func TestConnTestTimeout(t *testing.T) {
 	t.Setenv("ARTEX_LLM_STREAM_IDLE_TIMEOUT", "")
 
 	for _, tc := range []struct {
-		name    string
-		reqTO   time.Duration
-		want    time.Duration
+		name  string
+		reqTO time.Duration
+		want  time.Duration
 	}{
 		{
 			name: "default stall timeouts give header+idle",
