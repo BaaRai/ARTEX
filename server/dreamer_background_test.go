@@ -181,14 +181,14 @@ func TestDreamerRequestConfig(t *testing.T) {
 			4096, "enabled", "", false,
 		},
 		{
-			"deepseek model on another gateway is untouched",
+			"deepseek model on another gateway disables thinking with fallback",
 			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://gateway.example/v1", Model: "deepseek-flash"},
-			4096, "", "", false,
+			4096, "disabled", "", true,
 		},
 		{
-			"deepseek lookalike host is untouched",
-			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com.gateway.example/v1", Model: "deepseek-flash"},
-			4096, "", "", false,
+			"path-qualified deepseek model on another gateway disables thinking with fallback",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.fireworks.ai/inference/v1", Model: "accounts/fireworks/models/deepseek-v4p1-flash-1214"},
+			4096, "disabled", "", true,
 		},
 		{
 			"deepseek anthropic format is untouched",
@@ -218,14 +218,6 @@ func TestDreamerRequestConfig(t *testing.T) {
 					got.MaxTokens, got.ThinkingType, got.ReasoningEffort, overridden, tc.wantTokens, tc.wantThinking, tc.wantEffort, tc.wantOverridden)
 			}
 		})
-	}
-}
-
-func TestDreamerRequestConfigResolvesDeepSeekBaseURL(t *testing.T) {
-	t.Setenv("OPENAI_BASE_URL", "https://api.deepseek.com")
-	got, added := dreamerRequestConfig(agent.Config{Format: llm.FormatOpenAI, Model: "deepseek-flash"})
-	if got.ThinkingType != "disabled" || !added {
-		t.Fatalf("thinking = %q added = %v, want the provider's resolved base URL to be used", got.ThinkingType, added)
 	}
 }
 
@@ -618,6 +610,16 @@ func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
 		{"not allowed 400", errors.New("provider: status 400: parameter 'thinking' is not allowed"), true},
 		{"not permitted 400", errors.New("provider: status 400: thinking is not permitted"), true},
 		{"quoted thinking.type 400", errors.New(`provider: status 400: unknown parameter "thinking.type"`), true},
+		{"unrecognized request argument supplied 400", errors.New(`provider: status 400: {"error":{"message":"Unrecognized request argument supplied: thinking"}}`), true},
+		{"unrecognized request argument supplied unrelated field 400", errors.New(`provider: status 400: {"error":{"message":"Unrecognized request argument supplied: thinking_enabled"}}`), false},
+		{"unknown field 422", errors.New(`provider: status 422: {"error":{"message":"unknown field: thinking"}}`), true},
+		{"pydantic v2 extra_forbidden 422", errors.New(`provider: status 422: {"detail":[{"type":"extra_forbidden","loc":["body","thinking"],"msg":"Extra inputs are not permitted","input":{"type":"disabled"}}]}`), true},
+		{"pydantic v2 reordered keys with nested input 422", errors.New(`provider: status 422: {"detail":[{"loc":["body","thinking"],"input":{"type":"disabled"},"msg":"Extra inputs are not permitted","type":"extra_forbidden"}]}`), true},
+		{"pydantic wrapped in gateway error message 422", errors.New(`provider: status 422: {"error":{"message":"{\"detail\":[{\"type\":\"extra_forbidden\",\"loc\":[\"body\",\"thinking\"]}]}"}}`), true},
+		{"pydantic wrapped in gateway error message separate items 422", errors.New(`provider: status 422: {"error":{"message":"{\"detail\":[{\"type\":\"extra_forbidden\",\"loc\":[\"body\",\"other\"]},{\"type\":\"missing\",\"loc\":[\"body\",\"thinking\"]}]}"}}`), false},
+		{"pydantic v1 extra fields 422", errors.New(`provider: status 422: {"detail":[{"loc":["body","thinking"],"msg":"extra fields not permitted","type":"value_error.extra"}]}`), true},
+		{"pydantic separate detail items", errors.New(`provider: status 422: {"detail":[{"type":"extra_forbidden","loc":["body","other"]},{"type":"missing","loc":["body","thinking"]}]}`), false},
+		{"pydantic unrelated field 422", errors.New(`provider: status 422: {"detail":[{"type":"extra_forbidden","loc":["body","thinking_enabled"],"msg":"Extra inputs are not permitted"}]}`), false},
 		{"validation error mentioning thinking", errors.New(`dreamer: invalid response schema: json: unknown field "thinking"`), false},
 		{"non-400 thinking error", errors.New("provider: status 500: unknown thinking backend, request_id=req_4001"), false},
 		{"unrelated 400", errors.New("provider: status 400: invalid model"), false},

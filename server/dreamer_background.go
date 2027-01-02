@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -243,29 +242,99 @@ func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
 }
 
 // dreamerThinksByDefault reports whether an OpenAI Chat Completions profile
-// without thinking settings still gets hidden reasoning. The DeepSeek API enables
-// thinking unless the request turns it off and counts it against max_tokens.
-// Other endpoints keep their request shape, also when they serve a DeepSeek model.
+// without thinking settings still gets hidden reasoning. DeepSeek models enable
+// thinking by default on both api.deepseek.com and OpenAI-compatible gateways
+// (Fireworks, LiteLLM, etc.) and count it against max_tokens. Gateways that
+// reject the optional thinking field fall back via dreamerThinkingFieldRejected.
 func dreamerThinksByDefault(cfg agent.Config) bool {
-	if cfg.ThinkingType != "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.Model)), "deepseek-") {
+	if cfg.ThinkingType != "" {
 		return false
 	}
-	u, err := url.Parse(llm.Config{Format: cfg.Format, BaseURL: cfg.BaseURL}.ResolvedBaseURL())
-	return err == nil && strings.EqualFold(u.Hostname(), "api.deepseek.com")
+	model := strings.ToLower(strings.TrimSpace(cfg.Model))
+	if i := strings.LastIndexByte(model, '/'); i >= 0 {
+		model = model[i+1:]
+	}
+	return strings.HasPrefix(model, "deepseek-")
 }
 
-var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:name\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
+var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:(?:name|supplied|provided|received|given|found)\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
+
+var dreamerPydanticExtraReasonRE = regexp.MustCompile(`(?i)(?:extra_forbidden|value_error\.extra|extra\s+(?:inputs?|fields?)\s+(?:are\s+)?not\s+permitted|not\s+(?:supported|allowed|permitted))`)
+
+func dreamerPydanticLocIsThinking(loc []any) bool {
+	parts := make([]string, 0, len(loc))
+	for _, seg := range loc {
+		s, ok := seg.(string)
+		if !ok {
+			return false
+		}
+		parts = append(parts, strings.ToLower(s))
+	}
+	if len(parts) > 0 && parts[0] == "body" {
+		parts = parts[1:]
+	}
+	return len(parts) == 1 && parts[0] == "thinking" ||
+		len(parts) == 2 && parts[0] == "thinking" && parts[1] == "type"
+}
+
+func dreamerThinkingFieldPydanticRejected(text string) bool {
+	return dreamerThinkingFieldPydanticRejectedDepth(text, 0)
+}
+
+func dreamerThinkingFieldPydanticRejectedDepth(text string, depth int) bool {
+	if depth > 2 {
+		return false
+	}
+	type detailItem struct {
+		Type string `json:"type"`
+		Msg  string `json:"msg"`
+		Loc  []any  `json:"loc"`
+	}
+	for offset := 0; offset < len(text); {
+		rel := strings.IndexByte(text[offset:], '{')
+		if rel < 0 {
+			return false
+		}
+		start := offset + rel
+		var payload struct {
+			Detail  []detailItem `json:"detail"`
+			Message string       `json:"message"`
+			Error   any          `json:"error"`
+		}
+		if err := json.NewDecoder(strings.NewReader(text[start:])).Decode(&payload); err == nil {
+			for _, item := range payload.Detail {
+				if dreamerPydanticLocIsThinking(item.Loc) &&
+					(dreamerPydanticExtraReasonRE.MatchString(item.Type) || dreamerPydanticExtraReasonRE.MatchString(item.Msg)) {
+					return true
+				}
+			}
+			if payload.Message != "" && dreamerThinkingFieldPydanticRejectedDepth(payload.Message, depth+1) {
+				return true
+			}
+			if errStr, ok := payload.Error.(string); ok && errStr != "" && dreamerThinkingFieldPydanticRejectedDepth(errStr, depth+1) {
+				return true
+			}
+		}
+		offset = start + 1
+	}
+	return false
+}
 
 // dreamerThinkingFieldRejected reports whether a provider error looks like a
-// 400 rejecting the optional thinking field, so an unknown OpenAI-compatible
-// gateway can be retried with its profile's original request settings.
+// 400 or 422 rejecting the optional thinking field, so an unknown
+// OpenAI-compatible gateway can be retried with its profile's original request
+// settings.
 func dreamerThinkingFieldRejected(err error) bool {
 	if err == nil {
 		return false
 	}
-	text := err.Error()
-	text = strings.ReplaceAll(text, `\"`, `"`)
-	return llmpolicy.HTTPStatus(text) == 400 && dreamerThinkingFieldRejectionRE.MatchString(text)
+	raw := err.Error()
+	text := strings.ReplaceAll(raw, `\"`, `"`)
+	status := llmpolicy.HTTPStatus(text)
+	if status != 400 && status != 422 {
+		return false
+	}
+	return dreamerThinkingFieldRejectionRE.MatchString(text) || dreamerThinkingFieldPydanticRejected(raw)
 }
 
 func setDreamerClaimUsage(claim *db.DreamerClaim, usages ...llm.Usage) {
