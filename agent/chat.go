@@ -127,10 +127,55 @@ func assembleChatTools(ctx context.Context, agentKey, workDir, proxyAddr, proxyC
 		base = slices.DeleteFunc(base, func(t actool.CoreTool) bool { return t.Name() == "Bash" })
 	}
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
+	if isOrchestrationChatAgent(agentKey) {
+		tools = filterOrchestrationChatTools(tools)
+		def = pruneDeferredToTools(def, tools)
+	}
 	if !isOrchestrationChatAgent(agentKey) && agentKey != "reporter" && !noSandbox {
 		tools = withWebFetch(ctx, tools, proxyAddr, proxyCACert) // WebFetch: routed through the recording proxy for tracing; loads the proxy CA to verify MITM-resigned HTTPS certificates; every redirect hop is gated
 	}
 	return tools, def, cleanup
+}
+
+// orchestrationChatToolAllowlist is the complete tool surface for the Auto
+// chat agent. DB bindings were once expanded to bind every tool to every
+// agent (92 tools for auto), which buried spawn_task under worker/custom
+// tools the orchestrator must never run itself and led it to answer from
+// stale context instead of calling tools. Filtering here makes the surface
+// correct regardless of stored bindings.
+var orchestrationChatToolAllowlist = map[string]bool{
+	"spawn_task": true, "list_tasks": true, "list_llm_profiles": true,
+	"pause_task": true, "get_task_graph": true, "list_task_findings": true,
+	"add_task_hint": true, "get_task_worker_trace": true,
+	"list_task_worker_traces": true, "search_task_worker_traces": true,
+	"get_task_node_detail": true, "update_finding_report": true,
+	"get_finding_traffic": true, "bind_finding_traffic": true, "finding_admin": true,
+	"set_finding_status": true, // until finding_admin exists
+	"mcp_status":         true, "create_skill": true, "update_skill_file": true,
+	"create_custom_tool": true, "update_custom_tool": true,
+	"create_mcp": true, "update_mcp": true, "delete_assets_by_host": true,
+	"insert_assets": true, "add_company_scope": true, "list_assets": true,
+	"list_companies": true, "set_goals": true, "set_constraints": true,
+	"report_finding": true, "SearchExtraTools": true, "ExecuteExtraTool": true,
+}
+
+func filterOrchestrationChatTools(tools []actool.CoreTool) []actool.CoreTool {
+	return slices.DeleteFunc(tools, func(t actool.CoreTool) bool {
+		return !orchestrationChatToolAllowlist[t.Name()]
+	})
+}
+
+// pruneDeferredToTools drops deferred metadata for tools the allowlist
+// removed, so deferredSystem/SearchExtraTools never advertise a tool Auto
+// cannot call.
+func pruneDeferredToTools(def DeferredInfo, tools []actool.CoreTool) DeferredInfo {
+	retained := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		retained[t.Name()] = true
+	}
+	def.Deferred = slices.DeleteFunc(def.Deferred, func(n string) bool { return !retained[n] })
+	def.GlobalNames = slices.DeleteFunc(def.GlobalNames, func(n string) bool { return !retained[n] })
+	return def
 }
 
 const chatNoSandboxNote = "\n**Command execution unavailable**: ARTEX_SANDBOX=required and this standalone conversation has no sandbox, so Bash, WebFetch and custom command, script and HTTP tools are not offered here. Do not attempt shell commands or network requests; if the work needs them, tell the operator to run it as a task."

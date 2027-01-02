@@ -752,7 +752,7 @@ func (s *Server) checkSpawnTaskPlaceholderDomain(ctx context.Context, callerID i
 
 func (s *Server) toolSpawnTask() actool.CoreTool {
 	return wrTool("spawn_task",
-		"Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
+		"Create a subtask and start its exploration engine; returns task_id. This is the ONLY way to launch a task: never claim a task was launched/created/running unless this tool returned a task_id in the current turn, and always cite that task_id. When the operator gives a target/objective or says proceed/launch/exploit/pentest, call this immediately with seed_first_intent=true instead of describing what could be done. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
 		objSchema(map[string]any{
 			"description":            strParam("task description (short title)"),
 			"goal":                   strParam("task goal (what to achieve)"),
@@ -1116,6 +1116,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedAutoGoalConstraintBindings()
 	s.seedPlannerDefaultBindings()
 	s.seedPlannerListAssetsBinding()
+	s.seedPlannerTaskBriefBinding()
 	s.seedCompanyScopeRebind()
 	s.seedWorkerReadToolsUnbind()  // list_facts/list_companies/list_worker_traces unbound from worker's defaults (one-time)
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
@@ -1245,7 +1246,7 @@ WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, ol
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v8_spawn_task_company_ids"
+	const flag = "tool_schema_refresh_v9_spawn_task_launch_contract"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -1589,6 +1590,33 @@ func (s *Server) seedPlannerListAssetsBinding() {
 	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"list_assets"}); err != nil {
 		log.Printf("[planner] list_assets default binding failed: %v", err)
 		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedPlannerTaskBriefBinding adds "planner" to task_brief's binding ONCE
+// (guarded by a settings flag): the tool was seeded worker-only, and SeedTool
+// is first-insert-only, so existing DBs would drop the new planner instance in
+// ToolResolve. Also refreshes the stored description (rate-limit note).
+// AddAgentToToolBinding/RefreshToolDefaults preserve the enabled flag.
+func (s *Server) seedPlannerTaskBriefBinding() {
+	const flag = "planner_task_brief_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"task_brief"}); err != nil {
+		log.Printf("[planner] task_brief default binding failed: %v", err)
+		return
+	}
+	for _, sd := range agent.BuiltinToolSeeds() {
+		if sd.Key != "task_brief" {
+			continue
+		}
+		schema, _ := json.Marshal(sd.Schema)
+		if err := s.m.pg.RefreshToolDefaults(sd.Key, sd.Desc, schema); err != nil {
+			log.Printf("[tools] refresh task_brief desc failed: %v", err)
+			return
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

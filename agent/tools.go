@@ -202,8 +202,15 @@ type ToolSet struct {
 	ownerNode int64
 	GoalMet   bool
 	Reason    string
-	writes    WriteCounts
-	writesMu  sync.Mutex
+	// task_brief cache/rate guard (per run): identical briefs served from
+	// cache for taskBriefCacheTTL; bursts beyond taskBriefBurstMax error.
+	briefMu        sync.Mutex
+	briefCache     *TaskBrief
+	briefCachedAt  time.Time
+	briefBurstN    int
+	briefBurstFrom time.Time
+	writes         WriteCounts
+	writesMu       sync.Mutex
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -4717,6 +4724,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(), t.cveLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
+		t.taskBriefTool(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding: if the planner itself has confirmed a finding during

@@ -975,6 +975,25 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 	}
 }
 
+// explorationGraphTools are backed by the per-task ExplorationStore via
+// needExploration: a task-less registry instance can only answer "requires a
+// task context". Injecting them into worker/specialist runs (whose own
+// ToolSet deliberately excludes planner/main-only tools like add_intent)
+// created deterministic failure loops: identical call, identical error,
+// intent exhausted. Per-task base instances always win in ToolResolve, so
+// excluding them here only removes the useless nil-store copies.
+var explorationGraphTools = map[string]bool{
+	"add_hint": true, "add_intent": true, "expand_digest": true,
+	"get_intent_context": true, "get_worker_output": true,
+	"get_worker_trace": true, "goal_met": true, "graph_overview": true,
+	"kill_work": true, "list_facts": true, "list_findings": true,
+	"list_goals": true, "list_planning_continuations": true,
+	"list_worker_traces": true, "node_detail": true, "prove_goal": true,
+	"record_capability": true, "record_fact": true,
+	"report_planning_wait": true, "search_all_worker_traces": true,
+	"steer_work": true, "task_brief": true, "upsert_hypothesis": true,
+}
+
 // AllDomainTools returns the union of all domain tools across all agent types,
 // deduped by name (mainagent order wins). Used by the server to build a registry
 // for injecting domain tools into agents (Auto, custom) that don't own a per-task
@@ -990,7 +1009,7 @@ func (t *ToolSet) AllDomainTools() []actool.CoreTool {
 	var out []actool.CoreTool
 	all := append(append(t.MainAgentTools(), t.PlannerTools()...), t.WorkerTools()...)
 	for _, tool := range all {
-		if coverageOnlyTools[tool.Name()] {
+		if coverageOnlyTools[tool.Name()] || explorationGraphTools[tool.Name()] {
 			continue
 		}
 		if !seen[tool.Name()] {
