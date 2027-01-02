@@ -852,33 +852,40 @@ func ListChatGPTModels(ctx context.Context, baseURL string, client *http.Client)
 	if err != nil {
 		return nil, err
 	}
-	do := func(tok string) (*http.Response, error) {
+	do := func(tok string) (*http.Response, context.CancelFunc, error) {
 		reqCtx, cancel := context.WithTimeout(ctx, siwcHTTPTimeout)
-		defer cancel()
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
-			return nil, err
+			cancel()
+			return nil, nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Accept", "application/json")
-		return hc.Do(req)
+		resp, err := hc.Do(req)
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		return resp, cancel, nil
 	}
-	resp, err := do(token)
+	resp, cancel, err := do(token)
 	if err != nil {
 		return nil, fmt.Errorf("list ChatGPT models: %w", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, siwcMaxBody))
 		resp.Body.Close()
+		cancel()
 		newToken, _, rerr := st.forceRefresh(ctx, hc, token)
 		if rerr != nil {
 			return nil, rerr
 		}
-		resp, err = do(newToken)
+		resp, cancel, err = do(newToken)
 		if err != nil {
 			return nil, fmt.Errorf("list ChatGPT models: %w", err)
 		}
 	}
+	defer cancel()
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

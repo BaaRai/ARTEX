@@ -223,6 +223,11 @@ func (f *fakeSIWC) handleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	time.Sleep(10 * time.Millisecond)
 	_, _ = w.Write([]byte(`{"models":[
 		{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","context_window":500000},
 		{"slug":"hidden-model","display_name":"Hidden","visibility":"hidden"},
