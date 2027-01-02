@@ -35,11 +35,15 @@ func TestClassifyHTTPActionShellPayloadWithExpansion(t *testing.T) {
 		// The outer shell expands $U although the payload quotes it, so the
 		// live request keeps its host next to the skipped preview.
 		{"live request beside a preview", `U=https://api.example.test/x; sh -c "http --offline $U; http '$U' a=1"`, true, host},
+		{"live request after an outer preview", `U=https://api.example.test/x; http --offline "$U"; sh -c "http '$U' a=1"`, true, host},
+		{"ANSI-C newline before the request", `sh -c $'true\ncurl -X DELETE https://api.example.test/'"$ID"`, true, host},
+		{"ANSI-C space in the method flag", `sh -c $'curl -X\x20DELETE https://api.example.test/'"$ID"`, true, host},
 
 		{"read-only request", `sh -c "curl https://api.example.test/$ID"`, false, host},
 		{"read-only loop condition", `sh -c "if $(ready); then curl https://api.example.test/1; fi"`, false, host},
 		{"printed request", `sh -c "echo curl -X POST $U"`, false, ""},
 		{"printed quoted request", `sh -c "echo 'curl -X POST $U'"`, false, ""},
+		{"printed ANSI-C quotes", `sh -c $'echo \x27)\x27 https://api.example.test/'"$ID"`, false, ""},
 		{"local command", `sh -c "cd $D && grep '$P' notes.txt"`, false, ""},
 		{"whole payload is a parameter", `sh -c "$CMD"`, false, ""},
 		{"whole payload is a substitution", `sh -c "$(cat run.sh)"`, false, ""},

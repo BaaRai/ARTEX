@@ -3957,7 +3957,7 @@ func shellPayloadText(w callWord) (string, bool) {
 	if w.word == nil {
 		return "", false
 	}
-	return renderWordUnquotedSubst(w.word, substPlaceholder), true
+	return renderWordUnquotedSubst(w.word, substPlaceholder, true), true
 }
 
 func extractEvalPayload(prog string, args []callWord) (string, bool) {
@@ -4006,12 +4006,13 @@ func unescapeBashDblQuoteLit(s string) string {
 }
 
 func renderWordUnquotedShallow(w *syntax.Word) string {
-	return renderWordUnquotedSubst(w, "")
+	return renderWordUnquotedSubst(w, "", false)
 }
 
 // renderWordUnquotedSubst renders a word without its quotes, with subst in
-// place of each command or process substitution.
-func renderWordUnquotedSubst(w *syntax.Word, subst string) string {
+// place of each command or process substitution. decodeANSIC also decodes the
+// escapes of $'...' parts, as the shell does before it passes the word on.
+func renderWordUnquotedSubst(w *syntax.Word, subst string, decodeANSIC bool) string {
 	if w == nil {
 		return ""
 	}
@@ -4033,7 +4034,11 @@ func renderWordUnquotedSubst(w *syntax.Word, subst string) string {
 				}
 			}
 		case *syntax.SglQuoted:
-			sb.WriteString(p.Value)
+			if p.Dollar && decodeANSIC {
+				sb.WriteString(unescapeANSIC(p.Value))
+			} else {
+				sb.WriteString(p.Value)
+			}
 		default:
 			_ = printer.Print(&sb, part)
 		}
@@ -4850,17 +4855,16 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 						}
 					}
 					addHeredocSegments(stmt)
-					// As for eval below: the outer shell expands $U
-					// inside the payload's own single quotes too,
-					// which the child parse reads as fixed text, so
-					// its value stays live beside a live request.
-					if subLiveHTTP && !rest[payloadIdx].Literal {
-						for _, ref := range collectParamRefs(rest[payloadIdx].word) {
-							addUses([]string{ref}, false, -1)
-						}
-					}
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
+				}
+				// The outer shell expands $U inside the payload's own
+				// single quotes too, which the child parse reads as
+				// fixed text, so its value stays live beside a live
+				// request, also when the skipped preview is outside
+				// the payload.
+				if subLiveHTTP && !rest[payloadIdx].Literal {
+					addUses(collectParamRefs(rest[payloadIdx].word), false, -1)
 				}
 				localNames := addWrapperWords(wrappers, subSkipped)
 				addPayloadUses(call, stmt, subSkippedOnly, subOther, positionalCount, assignSegIdx, localNames)
