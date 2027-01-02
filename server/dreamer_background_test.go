@@ -615,6 +615,8 @@ func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
 		{"unknown field 422", errors.New(`provider: status 422: {"error":{"message":"unknown field: thinking"}}`), true},
 		{"pydantic v2 extra_forbidden 422", errors.New(`provider: status 422: {"detail":[{"type":"extra_forbidden","loc":["body","thinking"],"msg":"Extra inputs are not permitted","input":{"type":"disabled"}}]}`), true},
 		{"pydantic v2 reordered keys with nested input 422", errors.New(`provider: status 422: {"detail":[{"loc":["body","thinking"],"input":{"type":"disabled"},"msg":"Extra inputs are not permitted","type":"extra_forbidden"}]}`), true},
+		{"pydantic wrapped in gateway error message 422", errors.New(`provider: status 422: {"error":{"message":"{\"detail\":[{\"type\":\"extra_forbidden\",\"loc\":[\"body\",\"thinking\"]}]}"}}`), true},
+		{"pydantic wrapped in gateway error message separate items 422", errors.New(`provider: status 422: {"error":{"message":"{\"detail\":[{\"type\":\"extra_forbidden\",\"loc\":[\"body\",\"other\"]},{\"type\":\"missing\",\"loc\":[\"body\",\"thinking\"]}]}"}}`), false},
 		{"pydantic v1 extra fields 422", errors.New(`provider: status 422: {"detail":[{"loc":["body","thinking"],"msg":"extra fields not permitted","type":"value_error.extra"}]}`), true},
 		{"pydantic separate detail items", errors.New(`provider: status 422: {"detail":[{"type":"extra_forbidden","loc":["body","other"]},{"type":"missing","loc":["body","thinking"]}]}`), false},
 		{"pydantic unrelated field 422", errors.New(`provider: status 422: {"detail":[{"type":"extra_forbidden","loc":["body","thinking_enabled"],"msg":"Extra inputs are not permitted"}]}`), false},

@@ -278,6 +278,13 @@ func dreamerPydanticLocIsThinking(loc []any) bool {
 }
 
 func dreamerThinkingFieldPydanticRejected(text string) bool {
+	return dreamerThinkingFieldPydanticRejectedDepth(text, 0)
+}
+
+func dreamerThinkingFieldPydanticRejectedDepth(text string, depth int) bool {
+	if depth > 2 {
+		return false
+	}
 	type detailItem struct {
 		Type string `json:"type"`
 		Msg  string `json:"msg"`
@@ -290,7 +297,9 @@ func dreamerThinkingFieldPydanticRejected(text string) bool {
 		}
 		start := offset + rel
 		var payload struct {
-			Detail []detailItem `json:"detail"`
+			Detail  []detailItem `json:"detail"`
+			Message string       `json:"message"`
+			Error   any          `json:"error"`
 		}
 		if err := json.NewDecoder(strings.NewReader(text[start:])).Decode(&payload); err == nil {
 			for _, item := range payload.Detail {
@@ -298,6 +307,12 @@ func dreamerThinkingFieldPydanticRejected(text string) bool {
 					(dreamerPydanticExtraReasonRE.MatchString(item.Type) || dreamerPydanticExtraReasonRE.MatchString(item.Msg)) {
 					return true
 				}
+			}
+			if payload.Message != "" && dreamerThinkingFieldPydanticRejectedDepth(payload.Message, depth+1) {
+				return true
+			}
+			if errStr, ok := payload.Error.(string); ok && errStr != "" && dreamerThinkingFieldPydanticRejectedDepth(errStr, depth+1) {
+				return true
 			}
 		}
 		offset = start + 1
