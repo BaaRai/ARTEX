@@ -118,6 +118,102 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:   "name that may be a file does not move the grant to a reference URL",
+			goal:   "Audit example.sh (API docs at https://docs.example.com/guide).",
+			wantOK: false,
+		},
+		{
+			name:   "name that may be a file does not move the grant to a reference host",
+			goal:   "Audit example.sh and compare with docs.example.com.",
+			wantOK: false,
+		},
+		{
+			name:   "file name before the target gets no grant",
+			goal:   "Read notes.md, then audit https://shop.example.com.",
+			wantOK: false,
+		},
+		{
+			name:   "two names that may be files",
+			goal:   "Read notes.md, then audit example.sh.",
+			wantOK: false,
+		},
+		{
+			name:     "name that may be a file is the only host",
+			goal:     "Audit example.sh and report on example.sh.",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "example.sh",
+			wantURL:  "https://example.sh",
+		},
+		{
+			name:     "name that may be a file with a URL on it",
+			goal:     "Audit example.sh, start at https://example.sh/login.",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "example.sh",
+			wantURL:  "https://example.sh",
+		},
+		{
+			name:     "file name after the target",
+			goal:     "Audit https://shop.example.com as described in notes.md.",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "shop.example.com",
+			wantURL:  "https://shop.example.com",
+		},
+		{
+			name:     "file-like suffix with a port is a host",
+			goal:     "Audit example.sh:8443 (API docs at https://docs.example.com/guide).",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "example.sh",
+			wantURL:  "https://example.sh:8443",
+		},
+		{
+			name:     "scheme in capitals",
+			goal:     "Audit HTTPS://app.example.com/login (API docs at https://docs.example.org).",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "app.example.com",
+			wantURL:  "HTTPS://app.example.com/login",
+		},
+		{
+			name:     "URL as the text of a Markdown link",
+			goal:     "Audit [https://app.example.com](https://app.example.com).",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "app.example.com",
+			wantURL:  "https://app.example.com",
+		},
+		{
+			name:   "excluded URL gets no grant and does not fall through",
+			goal:   "Do not use https://docs.example.org; target shop.example.com.",
+			wantOK: false,
+		},
+		{
+			name:   "excluded page gets no grant",
+			goal:   "Do not test https://example.com/admin.",
+			wantOK: false,
+		},
+		{
+			name:   "excluded name gets no grant",
+			goal:   "Out of scope: docs.example.org. Test shop.example.com.",
+			wantOK: false,
+		},
+		{
+			name:   "name excluded later gets no grant",
+			goal:   "docs.example.org is out of scope; test shop.example.com.",
+			wantOK: false,
+		},
+		{
+			name:     "exclusion after the target does not affect it",
+			goal:     "Audit https://not.example.com, do not test docs.example.org.",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "not.example.com",
+			wantURL:  "https://not.example.com",
+		},
+		{
 			name:    "android package identifier skipped",
 			goal:    "Inspect Android package com.acme.mobile for hardcoded secrets.",
 			android: true,
@@ -265,6 +361,28 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 	g.cleanupTask(t, gwID)
 	if got := listManual(gwID); len(got) != 0 {
 		t.Fatalf("LLM gateway host must not seed manual scope, got %+v", got)
+	}
+
+	// 6b. A host that the description excludes gets no operator scope from the Goal.
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"Do not test docs.example.org","goal":"Audit https://docs.example.org/guide for access control flaws and record verified reproduction evidence.","target_gate":true,"turbo":true}`)
+	exclID, _ := body["id"].(string)
+	if code != 201 || exclID == "" {
+		t.Fatalf("create task with an excluded host: %d %v", code, body)
+	}
+	g.cleanupTask(t, exclID)
+	if got := listManual(exclID); len(got) != 0 {
+		t.Fatalf("a host excluded in the description must not seed manual scope, got %+v", got)
+	}
+
+	// 6c. A narrower exclusion keeps the scope of the wide target.
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"Do not test admin.example.com","goal":"Target example.com, out of scope: https://example.com/admin. Record verified reproduction evidence.","target_gate":true,"turbo":true}`)
+	wideID, _ := body["id"].(string)
+	if code != 201 || wideID == "" {
+		t.Fatalf("create task with a narrow exclusion: %d %v", code, body)
+	}
+	g.cleanupTask(t, wideID)
+	if got := listManual(wideID); len(got) != 1 || got[0].Domain != "example.com" {
+		t.Fatalf("expected only manual subdomain example.com, got %+v", got)
 	}
 
 	// 7. LLM-triggered spawn_task must NEVER seed operator scope from Goal.

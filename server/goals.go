@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,8 +34,11 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, seedText)
-	s.fingerprintTaskAsync(t, seedText)
+	if target, ok := s.permittedSeedTarget(t, seedText); ok {
+		if s.seedRoot(t, target) && target.url != "" {
+			s.fingerprintTaskAsync(t, target.url)
+		}
+	}
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
 	}
@@ -45,6 +49,99 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
 	}
+}
+
+// permittedSeedTarget picks the root target of a new task: the best target in
+// text that the global and task intercept rules permit, else one that an exact
+// task allow rule names. A target that the rules refuse or the text excludes is
+// never picked.
+func (s *Server) permittedSeedTarget(t *Task, text string) (seedTarget, bool) {
+	candidates := s.seedCandidates(t, text)
+	var block, allow []db.AssetInterceptRule
+	if as := s.m.Assets(); as != nil {
+		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		global, err := as.ListAssetInterceptRules()
+		if err == nil {
+			block, allow, err = as.TaskInterceptRulesSplit(taskID)
+		}
+		if err != nil {
+			log.Printf("[seed] task %s: could not read the intercept rules; no site created: %v", t.ID, err)
+			return seedTarget{}, false
+		}
+		block = append(block, global...)
+	}
+	target, ok := firstPermittedTarget(text, candidates, block, allow)
+	if !ok {
+		// Never log the text: it can hold credentials and private names.
+		log.Printf("[seed] task %s: no permitted target host/IP in the task text or its allow rules; no site created (configure scope manually)", t.ID)
+	}
+	return target, ok
+}
+
+// firstPermittedTarget returns the first of candidates, the targets of text, that
+// the rules permit. Without one it takes a target that an allow rule names
+// exactly and text does not exclude; that one has no URL to fetch, because the
+// text does not offer it.
+func firstPermittedTarget(text string, candidates []seedTarget, block, allow []db.AssetInterceptRule) (seedTarget, bool) {
+	for _, c := range candidates {
+		if permittedTarget(c, block, allow) {
+			return c, true
+		}
+	}
+	fromRules := exactAllowTargets(allow)
+	hosts := make([]string, len(fromRules))
+	for i, c := range fromRules {
+		hosts[i] = canonicalTargetHost(c.host)
+	}
+	mentions, _ := readHostMentions(text, hosts...)
+	for _, c := range fromRules {
+		if permittedTarget(c, block, allow) && !mentions.excludesRule(c, candidates) {
+			c.url = ""
+			return c, true
+		}
+	}
+	return seedTarget{}, false
+}
+
+func permittedTarget(c seedTarget, block, allow []db.AssetInterceptRule) bool {
+	var domains, ips []string
+	if _, isIP := db.CanonicalInterceptIP(c.host); isIP {
+		ips = []string{c.host}
+	} else {
+		domains = []string{c.host}
+	}
+	// Block rules also see the root URL that would be stored; an allow rule
+	// has to match the URL as named.
+	named := cmp.Or(c.url, c.rootURL())
+	if _, _, denied := db.MatchAssetInterceptRules(block, domains, ips, []string{named, c.rootURL()}); denied {
+		return false
+	}
+	return db.EvaluateAssetGate(nil, allow, domains, ips, []string{named}).Allowed
+}
+
+// exactAllowTargets returns the targets that enabled allow rules name exactly.
+func exactAllowTargets(allow []db.AssetInterceptRule) []seedTarget {
+	var out []seedTarget
+	for _, r := range allow {
+		if !r.Enabled {
+			continue
+		}
+		switch r.Kind {
+		case "exact_url":
+			if c := targetCandidates(r.Pattern, nil, false); len(c) > 0 && c[0].url != "" {
+				out = append(out, c[0])
+			}
+		case "exact_domain":
+			if d := db.CanonicalInterceptDomain(r.Pattern); d != "" {
+				out = append(out, seedTarget{"https", d, 443, ""})
+			}
+		case "exact_ip":
+			if ip, ok := db.CanonicalInterceptIP(r.Pattern); ok {
+				out = append(out, seedTarget{"http", ip, 80, ""})
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) startTaskEngine(t *Task) {

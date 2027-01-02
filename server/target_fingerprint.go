@@ -21,6 +21,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/sourceintel"
 	"github.com/Autumn-27/artex/traffic"
 	"golang.org/x/net/html"
 )
@@ -164,6 +165,7 @@ func runFingerprintExtraProbes(
 	reqCtx context.Context,
 	client *http.Client,
 	originBase string,
+	excluded exclusions,
 	sandboxPolicy *sandbox.EgressPolicy,
 	gateURL func(context.Context, string, string, ...string) intercept.TargetResult,
 ) (map[string]int, map[string]bool, map[string]string) {
@@ -175,6 +177,17 @@ func runFingerprintExtraProbes(
 	}
 	for i, p := range fingerprintExtraProbePaths {
 		probeURL, alsoAs := fingerprintProbeURLVariants(originBase, p)
+		u, err := url.Parse(probeURL)
+		if err != nil {
+			continue
+		}
+		if excluded.matches(seedTargetOf(u), u, false) {
+			if probeSkipped == nil {
+				probeSkipped = map[string]string{}
+			}
+			probeSkipped[p] = "skipped by task exclusion"
+			continue
+		}
 		if sandboxPolicy != nil {
 			if err := sandboxPolicy.CheckURL(reqCtx, probeURL); err != nil {
 				if probeSkipped == nil {
@@ -516,6 +529,11 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
 	}
 
+	// A page that the task text excludes is not requested, as a probe or
+	// through a redirect.
+	mentions, _ := readHostMentions(taskText(t.Description, t.Goal))
+	excluded := mentions.exclusions()
+
 	var redirects []string
 	var crossHostRedirect string
 	transport := s.fingerprintTransport(t.ID, sandboxPolicy)
@@ -538,6 +556,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 				return http.ErrUseLastResponse
 			}
 			redirects = append(redirects, req.URL.String())
+			if excluded.matches(seedTargetOf(req.URL), req.URL, false) {
+				return http.ErrUseLastResponse
+			}
 			if sandboxPolicy != nil {
 				if err := sandboxPolicy.CheckURL(reqCtx, req.URL.String()); err != nil {
 					return &fingerprintPolicyBlockError{
@@ -596,7 +617,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	var probeSkipped map[string]string
 	if allowFingerprintExtraProbes(t.Goal, t.Description) {
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
-		probePaths, probeExists, probeSkipped = runFingerprintExtraProbes(reqCtx, client, originBase, sandboxPolicy, intercept.GateRenderedURL)
+		probePaths, probeExists, probeSkipped = runFingerprintExtraProbes(reqCtx, client, originBase, excluded, sandboxPolicy, intercept.GateRenderedURL)
 	}
 
 	trimmedBody := strings.TrimSpace(bodyStr)
@@ -609,12 +630,19 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 			break
 		}
 	}
+	// The record is stored and shown to agents, so its URLs hold no secrets.
+	recordURL := redactURLSecrets(sanitizedURL)
+	for _, urls := range [][]string{redirects, links} {
+		for i := range urls {
+			urls[i] = redactURLSecrets(urls[i])
+		}
+	}
 	var warnings []string
 	if isJSON && fingerprintCTFConsoleRe.MatchString(goalLower) {
-		if len(probeSkipped) == 0 && len(probeExists) > 0 && !anyConsolePath {
-			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) and /login, /signup, /app, /docs are all missing: possible secondary/service vhost; verify the main instance URL", sanitizedURL, resp.StatusCode))
+		if len(probeExists) == len(fingerprintExtraProbePaths) && !anyConsolePath { // none was left out
+			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) and /login, /signup, /app, /docs are all missing: possible secondary/service vhost; verify the main instance URL", recordURL, resp.StatusCode))
 		} else if strings.Contains(goalLower, "console") {
-			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) while the task goal mentions console — verify whether the web console is on another host or path", sanitizedURL, resp.StatusCode))
+			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) while the task goal mentions console — verify whether the web console is on another host or path", recordURL, resp.StatusCode))
 		}
 	}
 	if canonicalHost != "" {
@@ -622,8 +650,8 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	}
 
 	fp := &TargetFingerprint{
-		URL:           sanitizedURL,
-		FinalURL:      finalURL,
+		URL:           recordURL,
+		FinalURL:      redactURLSecrets(finalURL),
 		Status:        resp.StatusCode,
 		ContentType:   ct,
 		Title:         title,
@@ -639,7 +667,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	probeDesc := formatFingerprintProbeDesc(probePaths, probeSkipped)
 	summary := fmt.Sprintf("Target fingerprint %s: HTTP %d (%s), title=%q, server=%q, %s",
-		sanitizedURL, fp.Status, fp.ContentType, fp.Title, fp.Server, probeDesc)
+		fp.URL, fp.Status, fp.ContentType, fp.Title, fp.Server, probeDesc)
 	if len(warnings) > 0 {
 		summary += "; WARNING: " + strings.Join(warnings, " | ")
 	}
@@ -892,19 +920,21 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 	return respGet.StatusCode, ""
 }
 
+// redactURLSecrets removes the userinfo of the URLs in s and redacts secrets
+// such as a token in a query.
+func redactURLSecrets(s string) string {
+	return sourceintel.RedactSecrets(urlUserinfoRe.ReplaceAllString(s, "$1"))
+}
+
 // logFingerprintError logs a failed fingerprint without the credentials of its
 // URLs: a target gate denial repeats the goal URL in the error.
 func logFingerprintError(taskID, goalURL string, err error) {
-	log.Print(urlUserinfoRe.ReplaceAllString(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err), "$1"))
+	log.Print(redactURLSecrets(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err)))
 }
 
-func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
+func (s *Server) fingerprintTaskAsync(t *Task, urlStr string) {
 	if s == nil || t == nil || s.ctx.Err() != nil {
 		return
-	}
-	urlStr := firstGoalURL(seedText)
-	if urlStr == "" {
-		urlStr = firstGoalURL(t.Goal + " " + t.Description)
 	}
 	if urlStr == "" {
 		return

@@ -4,6 +4,7 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -77,7 +78,9 @@ type goalTargetCandidate struct {
 // an operator-submitted task Goal, selecting whichever target form appears
 // earliest in the Goal text. It intentionally rejects wildcards, CIDR ranges,
 // loopback aliases, and secondary targets in pasted text, and skips email
-// addresses and Android package identifiers.
+// addresses and Android package identifiers. A leading name that may be a file
+// (notes.md, example.sh) is the target only when the Goal names no other host.
+// A primary target that the Goal also excludes, even in part, gets no scope.
 func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask bool) (kind, value, targetURL string, ok bool) {
 	goal = strings.TrimSpace(goal)
 	if goal == "" {
@@ -94,12 +97,8 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 
 	urlRanges := reURL.FindAllStringIndex(goal, -1)
 	overlapsURL := func(start, end int) bool {
-		for _, r := range urlRanges {
-			if start < r[1] && end > r[0] {
-				return true
-			}
-		}
-		return false
+		i, _ := slices.BinarySearchFunc(urlRanges, start+1, func(r []int, at int) int { return r[1] - at })
+		return i < len(urlRanges) && end > urlRanges[i][0]
 	}
 
 	if len(urlRanges) > 0 {
@@ -152,7 +151,8 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 		break
 	}
 
-	for _, idx := range reDomain.FindAllStringSubmatchIndex(goal, -1) {
+	var fileLike *goalTargetCandidate
+	for _, idx := range findDomains(goal) {
 		if overlapsURL(idx[0], idx[1]) {
 			continue
 		}
@@ -188,12 +188,34 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 			u += ":" + strconv.Itoa(port)
 		}
 		u += extractURLPathSuffix(goal[idx[1]:])
-		consider(goalTargetCandidate{start: hostStart, kind: "subdomain", value: host, targetURL: u})
+		c := goalTargetCandidate{start: hostStart, kind: "subdomain", value: host, targetURL: u}
+		if portStr == "" && fileNameRe.MatchString(host) && (fileLike == nil || fileLike.value == host) {
+			if fileLike == nil {
+				fileLike = &c
+			}
+			continue
+		}
+		consider(c)
 		break
 	}
 
+	if fileLike != nil {
+		if best != nil && fileLike.start < best.start && fileLike.value != best.value {
+			return "", "", "", false // a file or the target: the operator has to say
+		}
+		consider(*fileLike)
+	}
 	if best == nil || best.disallowed {
 		return "", "", "", false
+	}
+	mentions, _ := readHostMentions(goal)
+	primary := mentions.at(best.start)
+	u, err := url.Parse(best.targetURL)
+	if err != nil || primary.listed || primary.unclear || mentions.exclusions().matches(seedTargetOf(u), u, false) {
+		return "", "", "", false
+	}
+	if slices.ContainsFunc(mentions, func(m hostMention) bool { return m.idn && !m.listed && m.start < best.start }) {
+		return "", "", "", false // that name is the target, but is not read as one
 	}
 	return best.kind, best.value, best.targetURL, true
 }
@@ -229,6 +251,12 @@ func (s *Server) seedInitialOperatorScope(t *Task, goal string, hasCompanyScope 
 	}
 	kind, value, targetURL, ok := parseInitialGoalTarget(goal, appScopes, androidTask)
 	if !ok {
+		return
+	}
+	// The description may exclude the host that the goal starts with.
+	mentions, _ := readHostMentions(taskText(t.Description, goal))
+	if u, err := url.Parse(targetURL); err != nil || mentions.exclusions().matches(seedTargetOf(u), u, false) {
+		log.Printf("[seed] task %s: no initial operator scope: the task text excludes the target of the goal", t.ID)
 		return
 	}
 	if gw := db.DomainKey(s.llmHost()); gw != "" && db.DomainKey(value) == gw {

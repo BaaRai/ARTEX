@@ -642,7 +642,7 @@ func TestFingerprintExtraProbesRespectPolicyUnit(t *testing.T) {
 		return intercept.TargetResult{}
 	}
 
-	probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), srv.Client(), srv.URL, nil, gate)
+	probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), srv.Client(), srv.URL, exclusions{}, nil, gate)
 	mu.Lock()
 	defer mu.Unlock()
 	if hits["/login"] != 0 || hits["/docs"] != 0 {
@@ -691,7 +691,7 @@ func TestFingerprintExtraProbesDistinguishSandboxDNSFromPolicyDenial(t *testing.
 				return nil, errors.New("temporary dns failure")
 			},
 		}
-		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), failClient, "http://app.example.com", dnsPolicy, noGate)
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), failClient, "http://app.example.com", exclusions{}, dnsPolicy, noGate)
 		if len(probePaths) != 0 || len(probeExists) != 0 {
 			t.Fatalf("expected fail-closed skip on DNS failure, got paths=%+v exists=%+v", probePaths, probeExists)
 		}
@@ -710,7 +710,7 @@ func TestFingerprintExtraProbesDistinguishSandboxDNSFromPolicyDenial(t *testing.
 		denyPolicy := &sandbox.EgressPolicy{
 			Domains: []string{"allowed.example.com"},
 		}
-		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), failClient, "http://denied.example.com", denyPolicy, noGate)
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), failClient, "http://denied.example.com", exclusions{}, denyPolicy, noGate)
 		if len(probePaths) != 0 || len(probeExists) != 0 {
 			t.Fatalf("expected fail-closed skip on sandbox denial, got paths=%+v exists=%+v", probePaths, probeExists)
 		}
@@ -755,7 +755,7 @@ func TestFingerprintExtraProbesPropagatePolicyBlockedRedirects(t *testing.T) {
 			return nil
 		}
 
-		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), client, srv.URL, nil, noGate)
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), client, srv.URL, exclusions{}, nil, noGate)
 		mu.Lock()
 		defer mu.Unlock()
 		if len(methods["/login"]) != 1 || methods["/login"][0] != http.MethodHead {
@@ -798,7 +798,7 @@ func TestFingerprintExtraProbesPropagatePolicyBlockedRedirects(t *testing.T) {
 			return nil
 		}
 
-		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), client, srv.URL, nil, noGate)
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), client, srv.URL, exclusions{}, nil, noGate)
 		if _, ok := probePaths["/login"]; ok {
 			t.Fatalf("policy-blocked fallback GET redirect must not be recorded in probePaths: %+v", probePaths)
 		}
@@ -914,5 +914,49 @@ func TestFingerprintExtraProbesRespectURLBlockRules(t *testing.T) {
 		if strings.Contains(w, "are all missing") {
 			t.Fatalf("policy-skipped probes must not trigger all-missing warning: %q", w)
 		}
+	}
+}
+
+// The start fingerprint requests no page that the task text excludes, neither
+// as an extra probe nor through a redirect.
+func TestFingerprintSkipsExcludedPages(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+
+	var mu sync.Mutex
+	requested := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requested[r.URL.Path] = true
+		mu.Unlock()
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/admin/home", http.StatusFound)
+		}
+	}))
+	defer srv.Close()
+
+	task, err := m.CreateTaskWithOptions("Do not test "+srv.URL+"/login and "+srv.URL+"/admin", "Capture the flag on "+srv.URL+"/", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	fp, _, err := s.FingerprintTarget(ctx, task, srv.URL+"/")
+	if err != nil || fp == nil {
+		t.Fatalf("fingerprint: %+v, %v", fp, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requested["/login"] || requested["/admin/home"] || !requested["/docs"] {
+		t.Fatalf("requested %v; want /docs but neither /login nor /admin/home", requested)
+	}
+	if _, probed := fp.ProbePaths["/login"]; probed || fp.Status != http.StatusFound {
+		t.Fatalf("got status %d, probes %v; want 302 and no /login", fp.Status, fp.ProbePaths)
 	}
 }
