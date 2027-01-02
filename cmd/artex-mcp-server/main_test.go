@@ -157,6 +157,15 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(respBody)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks/12/control":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("bad control task body: %v", err)
+			}
+			if len(body) != 1 || body["action"] != "pause" {
+				t.Errorf("unexpected control task payload: %#v", body)
+			}
+			_, _ = w.Write([]byte(`{"id":"12","paused":true,"queued":false,"status":"paused"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks/12/coverage/frontier":
 			_, _ = w.Write([]byte(`{"task_mode":"coverage","open_count":2,"total_count":5}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings":
@@ -215,16 +224,17 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[0]}}}`,
 		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[null]}}}`,
 		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1.5]}}}`,
-		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
-		`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
-		`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"artex_get_finding","arguments":{"finding_id":"9"}}}`,
-		`{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"artex_get_finding_poc_bundle","arguments":{"finding_id":"9"}}}`,
-		`{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
-		`{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"artex_list_finding_retests","arguments":{"finding_id":"9"}}}`,
-		`{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"artex_list_active_retests","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":{"finding_id":"9","status":"risk_accepted"}}}`,
-		`{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
-		`{"jsonrpc":"2.0","id":30,"method":"unknown/method"}`,
+		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"artex_control_task","arguments":{"task_id":"12","action":"pause"}}}`,
+		`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
+		`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
+		`{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"artex_get_finding","arguments":{"finding_id":"9"}}}`,
+		`{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"artex_get_finding_poc_bundle","arguments":{"finding_id":"9"}}}`,
+		`{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
+		`{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"artex_list_finding_retests","arguments":{"finding_id":"9"}}}`,
+		`{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"artex_list_active_retests","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":{"finding_id":"9","status":"risk_accepted"}}}`,
+		`{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
+		`{"jsonrpc":"2.0","id":31,"method":"unknown/method"}`,
 		`{not-valid-json`,
 	}, "\n") + "\n"
 
@@ -234,9 +244,9 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 32 input lines minus 1 notification = 31 responses.
-	if len(lines) != 31 {
-		t.Fatalf("got %d responses, want 31:\n%s", len(lines), out.String())
+	// 33 input lines minus 1 notification = 32 responses.
+	if len(lines) != 32 {
+		t.Fatalf("got %d responses, want 32:\n%s", len(lines), out.String())
 	}
 
 	// Verify initialize.
@@ -246,6 +256,7 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	// Verify tools/list exposes read/operator tools, exposes turbo defaulting to false, omits raw-length maxItems on company_ids, and never exposes approval bypass.
 	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) ||
 		!strings.Contains(lines[2], `"artex_list_companies"`) ||
+		!strings.Contains(lines[2], `"artex_control_task"`) ||
 		!strings.Contains(lines[2], `"artex_get_finding"`) ||
 		!strings.Contains(lines[2], `"artex_get_finding_poc_bundle"`) ||
 		!strings.Contains(lines[2], `"artex_list_finding_retests"`) ||
@@ -287,34 +298,38 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			t.Errorf("expected invalid argument error at response %d, got %s", idx, lines[idx])
 		}
 	}
-	// Verify artex_get_finding and artex_get_finding_poc_bundle returned expected JSON without error.
-	if strings.Contains(lines[22], `"isError":true`) || !strings.Contains(lines[22], `\"finding_id\":\"9\"`) {
-		t.Errorf("unexpected artex_get_finding response: %s", lines[22])
+	// Verify artex_control_task returned paused task state without error.
+	if strings.Contains(lines[20], `"isError":true`) || !strings.Contains(lines[20], `\"paused\":true`) {
+		t.Errorf("unexpected artex_control_task response: %s", lines[20])
 	}
-	if strings.Contains(lines[23], `"isError":true`) || !strings.Contains(lines[23], `\"artex.poc_bundle.v1\"`) {
-		t.Errorf("unexpected artex_get_finding_poc_bundle response: %s", lines[23])
+	// Verify artex_get_finding and artex_get_finding_poc_bundle returned expected JSON without error.
+	if strings.Contains(lines[23], `"isError":true`) || !strings.Contains(lines[23], `\"finding_id\":\"9\"`) {
+		t.Errorf("unexpected artex_get_finding response: %s", lines[23])
+	}
+	if strings.Contains(lines[24], `"isError":true`) || !strings.Contains(lines[24], `\"artex.poc_bundle.v1\"`) {
+		t.Errorf("unexpected artex_get_finding_poc_bundle response: %s", lines[24])
 	}
 	// Verify retest list responses return expected JSON without error.
-	if strings.Contains(lines[25], `"isError":true`) || !strings.Contains(lines[25], `\"verdict\":\"fixed\"`) {
-		t.Errorf("unexpected artex_list_finding_retests response: %s", lines[25])
+	if strings.Contains(lines[26], `"isError":true`) || !strings.Contains(lines[26], `\"verdict\":\"fixed\"`) {
+		t.Errorf("unexpected artex_list_finding_retests response: %s", lines[26])
 	}
-	if strings.Contains(lines[26], `"isError":true`) || !strings.Contains(lines[26], `\"conversation_id\":12`) {
-		t.Errorf("unexpected artex_list_active_retests response: %s", lines[26])
+	if strings.Contains(lines[27], `"isError":true`) || !strings.Contains(lines[27], `\"conversation_id\":12`) {
+		t.Errorf("unexpected artex_list_active_retests response: %s", lines[27])
 	}
 	// Verify artex_set_finding_status returned updated finding JSON without error.
-	if strings.Contains(lines[27], `"isError":true`) || !strings.Contains(lines[27], `\"risk_accepted\"`) {
-		t.Errorf("unexpected artex_set_finding_status response: %s", lines[27])
+	if strings.Contains(lines[28], `"isError":true`) || !strings.Contains(lines[28], `\"risk_accepted\"`) {
+		t.Errorf("unexpected artex_set_finding_status response: %s", lines[28])
 	}
 	// Verify path traversal task_id was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[28], `"isError":true`) || !strings.Contains(lines[28], "positive integer") {
-		t.Errorf("expected invalid task_id error, got %s", lines[28])
+	if !strings.Contains(lines[29], `"isError":true`) || !strings.Contains(lines[29], "positive integer") {
+		t.Errorf("expected invalid task_id error, got %s", lines[29])
 	}
 	// Verify unknown method (-32601) and parse error (-32700).
-	if !strings.Contains(lines[29], `-32601`) {
-		t.Errorf("expected -32601, got %s", lines[29])
+	if !strings.Contains(lines[30], `-32601`) {
+		t.Errorf("expected -32601, got %s", lines[30])
 	}
-	if !strings.Contains(lines[30], `-32700`) {
-		t.Errorf("expected -32700, got %s", lines[30])
+	if !strings.Contains(lines[31], `-32700`) {
+		t.Errorf("expected -32700, got %s", lines[31])
 	}
 
 	mu.Lock()
@@ -358,6 +373,7 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		"POST /api/tasks",
 		"POST /api/tasks",
 		"POST /api/tasks",
+		"POST /api/tasks/12/control",
 		"GET /api/tasks/12/coverage/frontier?limit=25",
 		"GET /api/exploration/findings?task=12",
 		"GET /api/exploration/findings/9",
@@ -1700,6 +1716,273 @@ func TestFindingGetAndPoCBundleToolSchemaAndValidation(t *testing.T) {
 			_, err = srv.callTool(context.Background(), tool, json.RawMessage(`{"finding_id":"9"}`))
 			if err == nil || !strings.Contains(err.Error(), "HTTP 404") || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
 				t.Fatalf("%s 404 err = %v, want HTTP 404 with redacted token", tool, err)
+			}
+		}
+	})
+}
+
+func TestControlTaskToolSchemaAndValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("schema matches valid actions and destructive operator annotations", func(t *testing.T) {
+		t.Parallel()
+		client, err := newAPIClient("http://127.0.0.1:8787", "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+		var tool *mcpTool
+		for i := range srv.tools {
+			if srv.tools[i].Name == "artex_control_task" {
+				tool = &srv.tools[i]
+				break
+			}
+		}
+		if tool == nil {
+			t.Fatal("artex_control_task missing from tools list")
+		}
+		if tool.Annotations.ReadOnlyHint || !tool.Annotations.DestructiveHint {
+			t.Fatalf("unexpected annotations: %+v, want readOnly=false destructive=true", tool.Annotations)
+		}
+		props, ok := tool.InputSchema["properties"].(map[string]any)
+		if !ok || len(props) != 2 {
+			t.Fatalf("schema properties = %#v, want 2 keys (task_id, action)", tool.InputSchema["properties"])
+		}
+		taskIDProp, ok := props["task_id"].(map[string]any)
+		if !ok || taskIDProp["type"] != "string" {
+			t.Fatalf("task_id property = %#v, want type string", props["task_id"])
+		}
+		actionProp, ok := props["action"].(map[string]any)
+		if !ok || actionProp["type"] != "string" {
+			t.Fatalf("action property = %#v, want type string", props["action"])
+		}
+		enumVals, ok := actionProp["enum"].([]string)
+		if !ok || !slices.Equal(enumVals, validTaskControlActions) {
+			t.Fatalf("action enum = %#v, want %#v", actionProp["enum"], validTaskControlActions)
+		}
+		req, ok := tool.InputSchema["required"].([]string)
+		if !ok || !slices.Equal(req, []string{"task_id", "action"}) {
+			t.Fatalf("required = %#v, want [task_id action]", tool.InputSchema["required"])
+		}
+		if addl, ok := tool.InputSchema["additionalProperties"].(bool); !ok || addl {
+			t.Fatalf("additionalProperties = %#v, want false", tool.InputSchema["additionalProperties"])
+		}
+	})
+
+	t.Run("all valid actions issue POST with exact payload", func(t *testing.T) {
+		t.Parallel()
+		for _, act := range validTaskControlActions {
+			t.Run(act, func(t *testing.T) {
+				t.Parallel()
+				var (
+					mu        sync.Mutex
+					calls     int
+					gotAction string
+				)
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost || r.URL.Path != "/api/tasks/42/control" {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode body: %v", err)
+					}
+					if len(body) != 1 {
+						t.Errorf("expected 1 body key, got %#v", body)
+					}
+					actVal, _ := body["action"].(string)
+					mu.Lock()
+					calls++
+					gotAction = actVal
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"id":"42","status":"running"}`))
+				}))
+				defer ts.Close()
+
+				client, err := newAPIClient(ts.URL, "tok")
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv := newMCPServer(client)
+				rawArgs, err := json.Marshal(map[string]any{"task_id": " 42 ", "action": act})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := srv.callTool(context.Background(), "artex_control_task", rawArgs)
+				if err != nil {
+					t.Fatalf("callTool(%q) unexpected error: %v", act, err)
+				}
+				mu.Lock()
+				gotCalls, recordedAction := calls, gotAction
+				mu.Unlock()
+				if gotCalls != 1 || recordedAction != act {
+					t.Fatalf("calls=%d gotAction=%q, want calls=1 action=%q", gotCalls, recordedAction, act)
+				}
+				if !strings.Contains(out, `"42"`) {
+					t.Fatalf("unexpected response: %q", out)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid arguments rejected client-side without hitting API", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer ts.Close()
+
+		client, err := newAPIClient(ts.URL, "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+
+		badCases := []struct {
+			name    string
+			args    json.RawMessage
+			wantErr string
+		}{
+			{name: "omitted arguments", args: nil, wantErr: "invalid task_id"},
+			{name: "empty object", args: json.RawMessage(`{}`), wantErr: "invalid task_id"},
+			{name: "null arguments", args: json.RawMessage(`null`), wantErr: "expected JSON object"},
+			{name: "array arguments", args: json.RawMessage(`[]`), wantErr: "expected JSON object"},
+			{name: "bool arguments", args: json.RawMessage(`true`), wantErr: "expected JSON object"},
+			{name: "string arguments", args: json.RawMessage(`"pause"`), wantErr: "expected JSON object"},
+			{name: "number arguments", args: json.RawMessage(`12`), wantErr: "expected JSON object"},
+			{name: "null task_id", args: json.RawMessage(`{"task_id":null,"action":"pause"}`), wantErr: "invalid task_id"},
+			{name: "blank task_id", args: json.RawMessage(`{"task_id":"   ","action":"pause"}`), wantErr: "positive integer"},
+			{name: "zero task_id", args: json.RawMessage(`{"task_id":"0","action":"pause"}`), wantErr: "positive integer"},
+			{name: "negative task_id", args: json.RawMessage(`{"task_id":"-1","action":"pause"}`), wantErr: "positive integer"},
+			{name: "traversal task_id", args: json.RawMessage(`{"task_id":"../12","action":"pause"}`), wantErr: "positive integer"},
+			{name: "path segment task_id", args: json.RawMessage(`{"task_id":"12/control","action":"pause"}`), wantErr: "positive integer"},
+			{name: "query injection task_id", args: json.RawMessage(`{"task_id":"12?x=1","action":"pause"}`), wantErr: "positive integer"},
+			{name: "overflow task_id", args: json.RawMessage(`{"task_id":"99999999999999999999","action":"pause"}`), wantErr: "positive integer"},
+			{name: "numeric task_id", args: json.RawMessage(`{"task_id":12,"action":"pause"}`), wantErr: "invalid arguments"},
+			{name: "missing action", args: json.RawMessage(`{"task_id":"12"}`), wantErr: "invalid action"},
+			{name: "null action", args: json.RawMessage(`{"task_id":"12","action":null}`), wantErr: "invalid action"},
+			{name: "empty action", args: json.RawMessage(`{"task_id":"12","action":""}`), wantErr: "invalid action"},
+			{name: "whitespace action", args: json.RawMessage(`{"task_id":"12","action":"   "}`), wantErr: "invalid action"},
+			{name: "padded action", args: json.RawMessage(`{"task_id":"12","action":" pause "}`), wantErr: "invalid action"},
+			{name: "uppercase action", args: json.RawMessage(`{"task_id":"12","action":"PAUSE"}`), wantErr: "invalid action"},
+			{name: "unknown action", args: json.RawMessage(`{"task_id":"12","action":"cancel"}`), wantErr: "invalid action"},
+			{name: "numeric action", args: json.RawMessage(`{"task_id":"12","action":1}`), wantErr: "invalid arguments"},
+			{name: "case variant task_id key", args: json.RawMessage(`{"Task_ID":"12","action":"pause"}`), wantErr: "unknown field"},
+			{name: "case variant action key", args: json.RawMessage(`{"task_id":"12","Action":"pause"}`), wantErr: "unknown field"},
+			{name: "unicode escaped uppercase key", args: json.RawMessage(`{"task_id":"12","\u0041ction":"pause"}`), wantErr: "unknown field"},
+			{name: "duplicate task_id key", args: json.RawMessage(`{"task_id":"12","task_id":"99","action":"pause"}`), wantErr: "duplicate field"},
+			{name: "duplicate action key", args: json.RawMessage(`{"task_id":"12","action":"pause","action":"resume"}`), wantErr: "duplicate field"},
+			{name: "unicode escaped duplicate key", args: json.RawMessage(`{"task_id":"12","action":"pause","\u0061ction":"resume"}`), wantErr: "duplicate field"},
+			{name: "unknown extra field", args: json.RawMessage(`{"task_id":"12","action":"pause","force":true}`), wantErr: "unknown field"},
+			{name: "trailing json object", args: json.RawMessage(`{"task_id":"12","action":"pause"}{}`), wantErr: "trailing JSON"},
+			{name: "trailing json null", args: json.RawMessage(`{"task_id":"12","action":"pause"} null`), wantErr: "trailing JSON"},
+			{name: "malformed json", args: json.RawMessage(`{`), wantErr: "invalid arguments"},
+		}
+		for _, tc := range badCases {
+			_, err := srv.callTool(context.Background(), "artex_control_task", tc.args)
+			if err == nil {
+				t.Errorf("%s: callTool(%s) succeeded, want error containing %q", tc.name, string(tc.args), tc.wantErr)
+				continue
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s: err = %q, want substring %q", tc.name, err.Error(), tc.wantErr)
+			}
+		}
+
+		for _, tc := range []struct {
+			name    string
+			reqLine string
+			wantSub string
+		}{
+			{
+				name:    "serve_explicit_null_arguments",
+				reqLine: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"artex_control_task","arguments":null}}`,
+				wantSub: "expected JSON object",
+			},
+			{
+				name:    "serve_case_variant_keys",
+				reqLine: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"artex_control_task","arguments":{"Task_ID":"12","Action":"pause"}}}`,
+				wantSub: "unknown field",
+			},
+			{
+				name:    "serve_duplicate_action_key",
+				reqLine: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"artex_control_task","arguments":{"task_id":"12","action":"pause","action":"resume"}}}`,
+				wantSub: "duplicate field",
+			},
+		} {
+			var out bytes.Buffer
+			if err := srv.serve(context.Background(), strings.NewReader(tc.reqLine+"\n"), &out); err != nil {
+				t.Fatalf("%s: serve failed: %v", tc.name, err)
+			}
+			if !strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), tc.wantSub) {
+				t.Fatalf("%s: got %s, want isError=true containing %q", tc.name, out.String(), tc.wantSub)
+			}
+		}
+
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("HTTP server received %d calls for invalid inputs, want 0", got)
+		}
+	})
+
+	t.Run("512 KiB truncation fails closed and 404/409 redacts token", func(t *testing.T) {
+		t.Parallel()
+		const secret = "artex-control-secret-token-888"
+		makePayload := func(totalLen int) []byte {
+			prefix := `{"id":"12","status":"`
+			suffix := `"}`
+			return []byte(prefix + strings.Repeat("a", totalLen-len(prefix)-len(suffix)) + suffix)
+		}
+		exactPayload := makePayload(maxHTTPBodyBytes)
+		overPayload := makePayload(maxHTTPBodyBytes + 1)
+
+		var mode atomic.Int32 // 0=exact, 1=over, 2=404, 3=409
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch mode.Load() {
+			case 1:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(overPayload)
+			case 2:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"task not found ` + secret + `"}`))
+			case 3:
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"task is already paused ` + secret + `"}`))
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(exactPayload)
+			}
+		}))
+		defer ts.Close()
+
+		client, err := newAPIClient(ts.URL, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+
+		out, err := srv.callTool(context.Background(), "artex_control_task", json.RawMessage(`{"task_id":"12","action":"pause"}`))
+		if err != nil || len(out) != maxHTTPBodyBytes {
+			t.Fatalf("exact 512 KiB: len=%d err=%v", len(out), err)
+		}
+		mode.Store(1)
+		_, err = srv.callTool(context.Background(), "artex_control_task", json.RawMessage(`{"task_id":"12","action":"pause"}`))
+		if err == nil || !strings.Contains(err.Error(), "truncated") {
+			t.Fatalf(">512 KiB err = %v, want truncated error", err)
+		}
+		for _, tc := range []struct {
+			mode int32
+			want string
+		}{
+			{mode: 2, want: "HTTP 404"},
+			{mode: 3, want: "HTTP 409"},
+		} {
+			mode.Store(tc.mode)
+			_, err = srv.callTool(context.Background(), "artex_control_task", json.RawMessage(`{"task_id":"12","action":"pause"}`))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
+				t.Fatalf("mode %d err = %v, want %s with redacted token", tc.mode, err, tc.want)
 			}
 		}
 	})
