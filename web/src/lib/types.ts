@@ -1053,6 +1053,9 @@ export interface TrafficDetail {
   // stream_kind is "" for an ordinary exchange.
   stream_count?: number;
   stream_kind?: "websocket" | "sse" | "";
+  // Set when a WAF or a bot check answered in place of the application; sign is
+  // the response header or the page text that gave it away.
+  block?: { kind: "waf" | "bot_check"; provider?: string; sign: string };
 }
 
 // One recorded WebSocket message or SSE event. ts is in Unix seconds; seq

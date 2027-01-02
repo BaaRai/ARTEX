@@ -1059,12 +1059,33 @@ export default function TrafficPage() {
                           {t("Rewritten")}
                         </Badge>
                       ) : null}
+                      {detail?.block && (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                        >
+                          {detail.block.kind === "waf" ? t("WAF block page") : t("Bot check")}
+                        </Badge>
+                      )}
                       <span className="ms-auto text-xs text-muted-foreground tabular-nums">
                         {formatShortDateTime(selected.ts)}
                       </span>
                     </div>
                     <SheetTitle className="break-all font-mono">{selected.host}</SheetTitle>
                     <SheetDescription className="break-all font-mono">{selected.url}</SheetDescription>
+                    {detail?.block && (
+                      <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-600 text-xs dark:text-amber-400">
+                        {detail.block.kind === "waf"
+                          ? t(
+                              "This looks like the block page of a WAF (sign: {sign}). If it is, a filter in front of the target answered, not the application, and this response is no result for the tested behavior.",
+                              { sign: detail.block.sign },
+                            )
+                          : t(
+                              "This is a bot check (provider: {provider}, sign: {sign}). A filter in front of the target answered, not the application, so this response is no result for the tested behavior.",
+                              { provider: detail.block.provider ?? "", sign: detail.block.sign },
+                            )}
+                      </p>
+                    )}
                   </SheetHeader>
                   <Tabs
                     value={inspector.tab}

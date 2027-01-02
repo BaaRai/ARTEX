@@ -514,6 +514,13 @@ says so; at 1600 the command is stopped. A new route starts the count again. A h
 every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
 and `off` turns the detection off.
 
+**Blocked responses in Traffic**: the detail view of a recorded response says when it looks like the
+block page of a WAF or a bot check, and names the sign it was recognized by (a response header or a
+text on the page). If a filter answered, the response is no result for the tested behavior. On an
+authorized assessment, agree with the defenders on an allowlist entry or a test window, and test that
+route again. An application page can contain such a text too, so check the sign. A plain 403 and a
+block page that ARTEX does not know get no label.
+
 **CTF / lab mode (opt-in per task)**: `"task_mode": "ctf"`, or **CTF / lab** in the task form, turns
 the pacing rules for production targets off for one task on an isolated target you own. Scope,
 network policy, credential handling and the sandbox stay. See [docs/ctf-mode.md](ctf-mode.md).
