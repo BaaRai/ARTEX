@@ -1170,23 +1170,23 @@ func (b *DockerBackend) deleteNetwork(ctx context.Context, name string) error {
 }
 
 // Docker also returns 409 for conflicts unrelated to removal.
-func containerRemovalInProgress(idOrName string, body []byte) bool {
+func containerRemovalInProgress(id string, body []byte) bool {
 	var conflict struct {
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(body, &conflict) != nil {
 		return false
 	}
-	return conflict.Message == "removal of container "+idOrName+" is already in progress" ||
+	return conflict.Message == "removal of container "+id+" is already in progress" ||
 		conflict.Message == "container is marked for removal"
 }
 
 // waitContainerGone bounds the inspect requests and the pauses between them.
 // Only an inspect 404 confirms that the container has disappeared.
-func (b *DockerBackend) waitContainerGone(ctx context.Context, idOrName string) error {
+func (b *DockerBackend) waitContainerGone(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	path := "/containers/" + url.PathEscape(idOrName) + "/json"
+	path := "/containers/" + url.PathEscape(id) + "/json"
 	for ctx.Err() == nil {
 		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
 		if err == nil {
@@ -1196,7 +1196,7 @@ func (b *DockerBackend) waitContainerGone(ctx context.Context, idOrName string) 
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("inspect container %s during removal: %w", idOrName, err)
+			return fmt.Errorf("inspect container %s during removal: %w", id, err)
 		}
 		switch resp.StatusCode {
 		case http.StatusNotFound:
@@ -1204,34 +1204,39 @@ func (b *DockerBackend) waitContainerGone(ctx context.Context, idOrName string) 
 		case http.StatusOK:
 			// The container is still present.
 		default:
-			return fmt.Errorf("inspect container %s during removal: HTTP %d", idOrName, resp.StatusCode)
+			return fmt.Errorf("inspect container %s during removal: HTTP %d", id, resp.StatusCode)
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("remove container %s: removal still in progress: %w", idOrName, ctx.Err())
+	return fmt.Errorf("remove container %s: removal still in progress: %w", id, ctx.Err())
 }
 
-// removeContainer force-deletes one container. A 404 also proves absence.
-func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) error {
-	if idOrName == "" {
+// removeContainer force-deletes one container by ID. A 404 also proves
+// absence. The ID must be one this runner created or tracked, or the ID of
+// a name holder whose ownership labels were verified by inspect (see
+// reclaimNameHolder and removeOwnedContainer): never pass a container
+// name, because whoever holds the name at delete time would be removed
+// without any ownership check.
+func (b *DockerBackend) removeContainer(ctx context.Context, id string) error {
+	if id == "" {
 		return nil
 	}
-	resp, err := b.dockerDo(ctx, http.MethodDelete, "/containers/"+url.PathEscape(idOrName)+"?force=true&v=true", nil)
+	resp, err := b.dockerDo(ctx, http.MethodDelete, "/containers/"+url.PathEscape(id)+"?force=true&v=true", nil)
 	if err != nil {
-		return fmt.Errorf("remove container %s: %w", idOrName, err)
+		return fmt.Errorf("remove container %s: %w", id, err)
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode < 300 {
 		return nil
 	}
-	if resp.StatusCode == http.StatusConflict && readErr == nil && containerRemovalInProgress(idOrName, raw) {
-		return b.waitContainerGone(ctx, idOrName)
+	if resp.StatusCode == http.StatusConflict && readErr == nil && containerRemovalInProgress(id, raw) {
+		return b.waitContainerGone(ctx, id)
 	}
-	return fmt.Errorf("remove container %s: HTTP %d: %s", idOrName, resp.StatusCode, strings.TrimSpace(string(raw)))
+	return fmt.Errorf("remove container %s: HTTP %d: %s", id, resp.StatusCode, strings.TrimSpace(string(raw)))
 }
 
 func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
@@ -1274,20 +1279,84 @@ var (
 	errForeignNameHolder = errors.New("container name held by a container not managed by this runner")
 )
 
+// maxCreateReclaimCycles bounds how many times createContainer reclaims a
+// conflicting name and retries the create (#2766). One cycle was not
+// enough: the retry could still answer 409 while the removed holder's
+// name had not freed yet, or with a fresh Created container left holding
+// the name, and the task wedged in auto-pause with resume repeating the
+// same one-shot path. Three cycles absorb that lag while still giving up
+// promptly on a conflict that never clears.
+const maxCreateReclaimCycles = 3
+
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
-	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict {
+	var lastRemoveErr error
+	for cycle := 0; ; cycle++ {
+		resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
+		if err != nil {
+			if cycle > 0 {
+				return "", fmt.Errorf("create container %s (retry after 409): %w", name, err)
+			}
+			return "", err
+		}
+		if resp.StatusCode != http.StatusConflict {
+			defer resp.Body.Close()
+			if resp.StatusCode >= 300 {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				if cycle > 0 {
+					return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, resp.StatusCode, strings.TrimSpace(string(raw)))
+				}
+				return "", fmt.Errorf("create container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+			}
+			var out struct {
+				ID string `json:"Id"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+				return "", err
+			}
+			return out.ID, nil
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if cycle >= maxCreateReclaimCycles {
+			// Name the recovery instead of leaving a bare conflict for
+			// the task activity to show. The holder of this final 409
+			// is not ownership-checked: reclaimNameHolder does not run
+			// after the last create, and a foreign container may have
+			// taken the name since the previous cycle proved ownership.
+			// The guidance therefore must not call the holder stale or
+			// runner-managed, or recommend removal by name. It tells
+			// the operator to inspect the current holder, verify its
+			// labels against this spec, and remove only that inspected
+			// container by ID. It carries no advice to resume the task:
+			// the next recovery step must never be what deletes an
+			// unverified holder. Nothing is deleted automatically here.
+			// Deliberately no forced teardown of the task's other
+			// containers or its network here: this helper also creates
+			// MCP containers, holds no task state to reset, and cannot
+			// tell a paused task from a live worker with sessions.
+			ownership := LabelManagedBy + "=" + ManagedByRunner
+			if specLabels, ok := spec["Labels"].(map[string]string); ok {
+				if task := specLabels[LabelTask]; task != "" {
+					ownership += ", " + LabelTask + "=" + task
+				}
+				if component := specLabels[LabelComponent]; component != "" {
+					ownership += ", " + LabelComponent + "=" + component
+				}
+			}
+			msg := fmt.Sprintf("create container %s: HTTP 409 after reclaim: %s: the name is still held after %d reclaim cycles; inspect the current holder of %s on the Docker host, verify its labels match %s, then remove only that inspected container by its ID, not by name; do not remove it if the labels do not match", name, strings.TrimSpace(string(raw)), maxCreateReclaimCycles, name, ownership)
+			if lastRemoveErr != nil {
+				msg += fmt.Sprintf(" (last removal error: %v)", lastRemoveErr)
+			}
+			return "", errors.New(msg)
+		}
 		reclaimID, holdErr := b.reclaimNameHolder(ctx, name, spec)
 		if !errors.Is(holdErr, errReclaimName) {
 			return "", fmt.Errorf("create container %s: HTTP 409: %w", name, holdErr)
 		}
 		// Ours (or gone between the create and the inspect): reclaim the
-		// name and retry the create exactly once. A second 409 after a
-		// successful reclaim is reported, not retried further.
+		// name and retry the create. Ownership is re-proved on every
+		// cycle, so a holder that appears between cycles is only removed
+		// when it is provably this runner's for the same task/component.
 		//
 		// reclaimID is the inspected holder's ID: the removal targets that
 		// container by ID, never the name, so a foreign container that
@@ -1297,37 +1366,77 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 		// needed before the retry.
 		if reclaimID != "" {
 			if rmErr := b.removeContainer(ctx, reclaimID); rmErr != nil {
-				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+				if ctx.Err() != nil {
+					return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, rmErr)
+				}
+				// A failed removal is not terminal while cycles remain:
+				// the next create either succeeds (the removal landed
+				// despite the error) or answers 409 and the next cycle
+				// re-proves ownership before removing again. Giving up
+				// on the first removal error was the same one-shot
+				// shape that wedged the task in #2766.
+				lastRemoveErr = rmErr
+				continue
+			}
+			// Removal reporting success does not prove the name is free:
+			// the immediate retry in #2766 still saw the removed holder
+			// owning it. Wait for the name to stop resolving to the
+			// removed ID before creating again. A wait that times out is
+			// not fatal here: the next create either succeeds or answers
+			// 409 and the next cycle reclaims again.
+			_ = b.waitNameFree(ctx, name, reclaimID)
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("create container %s: reclaim after HTTP 409: %w", name, ctx.Err())
 			}
 		}
-		retryResp, retryErr := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
-		if retryErr != nil {
-			return "", fmt.Errorf("create container %s (retry after 409): %w", name, retryErr)
+	}
+}
+
+// waitNameFree polls the inspect for name until it no longer resolves to
+// removedID: a 404 means the name is free, and a different holder ID means
+// something else took the name, which the next create and reclaim cycle
+// must judge on its own ownership proof. The wait is bounded; on timeout
+// or an unexpected inspect status it returns an error and the caller
+// proceeds to the retry create regardless.
+func (b *DockerBackend) waitNameFree(ctx context.Context, name, removedID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	path := "/containers/" + url.PathEscape(name) + "/json"
+	for {
+		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return err
 		}
-		defer retryResp.Body.Close()
-		if retryResp.StatusCode >= 300 {
-			raw, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
-			return "", fmt.Errorf("create container %s: HTTP %d after reclaim: %s", name, retryResp.StatusCode, strings.TrimSpace(string(raw)))
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil
 		}
-		var out struct {
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return fmt.Errorf("inspect container %s while waiting for the name to free: HTTP %d", name, resp.StatusCode)
+		}
+		var info struct {
 			ID string `json:"Id"`
 		}
-		if err := json.NewDecoder(retryResp.Body).Decode(&out); err != nil {
-			return "", err
+		// Decode the complete body, as reclaimNameHolder does: a valid
+		// inspect can exceed 4 KiB (for example a proxy env carrying many
+		// scope domains), and truncating it fails Decode with unexpected
+		// EOF, which the caller discards before retrying creation at
+		// once and bypassing this wait.
+		decodeErr := json.NewDecoder(resp.Body).Decode(&info)
+		resp.Body.Close()
+		if decodeErr != nil {
+			return fmt.Errorf("decode container %s while waiting for the name to free: %w", name, decodeErr)
 		}
-		return out.ID, nil
+		if info.ID != removedID {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("create container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
-	}
-	var out struct {
-		ID string `json:"Id"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	return out.ID, nil
 }
 
 // reclaimNameHolder resolves the holder of a conflicting container name for
@@ -1344,21 +1453,58 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 // when the name belongs to anything this runner cannot prove it created
 // (never removed).
 func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec map[string]any) (string, error) {
-	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(name)+"/json", nil)
+	holderID, holderLabels, found, err := b.inspectNameHolder(ctx, name)
 	if err != nil {
-		return "", fmt.Errorf("inspect conflicting container %s: %w", name, err)
+		return "", err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	if !found {
 		// The holder vanished between the conflicting create and this
 		// inspect. Nothing holds the name: let the caller recreate it
 		// without any remove (removing by name here could delete a
 		// foreign container that took the name in the meantime).
 		return "", errReclaimName
 	}
+	if holderLabels[LabelManagedBy] != ManagedByRunner {
+		return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, holderLabels)
+	}
+	// A runner-managed holder for a different task or component belongs to
+	// that task: refuse to remove it under this name. A spec without labels,
+	// or with labels of an unexpected type, cannot prove same-task ownership
+	// either, so refuse rather than fall back to the managed-by label alone.
+	specLabels, ok := spec["Labels"].(map[string]string)
+	if !ok {
+		return "", fmt.Errorf("%w (spec labels missing or invalid)", errForeignNameHolder)
+	}
+	for k, v := range specLabels {
+		if holderLabels[k] != v {
+			return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, holderLabels)
+		}
+	}
+	if holderID == "" {
+		return "", fmt.Errorf("%w (holder of %s has no ID to remove)", errForeignNameHolder, name)
+	}
+	// Ours: remove by ID and let the caller recreate from the current spec,
+	// so the replacement can never carry stale settings this inspect never
+	// compared (privileged, capabilities, network mode, mounts, user, DNS).
+	return holderID, errReclaimName
+}
+
+// inspectNameHolder resolves a container name to the current holder's ID
+// and labels. found is false only on inspect 404: nothing holds the name.
+// Callers must verify the labels before removing holderID, and must never
+// remove by name instead.
+func (b *DockerBackend) inspectNameHolder(ctx context.Context, name string) (holderID string, holderLabels map[string]string, found bool, err error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(name)+"/json", nil)
+	if err != nil {
+		return "", nil, false, fmt.Errorf("inspect conflicting container %s: %w", name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", nil, false, nil
+	}
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("inspect conflicting container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+		return "", nil, false, fmt.Errorf("inspect conflicting container %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
 	}
 	var info struct {
 		ID     string `json:"Id"`
@@ -1367,28 +1513,56 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 		} `json:"Config"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
-		return "", fmt.Errorf("decode conflicting container %s: %w", name, err)
+		return "", nil, false, fmt.Errorf("decode conflicting container %s: %w", name, err)
 	}
-	if info.Config.Labels[LabelManagedBy] != ManagedByRunner {
-		return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
+	return info.ID, info.Config.Labels, true, nil
+}
+
+// removeOwnedContainer clears a deterministic container name before a
+// recreate, for example the stale worker or proxy a resumed task replaces.
+// It inspects the current holder and removes only that container, by ID,
+// after its labels prove this runner created it for the same task and
+// component. A free name is a no-op. A holder that fails the label check
+// is left untouched and reported as foreign, so the following create
+// surfaces the conflict instead of deleting a container this runner
+// cannot prove it owns. Extra labels from an older spec (landlock mode,
+// memory profile, capture) do not affect ownership.
+func (b *DockerBackend) removeOwnedContainer(ctx context.Context, name, taskID, component string) error {
+	holderID, holderLabels, found, err := b.inspectNameHolder(ctx, name)
+	if err != nil {
+		return err
 	}
-	// A runner-managed holder for a different task or component belongs to
-	// that task: refuse to remove it under this name. A spec without labels,
-	// or with labels of an unexpected type, cannot prove same-task ownership
-	// either — refuse rather than fall back to the managed-by label alone.
-	specLabels, ok := spec["Labels"].(map[string]string)
-	if !ok {
-		return "", fmt.Errorf("%w (spec labels missing or invalid)", errForeignNameHolder)
+	if !found {
+		return nil
 	}
-	for k, v := range specLabels {
-		if info.Config.Labels[k] != v {
-			return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
-		}
+	if holderLabels[LabelManagedBy] != ManagedByRunner ||
+		holderLabels[LabelTask] != taskID ||
+		holderLabels[LabelComponent] != component {
+		return fmt.Errorf("%w (holder of %s has labels %v)", errForeignNameHolder, name, holderLabels)
 	}
-	// Ours: remove by ID and let the caller recreate from the current spec,
-	// so the replacement can never carry stale settings this inspect never
-	// compared (privileged, capabilities, network mode, mounts, user, DNS).
-	return info.ID, errReclaimName
+	if holderID == "" {
+		return fmt.Errorf("%w (holder of %s has no ID to remove)", errForeignNameHolder, name)
+	}
+	return b.removeContainer(ctx, holderID)
+}
+
+// removeTrackedProxy removes the task's tracked proxy by its ID. The ID is
+// one this runner created and recorded, so removal needs no name inspect:
+// depending on that inspect would leave the old proxy running with its
+// previous policy whenever the inspect failed while removal would have
+// succeeded. tc.proxyID is cleared only once removal or absence is
+// confirmed (removeContainer treats a 404 as absence), so a failed removal
+// keeps the ID for a later retry or Delete instead of forgetting a proxy
+// that may still be running.
+func (b *DockerBackend) removeTrackedProxy(ctx context.Context, tc *taskContainers) {
+	if tc.proxyID == "" {
+		return
+	}
+	if err := b.removeContainer(ctx, tc.proxyID); err != nil {
+		log.Printf("[runner] remove tracked proxy %s for task %s: %v", tc.proxyID, tc.taskID, err)
+		return
+	}
+	tc.proxyID = ""
 }
 
 // mountPair is one mount of the runner's own container. Type is the Docker mount
@@ -2233,8 +2407,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			// Fall through to proxy reconciliation below.
 		} else if !proxyOK && tc.proxyID != "" {
 			tc.retireProxyAddr()
-			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID = ""
+			// Keep the ID if removal is not confirmed: reconciliation
+			// below retries the tracked removal, and Delete must still
+			// be able to remove a proxy that may be running.
+			b.removeTrackedProxy(ctx, tc)
 			tc.proxyExtraHosts = ""
 			tc.panelDialToken = ""
 			tc.proxyOnCaptureNet = false
@@ -2267,7 +2443,12 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		if memErr != nil {
 			return nil, memErr
 		}
-		if err := b.removeContainer(ctx, workerName); err != nil {
+		// Clear a stale worker holding the name only after its labels
+		// prove this runner created it for this task, removing that
+		// inspected container by ID. A foreign holder is left in place:
+		// the create below then fails on the conflict instead of this
+		// step deleting a container we cannot prove we own.
+		if err := b.removeOwnedContainer(ctx, workerName, taskID, ComponentWorker); err != nil {
 			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
@@ -2459,9 +2640,17 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	// Recreate the proxy: it is missing, its scope/mappings changed, or it must
 	// be rebuilt with CaptureNet in ARTEX_NEVER_CIDRS and a panel-dial token.
 	// The old proxy goes first: it must not outlive a failed replacement.
+	// The tracked proxy is removed by its recorded ID, which needs no name
+	// inspect, and its ID is forgotten only once that removal is confirmed.
+	// Any remaining holder of the proxy name is then cleared only by
+	// inspected ID after its labels prove this runner created it for this
+	// task, never by name: a foreign holder is left in place and the create
+	// below surfaces the conflict.
 	tc.retireProxyAddr()
-	b.removeContainer(ctx, proxyName)
-	tc.proxyID = ""
+	b.removeTrackedProxy(ctx, tc)
+	if err := b.removeOwnedContainer(ctx, proxyName, taskID, ComponentProxy); err != nil {
+		log.Printf("[runner] remove stale proxy %s before recreate: %v", proxyName, err)
+	}
 	tc.proxyExtraHosts = ""
 	tc.panelDialToken = ""
 	tc.proxyOnCaptureNet = false
