@@ -184,10 +184,13 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 		desc = t.Description()
 	}
 	if t.Name() == "node_detail" {
-		if desc == legacyNodeDetailDescription || desc == legacyNodeDetailDescriptionAssets {
+		if desc == legacyNodeDetailDescription || desc == legacyNodeDetailDescriptionAssets || desc == legacyNodeDetailDescriptionPlural {
 			desc = t.Description()
 		}
 		schema = repairNodeDetailSchema(schema)
+	}
+	if t.Name() == "list_findings" && desc == legacyListFindingsDescription {
+		desc = t.Description()
 	}
 	if t.Name() == "get_worker_trace" {
 		desc = traceStepLimit.Replace(desc)

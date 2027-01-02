@@ -156,11 +156,12 @@ func headWithin(s string, limit int) string {
 }
 
 const (
-	nodeDetailDescription = "Fetch the full content of [exploration graph nodes] from this task or a directly related task: one with id, or several in one call with ids. Inherited nodes carry source_task_id/inherited=true and are read-only. Only for exploration node ids returned by list_facts/list_findings/graph_overview; for assets use list_assets."
+	nodeDetailDescription = "Fetch the full content of [exploration graph nodes] from this task or a directly related task: one with id, or several in one call with ids. Inherited nodes carry source_task_id/inherited=true and are read-only. Only for exploration node ids shown by node-listing or graph tools; for assets use list_assets."
 
 	// Earlier default texts of node_detail, still stored in existing databases.
 	legacyNodeDetailDescription       = "Fetch the full content of an [exploration graph node] by id from this task or a directly related task. Inherited nodes carry source_task_id/inherited=true and are read-only. Only for exploration node ids returned by list_facts/list_findings/graph_overview; for assets use list_assets."
 	legacyNodeDetailDescriptionAssets = "Fetch the full content of an [exploration graph node] by id from this task or a directly related task. Inherited nodes carry source_task_id/inherited=true and are read-only. Only for exploration node ids returned by list_facts/list_findings/graph_overview; for assets use list_assets/asset_neighbors."
+	legacyNodeDetailDescriptionPlural = "Fetch the full content of [exploration graph nodes] from this task or a directly related task: one with id, or several in one call with ids. Inherited nodes carry source_task_id/inherited=true and are read-only. Only for exploration node ids returned by list_facts/list_findings/graph_overview; for assets use list_assets."
 )
 
 func nodeDetailSchema() map[string]any {

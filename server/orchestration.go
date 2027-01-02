@@ -1393,7 +1393,7 @@ type promptReseedStore interface {
 
 const (
 	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v8"
-	workerPromptReseedFlag  = "worker_prompt_compact_v9"
+	workerPromptReseedFlag  = "worker_prompt_compact_v10"
 )
 
 // reseedPromptDefault appends the current code default as a new prompt version
@@ -1441,14 +1441,15 @@ func (s *Server) reseedPlannerPrompt() {
 		"[prompts] planner prompt: appended a new default version (wire tools / RaceHTTP guidance, one-time)")
 }
 
-// reseedWorkerPrompt refreshes the worker prompt to the current code default,
-// adding the RaceHTTP concurrency rule, falsification-first, mutation-budget, mandatory-oracle, and
-// structured-identifier discipline. Bump the flag whenever the default changes
+// reseedWorkerPrompt refreshes the worker prompt to the current code default.
+// v10 points the duplicate check at worker-visible list_findings only (plus the
+// earlier RaceHTTP, falsification-first, mutation-budget, oracle, and
+// structured-identifier rules). Bump the flag whenever the default changes
 // materially.
 func (s *Server) reseedWorkerPrompt() {
 	reseedPromptDefault(s.m.pg, "worker", workerPromptReseedFlag,
 		"[prompts] failed to refresh worker prompt to the new default: %v",
-		"[prompts] worker prompt: appended a new default version (RaceHTTP / falsification-first discipline, one-time)")
+		"[prompts] worker prompt: appended a new default version (worker-visible tool names, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.

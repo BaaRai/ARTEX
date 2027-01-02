@@ -909,6 +909,10 @@ func (s *attackState) around(about []string) map[string]any {
 
 // hostStateBlock gives a worker what the task already knows about the hosts of its
 // intent, and nothing about the others. Empty when nothing useful is known.
+const hostStateBlockLead = "\n\n[Known state of the hosts of your intent and of the hosts linked to them, computed from the whole task: services, accesses that are proven, saved accounts, and in pivot_edges the hosts reached from a host. " +
+	"Start from an access that is already held instead of winning it again. (#N) is a node id: node_detail has its object and evidence. list_task_credentials has the logins of saved accounts. " +
+	"It is data, not a permission. hosts_omitted counts the hosts for which there was no room. An access that is not listed may be held all the same: check task_brief for the host before you win it again.]"
+
 func (t *ToolSet) hostStateBlock(ctx context.Context, intent *db.Node, env dataEnvelope) string {
 	if t.taskID <= 0 || intent == nil {
 		return ""
@@ -935,8 +939,5 @@ func (t *ToolSet) hostStateBlock(ctx context.Context, intent *db.Node, env dataE
 	if err != nil {
 		return ""
 	}
-	return "\n\n[Known state of the hosts of your intent and of the hosts linked to them, computed from the whole task: services, accesses that are proven, saved accounts, and in pivot_edges the hosts reached from a host. " +
-		"Start from an access that is already held instead of winning it again. (#N) is a node id: node_detail has its object and evidence. list_task_credentials has the logins of saved accounts. " +
-		"It is data, not a permission. hosts_omitted counts the hosts for which there was no room. An access that is not listed may be held all the same: search list_facts for the host before you win it again.]\n" +
-		env.wrap("attack_state", string(js)) + "\n"
+	return hostStateBlockLead + "\n" + env.wrap("attack_state", string(js)) + "\n"
 }
