@@ -1,4 +1,4 @@
-import { createNextConfig, parseBuildCpus } from "../next.config.mjs";
+import { createNextConfig, parseBuildCpus, parseBuildId } from "../next.config.mjs";
 import {
   buildNodeTestArgs,
   hasUnsupportedShellSyntax,
@@ -61,6 +61,20 @@ test("createNextConfig sets experimental.cpus only when NEXT_BUILD_CPUS is valid
   for (const bad of ["", "0", "-2", "abc", "999"]) {
     const cfg = createNextConfig({ NEXT_BUILD_CPUS: bad });
     assert.equal(Object.hasOwn(cfg, "experimental"), false, `expected invalid NEXT_BUILD_CPUS=${bad} to be ignored`);
+  }
+});
+
+test("createNextConfig sets generateBuildId only when NEXT_BUILD_ID is valid", () => {
+  assert.equal(parseBuildId(" v0.7.3 "), "v0.7.3");
+  assert.equal(Object.hasOwn(createNextConfig({}), "generateBuildId"), false);
+
+  const valid = createNextConfig({ NEXT_EXPORT: "1", NEXT_BUILD_ID: "435500e89969" });
+  assert.equal(valid.generateBuildId(), "435500e89969");
+  assert.equal(valid.output, "export");
+
+  for (const bad of ["", "   ", ".", "..", "a/b", "a b", "a?b", "x".repeat(129)]) {
+    const cfg = createNextConfig({ NEXT_BUILD_ID: bad });
+    assert.equal(Object.hasOwn(cfg, "generateBuildId"), false, `expected invalid NEXT_BUILD_ID=${bad} to be ignored`);
   }
 });
 
