@@ -53,6 +53,51 @@ STOP_TOKENS = {
     "open", "source", "project", "linux", "unix", "windows", "http", "https",
 }
 
+# KEV writes vendors the long way ("Palo Alto Networks") while ARTEX's own
+# findings and asset rows write them the way an operator types them ("PAN-OS",
+# "panos"). Without this the vendor/product tokens never intersect and every
+# such CVE ranks on KEV base score alone — Palo Alto's 17 KEV entries all sat
+# outside the 12-hint budget that way. Mapping is name -> the alias set it
+# stands for; expansion runs over both sides so either spelling matches.
+#
+# Each entry maps to the operator-side spellings only. Pointing an alias back
+# at the vendor name would let "palo alto networks" drag in every entry that
+# merely shares the word "networks" (Barracuda Networks), so the vendor side
+# keeps its own tokens and the product side gains the operator spellings.
+# "palo"/"alto" are there because the tokenizer splits on the hyphen and the
+# space, so "PAN-OS" and "Palo Alto" arrive as fragments, never as the joined
+# forms above.
+ALIASES: dict[str, frozenset[str]] = {
+    "pan": frozenset({"panos"}),
+    "pan-os": frozenset({"paloalto", "panos"}),
+    "panos": frozenset({"paloalto", "pan-os"}),
+    "paloalto": frozenset({"pan-os", "panos"}),
+    "palo": frozenset({"panos"}),
+    "alto": frozenset({"panos"}),
+}
+
+
+def _expand_token(tok: str) -> set[str]:
+    """All spellings of one token: itself plus its aliases, transitively."""
+    seen, frontier = {tok}, [tok]
+    while frontier:
+        nxt = set()
+        for f in frontier:
+            for alias in ALIASES.get(f, frozenset()):
+                if alias not in seen:
+                    seen.add(alias)
+                    nxt.add(alias)
+        frontier = list(nxt)
+    return seen
+
+
+def expand_aliases(toks: set[str]) -> set[str]:
+    """Union of a token set and every spelling of its members."""
+    out = set(toks)
+    for tok in toks:
+        out |= _expand_token(tok)
+    return out
+
 
 def fetch(url: str, dest: Path | None = None,
           ua: str = "artex-kev-sync/1") -> bytes:
@@ -83,6 +128,19 @@ def tokens(text: str) -> set[str]:
     return {t for t in toks if len(t) >= 4 and t not in STOP_TOKENS}
 
 
+# The tokenizer drops anything under four characters, which throws away the
+# three-letter spellings that matter most for short product names: "PAN-OS"
+# loses "pan", "PAN" alone is gone entirely. Keep a separate short-token pass
+# for the alias keys below so an operator writing "PAN" still matches.
+SHORT_TOKENS = {"pan", "asa", "fmc", "ips"}
+
+
+def all_tokens(text: str) -> set[str]:
+    """tokens() plus the short forms that survive only in ALIASES."""
+    toks = {t for t in re.split(r"[^A-Za-z0-9]+", (text or "").lower()) if t}
+    return tokens(text) | (toks & SHORT_TOKENS)
+
+
 def _docker_sql(sql: str) -> str:
     """Run psql inside artex-postgres-1. The mdsadmin user reaches the daemon
     only via `sg docker`, which takes ONE shell-quoted string as its -c
@@ -106,26 +164,35 @@ def _docker_sql(sql: str) -> str:
 
 
 def load_findings_tokens() -> tuple[set[str], set[str]]:
-    """(finding-text tokens, cited technique ids) from the findings table."""
+    """(finding-text tokens, cited technique ids) from the findings table.
+
+    The name and evidence columns are included because that is where a device
+    is actually written down — "PAN-OS panel (192.168.0.5) unauthenticated
+    config read" — not in the summary body alone.
+    """
     sql = ("select coalesce(vulnclass,'')||' '||coalesce(name,'')||' '||"
-           "coalesce(summary,'') from findings;")
+           "coalesce(summary,'')||' '||coalesce(evidence,'') from findings;")
     techs: set[str] = set()
     out = _docker_sql(sql)
     found_toks: set[str] = set()
     for line in out.splitlines():
-        found_toks |= tokens(line)
+        found_toks |= all_tokens(line)
         techs |= set(re.findall(r"T\d{4}(?:\.\d{3})?", line))
-    return found_toks, techs
+    return expand_aliases(found_toks), techs
 
 
 def load_asset_tokens() -> set[str]:
+    """Tokens for the asset surface: app names, domains, observed records, plus
+    the page titles / service names / technologies a scan recorded."""
     sql = ("select coalesce(app_name,'')||' '||coalesce(domain,'')||' '||"
-           "coalesce(record_value::text,'') from assets;")
+           "coalesce(record_value::text,'')||' '||coalesce(page_title,'')||' '||"
+           "coalesce(service_name,'')||' '||coalesce(array_to_json(technologies)::text,'')"
+           " from assets;")
     out = _docker_sql(sql)
     toks: set[str] = set()
     for line in out.splitlines():
-        toks |= tokens(line)
-    return toks
+        toks |= all_tokens(line)
+    return expand_aliases(toks)
 
 
 def build_targets() -> list[dict]:
@@ -172,8 +239,9 @@ def main() -> int:
 
     scored = []
     for v in vulns:
-        vt = tokens(f"{v.get('vendorProject','')} {v.get('product','')} "
-                    f"{v.get('vulnerabilityName','')}")
+        vt = expand_aliases(all_tokens(
+            f"{v.get('vendorProject','')} {v.get('product','')} "
+            f"{v.get('vulnerabilityName','')}"))
         hit_findings = len(vt & found_toks)
         hit_assets = len(vt & asset_toks)
         # KEV base score, boosted by local evidence; recency of KEV add date.
