@@ -481,6 +481,10 @@ func (s *Surface) applyApplication(appNode *xmlNode, metaBudget *metaDataBudget)
 		switch tag {
 		case "activity", "activity-alias", "service", "receiver", "provider":
 			c := buildComponent(tag, kid, app.Package)
+			// An alias does not inherit the permission of the application.
+			if _, own := kid.Attrs["permission"]; !own && tag != "activity-alias" {
+				c.Permission = attrString(appNode, "permission")
+			}
 			if applyComponentFacts(&c, tag, kid, &budget, metaBudget) {
 				s.noteTruncated("component_facts")
 			}
