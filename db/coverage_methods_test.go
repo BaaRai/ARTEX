@@ -2,6 +2,7 @@ package db
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -60,7 +61,12 @@ func newMethodFixture(t *testing.T, domain string, methods ...string) *methodFix
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
-	f := &methodFixture{t: t, d: d, as: d.Assets(), task: task.ID, url: "https://api." + domain + "/orders"}
+	// The path carries the task ID: deleting a task keeps an endpoint asset it
+	// shares with nothing else, only detaching the task, so the next run of a
+	// test would reuse the asset with the methods the previous run added, and
+	// those cells would no longer be new.
+	f := &methodFixture{t: t, d: d, as: d.Assets(), task: task.ID,
+		url: "https://api." + domain + "/orders/" + strconv.FormatInt(task.ID, 10)}
 	if _, err := f.as.AddOperatorScope(task.ID, "subdomain", "api."+domain, "test scope"); err != nil {
 		t.Fatal(err)
 	}
