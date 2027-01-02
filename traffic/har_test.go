@@ -964,6 +964,18 @@ func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
 		{"https://[::1]/a%zz@b", "https://[::1]/a%zz@b"},
 		// So does a query or fragment delimiter before the colon.
 		{"https://host.example?next=a:b@c#%zz", "https://host.example?next=a:b@c#%zz"},
+		// Opaque scheme-less URLs with userinfo parse with u.User == nil.
+		{"alice:s3cr3t@creds.example.com/%zz", "creds.example.com/%zz"},
+		{"alice:s3cr/et@creds.example.com/%zz", "creds.example.com/%zz"},
+		{"alice:s3cr3t@creds.example.com/api", "creds.example.com/api"},
+		{"alice:s3cr3t@creds.example.com\x7f", "creds.example.com\x7f"},
+		// Non-credential opaque URIs and @ in a path stay intact.
+		{"mailto:alice@example.com", "mailto:alice@example.com"},
+		{"host.example:8080/a@b", "host.example:8080/a@b"},
+		// Malformed scheme-relative URLs lack "://" but still carry authority userinfo.
+		{"//alice:s3cr3t@creds.example.com/%zz", "//creds.example.com/%zz"},
+		{"//alice:s3cr/et@creds.example.com/%zz", "//creds.example.com/%zz"},
+		{"//host.example/a%zz@b", "//host.example/a%zz@b"},
 	}
 	for _, tc := range cases {
 		if got := redactURLUserinfo(tc.in); got != tc.want {

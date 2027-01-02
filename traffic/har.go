@@ -775,21 +775,33 @@ func redactURLUserinfo(raw string) string {
 	if s == "" {
 		return ""
 	}
+	prefixEnd := -1
 	if u, err := url.Parse(s); err == nil {
-		// A URL that parses carries its userinfo in u.User, or none at all. Only
-		// a URL the parser rejects reaches the text fallback below, which cannot
-		// tell a credential from a path or a port.
-		if u.User == nil {
+		// A hierarchical URL that parses carries its userinfo in u.User, or none
+		// at all. Opaque scheme-less inputs like "alice:secret@host/%zz" parse
+		// with u.Host == "" and u.User == nil, so fall through to text redaction.
+		if u.User != nil {
+			u.User = nil
+			return u.String()
+		}
+		if u.Host == "" && u.Opaque != "" && !strings.EqualFold(u.Scheme, "mailto") && strings.Contains(u.Opaque, "@") {
+			prefixEnd = 0
+		} else {
 			return s
 		}
-		u.User = nil
-		return u.String()
 	}
-	schemeEnd := strings.Index(s, "://")
-	if schemeEnd < 0 {
-		return s
+	if prefixEnd < 0 {
+		if schemeEnd := strings.Index(s, "://"); schemeEnd >= 0 {
+			prefixEnd = schemeEnd + 3
+		} else if strings.HasPrefix(s, "//") {
+			prefixEnd = 2
+		} else if strings.Contains(s, "@") && !strings.HasPrefix(strings.ToLower(s), "mailto:") {
+			prefixEnd = 0
+		} else {
+			return s
+		}
 	}
-	rest := s[schemeEnd+3:]
+	rest := s[prefixEnd:]
 	authEnd := strings.IndexAny(rest, "/?#")
 	auth := rest
 	tail := ""
@@ -798,7 +810,7 @@ func redactURLUserinfo(raw string) string {
 		tail = rest[authEnd:]
 	}
 	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-		return s[:schemeEnd+3] + auth[at+1:] + tail
+		return s[:prefixEnd] + auth[at+1:] + tail
 	}
 	// A password that carries an unencoded slash or question mark stops the cut
 	// above before the '@', which leaves the credential in place. The credential
@@ -810,7 +822,7 @@ func redactURLUserinfo(raw string) string {
 		if colon := strings.IndexByte(prefix, ':'); colon >= 0 &&
 			!strings.ContainsAny(prefix[:colon], "/?#[") &&
 			!isPortColon(prefix[colon+1:]) {
-			return s[:schemeEnd+3] + stripUserinfo(rest[at+1:])
+			return s[:prefixEnd] + stripUserinfo(rest[at+1:])
 		}
 	}
 	return s
