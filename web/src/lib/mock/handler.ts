@@ -2972,19 +2972,36 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/llm/chatgpt/status" && m === "GET")
     return {
       logged_in: true,
+      plan_enabled: true,
       email: "demo@example.test",
-      plan_type: "plus",
-      auth_file: "~/.codex/auth.json",
+      active_client_id: "oaiapp_mockclient",
+      host_id: "urn:uuid:11111111-1111-4111-8111-111111111111",
+      credential_dir: "/app/keys/siwc",
+      accounts: [
+        {
+          client_id: "oaiapp_mockclient",
+          email: "demo@example.test",
+          label: "demo@example.test · ntclient",
+          active: true,
+          signed_in: true,
+          plan_enabled: true,
+          scopes: ["chatgpt.tokens.use.direct", "openid"],
+        },
+      ],
     };
   if (path === "/llm/chatgpt/login/start" && m === "POST")
     return {
       login_id: "mock-login",
-      verification_url: "https://auth.openai.com/codex/device",
-      user_code: "MOCK-CODE",
-      interval_seconds: 5,
+      authorization_url: "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client",
+      redirect_uri: "http://127.0.0.1:8787/auth/callback",
+      client_id: "dynamic_agent_client",
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     };
   if (seg[0] === "llm" && seg[1] === "chatgpt" && seg[2] === "login" && seg.length === 4 && m === "GET")
-    return { status: "pending", interval_seconds: 5 };
+    return { status: "pending" };
+  if (path === "/llm/chatgpt/logout" && m === "POST")
+    return { revoked: true, auth: { logged_in: false, plan_enabled: false, accounts: [] } };
+  if (path === "/llm/chatgpt/accounts/active" && m === "POST") return { ok: true };
   if (path === "/llm/profiles" && m === "GET") {
     const profiles = D.llmProfiles.map((p) => ({
       ...p,

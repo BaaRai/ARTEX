@@ -338,7 +338,7 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 				return 0, err
 			}
 			sameRoute = sameEndpoint && strings.TrimSpace(oldProxy) == strings.TrimSpace(p.Proxy)
-			// ChatGPT subscription profiles use the shared Codex login and never
+			// ChatGPT subscription profiles use SIWC OAuth credentials and never
 			// keep a stored API key, even when the other columns are unchanged.
 			if p.Format == "chatgpt" {
 				sameRoute = false

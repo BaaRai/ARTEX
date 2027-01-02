@@ -1378,30 +1378,48 @@ export interface LLMProfile {
   retry?: LLMRetryOverride;
 }
 
-// Shared Codex CLI/ChatGPT login state used by the "chatgpt" subscription format.
+// One Sign in with ChatGPT (SIWC) registration, keyed by its issued client ID.
+export interface ChatGPTAccountStatus {
+  client_id: string;
+  email?: string;
+  label: string;
+  active: boolean;
+  signed_in: boolean;
+  plan_enabled: boolean;
+  scopes?: string[];
+  expires_at?: string;
+}
+
+// Protected SIWC account/session state used by the "chatgpt" profile format.
 export interface ChatGPTAuthStatus {
   logged_in: boolean;
+  plan_enabled: boolean;
   email?: string;
-  plan_type?: string;
-  auth_file?: string;
-  expires_at?: string;
-  last_refresh?: string;
+  active_client_id?: string;
+  host_id?: string;
+  credential_dir?: string;
+  accounts: ChatGPTAccountStatus[];
   error?: string;
 }
 
 export interface ChatGPTLoginStart {
   login_id: string;
-  verification_url: string;
-  user_code: string;
-  interval_seconds: number;
+  authorization_url: string;
+  redirect_uri: string;
+  client_id: string;
   expires_at?: string;
 }
 
 export interface ChatGPTLoginPoll {
   status: "pending" | "complete" | "error";
   error?: string;
-  interval_seconds?: number;
   auth?: ChatGPTAuthStatus;
+}
+
+export interface ChatGPTLogoutResult {
+  revoked: boolean;
+  warning?: string;
+  auth: ChatGPTAuthStatus;
 }
 
 // ---- LLM retry policy ----

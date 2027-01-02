@@ -43,6 +43,7 @@ import type {
   ChatGPTAuthStatus,
   ChatGPTLoginPoll,
   ChatGPTLoginStart,
+  ChatGPTLogoutResult,
   CommandRecord,
   Company,
   CompanyScopeMutation,
@@ -1564,8 +1565,13 @@ export const api = {
       request_timeout_seconds,
     }),
   chatGPTStatus: () => get<ChatGPTAuthStatus>("/llm/chatgpt/status"),
-  startChatGPTLogin: () => post<ChatGPTLoginStart>("/llm/chatgpt/login/start", {}),
+  startChatGPTLogin: (clientId?: string) =>
+    post<ChatGPTLoginStart>("/llm/chatgpt/login/start", clientId ? { client_id: clientId } : {}),
   pollChatGPTLogin: (id: string) => get<ChatGPTLoginPoll>(`/llm/chatgpt/login/${encodeURIComponent(id)}`),
+  logoutChatGPT: (clientId?: string) =>
+    post<ChatGPTLogoutResult>("/llm/chatgpt/logout", clientId ? { client_id: clientId } : {}),
+  activateChatGPTAccount: (clientId: string) =>
+    post<{ ok: boolean; auth: ChatGPTAuthStatus }>("/llm/chatgpt/accounts/active", { client_id: clientId }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile

@@ -2475,8 +2475,8 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.Proxy = stored.Proxy
 	}
 	if p.Format == "chatgpt" {
-		// ChatGPT subscription profiles always target the first-party Codex
-		// endpoint and never store an API key (the shared Codex login is used).
+		// ChatGPT subscription profiles always target the SIWC public API and
+		// never store an API key (OAuth credentials are stored separately).
 		p.BaseURL = agent.ConfigFrom(p.Format, p.Model, p.BaseURL, "", p.Proxy).BaseURL
 		if !agent.IsChatGPTBaseURL(p.BaseURL) {
 			writeErr(w, 400, fmt.Sprintf("ChatGPT subscription profiles must use %s", agent.DefaultChatGPTBaseURL))
@@ -2533,7 +2533,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Streaming = body.Streaming == nil || *body.Streaming
 	if p.Format == "chatgpt" {
-		// The ChatGPT Codex backend rejects stream:false.
+		// The SIWC Responses route requires stream:true.
 		p.Streaming = true
 	}
 	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
@@ -3277,7 +3277,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := strings.TrimSpace(req.Provider)
 	// Ollama serves its model list keyless on the local server, and ChatGPT
-	// uses the shared Codex login rather than an API key.
+	// uses Sign in with ChatGPT OAuth credentials rather than an API key.
 	if apiKey == "" && provider != "ollama" && provider != "chatgpt" {
 		msg := "no API Key provided"
 		if withheld {

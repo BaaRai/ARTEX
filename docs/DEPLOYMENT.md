@@ -375,29 +375,30 @@ runtime supports it.
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](local-models.md) for the four settings that decide whether a task can finish by proof.
 
 **ChatGPT subscription (no API key)**: select **ChatGPT (subscription)** in System → LLM or set
-`ARTEX_LLM_PROVIDER=chatgpt`. ARTEX uses the same ChatGPT OAuth login as the Codex CLI and ChatGPT
-desktop app: `$CODEX_HOME/auth.json`, falling back to `~/.codex/auth.json`. `ARTEX_CHATGPT_AUTH_FILE`
-overrides that path. The sign-in button in the LLM profile sheet runs the same device-code flow and
-writes the compatible `auth.json`, so a login done in either tool is available to the other. ARTEX
-refreshes the access token with the stored refresh token and writes rotated tokens back to that
-file. The profile targets `https://chatgpt.com/backend-api/codex` and always uses streaming (the
-backend rejects `stream:false`); no API key is stored or needed.
+`ARTEX_LLM_PROVIDER=chatgpt`. ARTEX implements OpenAI's open-source
+[Sign in with ChatGPT token-sharing flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in):
+per-account dynamic client registration (`dynamic_agent_client`), PKCE/state/nonce, ID-token
+verification against the issuer's JWKS, rotating refresh tokens, per-client credential records,
+account switching, and refresh-token revocation on sign-out. Eligible Responses API requests go to
+`https://api.openai.com/v1/responses` with `store:false`, `stream:true`, `max_output_tokens` and
+other unsupported fields omitted, and function tools supplied through `additional_tools` input
+items. Only accounts granted `chatgpt.tokens.use.direct` can run profiles; model discovery uses
+`GET https://api.openai.com/v1/models`. No API key is stored or needed.
 
-In Docker, the container cannot see the host's `~/.codex/auth.json` by default. Set
-`ARTEX_CHATGPT_AUTH_FILE=/app/data/chatgpt-auth.json` (inside the `data` volume) and either sign in
-from the LLM page, or copy the existing login into the volume once:
+Sign-in uses the required loopback callback `http://127.0.0.1:<port>/auth/callback` (a fixed path;
+`localhost` is not a valid redirect host). Open ARTEX through `http://127.0.0.1:<panel-port>` (or
+forward that port over SSH) before clicking **Continue with ChatGPT**. For a remote VM, complete
+OAuth on the local machine and import the protected credential record and VM host ID as described
+in OpenAI's [self-hosted VM guide](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms);
+`ARTEX_SIWC_HOST_ID` can pin the host identifier used by the VM.
 
-```bash
-docker compose up -d
-docker compose cp ~/.codex/auth.json artex:/app/data/chatgpt-auth.json
-docker compose exec artex chown root:root /app/data/chatgpt-auth.json
-docker compose exec artex chmod 600 /app/data/chatgpt-auth.json
-```
-
-ARTEX's agent-isolation self-test requires the executor user to be unable to read the auth file;
-do not bind-mount the host's `auth.json` directly on Docker Desktop (its fakeowner mounts ignore
-`0600`, so the self-test refuses that layout). The ChatGPT subscription is subject to OpenAI's own
-terms and usage limits; check the retention policy before sending task data.
+Credential records live under the protected key directory (`<keys>/siwc`, where Docker's `keys`
+volume is mounted at `/app/keys/siwc`) with owner-only `0700`/`0600` permissions, and the startup
+isolation self-test verifies that agent processes cannot read or modify them. `ARTEX_SIWC_DIR`
+overrides the default directory. No host `auth.json` mount is used, so Docker Desktop bind-mount
+ownership cannot expose the OAuth tokens to the executor. Use **Manage usage** in the profile sheet
+to review ChatGPT plan and app limits. The ChatGPT subscription is subject to OpenAI's own terms
+and usage limits; check the retention policy before sending task data.
 
 See [LLM data retention](llm-data-retention.md) for what ARTEX stores and how to remove it.
 

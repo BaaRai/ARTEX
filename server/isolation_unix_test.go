@@ -286,10 +286,10 @@ func TestIsolationSpecHasNoPassword(t *testing.T) {
 	t.Parallel()
 	spec := isolationSpec(ExecPrivilege{Enabled: true, UID: 10001, GID: 10002}, IsolationTargets{
 		DataDir: "/app/data", KeyDir: "/app/keys", ConfigPath: "/app/config.json",
-		ChatGPTAuthFile: "/app/data/chatgpt-auth.json",
-		DSN:             "postgres://artex:s3cr3t-pw@postgres:5432/artex?sslmode=disable",
+		ChatGPTCredentialDir: "/app/keys/siwc",
+		DSN:                  "postgres://artex:s3cr3t-pw@postgres:5432/artex?sslmode=disable",
 	})
-	for _, want := range []string{"/app/keys", "/app/keys/jwt.key", "/app/keys/secret.key", "/app/config.json", "/app/data/chatgpt-auth.json", "/app/data/traffic/_ca/mitmproxy-ca.pem",
+	for _, want := range []string{"/app/keys", "/app/keys/jwt.key", "/app/keys/secret.key", "/app/config.json", "/app/keys/siwc", "/app/data/traffic/_ca/mitmproxy-ca.pem",
 		"/app/data/traffic/_index", "/app/data/traffic/_index/index.sqlite"} {
 		found := false
 		for _, p := range spec.Unreadable {

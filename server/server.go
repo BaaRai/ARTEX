@@ -236,11 +236,9 @@ type Server struct {
 	llmHealth     *llmpool.Registry
 	llmHealthSync *healthSync
 
-	// ChatGPT subscription device-code sign-ins in progress (keyed by login id).
-	chatGPTLoginMu sync.Mutex
-	chatGPTLogins  map[string]*chatGPTLoginState
-	// chatGPTAuthBase is a test seam; empty uses https://auth.openai.com.
-	chatGPTAuthBase string
+	// siwcIssuer is a test seam for Sign in with ChatGPT discovery; empty uses
+	// https://auth.openai.com.
+	siwcIssuer string
 
 	// Explicit task chains use one task-scoped dynamic provider shared by goals,
 	// planner, workers, and the main agent. Bundles are stable; their runtime reads
@@ -803,7 +801,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
 	if cfg.Format == agent.FormatChatGPT {
-		// The ChatGPT Codex backend rejects stream:false.
+		// The SIWC Responses route requires stream:true.
 		cfg.Stream = true
 	}
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
@@ -819,6 +817,8 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 		return cfg, false
 	}
 	if cfg.Format == agent.FormatChatGPT && !agent.ChatGPTAuthAvailable() {
+		// Retain the configured values so the UI can explain why the profile is
+		// unavailable; the engine only installs it once a plan-enabled account exists.
 		return cfg, false
 	}
 	return cfg, true
@@ -1595,9 +1595,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/visibility/skill/{name}", perm.Authenticated, s.pgSkillVisibility)
 	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Authenticated, s.pgToggleSkillVisibility)
 	// LLM multi-profile
-	s.handle(mux, "GET /api/llm/chatgpt/status", perm.Authenticated, s.chatGPTAuthStatus)
+	s.handle(mux, "GET /api/llm/chatgpt/status", perm.Authenticated, s.chatGPTStatus)
 	s.handle(mux, "POST /api/llm/chatgpt/login/start", perm.Authenticated, s.chatGPTLoginStart)
 	s.handle(mux, "GET /api/llm/chatgpt/login/{id}", perm.Authenticated, s.chatGPTLoginPoll)
+	s.handle(mux, "POST /api/llm/chatgpt/logout", perm.Authenticated, s.chatGPTLogout)
+	s.handle(mux, "POST /api/llm/chatgpt/accounts/active", perm.Authenticated, s.chatGPTActivateAccount)
 	s.handle(mux, "GET /api/llm/profiles", perm.Authenticated, s.pgListProfiles)
 	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
 	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
@@ -1702,6 +1704,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/auth/callback" {
+			s.chatGPTOAuthCallback(w, r)
+			return
+		}
 		// Document-only headers; the shared ones come from securityHeaders.
 		consoleHeaders(w.Header())
 		webui.ServeHTTP(w, r)
@@ -2201,7 +2207,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cfg.Format == agent.FormatChatGPT && !agent.ChatGPTAuthAvailable() {
-		writeErr(w, 400, "ChatGPT is not signed in; sign in with ChatGPT or run `codex login`")
+		writeErr(w, 400, "ChatGPT is not signed in with ChatGPT plan usage; continue with ChatGPT in System -> LLM")
 		return
 	}
 	// Validate the settings that will actually be saved, including affinity
@@ -2329,7 +2335,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		cfg.Stream = *req.Streaming
 	}
 	if cfg.Format == agent.FormatChatGPT {
-		// The ChatGPT Codex backend rejects stream:false.
+		// The SIWC Responses route requires stream:true.
 		cfg.Stream = true
 	}
 	cfg.RequestTimeout = time.Duration(profileTimeoutSeconds(req.RequestTimeoutSeconds, stored)) * time.Second
@@ -2372,7 +2378,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !agent.ChatGPTAuthAvailable() {
-			writeJSON(w, 200, map[string]any{"ok": false, "error": "ChatGPT is not signed in; sign in with ChatGPT or run `codex login`"})
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "ChatGPT is not signed in with ChatGPT plan usage; continue with ChatGPT in System -> LLM"})
 			return
 		}
 	}

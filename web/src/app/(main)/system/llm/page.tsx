@@ -5,9 +5,9 @@ import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRightIcon,
-  CopyIcon,
   Loader2Icon,
   LogInIcon,
+  LogOutIcon,
   PlugZapIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -99,11 +99,11 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
   "openai-responses": t(
     "Only selectable for the openai format. The Responses API's field name is fixed as max_output_tokens.",
   ),
-  chatgpt: t("Only selectable for the openai format. The Responses API's field name is fixed as max_output_tokens."),
+  chatgpt: t("ChatGPT plan usage omits max_output_tokens; this profile does not send an output cap."),
   ollama: t("Only selectable for the openai format. Ollama's field name is fixed as max_tokens."),
 };
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
-const CHATGPT_BASE_URL = "https://chatgpt.com/backend-api/codex";
+const CHATGPT_BASE_URL = "https://api.openai.com/v1";
 const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: UNSET, label: t("Not sent (default)") },
@@ -126,12 +126,21 @@ function cooldownText(secs: number) {
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember, chatgpt?: ChatGPTAuthStatus | null): Health {
-  if (p.format === "chatgpt" && chatgpt && !chatgpt.logged_in) {
-    return {
-      label: t("Not signed in"),
-      cls: "border-muted-foreground/40 text-muted-foreground",
-      hint: chatgpt.error || t("Sign in with ChatGPT"),
-    };
+  if (p.format === "chatgpt") {
+    if (!chatgpt || !chatgpt.logged_in) {
+      return {
+        label: t("Not signed in"),
+        cls: "border-muted-foreground/40 text-muted-foreground",
+        hint: chatgpt?.error || t("Continue with ChatGPT to enable this profile"),
+      };
+    }
+    if (!chatgpt.plan_enabled) {
+      return {
+        label: t("Plan not enabled"),
+        cls: "border-amber-500/50 text-amber-600 dark:text-amber-400",
+        hint: t("Sign in again and grant ChatGPT plan usage"),
+      };
+    }
   }
   if (p.format !== "chatgpt" && !p.api_key_hint && p.format !== "ollama") {
     return {
@@ -387,7 +396,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
     compatPreset: openAICompatiblePresetSelected(profile?.format, profile?.base_url),
     model: profile?.model ?? "",
-    baseUrl: profile?.format === "chatgpt" ? (profile.base_url ?? CHATGPT_BASE_URL) : (profile?.base_url ?? ""),
+    baseUrl: profile?.format === "chatgpt" ? CHATGPT_BASE_URL : (profile?.base_url ?? ""),
     proxy: profile?.proxy ?? "",
     apiKey: "",
     rps: String(profile?.rate_per_second ?? 0),
@@ -456,7 +465,6 @@ function ProfileSheet({
   );
   const { form, keyHint } = state;
   const [chatGPTLogin, setChatGPTLogin] = React.useState<ChatGPTLoginStart | null>(null);
-  const [copiedCode, setCopiedCode] = React.useState(false);
   const onAuthChangedRef = React.useRef(onAuthChanged);
   React.useLayoutEffect(() => {
     onAuthChangedRef.current = onAuthChanged;
@@ -526,19 +534,33 @@ function ProfileSheet({
   }, [open, profile]);
 
   React.useEffect(() => {
-    if (!open) {
-      setChatGPTLogin(null);
-      setCopiedCode(false);
-    }
+    if (!open) setChatGPTLogin(null);
   }, [open]);
 
   const chatGPTLoginStart = useMutation({
-    mutationFn: api.startChatGPTLogin,
+    mutationFn: (clientId?: string) => api.startChatGPTLogin(clientId),
     onSuccess: (r) => {
       setChatGPTLogin(r);
-      setCopiedCode(false);
+      window.open(r.authorization_url, "_blank", "noopener,noreferrer");
     },
     onError: (e) => toast.error(t("ChatGPT sign-in failed: {error}", { error: (e as Error).message })),
+  });
+  const chatGPTLogout = useMutation({
+    mutationFn: (clientId: string) => api.logoutChatGPT(clientId),
+    onSuccess: (r) => {
+      if (r.warning) toast.warning(r.warning);
+      else toast.success(t("Signed out of ChatGPT"));
+      onAuthChangedRef.current();
+    },
+    onError: (e) => toast.error(t("ChatGPT sign-out failed: {error}", { error: (e as Error).message })),
+  });
+  const chatGPTActivate = useMutation({
+    mutationFn: (clientId: string) => api.activateChatGPTAccount(clientId),
+    onSuccess: () => {
+      toast.success(t("ChatGPT account selected"));
+      onAuthChangedRef.current();
+    },
+    onError: (e) => toast.error(t("ChatGPT account switch failed: {error}", { error: (e as Error).message })),
   });
 
   React.useEffect(() => {
@@ -558,6 +580,7 @@ function ProfileSheet({
           onAuthChangedRef.current();
         } else {
           toast.error(t("ChatGPT sign-in failed: {error}", { error: r.error ?? t("unknown") }));
+          onAuthChangedRef.current();
         }
       } catch (e) {
         if (!cancelled) {
@@ -568,26 +591,14 @@ function ProfileSheet({
         inFlight = false;
       }
     }
-    const delay = Math.max(2, chatGPTLogin.interval_seconds || 5) * 1000;
-    const first = window.setTimeout(() => void poll(), 1000);
-    const timer = window.setInterval(() => void poll(), delay);
+    const first = window.setTimeout(() => void poll(), 1500);
+    const timer = window.setInterval(() => void poll(), 2500);
     return () => {
       cancelled = true;
       window.clearTimeout(first);
       window.clearInterval(timer);
     };
   }, [open, chatGPTLogin]);
-
-  async function copyChatGPTCode() {
-    if (!chatGPTLogin) return;
-    try {
-      await navigator.clipboard.writeText(chatGPTLogin.user_code);
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1500);
-    } catch {
-      // Clipboard may be unavailable on an insecure origin; the code stays visible.
-    }
-  }
 
   const profileId = profile ? Number(profile.id) : undefined;
   // An old endpoint's model list must never supply limits to a new route or a reopened sheet.
@@ -831,7 +842,6 @@ function ProfileSheet({
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
   } else if (format === "chatgpt") {
-    keyLabel = t("Sign in with ChatGPT");
     basePlaceholder = CHATGPT_BASE_URL;
     baseLabel = t("ChatGPT endpoint");
   } else if (format === "bedrock-gateway") {
@@ -1471,45 +1481,101 @@ function ProfileSheet({
           </div>
 
           {format === "chatgpt" ? (
-            <div className="grid gap-2 rounded-lg border p-3">
+            <div className="grid gap-3 rounded-lg border p-3">
               <div className="flex items-center justify-between gap-2">
                 <Label>{t("ChatGPT (subscription)")}</Label>
-                {chatgptStatus?.logged_in && (
+                {chatgptStatus?.logged_in && chatgptStatus.plan_enabled && (
                   <Badge variant="outline" className="border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
-                    {t("Signed in")}
+                    {t("Using ChatGPT plan")}
                   </Badge>
                 )}
               </div>
-              {chatgptStatus?.logged_in ? (
-                <p className="text-sm">
-                  {chatgptStatus.email
-                    ? t("Signed in as {email}", { email: chatgptStatus.email })
-                    : t("Signed in with ChatGPT")}
-                  {chatgptStatus.plan_type ? ` · ${chatgptStatus.plan_type}` : ""}
+              <p className="text-muted-foreground text-xs">
+                <span>{t("Eligible AI requests use your ChatGPT plan or credits.")}</span>{" "}
+                <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" className="underline">
+                  {t("Manage usage")}
+                </a>
+              </p>
+              {chatgptStatus?.logged_in && !chatgptStatus.plan_enabled && (
+                <p className="text-amber-600 text-xs dark:text-amber-400">
+                  {t("ChatGPT plan use is not enabled for this account. Sign in again and grant ChatGPT plan usage.")}
                 </p>
-              ) : (
-                <p className="text-muted-foreground text-xs">
-                  {t("Uses the same ChatGPT login as Codex CLI. No API key needed.")}
-                </p>
+              )}
+              {(chatgptStatus?.accounts.length ?? 0) > 0 && (
+                <div className="grid gap-2">
+                  {chatgptStatus?.accounts.map((a) => (
+                    <div key={a.client_id} className="grid gap-2 rounded-md border p-2 text-sm">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate">{a.email || a.label}</div>
+                          <div className="truncate font-mono text-muted-foreground text-xs">{a.client_id}</div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {a.active && a.signed_in && a.plan_enabled && (
+                            <Badge
+                              variant="outline"
+                              className="border-emerald-500/50 text-emerald-600 dark:text-emerald-400"
+                            >
+                              {t("Active")}
+                            </Badge>
+                          )}
+                          {a.signed_in && !a.plan_enabled && (
+                            <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400">
+                              {t("Plan not enabled")}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {!a.active && a.signed_in && a.plan_enabled && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={chatGPTActivate.isPending}
+                            onClick={() => chatGPTActivate.mutate(a.client_id)}
+                          >
+                            {t("Use")}
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={chatGPTLoginStart.isPending || !!chatGPTLogin}
+                          onClick={() => chatGPTLoginStart.mutate(a.client_id)}
+                        >
+                          <RefreshCwIcon className="size-3.5" />
+                          {a.signed_in ? t("Sign in again") : t("Sign in")}
+                        </Button>
+                        {a.signed_in && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={chatGPTLogout.isPending}
+                            onClick={() => chatGPTLogout.mutate(a.client_id)}
+                          >
+                            <LogOutIcon className="size-3.5" />
+                            {t("Sign out")}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
               {chatGPTLogin ? (
                 <div className="grid gap-2 text-sm">
-                  <p>{t("Open the sign-in page and enter this code:")}</p>
+                  <p>{t("Complete sign-in in the ChatGPT page that opened.")}</p>
                   <a
-                    href={chatGPTLogin.verification_url}
+                    href={chatGPTLogin.authorization_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="break-all font-mono text-xs underline"
+                    className="break-all text-xs underline"
                   >
-                    {chatGPTLogin.verification_url}
+                    {t("Open ChatGPT sign-in page")}
                   </a>
-                  <div className="flex items-center gap-2">
-                    <code className="rounded bg-muted px-2 py-1 font-mono text-base">{chatGPTLogin.user_code}</code>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void copyChatGPTCode()}>
-                      <CopyIcon className="size-4" />
-                      {copiedCode ? t("Copied") : t("Copy")}
-                    </Button>
-                  </div>
                   <p className="text-muted-foreground text-xs">{t("Waiting for ChatGPT sign-in…")}</p>
                 </div>
               ) : (
@@ -1517,21 +1583,18 @@ function ProfileSheet({
                   <Button
                     type="button"
                     variant="outline"
+                    data-oai-siwc-button=""
+                    data-oai-siwc-button-client="dynamic_agent_client"
                     disabled={chatGPTLoginStart.isPending}
-                    onClick={() => chatGPTLoginStart.mutate()}
+                    onClick={() => chatGPTLoginStart.mutate(undefined)}
                   >
                     {chatGPTLoginStart.isPending ? (
                       <Loader2Icon className="animate-spin" />
                     ) : (
                       <LogInIcon className="size-4" />
                     )}
-                    {chatgptStatus?.logged_in ? t("Sign in again with ChatGPT") : t("Sign in with ChatGPT")}
+                    {t("Continue with ChatGPT")}
                   </Button>
-                  {chatgptStatus?.auth_file && (
-                    <span className="break-all text-muted-foreground text-xs">
-                      {t("Login file: {path}", { path: chatgptStatus.auth_file })}
-                    </span>
-                  )}
                 </div>
               )}
               {chatgptStatus?.error && <p className="text-destructive text-xs">{chatgptStatus.error}</p>}

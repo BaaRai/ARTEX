@@ -453,7 +453,7 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS pool_exclude BOOLEAN NOT NULL 
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL DEFAULT true;
 -- Relax the format constraint to allow openai-responses (OpenAI Responses API),
 -- ollama (local Ollama server, keyless OpenAI-compatible endpoint), and chatgpt
--- (ChatGPT subscription via the shared Codex login); backfills old databases.
+-- (ChatGPT subscription via Sign in with ChatGPT OAuth); backfills old databases.
 -- Runs at every startup, idempotent: drop the old CHECK first, then create the current format CHECK.
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check

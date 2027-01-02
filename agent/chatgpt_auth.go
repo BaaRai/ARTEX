@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,142 +13,969 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-// ChatGPT subscription support.
+// SIGNChatGPT subscription support follows OpenAI's Sign in with ChatGPT
+// open-source token-sharing flow:
 //
-// ARTEX uses the same ChatGPT OAuth login as the Codex CLI/ChatGPT desktop app:
-// ~/.codex/auth.json (or $CODEX_HOME/auth.json / $ARTEX_CHATGPT_AUTH_FILE).
-// The access token authenticates against the ChatGPT Codex Responses endpoint
-// (https://chatgpt.com/backend-api/codex) with the chatgpt-account-id header.
-// No OpenAI API key is involved. Tokens are refreshed with the stored refresh
-// token and the rotated credentials are written back to the shared auth file.
-// errChatGPTNotSignedIn categorizes missing or unusable shared logins without
-// exposing raw filesystem errors to the UI.
-var errChatGPTNotSignedIn = errors.New("ChatGPT is not signed in")
+//	https://developers.openai.com/siwc/token-sharing-open-source/sign-in
+//
+// The application registers a per-account client through dynamic registration,
+// validates the ID token against OpenAI's JWKS, stores one protected credential
+// record per issued client ID, refreshes access tokens with the rotating refresh
+// token, and sends eligible Responses API requests to https://api.openai.com/v1
+// with store:false and stream:true.
+//
+// No Codex auth.json or ChatGPT backend-api endpoint is used.
 
 const (
-	// DefaultChatGPTBaseURL is the ChatGPT Codex Responses API base. The
-	// provider appends /responses.
-	DefaultChatGPTBaseURL = "https://chatgpt.com/backend-api/codex"
-	// DefaultChatGPTFedRAMPBaseURL is the FedRAMP edge used for accounts whose
-	// tokens carry chatgpt_account_is_fedramp.
-	DefaultChatGPTFedRAMPBaseURL = "https://gov.chatgpt.com/backend-api/codex"
+	DefaultChatGPTBaseURL = "https://api.openai.com/v1"
+	// DefaultChatGPTIssuer is the production OpenAI issuer for Sign in with ChatGPT.
+	DefaultChatGPTIssuer = "https://auth.openai.com"
 
-	// ChatGPTAuthFileEnv overrides the shared Codex auth.json path.
-	ChatGPTAuthFileEnv = "ARTEX_CHATGPT_AUTH_FILE"
+	siwcResource      = "https://api.openai.com/v1"
+	siwcAgentName     = "ARTEX"
+	siwcDynamicClient = "dynamic_agent_client"
+	siwcPlanScope     = "chatgpt.tokens.use.direct"
+	siwcScopes        = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+	siwcCallbackPath  = "/auth/callback"
 
-	chatGPTIssuer          = "https://auth.openai.com"
-	chatGPTOAuthClientID   = "app_EMoamEEZ73f0CkXaXp7hrann"
-	chatGPTRefreshURL      = "https://auth.openai.com/oauth/token"
-	chatGPTOriginator      = "codex_cli_rs"
-	chatGPTUserAgent       = "codex_cli_rs/0.180.0"
-	chatGPTClientVersion   = "0.180.0"
-	chatGPTRefreshWindow   = 5 * time.Minute
-	chatGPTRefreshInterval = 8 * 24 * time.Hour
-	chatGPTRefreshTimeout  = 45 * time.Second
-	chatGPTDeviceExpiry    = 15 * time.Minute
-	chatGPTMaxAuthBody     = 64 << 10
+	siwcCredentialDirEnv = "ARTEX_SIWC_DIR"
+	siwcHostIDEnv        = "ARTEX_SIWC_HOST_ID"
+
+	siwcRefreshWindow  = 5 * time.Minute
+	siwcRefreshTimeout = 45 * time.Second
+	siwcHTTPTimeout    = 30 * time.Second
+	siwcLoginTTL       = 10 * time.Minute
+	siwcMaxBody        = 1 << 20
 )
 
-// ChatGPTAuthStatus describes the shared Codex/ChatGPT login without exposing
-// token material. It is returned by GET /api/llm/chatgpt/status.
-type ChatGPTAuthStatus struct {
-	LoggedIn    bool       `json:"logged_in"`
-	Email       string     `json:"email,omitempty"`
-	PlanType    string     `json:"plan_type,omitempty"`
-	AuthFile    string     `json:"auth_file,omitempty"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	LastRefresh *time.Time `json:"last_refresh,omitempty"`
-	Error       string     `json:"error,omitempty"`
+var (
+	errChatGPTNotSignedIn = errors.New("ChatGPT is not signed in")
+
+	siwcClientIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
+
+	siwcDirMu       sync.RWMutex
+	siwcDirOverride string
+	siwcHostMu      sync.Mutex
+)
+
+// SetChatGPTCredentialDir configures the default directory for SIWC host and
+// account credential records. ARTEX_SIWC_DIR takes precedence over this value.
+func SetChatGPTCredentialDir(dir string) {
+	siwcDirMu.Lock()
+	siwcDirOverride = strings.TrimSpace(dir)
+	siwcDirMu.Unlock()
 }
 
-// ChatGPTAuthPath returns the auth.json path shared with the Codex CLI.
-// Precedence: ARTEX_CHATGPT_AUTH_FILE, CODEX_HOME/auth.json, ~/.codex/auth.json.
-func ChatGPTAuthPath() string {
-	if p := strings.TrimSpace(os.Getenv(ChatGPTAuthFileEnv)); p != "" {
-		return p
+// ChatGPTCredentialDir returns the protected directory holding the SIWC host ID,
+// active-account pointer, and one credential record per issued client ID.
+func ChatGPTCredentialDir() string {
+	if env := strings.TrimSpace(os.Getenv(siwcCredentialDirEnv)); env != "" {
+		return absoluteCleanPath(env)
 	}
-	if dir := strings.TrimSpace(os.Getenv("CODEX_HOME")); dir != "" {
-		return filepath.Join(dir, "auth.json")
+	siwcDirMu.RLock()
+	dir := siwcDirOverride
+	siwcDirMu.RUnlock()
+	if dir != "" {
+		return absoluteCleanPath(dir)
 	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".codex", "auth.json")
+	if cfg, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfg) != "" {
+		return absoluteCleanPath(filepath.Join(cfg, "artex", "siwc"))
 	}
-	return filepath.Join(".codex", "auth.json")
+	return absoluteCleanPath(filepath.Join(".", "siwc"))
 }
 
-// ChatGPTAuthStatusNow reports the current shared ChatGPT login state.
-func ChatGPTAuthStatusNow() ChatGPTAuthStatus {
-	return ChatGPTAuthStatusAt(ChatGPTAuthPath())
+func absoluteCleanPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
 }
 
-// ChatGPTAuthStatusAt reports the ChatGPT login state in one auth.json.
-func ChatGPTAuthStatusAt(path string) ChatGPTAuthStatus {
-	if strings.TrimSpace(path) == "" {
-		path = ChatGPTAuthPath()
+// PrepareChatGPTCredentialDir creates and tightens the credential directory.
+// It refuses symlinks so a server process never chmods a redirected path.
+func PrepareChatGPTCredentialDir() (string, error) {
+	dir := ChatGPTCredentialDir()
+	if dir == "" {
+		return "", errors.New("ChatGPT credential directory is empty")
 	}
-	st := ChatGPTAuthStatus{AuthFile: path}
-	snap, err := readChatGPTAuthFile(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create ChatGPT credential directory: %w", err)
+	}
+	info, err := os.Lstat(dir)
 	if err != nil {
-		if !errors.Is(err, errChatGPTNotSignedIn) {
-			st.Error = err.Error()
+		return "", fmt.Errorf("stat ChatGPT credential directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", errors.New("ChatGPT credential path must be a real directory, not a symlink")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("restrict ChatGPT credential directory: %w", err)
+	}
+	return dir, nil
+}
+
+// SIWC host IDs accepted by the documentation.
+func validSIWCHostID(id string) bool {
+	switch {
+	case strings.HasPrefix(id, "urn:uuid:"):
+		u := strings.TrimPrefix(id, "urn:uuid:")
+		return len(u) == 36 && isUUID(u)
+	case strings.HasPrefix(id, "urn:ietf:params:oauth:jwk-thumbprint:"):
+		return len(strings.TrimPrefix(id, "urn:ietf:params:oauth:jwk-thumbprint:")) > 0 && !strings.ContainsAny(id, " \t\r\n")
+	case strings.HasPrefix(id, "did:key:"):
+		return len(strings.TrimPrefix(id, "did:key:")) > 0 && !strings.ContainsAny(id, " \t\r\n")
+	default:
+		return false
+	}
+}
+
+func isUUID(s string) bool {
+	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+		return false
+	}
+	for i, c := range s {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			continue
 		}
-		return st
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
 	}
-	if !snap.usable(time.Now()) {
-		st.Error = "ChatGPT access token expired and no refresh token is available; sign in again"
-		return st
+	return true
+}
+
+func randomUUIDv4() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
 	}
-	st.LoggedIn = true
-	st.Email = snap.email
-	st.PlanType = snap.planType
-	if !snap.expiresAt.IsZero() {
-		t := snap.expiresAt
-		st.ExpiresAt = &t
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+type siwcHostFile struct {
+	ExtAgentHostID string `json:"ext_agent_host_id"`
+}
+
+func hostIDPath(dir string) string { return filepath.Join(dir, "host.json") }
+
+// readSIWCHostID reads, validates, or (when create is true) creates the stable
+// host ID. ARTEX_SIWC_HOST_ID overrides and persists the identifier, which
+// supports the documented self-hosted VM credential import flow.
+func readSIWCHostID(create bool) (string, error) {
+	dir := ChatGPTCredentialDir()
+	if create {
+		var err error
+		if dir, err = PrepareChatGPTCredentialDir(); err != nil {
+			return "", err
+		}
 	}
-	if !snap.lastRefresh.IsZero() {
-		t := snap.lastRefresh
-		st.LastRefresh = &t
+	if env := strings.TrimSpace(os.Getenv(siwcHostIDEnv)); env != "" {
+		if !validSIWCHostID(env) {
+			return "", fmt.Errorf("invalid %s value: use urn:uuid:, urn:ietf:params:oauth:jwk-thumbprint:, or did:key:", siwcHostIDEnv)
+		}
+		if create {
+			siwcHostMu.Lock()
+			defer siwcHostMu.Unlock()
+			if err := writeHostFile(dir, env); err != nil {
+				return "", err
+			}
+		}
+		return env, nil
+	}
+	path := hostIDPath(dir)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var doc siwcHostFile
+		if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+			return "", errors.New("ChatGPT host.json is not valid JSON")
+		}
+		id := strings.TrimSpace(doc.ExtAgentHostID)
+		if !validSIWCHostID(id) {
+			return "", errors.New("ChatGPT host.json contains an invalid ext_agent_host_id")
+		}
+		return id, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", fmt.Errorf("read ChatGPT host.json: %w", err)
+	}
+	if !create {
+		return "", nil
+	}
+	siwcHostMu.Lock()
+	defer siwcHostMu.Unlock()
+	// Recheck under the lock in case another sign-in started concurrently.
+	if raw, err := os.ReadFile(path); err == nil {
+		var doc siwcHostFile
+		if json.Unmarshal(raw, &doc) == nil && validSIWCHostID(strings.TrimSpace(doc.ExtAgentHostID)) {
+			return strings.TrimSpace(doc.ExtAgentHostID), nil
+		}
+	}
+	uuid, err := randomUUIDv4()
+	if err != nil {
+		return "", fmt.Errorf("generate ChatGPT host ID: %w", err)
+	}
+	id := "urn:uuid:" + uuid
+	if err := writeHostFile(dir, id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func writeHostFile(dir, id string) error {
+	data, err := json.MarshalIndent(siwcHostFile{ExtAgentHostID: id}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomicFile(hostIDPath(dir), append(data, '\n'), 0o600)
+}
+
+func validSIWCClientID(id string) bool {
+	return id != "" && id != siwcDynamicClient && siwcClientIDPattern.MatchString(id)
+}
+
+// siwcAccount is one protected credential record per issued client ID.
+type siwcAccount struct {
+	Email          string    `json:"email,omitempty"`
+	Issuer         string    `json:"issuer"`
+	Subject        string    `json:"subject"`
+	ClientID       string    `json:"client_id"`
+	ExtAgentHostID string    `json:"ext_agent_host_id"`
+	IDToken        string    `json:"id_token,omitempty"`
+	AccessToken    string    `json:"access_token,omitempty"`
+	RefreshToken   string    `json:"refresh_token,omitempty"`
+	TokenType      string    `json:"token_type,omitempty"`
+	ExpiresIn      int       `json:"expires_in,omitempty"`
+	Scopes         []string  `json:"scopes,omitempty"`
+	SavedAt        time.Time `json:"saved_at,omitempty"`
+}
+
+func (a *siwcAccount) hasTokens() bool {
+	return a != nil && (strings.TrimSpace(a.AccessToken) != "" || strings.TrimSpace(a.RefreshToken) != "")
+}
+
+func (a *siwcAccount) planEnabled() bool {
+	return a != nil && slices.Contains(a.Scopes, siwcPlanScope)
+}
+
+func (a *siwcAccount) expiresAt() time.Time {
+	if a == nil || a.SavedAt.IsZero() || a.ExpiresIn <= 0 {
+		return time.Time{}
+	}
+	return a.SavedAt.Add(time.Duration(a.ExpiresIn) * time.Second)
+}
+
+func (a *siwcAccount) usable(now time.Time) bool {
+	if !a.hasTokens() || !a.planEnabled() {
+		return false
+	}
+	if strings.TrimSpace(a.AccessToken) == "" {
+		return strings.TrimSpace(a.RefreshToken) != ""
+	}
+	exp := a.expiresAt()
+	return exp.IsZero() || now.Before(exp) || strings.TrimSpace(a.RefreshToken) != ""
+}
+
+func (a *siwcAccount) label() string {
+	if a == nil {
+		return ""
+	}
+	email := strings.TrimSpace(a.Email)
+	id := strings.TrimSpace(a.ClientID)
+	short := id
+	if len(short) > 8 {
+		short = short[len(short)-8:]
+	}
+	if email != "" {
+		if short != "" {
+			return email + " · " + short
+		}
+		return email
+	}
+	return id
+}
+
+// ChatGPTAccountStatus is the public (token-free) view of one registration.
+type ChatGPTAccountStatus struct {
+	ClientID    string     `json:"client_id"`
+	Email       string     `json:"email,omitempty"`
+	Label       string     `json:"label"`
+	Active      bool       `json:"active"`
+	SignedIn    bool       `json:"signed_in"`
+	PlanEnabled bool       `json:"plan_enabled"`
+	Scopes      []string   `json:"scopes,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+}
+
+// ChatGPTAuthStatus is the public SIWC account/session view used by the UI.
+type ChatGPTAuthStatus struct {
+	LoggedIn       bool                   `json:"logged_in"`
+	PlanEnabled    bool                   `json:"plan_enabled"`
+	Email          string                 `json:"email,omitempty"`
+	ActiveClientID string                 `json:"active_client_id,omitempty"`
+	HostID         string                 `json:"host_id,omitempty"`
+	CredentialDir  string                 `json:"credential_dir,omitempty"`
+	Accounts       []ChatGPTAccountStatus `json:"accounts"`
+	Error          string                 `json:"error,omitempty"`
+}
+
+type chatGPTAuthStore struct {
+	dir    string
+	issuer string
+
+	mu          sync.Mutex
+	discoveries map[string]siwcDiscoveryCache
+	jwks        map[string]siwcJWKSCache
+}
+
+var chatGPTAuthStores sync.Map // map[string]*chatGPTAuthStore
+
+func chatGPTStoreFor(dir, issuer string) *chatGPTAuthStore {
+	if dir == "" {
+		dir = ChatGPTCredentialDir()
+	}
+	dir = absoluteCleanPath(dir)
+	v, _ := chatGPTAuthStores.LoadOrStore(dir, &chatGPTAuthStore{
+		dir:         dir,
+		issuer:      strings.TrimRight(strings.TrimSpace(issuer), "/"),
+		discoveries: map[string]siwcDiscoveryCache{},
+		jwks:        map[string]siwcJWKSCache{},
+	})
+	st := v.(*chatGPTAuthStore)
+	if issuer = strings.TrimRight(strings.TrimSpace(issuer), "/"); issuer != "" {
+		st.mu.Lock()
+		if st.issuer == "" {
+			st.issuer = issuer
+		}
+		st.mu.Unlock()
 	}
 	return st
 }
 
-// ChatGPTAuthAvailable reports whether a usable shared ChatGPT login exists.
-// An expired access token with a refresh token is usable: the provider refreshes
-// it before the request.
-func ChatGPTAuthAvailable() bool {
-	snap, err := readChatGPTAuthFile(ChatGPTAuthPath())
-	return err == nil && snap.usable(time.Now())
+func accountsDir(dir string) string { return filepath.Join(dir, "accounts") }
+func accountPath(dir, clientID string) string {
+	return filepath.Join(accountsDir(dir), clientID+".json")
+}
+func activePath(dir string) string { return filepath.Join(dir, "active.json") }
+
+type siwcActiveFile struct {
+	ClientID string `json:"client_id"`
 }
 
-// IsChatGPTBaseURL reports whether raw is one of the first-party ChatGPT Codex
-// endpoints. ChatGPT subscription tokens are only sent to these hosts.
+func readAccountFile(path string) (*siwcAccount, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var a siwcAccount
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, fmt.Errorf("parse ChatGPT credential record %s: %w", filepath.Base(path), err)
+	}
+	if !validSIWCClientID(a.ClientID) {
+		return nil, errors.New("ChatGPT credential record has an invalid client_id")
+	}
+	if a.Issuer == "" {
+		return nil, errors.New("ChatGPT credential record is missing issuer")
+	}
+	if a.Subject == "" && (a.AccessToken != "" || a.RefreshToken != "") {
+		return nil, errors.New("ChatGPT credential record is missing verified subject")
+	}
+	return &a, nil
+}
+
+func (s *chatGPTAuthStore) loadAccountsLocked() ([]*siwcAccount, error) {
+	dir := accountsDir(s.dir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read ChatGPT accounts directory: %w", err)
+	}
+	var accounts []*siwcAccount
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		a, err := readAccountFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		accounts = append(accounts, a)
+	}
+	sort.Slice(accounts, func(i, j int) bool {
+		ai, aj := accounts[i], accounts[j]
+		if ai.Email != aj.Email {
+			return ai.Email < aj.Email
+		}
+		return ai.ClientID < aj.ClientID
+	})
+	return accounts, errors.Join(errs...)
+}
+
+func (s *chatGPTAuthStore) readActiveIDLocked() (string, error) {
+	raw, err := os.ReadFile(activePath(s.dir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read ChatGPT active account: %w", err)
+	}
+	var doc siwcActiveFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return "", errors.New("ChatGPT active.json is not valid JSON")
+	}
+	id := strings.TrimSpace(doc.ClientID)
+	if id != "" && !validSIWCClientID(id) {
+		return "", errors.New("ChatGPT active.json contains an invalid client_id")
+	}
+	return id, nil
+}
+
+func (s *chatGPTAuthStore) resolveActiveLocked() (*siwcAccount, error) {
+	activeID, err := s.readActiveIDLocked()
+	if err != nil {
+		return nil, err
+	}
+	if activeID != "" {
+		a, err := readAccountFile(accountPath(s.dir, activeID))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, fmt.Errorf("%w: active ChatGPT registration is missing", errChatGPTNotSignedIn)
+			}
+			return nil, err
+		}
+		return a, nil
+	}
+	accounts, listErr := s.loadAccountsLocked()
+	if len(accounts) == 1 {
+		return accounts[0], listErr
+	}
+	if listErr != nil {
+		return nil, listErr
+	}
+	return nil, fmt.Errorf("%w: no active ChatGPT account; continue with ChatGPT in System -> LLM", errChatGPTNotSignedIn)
+}
+
+func (s *chatGPTAuthStore) loadAccountLocked(clientID string) (*siwcAccount, error) {
+	if !validSIWCClientID(clientID) {
+		return nil, errors.New("invalid ChatGPT client_id")
+	}
+	a, err := readAccountFile(accountPath(s.dir, clientID))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: saved ChatGPT registration not found", errChatGPTNotSignedIn)
+		}
+		return nil, err
+	}
+	return a, nil
+}
+
+func (s *chatGPTAuthStore) saveAccountLocked(a *siwcAccount) error {
+	if !validSIWCClientID(a.ClientID) {
+		return errors.New("invalid ChatGPT client_id")
+	}
+	dir := accountsDir(s.dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create ChatGPT accounts directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("restrict ChatGPT accounts directory: %w", err)
+	}
+	data, err := json.MarshalIndent(a, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomicFile(accountPath(s.dir, a.ClientID), append(data, '\n'), 0o600)
+}
+
+func (s *chatGPTAuthStore) writeActiveLocked(clientID string) error {
+	if clientID != "" && !validSIWCClientID(clientID) {
+		return errors.New("invalid ChatGPT client_id")
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("create ChatGPT credential directory: %w", err)
+	}
+	data, err := json.MarshalIndent(siwcActiveFile{ClientID: clientID}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomicFile(activePath(s.dir), append(data, '\n'), 0o600)
+}
+
+// writeAtomicFile replaces path atomically with owner-only permissions. If the
+// rename is refused (for example on an unusual bind mount), it falls back to an
+// in-place write of the same data.
+func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		if werr := os.WriteFile(path, data, perm); werr == nil {
+			_ = os.Chmod(path, perm)
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *chatGPTAuthStore) issuerFor(a *siwcAccount) string {
+	if a != nil && strings.TrimSpace(a.Issuer) != "" {
+		return strings.TrimRight(strings.TrimSpace(a.Issuer), "/")
+	}
+	if strings.TrimSpace(s.issuer) != "" {
+		return strings.TrimRight(strings.TrimSpace(s.issuer), "/")
+	}
+	return DefaultChatGPTIssuer
+}
+
+func (s *chatGPTAuthStore) credentials(ctx context.Context, client *http.Client) (string, *siwcAccount, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, err := s.resolveActiveLocked()
+	if err != nil {
+		return "", nil, err
+	}
+	if !a.hasTokens() {
+		return "", nil, fmt.Errorf("%w: active account has no saved tokens", errChatGPTNotSignedIn)
+	}
+	if !a.planEnabled() {
+		return "", nil, errors.New("ChatGPT plan use is not enabled for the active account; continue with ChatGPT and grant ChatGPT plan usage")
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(a.AccessToken) == "" || s.needsRefreshLocked(a, now) {
+		if strings.TrimSpace(a.RefreshToken) == "" {
+			if strings.TrimSpace(a.AccessToken) == "" || !a.expiresAt().IsZero() && !now.Before(a.expiresAt()) {
+				return "", nil, fmt.Errorf("%w: access token expired and no refresh token is available", errChatGPTNotSignedIn)
+			}
+		} else if err := s.refreshLocked(ctx, client, a, now); err != nil {
+			if strings.TrimSpace(a.AccessToken) == "" || (!a.expiresAt().IsZero() && !now.Before(a.expiresAt())) {
+				return "", nil, err
+			}
+			// Keep using a still-valid access token after a transient refresh failure.
+			if !errors.Is(err, errChatGPTRefreshTokenUnusable) {
+				slog.Warn("[llm] ChatGPT token refresh failed; using the still-valid access token", "client_id", a.ClientID, "err", err)
+			}
+		}
+	}
+	if !a.planEnabled() {
+		return "", nil, errors.New("ChatGPT plan use is not enabled for the active account")
+	}
+	if strings.TrimSpace(a.AccessToken) == "" {
+		return "", nil, fmt.Errorf("%w: active account has no access token", errChatGPTNotSignedIn)
+	}
+	return a.AccessToken, a, nil
+}
+
+func (s *chatGPTAuthStore) forceRefresh(ctx context.Context, client *http.Client, usedToken string) (string, *siwcAccount, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, err := s.resolveActiveLocked()
+	if err != nil {
+		return "", nil, err
+	}
+	if strings.TrimSpace(a.AccessToken) != "" && a.AccessToken != usedToken {
+		return a.AccessToken, a, nil
+	}
+	if strings.TrimSpace(a.RefreshToken) == "" {
+		return "", nil, fmt.Errorf("%w: refresh token is missing; continue with ChatGPT", errChatGPTNotSignedIn)
+	}
+	if err := s.refreshLocked(ctx, client, a, time.Now().UTC()); err != nil {
+		return "", nil, err
+	}
+	if strings.TrimSpace(a.AccessToken) == "" {
+		return "", nil, fmt.Errorf("%w: refreshed account has no access token", errChatGPTNotSignedIn)
+	}
+	return a.AccessToken, a, nil
+}
+
+func (s *chatGPTAuthStore) needsRefreshLocked(a *siwcAccount, now time.Time) bool {
+	exp := a.expiresAt()
+	if !exp.IsZero() && !now.Add(siwcRefreshWindow).Before(exp) {
+		return true
+	}
+	return false
+}
+
+// ChatGPTAuthAvailable reports whether the active SIWC account has usable
+// credentials with the ChatGPT plan usage scope granted.
+func ChatGPTAuthAvailable() bool {
+	dir := ChatGPTCredentialDir()
+	st := chatGPTStoreFor(dir, "")
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	a, err := st.resolveActiveLocked()
+	return err == nil && a.usable(time.Now().UTC())
+}
+
+// ChatGPTAuthStatusNow returns the token-free status of all saved registrations
+// and the active account.
+func ChatGPTAuthStatusNow() ChatGPTAuthStatus {
+	dir := ChatGPTCredentialDir()
+	st := chatGPTStoreFor(dir, "")
+	status := ChatGPTAuthStatus{CredentialDir: dir, Accounts: []ChatGPTAccountStatus{}}
+	if hostID, err := readSIWCHostID(false); err == nil {
+		status.HostID = hostID
+	} else {
+		status.Error = err.Error()
+	}
+	st.mu.Lock()
+	accounts, listErr := st.loadAccountsLocked()
+	if listErr != nil && status.Error == "" {
+		status.Error = listErr.Error()
+	}
+	activeID, activeErr := st.readActiveIDLocked()
+	if activeErr != nil && status.Error == "" {
+		status.Error = activeErr.Error()
+	}
+	if activeID == "" && len(accounts) == 1 {
+		activeID = accounts[0].ClientID
+	}
+	now := time.Now().UTC()
+	var active *siwcAccount
+	for _, a := range accounts {
+		isActive := a.ClientID == activeID
+		if isActive {
+			active = a
+		}
+		as := ChatGPTAccountStatus{
+			ClientID:    a.ClientID,
+			Email:       a.Email,
+			Label:       a.label(),
+			Active:      isActive,
+			SignedIn:    a.hasTokens(),
+			PlanEnabled: a.planEnabled(),
+			Scopes:      append([]string(nil), a.Scopes...),
+		}
+		if exp := a.expiresAt(); !exp.IsZero() {
+			e := exp
+			as.ExpiresAt = &e
+		}
+		status.Accounts = append(status.Accounts, as)
+	}
+	if active != nil {
+		status.ActiveClientID = active.ClientID
+		status.Email = active.Email
+		status.LoggedIn = active.hasTokens()
+		status.PlanEnabled = active.planEnabled()
+		if !active.usable(now) && status.Error == "" {
+			if !status.LoggedIn {
+				status.Error = ""
+			} else if !status.PlanEnabled {
+				status.Error = "ChatGPT plan use is not enabled for this account"
+			} else {
+				status.Error = "ChatGPT session needs to be renewed"
+			}
+		}
+	}
+	st.mu.Unlock()
+	return status
+}
+
+// SetChatGPTActiveAccount selects the saved registration used by the provider.
+func SetChatGPTActiveAccount(clientID string) (ChatGPTAuthStatus, error) {
+	st := chatGPTStoreFor(ChatGPTCredentialDir(), "")
+	st.mu.Lock()
+	if _, err := st.loadAccountLocked(strings.TrimSpace(clientID)); err != nil {
+		st.mu.Unlock()
+		return ChatGPTAuthStatus{}, err
+	}
+	if err := st.writeActiveLocked(strings.TrimSpace(clientID)); err != nil {
+		st.mu.Unlock()
+		return ChatGPTAuthStatus{}, err
+	}
+	st.mu.Unlock()
+	return ChatGPTAuthStatusNow(), nil
+}
+
+// ChatGPTLogoutResult reports whether remote revocation succeeded and carries
+// the refreshed account status.
+type ChatGPTLogoutResult struct {
+	Revoked bool              `json:"revoked"`
+	Warning string            `json:"warning,omitempty"`
+	Auth    ChatGPTAuthStatus `json:"auth"`
+}
+
+// LogoutChatGPT revokes the renewable session when possible, then clears the
+// account's tokens while retaining the client/account mapping and host ID.
+func LogoutChatGPT(ctx context.Context, client *http.Client, clientID string) (ChatGPTLogoutResult, error) {
+	st := chatGPTStoreFor(ChatGPTCredentialDir(), "")
+	st.mu.Lock()
+	var a *siwcAccount
+	var err error
+	if strings.TrimSpace(clientID) == "" {
+		a, err = st.resolveActiveLocked()
+	} else {
+		a, err = st.loadAccountLocked(strings.TrimSpace(clientID))
+	}
+	if err != nil {
+		st.mu.Unlock()
+		return ChatGPTLogoutResult{}, err
+	}
+	revoked := false
+	warning := ""
+	refreshToken := strings.TrimSpace(a.RefreshToken)
+	if refreshToken != "" {
+		d, derr := st.discoveryLocked(ctx, client, st.issuerFor(a))
+		if derr != nil {
+			warning = "Remote revocation was not confirmed: " + derr.Error()
+		} else if strings.TrimSpace(d.RevocationEndpoint) == "" {
+			warning = "Remote revocation was not confirmed: revocation endpoint unavailable"
+		} else {
+			form := url.Values{
+				"token":           {refreshToken},
+				"token_type_hint": {"refresh_token"},
+				"client_id":       {a.ClientID},
+			}
+			if rerr := revokeSIWCToken(ctx, client, d.RevocationEndpoint, form); rerr != nil {
+				warning = "Remote revocation was not confirmed: " + rerr.Error()
+			} else {
+				revoked = true
+			}
+		}
+	} else {
+		revoked = true
+	}
+	a.AccessToken = ""
+	a.RefreshToken = ""
+	a.IDToken = ""
+	a.TokenType = ""
+	a.ExpiresIn = 0
+	a.Scopes = nil
+	a.SavedAt = time.Time{}
+	if serr := st.saveAccountLocked(a); serr != nil {
+		st.mu.Unlock()
+		return ChatGPTLogoutResult{}, serr
+	}
+	st.mu.Unlock()
+	return ChatGPTLogoutResult{Revoked: revoked, Warning: warning, Auth: ChatGPTAuthStatusNow()}, nil
+}
+
+func revokeSIWCToken(ctx context.Context, client *http.Client, endpoint string, form url.Values) error {
+	hc := siwcHTTPClient(client)
+	encoded := form.Encode()
+	var lastErr error
+	for attempt := range 3 {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 150 * time.Millisecond):
+			}
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, siwcHTTPTimeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, strings.NewReader(encoded))
+		if err != nil {
+			cancel()
+			return err
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+		resp, err := hc.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, siwcMaxBody))
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode == http.StatusOK {
+			return nil
+		}
+		lastErr = fmt.Errorf("revocation endpoint returned HTTP %d", resp.StatusCode)
+		if resp.StatusCode < 500 {
+			break
+		}
+	}
+	return lastErr
+}
+
+// ---- model list ----
+
+type ChatGPTModelInfo struct {
+	ID            string `json:"id"`
+	DisplayName   string `json:"display_name,omitempty"`
+	ContextWindow int    `json:"context_window,omitempty"`
+}
+
+func ChatGPTModelsURL(baseURL string) string {
+	return strings.TrimRight(normalizeChatGPTBaseURL(baseURL), "/") + "/models"
+}
+
+func ListChatGPTModels(ctx context.Context, baseURL string, client *http.Client) ([]ChatGPTModelInfo, error) {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = DefaultChatGPTBaseURL
+	}
+	endpoint := ChatGPTModelsURL(baseURL)
+	hc := siwcHTTPClient(client)
+	st := chatGPTStoreFor(ChatGPTCredentialDir(), "")
+	token, _, err := st.credentials(ctx, hc)
+	if err != nil {
+		return nil, err
+	}
+	do := func(tok string) (*http.Response, error) {
+		reqCtx, cancel := context.WithTimeout(ctx, siwcHTTPTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Accept", "application/json")
+		return hc.Do(req)
+	}
+	resp, err := do(token)
+	if err != nil {
+		return nil, fmt.Errorf("list ChatGPT models: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, siwcMaxBody))
+		resp.Body.Close()
+		newToken, _, rerr := st.forceRefresh(ctx, hc, token)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resp, err = do(newToken)
+		if err != nil {
+			return nil, fmt.Errorf("list ChatGPT models: %w", err)
+		}
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read ChatGPT model list: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ChatGPT model list failed (HTTP %d): %s", resp.StatusCode, siwcAPIErrorSummary(raw))
+	}
+	var doc struct {
+		Models []struct {
+			Slug          string `json:"slug"`
+			DisplayName   string `json:"display_name"`
+			Visibility    string `json:"visibility"`
+			ContextWindow int    `json:"context_window"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, errors.New("ChatGPT model list returned invalid JSON")
+	}
+	out := make([]ChatGPTModelInfo, 0, len(doc.Models))
+	for _, m := range doc.Models {
+		slug := strings.TrimSpace(m.Slug)
+		if slug == "" {
+			continue
+		}
+		if m.Visibility != "" && m.Visibility != "list" {
+			continue
+		}
+		out = append(out, ChatGPTModelInfo{ID: slug, DisplayName: m.DisplayName, ContextWindow: m.ContextWindow})
+	}
+	return out, nil
+}
+
+// siwcAPIErrorSummary extracts a bounded diagnostic from a Responses/Models
+// error body without including credentials.
+func siwcAPIErrorSummary(raw []byte) string {
+	var body struct {
+		Detail string `json:"detail"`
+		Error  *struct {
+			Message string `json:"message"`
+			Code    string `json:"code"`
+			Param   string `json:"param"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &body) == nil {
+		if body.Error != nil {
+			parts := make([]string, 0, 3)
+			if body.Error.Code != "" {
+				parts = append(parts, body.Error.Code)
+			}
+			if body.Error.Param != "" {
+				parts = append(parts, "param="+body.Error.Param)
+			}
+			if body.Error.Message != "" {
+				parts = append(parts, body.Error.Message)
+			}
+			if len(parts) > 0 {
+				return truncateString(strings.Join(parts, ": "), 500)
+			}
+		}
+		if strings.TrimSpace(body.Detail) != "" {
+			return truncateString(strings.TrimSpace(body.Detail), 500)
+		}
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return "no response body"
+	}
+	return truncateString(text, 500)
+}
+
+func truncateString(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "…"
+}
+
+// ---- base URL and official endpoint checks ----
+
 func IsChatGPTBaseURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
 		return false
 	}
-	if p := u.Port(); p != "" && p != "443" {
+	if u.Port() != "" && u.Port() != "443" {
 		return false
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	allowed := host == "chatgpt.com" || host == "chat.openai.com" || host == "chatgpt-staging.com" || host == "gov.chatgpt.com" ||
-		strings.HasSuffix(host, ".chatgpt.com") || strings.HasSuffix(host, ".chatgpt-staging.com")
-	if !allowed {
+	if !strings.EqualFold(u.Hostname(), "api.openai.com") {
 		return false
 	}
-	return strings.TrimRight(u.Path, "/") == "/backend-api/codex"
+	return strings.TrimRight(u.Path, "/") == "/v1"
 }
 
-// normalizeChatGPTBaseURL strips a pasted /responses suffix and trailing slash.
 func normalizeChatGPTBaseURL(raw string) string {
 	b := strings.TrimSpace(raw)
 	if b == "" {
@@ -157,6 +983,7 @@ func normalizeChatGPTBaseURL(raw string) string {
 	}
 	b = strings.TrimRight(b, "/ ")
 	b = strings.TrimSuffix(b, "/responses")
+	b = strings.TrimSuffix(b, "/models")
 	b = strings.TrimRight(b, "/ ")
 	if b == "" {
 		return DefaultChatGPTBaseURL
@@ -164,462 +991,8 @@ func normalizeChatGPTBaseURL(raw string) string {
 	return b
 }
 
-// ChatGPTModelsURL returns the model catalog URL for the ChatGPT Codex backend.
-func ChatGPTModelsURL(baseURL string) string {
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = DefaultChatGPTBaseURL
-	}
-	return strings.TrimRight(normalizeChatGPTBaseURL(baseURL), "/") + "/models?client_version=" + url.QueryEscape(chatGPTClientVersion)
-}
+// ---- OAuth transport for Responses requests ----
 
-type chatGPTTokens struct {
-	IDToken      string
-	AccessToken  string
-	RefreshToken string
-	AccountID    string
-}
-
-type chatGPTAuthSnapshot struct {
-	tokens      chatGPTTokens
-	accountID   string
-	email       string
-	planType    string
-	fedramp     bool
-	expiresAt   time.Time
-	lastRefresh time.Time
-}
-
-func (s *chatGPTAuthSnapshot) usable(now time.Time) bool {
-	if s == nil || s.tokens.AccessToken == "" || s.accountID == "" {
-		return false
-	}
-	if s.tokens.RefreshToken != "" {
-		return true
-	}
-	return s.expiresAt.IsZero() || now.Before(s.expiresAt)
-}
-
-type chatGPTTokenClaims struct {
-	email     string
-	planType  string
-	accountID string
-	userID    string
-	fedramp   bool
-	expiresAt time.Time
-}
-
-func parseChatGPTJWTPayload(token string) (chatGPTTokenClaims, bool) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[1] == "" {
-		return chatGPTTokenClaims{}, false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
-	if err != nil || len(payload) > 1<<20 {
-		return chatGPTTokenClaims{}, false
-	}
-	var raw struct {
-		Email string `json:"email"`
-		Exp   int64  `json:"exp"`
-		// Some tokens put the email in the profile claim instead.
-		Profile struct {
-			Email string `json:"email"`
-		} `json:"https://api.openai.com/profile"`
-		Auth struct {
-			ChatGPTAccountID        string          `json:"chatgpt_account_id"`
-			ChatGPTPlanType         json.RawMessage `json:"chatgpt_plan_type"`
-			ChatGPTUserID           string          `json:"chatgpt_user_id"`
-			ChatGPTAccountIsFedRAMP bool            `json:"chatgpt_account_is_fedramp"`
-			ChatGPTAccountUserID    string          `json:"chatgpt_account_user_id"`
-			ChatGPTComputeResidency string          `json:"chatgpt_compute_residency"`
-		} `json:"https://api.openai.com/auth"`
-	}
-	if err := json.Unmarshal(payload, &raw); err != nil {
-		return chatGPTTokenClaims{}, false
-	}
-	out := chatGPTTokenClaims{
-		email:     strings.TrimSpace(raw.Email),
-		accountID: strings.TrimSpace(raw.Auth.ChatGPTAccountID),
-		userID:    strings.TrimSpace(raw.Auth.ChatGPTUserID),
-		fedramp:   raw.Auth.ChatGPTAccountIsFedRAMP,
-	}
-	if out.email == "" {
-		out.email = strings.TrimSpace(raw.Profile.Email)
-	}
-	if len(raw.Auth.ChatGPTPlanType) > 0 {
-		var plan string
-		if json.Unmarshal(raw.Auth.ChatGPTPlanType, &plan) == nil {
-			out.planType = strings.TrimSpace(plan)
-		}
-	}
-	if raw.Exp > 0 {
-		out.expiresAt = time.Unix(raw.Exp, 0).UTC()
-	}
-	return out, true
-}
-
-func accountIDFromTokens(idToken, accessToken string) string {
-	if c, ok := parseChatGPTJWTPayload(idToken); ok && c.accountID != "" {
-		return c.accountID
-	}
-	if c, ok := parseChatGPTJWTPayload(accessToken); ok {
-		return c.accountID
-	}
-	return ""
-}
-
-func rawJSONString(raw json.RawMessage) string {
-	var s string
-	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
-		return ""
-	}
-	return strings.TrimSpace(s)
-}
-
-func readChatGPTAuthFile(path string) (*chatGPTAuthSnapshot, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %s not found; sign in with ChatGPT or run `codex login`", errChatGPTNotSignedIn, path)
-		}
-		return nil, fmt.Errorf("read ChatGPT auth file: %w", err)
-	}
-	var doc struct {
-		AuthMode    string          `json:"auth_mode"`
-		Tokens      json.RawMessage `json:"tokens"`
-		LastRefresh string          `json:"last_refresh"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, errors.New("ChatGPT auth file is not valid JSON")
-	}
-	if doc.AuthMode != "" && !strings.EqualFold(doc.AuthMode, "chatgpt") && !strings.EqualFold(doc.AuthMode, "chatgptAuthTokens") {
-		return nil, fmt.Errorf("%w: %s uses %q auth", errChatGPTNotSignedIn, path, doc.AuthMode)
-	}
-	if len(doc.Tokens) == 0 || bytes.Equal(bytes.TrimSpace(doc.Tokens), []byte("null")) {
-		return nil, fmt.Errorf("%w: %s has no ChatGPT tokens; sign in with ChatGPT or run `codex login`", errChatGPTNotSignedIn, path)
-	}
-	var tokens struct {
-		IDToken      json.RawMessage `json:"id_token"`
-		AccessToken  json.RawMessage `json:"access_token"`
-		RefreshToken json.RawMessage `json:"refresh_token"`
-		AccountID    json.RawMessage `json:"account_id"`
-	}
-	if err := json.Unmarshal(doc.Tokens, &tokens); err != nil {
-		return nil, errors.New("ChatGPT auth file has unreadable tokens")
-	}
-	snap := &chatGPTAuthSnapshot{
-		tokens: chatGPTTokens{
-			IDToken:      rawJSONString(tokens.IDToken),
-			AccessToken:  rawJSONString(tokens.AccessToken),
-			RefreshToken: rawJSONString(tokens.RefreshToken),
-			AccountID:    rawJSONString(tokens.AccountID),
-		},
-	}
-	if snap.tokens.AccessToken == "" {
-		return nil, fmt.Errorf("%w: %s has no access token; sign in with ChatGPT or run `codex login`", errChatGPTNotSignedIn, path)
-	}
-	if ts := strings.TrimSpace(doc.LastRefresh); ts != "" {
-		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			snap.lastRefresh = t.UTC()
-		}
-	}
-	snap.applyClaims()
-	if snap.accountID == "" {
-		snap.accountID = snap.tokens.AccountID
-	}
-	if snap.accountID == "" {
-		return nil, errors.New("ChatGPT login has no account id; sign in again")
-	}
-	return snap, nil
-}
-
-func (s *chatGPTAuthSnapshot) applyClaims() {
-	idClaims, idOK := parseChatGPTJWTPayload(s.tokens.IDToken)
-	acClaims, acOK := parseChatGPTJWTPayload(s.tokens.AccessToken)
-	if s.accountID == "" {
-		if s.tokens.AccountID != "" {
-			s.accountID = s.tokens.AccountID
-		} else if idOK && idClaims.accountID != "" {
-			s.accountID = idClaims.accountID
-		} else if acOK && acClaims.accountID != "" {
-			s.accountID = acClaims.accountID
-		}
-	}
-	if s.email == "" {
-		if idOK && idClaims.email != "" {
-			s.email = idClaims.email
-		} else if acOK {
-			s.email = acClaims.email
-		}
-	}
-	if s.planType == "" {
-		if idOK && idClaims.planType != "" {
-			s.planType = idClaims.planType
-		} else if acOK {
-			s.planType = acClaims.planType
-		}
-	}
-	if (idOK && idClaims.fedramp) || (acOK && acClaims.fedramp) {
-		s.fedramp = true
-	}
-	switch {
-	case acOK && !acClaims.expiresAt.IsZero():
-		s.expiresAt = acClaims.expiresAt
-	case idOK && !idClaims.expiresAt.IsZero():
-		s.expiresAt = idClaims.expiresAt
-	}
-}
-
-func chatGPTClientIDValue() string {
-	if v := strings.TrimSpace(os.Getenv("CODEX_APP_SERVER_LOGIN_CLIENT_ID")); v != "" {
-		return v
-	}
-	return chatGPTOAuthClientID
-}
-
-func chatGPTRefreshURLValue() string {
-	if v := strings.TrimSpace(os.Getenv("CODEX_REFRESH_TOKEN_URL_OVERRIDE")); v != "" {
-		return v
-	}
-	return chatGPTRefreshURL
-}
-
-type chatGPTAuthStore struct {
-	path       string
-	refreshURL string
-
-	mu             sync.Mutex
-	snap           *chatGPTAuthSnapshot
-	loaded         bool
-	fileMod        time.Time
-	fileSize       int64
-	refreshRetryAt time.Time
-}
-
-var chatGPTAuthStores sync.Map // map[string]*chatGPTAuthStore
-
-func chatGPTStoreForPath(path, refreshURL string) *chatGPTAuthStore {
-	if strings.TrimSpace(path) == "" {
-		path = ChatGPTAuthPath()
-	}
-	v, _ := chatGPTAuthStores.LoadOrStore(path, &chatGPTAuthStore{path: path})
-	store := v.(*chatGPTAuthStore)
-	if refreshURL != "" {
-		store.mu.Lock()
-		if store.refreshURL == "" {
-			store.refreshURL = refreshURL
-		}
-		store.mu.Unlock()
-	}
-	return store
-}
-
-func (s *chatGPTAuthStore) loadLocked() error {
-	info, err := os.Stat(s.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: %s not found; sign in with ChatGPT or run `codex login`", errChatGPTNotSignedIn, s.path)
-		}
-		return fmt.Errorf("stat ChatGPT auth file: %w", err)
-	}
-	if s.loaded && info.ModTime().Equal(s.fileMod) && info.Size() == s.fileSize && s.snap != nil {
-		return nil
-	}
-	snap, err := readChatGPTAuthFile(s.path)
-	if err != nil {
-		return err
-	}
-	s.snap = snap
-	s.fileMod = info.ModTime()
-	s.fileSize = info.Size()
-	s.loaded = true
-	return nil
-}
-
-func (s *chatGPTAuthStore) refreshReasonLocked(now time.Time) string {
-	if s.snap == nil {
-		return ""
-	}
-	if !s.snap.expiresAt.IsZero() && !s.snap.expiresAt.After(now.Add(chatGPTRefreshWindow)) {
-		return "proactive_expiry"
-	}
-	if !s.snap.lastRefresh.IsZero() && now.Sub(s.snap.lastRefresh) >= chatGPTRefreshInterval {
-		return "scheduled"
-	}
-	return ""
-}
-
-func (s *chatGPTAuthStore) refreshLocked(client *http.Client, reason string) error {
-	if s.snap == nil {
-		return errors.New("ChatGPT is not signed in; sign in with ChatGPT or run `codex login`")
-	}
-	if s.snap.tokens.RefreshToken == "" {
-		return errors.New("ChatGPT login cannot be refreshed (refresh token missing); sign in again")
-	}
-	endpoint := s.refreshURL
-	if endpoint == "" {
-		endpoint = chatGPTRefreshURLValue()
-	}
-	body, err := json.Marshal(map[string]string{
-		"grant_type":     "refresh_token",
-		"client_id":      chatGPTClientIDValue(),
-		"refresh_token":  s.snap.tokens.RefreshToken,
-		"refresh_reason": reason,
-	})
-	if err != nil {
-		return err
-	}
-	// Token rotation is single-use and must finish even if the triggering
-	// request is cancelled, so the refresh uses its own bounded context.
-	ctx, cancel := context.WithTimeout(context.Background(), chatGPTRefreshTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return errors.New("ChatGPT token refresh endpoint is invalid")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("originator", chatGPTOriginator)
-	req.Header.Set("User-Agent", chatGPTUserAgent)
-	hc := client
-	if hc == nil {
-		hc = &http.Client{Timeout: chatGPTRefreshTimeout, CheckRedirect: refuseChatGPTRedirect}
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("ChatGPT token refresh failed: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Never expose the IdP response body: it can echo credential material.
-		return fmt.Errorf("ChatGPT token refresh failed (HTTP %d); sign in again with ChatGPT", resp.StatusCode)
-	}
-	var out struct {
-		IDToken      string `json:"id_token"`
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil || strings.TrimSpace(out.AccessToken) == "" {
-		return errors.New("ChatGPT token refresh returned no access token")
-	}
-	old := *s.snap
-	next := chatGPTTokens{
-		IDToken:      old.tokens.IDToken,
-		AccessToken:  strings.TrimSpace(out.AccessToken),
-		RefreshToken: old.tokens.RefreshToken,
-		AccountID:    old.tokens.AccountID,
-	}
-	if v := strings.TrimSpace(out.IDToken); v != "" {
-		next.IDToken = v
-	}
-	if v := strings.TrimSpace(out.RefreshToken); v != "" {
-		next.RefreshToken = v
-	}
-	if v := accountIDFromTokens(next.IDToken, next.AccessToken); v != "" {
-		next.AccountID = v
-	}
-	now := time.Now().UTC()
-	accountID := next.AccountID
-	if accountID == "" {
-		accountID = old.accountID
-	}
-	updated := &chatGPTAuthSnapshot{
-		tokens:      next,
-		accountID:   accountID,
-		email:       old.email,
-		planType:    old.planType,
-		fedramp:     old.fedramp,
-		lastRefresh: now,
-	}
-	updated.applyClaims()
-	if updated.accountID == "" {
-		updated.accountID = old.accountID
-	}
-	if updated.accountID == "" {
-		return errors.New("ChatGPT token refresh returned no account id; sign in again")
-	}
-	err = updateChatGPTAuthFile(s.path, false, func(doc map[string]json.RawMessage) error {
-		setJSONRaw(doc, "auth_mode", "chatgpt")
-		tokens := decodeJSONObject(doc["tokens"])
-		setJSONRaw(tokens, "access_token", next.AccessToken)
-		setJSONRaw(tokens, "refresh_token", next.RefreshToken)
-		if next.IDToken != "" {
-			setJSONRaw(tokens, "id_token", next.IDToken)
-		}
-		if next.AccountID != "" {
-			setJSONRaw(tokens, "account_id", next.AccountID)
-		}
-		setJSONObject(doc, "tokens", tokens)
-		setJSONRaw(doc, "last_refresh", now.Format(time.RFC3339Nano))
-		return nil
-	})
-	if err != nil {
-		// Keep the refreshed tokens in memory; a read-only mounted login can
-		// still work for this process. Next requests keep using the cache while
-		// the file's modtime/size stay unchanged.
-		slog.Warn("[llm] ChatGPT token refreshed in memory but auth file could not be updated", "path", s.path, "err", err)
-	} else if info, statErr := os.Stat(s.path); statErr == nil {
-		s.fileMod = info.ModTime()
-		s.fileSize = info.Size()
-	}
-	s.snap = updated
-	s.loaded = true
-	s.refreshRetryAt = time.Time{}
-	return nil
-}
-
-func (s *chatGPTAuthStore) credentials(ctx context.Context, client *http.Client) (token, accountID string, fedramp bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.loadLocked(); err != nil {
-		return "", "", false, err
-	}
-	now := time.Now()
-	if reason := s.refreshReasonLocked(now); reason != "" && s.snap.tokens.RefreshToken != "" && !now.Before(s.refreshRetryAt) {
-		if refreshErr := s.refreshLocked(client, reason); refreshErr != nil {
-			s.refreshRetryAt = now.Add(30 * time.Second)
-			if s.snap.expiresAt.IsZero() || now.Before(s.snap.expiresAt) {
-				// The current access token is still valid; try it and let a 401
-				// trigger one immediate forced refresh.
-			} else {
-				return "", "", false, refreshErr
-			}
-		}
-	}
-	if s.snap.tokens.AccessToken == "" || s.snap.accountID == "" {
-		return "", "", false, errors.New("ChatGPT is not signed in; sign in with ChatGPT or run `codex login`")
-	}
-	if !s.snap.expiresAt.IsZero() && !now.Before(s.snap.expiresAt) && s.snap.tokens.RefreshToken == "" {
-		return "", "", false, errors.New("ChatGPT access token expired; sign in again")
-	}
-	return s.snap.tokens.AccessToken, s.snap.accountID, s.snap.fedramp, nil
-}
-
-// forceRefresh rotates the token after a 401. If another request already
-// replaced usedToken, the current token is returned without a second refresh.
-func (s *chatGPTAuthStore) forceRefresh(ctx context.Context, client *http.Client, usedToken string) (token, accountID string, fedramp bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.loadLocked(); err != nil {
-		return "", "", false, err
-	}
-	if s.snap == nil || s.snap.tokens.AccessToken == "" {
-		return "", "", false, errors.New("ChatGPT is not signed in; sign in with ChatGPT or run `codex login`")
-	}
-	if usedToken != "" && s.snap.tokens.AccessToken != usedToken {
-		return s.snap.tokens.AccessToken, s.snap.accountID, s.snap.fedramp, nil
-	}
-	if s.snap.tokens.RefreshToken == "" {
-		return "", "", false, errors.New("ChatGPT login cannot be refreshed (refresh token missing); sign in again")
-	}
-	if err := s.refreshLocked(client, "unauthorized_recovery"); err != nil {
-		return "", "", false, err
-	}
-	return s.snap.tokens.AccessToken, s.snap.accountID, s.snap.fedramp, nil
-}
-
-// chatGPTAuthTransport injects the shared ChatGPT bearer token, account id and
-// Codex originator on every request, and refreshes once after a 401.
 type chatGPTAuthTransport struct {
 	base       http.RoundTripper
 	store      *chatGPTAuthStore
@@ -627,46 +1000,58 @@ type chatGPTAuthTransport struct {
 }
 
 func (t chatGPTAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	rawBody, bodyErr := chatGPTRequestBody(req)
+	rawBody, bodyErr := siwcRequestBody(req)
 	if bodyErr != nil {
 		return nil, bodyErr
 	}
-	token, accountID, fedramp, err := t.store.credentials(req.Context(), t.authClient)
+	token, _, err := t.store.credentials(req.Context(), t.authClient)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := t.send(req, rawBody, token, accountID, fedramp)
+	resp, err := t.send(req, rawBody, token)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {
 		return resp, err
 	}
-	fallbackBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	fallback, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	_ = resp.Body.Close()
 	restore := func() *http.Response {
-		resp.Body = io.NopCloser(bytes.NewReader(fallbackBody))
-		resp.ContentLength = int64(len(fallbackBody))
+		resp.Body = io.NopCloser(bytes.NewReader(fallback))
+		resp.ContentLength = int64(len(fallback))
 		return resp
 	}
 	if readErr != nil {
 		return restore(), nil
 	}
-	newToken, newAccount, newFedramp, refreshErr := t.store.forceRefresh(req.Context(), t.authClient, token)
-	if refreshErr != nil || newToken == "" || newToken == token {
+	newToken, _, rerr := t.store.forceRefresh(req.Context(), t.authClient, token)
+	if rerr != nil || newToken == "" || newToken == token {
 		return restore(), nil
 	}
-	if newAccount == "" {
-		newAccount = accountID
-	}
-	resp2, err2 := t.send(req, rawBody, newToken, newAccount, newFedramp)
+	resp2, err2 := t.send(req, rawBody, newToken)
 	if err2 != nil {
 		return restore(), nil
 	}
 	return resp2, nil
 }
 
-// chatGPTRequestBody captures the outgoing body for a possible 401 replay. Norma
-// builds requests from *bytes.Reader (GetBody set); a host-provided request
-// without GetBody is read once so the retry still carries its body.
-func chatGPTRequestBody(req *http.Request) (string, error) {
+func (t chatGPTAuthTransport) send(req *http.Request, rawBody, token string) (*http.Response, error) {
+	out := req.Clone(req.Context())
+	if req.Body != nil {
+		buf := []byte(rawBody)
+		out.Body = io.NopCloser(bytes.NewReader(buf))
+		out.ContentLength = int64(len(buf))
+		out.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(buf)), nil
+		}
+	}
+	out.Header = req.Header.Clone()
+	if out.Header == nil {
+		out.Header = make(http.Header)
+	}
+	out.Header.Set("Authorization", "Bearer "+token)
+	return t.base.RoundTrip(out)
+}
+
+func siwcRequestBody(req *http.Request) (string, error) {
 	if req.Body == nil {
 		return "", nil
 	}
@@ -688,442 +1073,13 @@ func chatGPTRequestBody(req *http.Request) (string, error) {
 	return string(b), nil
 }
 
-func (t chatGPTAuthTransport) send(req *http.Request, rawBody, token, accountID string, fedramp bool) (*http.Response, error) {
-	out := req.Clone(req.Context())
-	out.Header = req.Header.Clone()
-	if req.Body != nil {
-		buf := []byte(rawBody)
-		out.Body = io.NopCloser(bytes.NewReader(buf))
-		out.ContentLength = int64(len(buf))
-		out.GetBody = func() (io.ReadCloser, error) {
-			return io.NopCloser(bytes.NewReader(buf)), nil
-		}
-	}
-	out.Header.Set("Authorization", "Bearer "+token)
-	if accountID != "" {
-		out.Header.Set("chatgpt-account-id", accountID)
-	}
-	if fedramp {
-		out.Header.Set("X-OpenAI-Fedramp", "true")
-	}
-	if strings.TrimSpace(out.Header.Get("originator")) == "" {
-		out.Header.Set("originator", chatGPTOriginator)
-	}
-	if strings.TrimSpace(out.Header.Get("User-Agent")) == "" {
-		out.Header.Set("User-Agent", chatGPTUserAgent)
-	}
-	return t.base.RoundTrip(out)
-}
-
-// updateChatGPTAuthFile rewrites the shared Codex auth.json atomically while
-// preserving fields ARTEX does not own. allowCorrupt lets an explicit sign-in
-// replace a malformed file; a token refresh refuses to overwrite one.
-func updateChatGPTAuthFile(path string, allowCorrupt bool, mutate func(map[string]json.RawMessage) error) error {
-	doc := map[string]json.RawMessage{}
-	if raw, err := os.ReadFile(path); err == nil {
-		if uerr := json.Unmarshal(raw, &doc); uerr != nil || doc == nil {
-			if !allowCorrupt {
-				return errors.New("ChatGPT auth file is not valid JSON")
-			}
-			doc = map[string]json.RawMessage{}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if doc == nil {
-		doc = map[string]json.RawMessage{}
-	}
-	if err := mutate(doc); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".auth.json-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		// A single-file bind mount (common in Docker) cannot be replaced by
-		// rename inside the container (EBUSY); write the opened mount in place
-		// as a fallback. Directory/volume paths keep the atomic rename path.
-		if writeErr := os.WriteFile(path, data, 0o600); writeErr == nil {
-			return nil
-		}
-		return err
-	}
-	return nil
-}
-
-func decodeJSONObject(raw json.RawMessage) map[string]json.RawMessage {
-	out := map[string]json.RawMessage{}
-	if len(raw) == 0 {
-		return out
-	}
-	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
-		return map[string]json.RawMessage{}
-	}
-	return out
-}
-
-func setJSONRaw(m map[string]json.RawMessage, key string, value any) {
-	b, err := json.Marshal(value)
-	if err != nil {
-		return
-	}
-	m[key] = b
-}
-
-func setJSONObject(m map[string]json.RawMessage, key string, value map[string]json.RawMessage) {
-	b, err := json.Marshal(value)
-	if err != nil {
-		return
-	}
-	m[key] = b
-}
-
-// ChatGPTModelInfo is one model from the ChatGPT Codex catalog.
-type ChatGPTModelInfo struct {
-	ID            string
-	ContextWindow int
-}
-
-// ListChatGPTModels fetches the model catalog from the ChatGPT Codex backend
-// using the shared login. It refreshes once after a 401.
-func ListChatGPTModels(ctx context.Context, baseURL string, client *http.Client) ([]ChatGPTModelInfo, error) {
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = DefaultChatGPTBaseURL
-	}
-	baseURL = normalizeChatGPTBaseURL(baseURL)
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseChatGPTRedirect}
-	}
-	store := chatGPTStoreForPath(ChatGPTAuthPath(), "")
-	token, accountID, fedramp, err := store.credentials(ctx, client)
-	if err != nil {
-		return nil, err
-	}
-	endpoint := ChatGPTModelsURL(baseURL)
-	do := func(tok, acct string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return nil, errors.New("ChatGPT model list URL is invalid")
-		}
-		req.Header.Set("Authorization", "Bearer "+tok)
-		if acct != "" {
-			req.Header.Set("chatgpt-account-id", acct)
-		}
-		if fedramp {
-			req.Header.Set("X-OpenAI-Fedramp", "true")
-		}
-		req.Header.Set("originator", chatGPTOriginator)
-		req.Header.Set("User-Agent", chatGPTUserAgent)
-		req.Header.Set("Accept", "application/json")
-		return client.Do(req)
-	}
-	resp, err := do(token, accountID)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		_ = resp.Body.Close()
-		newToken, newAccount, _, rerr := store.forceRefresh(ctx, client, token)
-		if rerr != nil || newToken == "" || newToken == token {
-			return nil, errors.New("ChatGPT model list returned HTTP 401; sign in again")
-		}
-		if newAccount == "" {
-			newAccount = accountID
-		}
-		resp, err = do(newToken, newAccount)
-		if err != nil {
-			return nil, err
-		}
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ChatGPT model list failed (HTTP %d)", resp.StatusCode)
-	}
-	var parsed struct {
-		Models []struct {
-			Slug          string `json:"slug"`
-			ContextWindow int    `json:"context_window"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, errors.New("ChatGPT model list response is not valid JSON")
-	}
-	out := make([]ChatGPTModelInfo, 0, len(parsed.Models))
-	seen := make(map[string]bool, len(parsed.Models))
-	for _, m := range parsed.Models {
-		id := strings.TrimSpace(m.Slug)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, ChatGPTModelInfo{ID: id, ContextWindow: m.ContextWindow})
-	}
-	return out, nil
-}
-
-// ChatGPTDeviceLogin is a pending device-code sign-in. Its fields are safe to
-// show in the UI; the issuer stays internal.
-type ChatGPTDeviceLogin struct {
-	DeviceAuthID    string        `json:"device_auth_id"`
-	UserCode        string        `json:"user_code"`
-	VerificationURL string        `json:"verification_url"`
-	Interval        time.Duration `json:"-"`
-	IntervalSeconds int           `json:"interval_seconds"`
-	ExpiresAt       time.Time     `json:"expires_at"`
-	issuer          string
-}
-
-// ChatGPTLoginResult is returned once a device sign-in has been exchanged and
-// persisted.
-type ChatGPTLoginResult struct {
-	Auth ChatGPTAuthStatus `json:"auth"`
-}
-
-// ErrChatGPTLoginPending reports that the user has not approved the device code
-// yet; callers should poll again after Interval.
-var ErrChatGPTLoginPending = errors.New("ChatGPT sign-in pending")
-
-type chatGPTFlexInt int
-
-func (f *chatGPTFlexInt) UnmarshalJSON(b []byte) error {
-	s := strings.Trim(strings.TrimSpace(string(b)), `"`)
-	if s == "" || s == "null" {
-		*f = 0
-		return nil
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return err
-	}
-	*f = chatGPTFlexInt(n)
-	return nil
-}
-
-func normalizeChatGPTAuthIssuer(issuer string) string {
-	issuer = strings.TrimRight(strings.TrimSpace(issuer), "/")
-	if issuer == "" {
-		return chatGPTIssuer
-	}
-	return issuer
-}
-
 func refuseChatGPTRedirect(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-func chatGPTAuthClientOrNil(client *http.Client) *http.Client {
+func siwcHTTPClient(client *http.Client) *http.Client {
 	if client != nil {
 		return client
 	}
-	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseChatGPTRedirect}
-}
-
-func chatGPTAuthRequest(ctx context.Context, client *http.Client, method, endpoint, contentType string, body []byte, originator bool) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, errors.New("ChatGPT auth endpoint is invalid")
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	req.Header.Set("Accept", "application/json")
-	if originator {
-		req.Header.Set("originator", chatGPTOriginator)
-	}
-	req.Header.Set("User-Agent", chatGPTUserAgent)
-	return chatGPTAuthClientOrNil(client).Do(req)
-}
-
-// StartChatGPTDeviceLogin begins the Codex device-code sign-in flow. It returns
-// a verification URL and one-time code; PollChatGPTDeviceLogin completes it.
-func StartChatGPTDeviceLogin(ctx context.Context, client *http.Client, issuer string) (*ChatGPTDeviceLogin, error) {
-	issuer = normalizeChatGPTAuthIssuer(issuer)
-	payload, _ := json.Marshal(map[string]string{"client_id": chatGPTClientIDValue()})
-	endpoint := issuer + "/api/accounts/deviceauth/usercode"
-	resp, err := chatGPTAuthRequest(ctx, client, http.MethodPost, endpoint, "application/json", payload, true)
-	if err != nil {
-		return nil, fmt.Errorf("ChatGPT sign-in could not be started: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, chatGPTMaxAuthBody))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("ChatGPT sign-in could not be started (HTTP %d)", resp.StatusCode)
-	}
-	var out struct {
-		DeviceAuthID string         `json:"device_auth_id"`
-		UserCode     string         `json:"user_code"`
-		UserCodeAlt  string         `json:"usercode"`
-		Interval     chatGPTFlexInt `json:"interval"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, errors.New("ChatGPT sign-in response was not valid JSON")
-	}
-	code := strings.TrimSpace(out.UserCode)
-	if code == "" {
-		code = strings.TrimSpace(out.UserCodeAlt)
-	}
-	if strings.TrimSpace(out.DeviceAuthID) == "" || code == "" {
-		return nil, errors.New("ChatGPT sign-in response was missing the device code")
-	}
-	interval := time.Duration(out.Interval) * time.Second
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
-	return &ChatGPTDeviceLogin{
-		DeviceAuthID:    out.DeviceAuthID,
-		UserCode:        code,
-		VerificationURL: issuer + "/codex/device",
-		Interval:        interval,
-		IntervalSeconds: int(interval / time.Second),
-		ExpiresAt:       time.Now().Add(chatGPTDeviceExpiry),
-		issuer:          issuer,
-	}, nil
-}
-
-// PollChatGPTDeviceLogin polls the device endpoint once. While the user has not
-// approved the code it returns ErrChatGPTLoginPending. On approval it exchanges
-// the authorization code, saves the tokens into the shared auth.json, and
-// returns the resulting login status.
-func PollChatGPTDeviceLogin(ctx context.Context, client *http.Client, login *ChatGPTDeviceLogin) (*ChatGPTLoginResult, error) {
-	if login == nil {
-		return nil, errors.New("ChatGPT sign-in session is missing")
-	}
-	if !login.ExpiresAt.IsZero() && time.Now().After(login.ExpiresAt) {
-		return nil, errors.New("ChatGPT sign-in expired; start again")
-	}
-	issuer := normalizeChatGPTAuthIssuer(login.issuer)
-	payload, _ := json.Marshal(map[string]string{
-		"device_auth_id": login.DeviceAuthID,
-		"user_code":      login.UserCode,
-	})
-	endpoint := issuer + "/api/accounts/deviceauth/token"
-	resp, err := chatGPTAuthRequest(ctx, client, http.MethodPost, endpoint, "application/json", payload, true)
-	if err != nil {
-		return nil, fmt.Errorf("ChatGPT sign-in could not be checked: %w", err)
-	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, chatGPTMaxAuthBody))
-	_ = resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
-		return nil, ErrChatGPTLoginPending
-	default:
-		return nil, fmt.Errorf("ChatGPT sign-in failed (HTTP %d)", resp.StatusCode)
-	}
-	var codeResp struct {
-		AuthorizationCode string `json:"authorization_code"`
-		CodeVerifier      string `json:"code_verifier"`
-	}
-	if err := json.Unmarshal(raw, &codeResp); err != nil {
-		return nil, errors.New("ChatGPT sign-in response was not valid JSON")
-	}
-	if strings.TrimSpace(codeResp.AuthorizationCode) == "" || strings.TrimSpace(codeResp.CodeVerifier) == "" {
-		return nil, errors.New("ChatGPT sign-in response was missing the authorization code")
-	}
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("client_id", chatGPTClientIDValue())
-	form.Set("code", codeResp.AuthorizationCode)
-	form.Set("redirect_uri", issuer+"/deviceauth/callback")
-	form.Set("code_verifier", codeResp.CodeVerifier)
-	tokenResp, err := chatGPTAuthRequest(ctx, client, http.MethodPost, issuer+"/oauth/token", "application/x-www-form-urlencoded", []byte(form.Encode()), true)
-	if err != nil {
-		return nil, fmt.Errorf("ChatGPT sign-in token exchange failed: %w", err)
-	}
-	tokenRaw, _ := io.ReadAll(io.LimitReader(tokenResp.Body, chatGPTMaxAuthBody))
-	_ = tokenResp.Body.Close()
-	if tokenResp.StatusCode < 200 || tokenResp.StatusCode >= 300 {
-		return nil, fmt.Errorf("ChatGPT sign-in token exchange failed (HTTP %d)", tokenResp.StatusCode)
-	}
-	var tokens struct {
-		IDToken      string `json:"id_token"`
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-	}
-	if err := json.Unmarshal(tokenRaw, &tokens); err != nil {
-		return nil, errors.New("ChatGPT token exchange response was not valid JSON")
-	}
-	tokens.IDToken = strings.TrimSpace(tokens.IDToken)
-	tokens.AccessToken = strings.TrimSpace(tokens.AccessToken)
-	tokens.RefreshToken = strings.TrimSpace(tokens.RefreshToken)
-	if tokens.IDToken == "" || tokens.AccessToken == "" || tokens.RefreshToken == "" {
-		return nil, errors.New("ChatGPT token exchange response was missing tokens")
-	}
-	accountID := accountIDFromTokens(tokens.IDToken, tokens.AccessToken)
-	if accountID == "" {
-		return nil, errors.New("ChatGPT sign-in response was missing the account id")
-	}
-	path := ChatGPTAuthPath()
-	now := time.Now().UTC()
-	err = updateChatGPTAuthFile(path, true, func(doc map[string]json.RawMessage) error {
-		setJSONRaw(doc, "auth_mode", "chatgpt")
-		doc["OPENAI_API_KEY"] = json.RawMessage("null")
-		tokensMap := map[string]json.RawMessage{}
-		setJSONRaw(tokensMap, "id_token", tokens.IDToken)
-		setJSONRaw(tokensMap, "access_token", tokens.AccessToken)
-		setJSONRaw(tokensMap, "refresh_token", tokens.RefreshToken)
-		setJSONRaw(tokensMap, "account_id", accountID)
-		setJSONRaw(tokensMap, "oauth_provenance", map[string]string{
-			"issuer":    issuer,
-			"client_id": chatGPTClientIDValue(),
-		})
-		setJSONRaw(tokensMap, "login_owner_id", randomLoginOwnerID())
-		setJSONObject(doc, "tokens", tokensMap)
-		setJSONRaw(doc, "last_refresh", now.Format(time.RFC3339Nano))
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("save ChatGPT login: %w", err)
-	}
-	if store := chatGPTStoreForPath(path, ""); store != nil {
-		store.mu.Lock()
-		store.loaded = false
-		store.snap = nil
-		store.mu.Unlock()
-	}
-	status := ChatGPTAuthStatusAt(path)
-	if !status.LoggedIn {
-		if status.Error != "" {
-			return nil, errors.New(status.Error)
-		}
-		return nil, errors.New("ChatGPT sign-in did not produce a usable login")
-	}
-	return &ChatGPTLoginResult{Auth: status}, nil
-}
-
-func randomLoginOwnerID() string {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	return base64.RawURLEncoding.EncodeToString(b[:])
+	return &http.Client{Timeout: siwcHTTPTimeout, CheckRedirect: refuseChatGPTRedirect}
 }
