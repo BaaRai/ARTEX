@@ -107,6 +107,12 @@ type DockerConfig struct {
 	// ObserveDockerMemory enables the read-only Docker memory observation in
 	// runner health. Default false leaves existing behavior unchanged.
 	ObserveDockerMemory bool
+	// Start bounds creating and starting a task container. On a slow host the
+	// daemon can take minutes to pull an image or create a container; without
+	// a deadline of its own the only bound was the caller's, so a slow start
+	// surfaced as "context deadline exceeded" from whichever request happened
+	// to run last. Zero keeps an unbounded start.
+	Start StartTiming
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -1241,9 +1247,42 @@ func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
 
 // startContainerStatus reports started=false when the container was already
 // running (HTTP 304).
+//
+// A start that runs out of b.cfg.Start.Deadline is retried once with a fresh
+// deadline, because a daemon that was merely slow is worth another attempt;
+// every other failure is reported after the first attempt.
 func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (started bool, err error) {
+	// A start whose response never arrived may still have started the
+	// container, so the retry can come back 304 "already running". That answer
+	// is about the second attempt, not about the container: folding it into
+	// started=false would report a container this call started as one somebody
+	// else did. Once any attempt is known to have started it, it stays started.
+	var wasStarted bool
+	err = retryStart(ctx, b.cfg.Start, PhaseStart, id, "",
+		func(attemptCtx context.Context) error {
+			s, e := b.startContainerOnce(attemptCtx, id)
+			if e == nil && s {
+				wasStarted = true
+			}
+			return e
+		},
+		retryableStartFailure)
+	if err != nil {
+		return false, err
+	}
+	return wasStarted, nil
+}
+
+func (b *DockerBackend) startContainerOnce(ctx context.Context, id string) (started bool, err error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil)
 	if err != nil {
+		// A start that ran out of its own deadline says the host was slow, not
+		// that the daemon is gone. Reporting it as ErrDockerUnavailable would
+		// mark a healthy-but-slow runner as an outage and, on the panel side,
+		// throw away the intent this deadline exists to save.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, ErrDockerUnavailable) {
+			return false, ctx.Err()
+		}
 		return false, err
 	}
 	defer resp.Body.Close()
@@ -1255,6 +1294,23 @@ func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (st
 		return false, fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
 	}
 	return true, nil
+}
+
+// retryableStartFailure reports whether another start attempt can plausibly
+// succeed. A cancelled or expired caller never can, and a rejected request
+// (unknown container, bad image, permission) repeats itself, so neither is
+// retried.
+func retryableStartFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrBadRequest) || errors.Is(err, ErrDockerUnavailable) {
+		return false
+	}
+	return true
 }
 
 // A create that fails with 409 is usually an artifact of daemon contention:
@@ -1275,8 +1331,89 @@ var (
 )
 
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
+	// Creating a container is the half of a start that a slow host spends its
+	// time on: the daemon resolves the image, possibly pulls it, and only then
+	// commits the container. It gets the same budget as the start, for the same
+	// reason — without one the only bound was the caller's, and a stalled
+	// create surfaced as the caller's deadline with nothing to say for itself.
+	//
+	// A create that overruns its budget is retried, and the retry is safe by
+	// the same mechanism that already covers a lost response: the name is held
+	// by the container the first attempt committed, so the retry meets HTTP 409
+	// and reclaims it by ID before recreating from the current spec. A lost
+	// response and a timed-out one are the same outcome here.
+	var id string
+	err := retryStart(ctx, b.cfg.Start, PhaseCreate, name, "",
+		func(attemptCtx context.Context) error {
+			created, e := b.createContainerOnce(attemptCtx, name, spec)
+			if e == nil {
+				id = created
+				return nil
+			}
+			// Normalize across the whole attempt, not just its first request:
+			// the 409 recovery inspects, removes and recreates, and any of
+			// those can be the request that outlives the budget. Reporting
+			// that as an outage would be wrong for the same reason the
+			// initial POST is not one — the daemon answered, it was slow.
+			if errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && errors.Is(e, ErrDockerUnavailable) {
+				return attemptCtx.Err()
+			}
+			return e
+		},
+		retryableStartFailure)
+	if err != nil {
+		// The attempt that committed the container may be the one that also
+		// ran out of budget: the create succeeded at the daemon and its
+		// response never arrived. Nothing owns that container then, and
+		// nothing would remove it until a later create for the same name
+		// reclaimed it through 409 — a leak that outlives the task when the
+		// name is never used again.
+		//
+		// The attempt's context is already expired, so the reconciliation runs
+		// on its own bounded cleanup context. It removes only a container the
+		// inspect proves is ours for this task, by ID, which is the same rule
+		// the 409 reclaim follows.
+		b.reconcileUncommittedCreate(ctx, name, spec)
+		return "", err
+	}
+	return id, nil
+}
+
+// reconcileUncommittedCreate removes a container this runner created but never
+// received the id for. It is the cleanup half of a create whose response was
+// lost, and it is deliberately narrow: the inspect must show the runner's own
+// labels for this exact name and task, and the removal targets the id the
+// inspect returned, never the name.
+func (b *DockerBackend) reconcileUncommittedCreate(ctx context.Context, name string, spec map[string]any) {
+	// A caller that gave up is not a create that failed: leave it alone for the
+	// reclaim path rather than racing a stop that is already in progress.
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	cctx, cancel := cleanupContext(ctx)
+	defer cancel()
+
+	id, err := b.reclaimNameHolder(cctx, name, spec)
+	if err != nil || id == "" {
+		// Nothing provably ours holds the name: a foreign container is left to
+		// the 409 path, which refuses it the same way.
+		return
+	}
+	if rmErr := b.removeContainer(cctx, id); rmErr != nil {
+		log.Printf("[runner] could not remove container %s left by an interrupted create: %v", id, rmErr)
+		return
+	}
+	log.Printf("[runner] removed container %s left by a create whose response was lost", id)
+}
+
+func (b *DockerBackend) createContainerOnce(ctx context.Context, name string, spec map[string]any) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
 	if err != nil {
+		// As in startContainerOnce: a create that used up its own budget says
+		// the host is slow, not that the daemon is unreachable.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, ErrDockerUnavailable) {
+			return "", ctx.Err()
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
