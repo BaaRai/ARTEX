@@ -2901,7 +2901,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       exchanges: exchanges.slice(page * size, (page + 1) * size),
     };
   }
-  if (path === "/traffic/exchange") return D.trafficStreamDetails[q.get("id") ?? ""] ?? D.trafficDetail;
+  if (path === "/traffic/exchange") {
+    const id = q.get("id") ?? "";
+    return D.trafficStreamDetails[id] ?? D.trafficBlockedDetails[id] ?? D.trafficDetail;
+  }
   if (path === "/traffic/stream") {
     const direction = (q.get("direction") ?? "").trim().toLowerCase();
     if (direction && direction !== "c2s" && direction !== "s2c") throw new Error("invalid stream direction");

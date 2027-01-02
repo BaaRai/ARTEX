@@ -56,3 +56,29 @@ func TestTrafficExchangeUnknownID(t *testing.T) {
 		t.Fatalf("unknown exchange = %d %s, want 404", w.Code, w.Body)
 	}
 }
+
+// TestTrafficExchangeNamesBlockedResponse checks that the operator can tell the
+// block page of a WAF from an answer of the application.
+func TestTrafficExchangeNamesBlockedResponse(t *testing.T) {
+	s, request := ingestServer(t)
+	db := s.m.Traffic().DB()
+	for id, body := range map[string]string{"waf": "Access denied by ModSecurity", "app": "you may not read this order"} {
+		if _, err := db.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,1700001200,'api.example.com','GET','/','http://api.example.com/',403,'text/html',0,0,'')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head,resp_body) VALUES(?,'GET / HTTP/1.1','HTTP 403',?)`, id, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{"waf": `{"kind":"waf","sign":"modsecurity"}`, "app": ""} {
+		w := request("GET", "/api/traffic/exchange?id="+id, "")
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
+			t.Fatalf("GET exchange %s = %d %s", id, w.Code, w.Body)
+		}
+		if string(got["block"]) != want {
+			t.Errorf("exchange %s: block = %s, want %q", id, got["block"], want)
+		}
+	}
+}

@@ -2978,6 +2978,8 @@ const exchanges = [
   ["x-17", "10.10.10.20", "GET", "http://10.10.10.20:8080/script", 200, "text/html", 14200],
   ["x-18", "10.10.10.20", "POST", "http://10.10.10.20:8080/scriptText", 200, "text/plain", 86],
   ["x-19", "10.10.10.10", "POST", "https://10.10.10.10:445/psexec", 200, "application/octet-stream", 0],
+  ["x-20", "www.acme.com", "GET", "https://www.acme.com/search?q=%27%20or%201%3D1", 403, "text/html", 65],
+  ["x-21", "shop.acme.com", "GET", "https://shop.acme.com/account", 403, "text/html", 31],
   ["x-ws", "api.acme.com", "GET", "wss://api.acme.com/live", 101, "websocket", 3600],
   ["x-sse", "api.acme.com", "GET", "https://api.acme.com/events", 200, "text/event-stream", 90],
 ] as const;
@@ -3091,6 +3093,20 @@ export const trafficStreamDetails: Record<string, TrafficDetail> = {
     resp: "HTTP/1.1 200 OK\nContent-Type: text/event-stream\n\n",
     stream_kind: "sse",
     stream_count: trafficStreamMessages["x-sse"].length,
+  },
+};
+
+// Responses of a filter in front of the target instead of the application.
+export const trafficBlockedDetails: Record<string, TrafficDetail> = {
+  "x-20": {
+    req: "GET /search?q=%27%20or%201%3D1 HTTP/1.1\nHost: www.acme.com\n\n",
+    resp: "HTTP/1.1 403 Forbidden\nContent-Type: text/html\n\n<h1>Forbidden</h1><p>This request was blocked by ModSecurity.</p>",
+    block: { kind: "waf", sign: "modsecurity" },
+  },
+  "x-21": {
+    req: "GET /account HTTP/1.1\nHost: shop.acme.com\n\n",
+    resp: "HTTP/1.1 403 Forbidden\nCf-Mitigated: challenge\nContent-Type: text/html\n\n<title>Just a moment...</title>",
+    block: { kind: "bot_check", provider: "cloudflare", sign: "cf-mitigated" },
   },
 };
 
