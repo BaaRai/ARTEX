@@ -1,0 +1,54 @@
+name: Bug report
+description: Report unexpected behavior in ARTEX after installation
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public.** If you suspect a vulnerability in ARTEX, use the
+        [private reporting form](https://github.com/BaaRai/ARTEX/security/advisories/new) instead.
+
+        Check [open issues](https://github.com/BaaRai/ARTEX/issues) first and report one problem at a time.
+        For installation or startup problems, use [Installation help](https://github.com/BaaRai/ARTEX/issues/new?template=installation.yml).
+  - type: input
+    id: version
+    attributes:
+      label: ARTEX version or commit
+      description: Include the release tag or the commit you built from.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include your OS and installation method. For UI bugs, include the browser and its version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the shortest sequence of steps that shows the problem. Use sample data, not real task data.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Describe what happened in words. Include any error message as redacted text, even if you attach a screenshot.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: I removed credentials, tokens, private URLs and sensitive task data from the report and any attachments.
+          required: true
