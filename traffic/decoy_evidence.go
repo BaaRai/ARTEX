@@ -174,13 +174,13 @@ func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, au
 				if !isBinarySignalMIME(mime) {
 					blobRead := false
 					if respBlob != "" {
-						decodedResp, blobRead = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
+						decodedResp, blobRead = t.signalResponseBlobPrefix(respHeaders, respBlob, respEncoding, signalMaxBodyParse)
 						if !blobRead {
 							return nil, errors.New("the traffic scan did not finish")
 						}
 					}
 					if (!blobRead || len(decodedResp) == 0) && len(respBody) > 0 {
-						decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
+						decodedResp = decodeSignalBodyPrefix(accessDechunk(respHeaders, respBody), respEncoding, signalMaxBodyParse)
 					}
 				}
 			}

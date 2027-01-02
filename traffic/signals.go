@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"slices"
@@ -426,6 +428,35 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 	return decodeSignalReaderPrefix(bytes.NewReader(body), enc, maxBytes)
 }
 
+// signalDechunk streams body without the chunked framing that a raw recording keeps.
+// framed is false for a body that was stored without it, which is returned whole.
+func signalDechunk(headers []HARHeader, body io.Reader) (r io.Reader, framed bool) {
+	if !wireChunked(harHeadersToHTTP(headers)) {
+		return body, false
+	}
+	br := bufio.NewReader(body)
+	head, _ := br.Peek(br.Size())
+	if n, _ := httputil.NewChunkedReader(bytes.NewReader(head)).Read(make([]byte, 1)); n == 0 {
+		return br, false
+	}
+	return httputil.NewChunkedReader(br), true
+}
+
+// signalResponseBlobPrefix is signalBlobPrefix for the blob of a response, whose
+// recording can keep the chunked framing.
+func (t *Traffic) signalResponseBlobPrefix(headers []HARHeader, hash, encoding string, maxBytes int) (out []byte, ok bool) {
+	f, _, err := t.Blob(hash)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	// Broken framing is no storage error, so the blob is watched below it.
+	src := &signalBlobReader{r: f}
+	body, _ := signalDechunk(headers, io.LimitReader(src, int64(maxIndexCompressedInput)))
+	out, _ = readSignalBlobPrefix(body, encoding, maxBytes)
+	return out, src.err == nil
+}
+
 // signalBlobPrefix returns at most maxBytes of the decoded body held in the
 // blob store under hash. ok is false when the blob cannot be opened, so the
 // caller can fall back to the inline preview.
@@ -512,15 +543,15 @@ type signalJSBudget struct{ compressed, plain int }
 // respText, the prefix that the scan read, and "" for every other response or
 // when the end cannot be read. text is the script from its start as far as it was
 // read, "" when it was not. inline is the stored body as the scan read it.
-func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, status int, respText, blob, encoding string, inline []byte, left *signalJSBudget) (tail, text string) {
+func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, status int, respText, blob, encoding string, respHeaders []HARHeader, inline []byte, left *signalJSBudget) (tail, text string) {
 	enc := strings.ToLower(strings.TrimSpace(encoding))
 	compressed := enc != "" && enc != "identity"
-	// An inline compressed body that hit signalMaxBodyParse was truncated by the
-	// scan query before decompression. Stored or low-ratio blocks (for example,
+	// An inline compressed or chunked body that hit signalMaxBodyParse was truncated
+	// by the scan query before it was decoded. Stored or low-ratio blocks (for example,
 	// Go 1.27's compress/flate on high-entropy text) can decode to fewer than
 	// signalMaxBodyParse bytes from that prefix even when the full script is much
 	// longer, so still fetch the full inline body in that case.
-	inlineCut := compressed && blob == "" && len(inline) == signalMaxBodyParse
+	inlineCut := (compressed || wireChunked(harHeadersToHTTP(respHeaders))) && blob == "" && len(inline) == signalMaxBodyParse
 	if status >= 400 || !isSignalScript(mime, tmpl) || respText == "" || (len(respText) < signalMaxBodyParse && !inlineCut) {
 		return "", ""
 	}
@@ -540,10 +571,12 @@ func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, statu
 		}
 		src = bytes.NewReader(inline)
 	}
-	var r io.Reader = src
+	var r io.Reader
+	framed := false
 	budget := &left.compressed
 	if compressed {
-		if r = signalDecoder(src, enc); r == nil {
+		r, _ = signalDechunk(respHeaders, src)
+		if r = signalDecoder(r, enc); r == nil {
 			return "", ""
 		}
 	} else { // the end can be had without the budget
@@ -555,6 +588,7 @@ func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, statu
 		if _, err := src.Seek(0, io.SeekStart); err != nil {
 			return tail, ""
 		}
+		r, framed = signalDechunk(respHeaders, src)
 		budget = &left.plain
 	}
 	limit := int64(min(signalJSDecodeMax, *budget))
@@ -563,10 +597,10 @@ func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, statu
 	*budget -= int(n)
 	text = out.String()
 	switch {
-	case !compressed:
+	case !compressed && !framed:
 		return tail, text
 	case err != nil || n > limit:
-		return "", text // not the end of the script
+		return tail, text // text does not reach the end of the script
 	}
 	return text[max(0, len(text)-signalJSTailBytes):], text
 }

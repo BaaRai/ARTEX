@@ -194,7 +194,7 @@ WHERE lower(e.host) = ?`
 		}
 		decodedResp := []byte(nil)
 		if len(respBody) > 0 {
-			decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, surfaceMaxBodyParse)
+			decodedResp = decodeSignalBodyPrefix(accessDechunk(respHeaders, respBody), respEncoding, surfaceMaxBodyParse)
 		}
 		deceptionRecords = append(deceptionRecords, deceptionRecord{
 			ID: id, TaskID: taskID, Host: hostName, Method: method, Template: tmpl,
