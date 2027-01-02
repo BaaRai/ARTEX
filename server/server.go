@@ -1356,6 +1356,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "POST /api/tasks/{id}/scope/decline", perm.Authenticated, s.taskScopeDecline)
 	s.handle(mux, "GET /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeAdd)
 	s.handle(mux, "DELETE /api/tasks/{id}/path-scope/{row}", perm.Authenticated, s.taskPathScopeDelete)
@@ -2689,6 +2690,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
+	// Explicit operator configuration at creation (allow intercept rules and
+	// credential domains) is approved scope from the start, so the operator
+	// is never asked to approve a host they configured themselves.
+	// Agent-discovered targets still land unapproved and grant nothing until
+	// approved in the banner. Free-text targets are not extracted here:
+	// seedInitialOperatorScope above already seeds the goal host narrowly.
+	s.seedOperatorConfigScope(t, interceptRules, req.Credentials)
 	skipGoals := t.ctf()
 	if req.SkipGoalDecomposition != nil {
 		skipGoals = *req.SkipGoalDecomposition
@@ -3284,6 +3292,46 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	s.resetTaskFrontierGate(t.ID)
 	notifyScopeApproval(t, ts)
+	writeJSON(w, 200, ts)
+}
+
+// taskScopeDecline records an operator decline for one pending scope target:
+// the row persists as source='declined', grants nothing, and an agent re-adding
+// the same target cannot resurrect the approval prompt.
+func (s *Server) taskScopeDecline(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	var body struct {
+		Kind  string `json:"kind"`
+		Value string `json:"value"`
+		Port  *int   `json:"port,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	explicitPort := 0
+	if body.Port != nil {
+		if *body.Port < 0 || *body.Port > 65535 {
+			writeErr(w, 400, fmt.Sprintf("invalid port %d: must be between 0 and 65535", *body.Port))
+			return
+		}
+		explicitPort = *body.Port
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	ts, err := as.DeclineTaskScopeWithPort(taskID, body.Kind, body.Value, explicitPort)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	writeJSON(w, 200, ts)
 }
 

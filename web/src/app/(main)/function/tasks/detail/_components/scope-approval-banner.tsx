@@ -111,6 +111,32 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     }
   };
 
+  const decline = async (target: ScopeApproval) => {
+    setBusy(true);
+    try {
+      const result = await api.declineTaskScope(taskId, target.kind, target.value, target.port);
+      if (result.approved_by_operator) {
+        // Another operator approved it first; a decline never revokes a grant.
+        toast.info(t("Scope was already approved or is no longer pending."));
+      } else {
+        toast.info(t("Scope declined. It grants nothing and will not ask again."));
+      }
+    } catch {
+      toast.error(t("Failed to decline scope."));
+    } finally {
+      const seq = ++requestSeq.current;
+      await api.taskScope(taskId).then(
+        (result) => {
+          if (seq !== requestSeq.current) return;
+          setRows(Array.isArray(result.scope) ? result.scope : []);
+          setEgress(Array.isArray(result.egress) ? result.egress : []);
+        },
+        () => undefined,
+      );
+      setBusy(false);
+    }
+  };
+
   return (
     <div
       role="alert"
@@ -160,6 +186,15 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
               onClick={() => void approve([target])}
             >
               {t("Approve")}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              aria-label={t("Decline {value}", { value: target.label })}
+              onClick={() => void decline(target)}
+            >
+              {t("Decline")}
             </Button>
           </span>
         ))}

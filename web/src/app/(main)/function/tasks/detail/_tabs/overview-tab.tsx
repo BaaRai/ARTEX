@@ -102,6 +102,7 @@ const SCOPE_SOURCE_LABELS: Record<TaskScopeRow["source"], string> = {
   agent: t("Agent"),
   manual: t("Manual"),
   turbo: t("Turbo"),
+  declined: t("Declined"),
 };
 
 function StatCard({

@@ -414,7 +414,7 @@ test("an approved trailing-dot root domain exact key clears an inherited copy", 
   assert.deepEqual(pending, []);
 });
 
-test("an approved root domain does not hide a pending subdomain", () => {
+test("an approved root domain hides a pending subdomain it already grants", () => {
   const pending = pendingScopeApprovals(
     [
       row({ id: 1, kind: "root_domain", domain: "example.com", approved_by_operator: true }),
@@ -422,9 +422,76 @@ test("an approved root domain does not hide a pending subdomain", () => {
     ],
     "7",
   );
+  assert.deepEqual(pending, []);
+});
+
+test("an approved exact host does not hide a broader pending domain request", () => {
+  for (const kind of ["root_domain", "subdomain"]) {
+    const pending = pendingScopeApprovals(
+      [
+        row({ id: 1, kind: "exact_host", domain: "example.com", approved_by_operator: true }),
+        row({ id: 2, kind, domain: "example.com" }),
+      ],
+      "7",
+    );
+    assert.deepEqual(
+      pending.map((p) => p.kind),
+      [kind],
+    );
+  }
+  // The exact request itself is covered.
   assert.deepEqual(
-    pending.map((p) => p.value),
-    ["api.example.com"],
+    pendingScopeApprovals(
+      [
+        row({ id: 1, kind: "exact_host", domain: "example.com", approved_by_operator: true }),
+        row({ id: 2, task_id: 3, kind: "exact_host", domain: "example.com" }),
+      ],
+      "7",
+    ),
+    [],
+  );
+});
+
+test("a declined exact host does not hide a broader pending domain request", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "exact_host", domain: "example.com", source: "declined" }),
+      row({ id: 2, task_id: 3, kind: "root_domain", domain: "example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.kind),
+    ["root_domain"],
+  );
+});
+
+test("an own-task decline suppresses inherited ip, cidr, and company prompts", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "203.0.113.7/32", source: "declined" }),
+      row({ id: 2, task_id: 3, kind: "ip", net: "203.0.113.7/32", port: 443 }),
+      row({ id: 3, kind: "cidr", net: "198.51.100.0/24", source: "declined", port: 443 }),
+      row({ id: 4, task_id: 3, kind: "cidr", net: "198.51.100.0/24", port: 443 }),
+      row({ id: 5, kind: "company", company_id: 42, source: "declined" }),
+      row({ id: 6, task_id: 3, kind: "company", company_id: 42 }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("a port-pinned decline does not suppress other ports", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "203.0.113.7/32", source: "declined", port: 443 }),
+      row({ id: 2, task_id: 3, kind: "ip", net: "203.0.113.7/32", port: 8443 }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.port),
+    [8443],
   );
 });
 

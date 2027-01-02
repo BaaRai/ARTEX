@@ -427,7 +427,7 @@ export interface TaskScopeRow {
   net?: string;
   value?: string;
   port?: number; // 0/absent = any port; 1..65535 = exact port
-  source: "auto" | "agent" | "manual" | "turbo";
+  source: "auto" | "agent" | "manual" | "turbo" | "declined";
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)

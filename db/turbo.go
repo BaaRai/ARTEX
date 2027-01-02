@@ -768,7 +768,7 @@ func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID in
 			    approved_by_operator = TRUE,
 			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
 			    expanded = FALSE
-			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr')`, taskID, netStr, port)
+			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr') AND source <> 'declined'`, taskID, netStr, port)
 	} else {
 		res, err = ex.ExecContext(ctx, `UPDATE task_scope
 			SET kind = 'ip', approved_by_operator = TRUE, source = 'manual', expanded = FALSE
@@ -820,7 +820,7 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr string, port int,
 			    approved_by_operator = TRUE,
 			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
 			    expanded = FALSE
-			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr')`, taskID, netStr, port)
+			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr') AND source <> 'declined'`, taskID, netStr, port)
 	} else {
 		res, err = ex.Exec(`UPDATE task_scope
 			SET kind = 'ip', approved_by_operator = TRUE, source = 'manual', expanded = FALSE
@@ -866,7 +866,7 @@ DO UPDATE SET
 	approved_by_operator = TRUE,
 	source = ` + turboPromotedSourceSQL("task_scope.source", "task_scope.approved_by_operator", "task_scope.expanded") + `,
 	expanded = FALSE
-WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
+WHERE (NOT task_scope.approved_by_operator OR task_scope.expanded) AND task_scope.source <> 'declined'`
 	_, err := tx.ExecContext(ctx, query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Port, src, ts.Reason)
 	return err
 }
@@ -973,7 +973,7 @@ func promoteTaskScopeForTurboTx(tx scopeQuerier, taskID int64) error {
 	}
 	rows, err := tx.Query(`SELECT id, kind, COALESCE(company_id, 0), COALESCE(domain, ''), COALESCE(net::text, ''), COALESCE(value, ''), COALESCE(port, 0), COALESCE(approved_by_operator, false)
 FROM task_scope
-WHERE task_id=$1 AND (NOT approved_by_operator OR COALESCE(expanded, false))
+WHERE task_id=$1 AND source <> 'declined' AND (NOT approved_by_operator OR COALESCE(expanded, false))
 ORDER BY id FOR UPDATE`, taskID)
 	if err != nil {
 		return err

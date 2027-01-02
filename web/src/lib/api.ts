@@ -733,6 +733,13 @@ export const api = {
       ...(port !== undefined && port > 0 ? { port } : {}),
       reason,
     }),
+  // Decline one pending scope target: it grants nothing and will not ask again.
+  declineTaskScope: (id: string, kind: string, value: string, port?: number) =>
+    post<TaskScopeRow>(`/tasks/${id}/scope/decline`, {
+      kind,
+      value,
+      ...(port ? { port } : {}),
+    }),
   // Delete one test scope row of this task.
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).

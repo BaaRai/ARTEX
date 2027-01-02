@@ -823,7 +823,7 @@ CREATE TABLE IF NOT EXISTS task_scope (
     net         CIDR,          -- ip / cidr
     value       TEXT,          -- icp / keyword
     port        INTEGER NOT NULL DEFAULT 0 CHECK (port >= 0 AND port <= 65535),
-    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual','turbo')),
+    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual','turbo','declined')),
     reason      TEXT,
     expanded    BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -854,10 +854,11 @@ BEGIN
         WHERE conrelid='task_scope'::regclass
           AND conname='task_scope_source_check'
           AND pg_get_constraintdef(oid) LIKE '%''turbo''%'
+          AND pg_get_constraintdef(oid) LIKE '%''declined''%'
     ) THEN
         ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
         ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
-            CHECK (source IN ('auto','agent','manual','turbo'));
+            CHECK (source IN ('auto','agent','manual','turbo','declined'));
     END IF;
 END $$;
 -- Dedup: the same scope entry is stored only once per task (auto-fill bulk inserts rely on it for idempotence).

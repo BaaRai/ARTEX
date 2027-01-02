@@ -498,7 +498,7 @@ DO UPDATE SET
 	approved_by_operator = TRUE,
 	source = ` + turboPromotedSourceSQL("task_scope.source", "task_scope.approved_by_operator", "task_scope.expanded") + `,
 	expanded = FALSE
-WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
+WHERE (NOT task_scope.approved_by_operator OR task_scope.expanded) AND task_scope.source <> 'declined'`
 		}
 	}
 	var (
@@ -643,6 +643,76 @@ func (s *AssetStore) AddOperatorScopeWithPort(taskID int64, kind, value string, 
 		return ts, err
 	}
 	return ts, tx.Commit()
+}
+
+// DeclineTaskScope records an operator decline for one scope target. The row
+// stays (source='declined', approved_by_operator=false) so an agent re-adding
+// the same target hits ON CONFLICT DO NOTHING and cannot resurrect the
+// approval prompt; a later operator approve (AddOperatorScope) promotes it
+// normally. Declining a root_domain also declines the unapproved subdomain
+// and exact_host rows under it. Declining never revokes an approved row.
+func (s *AssetStore) DeclineTaskScope(taskID int64, kind, value string) (TaskScope, error) {
+	return s.DeclineTaskScopeWithPort(taskID, kind, value, 0)
+}
+
+// DeclineTaskScopeWithPort is DeclineTaskScope with an optional explicit port
+// restriction (0 = all ports or use inline value:port; 1..65535 = exact port).
+func (s *AssetStore) DeclineTaskScopeWithPort(taskID int64, kind, value string, port int) (TaskScope, error) {
+	// allowTurbo=false: a decline must never be promoted by Turbo.
+	ts, err := s.addScopeInternal(taskID, kind, value, port, "declined by operator", "declined", false, false)
+	if err != nil {
+		return ts, err
+	}
+	if ts.ApprovedByOperator {
+		// The target is already approved; declining does not revoke a grant
+		// (delete the row to withdraw it).
+		return ts, nil
+	}
+	// addScopeInternal upserts DO NOTHING on conflict; force the declined
+	// state on the existing unapproved row(s) so the banner clears and
+	// stays cleared.
+	var companyID int64
+	if ts.CompanyID != nil {
+		companyID = *ts.CompanyID
+	}
+	_, err = s.execer().Exec(`UPDATE task_scope
+		SET source='declined', reason='declined by operator', expanded=FALSE
+		WHERE task_id=$1 AND approved_by_operator=false AND (
+		  (kind=$2 AND COALESCE(domain,'')=$3
+		   AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'')
+		   AND COALESCE(company_id,0)=$5 AND COALESCE(value,'')=$6 AND ($7=0 OR port=$7))
+		  OR ($2 IN ('ip','cidr') AND kind IN ('ip','cidr')
+		   AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'') AND ($7=0 OR port=$7))
+		  OR ($2='root_domain' AND $3<>'' AND kind IN ('root_domain','subdomain','exact_host')
+		   AND domain IS NOT NULL
+		   AND (domain=$3 OR right(domain, length($3)+1)='.' || $3)
+		   AND ($7=0 OR port=$7))
+		)`,
+		taskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value, ts.Port)
+	if err != nil {
+		return ts, err
+	}
+	// Report the persisted state, not the intended one: a concurrent approval
+	// can win between addScopeInternal's read and the UPDATE above (which then
+	// skips the approved row), and the caller must not be told the target was
+	// declined while the stored row remains approved.
+	if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
+		return ts, err
+	} else if found {
+		ts.Source = persistedSrc
+		ts.ApprovedByOperator = persistedApproved
+		ts.Expanded = persistedExpanded
+		if persistedSrc == "declined" {
+			ts.Reason = "declined by operator"
+		} else {
+			ts.Reason = ""
+		}
+		return ts, nil
+	}
+	ts.Source = "declined"
+	ts.Reason = "declined by operator"
+	ts.Expanded = false
+	return ts, nil
 }
 
 // lockTaskRowForScopeWrite takes the tasks row FOR KEY SHARE before an operator
@@ -957,7 +1027,7 @@ func (s *AssetStore) isScopeExpansion(taskID int64, candidate TaskScope) (bool, 
 	}
 	var declared []TaskScope
 	for _, r := range existing {
-		if r.Source != "auto" {
+		if r.Source != "auto" && r.Source != "declined" {
 			declared = append(declared, r)
 		}
 	}
@@ -1164,9 +1234,9 @@ func (s *AssetStore) CoverageEnabled(taskID int64) (bool, error) {
 // declared ip/cidr. A declared company, icp or keyword row is not a root here. Auto
 // rows come from target-derived content (insert_assets, intent asset_ids), so
 // anything else stays out of the coverage denominator and list_untested_assets.
-const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
+const declaredScopeFilter = `(ts.source NOT IN ('auto','declined') OR EXISTS (
     SELECT 1 FROM task_scope d
-    WHERE d.task_id = ts.task_id AND d.source <> 'auto'
+    WHERE d.task_id = ts.task_id AND d.source NOT IN ('auto','declined')
       AND (d.port = 0 OR d.port = ts.port)
       AND (
          (d.kind IN ('root_domain','subdomain') AND ts.domain IS NOT NULL
@@ -1677,7 +1747,7 @@ func (s *AssetStore) AppInDeclaredScope(taskID int64, pkg string) (bool, error) 
 	var ok bool
 	err = s.db.QueryRow(`SELECT EXISTS (
   SELECT 1 FROM task_scope
-  WHERE task_id=$1 AND kind='app' AND source <> 'auto' AND value=$2
+  WHERE task_id=$1 AND kind='app' AND source NOT IN ('auto','declined') AND value=$2
 )`, taskID, p).Scan(&ok)
 	return ok, err
 }
@@ -1697,7 +1767,7 @@ func (s *AssetStore) HostInDeclaredScope(taskID int64, host string) (bool, error
 	if addr, err := netip.ParseAddr(h); err == nil {
 		addr = addr.Unmap()
 		rows, err := s.db.Query(`SELECT COALESCE(net::text,'') FROM task_scope
-WHERE task_id=$1 AND source <> 'auto' AND kind IN ('ip','cidr')`, taskID)
+WHERE task_id=$1 AND source NOT IN ('auto','declined') AND kind IN ('ip','cidr')`, taskID)
 		if err != nil {
 			return false, err
 		}
@@ -1718,7 +1788,7 @@ WHERE task_id=$1 AND source <> 'auto' AND kind IN ('ip','cidr')`, taskID)
 		return false, nil
 	}
 	rows, err := s.db.Query(`SELECT kind, COALESCE(domain,'') FROM task_scope
-WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain','exact_host')`, taskID)
+WHERE task_id=$1 AND source NOT IN ('auto','declined') AND kind IN ('root_domain','subdomain','exact_host')`, taskID)
 	if err != nil {
 		return false, err
 	}
