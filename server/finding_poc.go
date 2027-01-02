@@ -916,16 +916,17 @@ func executeVerifyReplay(
 			continue
 		}
 
-		rawBody, _, decErr := evidence.DecodeHTTPBody(httpResp.Header.Get("Content-Encoding"), httpResp.Body, evidence.PoCMaxBodyBytes)
+		rawBody, truncated, decErr := evidence.DecodeHTTPBody(httpResp.Header.Get("Content-Encoding"), httpResp.Body, evidence.PoCMaxBodyBytes)
 		_ = httpResp.Body.Close()
 		cancel()
 
 		obs := evidence.ObservedHTTPResponse{
-			StatusCode:  httpResp.StatusCode,
-			ContentType: httpResp.Header.Get("Content-Type"),
-			Location:    httpResp.Header.Get("Location"),
-			Body:        rawBody,
-			LatencyMS:   time.Since(stepStart).Milliseconds(),
+			StatusCode:    httpResp.StatusCode,
+			ContentType:   httpResp.Header.Get("Content-Type"),
+			Location:      httpResp.Header.Get("Location"),
+			Body:          rawBody,
+			BodyTruncated: truncated,
+			LatencyMS:     time.Since(stepStart).Milliseconds(),
 		}
 		if decErr != nil {
 			obs.Error = "failed to decode response body"

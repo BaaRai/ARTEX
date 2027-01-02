@@ -146,12 +146,13 @@ type PoCStep struct {
 
 // ObservedHTTPResponse is the normalized outcome of replaying one PoCStep.
 type ObservedHTTPResponse struct {
-	StatusCode  int
-	ContentType string
-	Location    string
-	Body        []byte
-	LatencyMS   int64
-	Error       string
+	StatusCode    int
+	ContentType   string
+	Location      string
+	Body          []byte
+	BodyTruncated bool
+	LatencyMS     int64
+	Error         string
 }
 
 // StepEvalResult is the secret-free deterministic evaluation of one replayed step.
@@ -175,6 +176,7 @@ type StepEvalResult struct {
 	ForbiddenMarkersFound   []string `json:"forbidden_markers_found,omitempty"`
 	ExpectedMinBytes        int      `json:"expected_min_bytes,omitempty"`
 	ObservedBytes           int      `json:"observed_bytes"`
+	BodyTruncated           bool     `json:"body_truncated,omitempty"`
 	FailureReasons          []string `json:"failure_reasons,omitempty"`
 	Error                   string   `json:"error,omitempty"`
 }
@@ -663,6 +665,7 @@ func EvaluatePoCStep(step PoCStep, obs ObservedHTTPResponse) StepEvalResult {
 		ExpectedLocationPrefix: step.Expected.LocationPrefix,
 		ExpectedMinBytes:       step.Expected.MinResponseBytes,
 		ObservedBytes:          len(obs.Body),
+		BodyTruncated:          obs.BodyTruncated,
 	}
 
 	if strings.TrimSpace(obs.Error) != "" {
@@ -755,6 +758,7 @@ func EvaluatePoCVerdict(bundle *PoCBundle, results []StepEvalResult) (verdict st
 	proofTotal, proofPassed, strongProofPassed := 0, 0, 0
 	baselineTotal, baselineFailed := 0, 0
 	unexpectedGatewayError := false
+	truncatedMissingMarkers := false
 
 	for _, r := range results {
 		if r.Role == "baseline" {
@@ -776,6 +780,8 @@ func EvaluatePoCVerdict(bundle *PoCBundle, results []StepEvalResult) (verdict st
 			}
 		} else if isUnexpectedAvailabilityStatus(r.ExpectedStatus, r.ObservedStatus) {
 			unexpectedGatewayError = true
+		} else if r.BodyTruncated && len(r.MissingMarkers) > 0 {
+			truncatedMissingMarkers = true
 		}
 	}
 
@@ -789,6 +795,9 @@ func EvaluatePoCVerdict(bundle *PoCBundle, results []StepEvalResult) (verdict st
 	}
 	if unexpectedGatewayError {
 		return PoCVerdictInconclusive, "target returned an unexpected availability or rate-limit status (429/502/503/504)"
+	}
+	if truncatedMissingMarkers {
+		return PoCVerdictInconclusive, "proof response body was truncated before all expected markers could be checked"
 	}
 	if proofPassed == proofTotal {
 		if strongProofPassed == 0 {
