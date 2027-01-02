@@ -71,6 +71,7 @@ var registry = map[string]Channel{
 	KindSlack:    slackChannel{},
 	KindTeams:    teamsChannel{},
 	KindLine:     lineChannel{},
+	KindNtfy:     ntfyChannel{},
 }
 
 // Get returns the channel implementation for a type.

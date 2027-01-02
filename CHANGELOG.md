@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **ntfy notification channel with task progress**: System → Notifications gains an `ntfy` channel (ntfy.sh or a self-hosted server; topic, optional access token or username/password, priority fixed or automatic by severity). Findings arrive as plain-text pushes (no markdown, so target-derived text cannot become a link) with the detail page as the click action; critical rings at priority 5. Each ntfy channel can also opt in to task progress: `milestones` pushes when a task starts running and when it ends (done / failed / timeout, with duration and a findings tally), `verbose` adds one push per finished worker intent. Progress pushes are best effort and bypass the findings outbox and filters.
+
 ## [0.7.3] - 2026-12-30
 
 ### Added
