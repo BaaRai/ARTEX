@@ -172,6 +172,7 @@ services:
       # (empty/off default; shadow|inject). See .env.example.
       ARTEX_DNS_RESOLVERS: ${ARTEX_DNS_RESOLVERS:-}
       ARTEX_CONTEXT_TELEMETRY: ${ARTEX_CONTEXT_TELEMETRY:-}
+      ARTEX_LLM_RECORD_PRIVACY: ${ARTEX_LLM_RECORD_PRIVACY:-}
       ARTEX_PAUSED_SANDBOX_IDLE_WAIT: ${ARTEX_PAUSED_SANDBOX_IDLE_WAIT:-}
       ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-}
       # Tool projection: send workers and planners only the tools closest to their intent (empty = off), and how

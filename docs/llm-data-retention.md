@@ -16,6 +16,62 @@ The recording toggle applies when each call starts. Turning it off leaves
 existing rows in place, and calls already in flight can still finish recording.
 For context telemetry details, see [LLM context size telemetry](context-telemetry.md).
 
+### Recording privacy mode
+
+Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment and restart
+that server. Use a server build that includes recording privacy mode before
+enabling recording. The GHCR Compose file may default to an older release
+that does not support this option. Set `ARTEX_IMAGE_TAG` to a release that
+includes it and pull the image using the deployment's Compose file arguments,
+or build the server image from updated source. For a supplied Compose
+deployment, set the option in `.env` and
+run `docker compose up -d artex` with the same Compose file arguments used for
+the deployment. Compose recreates the service when its configuration changes.
+`docker compose restart` retains the previous container environment. A shell
+variable can override `.env`, so unset or update any exported
+`ARTEX_LLM_RECORD_PRIVACY` value first. After recreation, verify that
+`docker compose exec -T artex printenv ARTEX_LLM_RECORD_PRIVACY` prints `1`
+(use the same Compose file arguments here as well). This verifies the
+environment setting; confirm separately that the running image includes the
+feature before turning on recording.
+The mode applies to newly started calls when **Recording** is on;
+the existing recording toggle remains off by default.
+
+- The normalized request and response retain message and tool identities,
+  non-secret content, status and usage. Recognized structured credential fields
+  (such as passwords, API keys, and bearer tokens) are masked. JSON-encoded
+  objects and arrays are scanned within text values, including within surrounding
+  prose or matching tool-output frames. Known credentials from the same record
+  are also masked in textual echoes, including JSON numeric values and text
+  spanning embedded JSON boundaries. An entire intersected fragment may be
+  withheld if the credential covers only part of its structure. Numeric
+  literals are matched by exact numeric value, including equivalent decimal
+  or exponent spellings. Short textual values are matched only when an
+  entire string or numeric value equals the credential.
+  Recognized header aliases, header name/value pairs, textual echoes using the
+  standard Go JSON/string-quoted spellings, and generic payload keys are
+  covered. Other arbitrary escape spellings in free text may remain. Structured
+  authorization decisions with a recognized status and review ID retain those
+  fields when credential discovery completes successfully. If credential
+  discovery encounters ambiguous credential content or cannot complete within
+  its bounds, potentially sensitive content is withheld
+  with an explicit marker while the known message/tool identities and usage
+  are retained.
+- Raw provider request/response bodies and provider error details are omitted
+  in this mode. Fragmented streaming content and opaque error bodies cannot be
+  reliably scrubbed. The response retains captured HTTP attempt status codes,
+  byte counts, truncation and attempt-limit markers, and both normalized bodies identify the
+  `structured-credentials` privacy mode. These records are not raw wire copies.
+- This is a structured-field protection, not a guarantee of de-identification
+  of arbitrary free text. Unknown secrets in free text or malformed structured content, and earlier records,
+  are outside its coverage. Activity, transcripts, diagnostic logs and OpenTelemetry are
+  separate stores, unaffected by this setting.
+
+When the environment setting is off or unset, enabled LLM recording retains
+its existing full-debug behavior. No provider request, reply, or live tool
+execution is changed by the recording privacy mode.
+
+
 ## Transcripts, activity, diagnostics, and trace exports
 
 - Task and chat transcripts live under `<data-dir>/transcripts`. They can
