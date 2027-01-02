@@ -625,3 +625,9 @@ func TestTaskProxyScanCompleteRunHasNoUnscannedPorts(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
 }
+
+func TestParseArgsRejectsOverflowingMaxRate(t *testing.T) {
+	if _, err := parseArgs([]string{"--max-rate", "1e-10", "203.0.113.10"}, []int{80}); err == nil {
+		t.Fatal("parseArgs(--max-rate 1e-10) succeeded, want error")
+	}
+}
