@@ -52,13 +52,27 @@ export default function LoginPage() {
       window.location.replace("/function/tasks");
       return;
     }
+    const checkPasswordState = () =>
+      api
+        .authStatus()
+        .then(({ initialized }) => {
+          if (!initialized) router.replace("/setup");
+        })
+        .catch(() => dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") }))
+        .finally(() => dispatch({ type: "statusChecked" }));
+    // Signed in through the company SSO gateway? The gateway puts the identity
+    // on the request; exchange it for an ARTEX session without a password page.
     api
-      .authStatus()
-      .then(({ initialized }) => {
-        if (!initialized) router.replace("/setup");
+      .ssoLogin()
+      .then(({ token: ssoToken }) => {
+        if (ssoToken) {
+          auth.setToken(ssoToken);
+          window.location.replace("/function/tasks");
+          return;
+        }
+        return checkPasswordState();
       })
-      .catch(() => dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") }))
-      .finally(() => dispatch({ type: "statusChecked" }));
+      .catch(() => checkPasswordState());
   }, [router]);
 
   async function handleSubmit(e: React.FormEvent) {
