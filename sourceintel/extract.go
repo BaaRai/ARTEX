@@ -471,6 +471,7 @@ var (
 	rePHPActionRef = regexp.MustCompile(`["'](?:\w*\\)*(\w+)@(\w+)["']`)
 
 	reInlineHandler = regexp.MustCompile(`=>|\bfunction\b[^(]*\(`)
+	reGoInlineFunc  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])func\s*\(`)
 	// The object in front of the call that declares a route.
 	reRouteObject = regexp.MustCompile(`([\w$]+)\s*\.\s*\w+\s*\(\s*["'` + "`" + `]`)
 
@@ -811,16 +812,20 @@ func extractGoRoutes(relPath string, lines []string) []SourceRoute {
 		}
 		if m := reGoRouterVerb.FindStringSubmatch(line); m != nil {
 			rpath := normalizeRoutePath(m[2])
-			handler := lastArgument(line[strings.Index(line, m[0])+len(m[0]):])
-			if strings.HasPrefix(handler, "func(") {
+			rest := line[strings.Index(line, m[0])+len(m[0]):]
+			handler := lastArgument(rest)
+			cleaned := redactGoHandlerLiterals(handler)
+			if hasGoInlineFuncLiteral(cleaned) {
 				handler = "inline"
+			} else {
+				handler = inlineHandler(cleaned, rest)
 			}
 			routes = append(routes, SourceRoute{
 				Method:   normalizeHTTPMethod(m[1]),
 				Path:     rpath,
 				File:     relPath,
 				Line:     i + 1,
-				Handler:  extractLastHandlerArg(handler),
+				Handler:  handler,
 				AuthHint: classifyAuthHint(rpath, line),
 			})
 		}
@@ -842,6 +847,14 @@ func lastArgument(rest string) string {
 			}
 		case c == '"' || c == '\'' || c == '`':
 			quote = c
+		case c == '/' && i+1 < len(rest) && rest[i+1] == '/':
+			return strings.TrimSpace(rest[min(start, i):i])
+		case c == '/' && i+1 < len(rest) && rest[i+1] == '*':
+			if end := strings.Index(rest[i+2:], "*/"); end >= 0 {
+				i += end + 3
+			} else {
+				return strings.TrimSpace(rest[min(start, i):i])
+			}
 		case c == '(' || c == '[' || c == '{':
 			depth++
 		case c == ')' || c == ']' || c == '}':
@@ -853,6 +866,164 @@ func lastArgument(rest string) string {
 		}
 	}
 	return strings.TrimSpace(rest[start:])
+}
+
+// redactGoHandlerLiterals strips Go comments and masks string, rune, raw string,
+// and standalone numeric literals inside a Go handler expression so secrets,
+// config values, or private notes passed to middleware wrappers are not exported
+// verbatim in route JSON.
+func redactGoHandlerLiterals(handler string) string {
+	var b strings.Builder
+	b.Grow(len(handler))
+	writeSep := func(next int) {
+		if b.Len() == 0 || next >= len(handler) {
+			return
+		}
+		prev := b.String()[b.Len()-1]
+		if prev == ' ' || prev == '\t' || prev == '\n' {
+			return
+		}
+		n := handler[next]
+		if n == ' ' || n == '\t' || n == '\n' || n == ',' || n == ')' || n == ']' || n == '}' {
+			return
+		}
+		b.WriteByte(' ')
+	}
+	for i := 0; i < len(handler); i++ {
+		c := handler[i]
+		if c == '"' || c == '\'' || c == '`' {
+			quote := c
+			i++
+			for i < len(handler) {
+				ch := handler[i]
+				if ch == '\\' && quote != '`' {
+					i += 2
+					continue
+				}
+				if ch == quote {
+					break
+				}
+				i++
+			}
+			b.WriteByte(quote)
+			b.WriteString("<redacted>")
+			b.WriteByte(quote)
+			continue
+		}
+		if c == '/' && i+1 < len(handler) && handler[i+1] == '/' {
+			i += 2
+			for i < len(handler) && handler[i] != '\n' {
+				i++
+			}
+			writeSep(i + 1)
+			continue
+		}
+		if c == '/' && i+1 < len(handler) && handler[i+1] == '*' {
+			i += 2
+			for i+1 < len(handler) && !(handler[i] == '*' && handler[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(handler) {
+				i++ // consume closing '/'
+			} else {
+				i = len(handler) - 1 // unclosed block comment runs to end
+			}
+			writeSep(i + 1)
+			continue
+		}
+		if c >= '0' && c <= '9' {
+			prevIdent := i > 0 && isIdentChar(handler[i-1])
+			if !prevIdent {
+				for i < len(handler) {
+					ch := handler[i]
+					if (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') ||
+						ch == '_' || ch == '.' || ch == 'x' || ch == 'X' || ch == 'o' || ch == 'O' ||
+						ch == 'b' || ch == 'B' || ch == 'p' || ch == 'P' || ch == 'i' {
+						if (ch == 'e' || ch == 'E' || ch == 'p' || ch == 'P') && i+1 < len(handler) && (handler[i+1] == '+' || handler[i+1] == '-') {
+							i += 2
+							continue
+						}
+						i++
+						continue
+					}
+					break
+				}
+				i--
+				b.WriteString("<num>")
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func isIdentChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+// hasGoInlineFuncLiteral reports whether expr contains a Go function literal
+// with a body (`{...}`) rather than a function type expression such as
+// `typed[func(*gin.Context)](execCmd)`.
+func hasGoInlineFuncLiteral(expr string) bool {
+	for _, loc := range reGoInlineFunc.FindAllStringIndex(expr, -1) {
+		openIdx := strings.LastIndexByte(expr[loc[0]:loc[1]], '(')
+		if openIdx < 0 {
+			continue
+		}
+		i := loc[0] + openIdx
+		depth := 0
+		closed := false
+		for ; i < len(expr); i++ {
+			switch expr[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					i++
+					closed = true
+				}
+			}
+			if closed {
+				break
+			}
+		}
+		if !closed {
+			continue
+		}
+		for i < len(expr) {
+			for i < len(expr) && (expr[i] == ' ' || expr[i] == '\t' || expr[i] == '\n') {
+				i++
+			}
+			if i >= len(expr) {
+				break
+			}
+			if expr[i] == '{' {
+				return true
+			}
+			if expr[i] == '(' {
+				d := 0
+				for ; i < len(expr); i++ {
+					if expr[i] == '(' {
+						d++
+					} else if expr[i] == ')' {
+						d--
+						if d == 0 {
+							i++
+							break
+						}
+					}
+				}
+				continue
+			}
+			if expr[i] == ')' || expr[i] == ']' || expr[i] == ',' || expr[i] == ';' {
+				break
+			}
+			i++
+		}
+	}
+	return false
 }
 
 func extractLastHandlerArg(args string) string {
