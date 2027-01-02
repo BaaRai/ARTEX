@@ -19,7 +19,7 @@ ARTEX 是一个可自行部署的多智能体安全测试平台。规划器决�
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](../../go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[快速开始](#快速开始) · [安装指南](INSTALL.zh-CN.md) · [界面截图](#界面截图) · [工作原理](#工作原理) · [安装](#安装) · [配置](#配置) · [安全策略](SECURITY.zh-CN.md)
+[快速开始](#快速开始) · [安装指南](INSTALL.zh-CN.md) · [界面截图](#界面截图) · [工作原理](#工作原理) · [安装](#安装) · [配置](#配置) · [安全策略](SECURITY.zh-CN.md) · [iOS 客户端](../../ios/README.zh-CN.md)
 
 [![加入 Discord 社区](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![在 X 上关注我](../../web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
