@@ -236,6 +236,10 @@ type Server struct {
 	llmHealth     *llmpool.Registry
 	llmHealthSync *healthSync
 
+	// siwcIssuer is a test seam for Sign in with ChatGPT discovery; empty uses
+	// https://auth.openai.com.
+	siwcIssuer string
+
 	// Explicit task chains use one task-scoped dynamic provider shared by goals,
 	// planner, workers, and the main agent. Bundles are stable; their runtime reads
 	// the persisted current profile at every new LLM call.
@@ -796,6 +800,10 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.ThinkingType = p.ThinkingType
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
+	if cfg.Format == agent.FormatChatGPT {
+		// The SIWC Responses route requires stream:true.
+		cfg.Stream = true
+	}
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.RequestTimeout = time.Duration(db.ClampRequestTimeoutSeconds(p.RequestTimeoutSeconds)) * time.Second
 	cfg.ExtraBody = p.ExtraBody
@@ -806,6 +814,11 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	agent.ApplyOpenAIDefaults(&cfg)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+		return cfg, false
+	}
+	if cfg.Format == agent.FormatChatGPT && !agent.ChatGPTAuthAvailable() {
+		// Retain the configured values so the UI can explain why the profile is
+		// unavailable; the engine only installs it once a plan-enabled account exists.
 		return cfg, false
 	}
 	return cfg, true
@@ -834,6 +847,9 @@ func prepareLegacyLLMProfile(cfg agent.Config, stored *db.LLMProfile, sameRoute 
 			// ConfigFrom normalizes equivalent endpoints (e.g. Ollama's /v1).
 			p.BaseURL, p.ExtraBody = stored.BaseURL, stored.ExtraBody
 		}
+	}
+	if cfg.Format == agent.FormatChatGPT {
+		p.Streaming = true
 	}
 	return p
 }
@@ -1579,6 +1595,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/visibility/skill/{name}", perm.Authenticated, s.pgSkillVisibility)
 	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Authenticated, s.pgToggleSkillVisibility)
 	// LLM multi-profile
+	s.handle(mux, "GET /api/llm/chatgpt/status", perm.Authenticated, s.chatGPTStatus)
+	s.handle(mux, "POST /api/llm/chatgpt/login/start", perm.Authenticated, s.chatGPTLoginStart)
+	s.handle(mux, "GET /api/llm/chatgpt/login/{id}", perm.Authenticated, s.chatGPTLoginPoll)
+	s.handle(mux, "POST /api/llm/chatgpt/logout", perm.Authenticated, s.chatGPTLogout)
+	s.handle(mux, "POST /api/llm/chatgpt/accounts/active", perm.Authenticated, s.chatGPTActivateAccount)
 	s.handle(mux, "GET /api/llm/profiles", perm.Authenticated, s.pgListProfiles)
 	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
 	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
@@ -1683,6 +1704,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/auth/callback" {
+			s.chatGPTOAuthCallback(w, r)
+			return
+		}
 		// Document-only headers; the shared ones come from securityHeaders.
 		consoleHeaders(w.Header())
 		webui.ServeHTTP(w, r)
@@ -2145,7 +2170,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sameRoute := stored != nil && sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
-	if stored != nil && !sameRoute && stored.APIKey != "" && cfg.APIKey == "" {
+	if stored != nil && !sameRoute && stored.APIKey != "" && cfg.APIKey == "" && cfg.Format != agent.FormatChatGPT {
 		writeErr(w, 400, db.ErrLLMProfileRouteKeyRequired.Error())
 		return
 	}
@@ -2179,6 +2204,10 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	// Same endpoint and proxy guard as a saved profile (checkModelRoute).
 	if err := s.checkModelRoute(r.Context(), cfg); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if cfg.Format == agent.FormatChatGPT && !agent.ChatGPTAuthAvailable() {
+		writeErr(w, 400, "ChatGPT is not signed in with ChatGPT plan usage; continue with ChatGPT in System -> LLM")
 		return
 	}
 	// Validate the settings that will actually be saved, including affinity
@@ -2305,6 +2334,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	if req.Streaming != nil {
 		cfg.Stream = *req.Streaming
 	}
+	if cfg.Format == agent.FormatChatGPT {
+		// The SIWC Responses route requires stream:true.
+		cfg.Stream = true
+	}
 	cfg.RequestTimeout = time.Duration(profileTimeoutSeconds(req.RequestTimeoutSeconds, stored)) * time.Second
 	// The output-cap key follows the profile as well: OpenAI reasoning models reject
 	// max_tokens with unsupported_parameter, so a profile set to max_completion_tokens
@@ -2326,7 +2359,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if len(extra) > 0 && cfg.Format != llm.FormatOpenAIResponses {
+	if len(extra) > 0 && cfg.Format != llm.FormatOpenAIResponses && cfg.Format != agent.FormatChatGPT {
 		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
 		return
 	}
@@ -2339,6 +2372,16 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.SessionHeaderKey, cfg.Options = key, opts
+	if cfg.Format == agent.FormatChatGPT {
+		if !agent.IsChatGPTBaseURL(cfg.BaseURL) {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": fmt.Sprintf("ChatGPT subscription profiles must use %s", agent.DefaultChatGPTBaseURL)})
+			return
+		}
+		if !agent.ChatGPTAuthAvailable() {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "ChatGPT is not signed in with ChatGPT plan usage; continue with ChatGPT in System -> LLM"})
+			return
+		}
+	}
 
 	// The custom User-Agent follows the profile too, so the test request uses the
 	// exact UA a real conversation would; the form value wins, else the stored one.
@@ -2707,7 +2750,7 @@ func (s *Server) validateTaskProfileIDs(ids []int64) error {
 		}
 		seen[id] = true
 		if _, ok := s.loadProfileConfig(id); !ok {
-			return fmt.Errorf("LLM profile #%d not found or not usable (no API key for the key-requiring formats)", id)
+			return fmt.Errorf("LLM profile #%d not found or not usable (missing credentials or invalid settings)", id)
 		}
 	}
 	return nil

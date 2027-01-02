@@ -116,6 +116,11 @@ type Config struct {
 	RedirectPolicy interface {
 		CheckRedirect(req *http.Request, via []*http.Request) error
 	}
+	// chatGPTIssuer is a test seam for the Sign in with ChatGPT issuer.
+	chatGPTIssuer string
+	// chatGPTAllowAnyBase is a test seam; production ChatGPT configs only send
+	// the SIWC access token to https://api.openai.com/v1.
+	chatGPTAllowAnyBase bool
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -163,6 +168,12 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatChatGPT marks a ChatGPT subscription profile using OpenAI's Sign in with
+// ChatGPT open-source token-sharing flow. It speaks the Responses API at
+// https://api.openai.com/v1 with OAuth credentials stored in the protected
+// credential directory, not an API key. See chatgpt_auth.go.
+const FormatChatGPT llm.Format = "chatgpt"
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -192,8 +203,9 @@ func normalizeOllamaBaseURL(raw string) string {
 }
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// usable. Ollama (local server) and the ChatGPT subscription login are keyless;
+// every other cloud format needs one.
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatChatGPT }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -245,11 +257,11 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama|chatgpt|bedrock-gateway (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
+//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama; chatgpt uses SIWC OAuth credentials)
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
@@ -305,6 +317,16 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "chatgpt":
+		c.Format = FormatChatGPT
+		// Sign in with ChatGPT OAuth credentials, never an API key. The SIWC
+		// Responses route requires streaming, so the stream toggle is forced on.
+		c.BaseURL = normalizeChatGPTBaseURL(c.BaseURL)
+		c.APIKey = ""
+		c.Stream = true
+		if c.Model == "" {
+			c.Model = defaultOpenAIResponsesModel
+		}
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		c.APIKey = strings.TrimSpace(os.Getenv("ARTEX_LLM_API_KEY"))
@@ -322,6 +344,9 @@ func FromEnv() (Config, bool) {
 	ApplyOpenAIDefaults(&c)
 	// Ollama runs without a key: only the cloud formats gate on one.
 	if c.APIKey == "" && c.NeedsAPIKey() {
+		return Config{}, false
+	}
+	if c.Format == FormatChatGPT && !ChatGPTAuthAvailable() {
 		return Config{}, false
 	}
 	return c, true
@@ -368,6 +393,16 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "chatgpt":
+		c.Format = FormatChatGPT
+		// Sign in with ChatGPT speaks Responses at https://api.openai.com/v1.
+		// Ignore any pasted API key; auth comes from SIWC OAuth credentials.
+		c.BaseURL = normalizeChatGPTBaseURL(c.BaseURL)
+		c.APIKey = ""
+		c.Stream = true
+		if c.Model == "" {
+			c.Model = defaultOpenAIResponsesModel
+		}
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
@@ -395,7 +430,7 @@ func isFalsy(s string) bool {
 }
 
 // Provider returns the short provider name
-// ("anthropic"/"openai"/"openai-responses"/"ollama").
+// ("anthropic"/"openai"/"openai-responses"/"ollama"/"chatgpt"/"bedrock-gateway").
 func (c Config) Provider() string {
 	switch c.Format {
 	case llm.FormatOpenAI:
@@ -404,6 +439,8 @@ func (c Config) Provider() string {
 		return "openai-responses"
 	case FormatOllama:
 		return "ollama"
+	case FormatChatGPT:
+		return "chatgpt"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
 	}
@@ -477,6 +514,27 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
+	if wireFormat == FormatChatGPT {
+		// Sign in with ChatGPT speaks the Responses API at the public API origin.
+		// The access token is injected per request from the SIWC credential store,
+		// never from Config.APIKey; the placeholder keeps Norma from falling back
+		// to OPENAI_API_KEY. The inner transport enforces the SIWC request
+		// contract (store:false, stream:true, additional_tools, unsupported fields
+		// omitted) before every retry.
+		wireFormat = llm.FormatOpenAIResponses
+		if strings.TrimSpace(baseURL) == "" {
+			baseURL = DefaultChatGPTBaseURL
+		}
+		baseURL = normalizeChatGPTBaseURL(baseURL)
+		if !c.chatGPTAllowAnyBase && !IsChatGPTBaseURL(baseURL) {
+			return nil, fmt.Errorf("chatgpt: base URL must be %s", DefaultChatGPTBaseURL)
+		}
+		apiKey = "chatgpt-subscription"
+		store := chatGPTStoreFor(ChatGPTCredentialDir(), c.chatGPTIssuer)
+		authClient := &http.Client{Transport: client.Transport, Timeout: siwcRefreshTimeout, CheckRedirect: client.CheckRedirect}
+		contractBase := siwcResponsesTransport{base: client.Transport}
+		client.Transport = chatGPTAuthTransport{base: contractBase, store: store, authClient: authClient}
+	}
 	openAIReasoningNone := c.Format == llm.FormatOpenAI && strings.EqualFold(strings.TrimSpace(c.ReasoningEffort), DefaultOpenAIReasoningEffort)
 	if wireFormat == llm.FormatOpenAI {
 		// Keep the compatibility layer outside quotaAwareTransport so the LLM
@@ -526,8 +584,20 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
+	wrapProvider := func(p llm.Provider) llm.Provider {
+		if c.Format == FormatChatGPT {
+			// The SIWC Responses route requires stream:true. Norma's Complete
+			// sends stream:false, so adapt it by draining the streaming API.
+			return &streamOnlyProvider{inner: p}
+		}
+		return p
+	}
 	if c.Options == (llmpolicy.Options{}) {
-		return llm.NewProvider(lc)
+		inner, err := llm.NewProvider(lc)
+		if err != nil {
+			return nil, err
+		}
+		return wrapProvider(inner), nil
 	}
 	_, err = attachAffinity(client, &lc, c)
 	if err != nil {
@@ -537,7 +607,29 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &affinityProvider{inner: inner}, nil
+	return wrapProvider(&affinityProvider{inner: inner}), nil
+}
+
+// streamOnlyProvider exposes Norma's Provider.Complete over a provider whose
+// wire API only supports streaming (Sign in with ChatGPT rejects stream:false).
+// Compaction, the dreamer, and other one-shot callers use Complete directly.
+type streamOnlyProvider struct {
+	inner llm.Provider
+}
+
+func (p *streamOnlyProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return p.inner.Stream(ctx, req)
+}
+
+func (p *streamOnlyProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	acc := llm.NewAccumulator()
+	for ev, err := range p.inner.Stream(ctx, req) {
+		if err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
+		acc.Add(ev)
+	}
+	return acc.Message(), acc.StopReason, acc.Usage, nil
 }
 
 // IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
@@ -841,6 +933,11 @@ func clipBody(s string) string {
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
+	if c.Format == FormatChatGPT {
+		// The SIWC Responses route requires stream:true; use the streaming path.
+		c.Stream = true
+		c.BaseURL = normalizeChatGPTBaseURL(c.BaseURL)
+	}
 	prov, err := c.NewProvider()
 	if err != nil {
 		return 0, "", err

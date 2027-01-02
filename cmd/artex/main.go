@@ -218,6 +218,8 @@ func run() int {
 	}
 	// JWT signing key directory (also holds secret.key, see server.NewManager).
 	keyDir := config.KeyDir()
+	// Sign in with ChatGPT credential records live inside the protected key dir.
+	agent.SetChatGPTCredentialDir(filepath.Join(keyDir, "siwc"))
 	// Proxies whose X-Forwarded-For the login rate limit reads; empty trusts none.
 	trusted, err := server.ParseTrustedProxies(os.Getenv("ARTEX_TRUSTED_PROXIES"))
 	if err != nil {
@@ -287,11 +289,15 @@ func run() int {
 	// The transcripts and noa archives (whole conversations) too: Norma leaves
 	// them 0755/0644, readable by the executor.
 	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir), server.LockDownPrivateDataDirs(*dataDir))
+	if _, err := agent.PrepareChatGPTCredentialDir(); err != nil {
+		keyLockErr = errors.Join(keyLockErr, err)
+	}
 	// Before the stores open and any agent runs: check that the isolation above holds
 	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
 	// (or -dev-insecure-no-isolation) is explicitly set.
 	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
-		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir,
+		ChatGPTCredentialDir: agent.ChatGPTCredentialDir(), DSN: dsn,
 	})
 	if keyLockErr != nil {
 		selfTest = errors.Join(keyLockErr, selfTest)

@@ -262,6 +262,12 @@ func (c Config) CachePolicy() (llmpolicy.Policy, error) {
 			base = DefaultOllamaBaseURL
 		}
 	}
+	if format == FormatChatGPT {
+		format = llm.FormatOpenAIResponses
+		if strings.TrimSpace(base) == "" {
+			base = DefaultChatGPTBaseURL
+		}
+	}
 	if format == FormatBedrockGateway {
 		format = llm.FormatAnthropic
 	}

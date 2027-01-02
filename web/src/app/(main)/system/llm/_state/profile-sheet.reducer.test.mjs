@@ -95,6 +95,19 @@ test("catalog selection leaves an existing key, format and route alone", () => {
   }
 });
 
+test("chatgpt profiles keep their format and fixed endpoint when a catalog model is picked", () => {
+  const change = {
+    type: "formFieldChanged",
+    patch: { compatPreset: false, format: "chatgpt", baseUrl: "https://api.openai.com/v1" },
+  };
+  for (const state of [reduce([change, pick]), reduce([pick, change])]) {
+    assert.equal(state.form.format, "chatgpt");
+    assert.equal(state.form.baseUrl, "https://api.openai.com/v1");
+    assert.ok(!state.form.compatPreset);
+    assert.equal(catalogNeedsBaseUrl(state.form), false);
+  }
+});
+
 test("compatible catalog presets offer an optional official base URL only when baseUrl is empty", () => {
   for (const model of MODEL_CATALOG) {
     const state = reduce([{ ...pick, preset: model }]);

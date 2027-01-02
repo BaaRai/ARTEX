@@ -65,6 +65,9 @@ type IsolationTargets struct {
 	KeyDir     string
 	ConfigPath string
 	SkillDir   string
+	// ChatGPTCredentialDir holds Sign in with ChatGPT host/account records and
+	// OAuth tokens. Agent processes must not be able to read or modify it.
+	ChatGPTCredentialDir string
 	// DSN is the server's database DSN; only its hosts, ports, user and database
 	// name reach the probe, never its password.
 	DSN string

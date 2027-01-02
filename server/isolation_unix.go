@@ -172,6 +172,12 @@ func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 	if t.ConfigPath != "" {
 		spec.Unreadable = append(spec.Unreadable, t.ConfigPath)
 	}
+	if t.ChatGPTCredentialDir != "" {
+		spec.Unreadable = append(spec.Unreadable, t.ChatGPTCredentialDir)
+		if !slices.Contains(spec.Unwritable, t.ChatGPTCredentialDir) {
+			spec.Unwritable = append(spec.Unwritable, t.ChatGPTCredentialDir)
+		}
+	}
 	if t.DataDir != "" {
 		index := filepath.Join(t.DataDir, "traffic", "_index")
 		spec.Unreadable = append(spec.Unreadable, filepath.Join(t.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"),

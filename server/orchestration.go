@@ -811,7 +811,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			var pin *int64
 			if id := parseProfileID(a.LLMProfileID); id > 0 {
 				if _, ok := s.loadProfileConfig(id); !ok {
-					return actool.Errorf(fmt.Sprintf("LLM profile #%d not found or not usable (no API key for the key-requiring formats)", id)), nil
+					return actool.Errorf(fmt.Sprintf("LLM profile #%d not found or not usable (missing credentials or invalid settings)", id)), nil
 				}
 				pin = &id
 			} else if a.ParentRef != "" {

@@ -2459,7 +2459,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.SessionHeaderKey, p.Options = key, opts
-	if p.PromptCacheKeyMode == "session" && p.Format != "openai" && p.Format != "openai-responses" && p.Format != "ollama" {
+	if p.PromptCacheKeyMode == "session" && p.Format != "openai" && p.Format != "openai-responses" && p.Format != "ollama" && p.Format != "chatgpt" {
 		writeErr(w, 400, "prompt_cache_key requires Chat Completions or Responses")
 		return
 	}
@@ -2474,6 +2474,18 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Proxy = stored.Proxy
 	}
+	if p.Format == "chatgpt" {
+		// ChatGPT subscription profiles always target the SIWC public API and
+		// never store an API key (OAuth credentials are stored separately).
+		p.BaseURL = agent.ConfigFrom(p.Format, p.Model, p.BaseURL, "", p.Proxy).BaseURL
+		if !agent.IsChatGPTBaseURL(p.BaseURL) {
+			writeErr(w, 400, fmt.Sprintf("ChatGPT subscription profiles must use %s", agent.DefaultChatGPTBaseURL))
+			return
+		}
+		p.APIKey = ""
+		p.CustomHeaders = ""
+		p.ClearCustomHeaders = true
+	}
 	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
 	if sameRoute && strings.TrimSpace(p.APIKey) == "" {
 		// SaveProfile compares exact URLs. Keep the saved spelling if the
@@ -2486,7 +2498,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if len(extra) > 0 && p.Format != "openai-responses" {
+	if len(extra) > 0 && p.Format != "openai-responses" && p.Format != "chatgpt" {
 		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
 		return
 	}
@@ -2499,7 +2511,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 				return
 			}
-			if stored.APIKey != "" {
+			if stored.APIKey != "" && p.Format != "chatgpt" {
 				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 				return
 			}
@@ -2520,6 +2532,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.ClearCustomHeaders = true
 	}
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	if p.Format == "chatgpt" {
+		// The SIWC Responses route requires stream:true.
+		p.Streaming = true
+	}
 	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
 	if body.RequestTimeoutSeconds != nil {
 		p.RequestTimeoutSeconds = *body.RequestTimeoutSeconds
@@ -3113,6 +3129,15 @@ func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
 			return err
 		}
 	}
+	if cfg.Format == agent.FormatChatGPT {
+		if !agent.IsChatGPTBaseURL(cfg.BaseURL) {
+			return fmt.Errorf("ChatGPT subscription profiles must use %s", agent.DefaultChatGPTBaseURL)
+		}
+		// The official ChatGPT endpoint is code-owned; runtime requests still
+		// pass through the guarded transport, so skipping the pre-save DNS
+		// lookup keeps profile saves working offline.
+		return nil
+	}
 	if isDefaultOllama(cfg) || strings.TrimSpace(cfg.BaseURL) == "" {
 		return nil
 	}
@@ -3251,8 +3276,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	provider := strings.TrimSpace(req.Provider)
-	// Ollama serves its model list keyless on the local server: no key gate.
-	if apiKey == "" && provider != "ollama" {
+	// Ollama serves its model list keyless on the local server, and ChatGPT
+	// uses Sign in with ChatGPT OAuth credentials rather than an API key.
+	if apiKey == "" && provider != "ollama" && provider != "chatgpt" {
 		msg := "no API Key provided"
 		if withheld {
 			msg = "no API Key provided: the saved key is only sent over the endpoint and proxy it was saved for; enter the key to list models from a different base URL, provider, or proxy"
@@ -3287,6 +3313,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	var candidates []candidate
 	switch provider {
+	case "chatgpt":
+		// Validated below; the actual request uses agent.ListChatGPTModels so
+		// the shared login's bearer token is attached and refreshed on 401.
+		candidates = append(candidates, candidate{agent.ChatGPTModelsURL(agent.DefaultChatGPTBaseURL), http.Header{}})
 	case "openai", "openai-responses":
 		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
 		// endpoint URL of either format.
@@ -3361,6 +3391,27 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		Transport:     transport,
 		Timeout:       30 * time.Second,
 		CheckRedirect: sameOriginModelRedirects{guard: guard}.CheckRedirect,
+	}
+	if provider == "chatgpt" {
+		models, err := agent.ListChatGPTModels(r.Context(), agent.DefaultChatGPTBaseURL, client)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		ids := make([]string, 0, len(models))
+		limits := make(map[string]modelTokenLimits)
+		for _, m := range models {
+			ids = append(ids, m.ID)
+			if m.ContextWindow > 0 {
+				limits[m.ID] = modelTokenLimits{ContextWindow: m.ContextWindow}
+			}
+		}
+		result := map[string]any{"ok": true, "models": ids}
+		if len(limits) > 0 {
+			result["limits"] = limits
+		}
+		writeJSON(w, 200, result)
+		return
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.

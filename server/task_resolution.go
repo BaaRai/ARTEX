@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -29,8 +30,13 @@ func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMR
 		Model:     p.Model,
 		Source:    source,
 	}
-	// Ollama profiles are keyless by design; the other formats need a key.
-	if p.APIKey == "" && p.Format != "ollama" {
+	if p.Format == "chatgpt" {
+		if !agent.ChatGPTAuthAvailable() {
+			result.Reason = "ChatGPT is not signed in"
+			return result
+		}
+	} else if p.APIKey == "" && p.Format != "ollama" {
+		// Ollama profiles are keyless by design; the other formats need a key.
 		result.Reason = "LLM profile has no API Key set"
 		return result
 	}
@@ -92,6 +98,12 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 	if on {
 		if name == "" {
 			name = "global configuration"
+		}
+		if cfg.Format == agent.FormatChatGPT && !agent.ChatGPTAuthAvailable() {
+			return taskLLMResolution{
+				Name: name, Format: cfg.Provider(), Model: cfg.Model,
+				Source: "environment", Reason: "ChatGPT is not signed in with ChatGPT plan usage",
+			}, nil
 		}
 		return taskLLMResolution{
 			Name: name, Format: cfg.Provider(), Model: cfg.Model,
