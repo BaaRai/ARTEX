@@ -111,7 +111,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
    FROM exchange_rewrites r WHERE r.exchange_id=e.id AND r.outcome='applied' HAVING count(*)>0)
 FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id
-WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
+WHERE lower(e.host) IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return 0, err
 	}

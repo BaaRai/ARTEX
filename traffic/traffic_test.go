@@ -310,6 +310,147 @@ WHEN OLD.host='b.example.com' BEGIN SELECT RAISE(ABORT, 'forced delete failure')
 	}
 }
 
+func TestStageDeleteHostsExactMatchesMixedCaseRecordedHost(t *testing.T) {
+	tr, _ := openTraffic(t)
+	flow := newFlow("x", "GET", "/", nil, []byte("ok"))
+	flow.Request.URL, _ = url.Parse("https://Mixed.Example.com/")
+	tr.record(flow)
+
+	stage, err := tr.StageDeleteHostsExact([]string{"mixed.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.Deleted() != 1 {
+		t.Fatalf("staged deleted=%d, want 1", stage.Deleted())
+	}
+	if err := stage.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host='Mixed.Example.com'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("restored index count=%d err=%v, want 1", count, err)
+	}
+	stage, err = tr.StageDeleteHostsExact([]string{"mixed.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.Deleted() != 1 {
+		t.Fatalf("staged deleted=%d, want 1", stage.Deleted())
+	}
+	if err := stage.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining index count=%d err=%v, want 0", count, err)
+	}
+}
+
+func TestStageDeleteHostsExactCleansMixedCaseLegacyTree(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	const recorded = "Mixed.Legacy.Example.com"
+	const lookup = "mixed.legacy.example.com"
+	legacyDir := filepath.Join(dir, sanitize(recorded))
+	marker := filepath.Join(legacyDir, "GET", "1-0001", "request.http")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "1-0001", 1, recorded, "GET", "/", "https://"+recorded+"/", 200, "text/html", 0, 0, recorded+"/GET/1-0001"); err != nil {
+		t.Fatal(err)
+	}
+
+	stage, err := tr.StageDeleteHostsExact([]string{lookup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("mixed-case host tree was not staged: %v", err)
+	}
+	if err := stage.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "original" {
+		t.Fatalf("restored mixed-case tree content=%q err=%v", got, err)
+	}
+
+	stage, err = tr.StageDeleteHostsExact([]string{lookup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stage.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("committed mixed-case host tree remains: %v", err)
+	}
+	var count int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining index count=%d err=%v, want 0", count, err)
+	}
+}
+
+func TestRecoverDeleteStageCleansMixedCaseLegacyTree(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	const recorded = "Mixed.Recover.Example.com"
+	const lookup = "mixed.recover.example.com"
+	legacyDir := filepath.Join(dir, sanitize(recorded))
+	if err := os.MkdirAll(filepath.Join(legacyDir, "GET"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "GET", "request.http"), []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	insertArchiveRecoveryExchange(t, tr, "mixed-recover", recorded)
+
+	stage, err := tr.StageDeleteHostsExactForArchive([]string{lookup}, 21, 46)
+	if err != nil {
+		t.Fatal(err)
+	}
+	simulateTrafficStageProcessExit(t, stage)
+	if err := tr.RecoverHostDeleteStages(func(id, taskID int64) (bool, error) {
+		return id == 21 && taskID == 46, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("committed mixed-case legacy tree remains: %v", err)
+	}
+	var count int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE lower(host)=?`, lookup).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining exchange count=%d err=%v, want 0", count, err)
+	}
+}
+
+func TestPageCompanyHostsMatchesMixedCaseRecordedHost(t *testing.T) {
+	tr, _ := openTraffic(t)
+	flow := newFlow("x", "GET", "/", nil, []byte("ok"))
+	flow.Request.URL, _ = url.Parse("https://Mixed.Example.com/")
+	tr.record(flow)
+
+	rows, total, err := tr.Page(PageQuery{Hosts: []string{"mixed.example.com"}, RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(rows) != 1 || rows[0].Host != "Mixed.Example.com" {
+		t.Fatalf("Page = total %d rows %+v, want 1 row keeping host Mixed.Example.com", total, rows)
+	}
+}
+
 func TestStageDeleteHostsExactRollbackRestoresIndexAndTree(t *testing.T) {
 	dir := t.TempDir()
 	tr, err := Open(dir, "127.0.0.1:0")

@@ -2200,7 +2200,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		if err != nil {
 			add("1=0")
 		} else {
-			add("host IN (SELECT value FROM json_each(?))", string(raw))
+			add("lower(host) IN (SELECT lower(value) FROM json_each(?))", string(raw))
 		}
 	}
 	if id := strings.TrimSpace(f.TaskID); id != "" {
@@ -2721,6 +2721,7 @@ func (t *Traffic) stageTrees(dirs []string) (stageDir string, moves []stagedTraf
 func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID int64) (stageDir string, moves []stagedTrafficPath, err error) {
 	seen := make(map[string]struct{}, len(dirs))
 	planned := make([]stagedTrafficPath, 0, len(dirs))
+	stagedInfo := make([]os.FileInfo, 0, len(dirs))
 	for _, source := range dirs {
 		if _, dup := seen[source]; dup {
 			continue
@@ -2736,6 +2737,19 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 		if !info.IsDir() || !validHostTreeName(filepath.Base(source)) {
 			return "", nil, fmt.Errorf("invalid legacy traffic directory %s", source)
 		}
+		// Host spellings that differ only in case name the same directory on a
+		// case-insensitive filesystem; stage such a directory once.
+		duplicate := false
+		for _, other := range stagedInfo {
+			if os.SameFile(info, other) {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		stagedInfo = append(stagedInfo, info)
 		planned = append(planned, stagedTrafficPath{source: source})
 	}
 	// The archive path must leave a journal behind even when there is not a single legacy host directory (a fresh install's traffic lands only in SQLite + _blobs):
@@ -2929,8 +2943,27 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 
 	// Exact hosts are known up front, so their directories are derived directly
 	// rather than looked up: a host whose index rows are already gone can still
-	// own an orphaned directory that this deletion should take with it.
+	// own an orphaned directory that this deletion should take with it. The
+	// index keeps the recorded host spelling, so a mixed-case host owns a legacy
+	// directory named after that spelling while the deletion is keyed by its
+	// lowercase form; collect those directories while the rows are still
+	// queryable, ahead of the derived names so the on-disk spelling wins. The
+	// staging journal then carries them into both the commit and recovery
+	// cleanup paths.
 	legacy := make([]string, 0, len(unique))
+	if len(unique) > 0 {
+		placeholders := make([]string, len(unique))
+		args := make([]any, len(unique))
+		for i, h := range unique {
+			placeholders[i] = "?"
+			args[i] = strings.ToLower(h)
+		}
+		recorded, err := t.hostTrees(`lower(host) IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		if err != nil {
+			return abort(err)
+		}
+		legacy = append(legacy, recorded...)
+	}
 	for _, h := range unique {
 		if dir, ok := hostDir(t.dir, h); ok {
 			legacy = append(legacy, dir)
@@ -2943,7 +2976,7 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 	}
 	stage.tx = tx
 	for _, h := range unique {
-		n, err := t.deleteWhere(tx, `host=?`, h)
+		n, err := t.deleteWhere(tx, `lower(host)=?`, strings.ToLower(h))
 		if err != nil {
 			return fail(err)
 		}
@@ -3057,7 +3090,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 func (t *Traffic) hostsHaveNoExchanges(hosts []string) (bool, error) {
 	for _, host := range hosts {
 		var count int
-		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE host=?`, host).Scan(&count); err != nil {
+		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE lower(host)=?`, strings.ToLower(host)).Scan(&count); err != nil {
 			return false, err
 		}
 		if count > 0 {
@@ -3074,7 +3107,7 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	for _, host := range hosts {
-		if _, err := t.deleteWhere(tx, `host=?`, host); err != nil {
+		if _, err := t.deleteWhere(tx, `lower(host)=?`, strings.ToLower(host)); err != nil {
 			return err
 		}
 	}

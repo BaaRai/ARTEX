@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -178,6 +179,30 @@ SELECT id,0,'request',7,'applied' FROM exchanges WHERE rowid%4=0`); err != nil {
 				}
 			}
 		})
+	}
+}
+
+func TestExportHostsMatchesMixedCaseRecordedHost(t *testing.T) {
+	tr, _ := openTraffic(t)
+	flow := newFlow("x", "GET", "/", nil, []byte("ok"))
+	flow.Request.URL, _ = url.Parse("https://Mixed.Example.com/")
+	tr.record(flow)
+
+	dir := t.TempDir()
+	n, err := tr.ExportHosts([]string{"mixed.example.com"}, dir)
+	if err != nil || n != 1 {
+		t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", n, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "traffic.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot ArchiveSnapshot
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Exchanges) != 1 || snapshot.Exchanges[0].Host != "Mixed.Example.com" {
+		t.Fatalf("snapshot exchanges = %+v, want one row keeping host Mixed.Example.com", snapshot.Exchanges)
 	}
 }
 
