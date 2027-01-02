@@ -551,9 +551,9 @@ func newVerifyReplayDialer(
 		}
 		targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
 
-		pinnedIP, err := pol.ResolveAndCheck(dctx, host)
+		pinnedIP, err := pol.ResolveAndCheckPort(dctx, host, port)
 		if err != nil {
-			if errors.Is(err, sandbox.ErrEgressDNS) && !targetGateEnabled && pol.AllowsDomain(host) {
+			if errors.Is(err, sandbox.ErrEgressDNS) && !targetGateEnabled && pol.AllowsDomainPort(host, port) {
 				if checkPinnedBlock != nil {
 					if berr := checkPinnedBlock(dctx, host, port, scheme, targetURL, ""); berr != nil {
 						pol.LogDecision(host, port, "", "http", "deny", 0)
@@ -703,7 +703,15 @@ func (s *Server) buildVerifyReplayTransport(
 			return fmt.Errorf("%w: invalid target URL", errVerifyReplayBlocked)
 		}
 		host := u.Hostname()
-		port := step.Port
+		port := 0
+		if rawPort := u.Port(); rawPort != "" {
+			if p, perr := strconv.Atoi(rawPort); perr == nil {
+				port = p
+			}
+		}
+		if port <= 0 {
+			port = step.Port
+		}
 		if port <= 0 {
 			if u.Scheme == "https" {
 				port = 443
@@ -717,7 +725,7 @@ func (s *Server) buildVerifyReplayTransport(
 			// In ARTEX_SANDBOX=required mode with task-internal DNS, allow
 			// in-scope domains whose panel DNS lookup fails to proceed to
 			// SandboxTaskDial so artex-egress-<id> performs authoritative DNS.
-			if !(agent.SandboxTaskDialEnabled() && errors.Is(err, sandbox.ErrEgressDNS) && !targetGateEnabled && pol.AllowsDomain(host)) {
+			if !(agent.SandboxTaskDialEnabled() && errors.Is(err, sandbox.ErrEgressDNS) && !targetGateEnabled && pol.AllowsDomainPort(host, port)) {
 				return fmt.Errorf("%w: %w", errVerifyReplayBlocked, err)
 			}
 		} else if pinned.IsValid() {
