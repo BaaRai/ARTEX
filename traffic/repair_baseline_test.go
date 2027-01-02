@@ -279,6 +279,9 @@ func TestSentValues(t *testing.T) {
 		{"one in JSON", "https://a.test/", "application/json", `{"code":"c1"}`, nil, "json:code=c1!"},
 		{"user info", "https://bob:pw123@a.test/", "", "", nil, "url:userinfo=pw123!"},
 		{"a credential in a URL", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Fapi_key%3Dk123%26x%3D1", "", "", nil, "query:next=https://a.test/?api_key=k123&x=1 query:api_key=k123!"},
+		{"repeated credentials in a URL", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Ftoken%3Dt1%26token%3Dt2%26code%3Dc1", "", "", nil, "query:next=https://a.test/?token=t1&token=t2&code=c1 query:token=t1! query:token=t2! query:code=c1!"},
+		{"a JWT in a repeated nested URL param", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Fq%3D1%26q%3D" + strings.ReplaceAll(jwt, ".", "%252E"), "", "", nil, "query:next=https://a.test/?q=1&q=" + strings.ReplaceAll(jwt, ".", "%2E") + " query:q=" + jwt + "!"},
+		{"nested URL credential with semicolon or literal percent", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Fcode%3D100%25secret%26ticket%3Dt1%3Bfoo%3D1", "", "", nil, "query:next=https://a.test/?code=100%secret&ticket=t1;foo=1 query:code=100%secret! query:ticket=t1;foo=1!"},
 		{"form", "https://a.test/", form, "a=1%2B&password=p", nil, "form:a=1+ form:password=p!"},
 		{"form without a type", "https://a.test/", "", "a=1", nil, "form:a=1"},
 		{"bad encoding", "https://a.test/", form, "a=%zz", nil, "form:a=%zz"},
@@ -528,6 +531,34 @@ func TestRequestText(t *testing.T) {
 	head, _ := RequestText(AccessExchange{Method: "GET", URL: "https://a.test/reset/Zq7Lm2Xc9Vb4NkTr5Yw8/orders/17/%3Cb%3E/SECRET/?next=%2F%3Fcode%3Dc1"}, "*", show)
 	if want := "GET https://a.test/reset/*/orders/17/%3Cb%3E/***/?next=*"; head != want {
 		t.Errorf("got  %s\nwant %s", head, want)
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fq%3D1%26q%3D" + strings.ReplaceAll(jwt, ".", "%252E")}, "*", show)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("repeated nested URL param with JWT:\ngot  %s\nwant %s", head, want)
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fcode%3D100%25secret"}, "*", show)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("nested URL credential with literal percent:\ngot  %s\nwant %s", head, want)
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fcode%3Dsecret123%3Bfoo%3D1"}, "*", show)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("nested URL credential with semicolon:\ngot  %s\nwant %s", head, want)
+	}
+	partialMask := func(_, value string) string { return MaskNamed(value, "[redacted]") }
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fcode%3Dc1%26sid%3Dabcd1234"}, "*", partialMask)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("nested URL credential after partial mask:\ngot  %s\nwant %s", head, want)
+	}
+	multiPassMask := func(_, value string) string {
+		s := MaskNamed(value, "[redacted]")
+		for _, tok := range accessJWTs(s) {
+			s = strings.ReplaceAll(s, tok, "[redacted]")
+		}
+		return s
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/note?note=t%3D" + strings.ReplaceAll(jwt, ".", "%252E") + "%20password%3Dhunter22"}, "*", multiPassMask)
+	if want := "GET https://a.test/note?note=t=[redacted] password=[redacted]"; head != want {
+		t.Errorf("multi-pass partial redactions:\ngot  %s\nwant %s", head, want)
 	}
 	if head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/x"}, "*", show); head != "GET https://a.test/x" {
 		t.Errorf("without a query: %s", head)

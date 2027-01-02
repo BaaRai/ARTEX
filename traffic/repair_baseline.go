@@ -378,10 +378,11 @@ func pairValues(in, raw string) []SentValue {
 		}
 		// A URL as a value brings its own credentials.
 		if _, query, ok := strings.Cut(value, "?"); ok {
-			inner, _ := url.ParseQuery(query)
-			for k, vs := range inner {
-				if secretField(k, vs[0]) {
-					out = append(out, SentValue{In: in, Name: k, Value: vs[0], Secret: true})
+			for inner := range strings.SplitSeq(query, "&") {
+				k, v, _ := strings.Cut(inner, "=")
+				k, v = unescapeQuery(k), unescapeQuery(v)
+				if secretField(k, v) {
+					out = append(out, SentValue{In: in, Name: k, Value: v, Secret: true})
 				}
 			}
 		}
@@ -643,23 +644,26 @@ func cleanEncoded(name, raw, mask string, clean func(name, value string) string)
 	if len(raw) > repairTextMax {
 		return mask
 	}
-	plain := raw
+	plain, out := raw, raw
 	for range repairDecodeRuns {
-		if shown := clean(name, plain); shown != plain {
-			return shown
-		}
 		// A URL as a value brings its own query.
 		if _, query, ok := strings.Cut(plain, "?"); ok {
-			inner, _ := url.ParseQuery(query)
-			for k, vs := range inner {
-				if secretField(k, vs[0]) {
+			for inner := range strings.SplitSeq(query, "&") {
+				k, v, _ := strings.Cut(inner, "=")
+				if secretField(unescapeQuery(k), unescapeQuery(v)) {
 					return mask
 				}
 			}
 		}
+		if shown := clean(name, plain); shown != plain {
+			if shown == mask {
+				return mask
+			}
+			out, plain = shown, shown
+		}
 		next := unescapeQuery(plain)
 		if next == plain {
-			return raw
+			return out
 		}
 		plain = next
 	}
