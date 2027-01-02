@@ -296,13 +296,15 @@ func restrictedRole(t *testing.T) {
 
 	// Denied write: the executable's directory is read+execute only. The file
 	// itself must still be readable, so the write denial is about WRITE_FILE
-	// and not about access to the inode.
-	if _, err := os.ReadFile(attachment); err != nil {
-		t.Fatalf("the rule should keep the attachment readable: %v", err)
+	// and not about access to the inode. It is not the attachment: right after
+	// that ran, the kernel can answer ETXTBSY before it asks Landlock.
+	probe := filepath.Join(root, "executable", "probe")
+	if _, err := os.ReadFile(probe); err != nil {
+		t.Fatalf("the rule should keep the file readable: %v", err)
 	}
 	checkWriteDenied := func(stage string) {
 		t.Helper()
-		f, err := os.OpenFile(attachment, os.O_WRONLY, 0)
+		f, err := os.OpenFile(probe, os.O_WRONLY, 0)
 		if err == nil {
 			f.Close()
 		}
