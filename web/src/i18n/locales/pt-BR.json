@@ -3186,5 +3186,20 @@
   "Python PoC copied": "PoC em Python copiado",
   "No Python script generated.": "Nenhum script Python gerado.",
   "Shell PoC copied": "PoC em shell copiado",
-  "No shell script generated.": "Nenhum script shell gerado."
+  "No shell script generated.": "Nenhum script shell gerado.",
+  "Target reassessment": "Reavaliação do alvo",
+  "Reassess now": "Reavaliar agora",
+  "Requesting…": "Solicitando…",
+  "No reassessment requested yet.": "Nenhuma reavaliação solicitada ainda.",
+  "Last requested {time}": "Última solicitação {time}",
+  "New assets {count}": "Novos ativos {count}",
+  "Important endpoints {count}": "Endpoints importantes {count}",
+  "Reopened cells {count}": "Células reabertas {count}",
+  "Selected {count}": "Selecionados {count}",
+  "No targets selected.": "Nenhum alvo selecionado.",
+  "{count} more candidate(s) were left out of this bounded pass.": "{count} outro(s) candidato(s) ficaram fora desta passagem limitada.",
+  "Reopened cell": "Célula reaberta",
+  "Target asset": "Ativo alvo",
+  "Previous state: {state}": "Estado anterior: {state}",
+  "Why: {reason}": "Motivo: {reason}"
 }

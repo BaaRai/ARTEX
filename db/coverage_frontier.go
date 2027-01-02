@@ -403,7 +403,7 @@ func (s *AssetStore) TaskCoverageConfigContext(ctx context.Context, taskID int64
 		return TaskModeGoal, "", nil, nil
 	}
 	var rawClasses []byte
-	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
+	err = s.coverageDB().QueryRowContext(ctx, `SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
 FROM tasks WHERE id=$1`, taskID).Scan(&mode, &profile, &rawClasses)
 	if err == sql.ErrNoRows {
 		return TaskModeGoal, "", nil, nil
@@ -425,6 +425,23 @@ type frontierSurface struct {
 	Vector         string
 	RequiresDevice bool
 	AssetID        int64
+}
+
+// coverageQuerier lets coverage helpers reuse an existing task transaction.
+// Public callers still use the store's pool; request transactions use WithTx.
+type coverageQuerier interface {
+	contextQuerier
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryRow(query string, args ...any) *sql.Row
+	Query(query string, args ...any) (*sql.Rows, error)
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func (s *AssetStore) coverageDB() coverageQuerier {
+	if s.tx != nil {
+		return s.tx
+	}
+	return s.db
 }
 
 // normalizeFrontierSeedInputs validates and deduplicates the matrix before it
@@ -483,11 +500,15 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 	if err != nil {
 		return 0, false, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, false, err
+	tx := s.tx
+	if tx == nil {
+		var err error
+		tx, err = s.db.Begin()
+		if err != nil {
+			return 0, false, err
+		}
+		defer tx.Rollback() //nolint:errcheck
 	}
-	defer tx.Rollback() //nolint:errcheck
 	if _, err := tx.Exec(`SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, taskID); err != nil {
 		return 0, false, err
 	}
@@ -496,8 +517,14 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 		return 0, false, err
 	}
 	validSurfaces, validRiskAreas := normalizeFrontierSeedInputs(surfaces, riskAreas)
+	commit := func() error {
+		if s.tx != nil {
+			return nil
+		}
+		return tx.Commit()
+	}
 	if len(validSurfaces) == 0 || len(validRiskAreas) == 0 {
-		return 0, false, tx.Commit()
+		return 0, false, commit()
 	}
 
 	surfaceNames := make([]string, len(validSurfaces))
@@ -531,11 +558,11 @@ WHERE NOT EXISTS (
 		return 0, false, err
 	}
 	if missing == 0 {
-		return 0, false, tx.Commit()
+		return 0, false, commit()
 	}
 	capacity := MaxFrontierCellsPerTask - current
 	if capacity <= 0 {
-		return 0, true, tx.Commit()
+		return 0, true, commit()
 	}
 	candidateCount := missing
 	if candidateCount > capacity {
@@ -572,7 +599,7 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 	added64, _ := res.RowsAffected()
 	added := int(added64)
 	capped := missing > added
-	return added, capped, tx.Commit()
+	return added, capped, commit()
 }
 
 // effectiveCoverageRiskAreas returns the task's normalized risk classes
@@ -713,10 +740,10 @@ func (s *AssetStore) frontierRiskAreas(taskID int64) ([]string, error) {
 
 func (s *AssetStore) seedFrontierTargets(taskID int64, riskAreas []string, filter string, args ...any) (int, bool, error) {
 	var expID int64
-	if err := s.db.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
+	if err := s.coverageDB().QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
 		return 0, false, err
 	}
-	surfaces, err := queryList(s.db, func(rows *sql.Rows) (frontierSurface, error) {
+	surfaces, err := queryList(s.coverageDB(), func(rows *sql.Rows) (frontierSurface, error) {
 		var sf frontierSurface
 		err := rows.Scan(&sf.AssetID, &sf.Surface)
 		return sf, err

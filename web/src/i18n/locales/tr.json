@@ -3186,5 +3186,20 @@
   "Python PoC copied": "Python PoC kopyalandı",
   "No Python script generated.": "Python betiği oluşturulmadı.",
   "Shell PoC copied": "Kabuk PoC kopyalandı",
-  "No shell script generated.": "Kabuk betiği oluşturulmadı."
+  "No shell script generated.": "Kabuk betiği oluşturulmadı.",
+  "Target reassessment": "Hedef yeniden değerlendirmesi",
+  "Reassess now": "Şimdi yeniden değerlendir",
+  "Requesting…": "İsteniyor…",
+  "No reassessment requested yet.": "Henüz yeniden değerlendirme istenmedi.",
+  "Last requested {time}": "Son istek {time}",
+  "New assets {count}": "Yeni varlıklar {count}",
+  "Important endpoints {count}": "Önemli uç noktalar {count}",
+  "Reopened cells {count}": "Yeniden açılan hücreler {count}",
+  "Selected {count}": "Seçilen {count}",
+  "No targets selected.": "Hedef seçilmedi.",
+  "{count} more candidate(s) were left out of this bounded pass.": "{count} aday daha bu sınırlı geçişin dışında bırakıldı.",
+  "Reopened cell": "Yeniden açılan hücre",
+  "Target asset": "Hedef varlık",
+  "Previous state: {state}": "Önceki durum: {state}",
+  "Why: {reason}": "Neden: {reason}"
 }

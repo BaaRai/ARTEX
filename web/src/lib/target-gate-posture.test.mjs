@@ -104,14 +104,15 @@ test("successful direct task revival paths refresh posture, failed mutations do 
     ["PATCH", "/tasks/7/goals/4"],
     ["POST", "/tasks/7/intents/3/rerun"],
     ["POST", "/tasks/7/intents/rerun-blocked"],
+    ["POST", "/tasks/7/reassessment"],
     ["POST", "/exploration/findings/8/deepen"],
   ]) {
     await http(path, { method });
   }
-  assert.deepEqual(events, Array(5).fill(TARGET_GATE_POSTURE_REFRESH_EVENT));
+  assert.deepEqual(events, Array(6).fill(TARGET_GATE_POSTURE_REFRESH_EVENT));
   responseStatus = 500;
   await assert.rejects(http("/tasks/7/goals", { method: "POST" }), /fixture failure/);
-  assert.equal(events.length, 5);
+  assert.equal(events.length, 6);
 });
 
 test("posture counts read Turbo separately and treat a missing or invalid Turbo count as 0", () => {

@@ -227,6 +227,6 @@ func (s *AssetStore) MarkCoverageCandidatesOmitted(taskID int64) error {
 	if s == nil || s.db == nil || taskID <= 0 {
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE tasks SET coverage_candidates_omitted=TRUE WHERE id=$1 AND task_mode=$2`, taskID, TaskModeCoverage)
+	_, err := s.coverageDB().Exec(`UPDATE tasks SET coverage_candidates_omitted=TRUE WHERE id=$1 AND task_mode=$2`, taskID, TaskModeCoverage)
 	return err
 }

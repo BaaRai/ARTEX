@@ -71,11 +71,12 @@ import {
   initialTaskInterceptRulesCardState,
   taskInterceptRulesCardReducer,
 } from "../_state/task-intercept-rules-card.reducer";
+import { TaskReassessmentCard } from "./task-reassessment-card";
 
 // Cache hit rate = cache read / input (InputTokens already includes the cache_read subset, so the ratio is 0–100%).
 function cacheHitRate(cacheRead: number, input: number): string {
   if (input <= 0) return "—";
-  return Math.round((cacheRead / input) * 100) + "%";
+  return `${Math.round((cacheRead / input) * 100)}%`;
 }
 
 // Display value of one test-scope row: domain / CIDR / company (with :port when pinned).
@@ -862,6 +863,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
+      <TaskReassessmentCard taskId={taskId} />
       {task?.task_mode === "coverage" && frontier && (
         <Card>
           <CardHeader>

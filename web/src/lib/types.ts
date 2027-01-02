@@ -386,6 +386,40 @@ export interface CoverageFrontierReport {
   top_uncovered: FrontierCell[];
 }
 
+// ---- Target reassessment (/tasks/{id}/reassessment) ----
+export interface ReassessmentItem {
+  asset_id?: number;
+  type?: string;
+  surface: string;
+  url?: string;
+  domain?: string;
+  risk_area?: string;
+  actor?: string;
+  vector?: string;
+  action: "target_asset" | "reopen_cell" | string;
+  new?: boolean;
+  previous_state?: string;
+  reason: string;
+  priority: number;
+}
+
+export interface ReassessmentPlan {
+  task_id: number;
+  requested_at?: string;
+  baseline_at?: string;
+  mode?: string;
+  reason?: string;
+  new_assets: number;
+  important_endpoints: number;
+  reopened: number;
+  candidates: number;
+  omitted: number;
+  hint_id?: number;
+  goal_id?: number;
+  omitted_new_asset_ids?: number[];
+  items: ReassessmentItem[];
+}
+
 // ---- Scoped fact observation metadata (fact payload observation_scope) ----
 export interface FactObservationScope {
   host?: string;
@@ -1552,13 +1586,11 @@ export interface Tool {
   key: string;
   system: boolean;
   description: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  schema: Record<string, any>; // full JSON-Schema (object with properties)
+  schema: Record<string, unknown>; // full JSON-Schema (object with properties)
   agents: string[]; // bound agent keys
   enabled: boolean;
   kind?: "builtin" | "shell" | "command" | "script" | "http"; // custom tool kind
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  exec?: Record<string, any>; // custom tool execution spec (kind!=builtin)
+  exec?: Record<string, unknown>; // custom tool execution spec (kind!=builtin)
   deferred?: boolean; // schema deferred (SearchExtraTools/ExecuteExtraTool)
   calls?: number; // persistent runtime invocation count (older APIs may omit it)
 }
@@ -1661,8 +1693,7 @@ export interface InterceptPending {
   task_id?: string;
   agent_name: string;
   tool_name: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tool_input: Record<string, any>;
+  tool_input: InterceptToolInput;
   status: "pending" | "allowed" | "denied" | "timeout";
   reason: string; // the rule's message or the model's verdict reason (model verdicts carry a [model] prefix)
   decided_at?: string;
@@ -1672,6 +1703,11 @@ export interface InterceptPending {
   // Canonical command/code string derived server-side with Go struct decoding.
   effective_command?: string;
 }
+
+export type InterceptToolInput = Record<string, unknown> & {
+  command?: string;
+  code?: string;
+};
 
 export interface InterceptRisk {
   score: number; // 0..100

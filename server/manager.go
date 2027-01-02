@@ -3076,13 +3076,14 @@ func (t *Task) NotifyGoal(texts []string) {
 }
 
 // NotifyHint records that one OR MORE hints were added in a single add_hint call —
-// by the human via the main agent (origin "human"), or by cross-task orchestration
-// (origin "orchestrator") — then wakes the planner, so the next round is told who
-// added N strategy hints and looks at them directly instead of having to spot the
-// new hint folded into the graph overview.
+// by the human via the main agent (origin "human"), by a reassessment request
+// (origin "reassessment"), or by cross-task orchestration (origin "orchestrator") —
+// then wakes the planner, so the next round is told who added N strategy hints and
+// looks at them directly instead of having to spot the new hint folded into the
+// graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
-	if origin == "human" && len(texts) > 0 {
+	if (origin == "human" || origin == pgdb.ReassessmentHintOrigin) && len(texts) > 0 {
 		t.endSeedGrace()
 	}
 	t.notifyHint(origin, texts, false)

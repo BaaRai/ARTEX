@@ -98,6 +98,7 @@ import type {
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
+  ReassessmentPlan,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -170,7 +171,7 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
   if (method === "POST") {
     return (
-      /^\/tasks\/[^/]+\/(?:control|goals)$/.test(path) ||
+      /^\/tasks\/[^/]+\/(?:control|goals|reassessment)$/.test(path) ||
       /^\/tasks\/[^/]+\/intents\/(?:[^/]+\/rerun|rerun-blocked)$/.test(path) ||
       /^\/exploration\/findings\/[^/]+\/deepen$/.test(path)
     );
@@ -673,6 +674,11 @@ export const api = {
       cells,
       reason,
     }),
+  // Latest bounded target reassessment plan (new assets + important endpoints).
+  taskReassessment: (id: string) => get<ReassessmentPlan>(`/tasks/${encodeURIComponent(id)}/reassessment`),
+  // Trigger a bounded reassessment: reopens matching coverage cells and wakes the planner.
+  requestTaskReassessment: (id: string, input: { reason?: string; limit?: number } = {}) =>
+    post<ReassessmentPlan>(`/tasks/${encodeURIComponent(id)}/reassessment`, input),
   // Global llm_usage aggregate (the dashboard's new token view): totals per profile + daily buckets.
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
   // ---- Goal management (overview) ----

@@ -625,6 +625,27 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 		out["task_credentials"] = creds
 		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false and no secret_kinds mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
+	// The latest bounded reassessment request, if any: the operator asked to
+	// re-check new subdomains/endpoints and priority existing endpoints.
+	if t.as != nil && t.taskID > 0 {
+		if plan, err := t.as.LatestReassessmentPlan(t.taskID); err == nil && plan != nil && plan.HintID > 0 && !plan.RequestedAt.IsZero() {
+			items := plan.Items
+			const maxReassessmentOverview = 10
+			if len(items) > maxReassessmentOverview {
+				items = items[:maxReassessmentOverview]
+			}
+			out["reassessment"] = map[string]any{
+				"requested_at":        plan.RequestedAt.UTC().Format(time.RFC3339),
+				"reason":              plan.Reason,
+				"mode":                plan.Mode,
+				"new_assets":          plan.NewAssets,
+				"important_endpoints": plan.ImportantEndpoints,
+				"reopened":            plan.Reopened,
+				"items_total":         len(plan.Items),
+				"items":               items,
+			}
+		}
+	}
 	return out
 }
 

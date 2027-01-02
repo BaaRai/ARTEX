@@ -3186,5 +3186,20 @@
   "Python PoC copied": "PoC Python disalin",
   "No Python script generated.": "Tidak ada skrip Python yang dibuat.",
   "Shell PoC copied": "PoC shell disalin",
-  "No shell script generated.": "Tidak ada skrip shell yang dibuat."
+  "No shell script generated.": "Tidak ada skrip shell yang dibuat.",
+  "Target reassessment": "Penilaian ulang target",
+  "Reassess now": "Nilai ulang sekarang",
+  "Requesting…": "Meminta…",
+  "No reassessment requested yet.": "Belum ada penilaian ulang yang diminta.",
+  "Last requested {time}": "Terakhir diminta {time}",
+  "New assets {count}": "Aset baru {count}",
+  "Important endpoints {count}": "Endpoint penting {count}",
+  "Reopened cells {count}": "Sel dibuka kembali {count}",
+  "Selected {count}": "Dipilih {count}",
+  "No targets selected.": "Tidak ada target yang dipilih.",
+  "{count} more candidate(s) were left out of this bounded pass.": "{count} kandidat lainnya tidak termasuk dalam pass terbatas ini.",
+  "Reopened cell": "Sel dibuka kembali",
+  "Target asset": "Aset target",
+  "Previous state: {state}": "Status sebelumnya: {state}",
+  "Why: {reason}": "Alasan: {reason}"
 }

@@ -3186,5 +3186,20 @@
   "Python PoC copied": "已复制 Python PoC",
   "No Python script generated.": "未生成 Python 脚本。",
   "Shell PoC copied": "已复制 Shell PoC",
-  "No shell script generated.": "未生成 Shell 脚本。"
+  "No shell script generated.": "未生成 Shell 脚本。",
+  "Target reassessment": "目标重新评估",
+  "Reassess now": "立即重新评估",
+  "Requesting…": "请求中…",
+  "No reassessment requested yet.": "尚未请求重新评估。",
+  "Last requested {time}": "上次请求 {time}",
+  "New assets {count}": "新资产 {count}",
+  "Important endpoints {count}": "重要端点 {count}",
+  "Reopened cells {count}": "已重新打开单元 {count}",
+  "Selected {count}": "已选择 {count}",
+  "No targets selected.": "未选择目标。",
+  "{count} more candidate(s) were left out of this bounded pass.": "本次有界处理另有 {count} 个候选未纳入。",
+  "Reopened cell": "已重新打开单元",
+  "Target asset": "目标资产",
+  "Previous state: {state}": "先前状态：{state}",
+  "Why: {reason}": "原因：{reason}"
 }

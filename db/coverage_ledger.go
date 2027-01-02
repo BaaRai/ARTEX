@@ -455,7 +455,7 @@ FROM tasks t WHERE t.id=$1`, taskID, EndReasonBudget).Scan(&status, &paused, &bu
 }
 
 func (s *AssetStore) scanStrings(out *[]string, q string, args ...any) error {
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.coverageDB().Query(q, args...)
 	if err != nil {
 		return err
 	}
