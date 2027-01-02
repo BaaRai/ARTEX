@@ -3171,6 +3171,8 @@
   "Download PoC ZIP archive": "Tải tệp nén ZIP PoC",
   "Download .zip": "Tải .zip",
   "Deterministic replay requires at least one replayable HTTP step.": "Phát lại xác định cần ít nhất một bước HTTP có thể phát lại.",
+  "Deterministic replay requires all HTTP steps to be replayable with untruncated bodies.": "Phát lại xác định cần tất cả các bước HTTP có thể phát lại với phần thân không bị cắt bớt.",
+  "Deterministic replay requires at least one proof-bearing HTTP step.": "Phát lại xác định cần ít nhất một bước HTTP mang bằng chứng.",
   "Verify fix": "Xác minh bản sửa",
   "PoC bundle unavailable": "Gói PoC không khả dụng",
   "This server does not expose a PoC bundle for this finding yet.": "Máy chủ này chưa cung cấp gói PoC cho phát hiện này.",

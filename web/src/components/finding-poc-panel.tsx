@@ -541,6 +541,19 @@ function FindingPoCPanelInner({
     }
   }
 
+  let verifyReplayDisabledReason: string | undefined;
+  if (bundle && summary && !summary.canVerifyReplay) {
+    if (bundle.completeness === "narrative_only" || summary.stepCount === 0) {
+      verifyReplayDisabledReason = t("Deterministic replay requires at least one replayable HTTP step.");
+    } else if (summary.nonReplayableStepCount > 0) {
+      verifyReplayDisabledReason = t(
+        "Deterministic replay requires all HTTP steps to be replayable with untruncated bodies.",
+      );
+    } else {
+      verifyReplayDisabledReason = t("Deterministic replay requires at least one proof-bearing HTTP step.");
+    }
+  }
+
   return (
     <Card className="min-w-0">
       <CardHeader className="flex flex-col gap-3">
@@ -639,11 +652,7 @@ function FindingPoCPanelInner({
                   type="button"
                   size="sm"
                   disabled={!summary.canVerifyReplay}
-                  title={
-                    !summary.canVerifyReplay
-                      ? t("Deterministic replay requires at least one replayable HTTP step.")
-                      : undefined
-                  }
+                  title={verifyReplayDisabledReason}
                   onClick={() => setVerifyOpen(true)}
                 >
                   <PlayIcon data-icon="inline-start" />
