@@ -770,7 +770,7 @@ var (
 	httpClientProgs = strSet(
 		"curl", "wget", "wget2", "http", "https", "xh", "httpie", "curlie",
 		"grpcurl", "hurl", "fetch", "lwp-request",
-		"ffuf", "wfuzz", "sqlmap",
+		"ffuf", "wfuzz", "sqlmap", "dalfox", "katana",
 	)
 	httpieClientProgs = strSet("http", "https", "xh", "httpie")
 	// Clients where -d sends a request body. wget, HTTPie, xh and sqlmap are
@@ -1601,6 +1601,13 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 	if mutatingPerlLWP(p, rest) {
 		return true
 	}
+	// Credential attacks write auth state with every attempt and spell
+	// no method or body flag, so they are classified by program: any
+	// hydra or ncrack invocation beyond help or version output mutates.
+	if p == "hydra" || p == "ncrack" {
+		_, mutating := credentialScannerAction(p, rest)
+		return mutating
+	}
 	if httpClientProgs[p] {
 		// A brace group builds its words before the client runs:
 		// {-d,x=1} arrives as -d and x=1, {{a},-d=1} as {a} and
@@ -1628,6 +1635,17 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 		// read-only argv, because the remainder may hold the body
 		// flag or body item.
 		if braceTruncatedMutating(p, rest) {
+			return true
+		}
+		// Katana crawls with GET; only automatic form fill submits.
+		// Its own flags collide with the generic body patterns
+		// (-d is depth, --form-extraction only reads forms), so it
+		// is classified by mode alone. Dalfox keeps the generic
+		// method and body checks and adds its --method spelling.
+		if p == "katana" {
+			return scannerModeMutating(p, rest)
+		}
+		if p == "dalfox" && scannerModeMutating(p, rest) {
 			return true
 		}
 		if mutatingMethodFlagRe.MatchString(flagText) ||
@@ -1770,6 +1788,13 @@ func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, dept
 		// destination appears in neither the statement nor this
 		// reading's rendered text as a URL.
 		hosts, mutating, _ := execWrapperHTTPAction(shallow, budget)
+		return hosts, mutating
+	}
+	if p := strings.ToLower(wrapperProgramBase(r.prog)); p == "hydra" || p == "ncrack" {
+		// A bare target names its host nowhere the text scan reads
+		// as a URL, so the reading carries it like a decoded
+		// destination.
+		hosts, mutating := credentialScannerAction(p, r.rest)
 		return hosts, mutating
 	}
 	return nil, commandMatchesMutatingHTTPTexts(r.prog, r.rest, shallow, shallow, rawText, stmt, depth, budget)
@@ -2958,6 +2983,7 @@ func textMatchesMutatingHTTP(text string) bool {
 		mutatingScriptCallRe.MatchString(text) ||
 		oneLinerNamesMutatingCall(text) ||
 		scriptPositionalMethodMutatingShallow(text) ||
+		credentialScannerTextRe.MatchString(text) ||
 		httpieMutatingRe.MatchString(text)
 }
 
@@ -4688,6 +4714,12 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			hasLiveHTTP = true
 			addSegment(stmtShallow, "")
 			addUses(refs, false, -1)
+		}
+		if p := strings.ToLower(wrapperProgramBase(prog)); p == "hydra" || p == "ncrack" {
+			// The bare target host is not a URL the segment scan
+			// extracts, so carry it as an extra host.
+			hosts, _ := credentialScannerAction(p, rest)
+			extraHosts = append(extraHosts, hosts...)
 		}
 
 		if prog == "adb" {

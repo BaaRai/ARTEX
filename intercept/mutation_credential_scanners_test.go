@@ -1,0 +1,54 @@
+package intercept
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+)
+
+// Credential attacks and form submitting scanner modes send state changing
+// requests, so they need the mutation lease for their target host. Plain
+// GET crawling and read-only scans stay read-only.
+func TestClassifyCredentialScanners(t *testing.T) {
+	cases := []struct {
+		command string
+		host    string
+		mut     bool
+	}{
+		{`hydra -l admin -P pass.txt example.com http-post-form "/login:user=^USER^&pass=^PASS^:F=invalid"`, "example.com", true},
+		{`hydra -l admin -P pass.txt example.com https-post-form "/login:user=^USER^&pass=^PASS^:F=invalid"`, "example.com", true},
+		{`hydra -l admin -P pass.txt -s 2222 example.com ssh`, "example.com", true},
+		{`hydra -l admin -P pass.txt https://example.com/login http-post-form "/login:user=^USER^:F=no"`, "example.com", true},
+		{`ncrack -U users.txt -P pass.txt example.com:80`, "example.com", true},
+		{`ncrack -U users.txt -P pass.txt https://example.com`, "example.com", true},
+		{`ncrack -p 443 example.com`, "example.com", true},
+		{`dalfox url https://example.com/search --method POST --data "q=test"`, "example.com", true},
+		{`dalfox url https://example.com/search --data "q=test"`, "example.com", true},
+		{`dalfox url "https://example.com/search?q=test"`, "example.com", false},
+		{`katana -u https://example.com -automatic-form-fill`, "example.com", true},
+		{`katana -u https://example.com -aff`, "example.com", true},
+		{`katana -u https://example.com -d 2`, "example.com", false},
+		{`katana -u https://example.com --form-extraction`, "example.com", false},
+		{`katana -u https://example.com -aff=false`, "example.com", false},
+		{`dalfox url "https://example.com/search?q=test" --method GET`, "example.com", false},
+		{`hydra -l admin -P pass.txt http-post-form://example.com/login:user=^USER^:F=no`, "example.com", true},
+		{`timeout 60 hydra -l admin -P pass.txt example.com ssh`, "example.com", true},
+		{`hydra -h`, "", false},
+		{`ncrack --help`, "", false},
+		{`katana -h`, "", false},
+	}
+	for _, tc := range cases {
+		hosts, mut := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
+		if mut != tc.mut {
+			t.Errorf("%q: mutating = %v, want %v (hosts %v)", tc.command, mut, tc.mut, hosts)
+		}
+		if tc.host != "" && !slices.Contains(hosts, tc.host) {
+			t.Errorf("%q: hosts = %v, want %q included", tc.command, hosts, tc.host)
+		}
+	}
+	// A target only known at run time still mutates, with no host to
+	// baseline, so callers fail closed instead of reading it as a read.
+	if _, mut := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), `hydra -l admin -P pass.txt "$TARGET" http-post-form "/login:user=^USER^:F=no"`, ""); !mut {
+		t.Error("hydra with variable target: mutating = false, want true")
+	}
+}
