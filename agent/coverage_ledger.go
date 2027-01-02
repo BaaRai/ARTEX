@@ -287,7 +287,7 @@ func renderCoverageLedger(l *db.CoverageLedger, wrapup bool, env dataEnvelope) s
 		counts[e.Outcome]++
 	}
 	var parts []string
-	for _, o := range []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp} {
+	for _, o := range []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeWaived, db.OutcomeNeedsFollowUp} {
 		if counts[o] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", o, counts[o]))
 		}

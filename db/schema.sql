@@ -1715,7 +1715,7 @@ CREATE TABLE IF NOT EXISTS coverage_ledger (
     risk_area   TEXT NOT NULL,  -- stored lower-case, matched against goal vulnclass
     vector      TEXT NOT NULL DEFAULT '',
     outcome     TEXT NOT NULL
-                CHECK (outcome IN ('reported','no_issue_found','ruled_out','not_applicable','needs_follow_up')),
+                CHECK (outcome IN ('reported','no_issue_found','ruled_out','not_applicable','needs_follow_up','waived')),
     evidence    TEXT NOT NULL DEFAULT '',
     reason      TEXT NOT NULL DEFAULT '',
     worker      TEXT NOT NULL DEFAULT '',

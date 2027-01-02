@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -254,5 +255,64 @@ func TestWaiveTaskCoverageGoalModeLedgerGaps(t *testing.T) {
 	}
 	if histAfter != histBefore {
 		t.Fatalf("repeat waive appended history: before=%d after=%d", histBefore, histAfter)
+	}
+}
+
+// Reproduces the goal-mode report invariant: waiving the sole needs_follow_up
+// row for a mandatory goal vulnclass closes the needs_follow_up gap without
+// hiding the untested risk class from GET /api/report (unrecorded_risk_class).
+func TestWaiveTaskCoverageGoalModePreservesUnexaminedClassInReport(t *testing.T) {
+	s, request := ingestServer(t)
+	covOn := true
+	created, err := s.m.CreateTaskWithOptions("goal waive untested", "check idor", db.TaskCreateOptions{
+		CoverageEnabled: &covOn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.DeleteTask(created.ID, DeleteTaskOptions{}) })
+	taskID := mustTaskID(t, created.ID)
+	as := s.m.Assets()
+
+	var expID int64
+	if err := s.m.PG().QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.PG().Exploration(expID).AddNode(db.KindGoal, map[string]any{
+		"vulnclass": "idor_bola",
+		"summary":   "test order access control",
+	}, 0, "open", "fixture", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.RecordCoverage(taskID, db.CoverageEntry{
+		Surface:  "/api/orders",
+		RiskArea: "idor_bola",
+		Outcome:  db.OutcomeNeedsFollowUp,
+		Reason:   "not started, no second account",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res := request(http.MethodPost, "/api/tasks/"+created.ID+"/coverage/waive", `{"cells":[{"surface":"/api/orders","risk_area":"idor_bola"}],"reason":"accepted, not tested"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("waive status = %d body=%s, want 200", res.Code, res.Body.String())
+	}
+	if _, err := s.m.PG().Exec(`UPDATE tasks SET status='done', completed_at=now() WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+
+	repRes := request(http.MethodGet, "/api/report?task="+created.ID, "")
+	if repRes.Code != http.StatusOK {
+		t.Fatalf("GET /api/report status = %d body=%s", repRes.Code, repRes.Body.String())
+	}
+	body := repRes.Body.String()
+	if !strings.Contains(body, "unrecorded_risk_class idor_bola") {
+		t.Fatalf("GET /api/report hid untested risk class after waiver:\n%s", body)
+	}
+	if strings.Contains(body, "needs_follow_up /api/orders") {
+		t.Fatalf("GET /api/report still listed waived needs_follow_up:\n%s", body)
+	}
+	if !strings.Contains(body, "Ledger entries: 1, open gaps: 1") {
+		t.Fatalf("GET /api/report gap count mismatch:\n%s", body)
 	}
 }
