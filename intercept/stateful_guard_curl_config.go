@@ -1141,7 +1141,7 @@ func tokenizeCommandText(text string) []commandTextToken {
 			} else {
 				emit()
 			}
-		case c == '$' && i+1 < len(text) && strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_{(@*#?$!0123456789-", text[i+1]) >= 0:
+		case c == '$' && i+1 < len(text) && strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_{([@*#?$!0123456789-", text[i+1]) >= 0:
 			has, justClosed = true, false
 			if !topSingleValue() && literal {
 				literal, prefixLen = false, buf.Len()

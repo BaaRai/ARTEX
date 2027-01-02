@@ -867,6 +867,11 @@ func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.
 			if prog == "sg" && i+2 < len(args) {
 				return wordTextBounded(args[i+2], printer, budget)
 			}
+			if prog == "capsh" {
+				// The shell arguments follow the separator,
+				// and the -c among them carries the payload.
+				continue
+			}
 			break
 		}
 		if tok == "-c" || tok == "--command" || tok == "--session-command" {
@@ -1515,7 +1520,7 @@ func buildCommandScanContextWithBudget(command string, budget *producerBudget) *
 			for _, t := range extractRedirTexts(redirs, printer, budget) {
 				ctx.addEmbedded(t)
 			}
-		case prog == "su" || prog == "runuser" || prog == "script" || prog == "sg":
+		case prog == "su" || prog == "runuser" || prog == "script" || prog == "sg" || prog == "capsh":
 			if payload, ok := extractRunnerFlagPayload(prog, rest, printer, budget); ok {
 				ctx.addEmbeddedText(payload)
 			}

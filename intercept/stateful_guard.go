@@ -3362,9 +3362,11 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 
 // runnerCommandReadings returns the command lines a runner that takes its
 // command as text may run: su, runuser and script with -c or --command, sg
-// with its command after the group name, and watch without -x, which joins
-// its remaining arguments with spaces and runs them through sh -c, so a
-// quoted or compound command is one shell command line rather than an argv.
+// with its command after the group name, capsh with the shell arguments
+// after its -- separator, run0 --via-shell, and watch without -x, which
+// joins its remaining arguments with spaces and runs them through sh -c,
+// so a quoted or compound command is one shell command line rather than
+// an argv.
 // runuser -u USER without -c runs its command directly, as a wrapper. The
 // argv deny and ask rules already unwrap all of these (runnerMatchesArgv,
 // sgMatchesArgv and the watch case in callMatchesArgv); without the same
@@ -3396,6 +3398,43 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 		if payload, found := sgCommandPayload(rest); found {
 			return [][]callWord{shellCommandWords(payload)}, false, true
 		}
+	case "capsh":
+		if payload, shellArgs, found, blocked := capshCommandPayload(rest); found {
+			return [][]callWord{shellCommandWords(payload, shellArgs...)}, false, true
+		} else if blocked {
+			// The shell payload is built at run time, so it
+			// cannot be read: report the reading as left
+			// out (truncated), which marks the
+			// classification incomplete and possibly
+			// mutating instead of read-only.
+			return [][]callWord{shellCommandWords("")}, true, true
+		}
+	case "run0":
+		// Without --via-shell or -i, run0 runs its argv directly
+		// and the wrapper unwrap below reads it. With either, the
+		// command runs through the target user's login shell, so
+		// the remaining words join into one shell command line,
+		// the same shape as watch without -x.
+		candidates, more := wrappedCandidates(prog, rest)
+		for _, candidate := range candidates {
+			if len(candidate) == 0 || !run0UsesViaShell(rest[:len(rest)-len(candidate)]) {
+				continue
+			}
+			payload, opaque := evalPayload(candidate)
+			// A runtime word in the joined command line
+			// means part of it cannot be read: keep the
+			// literal part for host collection, but report
+			// the reading as left out (truncated), as the
+			// capsh branch does, so it is not treated as
+			// fully inspected. A decoded find or parallel
+			// child word stays literal with its expansion
+			// recorded on it, so that metadata counts too.
+			more = more || opaque || wordsExpandAtRuntime(candidate)
+			next = append(next, shellCommandWords(payload))
+		}
+		if len(next) > 0 {
+			return next, more, true
+		}
 	case "watch":
 		candidates, more := wrappedCandidates(prog, rest)
 		for _, candidate := range candidates {
@@ -3406,7 +3445,12 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 				next = append(next, candidate)
 				continue
 			}
-			payload, _ := evalPayload(candidate)
+			payload, opaque := evalPayload(candidate)
+			// Same incomplete signal as run0 above: a
+			// runtime word in the joined command line is
+			// not a fully inspected command, and neither
+			// is a decoded child word that expands.
+			more = more || opaque || wordsExpandAtRuntime(candidate)
 			next = append(next, shellCommandWords(payload))
 		}
 		if len(next) > 0 {
@@ -3650,6 +3694,155 @@ func sgCommandPayload(args []callWord) (string, bool) {
 		return "", false
 	}
 	return payload, true
+}
+
+// wordsExpandAtRuntime reports whether any word holds a live
+// expansion the literal flag does not show: a decoded find or
+// parallel child word stays literal with expands set, and an env -S
+// word env expands a ${NAME} in carries envExpands. Either way the
+// text is only settled when the command runs.
+func wordsExpandAtRuntime(words []callWord) bool {
+	for _, w := range words {
+		if w.expands || w.envExpands {
+			return true
+		}
+	}
+	return false
+}
+
+// capshCommandPayload finds the shell command line of a capsh
+// invocation: capsh [options] -- [shell arguments]. The words after
+// the separator are the shell's own arguments. Option parsing does
+// not stop at the bundle that carries -c: the shell keeps reading
+// options after it, so the payload is the first non-option word once
+// -c has been seen, with the words after it as the shell's
+// positional arguments. That covers -lc and -cx, options before the
+// -c (-o pipefail, +x), options after it (-c +x, -c -o pipefail),
+// and a separator after it (-c -- payload). The same separator
+// without a preceding -c ends option parsing instead: the next word
+// is a script file, not a command line. The -o and -O option names
+// are skipped in either sign, attached to the bundle or as the next
+// word, which is also how -co pipefail puts the payload after the
+// option name. Long options (--login, --rcfile FILE) are only read
+// before -c; the shell rejects them after it. A first non-option
+// word without -c is a script file, and without the separator capsh
+// runs no command at all. blocked reports a -c whose payload is
+// built at run time or missing.
+func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord, found, blocked bool) {
+	i := 0
+	seenSep := false
+	for i < len(args) {
+		if args[i].Literal && args[i].Value == "--" {
+			i++
+			seenSep = true
+			break
+		}
+		if args[i].Literal && !strings.HasPrefix(args[i].Value, "-") {
+			// A bare word before the separator is a usage
+			// error: capsh prints its help and runs nothing.
+			return "", nil, false, false
+		}
+		i++
+	}
+	if !seenSep {
+		return "", nil, false, false
+	}
+	command := false
+	for i < len(args) {
+		if !args[i].Literal || wordsExpandAtRuntime(args[i:i+1]) {
+			// An option word built at run time can carry the
+			// -c itself (OPTS=-c, or a bundle like -"$OPTS"),
+			// so it must fail closed before its unexpanded
+			// text is read as a script name or a bundle
+			// without c. A decoded child word stays literal
+			// with the expansion recorded on it.
+			return "", nil, false, true
+		}
+		tok := args[i].Value
+		switch {
+		case tok == "--":
+			if !command {
+				// The shell's own separator before any
+				// -c: the next word is a script file,
+				// not a command line.
+				return "", nil, false, false
+			}
+			// After -c the separator only ends option
+			// parsing: the next word is the payload.
+			i++
+			if i < len(args) && args[i].Literal {
+				payload, consumed := joinQuotedPayloadFragments(args[i].Value, args, i)
+				if wordsExpandAtRuntime(args[i : consumed+1]) {
+					// A decoded child word can stay
+					// literal while holding a live
+					// expansion: the payload is
+					// built at run time, as a
+					// non-literal word would be.
+					return "", nil, false, true
+				}
+				return payload, args[consumed+1:], true, false
+			}
+			return "", nil, false, true
+		case tok == "-" && !command:
+			// A bare dash before -c is the shell reading
+			// its script from stdin: option parsing has
+			// ended and no command line follows.
+			return "", nil, false, false
+		case tok == "-" || tok == "+":
+			// A bare sign is skipped by the shell, before
+			// -c and after it alike.
+			i++
+		case tok == "--rcfile" || tok == "--init-file":
+			if command {
+				return "", nil, false, false
+			}
+			i += 2
+		case strings.HasPrefix(tok, "--"):
+			// A long shell option with no separate value:
+			// --login, --noprofile, --norc, --posix, and the
+			// --rcfile=FILE form. Only before -c.
+			if command {
+				return "", nil, false, false
+			}
+			i++
+		case len(tok) >= 2 && (tok[0] == '-' || tok[0] == '+'):
+			// A short-option bundle in either sign. Seeing
+			// c sets command mode, but parsing continues:
+			// later bundles are still options, not the
+			// payload. An o or O takes an option name as
+			// its value: the rest of the bundle when
+			// attached, the next word when it ends the
+			// bundle.
+			next := i + 1
+			for j := 1; j < len(tok); j++ {
+				switch tok[j] {
+				case 'c':
+					command = true
+				case 'o', 'O':
+					if j+1 == len(tok) {
+						next++
+					}
+					j = len(tok)
+				}
+			}
+			i = next
+		default:
+			if !command {
+				return "", nil, false, false
+			}
+			payload, consumed := joinQuotedPayloadFragments(tok, args, i)
+			if wordsExpandAtRuntime(args[i : consumed+1]) {
+				// As after the separator above: a
+				// literal word that expands is a
+				// runtime-built payload.
+				return "", nil, false, true
+			}
+			return payload, args[consumed+1:], true, false
+		}
+	}
+	// Options ran out: with -c seen the payload is missing, which
+	// fails closed like a runtime-built one.
+	return "", nil, false, command
 }
 
 // renderReadingText renders one reading as a command line for the flag

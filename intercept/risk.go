@@ -402,7 +402,7 @@ func extractRiskNestedShellPayloads(f *shsyntax.File) []string {
 			if feed, own := redirectFeed(st.Redirs); own && feed != nil && feed.literal {
 				add(feed.text)
 			}
-		case prog == "su" || prog == "runuser" || prog == "script" || prog == "sg":
+		case prog == "su" || prog == "runuser" || prog == "script" || prog == "sg" || prog == "capsh":
 			for i := 0; i < len(rest); i++ {
 				if !rest[i].Literal {
 					continue

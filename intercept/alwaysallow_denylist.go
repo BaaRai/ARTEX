@@ -27,7 +27,7 @@ var alwaysAllowDenylist = func() map[string]bool {
 			"unbuffer rlwrap firejail bwrap proot proxychains proxychains4 torsocks tar zip vim vi nvim emacs less more man tmux screen " +
 			"numactl runcon aa-exec chpst",
 		"xvfb-run dbus-run-session eatmydata chronic faketime " +
-			"gosu su-exec setuidgid envuidgid envdir softlimit setlock pgrphack",
+			"gosu su-exec setuidgid envuidgid envdir softlimit setlock pgrphack valgrind fakeroot run0 capsh",
 		// package managers and build tools: run package scripts and hooks
 		"npm npx pnpm yarn bunx corepack pip pipx uv uvx poetry conda composer gem bundle bundler rake cargo go " +
 			"mvn gradle dotnet apt apt-get dpkg dnf yum rpm pacman apk brew snap flatpak",
@@ -79,6 +79,12 @@ func argvProgramName(tok string) string {
 			name = strings.TrimSuffix(name, ext)
 			break
 		}
+	}
+	if name == "run0" {
+		// The trailing zero is part of the program name, not a
+		// version suffix: stripping it would reduce run0 to run
+		// and miss the denylist entry.
+		return name
 	}
 	// Strip a trailing run of digits and dots, but only after a letter, so a
 	// name made only of digits (or ".") is kept as is.

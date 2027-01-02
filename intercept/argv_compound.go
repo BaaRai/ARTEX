@@ -1799,6 +1799,55 @@ func sgMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	return false
 }
 
+// run0UsesViaShell reports whether the run0 options before the command
+// select the login-shell mode: --via-shell, or -i alone or in a bundle
+// of no-argument short options. Option values are skipped using the
+// wrapper spec arities, so a --via-shell consumed as the value of
+// --description (or of -u) is not read as the mode flag.
+func run0UsesViaShell(opts []callWord) bool {
+	spec := wrapperSpecs["run0"]
+	for i := 0; i < len(opts); i++ {
+		if !opts[i].Literal {
+			continue
+		}
+		tok := opts[i].Value
+		switch {
+		case tok == "--":
+			return false
+		case tok == "--via-shell":
+			return true
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasVal := strings.Cut(tok[2:], "=")
+			if !hasVal && spec.longArg[name] {
+				i++
+			}
+		case strings.HasPrefix(tok, "-") && tok != "-":
+			for j := 1; j < len(tok); j++ {
+				ch := tok[j]
+				if ch == 'i' {
+					return true
+				}
+				if strings.IndexByte(spec.shortArg, ch) >= 0 {
+					// The rest of the bundle is the
+					// value, or the next word is.
+					if j+1 == len(tok) {
+						i++
+					}
+					break
+				}
+				if strings.IndexByte(spec.shortNoArg, ch) < 0 {
+					break
+				}
+			}
+		default:
+			// A bare word here is an option value the spec
+			// does not know about: the command words are
+			// not part of opts, so keep scanning.
+		}
+	}
+	return false
+}
+
 // tmuxMatchesArgv unwraps tmux global options (including -c shell-command) and
 // command-executing subcommands (separated by literal ";"), failing closed on
 // non-literal subcommands, unknown options, or runtime payloads.
@@ -3340,6 +3389,52 @@ var wrapperSpecs = map[string]wrapperSpec{
 		longNoArg: strSet("inhibit-cache"),
 		longArg:   strSet("library-path", "preload", "argv0", "inhibit-rpath", "audit"),
 		stopLong:  strSet("list", "verify", "list-diagnostics", "list-tunables"),
+	},
+	// valgrind, fakeroot and run0 run the rest of their argv as a
+	// command, the same shape as strace and sudo. Valgrind's valued
+	// options only take an attached value (--tool=memcheck), so they
+	// never consume the next word; a bare --tool leaves the next word
+	// as the program valgrind would reject the line for.
+	"valgrind": {
+		shortNoArg: "vqsd",
+		stopShort:  "h",
+		longNoArg:  strSet("verbose", "quiet", "stats"),
+		longOptVal: strSet("tool", "trace-children", "trace-children-skip", "child-silent-after-fork",
+			"vgdb", "vgdb-error", "vgdb-poll", "error-exitcode", "error-limit", "max-stackframe",
+			"main-stacksize", "run-libc-freeres", "demangle", "num-callers", "show-below-main",
+			"fullpath-after", "read-var-info", "fair-sched", "kernel-variant", "sim-hints",
+			"expensive-definedness-checks", "track-origins", "undef-value-errors", "partial-loads-ok",
+			"freelist-vol", "redzone-size", "aspace-minaddr", "valgrind-stacksize", "soname-synonyms",
+			"require-text-symbol", "extra-debuginfo-path", "debuginfod-enable", "input-fd",
+			"max-threads", "show-emwarns", "smc-check", "read-inline-info", "merge-recursive-frames",
+			"keep-debuginfo", "allow-mismatched-debuginfo", "alignment", "log-file", "log-fd",
+			"log-socket", "xml", "xml-file", "xml-fd", "suppressions", "gen-suppressions",
+			"leak-check", "leak-resolution", "show-reachable", "show-leak-kinds", "errors-for-leak-kinds",
+			"track-fds", "time-stamp", "trace-signals", "trace-syscalls",
+			"trace-fds", "trace-malloc", "trace-free", "trace-calloc", "trace-realloc", "trace-memalign",
+			"cache-sim", "branch-sim", "callgrind-out-file", "massif-out-file", "dhat-out-file"),
+		stopLong: strSet("help-debug"),
+	},
+	"fakeroot": {
+		shortNoArg: "u",
+		shortArg:   "lisb",
+		stopShort:  "hv",
+		longNoArg:  strSet("unknown-is-real"),
+		longArg:    strSet("lib", "faked", "fd-base"),
+	},
+	// run0 is systemd's sudo alternative. Its --via-shell and -i modes
+	// run the command through the target user's login shell instead;
+	// see runnerCommandReadings. The timestamp and validate modes run
+	// no command at all.
+	"run0": {
+		shortNoArg: "in",
+		shortArg:   "ugD",
+		stopShort:  "hkKvV",
+		longNoArg: strSet("via-shell", "empower", "slice-inherit", "pty", "pty-late", "pipe",
+			"same-root-dir", "no-ask-password", "non-interactive", "no-pager"),
+		longArg: strSet("unit", "property", "description", "slice", "user", "group", "nice",
+			"chdir", "setenv", "background", "shell-prompt-prefix", "lightweight", "area", "machine"),
+		stopLong: strSet("reset-timestamp", "remove-timestamp", "validate"),
 	},
 }
 
