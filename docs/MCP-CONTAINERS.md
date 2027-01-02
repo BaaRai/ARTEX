@@ -111,11 +111,15 @@ The profile must respect these rules:
 - The runner sets `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` and `https_proxy`. It sets no `ALL_PROXY`.
 - The root file system is read-only. `/tmp` and `/home/exec` are `noexec` tmpfs of 128 MiB each.
 - The container has 256 PIDs, 2 CPUs, the memory limit of the profile and no added capability.
-- The container does not hold the capture certificate authority (CA). The runner mounts it into the worker only.
-- While traffic capture is on, HTTPS passes through the recording proxy. The browser cannot validate those certificates.
-- An MCP call does not send the capture state to the runner. Only an execution request in the task sends it.
-  Until the first execution request with capture on, the runner does not record the browser traffic of the task.
-- Do not turn off certificate validation. Use the shared browser when browser traffic must be captured.
+- Each MCP call, `list` included, sends the capture state of the task to the runner.
+  The runner records browser traffic from the first call with capture on. An execution request is not necessary.
+- While traffic capture is on and `ARTEX_CAPTURE_UPSTREAM` is set on the runner, HTTPS passes through the recording proxy.
+  The runner then mounts the capture certificate authority (CA) into the MCP container read-only.
+  It sets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` to that CA.
+- For a Playwright MCP profile, the runner also sets `PLAYWRIGHT_MCP_CONFIG`. That file makes Chromium trust only the recording CA.
+  A browser of another type must read one of the variables above to trust the CA.
+- With capture off, or with `ARTEX_CAPTURE_UPSTREAM` empty, the runner mounts no CA and the proxy does not record.
+- Do not turn off certificate validation.
 
 ## Other MCP images and files
 

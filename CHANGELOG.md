@@ -4,10 +4,6 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
-### Fixed
-
-- **The status of a stdio MCP without a runner profile names the setting and the doc (#1370).** In `ARTEX_SANDBOX=required`, the MCP page, `mcp_status` and the runner error now say to set `ARTEX_MCP_PROFILES_FILE` on the runner and point to `docs/MCP-CONTAINERS.md`. The MCP page cut a connection error at 60 characters and showed the rest only on mouse hover; the error badge is now a button that opens the full text in a popover, which scrolls when the text is long, so keyboard and touch users can read it. `docs/MCP-CONTAINERS.md` now states that required mode ships no `browser` profile, that the shared browser is the supported browser there (enable the `browser` row and make it visible to the agent), and what a private browser profile must respect. It also states two limits: the panel checks only the URLs in a browser tool input, not redirect targets, and a private browser profile is not recorded before the first execution request of the task with capture on (#1622).
-
 ## [0.7.3] - 2026-12-30
 
 ### Added
