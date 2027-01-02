@@ -3620,7 +3620,12 @@ func factQuotedLines(evidence string) (lines []string, ok bool) {
 // factProvenance can identify an activity in this intent. A shared-recorder
 // text match cannot establish which task sent an exchange.
 func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status string, activityID int64, note string) {
-	if intent <= 0 || t.ts == nil {
+	if t.ts == nil {
+		return factProvenanceUnverified, 0, "no exploration store is available, so no activity could corroborate the evidence"
+	}
+	// An intent-less fact (the planner) may still cite a tool result from anywhere
+	// in the task; other sources need the intent that owns the activity.
+	if intent <= 0 && source != factSourceToolOutput {
 		return factProvenanceUnverified, 0, "no intent was recorded, so no activity could corroborate the evidence"
 	}
 	lines := factEvidenceLines(evidence)
@@ -3639,7 +3644,22 @@ func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status 
 		if !fits {
 			return factProvenanceUnverified, 0, fmt.Sprintf("evidence has more than %d lines; quote only the few output lines that prove the fact, each exactly as the tool printed it", factEvidenceMaxLines)
 		}
-		id, _, ok, echoed, incomplete, err := t.ts.ToolResultActivityContainingEvidence(intent, lines, quoted)
+		// The planner owns no intent, so its observations are not attached to one:
+		// look the evidence up across the whole task and link the fact to the
+		// task root (intent 0), which is what proves a planner-only goal.
+		var id int64
+		var ok, echoed, incomplete bool
+		var err error
+		switch {
+		case intent > 0:
+			id, _, ok, echoed, incomplete, err = t.ts.ToolResultActivityContainingEvidence(intent, lines, quoted)
+		case t.worker == "planner":
+			// Only the planner may use the task-wide lookup, and only its own
+			// observations; every other ToolSet without an intent stays closed.
+			id, _, ok, echoed, incomplete, err = t.ts.ToolResultActivityContainingEvidenceInExploration(lines, quoted)
+		default:
+			return factProvenanceUnverified, 0, "no intent was recorded, so no activity could corroborate the evidence"
+		}
 		if err != nil {
 			return factProvenanceUnverified, 0, "the recorded tool activity could not be read, so the evidence is unverified"
 		}
@@ -3899,7 +3919,7 @@ func (t *ToolSet) runningIntentContext(ctx context.Context) (int64, error) {
 func (t *ToolSet) recordFact() actool.CoreTool {
 	return t.writeExpToolRaw("record_fact", "Write an exploration [fact/conclusion] into the exploration graph, linked to the intent that produced it (intent_id). Used to record exploration results — both [positive conclusions] like fingerprinting/enumeration, and [negative conclusions] like 'port closed'/'parameter not injectable'/'no login entry found'.\n"+
 		"⚠️Multiple observations from one exploration must be [consolidated into ONE fact], not split into many; whenever they can be merged into one fact, use one: summary = a one-sentence summary of this conclusion, detail = the related details (may contain multiple concrete items). Example: a fingerprinting intent → one fact {summary:'identified the tech stack and response characteristics of site X', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}, rather than one fact each for status code, fingerprint, and title. One intent usually produces exactly one fact; splitting too finely bloats the graph endlessly.\n"+
-		"★facts is the only parameter: facts:[{...}] with one item per [mutually distinct] conclusion, usually exactly one item. Returns an ids array, same length and order as facts. An item without intent_id is linked to the intent you are running.\n"+
+		"★facts is the only parameter: facts:[{...}] with one item per [mutually distinct] conclusion, usually exactly one item. Returns an ids array, same length and order as facts. An item without intent_id is linked to the intent you are running.  "+
 		"⚠️Write only conclusions you [actually saw] in tool output — don't extrapolate. evidence and confidence keep inaccurate conclusions from polluting the graph:\n"+
 		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
@@ -4715,8 +4735,11 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(), t.cveLookup(),
-		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
+		// The planner can record its own local observations (a file it read, a
+		// host it probed) with record_fact and no intent_id; those facts are
+		// linked to the task root and can prove a goal that needs no worker.
+		t.recordFact(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding: if the planner itself has confirmed a finding during

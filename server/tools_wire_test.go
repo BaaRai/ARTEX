@@ -65,10 +65,11 @@ func TestWireTools(t *testing.T) {
 	} else if _, ok := bash.(*diagnosedShellTool); !ok {
 		t.Error("Bash is missing the runtime missing-executable diagnostic wrapper")
 	}
-	// planner is not bound to record_fact → resolving a base that contains it drops it.
+	// The planner needs record_fact to prove goals it completes itself (it runs no
+	// intent, so its observations link to the task root); see #2683.
 	planner := names(agent.ToolResolve()(ctx, "planner", base))
-	if _, ok := planner["record_fact"]; ok {
-		t.Error("planner should not get record_fact (not bound)")
+	if _, ok := planner["record_fact"]; !ok {
+		t.Error("planner lost record_fact; it needs it to record its own local observations")
 	}
 
 	// Edit description + add a default to a scalar param, then confirm the resolved
