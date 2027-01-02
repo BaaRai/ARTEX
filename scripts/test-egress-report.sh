@@ -15,6 +15,8 @@ echo 'allowed.example' > "$tmp/guard/lists/base-domains.txt"
 # can open no journal, and when -g matches nothing, checked in that order. A user
 # who can open only their own journal gets exit 0 and a hint, which -q hides.
 # broken.log fails part way through a full read, but not the -n 1 probe.
+# corrupt.log fails on every read. With nofiles.log there is no journal at all,
+# which is exit 0 and a notice that -q hides.
 cat > "$tmp/bin/journalctl" <<'EOS'
 #!/usr/bin/env bash
 pattern="" quiet="" probe=""
@@ -30,6 +32,8 @@ while [ $# -gt 0 ]; do
 done
 if [ ! -r "$KLOG" ]; then echo "No journal files were opened due to insufficient permissions." >&2; exit 1; fi
 if [ "${KLOG##*/}" = own.log ] && [ -z "$quiet" ]; then echo "Hint: You are currently not seeing messages from other users and the system." >&2; fi
+if [ "${KLOG##*/}" = nofiles.log ] && [ -z "$quiet" ]; then echo "No journal files were found." >&2; fi
+if [ "${KLOG##*/}" = corrupt.log ]; then echo "Failed to seek to tail: Bad message" >&2; exit 1; fi
 if [ -n "$pattern" ]; then grep -e "$pattern" "$KLOG"; else cat "$KLOG"; fi
 if [ "${KLOG##*/}" = broken.log ] && [ -z "$probe" ]; then echo "Failed to iterate through journal: Bad message" >&2; exit 1; fi
 EOS
@@ -66,6 +70,8 @@ boot='Dec 22 10:00:00 host kernel: Linux version 6.12'
 echo "$boot" > "$tmp/quiet.log"
 : > "$tmp/empty.log"
 : > "$tmp/own.log"
+: > "$tmp/corrupt.log"
+: > "$tmp/nofiles.log"
 echo "$boot" > "$tmp/broken.log"
 {
   echo "$boot"
@@ -82,6 +88,11 @@ run missing.log
 expect "unreadable log" 0 'cannot read kernel log' '(none)'
 run broken.log
 expect "a read that fails part way stops the report" 1 'Bad message' '(none)'
+run corrupt.log
+expect "a journal error is not reported as missing access" 1 'Failed to seek to tail: Bad message' 'cannot read kernel log'
+run nofiles.log
+expect "a host without a journal is not reported as missing access" 0 'No journal files were found.' 'cannot read kernel log'
+expect "a host without a journal is not reported as quiet" 0 'No journal files were found.' '(none)'
 GREP_FAILS=1 run quiet.log
 expect "a failed search stops the report" 1 'grep: write error' '(none)'
 GREP_FAILS=1 run flagged.log
