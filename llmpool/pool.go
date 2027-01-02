@@ -157,10 +157,11 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 					}
 					if err == nil && ev.Type == llm.SEMessageDelta && llmpolicy.IsRefusalStop(ev.StopReason) {
 						refusalSeen = true
-						if !emitted && i+1 < len(order) {
+						if !emitted && i+1 < len(order) && !llmpolicy.StopOnRefusal(ctx) {
 							// A provider refusal on HTTP 200 is the same situation as a
 							// content-policy 400 error: another model may accept the
-							// request. Only fail over before any output reaches the caller.
+							// request. Only fail over before any output reaches the caller,
+							// and never for a WithStopOnRefusal call.
 							refusedReason = ev.StopReason
 							continue
 						}
@@ -270,8 +271,9 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 				if llmpolicy.IsRefusalStop(sr) {
 					// A provider refusal on HTTP 200 is the provider's policy, not an
 					// outage: do not touch breaker health. Retry on the next member
-					// when there is one; otherwise surface the refusal unchanged.
-					if i+1 < len(order) {
+					// when there is one and the caller allows it (WithStopOnRefusal);
+					// otherwise surface the refusal unchanged.
+					if i+1 < len(order) && !llmpolicy.StopOnRefusal(ctx) {
 						n := order[i+1]
 						slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
 							"to_profile", n.Name, "to_model", n.Model, "reason", refusalReason(sr))
@@ -393,8 +395,9 @@ func exhausted(last error) error {
 // caller must still get the 413, because the harness compacts the context on it
 // and the smaller request may then fit the profile that sent it. A compatibility
 // rejection that was already retried ends the chain with or without a 413 before it.
+// So does a refusal of a call that must not reach another profile.
 func tryNext(ctx context.Context, last, err error) bool {
-	if llmpolicy.IsThinkingCompatibilityRetried(err) {
+	if llmpolicy.IsThinkingCompatibilityRetried(err) || llmpolicy.StopsOnRefusal(ctx, err) {
 		return false
 	}
 	return shouldFailover(ctx, err) || tooLarge(last) && !isContextErr(ctx, err)
@@ -405,7 +408,7 @@ func tryNext(ctx context.Context, last, err error) bool {
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
 // pollute the run's termination diagnosis. A 400 fails over only when it is a
-// provider content/safety refusal (isContentPolicyRefusal): a different model may
+// provider content/safety refusal (llmpolicy.IsContentPolicyRefusal): a different model may
 // accept the same request. A malformed or over-long 400 fails identically
 // everywhere and is not retried.
 // isContextErr reports whether the caller's context was canceled or reached its
@@ -439,40 +442,13 @@ func shouldFailover(ctx context.Context, err error) bool {
 		// exhausted quota/credit as HTTP 400 rather than 402; that must fail
 		// over too. A malformed/over-long 400 still fails identically everywhere
 		// and does not.
-		return isContentPolicyRefusal(err) || llmpolicy.IsQuotaExhaustedMessage(err.Error())
+		return llmpolicy.IsContentPolicyRefusal(err) || llmpolicy.IsQuotaExhaustedMessage(err.Error())
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code == 413:
 		return true // the body limit belongs to this endpoint or its gateway; another profile may take the request
 	case code >= 500:
 		return true
-	}
-	return false
-}
-
-// isContentPolicyRefusal reports whether a 400 is a provider content/safety
-// refusal (which a different model may not share) rather than a malformed
-// request. Such a refusal is worth failing over to a non-refusing fallback.
-//
-// It matches the specific error codes providers return when they decline a
-// prompt on content/safety grounds, not loose words. In particular it does NOT
-// match request-shape 400s that merely contain the word "safety" — OpenAI's
-// safety_identifier parameter or Gemini's safety_settings — which fail
-// identically everywhere and must not trigger failover.
-func isContentPolicyRefusal(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	for _, code := range []string{
-		"cyber_policy",             // OpenAI offensive-security refusal
-		"content_policy_violation", // OpenAI moderation refusal
-		"invalid_prompt",           // OpenAI flagged-prompt refusal
-		"content_filter",           // Azure OpenAI content filter (ResponsibleAIPolicyViolation)
-	} {
-		if strings.Contains(s, code) {
-			return true
-		}
 	}
 	return false
 }
@@ -510,7 +486,7 @@ func logReason(err error) string {
 	if tooLarge(err) {
 		return "status 413: request too large"
 	}
-	if isContentPolicyRefusal(err) {
+	if llmpolicy.IsContentPolicyRefusal(err) {
 		return "content refused by the provider"
 	}
 	if !shouldFailover(context.Background(), err) {

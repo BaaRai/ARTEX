@@ -19,6 +19,7 @@ import (
 type scriptedDecomposerProvider struct {
 	mu    sync.Mutex
 	turns [][]llm.StreamEvent
+	err   error // fails every call after the scripted turns when set
 	reqs  []llm.CompletionRequest
 }
 
@@ -34,6 +35,10 @@ func (p *scriptedDecomposerProvider) Stream(_ context.Context, req llm.Completio
 	}
 	p.mu.Unlock()
 	return func(yield func(llm.StreamEvent, error) bool) {
+		if p.err != nil && idx >= len(p.turns) {
+			yield(llm.StreamEvent{}, p.err)
+			return
+		}
 		for _, ev := range evs {
 			if !yield(ev, nil) {
 				return
@@ -286,5 +291,169 @@ func TestDecomposeGoalsNoProviderReturnsSentinel(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("expected no goals returned, got %+v", got)
+	}
+}
+
+func refusalTurn(stop string) []llm.StreamEvent {
+	return []llm.StreamEvent{
+		{Type: llm.SEMessageStart},
+		{Type: llm.SEMessageDelta, StopReason: stop},
+		{Type: llm.SEMessageStop},
+	}
+}
+
+func TestDecomposeGoalsProviderRefusalSkipsRetry(t *testing.T) {
+	for _, stop := range []string{"refusal", "content_filter"} {
+		t.Run(stop, func(t *testing.T) {
+			ts := guardTaskStore(t)
+			prov := &scriptedDecomposerProvider{
+				turns: [][]llm.StreamEvent{refusalTurn(stop), plainTextTurn("should never be reached")},
+			}
+			got, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of lab.local", "", nil, ts, 0, nil)
+			if !errors.Is(err, ErrGoalDecompositionRefused) {
+				t.Fatalf("expected ErrGoalDecompositionRefused, got goals=%+v err=%v", got, err)
+			}
+			if errors.Is(err, ErrGoalDecompositionContract) {
+				t.Fatalf("a refusal must not be reported as a tool-call contract failure: %v", err)
+			}
+			if !strings.Contains(err.Error(), "stop_reason "+stop) {
+				t.Fatalf("error does not name the stop reason: %v", err)
+			}
+			if prov.calls() != 1 {
+				t.Fatalf("expected 1 LLM call (no strict retry after a refusal), got %d", prov.calls())
+			}
+		})
+	}
+}
+
+func TestDecomposeGoalsRefusalOnStrictRetry(t *testing.T) {
+	ts := guardTaskStore(t)
+	prov := &scriptedDecomposerProvider{
+		turns: [][]llm.StreamEvent{
+			plainTextTurn("I will think about it."),
+			refusalTurn("refusal"),
+		},
+	}
+	_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of lab.local", "", nil, ts, 0, nil)
+	if !errors.Is(err, ErrGoalDecompositionRefused) {
+		t.Fatalf("expected ErrGoalDecompositionRefused on the strict retry, got %v", err)
+	}
+	if prov.calls() != 2 {
+		t.Fatalf("expected 2 LLM calls, got %d", prov.calls())
+	}
+}
+
+// Goals that set_goals stored before a refusal are kept, whether the refusal
+// comes as a stop reason or as an error, and nothing is sent again.
+func TestDecomposeGoalsKeepsGoalsStoredBeforeRefusal(t *testing.T) {
+	rejection := errors.New(`openai: status 400: {"error":{"code":"content_policy_violation"}}`)
+	outage := errors.New("openai: status 400: bad request")
+	stored := toolCallTurn("t1", "set_goals", `{"goals":[{"text":"Map the login flow"}]}`)
+	for _, tc := range []struct {
+		name  string
+		turns [][]llm.StreamEvent
+		err   error
+		want  error
+		calls int
+	}{
+		{"stop reason", [][]llm.StreamEvent{stored, refusalTurn("refusal")}, nil, nil, 2},
+		{"error", [][]llm.StreamEvent{stored}, rejection, nil, 2},
+		{"error on the strict retry", [][]llm.StreamEvent{plainTextTurn("Sure."), stored}, rejection, nil, 3},
+		{"other error", [][]llm.StreamEvent{stored}, outage, outage, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &scriptedDecomposerProvider{turns: tc.turns, err: tc.err}
+			got, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of app.example.com", "", nil, guardTaskStore(t), 0, nil)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && (len(got) != 1 || got[0].Text != "Map the login flow") {
+				t.Fatalf("goals = %+v, want the stored one", got)
+			}
+			if prov.calls() != tc.calls {
+				t.Errorf("%d LLM calls, want %d", prov.calls(), tc.calls)
+			}
+		})
+	}
+}
+
+func TestDecomposeGoalsEmptyReplyNamesStopReason(t *testing.T) {
+	ts := guardTaskStore(t)
+	prov := &scriptedDecomposerProvider{
+		turns: [][]llm.StreamEvent{refusalTurn("end_turn")},
+	}
+	_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of lab.local", "", nil, ts, 0, nil)
+	if !errors.Is(err, ErrGoalDecompositionContract) {
+		t.Fatalf("expected ErrGoalDecompositionContract for an empty end_turn reply, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "stop_reason end_turn") {
+		t.Fatalf("error does not name the last stop reason: %v", err)
+	}
+}
+
+func TestStopObservingProviderKeepsLastStop(t *testing.T) {
+	inner := &scriptedDecomposerProvider{turns: [][]llm.StreamEvent{toolCallTurn("t1", "x", "{}"), refusalTurn("refusal")}}
+	p := &stopObservingProvider{Provider: inner}
+	for range p.Stream(t.Context(), llm.CompletionRequest{}) {
+	}
+	if p.Last() != "tool_use" {
+		t.Fatalf("Last() = %q after a tool_use turn", p.Last())
+	}
+	if _, stop, _, err := p.Complete(t.Context(), llm.CompletionRequest{}); err != nil || stop != "refusal" || p.Last() != "refusal" {
+		t.Fatalf("Complete stop=%q last=%q err=%v", stop, p.Last(), err)
+	}
+}
+
+// Logs, errors and activities show only known stop reasons and none of the
+// provider's own text; the typed cause stays reachable.
+func TestDecomposeGoalsHidesProviderText(t *testing.T) {
+	const private = "private provider text"
+	rejection := errors.New(`openai: status 400: {"error":{"code":"content_policy_violation","message":"` + private + `"}}`)
+	for _, tc := range []struct {
+		name  string
+		turns [][]llm.StreamEvent
+		err   error
+		want  error
+		text  string
+		calls int
+	}{
+		{"unknown stop reason, empty reply", [][]llm.StreamEvent{refusalTurn(private)}, nil, ErrGoalDecompositionContract, "stop_reason other", 2},
+		{"unknown stop reason, plain text", [][]llm.StreamEvent{{{Type: llm.SETextDelta, Text: "Sure."}, {Type: llm.SEMessageDelta, StopReason: private}}}, nil, ErrGoalDecompositionContract, "stop_reason other", 2},
+		{"no stop reason", [][]llm.StreamEvent{refusalTurn("")}, nil, ErrGoalDecompositionContract, "stop_reason none", 2},
+		{"refusal as an error", nil, rejection, ErrGoalDecompositionRefused, "refused by the provider", 1},
+		{"refusal as an error on the strict retry", [][]llm.StreamEvent{plainTextTurn("Sure.")}, rejection, ErrGoalDecompositionRefused, "refused by the provider", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			prev := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(prev)
+			failed := 0
+			emit := func(r db.Activity) {
+				if strings.Contains(r.Summary+r.Detail+string(r.Metadata), private) {
+					t.Errorf("activity shows the text of the provider: %q / %q", r.Summary, r.Detail)
+				}
+				if r.Kind == "result" && r.IsError && strings.Contains(r.Summary, "refused by the provider") {
+					failed++
+				}
+			}
+			prov := &scriptedDecomposerProvider{turns: tc.turns, err: tc.err}
+			_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of app.example.com", "", nil, guardTaskStore(t), 0, emit)
+			if !errors.Is(err, tc.want) || (tc.err != nil && !errors.Is(err, tc.err)) {
+				t.Fatalf("err = %v, want it to wrap %v and %v", err, tc.want, tc.err)
+			}
+			if !strings.Contains(err.Error(), tc.text) || strings.Contains(err.Error(), private) {
+				t.Errorf("error text: %v", err)
+			}
+			if strings.Contains(logs.String(), private) {
+				t.Errorf("log shows the text of the provider: %s", logs.String())
+			}
+			if (failed == 1) != (tc.err != nil) {
+				t.Errorf("%d activities report the refusal", failed)
+			}
+			if prov.calls() != tc.calls {
+				t.Errorf("%d LLM calls, want %d", prov.calls(), tc.calls)
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -290,6 +291,43 @@ func TestRefusalStopSurfacedWhenNoFallback(t *testing.T) {
 			t.Fatalf("first refused profile state = %+v, want neutral", st)
 		}
 	})
+}
+
+// Under llmpolicy.WithStopOnRefusal the member that refuses is the last one
+// asked, and the caller gets the refusal unchanged.
+func TestRefusalStopEndsMarkedCall(t *testing.T) {
+	ctx := llmpolicy.WithStopOnRefusal(context.Background())
+	req := llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}}
+	for _, stop := range []string{"refusal", "content_filter"} {
+		t.Run(stop, func(t *testing.T) {
+			reg := NewRegistry(nil, nil)
+			reg.Trip(1, "earlier transient failure", false)
+			a := &fakeProv{name: "a", events: [][]llm.StreamEvent{{{Type: llm.SEMessageStart}, {Type: llm.SEMessageDelta, StopReason: stop}}}}
+			b := okProv("b", "backup")
+			p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+
+			acc := llm.NewAccumulator()
+			for ev, err := range p.Stream(ctx, req) {
+				if err != nil {
+					t.Fatalf("Stream: %v", err)
+				}
+				acc.Add(ev)
+			}
+			if acc.StopReason != stop || acc.Message().Text() != "" {
+				t.Fatalf("Stream = %q, stop %q, want the refusal", acc.Message().Text(), acc.StopReason)
+			}
+			msg, sr, _, err := p.Complete(ctx, req)
+			if err != nil || msg.Text() != "" || sr != stop {
+				t.Fatalf("Complete = %q, %q, %v, want the refusal", msg.Text(), sr, err)
+			}
+			if a.calls != 2 || b.calls != 0 {
+				t.Fatalf("calls: a=%d b=%d, want 2/0", a.calls, b.calls)
+			}
+			if st := reg.Get(1); st.Fails != 1 || st.Trips != 0 || st.Open() {
+				t.Fatalf("state = %+v, want the earlier single failure untouched", st)
+			}
+		})
+	}
 }
 
 // A refusal after partial output has reached the caller is not retried: the

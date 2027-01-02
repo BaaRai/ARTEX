@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -971,4 +972,33 @@ func TestLLMPoolCustomRoundTripperEOFHandling(t *testing.T) {
 			})
 		}
 	})
+}
+
+// Under llmpolicy.WithStopOnRefusal a refusal ends the call on the member that
+// gave it, also after a 413 moved the chain on. Other errors fail over, and calls
+// without the mark are unchanged.
+func TestStopOnRefusal(t *testing.T) {
+	marked := llmpolicy.WithStopOnRefusal(context.Background())
+	tooBig := errors.New("openai: status 413: too large")
+	for _, tc := range []struct {
+		err          string
+		last         error
+		marked, bare bool // the chain moves on
+	}{
+		{`openai: status 400: {"error":{"code":"cyber_policy"}}`, nil, false, true},
+		{`openai: status 400: {"error":{"code":"cyber_policy"}}`, tooBig, false, true},
+		{`openai: status 403: {"error":{"code":"content_filter"}}`, nil, false, true},
+		{`stream error: content_policy_violation`, nil, false, true},
+		{`openai: status 429: slow down`, nil, true, true},
+		{`openai: status 400: bad request`, nil, false, false},
+		{`openai: status 400: bad request`, tooBig, true, true},
+	} {
+		err := errors.New(tc.err)
+		if got := tryNext(marked, tc.last, err); got != tc.marked {
+			t.Errorf("marked, %s after %v: moves on = %v", tc.err, tc.last, got)
+		}
+		if got := tryNext(context.Background(), tc.last, err); got != tc.bare {
+			t.Errorf("not marked, %s after %v: moves on = %v", tc.err, tc.last, got)
+		}
+	}
 }

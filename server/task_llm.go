@@ -414,7 +414,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			if hooks.recordHealth != nil {
 				hooks.recordHealth(ctx, selection.healthProfileID, false, false, callErr)
 			}
-			if callErr != nil && ctx.Err() == nil &&
+			if callErr != nil && ctx.Err() == nil && !llmpolicy.StopsOnRefusal(ctx, callErr) &&
 				attempt < retries && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
 				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %v",
@@ -429,6 +429,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if callErr == nil {
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
+		}
+		if llmpolicy.StopsOnRefusal(ctx, callErr) {
+			return llm.Message{}, "", total, callErr // no other profile gets a refused request
 		}
 		if selection.escalation.fallBack(ctx, callErr) {
 			continue // replay the same logical request on the normal profile
@@ -560,7 +563,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					}
 					pending = nil
 				}
-				if streamErr != nil && !committed && ctx.Err() == nil &&
+				if streamErr != nil && !committed && ctx.Err() == nil && !llmpolicy.StopsOnRefusal(ctx, streamErr) &&
 					attempt < retries && isRetryableStreamError(streamErr) {
 					backoff := backoffOf(attempt)
 					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %v",
@@ -580,6 +583,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
+				return
+			}
+			if llmpolicy.StopsOnRefusal(ctx, streamErr) {
+				yield(llm.StreamEvent{}, streamErr) // no other profile gets a refused request
 				return
 			}
 			if selection.escalation.fallBack(ctx, streamErr) {
