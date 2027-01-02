@@ -147,6 +147,18 @@ type ApplyReportVerificationResult struct {
 //     stale machine-verified evidence atomically and concurrent report saves on
 //     sibling findings cannot restore withdrawn evidence from a stale snapshot.
 func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, reserve *CleanRoomRecord)) (*ApplyReportVerificationResult, error) {
+	return d.applyReportVerification(ctx, findingID, expectedVersion, status, poe, note, decideCleanRoom, nil, false)
+}
+
+// applyReportVerification is ApplyReportVerification plus an optional guard
+// evaluated on the locked finding row before any write, so a caller-side
+// invariant (e.g. the finding_admin severity gate) cannot be raced by a
+// concurrent severity change between its read and this write. With
+// rejectWhileArchiving, the owning task's archive lock is taken inside
+// this transaction, before the finding row lock, and the write is rejected
+// with ErrTaskArchiveState while an archive snapshot is in progress, so an
+// acknowledged update cannot be lost when the archive is restored.
+func (d *DB) applyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, reserve *CleanRoomRecord), guard func(current *DBFinding) error, rejectWhileArchiving bool) (*ApplyReportVerificationResult, error) {
 	if !ValidVerificationStatus(status) {
 		return nil, fmt.Errorf("invalid verification status %q", status)
 	}
@@ -158,6 +170,11 @@ func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expec
 		return nil, err
 	}
 	defer tx.Rollback()
+	if rejectWhileArchiving {
+		if err := lockFindingTaskArchiveTx(ctx, tx, findingID, "verification"); err != nil {
+			return nil, err
+		}
+	}
 	var current DBFinding
 	err = tx.QueryRowContext(ctx, `SELECT id,severity,evidence_version,verification_status,verification_note FROM findings WHERE id=$1 FOR UPDATE`, findingID).
 		Scan(&current.ID, &current.Severity, &current.EvidenceVersion, &current.VerificationStatus, &current.VerificationNote)
@@ -169,6 +186,11 @@ func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expec
 	}
 	if expectedVersion != nil && current.EvidenceVersion != *expectedVersion {
 		return nil, ErrEvidenceVersionMismatch
+	}
+	if guard != nil {
+		if err := guard(&current); err != nil {
+			return nil, err
+		}
 	}
 	out := &ApplyReportVerificationResult{
 		Status:          status,

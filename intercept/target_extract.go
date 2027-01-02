@@ -48,7 +48,7 @@ var noTargetTools = strSet(
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
 	"list_task_worker_traces", "search_task_worker_traces", "get_task_node_detail",
-	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
+	"update_finding_report", "get_finding_traffic", "bind_finding_traffic", "finding_admin",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"set_finding_status",
 	// the tunnel registry: the ranges behind a tunnel are described, and nothing is
