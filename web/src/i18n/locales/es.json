@@ -3186,5 +3186,21 @@
   "Python PoC copied": "PoC de Python copiado",
   "No Python script generated.": "No se generó ningún script de Python.",
   "Shell PoC copied": "PoC de shell copiado",
-  "No shell script generated.": "No se generó ningún script de shell."
+  "No shell script generated.": "No se generó ningún script de shell.",
+  "Server URL": "URL del servidor",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "Déjalo vacío para usar ntfy.sh; indica tu propio servidor si lo alojas tú",
+  "Topic": "Tema",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "Suscríbete a este tema en la app de ntfy. En un servidor público, cualquiera que conozca el nombre puede leerlo: elige uno difícil de adivinar",
+  "Access token": "Token de acceso",
+  "Optional; takes precedence over username/password": "Opcional; tiene prioridad sobre usuario/contraseña",
+  "Automatic (by severity)": "Automática (según la gravedad)",
+  "1 · Min": "1 · Mínima",
+  "2 · Low": "2 · Baja",
+  "3 · Default": "3 · Predeterminada",
+  "4 · High": "4 · Alta",
+  "5 · Urgent": "5 · Urgente",
+  "Task progress": "Progreso de tareas",
+  "Off (findings only)": "Desactivado (solo vulnerabilidades)",
+  "Milestones: task running / finished": "Hitos: tarea en curso / terminada",
+  "Verbose: milestones + every finished intent": "Detallado: hitos + cada intención terminada"
 }

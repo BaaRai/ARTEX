@@ -3186,5 +3186,21 @@
   "Python PoC copied": "PoC Python disalin",
   "No Python script generated.": "Tidak ada skrip Python yang dibuat.",
   "Shell PoC copied": "PoC shell disalin",
-  "No shell script generated.": "Tidak ada skrip shell yang dibuat."
+  "No shell script generated.": "Tidak ada skrip shell yang dibuat.",
+  "Server URL": "URL server",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "Kosongkan untuk ntfy.sh; isi dengan server Anda sendiri jika di-host sendiri",
+  "Topic": "Topik",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "Berlangganan topik ini di aplikasi ntfy. Di server publik, siapa pun yang tahu namanya dapat membacanya: pilih nama yang sulit ditebak",
+  "Access token": "Token akses",
+  "Optional; takes precedence over username/password": "Opsional; lebih diutamakan daripada nama pengguna/kata sandi",
+  "Automatic (by severity)": "Otomatis (berdasarkan tingkat keparahan)",
+  "1 · Min": "1 · Minimum",
+  "2 · Low": "2 · Rendah",
+  "3 · Default": "3 · Bawaan",
+  "4 · High": "4 · Tinggi",
+  "5 · Urgent": "5 · Mendesak",
+  "Task progress": "Progres tugas",
+  "Off (findings only)": "Mati (hanya kerentanan)",
+  "Milestones: task running / finished": "Tonggak: tugas berjalan / selesai",
+  "Verbose: milestones + every finished intent": "Lengkap: tonggak + setiap intent yang selesai"
 }

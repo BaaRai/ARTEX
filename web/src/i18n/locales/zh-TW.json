@@ -3186,5 +3186,21 @@
   "Python PoC copied": "已複製 Python PoC",
   "No Python script generated.": "未產生 Python 腳本。",
   "Shell PoC copied": "已複製 Shell PoC",
-  "No shell script generated.": "未產生 Shell 腳本。"
+  "No shell script generated.": "未產生 Shell 腳本。",
+  "Server URL": "伺服器位址",
+  "Leave empty for ntfy.sh; fill in your own server when self-hosting": "留空使用 ntfy.sh；自架時填寫自己的伺服器位址",
+  "Topic": "主題",
+  "Subscribe to this topic in the ntfy app. On a public server, anyone who knows the name can read it: pick a hard-to-guess one": "在 ntfy 應用程式中訂閱此主題。在公開伺服器上，知道名稱的人都能讀取：請選擇難以猜測的名稱",
+  "Access token": "存取權杖",
+  "Optional; takes precedence over username/password": "選填；優先於使用者名稱/密碼",
+  "Automatic (by severity)": "自動（依嚴重程度）",
+  "1 · Min": "1 · 最低",
+  "2 · Low": "2 · 低",
+  "3 · Default": "3 · 預設",
+  "4 · High": "4 · 高",
+  "5 · Urgent": "5 · 緊急",
+  "Task progress": "任務進度",
+  "Off (findings only)": "關閉（僅漏洞）",
+  "Milestones: task running / finished": "里程碑：任務執行中 / 結束",
+  "Verbose: milestones + every finished intent": "詳細：里程碑 + 每個完成的意圖"
 }
