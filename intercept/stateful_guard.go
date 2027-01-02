@@ -2242,6 +2242,47 @@ func isCommandWrapperName(prog string) bool {
 	return ok
 }
 
+// scriptArgvGroupClosed reports whether the text between two script
+// literals closes the argv list or call the group started in, so the
+// next literal belongs to a later expression on the same line and
+// must not join the group: in
+// subprocess.run(["hydra", ..., "ssh"]), print("--help") the borrowed
+// --help would trigger the help exception and read the attempt as
+// read-only. Brackets opened between literals (a nested call or a
+// subscript such as methods[0]) are tracked in depth, so only a
+// closer with no opener since the group started ends it. A list or
+// tuple concatenation (["hydra", ...] + ["-P", ...]) reopens the
+// group instead of ending it.
+func scriptArgvGroupClosed(between string, depth *int) bool {
+	for i := 0; i < len(between); i++ {
+		switch between[i] {
+		case '(', '[', '{':
+			*depth++
+		case ')', ']', '}':
+			if *depth > 0 {
+				*depth--
+				continue
+			}
+			j := i + 1
+			for j < len(between) && (between[j] == ' ' || between[j] == '\t') {
+				j++
+			}
+			if j < len(between) && between[j] == '+' {
+				j++
+				for j < len(between) && (between[j] == ' ' || between[j] == '\t') {
+					j++
+				}
+				if j < len(between) && strings.ContainsRune("([{", rune(between[j])) {
+					i = j
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *runnerExpansionBudget) bool {
 	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || scriptPositionalMethodMutating(payload) || curlShortBodyRe.MatchString(payload) || configFileTextMutating(payload) {
 		return true
@@ -2292,9 +2333,13 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		}
 		group := []callWord{{Value: first, Literal: true}}
 		rawParts := []string{first}
+		bracketDepth := 0
 		for j := i + 1; j < len(spans); j++ {
 			between := payload[spans[j-1].end:spans[j].start]
 			if strings.ContainsAny(between, ";\n|&") {
+				break
+			}
+			if scriptArgvGroupClosed(between, &bracketDepth) {
 				break
 			}
 			val := strings.TrimSpace(spans[j].value)

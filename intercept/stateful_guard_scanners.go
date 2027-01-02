@@ -73,12 +73,19 @@ func credentialScannerAction(prog string, rest []callWord) (hosts []string, muta
 			sawArg = true
 			// A short option in the value set consumes the next
 			// word; attached values (-ladmin, -s2222) and long
-			// options with = carry their own. A long option
-			// without = may still take the next word (ncrack
-			// --user file), which is then not a target.
+			// options with = carry their own. An expansion
+			// attached to the option word (-p"$PASS",
+			// -vL"${USERS}.txt") is the value too, even though
+			// wordPrefix stops at the option letters, so the
+			// next word is not consumed. The split form
+			// (-p "$PASS") still consumes its value word. A
+			// long option without = may still take the next
+			// word (ncrack --user file), which is then not a
+			// target.
+			attached := httpieWordUnknown(w)
 			switch {
 			case strings.HasPrefix(tok, "--"):
-				if !strings.Contains(tok, "=") &&
+				if !attached && !strings.Contains(tok, "=") &&
 					credentialScannerLongValue(prog, tok[2:]) && i+1 < len(rest) {
 					i++
 				}
@@ -86,7 +93,7 @@ func credentialScannerAction(prog string, rest []callWord) (hosts []string, muta
 				// -iL targets.txt, -oN results.txt: the file
 				// name is the value, never a host. Attached
 				// forms (-iLtargets.txt) carry their own.
-				if len(tok) == 3 && i+1 < len(rest) {
+				if !attached && len(tok) == 3 && i+1 < len(rest) {
 					i++
 				}
 			case prog == "hydra":
@@ -103,14 +110,14 @@ func credentialScannerAction(prog string, rest []callWord) (hosts []string, muta
 						targetFile = true
 					}
 					if strings.ContainsRune(valueShorts, rune(tok[j])) {
-						if j == len(tok)-1 && i+1 < len(rest) {
+						if !attached && j == len(tok)-1 && i+1 < len(rest) {
 							i++
 						}
 						break
 					}
 				}
 			default:
-				if len(tok) == 2 && strings.ContainsRune(valueShorts, rune(tok[1])) && i+1 < len(rest) {
+				if !attached && len(tok) == 2 && strings.ContainsRune(valueShorts, rune(tok[1])) && i+1 < len(rest) {
 					i++
 				}
 			}

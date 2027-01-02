@@ -58,6 +58,22 @@ func TestClassifyCredentialScanners(t *testing.T) {
 		{`find . -maxdepth 0 -exec katana -u https://example.com --form-extraction \;`, "example.com", false},
 		{`python3 -c 'import subprocess; subprocess.run(["hydra", "-l", "admin", "-P", "pass.txt", "example.com", "ssh"])'`, "", true},
 		{`python3 -c 'import subprocess; subprocess.run(["ncrack", "-p", "22", "example.com"])'`, "", true},
+		// An expansion attached to a value option is that option's
+		// value, so the next word is still the target. The split
+		// form keeps consuming its value word.
+		{`hydra -l admin -p"$PASS" example.com ssh`, "example.com", true},
+		{`hydra -vL"${USERS}.txt" -P pass.txt example.com ssh`, "example.com", true},
+		{`hydra -l admin -p "$PASS" example.com ssh`, "example.com", true},
+		{`ncrack -p"$PORT" example.com`, "example.com", true},
+		{`ncrack -p "$PORT" example.com`, "example.com", true},
+		{`ncrack -iL"$TARGETS" example.com`, "example.com", true},
+		{`ncrack --user"$USERS" example.com`, "example.com", true},
+		// A literal after the argv list closes is not part of the
+		// scanner invocation, so a later --help on the same line
+		// does not turn the attempt read-only. A concatenated list
+		// still belongs to the same invocation.
+		{`python3 -c 'import subprocess; subprocess.run(["hydra", "-l", "admin", "-P", "pass.txt", "example.com", "ssh"]), print("--help")'`, "", true},
+		{`python3 -c 'import subprocess; subprocess.run(["hydra", "-l", "admin"] + ["-P", "pass.txt", "example.com", "ssh"]), print("--help")'`, "", true},
 	}
 	for _, tc := range cases {
 		hosts, mut := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
@@ -88,6 +104,7 @@ func TestClassifyCredentialScanners(t *testing.T) {
 		{`hydra -l admin -P pass.txt -vM hosts.txt ftps`, "ftps"},
 		{`hydra -l admin -P pass.txt -vM hosts.txt ftps`, "hosts.txt"},
 		{`hydra ssh`, "ssh"},
+		{`hydra -vL"${USERS}.txt" -P pass.txt example.com ssh`, "pass.txt"},
 	}
 	for _, tc := range noHost {
 		hosts, mut := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
