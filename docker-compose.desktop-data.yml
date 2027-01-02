@@ -1,0 +1,41 @@
+# Docker Desktop companion to docker-compose.desktop.yml.
+#
+# Why: on Docker Desktop the desktop overlay swaps the panel's ./data bind for
+# the `data` named volume, but artex-runner keeps the base file's host binds
+# (./data/tasks, ./data/egress-audit). Those point at a different, empty folder
+# on the host. Two things then break: the runner writes each task's capture CA
+# (ca.pem) and audit files into the host folder while the worker mounts
+# /etc/artex-capture from the volume (so TLS through the recording proxy fails
+# with curl error 60/77), and the workspace paths diverge (worker /workspace is
+# the host folder, not the panel's task tree).
+#
+# Fix: give the runner the same project-scoped `data` and `skills` volumes the
+# desktop overlay declares for the panel, and point the host-root overrides at
+# the data volume's path inside the Docker Desktop VM.
+#
+# Layer it last, after docker-compose.desktop.yml. Repeating -f works the same
+# on Windows, macOS and Linux:
+#   docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml \
+#     -f docker-compose.desktop-data.yml up -d
+# or set it in .env through COMPOSE_FILE (the separator is ";" on Windows and
+# ":" on macOS/Linux):
+#   COMPOSE_FILE='docker-compose.ghcr.yml;docker-compose.desktop.yml;docker-compose.desktop-data.yml'
+# (use docker-compose.yml instead of docker-compose.ghcr.yml for a local build).
+#
+# The host-form path below is the default for the Docker Desktop VM with the
+# default project name "artex": the project-scoped data volume (artex_data)
+# lives at /var/lib/docker/volumes/artex_data/_data. With another
+# COMPOSE_PROJECT_NAME the volume becomes <project>_data, so set
+# ARTEX_HOST_WORKSPACE_ROOT and ARTEX_HOST_AUDIT_ROOT in .env to
+# /var/lib/docker/volumes/<project>_data/_data/tasks and
+# /var/lib/docker/volumes/<project>_data/_data/egress-audit instead.
+
+services:
+  artex-runner:
+    environment:
+      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-/var/lib/docker/volumes/artex_data/_data/tasks}
+      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-/var/lib/docker/volumes/artex_data/_data/egress-audit}
+    volumes: !override
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - data:/app/data
+      - skills:/app/skills:ro
