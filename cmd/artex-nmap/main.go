@@ -221,7 +221,7 @@ func parseArgs(args []string, top []int) (*options, error) {
 				return nil, err
 			}
 			r, err := strconv.ParseFloat(v, 64)
-			if err != nil || math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 || r > 1e6 {
+			if err != nil || math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 || r > 1e6 || float64(time.Second)/r >= float64(math.MaxInt64) {
 				return nil, fmt.Errorf("invalid --max-rate %q", v)
 			}
 			o.maxRate = r
@@ -425,7 +425,11 @@ func scan(parent context.Context, proxy string, o *options) []result {
 	defer cancel()
 	var interval time.Duration
 	if o.maxRate > 0 {
-		interval = time.Duration(float64(time.Second) / o.maxRate)
+		if d := float64(time.Second) / o.maxRate; d >= float64(math.MaxInt64) {
+			interval = math.MaxInt64
+		} else {
+			interval = time.Duration(d)
+		}
 	}
 	sem := make(chan struct{}, o.inFlight)
 	var wg sync.WaitGroup
