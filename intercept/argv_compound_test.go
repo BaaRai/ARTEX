@@ -383,6 +383,7 @@ func TestUnescapeANSIC(t *testing.T) {
 		`\'\"\\\?`:    `'"\?`,
 		`\e\E`:        "\x1b\x1b",
 		`\cA`:         "\x01",
+		`\c\\n`:       "\x1cn",
 		`\q\x`:        `\q\x`,
 	} {
 		if got := unescapeANSIC(in); got != want {

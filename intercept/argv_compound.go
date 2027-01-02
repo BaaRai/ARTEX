@@ -1448,6 +1448,10 @@ func unescapeANSIC(s string) string {
 			if i+1 < len(s) {
 				i++
 				sb.WriteByte(s[i] & 0x1f)
+				// \c\\ is one escape, control-backslash.
+				if s[i] == '\\' && i+1 < len(s) && s[i+1] == '\\' {
+					i++
+				}
 			} else {
 				sb.WriteString(`\c`)
 			}

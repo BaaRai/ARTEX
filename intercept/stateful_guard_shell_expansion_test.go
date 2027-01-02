@@ -38,6 +38,7 @@ func TestClassifyHTTPActionShellPayloadWithExpansion(t *testing.T) {
 		{"live request after an outer preview", `U=https://api.example.test/x; http --offline "$U"; sh -c "http '$U' a=1"`, true, host},
 		{"ANSI-C newline before the request", `sh -c $'true\ncurl -X DELETE https://api.example.test/'"$ID"`, true, host},
 		{"ANSI-C part cut at a NUL", `sh -c $'true\0 #'"; curl -X DELETE https://api.example.test/$ID"`, true, host},
+		{"ANSI-C control-backslash before a zero", `sh -c $'echo hi\c\\0; curl -X POST https://api.example.test/'"$ID"`, true, host},
 		{"backslash-escaped spaces", `sh -c curl\ -X\ DELETE\ https://api.example.test/"$ID"`, true, host},
 		{"ANSI-C space in the method flag", `sh -c $'curl -X\x20DELETE https://api.example.test/'"$ID"`, true, host},
 
