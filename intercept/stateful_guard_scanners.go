@@ -17,10 +17,14 @@ import (
 
 // hydraValueShorts and ncrackValueShorts are the short options that take
 // the next word as their value, so the value is not read as the target.
+// Ncrack also spells some value options with two letters (-iL, -oN);
+// those live in ncrackMultiValueShorts.
 const (
-	hydraValueShorts  = "lLpPxestwWoMCbm" // login, password, charset, port, tasks, wait, output, target file, combo file, module options
-	ncrackValueShorts = "UPpgTmiL"        // user and password files, ports, timing, module options, target list
+	hydraValueShorts  = "lLpPxestTwWcoMCbm" // login, password, charset, port, tasks, wait, output, target file, combo file, module options
+	ncrackValueShorts = "UPpgTm"            // user and password files, ports, timing, module options
 )
+
+var ncrackMultiValueShorts = strSet("iL", "iX", "oN", "oX", "oA")
 
 // credentialScannerAction parses one hydra or ncrack invocation. It
 // reports the target hosts it names and whether it sends credential
@@ -29,16 +33,35 @@ const (
 // (no host is returned then, so callers fail closed) and one reading its
 // targets from a file. prog is already lower-cased.
 func credentialScannerAction(prog string, rest []callWord) (hosts []string, mutating bool) {
+	// A brace group builds its words before the tool runs:
+	// {example.com,ssh} arrives as the target and the service.
+	// Expand it so the literal hosts it names are read. A genuine
+	// runtime value stays nonliteral and names no host.
+	if expanded, changed := expandBraceCallWords(rest); changed {
+		rest = expanded
+	}
 	valueShorts := hydraValueShorts
 	if prog == "ncrack" {
 		valueShorts = ncrackValueShorts
 	}
 	var positionals []callWord
 	sawArg := false
+	targetFile := false // hydra -M: targets come from a file, the positional is the service
+	truncated := false  // a brace remainder was not enumerated, so no help verdict is proven
+	for _, w := range rest {
+		if w.braceTruncated {
+			truncated = true
+		}
+	}
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
 		tok := wordPrefix(w)
-		if w.Literal && (tok == "-h" || tok == "--help" || tok == "-V" || tok == "--version") {
+		// Help and version output sends nothing. The flags are
+		// tool specific: hydra -V shows each credential attempt
+		// and keeps running, while ncrack -V prints its version.
+		if w.Literal && !w.expands && !truncated &&
+			(tok == "-h" || tok == "--help" || tok == "--version" ||
+				(prog == "ncrack" && tok == "-V")) {
 			return nil, false
 		}
 		if w.Literal && tok == "--" {
@@ -48,16 +71,48 @@ func credentialScannerAction(prog string, rest []callWord) (hosts []string, muta
 		}
 		if strings.HasPrefix(tok, "-") && tok != "-" {
 			sawArg = true
-			// A lone short option in the value set consumes the
-			// next word; attached values (-ladmin, -s2222) and
-			// long options with = carry their own. A long option
+			// A short option in the value set consumes the next
+			// word; attached values (-ladmin, -s2222) and long
+			// options with = carry their own. A long option
 			// without = may still take the next word (ncrack
 			// --user file), which is then not a target.
-			if len(tok) == 2 && strings.ContainsRune(valueShorts, rune(tok[1])) && i+1 < len(rest) {
-				i++
-			} else if strings.HasPrefix(tok, "--") && !strings.Contains(tok, "=") &&
-				credentialScannerLongValue(prog, tok[2:]) && i+1 < len(rest) {
-				i++
+			switch {
+			case strings.HasPrefix(tok, "--"):
+				if !strings.Contains(tok, "=") &&
+					credentialScannerLongValue(prog, tok[2:]) && i+1 < len(rest) {
+					i++
+				}
+			case prog == "ncrack" && len(tok) >= 3 && ncrackMultiValueShorts[tok[1:3]]:
+				// -iL targets.txt, -oN results.txt: the file
+				// name is the value, never a host. Attached
+				// forms (-iLtargets.txt) carry their own.
+				if len(tok) == 3 && i+1 < len(rest) {
+					i++
+				}
+			case prog == "hydra":
+				// Hydra bundles short options (-vL users.txt
+				// is verbose plus a login file). Walk the
+				// bundle to its first value option: at the
+				// end of the word it consumes the next word,
+				// with text after it that text is the value.
+				for j := 1; j < len(tok); j++ {
+					if tok[j] == '=' {
+						break
+					}
+					if tok[j] == 'M' {
+						targetFile = true
+					}
+					if strings.ContainsRune(valueShorts, rune(tok[j])) {
+						if j == len(tok)-1 && i+1 < len(rest) {
+							i++
+						}
+						break
+					}
+				}
+			default:
+				if len(tok) == 2 && strings.ContainsRune(valueShorts, rune(tok[1])) && i+1 < len(rest) {
+					i++
+				}
 			}
 			continue
 		}
@@ -67,17 +122,36 @@ func credentialScannerAction(prog string, rest []callWord) (hosts []string, muta
 	if !sawArg {
 		return nil, false
 	}
+	if targetFile {
+		// The targets live in the -M file and the positional is
+		// the service, whatever it is spelled. No host is named,
+		// so callers fail closed on the file based attack.
+		return nil, true
+	}
 	// Hydra positionals are [target] service [module options], or one
 	// service://target word. Ncrack positionals are all targets, each
-	// host[:port] or host[:service]. Only literal words name a host.
+	// host[:port] or host[:service], with optional per-target options
+	// after a comma (example.com,cl=1). Only literal words name a
+	// host. Whether a hydra positional is the target follows the
+	// invocation, not a service name list: with a service after it
+	// the first positional is the target even when it is spelled
+	// like a service (a host named redis), and a lone service word
+	// names no target.
 	for idx, w := range positionals {
-		if !w.Literal {
+		if !w.Literal || w.expands {
 			continue
 		}
 		if prog == "hydra" && idx > 0 {
 			break
 		}
-		if host := credentialTargetHost(w.Value); host != "" {
+		tok := w.Value
+		allowServiceName := prog == "ncrack" || len(positionals) > 1
+		if prog == "ncrack" {
+			if cut := strings.IndexByte(tok, ','); cut >= 0 {
+				tok = tok[:cut]
+			}
+		}
+		if host := credentialTargetHost(tok, allowServiceName); host != "" {
 			hosts = append(hosts, host)
 		}
 	}
@@ -101,8 +175,9 @@ func credentialScannerLongValue(prog, name string) bool {
 // credentialTargetHost extracts the host from one hydra or ncrack target
 // word: a bare host, host:port, host:service, a URL, or hydra's
 // service://host[:port][/options] form. A word that names no host (a
-// service name such as http-post-form, a file path) returns "".
-func credentialTargetHost(tok string) string {
+// file path, or a lone service name when allowServiceName is false)
+// returns "".
+func credentialTargetHost(tok string, allowServiceName bool) string {
 	tok = strings.TrimSpace(tok)
 	if tok == "" || strings.HasPrefix(tok, "/") {
 		return ""
@@ -124,12 +199,12 @@ func credentialTargetHost(tok string) string {
 	if host == "" || strings.ContainsAny(host, "/^$*?") {
 		return ""
 	}
-	// A bare service name carries no dot and is not an address; a real
-	// target is a hostname, an IP, or a single label host the operator
-	// named. Service names are the one positional that is not a host,
-	// and hydra's is read separately, so a dotless word here is a host
-	// only when it is not a known service spelling.
-	if !strings.Contains(host, ".") && hydraServiceNames[strings.ToLower(host)] {
+	// A dotless word in the target position is a single label host
+	// the operator named, even when it is spelled like a service.
+	// Only a lone hydra service word, with no target before it and
+	// no service after it, is read as naming no host.
+	if !allowServiceName && !strings.Contains(host, ".") &&
+		hydraServiceNames[strings.ToLower(host)] {
 		return ""
 	}
 	return host
@@ -164,24 +239,39 @@ func scannerModeMutating(prog string, rest []callWord) bool {
 		switch prog {
 		case "katana":
 			if name == "aff" || name == "automatic-form-fill" {
-				// -aff=false turns the mode back off.
-				if hasVal && (val == "false" || val == "0") && w.Literal {
+				// -aff=false turns the mode back off, when the
+				// value is fixed text and not an expansion
+				// that only starts with the false spelling.
+				if hasVal && (val == "false" || val == "0") && !httpieWordUnknown(w) {
 					continue
 				}
 				return true
 			}
 		case "dalfox":
+			// -d is the short form of --data and sets the
+			// request body, separate (-d q=test), attached
+			// (-dq=test), or expanding (-d"$BODY").
+			if len(tok) >= 2 && tok[0] == '-' && tok[1] == 'd' {
+				return true
+			}
 			if name == "method" || tok == "-X" || strings.HasPrefix(tok, "-X") && len(tok) > 2 {
-				value, known := val, hasVal && w.Literal
+				// A value built by expansion is not known
+				// read-only just because its fixed prefix is
+				// empty: {--method="$METHOD",--delay=0}
+				// brace expands to a word whose Literal is
+				// set while the method only exists at run
+				// time, so it fails closed.
+				value, known := val, hasVal && !httpieWordUnknown(w)
 				if tok == "-X" || name == "method" && !hasVal {
 					if i+1 < len(rest) {
-						value, known = rest[i+1].Value, rest[i+1].Literal
+						value, known = rest[i+1].Value, !httpieWordUnknown(rest[i+1])
 						i++
 					} else {
 						return true
 					}
 				} else if strings.HasPrefix(tok, "-X") {
-					value, known = strings.TrimPrefix(tok, "-X"), w.Literal
+					value = strings.TrimPrefix(strings.TrimPrefix(tok, "-X"), "=")
+					known = !httpieWordUnknown(w)
 				}
 				if !known || isMutatingHTTPMethod(value) {
 					return true

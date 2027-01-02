@@ -778,7 +778,7 @@ var (
 	// lwp-request stay in both sets so unknown flag meanings fail closed.
 	dashDBodyClients = strSet(
 		"curl", "curlie", "grpcurl", "ffuf", "wfuzz",
-		"hurl", "fetch", "lwp-request",
+		"hurl", "fetch", "lwp-request", "dalfox",
 	)
 	// Clients where -F sends a multipart form body: only curl and its
 	// wrapper. ffuf, wfuzz and grpcurl have no such -F.
@@ -1996,7 +1996,9 @@ func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerE
 		// out across the join. The override and raw-request
 		// checks keep the whole group text.
 		flagText := joinClientFlagWords(r.prog, r.rest)
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
+		prog := strings.ToLower(r.prog)
+		return (httpClientProgs[prog] || prog == "hydra" || prog == "ncrack") &&
+			commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
 	})
 }
 
@@ -2284,7 +2286,8 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 			continue
 		}
 		firstTok := canonicalWrapperProg(strings.ToLower(path.Base(first)))
-		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) {
+		if !httpClientProgs[firstTok] && firstTok != "hydra" && firstTok != "ncrack" &&
+			!isCommandWrapperName(firstTok) {
 			continue
 		}
 		group := []callWord{{Value: first, Literal: true}}
