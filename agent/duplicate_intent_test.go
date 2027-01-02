@@ -106,7 +106,9 @@ func TestAddIntentRejectsDuplicateInFlight(t *testing.T) {
 	if created.IsError {
 		t.Fatal(created.Flatten())
 	}
-	createdID, err := strconv.ParseInt(strings.TrimPrefix(created.Flatten(), "intent created: "), 10, 64)
+	out := created.Flatten()
+	firstLine := strings.SplitN(out, "\n", 2)[0]
+	createdID, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(firstLine, "intent created: ")), 10, 64)
 	if err != nil {
 		t.Fatal(created.Flatten(), err)
 	}

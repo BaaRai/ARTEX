@@ -150,7 +150,9 @@ func (c webhookChannel) Send(ctx context.Context, cfg map[string]any, m Message)
 		normalized["Content-Type"] = ct
 		headers = normalized
 	}
-	if _, err := doRequest(ctx, sameOriginClient, method, cfgString(cfg, "url"), headers, payload, true); err != nil {
+	// Report only the HTTP status: the receiver's response body does not belong
+	// in the returned error, last_error or the logs.
+	if _, err := doRequest(ctx, sameOriginClient, method, cfgString(cfg, "url"), headers, payload, false); err != nil {
 		return 0, err
 	}
 	// Generic webhooks do not truncate the body (the receiver is the user's own

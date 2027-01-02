@@ -656,9 +656,13 @@ func TestPivotLedgerIsLockedPG(t *testing.T) {
 func TestPivotCommitIsCutOffPG(t *testing.T) {
 	f := newPivotTask(t)
 	f.ok(f.ts.registerPivot(), socksIn(1080, ""))
-	if _, err := f.d.Exec(`CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN LOOP
-	BEGIN PERFORM pg_advisory_xact_lock(2620); RETURN NULL; EXCEPTION WHEN query_canceled THEN NULL; END;
-END LOOP; END $$;
+	// The commit waits for one lock until the cancel comes, and then for the other one.
+	// PostgreSQL can signal a cancel twice, and a handler does not catch what comes while it runs,
+	// so the outer block catches the second signal.
+	if _, err := f.d.Exec(`CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+	BEGIN PERFORM pg_advisory_xact_lock(2620); EXCEPTION WHEN query_canceled THEN NULL; END;
+	PERFORM pg_advisory_xact_lock(2621); RETURN NULL;
+EXCEPTION WHEN query_canceled THEN PERFORM pg_advisory_xact_lock(2621); RETURN NULL; END $$;
 CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON exploration_nodes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit()`); err != nil {
 		t.Fatal(err)
 	}
@@ -672,8 +676,20 @@ CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON exploration_nodes DEFERRAB
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(2620)`); err != nil {
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(2620), pg_advisory_xact_lock(2621)`); err != nil {
 		t.Fatal(err)
+	}
+	waitsFor := func(lock int) {
+		t.Helper()
+		for deadline, waits := time.Now().Add(15*time.Second), false; !waits; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the commit does not wait for lock %d", lock)
+			}
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_locks JOIN pg_database d ON d.oid=database
+	WHERE datname=current_database() AND locktype='advisory' AND objid=$1 AND NOT granted)`, lock).Scan(&waits); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
@@ -682,22 +698,17 @@ CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON exploration_nodes DEFERRAB
 		res, err := f.ts.registerPivot().Call(ctx, json.RawMessage(socksIn(1081, "")), nil)
 		ended <- fmt.Sprint(res.Flatten(), err)
 	}()
-	for waits := false; !waits; {
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=2620 AND NOT granted)`).Scan(&waits); err != nil {
-			t.Fatal(err)
-		}
-	}
+	waitsFor(2620)
 	cancel()
 	if out := <-ended; !strings.Contains(out, "not registered: ") {
 		t.Error(out)
 	}
+	waitsFor(2621)
 	_ = tx.Rollback()
-	// Only when the commit is done does it give the lock away.
-	if _, err := f.d.Exec(`SELECT pg_advisory_xact_lock(2620)`); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(f.stored()); n != 2 {
-		t.Fatalf("the ledger has %d tunnels: the test shows nothing", n)
+	for deadline := time.Now().Add(15 * time.Second); len(f.stored()) != 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the ledger has %d tunnels: the test shows nothing", len(f.stored()))
+		}
 	}
 	if _, err := ExecInSandbox(f.ctx, []string{"id"}, "", 1000, nil); err != nil {
 		t.Error(err)

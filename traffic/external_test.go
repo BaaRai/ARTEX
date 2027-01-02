@@ -245,6 +245,10 @@ func TestRecordExternalRejectsBadInput(t *testing.T) {
 		{Method: "GET", URL: "https://api.example.com/", RequestHeaders: map[string]string{"x-ok": "one\r\ntwo"}},
 		{Method: "GET", URL: "https://api.example.com/", ResponseHeaders: map[string]string{"x-capture": "ok\r\nX-Forged-Header: injected"}},
 		{Method: "GET", URL: "https://api.example.com/", ResponseHeaders: map[string]string{"x-nul": "a\x00b"}},
+		{Method: "GET", URL: "http://:8080/missing-host"},
+		{Method: "GET", URL: "ftp://api.example.com/file"},
+		{Method: "GET", URL: "https://api.example.com/", Status: -1},
+		{Method: "GET", URL: "https://api.example.com/", Status: 1000},
 	}
 	for i, c := range cases {
 		if err := tr.RecordExternal(c); err == nil {
@@ -253,5 +257,71 @@ func TestRecordExternalRejectsBadInput(t *testing.T) {
 	}
 	if n, _ := tr.Count(); n != 0 {
 		t.Fatalf("rejected exchanges were stored: count=%d", n)
+	}
+}
+
+func TestRecordExternalRedactsURLUserinfo(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	const secret = "s3cr3t-basic-pass"
+	err := tr.RecordExternal(ExternalExchange{
+		Method: "GET",
+		URL:    "https://alice:" + secret + "@creds.example.com/v1/profile",
+		Status: 200,
+	})
+	if err != nil {
+		t.Fatalf("RecordExternal: %v", err)
+	}
+	rows, err := tr.Search("creds.example.com", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("Search returned %d rows, want 1", len(rows))
+	}
+	if strings.Contains(rows[0].URL, secret) || strings.Contains(rows[0].URL, "alice") {
+		t.Fatalf("stored URL leaked userinfo: %q", rows[0].URL)
+	}
+	if hits, _, err := tr.Page(PageQuery{Query: secret, RespMin: -1, RespMax: -1}, 0, 10); err != nil {
+		t.Fatal(err)
+	} else if len(hits) != 0 {
+		t.Fatalf("FTS indexed URL userinfo secret: %+v", hits)
+	}
+
+	// Validation errors must also redact userinfo.
+	badErr := tr.RecordExternal(ExternalExchange{
+		Method: "GET",
+		URL:    "ftp://alice:" + secret + "@creds.example.com/file",
+	})
+	if badErr == nil {
+		t.Fatal("expected error for unsupported scheme")
+	}
+	if strings.Contains(badErr.Error(), secret) || strings.Contains(badErr.Error(), "alice") {
+		t.Fatalf("error leaked URL userinfo: %q", badErr.Error())
+	}
+	emptyMethodErr := tr.RecordExternal(ExternalExchange{
+		Method: "",
+		URL:    "https://alice:" + secret + "@creds.example.com/file",
+	})
+	if emptyMethodErr == nil {
+		t.Fatal("expected error for empty method")
+	}
+	if strings.Contains(emptyMethodErr.Error(), secret) || strings.Contains(emptyMethodErr.Error(), "alice") {
+		t.Fatalf("empty-method error leaked URL userinfo: %q", emptyMethodErr.Error())
+	}
+	for _, raw := range []string{
+		"alice:" + secret + "@creds.example.com/%zz",
+		"http://alice:" + secret + "@creds.example.com/%zz",
+	} {
+		malformedErr := tr.RecordExternal(ExternalExchange{
+			Method: "GET",
+			URL:    raw,
+		})
+		if malformedErr == nil {
+			t.Fatalf("expected error for malformed URL %q", raw)
+		}
+		if strings.Contains(malformedErr.Error(), secret) || strings.Contains(malformedErr.Error(), "alice") {
+			t.Fatalf("parse error leaked URL userinfo: %q", malformedErr.Error())
+		}
 	}
 }
