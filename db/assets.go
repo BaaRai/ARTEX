@@ -52,6 +52,7 @@ type Asset struct {
 	PageTitle     string           `json:"page_title,omitempty"`
 	Technologies  []string         `json:"technologies,omitempty"`
 	Auth          []map[string]any `json:"auth,omitempty"`
+	authTasks     [][]int64        // the tasks that saved each entry of Auth
 	// endpoint fields
 	Method string           `json:"method,omitempty"`
 	Params []map[string]any `json:"params,omitempty"`
@@ -842,7 +843,7 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	taskIDs := taskIDArray(req.TaskID)
 
 	techsArr := marshalStringArray(req.Technologies)
-	authJSON, err := marshalJSONBArray(req.Auth)
+	authJSON, err := marshalJSONBArray(authOfTask(req.Auth, req.TaskID))
 	if err != nil {
 		return 0, err
 	}
@@ -886,8 +887,8 @@ ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
     content_length = CASE WHEN `+observationStale+` THEN assets.content_length WHEN `+ownerChanged+` THEN EXCLUDED.content_length ELSE COALESCE(EXCLUDED.content_length, assets.content_length) END,
     page_title     = CASE WHEN `+observationStale+` THEN assets.page_title WHEN `+ownerChanged+` THEN EXCLUDED.page_title ELSE COALESCE(EXCLUDED.page_title, assets.page_title) END,
     favicon_mmh3   = CASE WHEN `+observationStale+` THEN assets.favicon_mmh3 WHEN `+ownerChanged+` THEN EXCLUDED.favicon_mmh3 ELSE COALESCE(EXCLUDED.favicon_mmh3, assets.favicon_mmh3) END,
-    ip             = CASE WHEN `+observationStale+` THEN assets.ip WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
-    c_segment      = CASE WHEN `+observationStale+` THEN assets.c_segment WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
+    ip             = CASE WHEN `+observationStale+` THEN assets.ip WHEN `+ownerChanged+` THEN EXCLUDED.ip WHEN `+upsertUnrelatedTask+` THEN assets.ip WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
+    c_segment      = CASE WHEN `+observationStale+` THEN assets.c_segment WHEN `+ownerChanged+` THEN EXCLUDED.c_segment WHEN `+upsertUnrelatedTask+` THEN assets.c_segment WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
     technologies   = CASE WHEN `+observationStale+` THEN assets.technologies WHEN `+ownerChanged+` THEN EXCLUDED.technologies
         ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.technologies || EXCLUDED.technologies))) END,
     auth           = CASE WHEN `+observationStale+` THEN assets.auth WHEN `+ownerChanged+` THEN EXCLUDED.auth
@@ -985,7 +986,7 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 
 	taskIDs := taskIDArray(req.TaskID)
 
-	authJSON, err := marshalJSONBArray(req.Auth)
+	authJSON, err := marshalJSONBArray(authOfTask(req.Auth, req.TaskID))
 	if err != nil {
 		return 0, err
 	}
@@ -1121,8 +1122,8 @@ ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
                 ORDER BY (elem->>'location'), (elem->>'name'), elem::text DESC
             )
         ) END,
-    ip         = CASE WHEN `+upsertOwnerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
-    c_segment  = CASE WHEN `+upsertOwnerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
+    ip         = CASE WHEN `+upsertOwnerChanged+` THEN EXCLUDED.ip WHEN `+upsertUnrelatedTask+` THEN assets.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
+    c_segment  = CASE WHEN `+upsertOwnerChanged+` THEN EXCLUDED.c_segment WHEN `+upsertUnrelatedTask+` THEN assets.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
     task_ids   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     `+upsertCompanyKeepExplicit+`
     last_seen  = now()
@@ -1571,6 +1572,7 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 		unmarshalIfPresent(recordValueRaw, &a.RecordValue)
 		unmarshalIfPresent(techsRaw, &a.Technologies)
 		unmarshalIfPresent(authRaw, &a.Auth)
+		a.splitAuthTasks()
 		unmarshalIfPresent(paramsRaw, &a.Params)
 		unmarshalIfPresent(extraRaw, &a.Extra)
 		out = append(out, a)

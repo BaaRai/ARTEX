@@ -904,7 +904,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	dynamicTail += branchAngle(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
-			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {
+			if assets, err := as.GetByIDsForTask(taskID, ids); err == nil && len(assets) > 0 {
 				if block := renderWorkerIntentAssets(assets, workerEnv); block != "" {
 					if strings.TrimSpace(overview) == "" {
 						overview = workerEnv.intro() + block
