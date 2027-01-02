@@ -132,7 +132,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		var cancel context.CancelFunc
 		grace := p.settlementGrace
 		if grace <= 0 {
-			grace = 2 * time.Minute
+			grace = defaultSettlementGrace()
 		}
 		ctx, cancel = context.WithTimeout(ctx, p.runTimeout+grace)
 		defer cancel()

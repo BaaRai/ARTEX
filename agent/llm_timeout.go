@@ -85,6 +85,32 @@ func LLMRequestTimeout() time.Duration {
 	return parseLLMTimeoutEnv("ARTEX_LLM_REQUEST_TIMEOUT", 0)
 }
 
+// defaultSettlementGrace bounds how long past the planner's own run budget a
+// round's wrap-up may take before the hard backstop in Plan() cancels it. Wrap-up
+// makes one final model call, itself bounded only by the LLM stall timeouts
+// (header wait + a stalled stream), so the grace must cover a full slow call.
+//
+// The old flat 2m default was smaller than a single compliant model call's stall
+// budget (5m header + 3m idle by default). On a slow or queued local model the
+// backstop therefore fired mid-wrap-up, turning a round that should have settled
+// cleanly into a retryable "context deadline exceeded" model error that the engine
+// re-ran until the task timed out. Deriving the grace from the configured stall
+// timeouts lets the final call finish; floored at the historical 2m.
+func defaultSettlementGrace() time.Duration {
+	header, idle := LLMResponseHeaderTimeout(), LLMStreamIdleTimeout()
+	// Mirror Config.ResponseTimeouts' precedence: the single-knob request timeout,
+	// when set, replaces both stall bounds, so a profile that raises it for a slow
+	// local model also widens the wrap-up grace.
+	if req := LLMRequestTimeout(); req > 0 {
+		header, idle = req, req
+	}
+	grace := header + idle
+	if grace < 2*time.Minute {
+		grace = 2 * time.Minute
+	}
+	return grace
+}
+
 func parseLLMTimeoutEnv(key string, fallback time.Duration) time.Duration {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
