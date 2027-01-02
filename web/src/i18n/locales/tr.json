@@ -3171,6 +3171,8 @@
   "Download PoC ZIP archive": "PoC ZIP arşivini indir",
   "Download .zip": ".zip indir",
   "Deterministic replay requires at least one replayable HTTP step.": "Belirlenimci tekrar oynatma için en az bir tekrar oynatılabilir HTTP adımı gerekir.",
+  "Deterministic replay requires all HTTP steps to be replayable with untruncated bodies.": "Belirlenimci tekrar oynatma için tüm HTTP adımlarının kırpılmamış gövdelerle tekrar oynatılabilir olması gerekir.",
+  "Deterministic replay requires at least one proof-bearing HTTP step.": "Belirlenimci tekrar oynatma için en az bir kanıt niteliğinde HTTP adımı gerekir.",
   "Verify fix": "Düzeltmeyi doğrula",
   "PoC bundle unavailable": "PoC paketi kullanılamıyor",
   "This server does not expose a PoC bundle for this finding yet.": "Bu sunucu henüz bu bulgu için bir PoC paketi sunmuyor.",

@@ -3171,6 +3171,8 @@
   "Download PoC ZIP archive": "下載 PoC ZIP 壓縮檔",
   "Download .zip": "下載 .zip",
   "Deterministic replay requires at least one replayable HTTP step.": "確定性重放至少需要一個可重放的 HTTP 步驟。",
+  "Deterministic replay requires all HTTP steps to be replayable with untruncated bodies.": "確定性重放要求所有 HTTP 步驟皆可重放且請求體未被截斷。",
+  "Deterministic replay requires at least one proof-bearing HTTP step.": "確定性重放至少需要一個證明性的 HTTP 步驟。",
   "Verify fix": "驗證修復",
   "PoC bundle unavailable": "PoC 驗證套件不可用",
   "This server does not expose a PoC bundle for this finding yet.": "目前伺服器尚未為此漏洞提供 PoC 驗證套件。",

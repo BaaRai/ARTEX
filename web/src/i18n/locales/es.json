@@ -3171,6 +3171,8 @@
   "Download PoC ZIP archive": "Descargar archivo ZIP del PoC",
   "Download .zip": "Descargar .zip",
   "Deterministic replay requires at least one replayable HTTP step.": "La reproducción determinista requiere al menos un paso HTTP repetible.",
+  "Deterministic replay requires all HTTP steps to be replayable with untruncated bodies.": "La reproducción determinista requiere que todos los pasos HTTP sean repetibles y tengan cuerpos sin truncar.",
+  "Deterministic replay requires at least one proof-bearing HTTP step.": "La reproducción determinista requiere al menos un paso HTTP de prueba.",
   "Verify fix": "Verificar corrección",
   "PoC bundle unavailable": "Paquete PoC no disponible",
   "This server does not expose a PoC bundle for this finding yet.": "Este servidor aún no expone un paquete PoC para este hallazgo.",

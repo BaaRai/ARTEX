@@ -89,8 +89,10 @@ export function summarizePoCBundle(bundle: Pick<PoCBundle, "completeness" | "ste
   let nonReplayableStepCount = 0;
   let mutatingStepCount = 0;
   let hasWeakAssertions = false;
+  let hasProofBearing = false;
   for (const step of steps) {
-    if (step.non_replayable) nonReplayableStepCount++;
+    if (step.role !== "baseline") hasProofBearing = true;
+    if (step.non_replayable || step.body_truncated) nonReplayableStepCount++;
     else replayableStepCount++;
     if (step.mutating) mutatingStepCount++;
     if (step.weak_assertion) hasWeakAssertions = true;
@@ -106,7 +108,8 @@ export function summarizePoCBundle(bundle: Pick<PoCBundle, "completeness" | "ste
     hasWeakAssertions,
     requiredParams,
     optionalParams,
-    canVerifyReplay: bundle.completeness !== "narrative_only" && replayableStepCount > 0,
+    canVerifyReplay:
+      bundle.completeness !== "narrative_only" && steps.length > 0 && nonReplayableStepCount === 0 && hasProofBearing,
   };
 }
 
