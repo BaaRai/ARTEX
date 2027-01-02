@@ -47,7 +47,7 @@ function dailyBars(records: TokenRecord[], { cutoff, tab }: DailyFilter) {
 /** Old view: task and conversation totals, dated by when each was created. */
 export function dailyTokensOld(tasks: Task[], conversations: ConvTokenSummary[], filter: DailyFilter) {
   const records = [...tasks.map((task) => ({ ...task, ...task.tokens })), ...conversations].map((r) => ({
-    date: r.created_at.slice(0, 10),
+    date: utcDay(r.created_at),
     profileId: r.llm_profile_id ?? filter.defaultProfileId,
     input: r.input_tokens ?? 0,
     output: r.output_tokens ?? 0,
@@ -70,4 +70,9 @@ export function dailyTokensNew(
     cacheRead: d.cache_read_tokens,
   }));
   return dailyBars(records, filter);
+}
+
+function utcDay(timestamp: string): string {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
 }
