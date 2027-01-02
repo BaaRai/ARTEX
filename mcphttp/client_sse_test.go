@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -219,6 +220,40 @@ func TestReadLimitedSSELineCRAndCRLF(t *testing.T) {
 			t.Fatalf("over CR: %v", err)
 		}
 	})
+}
+
+func TestReadLimitedSSELineBufferBoundary(t *testing.T) {
+	// The CR fills the last buffer exactly. The optional LF starts the next.
+	exact := strings.Repeat("a", mcpMaxRPCBytes-1) + "\r"
+	r := bufio.NewReaderSize(strings.NewReader(exact+"\nnext\n"), 4096)
+	var skipLF bool
+	line, err := readLimitedSSELine(r, mcpMaxRPCBytes, &skipLF)
+	if err != nil || line != exact {
+		t.Fatalf("exact line: got %d bytes, %v", len(line), err)
+	}
+	line, err = readLimitedSSELine(r, 5, &skipLF)
+	if err != nil || line != "next\n" {
+		t.Fatalf("after split CRLF: got %q, %v", line, err)
+	}
+
+	r.Reset(strings.NewReader(strings.Repeat("b", mcpMaxRPCBytes) + "\nnext\n"))
+	line, err = readLimitedSSELine(r, mcpMaxRPCBytes, &skipLF)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") || line != "" {
+		t.Fatalf("over limit: got %d bytes, %v", len(line), err)
+	}
+	line, err = readLimitedSSELine(r, 5, &skipLF)
+	if err != nil || line != "next\n" {
+		t.Fatalf("after oversized line: got %q, %v", line, err)
+	}
+}
+
+func TestReadLimitedSSELineInterrupted(t *testing.T) {
+	const tail = "data: incomplete response"
+	r := bufio.NewReaderSize(io.MultiReader(strings.NewReader(tail), iotest.ErrReader(io.ErrUnexpectedEOF)), 16)
+	line, err := readLimitedLine(r, len(tail))
+	if line != tail || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("interrupted line: got %q, %v", line, err)
+	}
 }
 
 func TestReadSSEEndpointRejectsLongLine(t *testing.T) {
@@ -555,6 +590,26 @@ func TestLegacySSEMultilineDataEvent(t *testing.T) {
 	got, err := c.Call(ctx, "echo", map[string]any{"value": "x"})
 	if err != nil || got != "multiline-ok" {
 		t.Fatalf("Call() = %q, %v; want multiline-ok, nil", got, err)
+	}
+}
+
+func BenchmarkReadLegacySSE4KiB(b *testing.B) {
+	const prefix = `{"jsonrpc":"2.0","id":1,"result":"`
+	const suffix = `"}`
+	payload := prefix + strings.Repeat("x", 4096-len(prefix)-len(suffix)) + suffix
+	stream := "event: message\ndata: " + payload + "\n\n"
+	b.ReportAllocs()
+	for b.Loop() {
+		ch := make(chan *rpcResponse, 1)
+		c := &Client{
+			streamDone: make(chan struct{}),
+			streamErr:  make(chan error, 1),
+			pending:    map[int]chan *rpcResponse{1: ch},
+		}
+		c.readLegacySSE(bufio.NewReader(strings.NewReader(stream)))
+		if len(ch) != 1 {
+			b.Fatal("response not dispatched")
+		}
 	}
 }
 

@@ -327,26 +327,35 @@ func readLimitedSSELine(r *bufio.Reader, max int, skipLF *bool) (string, error) 
 	}
 	var b strings.Builder
 	for {
-		ch, err := r.ReadByte()
-		if err != nil {
+		// Wait for one byte, then scan only what's already buffered. Asking
+		// for a full buffer could block on a peer that just flushed a CR.
+		if _, err := r.Peek(1); err != nil {
 			return b.String(), err
 		}
+		frag, _ := r.Peek(r.Buffered())
 		if skipLF != nil && *skipLF {
 			*skipLF = false
-			if ch == '\n' {
+			if frag[0] == '\n' {
+				r.Discard(1)
 				continue
 			}
 		}
-		if b.Len() >= max {
+		if i := bytes.IndexByte(frag, '\n'); i >= 0 {
+			frag = frag[:i+1]
+		}
+		if i := bytes.IndexByte(frag, '\r'); i >= 0 {
+			frag = frag[:i+1]
+		}
+		if remaining := max - b.Len(); len(frag) > remaining {
+			r.Discard(remaining + 1)
 			return "", fmt.Errorf("mcp sse line exceeds %d bytes", max)
 		}
-		b.WriteByte(ch)
-		if ch == '\n' {
-			return b.String(), nil
-		}
-		if ch == '\r' {
+		last := frag[len(frag)-1]
+		b.Write(frag)
+		r.Discard(len(frag))
+		if last == '\n' || last == '\r' {
 			if skipLF != nil {
-				*skipLF = true
+				*skipLF = last == '\r'
 			}
 			return b.String(), nil
 		}
