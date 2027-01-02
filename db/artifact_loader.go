@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // artifactLoaderCommand matches the text of a tool_input "command" value, with
@@ -106,7 +107,9 @@ const pipSourceValueFlag = `(?-i:--(?:editable|requirement|constraint|find-links
 // package operand: --report ./report.json requests installs requests.
 const pipOtherValueFlag = `(?-i:--(?:prefix|root|target|cache-dir|src|build|build-dir|trusted-host|cert|client-cert|proxy|timeout|retries|config-settings|global-option|report|log|exists-action|upgrade-strategy|no-binary|only-binary|progress-bar|root-user-action|use-feature|use-deprecated|python|python-version|implementation|abi|platform|group|keyring-provider)|-[tdbC])`
 
-const pipBooleanFlag = `(?-i:--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|ignore-requires-python|no-build-isolation|check-build-dependencies|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|require-hashes|no-clean|no-warn-script-location|no-warn-conflicts|no-color|no-python-version-warning|use-pep517|no-use-pep517|compile|no-compile|break-system-packages|no-index|debug|require-virtualenv)|-[UVIqvh])`
+// pipBooleanFlag accepts short flags written as one token (-vv, -Uq), the way
+// pip reads them.
+const pipBooleanFlag = `(?-i:--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|ignore-requires-python|no-build-isolation|check-build-dependencies|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|require-hashes|no-clean|no-warn-script-location|no-warn-conflicts|no-color|no-python-version-warning|use-pep517|no-use-pep517|compile|no-compile|break-system-packages|no-index|debug|require-virtualenv)|-[UVIqvh]+)`
 
 const pipNamedOperand = `[A-Za-z0-9_@+.,:*!=<>()\[\]][A-Za-z0-9_@+.,:*!=<>()\[\]-]*`
 
@@ -135,6 +138,11 @@ func currentPackageInstallPattern() string {
 }
 
 var artifactPackageInstallPattern = currentPackageInstallPattern()
+
+// v8ArtifactPackageInstallPattern is the text that install v8 stored: one short
+// flag per token. A test pins its hash, because the v9 rewrite only finds rows
+// that still hold exactly this text.
+var v8ArtifactPackageInstallPattern = strings.Replace(artifactPackageInstallPattern, `-[UVIqvh]+)`, `-[UVIqvh])`, 1)
 
 // Helpers that run a program named by a file from the workspace.
 var artifactCommandHelperPattern = artifactLoaderPattern(
@@ -198,21 +206,38 @@ func (d *DB) seedDefaultInterceptRulesInstallV8() error {
 }
 
 func seedDefaultInterceptRulesInstallV8With(q interceptRuleSeeder) error {
-	const key = "intercept_default_rules_install_v8"
+	return rewriteInstallRulePattern(q, "v8", oldArtifactPackageInstallPattern)
+}
+
+// seedDefaultInterceptRulesInstallV9 rewrites the install rule that v8 stored,
+// which read one short flag per token. Edited and deleted rows are left alone,
+// as in v8.
+func (d *DB) seedDefaultInterceptRulesInstallV9() error {
+	return seedDefaultInterceptRulesInstallV9With(d)
+}
+
+func seedDefaultInterceptRulesInstallV9With(q interceptRuleSeeder) error {
+	return rewriteInstallRulePattern(q, "v9", v8ArtifactPackageInstallPattern)
+}
+
+// rewriteInstallRulePattern moves an install rule that still has the seed text
+// from to the current pattern, once per version.
+func rewriteInstallRulePattern(q interceptRuleSeeder, version, from string) error {
+	key := "intercept_default_rules_install_" + version
 	var done bool
 	if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM settings WHERE key=$1 AND value='done')`, key).Scan(&done); err != nil {
-		return fmt.Errorf("check install intercept rules v8: %w", err)
+		return fmt.Errorf("check install intercept rules %s: %w", version, err)
 	}
 	if done {
 		return nil
 	}
 	const name = "[built-in] Install from a target path or index"
 	if _, err := q.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
-		artifactPackageInstallPattern, name, oldArtifactPackageInstallPattern); err != nil {
+		artifactPackageInstallPattern, name, from); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	if _, err := q.Exec(`INSERT INTO settings (key, value) VALUES ($1, 'done') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`, key); err != nil {
-		return fmt.Errorf("mark install intercept rules v8: %w", err)
+		return fmt.Errorf("mark install intercept rules %s: %w", version, err)
 	}
 	return nil
 }
