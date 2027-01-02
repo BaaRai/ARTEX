@@ -95,8 +95,9 @@ func TestUsageByProfileCostAggregatesRows(t *testing.T) {
 		{InputTokens: 100_000, CacheRead: 200_000, CacheWrite: 300_000},
 	}
 	for _, profile := range []string{priced, unpriced} {
-		for _, r := range rows {
+		for i, r := range rows {
 			r.ProfileName, r.Model, r.Status = profile, "m", "ok"
+			r.TaskID = []string{"cost-a", "cost-a", ""}[i] // a call without a task counts as none
 			if err := d.InsertLLMUsage(&r); err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +112,7 @@ func TestUsageByProfileCostAggregatesRows(t *testing.T) {
 		switch p.ProfileName {
 		case priced:
 			found++
-			if p.Calls != 3 || p.InputTokens != 1_100_000 || p.CacheReadTokens != 400_000 || p.CacheWriteTokens != 600_000 || p.OutputTokens != 100_000 {
+			if p.Calls != 3 || p.Tasks != 1 || p.InputTokens != 1_100_000 || p.CacheReadTokens != 400_000 || p.CacheWriteTokens != 600_000 || p.OutputTokens != 100_000 {
 				t.Fatalf("aggregate %+v", p)
 			}
 			assertCost(t, p.CostEur, 2.98) // 1.00 + 1.19 + 0.79
