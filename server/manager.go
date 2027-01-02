@@ -589,20 +589,26 @@ func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
 }
 
 // HeavyConcurrencyLimit returns the optional cap on simultaneously running heavy
-// worker-memory tasks. Zero disables the independent cap.
+// worker-memory tasks. Zero disables the independent cap. ValidateLimitEnv
+// stops the panel at startup on a value outside 0..100.
 func (m *Manager) HeavyConcurrencyLimit() int {
 	raw := strings.TrimSpace(os.Getenv("ARTEX_HEAVY_TASK_CONCURRENCY"))
 	if raw == "" {
 		return 0
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 || n > 100 {
+	n, ok := parseHeavyConcurrency(raw)
+	if !ok {
 		heavyConcurrencyWarnOnce.Do(func() {
 			log.Printf("[concurrency] ignoring invalid ARTEX_HEAVY_TASK_CONCURRENCY=%q (want 0..100)", raw)
 		})
 		return 0
 	}
 	return n
+}
+
+func parseHeavyConcurrency(raw string) (int, bool) {
+	n, err := strconv.Atoi(raw)
+	return n, err == nil && n >= 0 && n <= 100
 }
 
 // SetConcurrency persists the running-task concurrency cap. limit<1 becomes defaultConcurrencyLimit.

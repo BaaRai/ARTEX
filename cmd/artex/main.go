@@ -233,6 +233,21 @@ func run() int {
 		slog.Error("[config] invalid ARTEX_FRAME_ANCESTORS", "err", err)
 		return 1
 	}
+	unreadableEnv := false
+	for _, validate := range []func() error{
+		agent.ValidateBudgetEnv,
+		agent.ValidateStrictModeEnv,
+		egress.ValidateNoiseProfileEnv,
+		server.ValidateLimitEnv,
+	} {
+		if err := validate(); err != nil {
+			slog.Error("[config] a limit or restriction variable cannot be read; not starting, because it would be off", "err", err)
+			unreadableEnv = true
+		}
+	}
+	if unreadableEnv {
+		return 1
+	}
 
 	// NewManager resolves the DSN too, but does so internally. Calling
 	// PostgresDSN here is idempotent (no connection, no side effects) and lets

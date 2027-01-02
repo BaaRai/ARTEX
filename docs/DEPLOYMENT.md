@@ -504,6 +504,8 @@ nothing launched from Bash is paced. The low-and-slow prompt block supplies the 
 every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+The panel does not start with a name other than `off`, `quiet`, `balanced` or `aggressive` in
+`ARTEX_NOISE_PROFILE`, also when a profile is saved in the settings.
 
 **Target backoff and sterile sweeps (on by default, with traffic capture)**: whatever the noise
 profile, a host that answers a proxied request with a rate limit (429, 503 with `Retry-After`, a
@@ -545,7 +547,9 @@ off on 429/503 and never raise the rate to meet a deadline.
 
 **Run budgets (off by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
 task's total spend (planner rounds and workers); `ARTEX_INTENT_BUDGET_TOKENS` /
-`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
+`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. Any other value
+must be a plain whole number, not negative (`500000`, not `500k`): the panel does not start
+with anything else, and the error names the variable and the reason. A worker is not
 started when the remaining task budget cannot cover its estimated cost (the average of finished
 workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
 tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal

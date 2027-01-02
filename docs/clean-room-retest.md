@@ -4,6 +4,8 @@ Off by default. With `ARTEX_CLEAN_ROOM_RETEST=on` (also `1`, `true` or `yes`) in
 environment of the server, a high or critical finding is reproduced by a separate
 session before it is marked verified. The session is given the recorded exchange and
 nothing of what was claimed about it, so it cannot simply agree with the report.
+Unset, `0`, `false`, `off` and `no` keep it off. The server does not start with any other
+value, because the re-verification would be off without a message.
 
 ## When it runs
 

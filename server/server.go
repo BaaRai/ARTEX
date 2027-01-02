@@ -1196,7 +1196,8 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 // parseProfileMaxInFlight parses ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE.
 // Empty, "0", "off", "false", "none", or "unlimited" disables the cap (0, true).
 // Integers 1..MaxProfileInFlight enable a per-process ceiling. Anything else
-// returns (0, false) so startup logs one warning and falls back to unlimited.
+// returns (0, false): ValidateLimitEnv stops the panel at startup on it, and a
+// server built without that check logs one warning and falls back to unlimited.
 func parseProfileMaxInFlight(raw string) (int, bool) {
 	trimmed := strings.TrimSpace(raw)
 	switch strings.ToLower(trimmed) {

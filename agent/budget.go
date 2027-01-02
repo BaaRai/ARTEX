@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -280,7 +281,8 @@ func FormatCostMicros(micros int64) string {
 // BudgetsFromEnv reads ARTEX_TASK_BUDGET_{TOKENS,TURNS,COST} and
 // ARTEX_INTENT_BUDGET_{TOKENS,TURNS,COST} (with ARTEX_TASK_BUDGET_USD and
 // ARTEX_INTENT_BUDGET_USD as fallback aliases when *_COST is unset).
-// Unset, 0, or invalid = Unlimited.
+// Unset, 0, or invalid = Unlimited. ValidateBudgetEnv stops the panel at
+// startup on an invalid value.
 func BudgetsFromEnv() (task, intent Budget) {
 	env := func(k string) int64 {
 		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
@@ -303,6 +305,87 @@ func BudgetsFromEnv() (task, intent Budget) {
 			env("ARTEX_INTENT_BUDGET_TURNS"),
 			envCost("ARTEX_INTENT_BUDGET_COST", "ARTEX_INTENT_BUDGET_USD"),
 		)
+}
+
+func ValidateBudgetEnv() error {
+	var invalid []string
+	for _, v := range []struct {
+		name, alias string
+		cost        bool
+	}{
+		{name: "ARTEX_TASK_BUDGET_TOKENS"},
+		{name: "ARTEX_TASK_BUDGET_TURNS"},
+		{name: "ARTEX_TASK_BUDGET_COST", alias: "ARTEX_TASK_BUDGET_USD", cost: true},
+		{name: "ARTEX_INTENT_BUDGET_TOKENS"},
+		{name: "ARTEX_INTENT_BUDGET_TURNS"},
+		{name: "ARTEX_INTENT_BUDGET_COST", alias: "ARTEX_INTENT_BUDGET_USD", cost: true},
+	} {
+		name, raw := v.name, strings.TrimSpace(os.Getenv(v.name))
+		if raw == "" && v.alias != "" {
+			name, raw = v.alias, strings.TrimSpace(os.Getenv(v.alias))
+		}
+		if raw == "" {
+			continue
+		}
+		if problem := budgetEnvProblem(raw, v.cost); problem != "" {
+			invalid = append(invalid, fmt.Sprintf("%s=%q %s", name, raw, problem))
+		}
+	}
+	if len(invalid) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(invalid, "; ") + "; use 0 or leave the variable unset for no limit")
+}
+
+func budgetEnvProblem(raw string, cost bool) string {
+	want := "write a whole number such as 500000"
+	if cost {
+		want = "write an amount such as 12.50"
+		zero := strings.Contains(raw, "0") && strings.Trim(raw, "0.") == "" && strings.Count(raw, ".") <= 1
+		if zero || parseCostMicros(raw) > 0 {
+			return ""
+		}
+	} else if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 && n < Unlimited {
+		return ""
+	}
+	isNumber := func(s string) bool {
+		if strings.IndexFunc(s, func(r rune) bool { return r == '_' || unicode.IsLetter(r) && r != 'e' && r != 'E' }) >= 0 {
+			return false
+		}
+		_, err := strconv.ParseFloat(s, 64)
+		return err == nil || errors.Is(err, strconv.ErrRange)
+	}
+	ungrouped := strings.NewReplacer(",", "", "_", "", " ", "", "'", "").Replace
+	bare := strings.TrimFunc(raw, func(r rune) bool { return unicode.IsLetter(r) || r == ' ' || r == '%' })
+	_, decimals, _ := strings.Cut(raw, ".")
+	var reason string
+	switch {
+	case isNumber(raw) && strings.HasPrefix(raw, "-"):
+		reason = "has a minus sign"
+	case isNumber(raw) && strings.ContainsAny(raw, "eE"):
+		reason = "uses exponent notation"
+	case isNumber(raw) && cost && strings.HasPrefix(raw, "+"):
+		reason = "has a plus sign, which is not read in an amount"
+	case isNumber(raw) && !cost && strings.Contains(raw, "."):
+		reason = "has a decimal point, and this limit counts whole units"
+	case isNumber(raw) && cost && len(strings.TrimRight(decimals, "0")) > 6:
+		reason = "has more than 6 decimal places"
+	case isNumber(raw):
+		reason = "is too large"
+	case strings.ContainsAny(raw, "$€£¥₹"):
+		reason = "has a currency sign"
+	case bare != raw && isNumber(ungrouped(bare)):
+		reason = fmt.Sprintf("has %q next to the number, and a unit or multiplier is not read", strings.TrimSpace(strings.Replace(raw, bare, "", 1)))
+	case cost && strings.Count(raw, ",") == 1 && isNumber(strings.Replace(raw, ",", ".", 1)):
+		reason = "uses a comma where the decimal point belongs, or as a separator"
+	case ungrouped(raw) != raw && isNumber(ungrouped(raw)):
+		reason = "has a separator between the digits"
+	case strings.Count(raw, ".") > 1 && isNumber(strings.ReplaceAll(raw, ".", "")):
+		reason = "has more than one decimal point"
+	default:
+		reason = "is not a number"
+	}
+	return reason + ": " + want
 }
 
 // BudgetCacheFactorFromEnv reads ARTEX_BUDGET_CACHE_FACTOR, the weight applied

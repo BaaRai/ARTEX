@@ -33,7 +33,7 @@ Off for the task:
   not-found storm (`ARTEX_NOT_FOUND_STORM`);
 - the stagnation warnings;
 - `gate_constant` facts, which close a hypothesis after several identical answers, and the
-  strict variant of that rule, also when `ARTEX_GATE_CONSTANT_STRICT` is set;
+  strict variant of that rule, also when `ARTEX_GATE_CONSTANT_STRICT` is on;
 - the pause of a task whose host seems to ban ARTEX;
 - the check for routes nobody tested before the task may finish;
 - the planner's reminder about facts that no finding reports;
