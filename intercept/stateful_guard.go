@@ -4010,9 +4010,10 @@ func renderWordUnquotedShallow(w *syntax.Word) string {
 }
 
 // renderWordUnquotedSubst renders a word without its quotes, with subst in
-// place of each command or process substitution. decodeANSIC also decodes the
-// escapes of $'...' parts, as the shell does before it passes the word on.
-func renderWordUnquotedSubst(w *syntax.Word, subst string, decodeANSIC bool) string {
+// place of each command or process substitution. unescape also removes the
+// backslashes of unquoted text and decodes $'...' parts up to their first NUL,
+// as Bash does before it passes the word on.
+func renderWordUnquotedSubst(w *syntax.Word, subst string, unescape bool) string {
 	if w == nil {
 		return ""
 	}
@@ -4034,10 +4035,16 @@ func renderWordUnquotedSubst(w *syntax.Word, subst string, decodeANSIC bool) str
 				}
 			}
 		case *syntax.SglQuoted:
-			if p.Dollar && decodeANSIC {
-				sb.WriteString(unescapeANSIC(p.Value))
+			text := p.Value
+			if p.Dollar && unescape {
+				text, _, _ = strings.Cut(unescapeANSIC(text), "\x00")
+			}
+			sb.WriteString(text)
+		case *syntax.Lit:
+			if unescape {
+				sb.WriteString(unescapeBareLitRaw(p.Value))
 			} else {
-				sb.WriteString(p.Value)
+				_ = printer.Print(&sb, part)
 			}
 		default:
 			_ = printer.Print(&sb, part)
