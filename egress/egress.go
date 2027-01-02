@@ -82,7 +82,8 @@ func ProfileByName(name string) (p Profile, ok bool) {
 }
 
 // ProfileFromEnv returns the profile ARTEX_NOISE_PROFILE names; unset, "off" or
-// unknown is off.
+// unknown is off. ValidateNoiseProfileEnv stops the panel at startup on an
+// unknown name.
 func ProfileFromEnv() Profile {
 	name := strings.TrimSpace(os.Getenv("ARTEX_NOISE_PROFILE"))
 	p, ok := ProfileByName(name)

@@ -467,7 +467,8 @@ runner lacks support. Heavy tasks require `ARTEX_SANDBOX=required`, including
 for chat. Both profiles have the same tools.
 
 Set `ARTEX_HEAVY_TASK_CONCURRENCY` on the panel to limit concurrent heavy
-tasks (default 0 disables this extra limit). Standard tasks can still start
+tasks (default 0 disables this extra limit). It takes a whole number from 0
+to 100, and any other value prevents panel startup. Standard tasks can still start
 when all heavy slots are occupied. A runner outage preserves queue positions.
 A paused or completed heavy task can borrow a free slot for one chat turn
 without restarting the planner. With the heavy limit enabled, if the task

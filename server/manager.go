@@ -575,7 +575,8 @@ func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
 }
 
 // HeavyConcurrencyLimit returns the optional cap on simultaneously running heavy
-// worker-memory tasks. Zero disables the independent cap.
+// worker-memory tasks. Zero disables the independent cap. ValidateLimitEnv
+// stops the panel at startup on a value outside 0..100.
 func (m *Manager) HeavyConcurrencyLimit() int {
 	raw := strings.TrimSpace(os.Getenv("ARTEX_HEAVY_TASK_CONCURRENCY"))
 	if raw == "" {

@@ -281,7 +281,8 @@ func FormatCostMicros(micros int64) string {
 // BudgetsFromEnv reads ARTEX_TASK_BUDGET_{TOKENS,TURNS,COST} and
 // ARTEX_INTENT_BUDGET_{TOKENS,TURNS,COST} (with ARTEX_TASK_BUDGET_USD and
 // ARTEX_INTENT_BUDGET_USD as fallback aliases when *_COST is unset).
-// Unset, 0, or invalid = Unlimited.
+// Unset, 0, or invalid = Unlimited. ValidateBudgetEnv stops the panel at
+// startup on an invalid value.
 func BudgetsFromEnv() (task, intent Budget) {
 	env := func(k string) int64 {
 		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
