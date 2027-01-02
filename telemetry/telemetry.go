@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -32,6 +33,10 @@ const defaultAttributeValueLengthLimit = 16384
 // export is off. ARTEX never reads or sets the OpenTelemetry global, so a
 // provider installed by anything else in the process cannot turn its spans on.
 var active atomic.Pointer[activeTracer]
+
+// providerMu serializes provider install/restore so concurrent restores
+// cannot interleave with a newer installation.
+var providerMu sync.Mutex
 
 type activeTracer struct{ tracer trace.Tracer }
 
@@ -93,21 +98,37 @@ func configured() bool {
 // A nil tp turns them off. Init calls it; tests use it to record spans in
 // memory.
 func SetTracerProvider(tp trace.TracerProvider) (restore func()) {
-	var next *activeTracer
+	// Always allocate, even for a disabled (nil) installation: each
+	// installation needs its own identity so a stale restore cannot
+	// match a later disabled installation by shared nil and resurrect
+	// the provider that preceded it.
+	next := &activeTracer{}
 	if tp != nil {
-		next = &activeTracer{tracer: tp.Tracer(instrumentationName)}
+		next.tracer = tp.Tracer(instrumentationName)
 	}
+	providerMu.Lock()
 	prev := active.Swap(next)
-	return func() { active.Store(prev) }
+	providerMu.Unlock()
+	// Only undo our own installation, exactly once: if a newer provider
+	// has taken over since, restoring must not clobber it, and a second
+	// restore call must not undo a provider installed after the first.
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			providerMu.Lock()
+			defer providerMu.Unlock()
+			active.CompareAndSwap(next, prev)
+		})
+	}
 }
 
 // Enabled reports whether ARTEX's spans are on.
-func Enabled() bool { return active.Load() != nil }
+func Enabled() bool { a := active.Load(); return a != nil && a.tracer != nil }
 
 // Tracer returns the tracer ARTEX's spans are created with: a no-op tracer
 // while export is off.
 func Tracer() trace.Tracer {
-	if a := active.Load(); a != nil {
+	if a := active.Load(); a != nil && a.tracer != nil {
 		return a.tracer
 	}
 	return noopTracer
