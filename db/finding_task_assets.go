@@ -1,9 +1,6 @@
 package db
 
-import (
-	"context"
-	"database/sql"
-)
+import "context"
 
 // AssetsOutsideTask returns those of ids that a finding of the task must not name,
 // in the given order. All tasks share one asset table, so an id that a model made
@@ -14,7 +11,7 @@ func (s *ExplorationStore) AssetsOutsideTask(ctx context.Context, taskID int64, 
 	if taskID <= 0 || len(ids) == 0 {
 		return nil, nil
 	}
-	return queryListContext(ctx, s.db, func(rows *sql.Rows) (id int64, err error) { return id, rows.Scan(&id) },
+	return queryListContext(ctx, s.db, scanInt64,
 		`WITH `+scopeTargetCTE+`,
 in_scope AS MATERIALIZED (SELECT target.id FROM target WHERE target.id = ANY($2::bigint[]))
 SELECT given.id FROM unnest($2::bigint[]) WITH ORDINALITY given(id, n)
