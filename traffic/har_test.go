@@ -972,6 +972,10 @@ func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
 		{"alice:s3?cr3t@host.example", "host.example"},
 		{"alice:s3#cr3t@host.example", "host.example"},
 		{"data:text/plain,alice@example.com", "data:text/plain,alice@example.com"},
+		{"data:s3cr3t@host.example/api", "host.example/api"},
+		{"host.example:8080?x=a@b", "host.example:8080?x=a@b"},
+		{"alice:s3cr/et@tail/more@host/%zz", "[REDACTED]"},
+		{"alice:p@a/ss@host", "[REDACTED]"},
 		// Non-credential opaque URIs and @ in a path stay intact.
 		{"mailto:alice@example.com", "mailto:alice@example.com"},
 		{"host.example:8080/a@b", "host.example:8080/a@b"},

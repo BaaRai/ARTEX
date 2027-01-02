@@ -1524,3 +1524,36 @@ func TestSessionVaultRedactMalformedWholeSecretWithAt(t *testing.T) {
 		t.Fatalf("RedactURL missing placeholder: %q", got)
 	}
 }
+
+func TestSessionVaultRedactMalformedColonAndUsernameSecrets(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		secret string
+		in     string
+		leak   string
+	}{
+		{"colon cookie", ":", "https://alice:s3cr3t@bad host/x", "s3cr3t"},
+		{"username with slash password", "alice", "https://alice:pa/ss@host/%zz", "pa/ss"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := NewSessionVault()
+			_, err := v.Upsert(SessionUpsert{
+				Label: "alice",
+				Jar:   "normal",
+				Sites: []string{"app.example.com"},
+				Cookies: []SessionCookie{
+					{Name: "tok", Value: tc.secret, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+				},
+			})
+			if err != nil {
+				t.Fatalf("Upsert: %v", err)
+			}
+			got := v.RedactURL(tc.in)
+			if strings.Contains(got, tc.leak) {
+				t.Fatalf("RedactURL(%q) = %q, leaked %q", tc.in, got, tc.leak)
+			}
+		})
+	}
+}

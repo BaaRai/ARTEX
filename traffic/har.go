@@ -770,24 +770,22 @@ func validArtexExchangeID(id string) bool {
 
 // redactURLUserinfo strips user:pass@ from both parseable and malformed URLs so
 // credentials never leak into stored URLs or import error details.
-func redactURLUserinfo(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
+// urlUserinfoSpan locates the userinfo span [start, end) (including the
+// trailing '@') in malformed or opaque URLs where url.Parse does not populate
+// u.User. It returns ambiguous=true when another '@' remains after stripping a
+// delimiter-bearing password.
+func urlUserinfoSpan(s string) (start, end int, ambiguous bool) {
 	prefixEnd := -1
 	if u, err := url.Parse(s); err == nil {
-		// A hierarchical URL that parses carries its userinfo in u.User, or none
-		// at all. Opaque scheme-less inputs like "alice:secret@host/%zz" parse
-		// with u.Host == "" and u.User == nil, so fall through to text redaction.
 		if u.User != nil {
-			u.User = nil
-			return u.String()
+			return -1, -1, false
 		}
-		if u.Host == "" && u.Opaque != "" && !strings.EqualFold(u.Scheme, "mailto") && !strings.EqualFold(u.Scheme, "data") && strings.Contains(s, "@") {
+		isDataURI := strings.EqualFold(u.Scheme, "data") && strings.Contains(u.Opaque, ",")
+		hasAt := strings.Contains(u.Opaque, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@")
+		if u.Host == "" && u.Opaque != "" && !strings.EqualFold(u.Scheme, "mailto") && !isDataURI && hasAt {
 			prefixEnd = 0
 		} else {
-			return s
+			return -1, -1, false
 		}
 	}
 	if prefixEnd < 0 {
@@ -798,19 +796,23 @@ func redactURLUserinfo(raw string) string {
 		} else if strings.Contains(s, "@") && !strings.HasPrefix(strings.ToLower(s), "mailto:") {
 			prefixEnd = 0
 		} else {
-			return s
+			return -1, -1, false
 		}
 	}
 	rest := s[prefixEnd:]
 	authEnd := strings.IndexAny(rest, "/?#")
 	auth := rest
-	tail := ""
 	if authEnd >= 0 {
 		auth = rest[:authEnd]
-		tail = rest[authEnd:]
 	}
 	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-		return s[:prefixEnd] + auth[at+1:] + tail
+		// Without a scheme/authority delimiter ("//"), another '@' after a
+		// path/query/fragment cut makes the credential boundary ambiguous
+		// (e.g. "alice:p@a/ss@host").
+		if prefixEnd == 0 && authEnd >= 0 && strings.Contains(rest[authEnd:], "@") {
+			return prefixEnd, len(s), true
+		}
+		return prefixEnd, prefixEnd + at + 1, false
 	}
 	// A password that carries an unencoded slash or question mark stops the cut
 	// above before the '@', which leaves the credential in place. The credential
@@ -822,10 +824,56 @@ func redactURLUserinfo(raw string) string {
 		if colon := strings.IndexByte(prefix, ':'); colon >= 0 &&
 			!strings.ContainsAny(prefix[:colon], "/?#[") &&
 			!isPortColon(prefix[colon+1:]) {
-			return s[:prefixEnd] + stripUserinfo(rest[at+1:])
+			next := prefixEnd + at + 1
+			// If another '@' remains after the cut, treat the value as ambiguous
+			// unless the remainder parses cleanly with no '@' in its authority and
+			// the cut already crossed a path delimiter (e.g. user:s3/cr@host/p@q).
+			if rem := s[next:]; strings.Contains(rem, "@") {
+				remAuth := rem
+				if i := strings.IndexAny(rem, "/?#"); i >= 0 {
+					remAuth = rem[:i]
+				}
+				_, remErr := url.Parse("http://" + rem)
+				if lastAuthAt := strings.LastIndexByte(remAuth, '@'); lastAuthAt >= 0 {
+					next += lastAuthAt + 1
+					rem = s[next:]
+					if strings.Contains(rem, "@") {
+						remAuth = rem
+						if i := strings.IndexAny(rem, "/?#"); i >= 0 {
+							remAuth = rem[:i]
+						}
+						_, remErr = url.Parse("http://" + rem)
+						if remErr != nil || strings.Contains(remAuth, "@") || !strings.Contains(prefix, "/") {
+							return prefixEnd, len(s), true
+						}
+					}
+				} else if remErr != nil || !strings.Contains(prefix, "/") {
+					return prefixEnd, len(s), true
+				}
+			}
+			return prefixEnd, next, false
 		}
 	}
-	return s
+	return -1, -1, false
+}
+
+func redactURLUserinfo(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if u, err := url.Parse(s); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	start, end, ambiguous := urlUserinfoSpan(s)
+	if start < 0 {
+		return s
+	}
+	if ambiguous {
+		return s[:start] + "[REDACTED]"
+	}
+	return s[:start] + s[end:]
 }
 
 func formatHARHeaders(headers []HARHeader, checkHeader string) (formatted string, contentType string, hasChecked bool, err error) {
