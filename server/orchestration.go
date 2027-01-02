@@ -997,6 +997,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
 			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"severity":         map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "critical"}, "description": "optional: severity the verified evidence supports, e.g. restoring a high/critical the report-time gate capped before proof was bound. A promotion is kept only when verification passes (POE>=3 + verbatim quotes) or is held for clean-room retest; otherwise the stored severity is restored/capped and the result says so."},
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -1005,6 +1006,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
+				Severity        string          `json:"severity"`
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
@@ -1017,6 +1019,10 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			if poe < 0 || poe > 4 {
 				return actool.Errorf(fmt.Sprintf("invalid poe_level %d (want 0-4)", poe)), nil
+			}
+			requestedSeverity := db.NormalizeSeverity(a.Severity)
+			if a.Severity != "" && !db.ValidSeverity(requestedSeverity) {
+				return actool.Errorf(fmt.Sprintf("invalid severity %q (want low, medium, high or critical)", a.Severity)), nil
 			}
 			notFound := actool.Errorf(fmt.Sprintf("no vulnerability record found for finding_id=%d (register it with report_finding first)", nodeID))
 			findingID, err := s.m.pg.FindingIDByNodeID(nodeID)
@@ -1050,11 +1056,67 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if n == 0 {
 				return notFound, nil
 			}
+			// A requested severity is applied before verification so the
+			// clean-room decision sees the severity it must independently
+			// reproduce: promoting a medium finding after it verified as
+			// medium would bypass that retest. The gate below restores or
+			// caps it again unless verification passes or is held.
+			severityRank := map[string]int{"low": 1, "medium": 2, "high": 3, "critical": 4}
+			storedSeverity := db.NormalizeSeverity(finding.Severity)
+			effectiveSeverity := storedSeverity
+			promoted := requestedSeverity != "" && severityRank[requestedSeverity] > severityRank[storedSeverity]
+			if requestedSeverity != "" && requestedSeverity != storedSeverity {
+				if _, err := s.m.pg.SetFindingSeverity(findingID, requestedSeverity); err != nil {
+					return actool.Errorf("report saved, but severity change to " + requestedSeverity + " failed: " + err.Error()), nil
+				}
+				effectiveSeverity = requestedSeverity
+			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
 			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)
 			if err != nil {
+				if effectiveSeverity != storedSeverity {
+					if _, rerr := s.m.pg.SetFindingSeverity(findingID, storedSeverity); rerr != nil {
+						return actool.Errorf("report saved, but verification not recorded: " + err.Error() + "; severity restore to " + storedSeverity + " also failed: " + rerr.Error()), nil
+					}
+				}
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
+			}
+			// Severity gate: high/critical survives only with verified proof
+			// (POE>=3 + verbatim quotes from bound traffic). Three unverified
+			// outcomes are NOT failed proof and keep the severity: a
+			// clean-room hold (startRetest != nil — quotes passed, an
+			// independent retest is pending; downgrading here would also let
+			// the next save skip that retest), no bound proof traffic (the
+			// supported non-HTTP path, which has no HTTP traffic to check),
+			// and not_assessed (evidence unreadable — an infra failure).
+			// A promotion requested on this call is stricter: it is kept
+			// only on verified/held, otherwise the stored severity returns.
+			gateNote := ""
+			proofFailed := status == db.VerificationUnverified && note != "no proof traffic bound"
+			targetSeverity := ""
+			switch {
+			case status == db.VerificationVerified || startRetest != nil:
+				// Verified, or held for clean-room retest: keep as declared.
+			case proofFailed && (effectiveSeverity == "high" || effectiveSeverity == "critical"):
+				targetSeverity = "medium"
+			case promoted:
+				targetSeverity = storedSeverity
+				if targetSeverity == "" && (effectiveSeverity == "high" || effectiveSeverity == "critical") {
+					targetSeverity = "medium" // legacy row with no stored severity
+				}
+			}
+			if targetSeverity != "" && targetSeverity != effectiveSeverity {
+				if _, err := s.m.pg.SetFindingSeverity(findingID, targetSeverity); err != nil {
+					s.steerPocRepair(ctx, finding, status, note)
+					return actool.Errorf(fmt.Sprintf("report saved, but severity gate enforcement failed: could not set %s to %s (%s); the finding may retain unsupported severity", effectiveSeverity, targetSeverity, err.Error())), nil
+				}
+				gateNote = fmt.Sprintf("severity gate: %s recorded as %s — not verified (%s); high/critical requires POE>=3 with verbatim evidence quotes from bound proof traffic", effectiveSeverity, targetSeverity, note)
+				effectiveSeverity = targetSeverity
+			} else if promoted && status == db.VerificationVerified {
+				gateNote = fmt.Sprintf("severity gate: promoted %s to %s on verified proof", storedSeverity, effectiveSeverity)
+			} else if promoted && startRetest != nil {
+				gateNote = fmt.Sprintf("severity gate: %s held pending clean-room re-verification", effectiveSeverity)
 			}
 			s.steerPocRepair(ctx, finding, status, note)
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
@@ -1064,6 +1126,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
+			}
+			if gateNote != "" {
+				msg += "\n" + gateNote
 			}
 			return actool.Text(msg), nil
 		})

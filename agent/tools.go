@@ -3152,15 +3152,23 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
-		"cvss_vector":          str("optional: CVSS v3.1 base vector, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The score and rating are computed from the vector; never supply a score. An invalid vector is dropped with an error note and the finding is still recorded; severity stays as given either way."),
-		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
-		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
-		"grants":               capabilityGrantsSchema(),
-		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
+		"cvss_vector":             str("optional: CVSS v3.1 base vector, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The score and rating are computed from the vector; never supply a score. An invalid vector is dropped with an error note and the finding is still recorded; severity stays as given either way."),
+		"counterevidence":         str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
+		"confidence_rationale":    str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
+		"grants":                  capabilityGrantsSchema(),
+		"force_register":          map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
+		"response_classification": map[string]any{"type": "string", "enum": []string{"real_data", "json_api_data", "command_output", "spa_shell", "login_page", "soft_error", "catch_all", "redirect", "other"}, "description": "MANDATORY classification of what actually came back in the proof response body — read the body, never judge by status code: real_data/json_api_data/command_output = actual data or output; spa_shell = SPA index shell; login_page = login form; soft_error = soft-404/403 error page served with 200; catch_all = same shell for every path; redirect = redirect response. The server caps severity from this: shell/soft-error/catch-all/redirect = low max, public login page = medium max."},
+		"proof_type":              map[string]any{"type": "string", "enum": []string{"pii_data", "auth_bypass", "rce", "sqli_extraction", "data_exposure", "confirmed_impact", "config_exposure", "none"}, "description": "What the proof actually demonstrates. high/critical requires pii_data (personal/confidential data in the response), auth_bypass (authenticated data/action without credentials), rce (command output), sqli_extraction (data extracted), data_exposure (sensitive data reachable without auth), or confirmed_impact (demonstrated effect with no data extraction, e.g. stored XSS executing in a privileged browser, local PoC crashing the unpatched build). Exposure of a page/shell/header is config_exposure or none and can never be high/critical."},
+		"proof_quote":             str("verbatim line copied from the proof response body showing the data/bypass; must appear exactly in evidence. Required for high/critical."),
+		"baseline_difference":     str("how the proof differs from BOTH baselines: a random nonexistent path on the same host, and the same request without auth/without the bypass header. If the random path returns the same body, there is no exposure at that path. If the no-auth baseline returns the same body, there is no auth bypass — but if that body holds sensitive data, it IS unauthenticated data exposure: report proof_type=data_exposure, not auth_bypass; if it is a shell/login/public content, report nothing. For non-HTTP/local findings use the applicable controls instead (patched vs unpatched build, without the trigger input, unprivileged vs privileged) and say HTTP baselines do not apply. Required for high/critical."),
 	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Title, Severity, Summary, Evidence string
 			CVSSVector                                          json.RawMessage   `json:"cvss_vector"`
+			ResponseClassification                              string            `json:"response_classification"`
+			ProofType                                           string            `json:"proof_type"`
+			ProofQuote                                          string            `json:"proof_quote"`
+			BaselineDifference                                  string            `json:"baseline_difference"`
 			Counterevidence                                     string            `json:"counterevidence"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
 			ForceRegister                                       bool              `json:"force_register"`
@@ -3254,9 +3262,29 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		// A bad CVSS vector must never lose a confirmed finding: validate
 		// here, drop an invalid or non-string vector, record the finding
-		// without it, and report the rejection in the result. Severity is
-		// untouched.
+		// without it, and report the rejection in the result. CVSS handling
+		// never changes severity (the severity gate below may).
 		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
+		// Severity gate (agent/finding_gate.go): a 200 OK is not a
+		// vulnerability. The declared response classification + proof are
+		// checked before recording; unsupported high/critical claims are
+		// recorded at the severity the evidence supports, with the reason
+		// appended to the evidence so the reporter/verifier sees it.
+		gate := ApplyFindingSeverityGate(FindingGateInput{
+			Severity: a.Severity, ResponseClassification: a.ResponseClassification,
+			ProofType: a.ProofType, ProofQuote: a.ProofQuote,
+			BaselineDifference: a.BaselineDifference, Evidence: a.Evidence,
+			Name: a.Name, Summary: a.Summary, VulnClass: a.VulnClass,
+		})
+		gateNote := ""
+		// Duplicate comparison must see the caller's evidence verbatim;
+		// the gate note appended below is for the recorded finding only.
+		originalEvidence := a.Evidence
+		if gate.Downgraded {
+			gateNote = fmt.Sprintf("severity gate: declared %s recorded as %s — %s", a.Severity, gate.Severity, gate.Reason)
+			a.Evidence = strings.TrimSpace(a.Evidence + "\n\n[" + gateNote + "]")
+			a.Severity = gate.Severity
+		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
@@ -3285,6 +3313,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if cvssErr != "" {
 				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
 			}
+			if gateNote != "" {
+				res["severity_gate"] = gateNote
+			}
 			if granted := grantOn(dup.NodeID); len(granted) > 0 {
 				res["capability_grants"] = granted
 			}
@@ -3297,7 +3328,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, dup.FindingID, originalEvidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
@@ -3315,6 +3346,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if cvssErr != "" {
 				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
 			}
+			if gateNote != "" {
+				res["severity_gate"] = gateNote
+			}
 			if granted := grantOn(ans.DuplicateOfNode); len(granted) > 0 {
 				res["capability_grants"] = granted
 			}
@@ -3327,7 +3361,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, originalEvidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
@@ -3370,7 +3404,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			Repair           *pocRepair       `json:"repair,omitempty"`
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
 			CVSSError        string           `json:"cvss_error,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false)}
+			SeverityGate     string           `json:"severity_gate,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false), SeverityGate: gateNote}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). The reporter agent binds matching HTTP traffic asynchronously (check get_finding_traffic), or traffic can be bound on the findings page; do not call bind_finding_traffic (reporter-only) and do not create the finding again. For non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message."

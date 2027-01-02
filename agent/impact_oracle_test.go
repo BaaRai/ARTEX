@@ -255,7 +255,7 @@ func TestReportFindingImpactCheck(t *testing.T) {
 	ts.SetNotifyFinding(func(int64, string, bool) { woken++ })
 	report := func(class, path, refs string) actool.Result {
 		t.Helper()
-		return callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":%q,"name":"%s on %s","severity":"high","summary":"GET https://app.test%s","counterevidence":"tried two encodings"%s}`, class, class, path, path, refs))
+		return callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":%q,"name":"%s on %s","severity":"high","summary":"GET https://app.test%s","counterevidence":"tried two encodings","evidence":"proof response body: record id 7 owned by another user","response_classification":"json_api_data","proof_type":"data_exposure","proof_quote":"record id 7 owned by another user","baseline_difference":"random path returns shell; no-auth baseline differs from the proof response body"%s}`, class, class, path, path, refs))
 	}
 	ref := func(id string) string { return `,"traffic_refs":[{"traffic_id":"` + id + `","role":"proof"}]` }
 

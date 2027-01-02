@@ -167,7 +167,7 @@ func TestDecoyFindingDoesNotCloseGoalPG(t *testing.T) {
 	ts.SetTrafficProofChecker(rec.TrafficExists)
 	report := func(id string) string {
 		t.Helper()
-		res := callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":"information_disclosure","name":"Storage export","severity":"high","summary":"GET https://decoy.example.test/api/v1/storage/export","asset_ids":[%d],"traffic_refs":[{"traffic_id":%q,"role":"proof"}]}`, asset, id))
+		res := callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":"information_disclosure","name":"Storage export","severity":"high","summary":"GET https://decoy.example.test/api/v1/storage/export","evidence":"GET /api/v1/storage/export -> 200 {\"password\":\"hunter2\"}","response_classification":"json_api_data","proof_type":"data_exposure","proof_quote":"\"password\":\"hunter2\"","baseline_difference":"random path returns the app shell; no-auth request returns the export data, so this is unauthenticated data exposure","asset_ids":[%d],"traffic_refs":[{"traffic_id":%q,"role":"proof"}]}`, asset, id))
 		if res.IsError {
 			t.Fatal(res.Flatten())
 		}

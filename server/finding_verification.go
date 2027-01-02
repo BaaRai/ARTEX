@@ -612,7 +612,7 @@ func (s *Server) seedFindingVerificationSchema() {
 	if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 		return
 	}
-	for _, name := range []string{"poe_level", "evidence_quotes"} {
+	for _, name := range []string{"poe_level", "evidence_quotes", "severity"} {
 		if len(properties[name]) == 0 {
 			continue
 		}
@@ -625,8 +625,9 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 }
 
 // seedFindingEvidenceSchema adds the optional counterevidence /
-// confidence_rationale / grants / cvss_vector properties to the report_finding schema of existing
-// databases (SeedTool is first-insert only, so without this the model would never
+// confidence_rationale / grants / cvss_vector properties and the severity-gate
+// declaration (response_classification, proof_type, proof_quote,
+// baseline_difference) to the report_finding schema of existing databases (SeedTool is first-insert only, so without this the model would never
 // see them). Idempotent: a property is added only when the stored schema lacks it,
 // and user edits are preserved.
 func (s *Server) seedFindingEvidenceSchema() {
@@ -647,7 +648,7 @@ func (s *Server) seedFindingEvidenceSchema() {
 		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 			return
 		}
-		for _, name := range []string{"counterevidence", "confidence_rationale", "grants", "cvss_vector"} {
+		for _, name := range []string{"counterevidence", "confidence_rationale", "grants", "cvss_vector", "response_classification", "proof_type", "proof_quote", "baseline_difference"} {
 			if len(properties[name]) == 0 {
 				continue
 			}
