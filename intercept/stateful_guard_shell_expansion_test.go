@@ -47,6 +47,7 @@ func TestClassifyHTTPActionShellPayloadWithExpansion(t *testing.T) {
 		{"printed request", `sh -c "echo curl -X POST $U"`, false, ""},
 		{"printed quoted request", `sh -c "echo 'curl -X POST $U'"`, false, ""},
 		{"ANSI-C request after a NUL", `sh -c $'echo hi\0; curl -X POST https://api.example.test/'"$ID"`, false, ""},
+		{"ANSI-C control-backslash, no newline", `sh -c $'true\c\\ncurl -X DELETE https://api.example.test/'`, false, ""},
 		{"printed backslash-escaped request", `sh -c echo\ curl\ --data=x\ https://api.example.test/"$ID"`, false, host},
 		{"printed ANSI-C quotes", `sh -c $'echo \x27)\x27 https://api.example.test/'"$ID"`, false, ""},
 		{"local command", `sh -c "cd $D && grep '$P' notes.txt"`, false, ""},
