@@ -50,7 +50,8 @@ func TestResponseBlock(t *testing.T) {
 		{"Cloudflare challenge", 403, "Cf-Mitigated: challenge\n", "", &ResponseBlock{Kind: "bot_check", Provider: "cloudflare", Sign: "cf-mitigated"}},
 		{"AWS WAF challenge with 202", 202, "X-Amzn-Waf-Action: challenge\n", "", &ResponseBlock{Kind: "bot_check", Provider: "aws-waf", Sign: "x-amzn-waf-action"}},
 		{"AWS WAF CAPTCHA with 405", 405, "x-amzn-waf-action: captcha\n", "", &ResponseBlock{Kind: "bot_check", Provider: "aws-waf", Sign: "x-amzn-waf-action"}},
-		{"Vercel page with 429", 429, "", "<title>Vercel Security Checkpoint</title>", &ResponseBlock{Kind: "bot_check", Provider: "vercel", Sign: "html-challenge-marker"}},
+		{"Vercel page with 429", 429, "", "<title>Vercel Security Checkpoint</title>", &ResponseBlock{Kind: "bot_check", Provider: "vercel", Sign: "vercel security checkpoint"}},
+		{"Vercel script with 403", 403, "", `<script src="/.well-known/vercel/security/request-challenge"></script>`, &ResponseBlock{Kind: "bot_check", Provider: "vercel", Sign: "/.well-known/vercel/security/request-challenge"}},
 		{"missing right", 403, "", `{"error":"you may not read this order"}`, nil},
 		{"CDN header only", 403, "Server: cloudflare\nCf-Ray: 1\n", "Forbidden", nil},
 		{"rate limit", 429, "Retry-After: 5\n", "slow down", nil},
@@ -88,5 +89,19 @@ VALUES(?,1,'a.test','GET','/','http://a.test/',?,'text/html',0,0,'')`, tc.name, 
 	}
 	if got := tr.ResponseBlock(id); got == nil || got.Sign != "modsecurity" {
 		t.Errorf("large page in the blob store: got %+v", got)
+	}
+
+	// The same with chunks of one byte: 60 KiB of page take 360 KiB with the framing.
+	id, err = tr.RecordWireExchange(WireExchange{
+		Method: "GET", URL: "http://a.test/chunks",
+		RequestHead:  []byte("GET /chunks HTTP/1.1\r\nHost: a.test\r\n\r\n"),
+		ResponseHead: []byte("HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n"),
+		ResponseBody: []byte(chunk(strings.Split(strings.Repeat(" ", 60<<10)+"ModSecurity", "")...)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.ResponseBlock(id); got == nil || got.Sign != "modsecurity" {
+		t.Errorf("page in small chunks in the blob store: got %+v", got)
 	}
 }
