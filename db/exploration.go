@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/redact"
 )
 
 // ErrIntentStateConflict marks a failed compare-and-set transition. Callers use
@@ -1747,7 +1749,21 @@ func (s *ExplorationStore) AppendActivity(a Activity) (int64, error) {
 	return s.appendActivity(s.db, a)
 }
 
+func redactActivity(a Activity) Activity {
+	if a.Kind != "tool_use" && a.Kind != "tool_result" {
+		return a
+	}
+	effective := redact.ActivityToolName(a.Tool, a.Metadata)
+	if !redact.NeedsToolRedaction(effective) {
+		return a
+	}
+	a.Detail = redact.ToolOutput(effective, a.Detail)
+	a.Summary = redact.ToolOutput(effective, a.Summary)
+	return a
+}
+
 func (s *ExplorationStore) appendActivity(q queryRower, a Activity) (int64, error) {
+	a = redactActivity(a)
 	metadata := a.Metadata
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
@@ -1762,6 +1778,7 @@ RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Cl
 }
 
 func (s *ExplorationStore) appendActivityCtx(ctx context.Context, tx *sql.Tx, a Activity) (int64, error) {
+	a = redactActivity(a)
 	metadata := a.Metadata
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)

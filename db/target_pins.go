@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/Autumn-27/artex/redact"
 )
 
 // TargetScopeRef names what a target pin or a target approval request is bound
@@ -326,6 +328,7 @@ func (d *DB) FindOrCreateTargetRequestContext(ctx context.Context, r TargetReque
 	if err := r.Scope.check(); err != nil {
 		return 0, false, err
 	}
+	r.ToolInput = redact.ToolInput(r.ToolName, r.ToolInput)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -702,6 +705,7 @@ func (d *DB) LogTargetDecisionContext(ctx context.Context, r TargetDecision) (in
 	if err := r.Scope.check(); err != nil {
 		return 0, err
 	}
+	r.ToolInput = redact.ToolInput(r.ToolName, r.ToolInput)
 	if ctx == nil {
 		ctx = context.Background()
 	}

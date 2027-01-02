@@ -536,6 +536,12 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	ri.Triggered = true
 	ctx = agent.WithRunInfo(ctx, ri)
 	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
+	if c.AgentKey != "mainagent" && len(sourceTaskIDs) > 0 {
+		// Triggered chat turns act on behalf of their source task(s): preload
+		// those tasks' stored passwords so they are masked from activity and
+		// transcript traces even if echoed by the model.
+		ctx = agent.WithTaskCredentialSecretsIDs(ctx, s.m.pg, sourceTaskIDs)
+	}
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)

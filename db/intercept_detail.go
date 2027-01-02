@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/Autumn-27/artex/redact"
 )
 
 // InterceptContextEntry is a bounded, recorded session event, not model reasoning.
@@ -240,7 +242,7 @@ func resolveInterceptContext(ctx context.Context, q execContexter, id int64, sta
 // A blocked tool_result must never be presented as a failed execution.
 func (d *DB) CompleteIntercept(id int64, runID, toolUseID, status, output string, truncated bool) error {
 	patch, err := json.Marshal(map[string]any{
-		"execution_status": status, "output": output, "output_truncated": truncated,
+		"execution_status": status, "output": redact.JSONSecretFields(output), "output_truncated": truncated,
 		"execution_ended_at": time.Now().UTC(),
 	})
 	if err != nil {

@@ -110,16 +110,24 @@ func isHexKey(s string, digits int) bool {
 // withSecret returns the secrets of an account after one more was given: it takes the
 // place of the one of its kind. An empty password is the operator's request that the agent
 // makes one. An agent never replaces what the operator gave.
-func withSecret(secrets []TaskSecret, in TaskCredentialInput) ([]TaskSecret, error) {
+func withSecret(secrets []TaskSecret, in TaskCredentialInput, rowSource string) ([]TaskSecret, error) {
+	secretSource := in.Source
+	if in.PreserveSource && rowSource == "user" {
+		secretSource = "user"
+	}
 	at := slices.IndexFunc(secrets, func(s TaskSecret) bool { return s.Kind == in.SecretKind })
 	if at >= 0 {
-		if in.Source == "agent" && secrets[at].Source != "agent" {
+		existingSource := secrets[at].Source
+		if in.Source == "agent" && existingSource != "agent" && !in.PreserveSource {
 			return nil, ErrTaskCredentialProtected
+		}
+		if in.PreserveSource && existingSource != "" {
+			secretSource = existingSource
 		}
 		secrets = slices.Delete(secrets, at, at+1)
 	}
 	if in.Password != "" {
-		secrets = append(secrets, TaskSecret{Kind: in.SecretKind, Value: in.Password, SPN: in.SPN, ExpiresAt: in.ExpiresAt, Source: in.Source})
+		secrets = append(secrets, TaskSecret{Kind: in.SecretKind, Value: in.Password, SPN: in.SPN, ExpiresAt: in.ExpiresAt, Source: secretSource})
 	}
 	slices.SortFunc(secrets, func(a, b TaskSecret) int {
 		return slices.Index(TaskSecretKinds, a.Kind) - slices.Index(TaskSecretKinds, b.Kind)

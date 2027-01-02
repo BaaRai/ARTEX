@@ -1008,7 +1008,23 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// pause / kill / shutdown.
 	input += "\n\n" + planningRoundContract
 	var toolErrors []string
-	_, terminal, err := captureRun(ctx, opts, input,
+	ctx = withTaskCredentialSecretsLoader(ctx, func(c context.Context) []string {
+		if ts == nil || taskID <= 0 {
+			return nil
+		}
+		list, err := ts.TaskCredentialsContext(c, taskID)
+		if err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(list))
+		for _, c := range list {
+			if c.Password != "" {
+				out = append(out, c.Password)
+			}
+		}
+		return out
+	})
+	_, terminal, err := captureRunScoped(ctx, opts, input,
 		func(r db.Activity) {
 			if r.Kind == "tool_result" && len(toolErrors) < 4 && (r.IsError || (r.Tool == "add_intent" && strings.Contains(r.Detail, `"errors"`))) {
 				detail := r.Summary

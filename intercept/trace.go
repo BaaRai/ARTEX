@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/redact"
 )
 
 const (
@@ -73,15 +74,25 @@ func (t *Trace) Append(e db.InterceptContextEntry) {
 	t.append(e)
 }
 
+// Start records a tool call using the raw hook input for correlation and
+// digests, while storing a redacted representation as context text.
 func (t *Trace) Start(id, tool string, input []byte) {
+	t.StartWithDisplay(id, tool, input, redact.ToolInput(tool, input))
+}
+
+// StartWithDisplay records a tool call whose correlation identity comes from
+// input (the raw bytes the guard hook sees) and whose stored context text is
+// display (which may already be redacted and literal-secret scrubbed).
+func (t *Trace) StartWithDisplay(id, tool string, input, display []byte) {
+	digest := digestInput(input)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.calls[id] = &tracedCall{key: tool + ":" + digestInput(input), audit: db.InterceptAudit{
-		RunID: t.runID, ToolUseID: id, Correlation: "exact", InputDigest: digestInput(input),
+	t.calls[id] = &tracedCall{key: tool + ":" + digest, audit: db.InterceptAudit{
+		RunID: t.runID, ToolUseID: id, Correlation: "exact", InputDigest: digest,
 		UserMessage: t.user, UserTruncated: t.userCut, CapturedAt: time.Now().UTC(),
 		Context: append([]db.InterceptContextEntry{}, t.entries...), ContextTruncated: t.cut,
 	}}
-	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: string(input)})
+	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: string(display)})
 }
 
 // WithCall claims the event before model review starts, so subsequent tools
@@ -159,7 +170,14 @@ func auditFor(ctx context.Context, dec Decision, input []byte, status string) *d
 	}
 	a.InitialAction, a.InitialReason = dec.Action, dec.Message
 	a.ModelFallback = dec.ModelFallback
-	a.ModelInput, a.ModelInputDigest = dec.ModelInput, dec.ModelInputDigest
+	if len(dec.ModelInput) > 0 {
+		// The review input can carry credential tool arguments; never persist
+		// them in clear even though the judge saw the real values.
+		a.ModelInput = json.RawMessage(redact.JSONSecretFields(string(dec.ModelInput)))
+		a.ModelInputDigest = dec.ModelInputDigest
+	} else {
+		a.ModelInput, a.ModelInputDigest = dec.ModelInput, dec.ModelInputDigest
+	}
 	a.RuleName, a.ConfigDigest, a.ProfileID = dec.RuleName, dec.ConfigDigest, dec.ProfileID
 	a.JudgeAnswers = dec.JudgeAnswers
 	a.HumanOnly = dec.HumanOnly

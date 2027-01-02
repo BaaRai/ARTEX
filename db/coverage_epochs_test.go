@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -274,6 +275,79 @@ func TestCoverageEpochsPG(t *testing.T) {
 	var left int
 	if err := f.d.QueryRow(`SELECT COUNT(*) FROM settings WHERE key=$1`, coverageEpochKey(f.task)).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d settings left, %v", left, err)
+	}
+}
+
+// A source-preserving main-agent update of an operator credential resets
+// persisted coverage epochs even though the incoming source is "agent"; new
+// agent-created rows and worker saves leave the epochs alone.
+func TestMainAgentCredentialUpdateResetsCoverageEpochsPG(t *testing.T) {
+	domain := fmt.Sprintf("mainagent-epochs-%d.test", time.Now().UnixNano())
+	f := newMethodFixture(t, domain, "GET")
+	t.Cleanup(func() { _, _ = f.d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1`, domain) })
+	in := TaskCredentialInput{Domain: domain, Username: "alice", Password: "first", Source: "user"}
+	alice, err := f.d.UpsertTaskCredential(f.task, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.refresh()
+	r0, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.addMethods("POST")
+	f.refresh()
+	rLate, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask)
+	if err != nil || rLate.LateOpenCount != 1 || rLate.BlockingOpenCountForDevice(false) != r0.BlockingOpenCountForDevice(false) {
+		t.Fatalf("before main-agent update: %+v %v", rLate, err)
+	}
+
+	updated, err := f.d.UpsertTaskCredential(f.task, TaskCredentialInput{
+		Domain: in.Domain, Username: in.Username, Password: "rotated", Source: "agent", PreserveSource: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ID != alice.ID || updated.Source != "user" {
+		t.Fatalf("main-agent update = %+v, want source=user and id %d", updated, alice.ID)
+	}
+	f.refresh()
+	rReset, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask)
+	if err != nil || rReset.Epoch != 1 || rReset.LateOpenCount != 0 || rReset.BlockingOpenCountForDevice(false) != rReset.StaticOpenCount || rReset.BlockingOpenCountForDevice(false) <= r0.BlockingOpenCountForDevice(false) {
+		t.Fatalf("after main-agent update: %+v %v", rReset, err)
+	}
+
+	// A new row written through the same source-preserving path stays agent and
+	// must not reset the epochs.
+	f.addMethods("PUT")
+	f.refresh()
+	if r, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask); err != nil || r.LateOpenCount != 1 {
+		t.Fatalf("before new agent row: %+v %v", r, err)
+	}
+	agentRow, err := f.d.UpsertTaskCredential(f.task, TaskCredentialInput{
+		Domain: in.Domain, Username: "agent-new", Password: "pw", Source: "agent", PreserveSource: true,
+	})
+	if err != nil || agentRow.Source != "agent" {
+		t.Fatalf("new agent row = %+v %v", agentRow, err)
+	}
+	f.refresh()
+	if r, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask); err != nil || r.LateOpenCount != 1 {
+		t.Fatalf("new agent row reset epochs: %+v %v", r, err)
+	}
+
+	// A worker save cannot overwrite the operator row and leaves the epochs,
+	// stored source, and main-agent password untouched.
+	f.addMethods("PATCH")
+	f.refresh()
+	workerRow, err := f.d.UpsertTaskCredential(f.task, TaskCredentialInput{
+		Domain: in.Domain, Username: in.Username, Password: "worker-guess", Source: "agent",
+	})
+	if !errors.Is(err, ErrTaskCredentialProtected) {
+		t.Fatalf("worker update = %+v err=%v, want ErrTaskCredentialProtected", workerRow, err)
+	}
+	f.refresh()
+	if r, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask); err != nil || r.LateOpenCount != 2 {
+		t.Fatalf("worker update reset epochs: %+v %v", r, err)
 	}
 }
 

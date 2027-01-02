@@ -122,6 +122,41 @@ func TestTraceBoundsAndMissingResult(t *testing.T) {
 	}
 }
 
+func TestTraceStartCorrelatesRawInputWhileStoringRedactedText(t *testing.T) {
+	ctx, trace := WithTrace(context.Background(), "test", nil)
+	rawPW := []byte(`{"domain":"x.test","username":"alice","password":"s3cret-value"}`)
+	trace.Start("pw", "save_task_credential", rawPW)
+	a := auditFor(WithCall(ctx, "save_task_credential", rawPW), Decision{Action: "pending"}, rawPW, "pending")
+	if a.Correlation != "exact" || a.ToolUseID != "pw" {
+		t.Fatalf("structured password call not correlated: %+v", a)
+	}
+
+	rawBash := []byte(`{"command":"curl -u alice:hunter2 https://app.example.com/"}`)
+	display := []byte(`{"command":"curl -u alice:[REDACTED] https://app.example.com/"}`)
+	trace.StartWithDisplay("bash", "Bash", rawBash, display)
+	b := auditFor(WithCall(ctx, "Bash", rawBash), Decision{Action: "pending"}, rawBash, "pending")
+	if b.Correlation != "exact" || b.ToolUseID != "bash" {
+		t.Fatalf("literal-scrubbed command not correlated: %+v", b)
+	}
+
+	var texts []string
+	for _, e := range trace.entries {
+		if e.Kind == "tool_use" {
+			texts = append(texts, e.Text)
+		}
+	}
+	if len(texts) != 2 {
+		t.Fatalf("tool_use entries = %v", texts)
+	}
+	joined := strings.Join(texts, "\n")
+	if strings.Contains(joined, "s3cret-value") || strings.Contains(joined, "hunter2") {
+		t.Fatalf("persisted trace text leaked a credential: %s", joined)
+	}
+	if !strings.Contains(joined, `"password":"[REDACTED]"`) || !strings.Contains(joined, "alice:[REDACTED]") {
+		t.Fatalf("persisted trace text missing redaction markers: %s", joined)
+	}
+}
+
 func TestTraceConcurrentDistinctCalls(t *testing.T) {
 	t.Parallel()
 	ctx, trace := WithTrace(context.Background(), "test", nil)

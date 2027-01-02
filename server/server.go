@@ -6087,6 +6087,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 				a.Worker = "mainagent"
 				emit(a)
 			})
+			gctx = agent.WithTaskCredentialSecrets(gctx, t.Store, maTaskID)
 			gctx = intercept.WithTargetScope(gctx, t.targetScope(intercept.DefaultTargetWaitBound))
 			gctx = s.engine.withTaskSandbox(gctx, t.ID)
 			s.engine.BeginLLMCall(t.ID)

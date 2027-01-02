@@ -162,6 +162,11 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 				t.Errorf("mainagent missing domain tool %q", want)
 			}
 		}
+		for _, bad := range []string{"save_task_credential", "list_task_credentials"} {
+			if got[bad] {
+				t.Errorf("mainagent must not receive credential tool %q by default", bad)
+			}
+		}
 		for _, bad := range forbiddenForOrchestrators {
 			if got[bad] {
 				t.Errorf("mainagent must not have execution tool %q", bad)
@@ -186,6 +191,11 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 		for _, want := range []string{"graph_overview", "add_hint", "add_intent", "set_goals", "set_constraints"} {
 			if !got[want] {
 				t.Errorf("mainagent chat missing %q", want)
+			}
+		}
+		for _, bad := range []string{"save_task_credential", "list_task_credentials"} {
+			if got[bad] {
+				t.Errorf("mainagent chat must not advertise credential tool %q by default", bad)
 			}
 		}
 		for _, bad := range forbiddenForOrchestrators {

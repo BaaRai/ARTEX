@@ -112,6 +112,74 @@ func TestWireTools(t *testing.T) {
 
 // The registry holds every domain tool that is bound to an agent, so it must not
 // give a worker back the Ghidra tools that it dropped because no sidecar is set.
+func TestWireToolsMainagentExplicitCredentialBindingUsesTaskStore(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer pg.Close()
+	t.Cleanup(func() { agent.SetToolResolve(nil) })
+
+	keys := []string{"save_task_credential", "list_task_credentials"}
+	type savedRow struct {
+		agents  []string
+		enabled bool
+	}
+	orig := make(map[string]savedRow, len(keys))
+	for _, key := range keys {
+		row, err := pg.GetTool(key)
+		if err != nil || row == nil {
+			t.Fatalf("read %s: row=%v err=%v", key, row, err)
+		}
+		orig[key] = savedRow{agents: append([]string(nil), row.Agents...), enabled: row.Enabled}
+	}
+	t.Cleanup(func() {
+		for _, key := range keys {
+			row := orig[key]
+			_, _ = pg.Exec(`UPDATE tools SET agents=$2::jsonb, enabled=$3 WHERE key=$1`, key, mustJSON(row.agents), row.enabled)
+		}
+	})
+
+	wireTools(pg, nil)
+	for _, key := range keys {
+		if err := pg.RemoveAgentFromTool("mainagent", key); err != nil {
+			t.Fatalf("remove default mainagent binding for %s: %v", key, err)
+		}
+	}
+	task, err := pg.CreateTask("mainagent explicit credential binding", "verify bound credential tools use the task store", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
+
+	ctx := context.Background()
+	ts := agent.NewToolSet(pg.Exploration(task.ExplorationID), "human")
+	ts.SetTaskID(task.ID)
+	if got := names(agent.ToolResolve()(ctx, "mainagent", ts.MainAgentTools())); got["list_task_credentials"] != nil || got["save_task_credential"] != nil {
+		t.Fatalf("mainagent received credential tools without an explicit binding: %v", got)
+	}
+
+	if err := pg.AddAgentToToolBinding("mainagent", keys); err != nil {
+		t.Fatal(err)
+	}
+	bound := names(agent.ToolResolve()(ctx, "mainagent", ts.MainAgentTools()))
+	list := bound["list_task_credentials"]
+	if list == nil || bound["save_task_credential"] == nil {
+		t.Fatalf("explicit mainagent credential bindings were not resolved: %v", bound)
+	}
+	res, err := list.Call(ctx, json.RawMessage(`{}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("resolved mainagent list_task_credentials did not use the task store: err=%v result=%s", err, res.Flatten())
+	}
+	if !strings.Contains(res.Flatten(), `"credentials"`) {
+		t.Fatalf("unexpected list_task_credentials result: %s", res.Flatten())
+	}
+}
+
 func TestWireToolsKeepsUnconfiguredGhidraToolsOut(t *testing.T) {
 	dsn, _, err := db.DSN()
 	if err != nil {

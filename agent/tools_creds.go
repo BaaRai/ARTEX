@@ -73,13 +73,26 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 				}
 				t.taskID = taskID
 			}
-			c, err := t.ts.UpsertTaskCredential(taskID, db.TaskCredentialInput{
+			input := db.TaskCredentialInput{
 				Domain: a.Domain, Username: a.Username, Password: a.Password,
 				Source: "agent", Note: a.Note,
 				SecretKind: a.SecretKind, SPN: a.SPN, ExpiresAt: expires,
-			})
+			}
+			if t.worker == "human" {
+				// The main agent updates accounts on the operator's behalf: a new row
+				// is still agent-created, while an existing operator row keeps its
+				// predefined source (and login-guard protection).
+				input.PreserveSource = true
+			}
+			c, err := t.ts.UpsertTaskCredential(taskID, input)
 			if err != nil {
 				return actool.Errorf("save_task_credential failed: " + err.Error()), nil
+			}
+			if t.notify != nil {
+				t.notify()
+			}
+			if t.resetFrontierGate != nil {
+				t.resetFrontierGate()
 			}
 			out := map[string]any{
 				"id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,

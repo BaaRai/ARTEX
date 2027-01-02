@@ -10,10 +10,12 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/redact"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 )
 
 // captureRun drives one agent turn-to-completion over Session.Prompt and emits a
@@ -30,7 +32,43 @@ import (
 func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	s := newSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
+	ctx, _ = ensureRunSecrets(ctx)
 	return captureRunSession(ctx, s, input, emit)
+}
+
+// captureRunScoped is captureRun with pre-write redaction of persisted
+// transcripts. Used for the main-agent and chat sessions, whose tools can carry
+// plaintext credentials.
+func captureRunScoped(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	ctx, secrets := withRunSecrets(ctx)
+	ctx = withSecretTranscriptStore(ctx, opts.Transcript, secrets)
+	if opts.Provider != nil && opts.Transcript != nil {
+		opts.Provider = &secretModelProvider{inner: opts.Provider, secrets: secrets}
+	}
+	opts.Hooks = &secretTranscriptHooks{inner: opts.Hooks, secrets: secrets}
+	for i := range opts.Tools {
+		opts.Tools[i] = &secretTranscriptTool{inner: opts.Tools[i], secrets: secrets}
+	}
+	s := newSession(opts)
+	defer s.Close()
+	if err := installSecretWriter(s, opts.Transcript, secrets); err != nil {
+		return "", "", err
+	}
+	text, reason, err := captureRunSession(ctx, s, input, emit)
+	// New messages are already redacted before their initial write. Do not run
+	// the legacy whole-file scrub after capture: it would rewrite public fields
+	// and could leak rather than protect if it failed. Existing files are only
+	// scrubbed by the explicit migration helper below.
+	return text, reason, err
+}
+
+// captureRunSessionScoped is captureRunSession with pre-write redaction of the
+// session's transcript store.
+func captureRunSessionScoped(ctx context.Context, s *agentcore.Session, store *transcript.Store, sessionID, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	ctx, secrets := withRunSecrets(ctx)
+	ctx = withSecretTranscriptStore(ctx, store, secrets)
+	text, reason, err := captureRunSession(ctx, s, input, emit)
+	return text, reason, err
 }
 
 // Keep the wrapper on the trace, and the dispatched name on both activity rows.
@@ -58,6 +96,8 @@ func (m toolActivityMeta) raw() json.RawMessage {
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	ctx, cancelPoll := context.WithCancelCause(ctx)
 	defer cancelPoll(nil)
+	ctx, _ = ensureRunSecrets(ctx)
+	ctx = withTaskCredentialSecretsFor(ctx)
 	pollDet := newPollLoopDetector()
 	// The failure-loop guard is worker-only (WithFailLoopGuard): the engine
 	// settles a worker's ErrFailLoopDetected into an operator handoff and
@@ -78,8 +118,18 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	hookRefusals := newHookRefusalTracker()
 	ctx = withHookRefusalTracker(ctx, hookRefusals)
 	ctx = intercept.WithCoordinationErrorMarks(ctx)
+	secrets := runSecretsFrom(ctx)
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
+		effectiveTool := redact.ActivityToolName(r.Tool, r.Metadata)
+		if (r.Kind == "tool_use" || r.Kind == "tool_result") && redact.NeedsToolRedaction(effectiveTool) {
+			r.Detail = redact.ToolOutput(effectiveTool, r.Detail)
+			r.Summary = redact.ToolOutput(effectiveTool, r.Summary)
+		}
+		if secrets != nil {
+			r.Detail = secrets.scrub(r.Detail)
+			r.Summary = secrets.scrub(r.Summary)
+		}
 		if r.Kind == "text" || r.Kind == "tool_result" {
 			auditTrace.Append(db.InterceptContextEntry{Kind: r.Kind, Tool: r.Tool, ToolUseID: r.ToolUseID, Text: r.Detail, IsError: r.IsError})
 		}
@@ -142,11 +192,22 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				call.inner = inner
 			}
 			calls[ev.ToolUse.ID] = call
-			in := string(ev.ToolUse.Input)
+			rawIn := ev.ToolUse.Input
+			in := string(redact.ToolInput(ev.ToolUse.Name, rawIn))
+			if secrets != nil {
+				secrets.addFromJSON(rawIn)
+				in = secrets.scrub(in)
+			}
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
+			// Correlation and digests use the raw hook input so the audit still
+			// binds to the guard's WithCall event; only the persisted context
+			// text uses the redacted representation.
+			auditTrace.StartWithDisplay(ev.ToolUse.ID, ev.ToolUse.Name, rawIn, []byte(in))
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
+			// Feed the failure-loop detector the original input so distinct
+			// commands that differ only by a known password do not collapse
+			// into one identical signature after literal scrubbing.
+			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, string(rawIn))
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
 				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in, Metadata: toolActivityMeta{InnerTool: call.inner}.raw()})
@@ -157,10 +218,17 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			intercept.TouchStatefulHeartbeat(ctx)
 			flush()
 			out := blocksText(ev.ToolResult.Content)
-			lastTool.done(ev.ToolResult.ToolUseID)
-			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			call := calls[ev.ToolResult.ToolUseID]
 			delete(calls, ev.ToolResult.ToolUseID)
+			if secrets != nil {
+				secrets.addFromJSON([]byte(out))
+			}
+			out = redact.ToolOutput(call.name, out)
+			if secrets != nil {
+				out = secrets.scrub(out)
+			}
+			lastTool.done(ev.ToolResult.ToolUseID)
+			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			meta := toolActivityMeta{InnerTool: call.inner}
 			var fallbackTool string
 			if ev.ToolResult.IsError {
@@ -306,9 +374,9 @@ func approvalHistory(messages []llm.Message) []db.InterceptContextEntry {
 			case llm.BlockText:
 				entry.Text = block.Text
 			case llm.BlockToolUse:
-				entry.Kind, entry.Tool, entry.ToolUseID, entry.Text = "tool_use", block.Name, block.ID, string(block.Input)
+				entry.Kind, entry.Tool, entry.ToolUseID, entry.Text = "tool_use", block.Name, block.ID, string(redact.ToolInput(block.Name, block.Input))
 			case llm.BlockToolResult:
-				entry.Kind, entry.ToolUseID, entry.Text, entry.IsError = "tool_result", block.ToolUseID, blocksText(block.Content), block.IsError
+				entry.Kind, entry.ToolUseID, entry.Text, entry.IsError = "tool_result", block.ToolUseID, redact.JSONSecretFields(blocksText(block.Content)), block.IsError
 			default:
 				continue
 			}

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/redact"
 )
 
 // ConvTokenSummary is one conversation's token total (sum of its kind='result'
@@ -415,6 +417,10 @@ func (d *DB) AppendConvActivity(convID int64, a Activity) (int64, error) {
 func (d *DB) AppendConvActivityContext(ctx context.Context, convID int64, a Activity) (int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if a.Kind == "tool_use" || a.Kind == "tool_result" {
+		a.Detail = redact.ToolOutput(a.Tool, a.Detail)
+		a.Summary = redact.ToolOutput(a.Tool, a.Summary)
 	}
 	var id int64
 	err := d.QueryRowContext(ctx, `

@@ -40,6 +40,7 @@ func (s *ExplorationStore) EnqueueActivity(a Activity, cause string) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("activity outbox: no store")
 	}
+	a = redactActivity(a)
 	raw, err := marshalActivity(a)
 	if err != nil {
 		return err

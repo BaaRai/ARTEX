@@ -41,10 +41,18 @@ type ChatAgent struct {
 	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn   func() bool  // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn    func() int   // resolver: per-reply output cap (nil/0 = send no cap)
+	ts             *db.ExplorationStore
+	taskID         int64
 }
 
 func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
 	return &ChatAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window}
+}
+
+// SetTaskContext wires the task store/ID so a chat turn can preload stored
+// passwords into the run's redaction scrubber.
+func (c *ChatAgent) SetTaskContext(ts *db.ExplorationStore, taskID int64) {
+	c.ts, c.taskID = ts, taskID
 }
 
 // SetNonStreaming wires a resolver deciding whether chat runs use the
@@ -325,7 +333,23 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	text, _, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+	ctx = withTaskCredentialSecretsLoader(ctx, func(ctx context.Context) []string {
+		if c.ts == nil || c.taskID <= 0 {
+			return nil
+		}
+		list, err := c.ts.TaskCredentialsContext(ctx, c.taskID)
+		if err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(list))
+		for _, c := range list {
+			if c.Password != "" {
+				out = append(out, c.Password)
+			}
+		}
+		return out
+	})
+	text, _, err := captureRunSessionScoped(ctx, s, c.tx, opts.SessionID, message, func(r db.Activity) {
 		if emit != nil {
 			r.Worker = agentKey
 			emit(r)

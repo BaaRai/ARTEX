@@ -43,6 +43,11 @@ type TaskCredentialInput struct {
 	SecretKind string // one of TaskSecretKinds; empty means a password
 	SPN        string
 	ExpiresAt  *time.Time
+	// PreserveSource lets the main agent update an operator-provided account on
+	// the operator's behalf, keeping the row and secret source operator-owned.
+	// Worker writes leave it false so a guessed secret can never promote or
+	// overwrite an operator credential.
+	PreserveSource bool
 }
 
 var (
@@ -97,7 +102,9 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	if in.Source == "user" {
+	// A write that leaves the row operator-owned resets persisted coverage epochs,
+	// including a source-preserving main-agent update whose incoming Source is agent.
+	if c.Source == "user" {
 		if err := deleteCoverageEpochs(tx, taskID); err != nil {
 			return TaskCredential{}, err
 		}
@@ -133,7 +140,7 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 	// An agent may fill an empty-password operator placeholder or update an
 	// agent-recorded secret, but must never overwrite a populated
 	// operator-provided one.
-	secrets, err := withSecret(unpackTaskSecrets(stored, c.Source), in)
+	secrets, err := withSecret(unpackTaskSecrets(stored, c.Source), in, c.Source)
 	if err != nil {
 		return TaskCredential{}, err
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/redact"
 )
 
 // Block codes a target request can end with. They are carried in the
@@ -392,9 +393,10 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	audit.Targets = []db.InterceptTarget{target}
 
 	_, agentName := taskInfoFromCtx(ctx)
+	redacted := redact.ToolInput(toolName, input)
 	id, created, err := i.db.FindOrCreateTargetRequestContext(ctx, db.TargetRequest{
 		Scope: ref, Host: t.Host, Port: t.Port, RuleID: dec.RuleID,
-		AgentName: agentName, ToolName: toolName, ToolInput: input, Reason: dec.Message, Audit: audit,
+		AgentName: agentName, ToolName: toolName, ToolInput: redacted, Reason: dec.Message, Audit: audit,
 	})
 	if err != nil {
 		return nil, err
@@ -410,7 +412,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	detail, _ := json.Marshal(map[string]any{
 		"pending_id": id,
 		"tool":       toolName,
-		"input":      json.RawMessage(input),
+		"input":      json.RawMessage(redacted),
 	})
 	activity := db.Activity{
 		Kind:    "intercept_request",
