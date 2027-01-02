@@ -259,7 +259,12 @@ var (
 	conditionalRe = regexp.MustCompile(`(?i)\b(?:unless|until|except|before|when|if|without|only|yet|once|twice|more than|other than|besides|apart from|with|as|using|via)\b`)
 	// A preceding, parenthesized, or newline-separated clause starting with a
 	// conditional conjunction still attaches a condition to the prohibition.
-	attachedConditionalRe = regexp.MustCompile(`(?i)^\s*(?:unless|until|except|before|when|if)\b`)
+	attachedConditionalRe = regexp.MustCompile(`(?i)^\s*(?:unless|until|except|before|when|if|only\s+(?:if|when|after)|provided(?:\s+that)?|as\s+long\s+as|once|after)\b`)
+	afterExplanatoryRe    = regexp.MustCompile(`(?i)^\s*after\s+all\s*$`)
+	onceExplanatoryRe     = regexp.MustCompile(`(?i)^\s*once\s+(?:was|is|were|has|had)\b`)
+	providedByRe          = regexp.MustCompile(`(?i)^\s*provided\s+by\b`)
+	sentenceBoundaryRe    = regexp.MustCompile(`[.!?]`)
+	abbrevEndRe           = regexp.MustCompile(`(?i)(?:^|[\s\p{Z}])(?:[a-z]\.[a-z]|etc|vs|dr|mr|ms)$`)
 	// An order to change something in words that mutatingVerb leaves out. It counts
 	// next to a prohibition ("do not modify users, add one").
 	changeOrderRe = regexp.MustCompile(`(?i)^\s*(?:(?:then|first|instead|just|only)\s+)?(?:add|insert|remove|edit|change|set|reset|replace|send|enable|disable|drop)\b`)
@@ -267,31 +272,70 @@ var (
 	prohibitedRestRe = regexp.MustCompile(`(?i)(?:^|\s)/\S*|\S+://\S+|\b(?:or|nor)\s+(?:\w+\s+)?` + mutatingVerb)
 )
 
+func isAttachedConditional(clause string) bool {
+	return attachedConditionalRe.MatchString(clause) &&
+		!afterExplanatoryRe.MatchString(clause) &&
+		!onceExplanatoryRe.MatchString(clause) &&
+		!providedByRe.MatchString(clause)
+}
+
+func isSentenceBoundary(before, sep string) bool {
+	trimmedSep := strings.TrimSpace(sep)
+	if trimmedSep == ")" {
+		trimmedBefore := strings.TrimSpace(before)
+		if base, ok := strings.CutSuffix(trimmedBefore, "."); ok {
+			return !abbrevEndRe.MatchString(base)
+		}
+		return false
+	}
+	return sentenceBoundaryRe.MatchString(sep) && (trimmedSep != "." || !abbrevEndRe.MatchString(before))
+}
+
+func splitClausesWithSeps(s string, re *regexp.Regexp) (clauses, seps []string) {
+	idx := re.FindAllStringIndex(s, -1)
+	clauses = make([]string, 0, len(idx)+1)
+	seps = make([]string, 0, len(idx))
+	pos := 0
+	for _, span := range idx {
+		clauses = append(clauses, s[pos:span[0]])
+		seps = append(seps, s[span[0]:span[1]])
+		pos = span[1]
+	}
+	clauses = append(clauses, s[pos:])
+	return clauses, seps
+}
+
 // intentLooksMutating reports whether a clause of the summary asks for a
 // mutation. A clause that only forbids one does not.
 func intentLooksMutating(summary string) bool {
 	summary = soFarPhraseRe.ReplaceAllString(summary, "so_far")
 	summary = mutatingMethodSlashListRe.ReplaceAllString(summary, "POST")
 	summary = mutatingVerbListRe.ReplaceAllString(summary, "POST")
-	clauses := intentClauseEndRe.Split(summary, -1)
+	clauses, seps := splitClausesWithSeps(summary, intentClauseEndRe)
 	for i, clause := range clauses {
 		if m := prohibitionRe.FindStringSubmatch(clause); m != nil {
 			rest := m[1] + m[2] + m[3]
 			if !conditionalRe.MatchString(rest) {
 				attachedCond := false
 				for j := i - 1; j >= 0; j-- {
+					if isSentenceBoundary(clauses[j], seps[j]) {
+						break
+					}
 					if strings.TrimSpace(clauses[j]) == "" {
 						continue
 					}
-					attachedCond = attachedConditionalRe.MatchString(clauses[j])
+					attachedCond = isAttachedConditional(clauses[j])
 					break
 				}
 				if !attachedCond {
 					for j := i + 1; j < len(clauses); j++ {
+						if isSentenceBoundary(clauses[j-1], seps[j-1]) {
+							break
+						}
 						if strings.TrimSpace(clauses[j]) == "" {
 							continue
 						}
-						attachedCond = attachedConditionalRe.MatchString(clauses[j])
+						attachedCond = isAttachedConditional(clauses[j])
 						break
 					}
 				}
