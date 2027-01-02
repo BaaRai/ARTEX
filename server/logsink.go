@@ -19,10 +19,12 @@ import (
 type LogLine struct {
 	Seq   int64  `json:"seq"`
 	DBID  int64  `json:"db_id,omitempty"` // server_logs.id; 0 for pre-persistence entries
-	TS    string `json:"ts"`
-	Level string `json:"level"` // info | warn | error
-	Tag   string `json:"tag"`   // the leading [tag] (pg / planner / activity / …), if any
+	TS    string `json:"ts"`              // when it was printed; the same value live and restored, so it identifies the line
+	Level string `json:"level"`           // info | warn | error
+	Tag   string `json:"tag"`             // the leading [tag] (pg / planner / activity / …), if any
 	Text  string `json:"text"`
+
+	at time.Time // TS, as stored in server_logs.created_at
 }
 
 // Keep the first sequence numbers available for history, even when startup
@@ -32,10 +34,14 @@ const logRestoreLimit = 100
 // Bound each log query independently, including time waiting for a connection.
 const logDatabaseTimeout = 5 * time.Second
 
+// logTime formats the time of a line. It is always UTC, so a line reads the same
+// before and after a restart.
+func logTime(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
+
 func logLineFromDB(row *db.DBLog) LogLine {
 	return LogLine{
 		DBID:  row.ID,
-		TS:    row.CreatedAt.Format(time.RFC3339),
+		TS:    logTime(row.CreatedAt),
 		Level: row.Level,
 		Tag:   row.Tag,
 		Text:  maskURLCredentials(row.Text), // Older rows may predate masking.
@@ -53,6 +59,7 @@ type logSinkT struct {
 	seq   int64
 	subs  map[chan struct{}]struct{}
 	out   io.Writer // passthrough (stderr)
+	last  time.Time // time of the newest line; no two lines share one
 
 	dbOnce sync.Once
 	dbCh   chan LogLine // buffered async channel; nil until SetDB is called
@@ -128,7 +135,7 @@ func (s *logSinkT) persistLogs(ctx context.Context, pg *db.DB, ch <-chan LogLine
 				return
 			}
 			writeCtx, cancel := context.WithTimeout(ctx, logDatabaseTimeout)
-			id, err := pg.InsertLogContext(writeCtx, line.Level, line.Tag, line.Text)
+			id, err := pg.InsertLogContext(writeCtx, line.at, line.Level, line.Tag, line.Text)
 			cancel()
 			if err != nil {
 				if ctx.Err() != nil {
@@ -195,6 +202,13 @@ func (s *logSinkT) add(l LogLine) {
 	defer s.mu.Unlock()
 	s.seq = max(s.seq, logRestoreLimit) + 1
 	l.Seq = s.seq
+	// PostgreSQL keeps microseconds: store and send exactly the same time.
+	l.at = time.Now().Truncate(time.Microsecond)
+	if !l.at.After(s.last) {
+		l.at = s.last.Add(time.Microsecond)
+	}
+	s.last = l.at
+	l.TS = logTime(l.at)
 	if len(s.ring) < s.cap {
 		if s.ring == nil {
 			s.ring = make([]LogLine, 0, s.cap)
@@ -274,8 +288,8 @@ func (s *logSinkT) subscribe() (<-chan struct{}, func()) {
 	}
 }
 
-// parseLog pulls a level + [tag] out of a standard-logger line; the timestamp is
-// the capture time (RFC3339). Lines written by the slog text handler carry the level
+// parseLog pulls a level + [tag] out of a standard-logger line; add sets the
+// timestamp. Lines written by the slog text handler carry the level
 // word right after the LstdFlags timestamp ("WARN [traffic] ..."): that word is the
 // level, and the tag after it is the tag. Lines without a level word keep the
 // keyword guess and the leading-tag rule.
@@ -288,11 +302,11 @@ func parseLog(line string) LogLine {
 	if word, rest, ok := strings.Cut(msg, " "); ok {
 		if level := slogLevel(word); level != "" {
 			tag, text := splitTag(rest)
-			return LogLine{TS: time.Now().Format(time.RFC3339), Level: level, Tag: tag, Text: text}
+			return LogLine{Level: level, Tag: tag, Text: text}
 		}
 	}
 	tag, _ := splitTag(msg)
-	return LogLine{TS: time.Now().Format(time.RFC3339), Level: levelOf(msg), Tag: tag, Text: msg}
+	return LogLine{Level: levelOf(msg), Tag: tag, Text: msg}
 }
 
 // slogLevel maps the slog level word to the sink's level, "" when word is not one.
