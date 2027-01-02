@@ -584,8 +584,20 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
+	wrapProvider := func(p llm.Provider) llm.Provider {
+		if c.Format == FormatChatGPT {
+			// The SIWC Responses route requires stream:true. Norma's Complete
+			// sends stream:false, so adapt it by draining the streaming API.
+			return &streamOnlyProvider{inner: p}
+		}
+		return p
+	}
 	if c.Options == (llmpolicy.Options{}) {
-		return llm.NewProvider(lc)
+		inner, err := llm.NewProvider(lc)
+		if err != nil {
+			return nil, err
+		}
+		return wrapProvider(inner), nil
 	}
 	_, err = attachAffinity(client, &lc, c)
 	if err != nil {
@@ -595,7 +607,29 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &affinityProvider{inner: inner}, nil
+	return wrapProvider(&affinityProvider{inner: inner}), nil
+}
+
+// streamOnlyProvider exposes Norma's Provider.Complete over a provider whose
+// wire API only supports streaming (Sign in with ChatGPT rejects stream:false).
+// Compaction, the dreamer, and other one-shot callers use Complete directly.
+type streamOnlyProvider struct {
+	inner llm.Provider
+}
+
+func (p *streamOnlyProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return p.inner.Stream(ctx, req)
+}
+
+func (p *streamOnlyProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	acc := llm.NewAccumulator()
+	for ev, err := range p.inner.Stream(ctx, req) {
+		if err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
+		acc.Add(ev)
+	}
+	return acc.Message(), acc.StopReason, acc.Usage, nil
 }
 
 // IsQuotaExhaustedMessage reports explicit balance, billing, credit, or

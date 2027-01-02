@@ -99,6 +99,12 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 		if name == "" {
 			name = "global configuration"
 		}
+		if cfg.Format == agent.FormatChatGPT && !agent.ChatGPTAuthAvailable() {
+			return taskLLMResolution{
+				Name: name, Format: cfg.Provider(), Model: cfg.Model,
+				Source: "environment", Reason: "ChatGPT is not signed in with ChatGPT plan usage",
+			}, nil
+		}
 		return taskLLMResolution{
 			Name: name, Format: cfg.Provider(), Model: cfg.Model,
 			Source: "environment", Available: true,

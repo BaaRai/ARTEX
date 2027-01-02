@@ -518,9 +518,9 @@ func (s *chatGPTAuthStore) writeActiveLocked(clientID string) error {
 	return writeAtomicFile(activePath(s.dir), append(data, '\n'), 0o600)
 }
 
-// writeAtomicFile replaces path atomically with owner-only permissions. If the
-// rename is refused (for example on an unusual bind mount), it falls back to an
-// in-place write of the same data.
+// writeAtomicFile replaces path atomically with owner-only permissions. The
+// credential directory is a normal directory inside the protected key dir, so
+// a failed rename is surfaced instead of falling back to a truncating write.
 func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -547,14 +547,7 @@ func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
-		if werr := os.WriteFile(path, data, perm); werr == nil {
-			_ = os.Chmod(path, perm)
-			return nil
-		}
-		return err
-	}
-	return nil
+	return os.Rename(tmpName, path)
 }
 
 func (s *chatGPTAuthStore) issuerFor(a *siwcAccount) string {

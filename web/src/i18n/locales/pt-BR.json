@@ -3210,5 +3210,8 @@
   "Signed out of ChatGPT": "Signed out of ChatGPT",
   "Use": "Use",
   "Using ChatGPT plan": "Using ChatGPT plan",
-  "Waiting for ChatGPT sign-in…": "Waiting for ChatGPT sign-in…"
+  "Waiting for ChatGPT sign-in…": "Waiting for ChatGPT sign-in…",
+  "ChatGPT sign-in status check failed: {error}": "ChatGPT sign-in status check failed: {error}",
+  "ChatGPT status unavailable": "ChatGPT status unavailable",
+  "Retry the ChatGPT status check": "Retry the ChatGPT status check"
 }

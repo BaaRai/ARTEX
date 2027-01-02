@@ -1016,6 +1016,51 @@ func TestSIWCInvalidGrantRetainsIssuedClient(t *testing.T) {
 	}
 }
 
+func TestSIWCProviderCompleteUsesStreaming(t *testing.T) {
+	f := newFakeSIWC(t)
+	setupSIWCTestDir(t)
+	f.mu.Lock()
+	access, refresh := f.accessToken, f.refreshToken
+	f.mu.Unlock()
+	seedSIWCAccount(t, f, "oaiapp_complete", "user@example.test", "auth0|complete", access, refresh, time.Now().UTC(), 3600, []string{siwcPlanScope, "offline_access"})
+
+	cfg := Config{
+		Format:              FormatChatGPT,
+		Model:               "gpt-6.3-astra",
+		BaseURL:             f.srv.URL + "/v1",
+		Stream:              true,
+		chatGPTAllowAnyBase: true,
+		chatGPTIssuer:       f.srv.URL,
+	}
+	prov, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	msg, stopReason, _, err := prov.Complete(context.Background(), llm.CompletionRequest{
+		System:   []string{"complete test"},
+		Messages: []llm.Message{llm.UserText("ping")},
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	var text strings.Builder
+	for _, block := range msg.Content {
+		if block.Type == llm.BlockText {
+			text.WriteString(block.Text)
+		}
+	}
+	if text.String() != "OK" {
+		t.Fatalf("Complete reply = %q, want OK", text.String())
+	}
+	if stopReason != "end_turn" {
+		t.Fatalf("Complete stop reason = %q, want end_turn", stopReason)
+	}
+	body := f.lastBody()
+	if body["stream"] != true || body["store"] != false {
+		t.Fatalf("Complete wire body stream/store = %v/%v", body["stream"], body["store"])
+	}
+}
+
 func TestRewriteSIWCResponsesBodyEdgeCases(t *testing.T) {
 	raw := []byte(`{
 		"model":"gpt-6.3-astra",

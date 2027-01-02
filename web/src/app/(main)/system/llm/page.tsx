@@ -127,11 +127,18 @@ function cooldownText(secs: number) {
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember, chatgpt?: ChatGPTAuthStatus | null): Health {
   if (p.format === "chatgpt") {
-    if (!chatgpt || !chatgpt.logged_in) {
+    if (!chatgpt) {
+      return {
+        label: t("ChatGPT status unavailable"),
+        cls: "border-muted-foreground/40 text-muted-foreground",
+        hint: t("Retry the ChatGPT status check"),
+      };
+    }
+    if (!chatgpt.logged_in) {
       return {
         label: t("Not signed in"),
         cls: "border-muted-foreground/40 text-muted-foreground",
-        hint: chatgpt?.error || t("Continue with ChatGPT to enable this profile"),
+        hint: chatgpt.error || t("Continue with ChatGPT to enable this profile"),
       };
     }
     if (!chatgpt.plan_enabled) {
@@ -533,10 +540,6 @@ function ProfileSheet({
     });
   }, [open, profile]);
 
-  React.useEffect(() => {
-    if (!open) setChatGPTLogin(null);
-  }, [open]);
-
   const chatGPTLoginStart = useMutation({
     mutationFn: (clientId?: string) => api.startChatGPTLogin(clientId),
     onSuccess: (r) => {
@@ -564,9 +567,10 @@ function ProfileSheet({
   });
 
   React.useEffect(() => {
-    if (!open || !chatGPTLogin) return;
+    if (!chatGPTLogin) return;
     let cancelled = false;
     let inFlight = false;
+    let reportedPollError = false;
     async function poll() {
       if (cancelled || inFlight) return;
       inFlight = true;
@@ -583,9 +587,9 @@ function ProfileSheet({
           onAuthChangedRef.current();
         }
       } catch (e) {
-        if (!cancelled) {
-          setChatGPTLogin(null);
-          toast.error(t("ChatGPT sign-in failed: {error}", { error: (e as Error).message }));
+        if (!cancelled && !reportedPollError) {
+          reportedPollError = true;
+          toast.error(t("ChatGPT sign-in status check failed: {error}", { error: (e as Error).message }));
         }
       } finally {
         inFlight = false;
@@ -598,7 +602,7 @@ function ProfileSheet({
       window.clearTimeout(first);
       window.clearInterval(timer);
     };
-  }, [open, chatGPTLogin]);
+  }, [chatGPTLogin]);
 
   const profileId = profile ? Number(profile.id) : undefined;
   // An old endpoint's model list must never supply limits to a new route or a reopened sheet.
@@ -1355,6 +1359,9 @@ function ProfileSheet({
                     patch.apiKey = "";
                     patch.streaming = true;
                     if (!model.trim()) patch.model = CHATGPT_DEFAULT_MODEL;
+                  } else if (format === "chatgpt") {
+                    patch.baseUrl = "";
+                    patch.apiKey = "";
                   }
                   dispatch({ type: "formFieldChanged", patch });
                 }}
