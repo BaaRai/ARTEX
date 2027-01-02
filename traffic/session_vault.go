@@ -1582,7 +1582,20 @@ func redactURLWithRedactors(rawURL string, r vaultRedactors) string {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return redactPlainTextWith(redactURLUserinfo(trimmed), r.repl)
+		wholeRepl := redactPlainTextWith(trimmed, r.repl)
+		start, end, ambiguous := urlUserinfoSpan(trimmed)
+		if start < 0 {
+			return wholeRepl
+		}
+		if ambiguous {
+			return redactPlainTextWith(trimmed[:start], r.repl) + vaultRedactedPlaceholder
+		}
+		// If a registered secret spans the userinfo delimiter boundary, keep the
+		// whole-secret replacement so split secrets such as "abc123@def456" stay hidden.
+		if wholeRepl != redactPlainTextWith(trimmed[:end], r.repl)+redactPlainTextWith(trimmed[end:], r.repl) {
+			return wholeRepl
+		}
+		return redactPlainTextWith(trimmed[:start], r.repl) + vaultRedactedPlaceholder + "@" + redactPlainTextWith(trimmed[end:], r.repl)
 	}
 	// Non-hierarchical opaque URIs (e.g. "secret:tok" or "mailto:a@b") carry no
 	// host to preserve; redact the whole value so secrets spanning ':' are caught.
