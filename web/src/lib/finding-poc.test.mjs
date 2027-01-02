@@ -251,3 +251,35 @@ test("mock handler serves poc-bundle formats and validates verify-replay", async
   );
   assert.equal(mutatingOk.verdict, "inconclusive");
 });
+
+test("summarizePoCBundle mirrors backend preflightVerifyReplayBundle refusals", () => {
+  const mixed = summarizePoCBundle({
+    completeness: "executable",
+    parameters: [],
+    steps: [step({ index: 0 }), step({ index: 1, non_replayable: true })],
+  });
+  assert.equal(mixed.canVerifyReplay, false);
+  assert.equal(mixed.nonReplayableStepCount, 1);
+
+  const truncated = summarizePoCBundle({
+    completeness: "executable",
+    parameters: [],
+    steps: [step({ index: 0, body_truncated: true })],
+  });
+  assert.equal(truncated.canVerifyReplay, false);
+  assert.equal(truncated.nonReplayableStepCount, 1);
+
+  const baselineOnly = summarizePoCBundle({
+    completeness: "executable",
+    parameters: [],
+    steps: [step({ index: 0, role: "baseline" })],
+  });
+  assert.equal(baselineOnly.canVerifyReplay, false);
+
+  const valid = summarizePoCBundle({
+    completeness: "executable",
+    parameters: [],
+    steps: [step({ index: 0, role: "baseline" }), step({ index: 1, role: "proof" })],
+  });
+  assert.equal(valid.canVerifyReplay, true);
+});
