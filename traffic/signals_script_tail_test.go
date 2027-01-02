@@ -155,7 +155,7 @@ func TestScriptTailIsReadForLongScriptsOnly(t *testing.T) {
 		{"no text", "application/javascript", "/app.js", "", 200},
 	} {
 		budget := signalJSBudget{compressed: size, plain: size}
-		if got, text := (&Traffic{}).signalJSTail(t.Context(), "id", tc.mime, tc.path, tc.status, tc.prefix, "", "", []byte(full), &budget); got != "" || text != "" || budget != (signalJSBudget{compressed: size, plain: size}) {
+		if got, text := (&Traffic{}).signalJSTail(t.Context(), "id", tc.mime, tc.path, tc.status, tc.prefix, "", "", nil, []byte(full), &budget); got != "" || text != "" || budget != (signalJSBudget{compressed: size, plain: size}) {
 			t.Errorf("%s: tail of %d bytes, budget %v", tc.name, len(got), budget)
 		}
 	}
@@ -199,7 +199,7 @@ func TestScriptTailDecodesWithinItsBudget(t *testing.T) {
 	raw := []byte(gzipBytes(t, body))
 	tail := func(raw []byte, budget *int) string {
 		left := signalJSBudget{compressed: *budget, plain: size}
-		got, _ := (&Traffic{}).signalJSTail(t.Context(), "id", "application/javascript", "/app.js", 200, body[:signalMaxBodyParse], "", "gzip", raw, &left)
+		got, _ := (&Traffic{}).signalJSTail(t.Context(), "id", "application/javascript", "/app.js", 200, body[:signalMaxBodyParse], "", "gzip", nil, raw, &left)
 		if *budget = left.compressed; left.plain != size {
 			t.Errorf("a compressed script took %d bytes from the plain ones", size-left.plain)
 		}
@@ -220,7 +220,7 @@ func TestScriptTailDecodesWithinItsBudget(t *testing.T) {
 	}
 	// The end of a plain script can be had without the budget, the rest cannot.
 	left := signalJSBudget{compressed: size, plain: 1000}
-	if got, text := (&Traffic{}).signalJSTail(t.Context(), "id", "application/javascript", "/app.js", 200, body[:signalMaxBodyParse], "", "", []byte(body), &left); got != body[size-signalJSTailBytes:] || text != body[:1001] || left != (signalJSBudget{compressed: size, plain: -1}) {
+	if got, text := (&Traffic{}).signalJSTail(t.Context(), "id", "application/javascript", "/app.js", 200, body[:signalMaxBodyParse], "", "", nil, []byte(body), &left); got != body[size-signalJSTailBytes:] || text != body[:1001] || left != (signalJSBudget{compressed: size, plain: -1}) {
 		t.Fatalf("a plain script: tail of %d bytes, %d bytes of text, budget left %v", len(got), len(text), left)
 	}
 	// What is there of a cut body does not end where the script ends.

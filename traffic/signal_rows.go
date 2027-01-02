@@ -153,11 +153,11 @@ func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host str
 	if !isBinarySignalMIME(mime) {
 		blobRead := false
 		if x.respBlob != "" {
-			decodedResp, blobRead = t.signalBlobPrefix(x.respBlob, respEncoding, signalMaxBodyParse)
+			decodedResp, blobRead = t.signalResponseBlobPrefix(respHeaders, x.respBlob, respEncoding, signalMaxBodyParse)
 			row.blobMissing = !blobRead
 		}
 		if (!blobRead || len(decodedResp) == 0) && len(x.respBody) > 0 {
-			decodedResp = decodeSignalBodyPrefix(x.respBody, respEncoding, signalMaxBodyParse)
+			decodedResp = decodeSignalBodyPrefix(accessDechunk(respHeaders, x.respBody), respEncoding, signalMaxBodyParse)
 		}
 	}
 
@@ -179,7 +179,7 @@ func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host str
 	jsTail, jsText := "", respText
 	if jsBudget != nil {
 		var decoded string
-		jsTail, decoded = t.signalJSTail(ctx, id, mime, tmpl, status, respText, x.respBlob, respEncoding, x.respBody, jsBudget)
+		jsTail, decoded = t.signalJSTail(ctx, id, mime, tmpl, status, respText, x.respBlob, respEncoding, respHeaders, x.respBody, jsBudget)
 		if len(decoded) > len(jsText) {
 			jsText = decoded
 		}
