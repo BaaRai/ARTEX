@@ -1,4 +1,7 @@
 {
+  "Exhausted": "Agotado",
+  "Filter by status": "Filtrar por estado",
+  "No workers with this status.": "No hay workers con este estado.",
   "- removed": "- eliminado",
   "-1 = a broken stream goes straight to the outer intent rerun": "-1 = un stream roto pasa directamente a la nueva ejecución externa de la intención",
   "-1 = hand the empty response through as-is": "-1 = se reenvía la respuesta vacía tal cual",

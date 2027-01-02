@@ -321,3 +321,96 @@ test("unchanged chat-running and SSE flags return the same state", () => {
     false,
   );
 });
+
+const row = (id, state = "done") => ({ id: String(id), state });
+
+test("leaving a filter keeps the selected worker it loaded", () => {
+  const s = reduce([
+    { type: "intentFilterChanged", state: "done" },
+    { type: "filteredIntentsLoaded", state: "done", pages: 1, items: [row(3)], hasMore: false },
+    { type: "sessionSelected", id: "3" },
+    { type: "intentFilterChanged", state: null },
+  ]);
+  assert.equal(s.workers.filter, null);
+  assert.equal(s.workers.pinnedIntent.id, "3");
+  assert.equal(sessionsTabReducer(s, { type: "intentsReset" }).workers.pinnedIntent, null);
+});
+
+test("a filter refresh replaces the list and extends one page at a time", () => {
+  const load = (pages, ids, hasMore) => ({
+    type: "filteredIntentsLoaded",
+    state: "done",
+    pages,
+    items: ids.map((id) => row(id)),
+    hasMore,
+  });
+  const extend = { type: "intentFilterExtended" };
+  const ids = (s) => s.workers.filter.items.map((n) => n.id);
+  const first = reduce([{ type: "intentFilterChanged", state: "done" }, load(1, [9, 8], true)]);
+  const extending = reduce([extend, extend], first);
+  assert.equal(extending.workers.filter.pages, 2); // the second click waits for the first
+  const loaded = sessionsTabReducer(extending, load(2, [9, 8, 5], false));
+  assert.deepEqual(ids(loaded), ["9", "8", "5"]);
+  assert.equal(sessionsTabReducer(loaded, extend).workers.filter.pages, 2); // nothing earlier
+  // Rows that left the state go, older rows that entered it appear, and more can be loaded again.
+  const refreshed = sessionsTabReducer(loaded, load(2, [10, 8, 7], true));
+  assert.deepEqual(ids(refreshed), ["10", "8", "7"]);
+  assert.equal(refreshed.workers.filter.hasMore, true);
+  // A late response for another filter is dropped.
+  const other = sessionsTabReducer(refreshed, { type: "intentFilterChanged", state: "open" });
+  assert.equal(sessionsTabReducer(other, load(1, [1], false)).workers.filter.items, null);
+});
+
+test("a filter refresh that drops the selected worker keeps its row", () => {
+  const load = (ids) => ({
+    type: "filteredIntentsLoaded",
+    state: "paused",
+    pages: 1,
+    items: ids.map((id) => row(id, "paused")),
+    hasMore: true,
+  });
+  const s = reduce([
+    { type: "intentFilterChanged", state: "paused" },
+    load([3, 2]),
+    { type: "sessionSelected", id: "2" },
+    load([4, 3]),
+  ]);
+  assert.deepEqual(
+    s.workers.filter.items.map((n) => n.id),
+    ["4", "3"],
+  );
+  assert.equal(s.workers.pinnedIntent.id, "2");
+  assert.equal(s.workers.filter.keptId, "2");
+  // Later refreshes do not lose it again.
+  const later = sessionsTabReducer(s, load([5, 4]));
+  assert.equal(later.workers.pinnedIntent.id, "2");
+  assert.equal(later.workers.filter.keptId, "2");
+  // Back in the list it is an ordinary row, and another filter does not list it.
+  assert.equal(sessionsTabReducer(later, load([5, 2])).workers.filter.keptId, null);
+  const other = sessionsTabReducer(later, { type: "intentFilterChanged", state: "open" });
+  assert.equal(other.workers.filter.keptId, null);
+  // Opening another worker lets go of the kept one.
+  assert.equal(sessionsTabReducer(later, { type: "sessionSelected", id: "5" }).workers.pinnedIntent, null);
+});
+
+test("pausing the open worker keeps it listed under the status it left", () => {
+  const open = reduce([
+    { type: "intentFilterChanged", state: "running" },
+    {
+      type: "filteredIntentsLoaded",
+      state: "running",
+      pages: 1,
+      items: [row(2, "running"), row(1, "running")],
+      hasMore: false,
+    },
+    { type: "sessionSelected", id: "2" },
+  ]);
+  const patch = (intentId, state) => sessionsTabReducer(open, { type: "intentStatePatched", intentId, state });
+  const paused = patch("2", "paused");
+  assert.equal(paused.workers.filter.keptId, "2");
+  assert.equal(paused.workers.filter.items[0].state, "paused");
+  // Not for another worker, an unchanged status or a removed row.
+  assert.equal(patch("1", "paused").workers.filter.keptId, null);
+  assert.equal(patch("2", "running").workers.filter.keptId, null);
+  assert.equal(patch("2").workers.filter.keptId, null);
+});

@@ -297,6 +297,45 @@ function intentStatus(state: string): SessionStatus {
   }
 }
 
+// Order the worker-status filter chips by the queue's natural lifecycle: active
+// first (running, then queued to claim, then paused), then the terminal states.
+// "deleted" is intentionally absent — soft-deleted intents are not surfaced as chips.
+const WORKER_STATUS_ORDER: SessionStatus[] = [
+  "running",
+  "pending",
+  "paused",
+  "done",
+  "exhausted",
+  "blocked",
+  "stopped",
+];
+
+// The intent state behind a worker status (the inverse of intentStatus).
+function intentStateFor(status: SessionStatus): string {
+  return status === "pending" ? "open" : status;
+}
+
+function workerStatusLabel(status: SessionStatus): string {
+  switch (status) {
+    case "running":
+      return t("Running");
+    case "pending":
+      return t("Queued");
+    case "paused":
+      return t("Paused");
+    case "done":
+      return t("Done");
+    case "exhausted":
+      return t("Exhausted");
+    case "blocked":
+      return t("Blocked");
+    case "stopped":
+      return t("Stopped");
+    default:
+      return status;
+  }
+}
+
 // Derive worker sessions from running/open intents — there is no backend
 // sessions endpoint, so intents (≈ worker units) are the closest real source.
 function intentToSession(n: TaskNode): Session {
@@ -498,6 +537,9 @@ export function SessionsTab({
     olderHasMore: olderIntentsHasMore,
     hasLoadedOlderPage: hasLoadedOlderIntentsPage,
     loadingOlder: loadingOlderIntents,
+    stateCounts: intentStateCounts,
+    filter: intentFilter,
+    pinnedIntent,
     assets: intentAssets,
     dirs: taskDirs,
   } = state.workers;
@@ -1021,7 +1063,7 @@ export function SessionsTab({
     dispatch({ type: "intentsReset" });
     const load = () =>
       api
-        .intentsPage(taskId, 0, 300)
+        .intentsPage(taskId, 0, 300, { counts: true })
         .then((r) => {
           if (!active) return;
           const freshIds = new Set(r.items.map((item) => item.id));
@@ -1031,7 +1073,13 @@ export function SessionsTab({
             : [];
           // Displaced items are merged into the older list by the reducer.
           firstIntentsRef.current = r.items;
-          dispatch({ type: "firstIntentsLoaded", items: r.items, hasMore: r.hasMore, displaced });
+          dispatch({
+            type: "firstIntentsLoaded",
+            items: r.items,
+            hasMore: r.hasMore,
+            displaced,
+            stateCounts: r.stateCounts,
+          });
         })
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
@@ -1043,6 +1091,43 @@ export function SessionsTab({
       stopPolling();
     };
   }, [taskId]);
+
+  // With a status chip selected, the server filters, so matches on unloaded pages show too.
+  // Workers move in and out of a status at any age, so each refresh walks every shown page
+  // from the newest match instead of patching pages together.
+  const filterState = intentFilter?.state;
+  const filterPages = intentFilter?.pages ?? 0;
+  React.useEffect(() => {
+    if (!filterState) return;
+    let active = true;
+    let loading = false;
+    const load = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const items: TaskNode[] = [];
+        let hasMore = true;
+        for (let page = 0; page < filterPages && hasMore; page++) {
+          const before = items.length > 0 ? Number(items[items.length - 1].id) : 0;
+          const r = await api.intentsPage(taskId, before, 300, { states: [filterState] });
+          if (!active) return;
+          items.push(...r.items);
+          hasMore = r.hasMore && r.items.length > 0;
+        }
+        dispatch({ type: "filteredIntentsLoaded", state: filterState, pages: filterPages, items, hasMore });
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      } finally {
+        loading = false;
+      }
+    };
+    void load();
+    const stopPolling = setVisibleInterval(load, 5000);
+    return () => {
+      active = false;
+      stopPolling();
+    };
+  }, [taskId, filterState, filterPages]);
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;
@@ -1061,13 +1146,48 @@ export function SessionsTab({
       .finally(() => dispatch({ type: "workersChanged", patch: { loadingOlder: false } }));
   }, [taskId, intents, olderIntents, loadingOlderIntents]);
 
-  // Combined, de-duplicated worker list (newest first page + older loaded pages).
+  // Combined, de-duplicated worker list (newest first page + older loaded pages + the
+  // rows of the selected status filter).
   const allIntents = React.useMemo(() => {
     const byId = new Map<string, TaskNode>();
     for (const n of olderIntents) byId.set(n.id, n);
+    if (pinnedIntent) byId.set(pinnedIntent.id, pinnedIntent); // polled, unlike the older pages
+    for (const n of intentFilter?.items ?? []) byId.set(n.id, n);
     for (const n of intents) byId.set(n.id, n); // fresh poll wins over older snapshot
     return [...byId.values()].sort((a, b) => Number(b.id) - Number(a.id));
-  }, [intents, olderIntents]);
+  }, [intents, olderIntents, intentFilter?.items, pinnedIntent]);
+
+  // The selected worker may be in neither polled list once its filter moved on (older
+  // pages are snapshots). Refresh its row alone, so its status and controls stay current.
+  const pinnedId =
+    pinnedIntent?.id === selectedSessionId &&
+    ![intents, intentFilter?.items ?? []].some((rows) => rows.some((n) => n.id === selectedSessionId))
+      ? selectedSessionId
+      : null;
+  React.useEffect(() => {
+    if (!pinnedId) return;
+    let active = true;
+    let loading = false;
+    const load = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        // The newest row below id + 1 is the row itself.
+        const [row] = (await api.intentsPage(taskId, Number(pinnedId) + 1, 1)).items;
+        if (active && row?.id === pinnedId) dispatch({ type: "workersChanged", patch: { pinnedIntent: row } });
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      } finally {
+        loading = false;
+      }
+    };
+    void load();
+    const stopPolling = setVisibleInterval(load, 5000);
+    return () => {
+      active = false;
+      stopPolling();
+    };
+  }, [taskId, pinnedId]);
   const intentAssetsByID = React.useMemo(() => {
     const grouped = new Map<string, IntentAsset[]>();
     for (const asset of intentAssets) {
@@ -1111,7 +1231,11 @@ export function SessionsTab({
     s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)
       ? `/function/workspace?path=${encodeURIComponent(`tasks/${taskId}/i${s.intent_id}`)}`
       : undefined;
-  const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
+  const intentsHasMore = intentFilter
+    ? intentFilter.hasMore
+    : hasLoadedOlderIntentsPage
+      ? olderIntentsHasMore
+      : firstIntentsHasMore;
 
   // For each worker session (intent), derive the display title from the intent
   // payload summary. Also store the full TaskNode for the hover-JSON tooltip.
@@ -1221,6 +1345,27 @@ export function SessionsTab({
     worker: sessions.filter((s) => s.role === "worker"),
     system: sessions.filter((s) => s.role === "system"),
   };
+
+  // Worker-queue status filter for the session list. null = show every worker.
+  // The counts double as an at-a-glance queue breakdown (how many running vs.
+  // queued vs. done), which is the main reason to surface the chips at all.
+  const workerStatusFilter = intentFilter ? intentStatus(intentFilter.state) : null;
+  const setWorkerStatusFilter = (status: SessionStatus | null) =>
+    dispatch({ type: "intentFilterChanged", state: status && intentStateFor(status) });
+  // The totals come from the server and cover the whole task, not just the loaded pages.
+  // The selected chip stays while its count is zero, so it can be cleared where it was set.
+  const workerStatusCounts = WORKER_STATUS_ORDER.map(
+    (st) => [st, intentStateCounts?.[intentStateFor(st)] ?? 0] as const,
+  ).filter(([st, n]) => n > 0 || st === workerStatusFilter);
+  const workerTotal = Object.values(intentStateCounts ?? {}).reduce((sum, n) => sum + n, 0);
+  // Until the filtered list arrives, narrow what is already loaded. Only real rows can
+  // match: the status of a deep-linked or approval-located placeholder is not known.
+  const filterLoaded = !!intentFilter?.items;
+  const filterRowIds = new Set((intentFilter?.items ?? allIntents).map((n) => n.id));
+  // A worker that leaves the status while it is open stays listed, so its row actions remain.
+  const matchesWorkerFilter = (s: Session) =>
+    (s.status === workerStatusFilter && filterRowIds.has(s.id)) || (s.id === activeId && s.id === intentFilter?.keptId);
+  const loadingEarlier = intentFilter ? filterLoaded && intentFilter.loadedPages < filterPages : loadingOlderIntents;
 
   const resolvedActive = sessions.find((s) => s.id === activeId);
   // An explicitly selected main segment the boot has not resolved (a deep link to a
@@ -1624,6 +1769,10 @@ export function SessionsTab({
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta[role];
+                // Only the worker queue is filterable; fixed main/planner/system
+                // sessions always stay visible so the task's controls never hide.
+                const visibleItems =
+                  role === "worker" && workerStatusFilter ? items.filter(matchesWorkerFilter) : items;
                 return (
                   <div key={role} className="flex flex-col gap-0.5">
                     <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
@@ -1647,7 +1796,40 @@ export function SessionsTab({
                         </button>
                       )}
                     </div>
-                    {items.map((s) => {
+                    {role === "worker" && workerTotal > 0 && (
+                      <div role="toolbar" aria-label={t("Filter by status")} className="flex flex-wrap gap-1 px-2 pb-1">
+                        <button
+                          type="button"
+                          onClick={() => setWorkerStatusFilter(null)}
+                          aria-pressed={workerStatusFilter === null}
+                          className={cn(
+                            "rounded px-1.5 py-0.5 text-[11px] tabular-nums transition-colors",
+                            workerStatusFilter === null
+                              ? "bg-accent text-foreground"
+                              : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                          )}
+                        >
+                          {t("All")} {workerTotal}
+                        </button>
+                        {workerStatusCounts.map(([st, n]) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setWorkerStatusFilter(workerStatusFilter === st ? null : st)}
+                            aria-pressed={workerStatusFilter === st}
+                            className={cn(
+                              "rounded px-1.5 py-0.5 text-[11px] tabular-nums transition-colors",
+                              workerStatusFilter === st
+                                ? "bg-accent text-foreground"
+                                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                            )}
+                          >
+                            {workerStatusLabel(st)} {n}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {visibleItems.map((s) => {
                       const meta = s.role === "worker" ? sessionMeta.get(s.id) : undefined;
                       return (
                         <SessionItem
@@ -1675,14 +1857,17 @@ export function SessionsTab({
                         />
                       );
                     })}
+                    {role === "worker" && intentFilter?.items?.length === 0 && (
+                      <div className="px-2 py-1 text-xs text-muted-foreground">{t("No workers with this status.")}</div>
+                    )}
                     {role === "worker" && intentsHasMore && (
                       <button
                         type="button"
-                        onClick={loadOlderIntents}
-                        disabled={loadingOlderIntents}
+                        onClick={intentFilter ? () => dispatch({ type: "intentFilterExtended" }) : loadOlderIntents}
+                        disabled={loadingEarlier}
                         className="mt-0.5 flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent/50"
                       >
-                        {loadingOlderIntents ? (
+                        {loadingEarlier ? (
                           <Loader2Icon className="size-3.5 animate-spin" />
                         ) : (
                           <RotateCwIcon className="size-3.5" />

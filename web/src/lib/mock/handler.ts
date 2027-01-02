@@ -2809,9 +2809,16 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (q.has("page")) {
       const before = Number(q.get("before") ?? 0);
       const limit = Math.max(1, Number(q.get("limit") ?? 300));
-      let list = mockIntents;
+      const states = (q.get("state") ?? "").split(",").filter(Boolean);
+      const counts: Record<string, number> = {};
+      for (const intent of mockIntents) counts[intent.state] = (counts[intent.state] ?? 0) + 1;
+      let list = states.length ? mockIntents.filter((intent) => states.includes(intent.state)) : mockIntents;
       if (before > 0) list = list.filter((intent) => Number(intent.id.replace(/\D/g, "") || intent.id) < before);
-      return { items: list.slice(0, limit), has_more: list.length > limit };
+      return {
+        items: list.slice(0, limit),
+        has_more: list.length > limit,
+        ...(q.get("counts") === "1" ? { state_counts: counts } : {}),
+      };
     }
     return mockIntents;
   }
