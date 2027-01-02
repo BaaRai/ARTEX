@@ -159,6 +159,9 @@ type taskLLMSelection struct {
 	sourceID int64
 	// escalation is set when the selection comes from the run's stall escalation.
 	escalation *stallEscalation
+	// onlyReady is set when profileID is the task's last usable chain profile, so
+	// exhausting it would stop the task.
+	onlyReady bool
 }
 
 // llmProfilePin carries a per-run chain-head override through the call stack
@@ -257,6 +260,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		}
 		sel.provider, sel.retry, sel.sourceID = prov, cfg.Retry, sel.profileID
 		sel.healthProfileID = sel.profileID // chain selections never go through the Pool
+		sel.onlyReady = len(pt.ReadyLLMProfileIDs) == 1 && pt.ReadyLLMProfileIDs[0] == sel.profileID
 		return sel, nil
 	}
 	prov, cfg, id, ok := r.s.globalProviderWithProfile()
@@ -370,6 +374,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 	// (same-provider retries and profile failover). Each attempt is already billed
 	// once by the recorder below; this sum only feeds the caller's accounting.
 	var total llm.Usage
+	budgetWaits := 0
 	for {
 		selection, err := hooks.current(ctx)
 		if err != nil {
@@ -410,6 +415,16 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			if callErr != nil && !isQuotaExhaustedError(callErr) && selReq.Thinking == "between_tools" &&
 				llmpolicy.IsThinkingBetweenToolsError(callErr) {
 				callErr = llmpolicy.MarkThinkingCompatibilityRetried(callErr)
+			}
+			if wait, ok := inFlightBudgetWait(ctx, selection, callErr, budgetWaits); ok {
+				budgetWaits++
+				attempt-- // not one of the same-provider retries
+				log.Printf("[task-llm] task %s: requests in flight use up the credit of profile #%d, retrying after %v (%d/%d)",
+					taskID, selection.profileID, wait, budgetWaits, maxInFlightBudgetWaits)
+				if sleepCtx(ctx, wait) {
+					return llm.Message{}, "", total, ctx.Err()
+				}
+				continue
 			}
 			if hooks.recordHealth != nil {
 				hooks.recordHealth(ctx, selection.healthProfileID, false, false, callErr)
@@ -479,6 +494,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 
 func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
+		budgetWaits := 0
 		for {
 			selection, err := hooks.current(ctx)
 			if err != nil {
@@ -548,7 +564,9 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
-				if hooks.recordHealth != nil {
+				budgetWait, waitForBudget := inFlightBudgetWait(ctx, selection, streamErr, budgetWaits)
+				waitForBudget = waitForBudget && !committed
+				if hooks.recordHealth != nil && !waitForBudget {
 					hooks.recordHealth(ctx, selection.healthProfileID, true, committed, streamErr)
 				}
 				if streamErr != nil && !committed {
@@ -559,6 +577,17 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 					pending = nil
+				}
+				if waitForBudget {
+					budgetWaits++
+					attempt-- // not one of the same-provider retries
+					log.Printf("[task-llm] task %s: requests in flight use up the credit of profile #%d, retrying after %v (%d/%d)",
+						taskID, selection.profileID, budgetWait, budgetWaits, maxInFlightBudgetWaits)
+					if sleepCtx(ctx, budgetWait) {
+						yield(llm.StreamEvent{}, ctx.Err())
+						return
+					}
+					continue
 				}
 				if streamErr != nil && !committed && ctx.Err() == nil &&
 					attempt < retries && isRetryableStreamError(streamErr) {
@@ -720,6 +749,22 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 		backoff = func(int) time.Duration { return d }
 	}
 	return retries, backoff
+}
+
+// maxInFlightBudgetWaits bounds the waits of one logical call. A balance that stays
+// too low after them exhausts the profile like any other quota error.
+const maxInFlightBudgetWaits = 3
+
+// inFlightBudgetWait reports whether to wait and replay a call refused only because
+// the requests in flight use up the credit (see llmpolicy.InFlightBudgetWait), and
+// for how long. Only the task's last usable profile waits: exhausting it stops the
+// task for good over a refusal that clears by itself, while a chain with another
+// profile fails over at once. A waited refusal is not reported to the breaker.
+func inFlightBudgetWait(ctx context.Context, sel taskLLMSelection, err error, waited int) (time.Duration, bool) {
+	if err == nil || ctx.Err() != nil || !sel.onlyReady || waited >= maxInFlightBudgetWaits {
+		return 0, false
+	}
+	return llmpolicy.InFlightBudgetWait(err.Error())
 }
 
 // isRetryableStreamError decides whether a "pre-commit stream failure" is worth replaying on the same provider.

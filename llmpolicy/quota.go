@@ -2,7 +2,9 @@ package llmpolicy
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -88,3 +90,32 @@ func IsQuotaExhaustedResponse(statusCode int, message string) bool {
 }
 
 var transientQuotaLimit = regexp.MustCompile(`(?i)(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|(?:requests?|tokens?)(?:\s+per\s+|\s*/\s*)(?:second|minute)|(?:per|/)\s*(?:second|minute)\s+(?:requests?|tokens?)|generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second)|tokens?[_\s-]*per[_\s-]*(?:minute|second))`)
+
+const (
+	defaultInFlightBudgetWait = 30 * time.Second
+	maxInFlightBudgetWait     = 2 * time.Minute
+)
+
+// The quotes are part of both patterns: a request echoed inside a JSON string has
+// them escaped and does not match.
+var (
+	inFlightBudgetReason = regexp.MustCompile(`"reason"\s*:\s*"in_flight_budget_exhausted"`)
+	inFlightBudgetRetry  = regexp.MustCompile(`(?i)"retry-after"\s*:\s*"?(\d{1,9})\b`)
+)
+
+// InFlightBudgetWait reports a 402 that time resolves, and how long to wait. The
+// account still has credit, but not enough to reserve for this request on top of
+// the ones in flight. It is still a quota error (IsQuotaExhaustedMessage), so a
+// caller with another profile to use can fail over at once. The wait is the
+// provider's own, at most two minutes.
+func InFlightBudgetWait(message string) (time.Duration, bool) {
+	if HTTPStatus(message) != 402 || !inFlightBudgetReason.MatchString(message) {
+		return 0, false
+	}
+	if m := inFlightBudgetRetry.FindStringSubmatch(message); m != nil {
+		if secs, err := strconv.Atoi(m[1]); err == nil && secs > 0 {
+			return min(time.Duration(secs)*time.Second, maxInFlightBudgetWait), true
+		}
+	}
+	return defaultInFlightBudgetWait, true
+}

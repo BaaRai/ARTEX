@@ -126,11 +126,14 @@ func TestRotationConcurrentProvidersAndPrecedence(t *testing.T) {
 	}
 	// An exhausted pin must fall back rather than retry the failed provider forever.
 	n, _ := parseTaskID(task.ID)
+	if sel, err := runtime.currentFor(ctx); err != nil || sel.onlyReady {
+		t.Fatalf("a chain with two ready profiles has a last one: %+v, %v", sel, err)
+	}
 	if _, err := m.pg.MarkTaskLLMProfileQuotaExhausted(n, ids[1], "insufficient_quota"); err != nil {
 		t.Fatal(err)
 	}
 	sel, err := runtime.currentFor(withLLMProfilePin(ctx, ids[1]))
-	if err != nil || sel.profileID != ids[0] {
+	if err != nil || sel.profileID != ids[0] || !sel.onlyReady {
 		t.Fatalf("exhausted pin selected: %+v, %v", sel, err)
 	}
 	if err := m.pg.SetAgentLLMProfile("worker", &ids[1]); err != nil {
