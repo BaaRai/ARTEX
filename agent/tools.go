@@ -3689,7 +3689,7 @@ func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status 
 			return factProvenanceUnverified, 0, "a line of the evidence is not in the recorded tool_result that holds the rest: every evidence line must quote that one tool output verbatim (a line under 12 characters must be a whole output line); put the command and any commentary in detail, not in evidence"
 		}
 		if !ok {
-			return factProvenanceUnverified, 0, "evidence does not quote any line of this intent's recorded tool_result activity; quote the tool output verbatim instead of paraphrasing it"
+			return factProvenanceUnverified, 0, "evidence does not quote any line of this intent's recorded tool_result activity; quote the tool output verbatim instead of paraphrasing it, and quote the tool that observed it: text read back from worker traces or graph records is not an observation"
 		}
 		return factProvenanceRecorded, id, ""
 	}
