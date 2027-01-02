@@ -226,7 +226,8 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 		if len(auditInput) == 0 {
 			auditInput = matchInput
 		}
-		if msg, blocked := s.gateTestTool(ctx, req.Kind, req.Key, matchInput, auditInput); blocked {
+		secrets := testToolSecrets(req.Kind, req.Exec, auditExec, params)
+		if msg, blocked := s.gateTestTool(ctx, req.Kind, req.Key, matchInput, auditInput, secrets); blocked {
 			writeJSON(w, 200, map[string]any{"output": msg, "is_error": true})
 			return
 		}
@@ -364,13 +365,135 @@ func builtinToolForCustomKind(kind string) string {
 	}
 }
 
+// testToolSecrets lists the values the audit copy of an HTTP test call masks
+// out of the rendered input: kept stored header, body and proxy values, proxy
+// and URL userinfo credentials, and secret-looking URL query values. Matching
+// runs on the unmasked input, so a deny rule can match one of these values;
+// the list lets the gate mask it back out of the refusal, which is recorded as
+// the audit reason and returned as the block output. Each value is listed as
+// rendered and in its JSON-escaped form, the form it takes inside the rendered
+// input a rule matches against.
+func testToolSecrets(kind string, unmaskedExec, auditExec json.RawMessage, params map[string]any) []string {
+	if kind != "http" {
+		return nil
+	}
+	var spec, audit httpExec
+	if json.Unmarshal(unmaskedExec, &spec) != nil || json.Unmarshal(auditExec, &audit) != nil {
+		return nil
+	}
+	var secrets []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		if v == "" || v == notify.MaskedPrefix || seen[v] {
+			return
+		}
+		seen[v] = true
+		secrets = append(secrets, v)
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if enc.Encode(v) == nil {
+			if esc := strings.TrimSuffix(strings.TrimSpace(buf.String()), `"`); len(esc) > 1 {
+				if esc = esc[1:]; esc != v && !seen[esc] {
+					seen[esc] = true
+					secrets = append(secrets, esc)
+				}
+			}
+		}
+	}
+	for k, v := range spec.Headers {
+		if audit.Headers[k] == notify.MaskedPrefix {
+			add(renderTemplate(v, params, identity))
+		}
+	}
+	if audit.Body == notify.MaskedPrefix {
+		add(renderTemplate(spec.Body, params, identity))
+	}
+	if proxy := strings.TrimSpace(spec.Proxy); proxy != "" && audit.Proxy != spec.Proxy {
+		if audit.Proxy == notify.MaskedPrefix {
+			add(proxy)
+		}
+		if u, err := url.Parse(proxyURLString(proxy)); err == nil && u.User != nil {
+			if pw, ok := u.User.Password(); ok {
+				add(pw)
+			} else {
+				add(u.User.Username())
+			}
+		} else if audit.Proxy != notify.MaskedPrefix {
+			add(proxy)
+		}
+	}
+	renderedURL := renderTemplate(spec.URL, params, identity)
+	auditURL := renderTemplate(audit.URL, params, identity)
+	if auditURL != renderedURL {
+		if userinfo := urlUserinfo(renderedURL); userinfo != "" {
+			if _, pw, ok := strings.Cut(userinfo, ":"); ok {
+				add(pw)
+			} else {
+				add(userinfo)
+			}
+		}
+		unmaskedQuery := urlQueryParts(renderedURL)
+		auditQuery := urlQueryParts(auditURL)
+		for i, part := range unmaskedQuery {
+			if i >= len(auditQuery) {
+				break
+			}
+			_, value, ok := strings.Cut(part, "=")
+			_, auditValue, auditOK := strings.Cut(auditQuery[i], "=")
+			if ok && auditOK && auditValue == notify.MaskedPrefix {
+				add(value)
+				if decoded, err := url.QueryUnescape(value); err == nil {
+					add(decoded)
+				}
+			}
+		}
+	}
+	return secrets
+}
+
+// urlUserinfo returns the userinfo of a URL read as text, as
+// maskURLUserinfoPassword reads it, or "" when there is none.
+func urlUserinfo(raw string) string {
+	_, rest, ok := urlAuthoritySplit(strings.TrimSpace(raw))
+	if !ok {
+		return ""
+	}
+	authority := rest
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority = rest[:end]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return ""
+	}
+	return authority[:at]
+}
+
+// urlQueryParts returns the &-separated parts of a URL's query, in order.
+func urlQueryParts(raw string) []string {
+	qIdx := strings.IndexByte(raw, '?')
+	if qIdx < 0 {
+		return nil
+	}
+	query := raw[qIdx+1:]
+	if fIdx := strings.IndexByte(query, '#'); fIdx >= 0 {
+		query = query[:fIdx]
+	}
+	if query == "" {
+		return nil
+	}
+	return strings.Split(query, "&")
+}
+
 // gateTestTool evaluates the intercept rules on what the test endpoint is about
 // to run, before it dispatches. matchInput holds the full rendered payload for
 // rule evaluation, while auditInput masks stored secrets before writing to the
-// intercept audit log. The test has no conversation or task, so an ask opens a
-// background pending row (conv id 0), as a worker call does; without an
+// intercept audit log, and secrets lists those masked values so a deny refusal
+// does not quote one back. The test has no conversation or task, so an ask
+// opens a background pending row (conv id 0), as a worker call does; without an
 // approval the call is refused.
-func (s *Server) gateTestTool(ctx context.Context, kind, toolName string, matchInput, auditInput json.RawMessage) (string, bool) {
+func (s *Server) gateTestTool(ctx context.Context, kind, toolName string, matchInput, auditInput json.RawMessage, secrets []string) (string, bool) {
 	if s.m == nil || s.m.interceptor == nil {
 		return "", false
 	}
@@ -385,13 +508,13 @@ func (s *Server) gateTestTool(ctx context.Context, kind, toolName string, matchI
 	var dec intercept.Decision
 	var matched bool
 	if builtinTool := builtinToolForCustomKind(kind); builtinTool != "" {
-		dec, matched = ic.MatchBuiltin(builtinTool, matchInput)
+		dec, matched = ic.MatchBuiltinRedacting(builtinTool, matchInput, secrets)
 	}
 	if !matched {
-		dec, matched = ic.MatchBuiltin(toolName, matchInput)
+		dec, matched = ic.MatchBuiltinRedacting(toolName, matchInput, secrets)
 	}
 	if !matched {
-		dec, matched = ic.Match(toolName, matchInput)
+		dec, matched = ic.MatchRedacting(toolName, matchInput, secrets)
 	}
 	if !matched {
 		return "", false

@@ -1561,6 +1561,19 @@ func (m *matchState) argvAllowPrefix() ([]string, bool) {
 // possibleArgvDecision; a later rule that matches still decides when it
 // denies, since a deny is stricter than that ask.
 func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
+	return i.match(toolName, input, nil)
+}
+
+// MatchRedacting is Match for a call whose input carries values that must not
+// be quoted back, such as a stored secret restored before matching: rule
+// matching still runs on the full input, but a deny refusal masks redact
+// values (and any substantial fragment of one) in the matched text it names,
+// so the refusal can be recorded and shown without the secret.
+func (i *Interceptor) MatchRedacting(toolName string, input []byte, redact []string) (Decision, bool) {
+	return i.match(toolName, input, redact)
+}
+
+func (i *Interceptor) match(toolName string, input []byte, redact []string) (Decision, bool) {
 	rules, err := i.rules()
 	if err != nil {
 		return storeUnreadableDecision(), true
@@ -1581,6 +1594,14 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		}
 		if m == argvMatched && (possible == nil || r.Action == "deny") {
 			d := persistenceDecision(r)
+			// Only a deny refusal names the matched text: ask messages
+			// persist in approval records and allow messages in audit
+			// records, and both stay exactly as configured.
+			if r.Action == "deny" {
+				if matched, _ := ruleMatchText(r, &ms); matched != "" {
+					d.Message = appendMatchedText(d.Message, matched, redact)
+				}
+			}
 			if r.Action == "ask" {
 				// Turbo never answers for a deny rule: an ask that outranks a
 				// deny rule which matches, or may match, stays with an operator.
@@ -1634,6 +1655,10 @@ func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
 	if r.bad {
 		return argvMatched
 	}
+	if r.Action == "deny" && r.MatchTarget == "tool_input" && isFileContentTool(ms.toolName) &&
+		db.BuiltinDestructiveCommandRule(r.Name, r.Pattern) {
+		return argvNoMatch
+	}
 	if r.MatchType == "argv" {
 		if r.Action == "allow" {
 			if !r.allowOK || r.MatchTarget != "tool_input" {
@@ -1663,7 +1688,7 @@ func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
 	default:
 		return argvNoMatch
 	}
-	if textRuleMatchesFast(r, subject, lower, lowerOK) {
+	if _, ok := textRuleMatch(r, subject, lower, lowerOK); ok {
 		return argvMatched
 	}
 	// Bash runs a command only after it removes quotes and backslashes and
@@ -1676,7 +1701,7 @@ func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
 	}
 	decs, truncated := ms.decodedInputs()
 	for _, dec := range decs {
-		if textRuleMatchesFast(r, dec.raw, dec.lower, dec.lowerOK) {
+		if _, ok := textRuleMatch(r, dec.raw, dec.lower, dec.lowerOK); ok {
 			return argvMatched
 		}
 	}
@@ -1699,10 +1724,21 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	return dec, ok
 }
 
+// MatchBuiltinRedacting is MatchBuiltin with the matched-text redaction of
+// MatchRedacting.
+func (i *Interceptor) MatchBuiltinRedacting(toolName string, input []byte, redact []string) (Decision, bool) {
+	dec, _, _, ok := i.matchBuiltinCall(toolName, input, redact)
+	return dec, ok
+}
+
 // MatchBuiltinCall is MatchBuiltin returning the matched tool name and input
 // (the inner tool when an ExecuteExtraTool call matched on its unwrapped call)
 // so callers can log the concrete denied call.
 func (i *Interceptor) MatchBuiltinCall(toolName string, input []byte) (Decision, string, []byte, bool) {
+	return i.matchBuiltinCall(toolName, input, nil)
+}
+
+func (i *Interceptor) matchBuiltinCall(toolName string, input []byte, redact []string) (Decision, string, []byte, bool) {
 	i.mu.RLock()
 	loaded := i.cached != nil
 	i.mu.RUnlock()
@@ -1720,26 +1756,31 @@ func (i *Interceptor) MatchBuiltinCall(toolName string, input []byte) (Decision,
 		return storeUnreadableDecision(), toolName, input, true
 	}
 	if innerEnabled {
-		if dec, ok := matchBuiltinRules(rules, innerTool, innerInput); ok {
+		if dec, ok := matchBuiltinRules(rules, innerTool, innerInput, redact); ok {
 			return dec, innerTool, innerInput, true
 		}
 	}
 	if outerEnabled {
-		if dec, ok := matchBuiltinRules(rules, toolName, input); ok {
+		if dec, ok := matchBuiltinRules(rules, toolName, input, redact); ok {
 			return dec, toolName, input, true
 		}
 	}
 	return Decision{}, "", nil, false
 }
 
-func matchBuiltinRules(rules []compiledRule, toolName string, input []byte) (Decision, bool) {
+func matchBuiltinRules(rules []compiledRule, toolName string, input []byte, redact []string) (Decision, bool) {
 	ms := matchState{toolName: toolName, input: input}
 	for idx := range rules {
 		r := rules[idx]
-		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatchesState(r, &ms) {
+		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) {
+			continue
+		}
+		matched, ok := ruleMatchText(r, &ms)
+		if !ok {
 			continue
 		}
 		d := persistenceDecision(r)
+		d.Message = appendMatchedText(d.Message, matched, redact)
 		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
 		return d, true
 	}
@@ -1780,18 +1821,185 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	return ruleMatchState(r, ms) != argvNoMatch
 }
 
-// textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.
-func textRuleMatchesFast(r compiledRule, subject, lower string, lowerOK bool) bool {
+// isFileContentTool reports the tools that write file data. They run
+// nothing, so a seeded destructive-command deny rule (rm -rf, mkfs,
+// shutdown, ...) does not judge their content: a report or helper script
+// that mentions the command is data (#2588). A later call that runs the
+// command in its own command text is still refused; a later call that
+// invokes a written script by name (sh cleanup.sh) is judged on that
+// command text only, not on the script body, which this matcher cannot
+// read. That trade is deliberate: the rules are a tripwire on command
+// text, and the boundary that keeps a script from deleting outside the
+// workspace is the Landlock worker policy (landlock.WorkerPolicy), not a
+// content scan that downloaded or generated scripts would bypass anyway.
+// Custom rules and operator-edited rows keep matching the raw input.
+func isFileContentTool(toolName string) bool {
+	switch toolName {
+	case "Write", "Edit", "MultiEdit":
+		return true
+	}
+	return false
+}
+
+// ruleMatchText is ruleMatchesState, also returning the text that matched
+// (empty for argv rules, tool_name rules and a rule that cannot compile) so
+// a refusal can name what triggered it.
+func ruleMatchText(r compiledRule, ms *matchState) (string, bool) {
+	if r.bad {
+		return "", true
+	}
+	if r.Action == "deny" && r.MatchTarget == "tool_input" && isFileContentTool(ms.toolName) &&
+		db.BuiltinDestructiveCommandRule(r.Name, r.Pattern) {
+		return "", false
+	}
+	if r.MatchType == "argv" {
+		// Bash only, on the parsed command; match_target is always tool_input.
+		// Allow rules stay strictly limited to a single simple command with
+		// exact derived prefix and denylist enforcement. Deny and ask rules
+		// walk every call in a compound Bash command, stripping known wrappers
+		// and recursing into eval / shell -c payloads. One that may match
+		// counts as a match here; Match asks for it instead (ruleMatchState).
+		if r.Action == "allow" {
+			if !r.allowOK || r.MatchTarget != "tool_input" {
+				return "", false
+			}
+			prefix, ok := ms.argvAllowPrefix()
+			return "", ok && slices.Equal(prefix, r.argv)
+		}
+		if r.Action == "deny" || r.Action == "ask" {
+			if r.MatchTarget != "tool_input" {
+				return "", false
+			}
+			return "", ms.matchShellArgv(r.argv) != argvNoMatch
+		}
+		return "", false
+	}
+	var subject, lower string
+	var lowerOK bool
+	switch r.MatchTarget {
+	case "tool_name":
+		subject, lower, lowerOK = ms.toolSubject()
+	case "tool_input":
+		subject, lower, lowerOK = ms.rawSubject()
+	default:
+		return "", false
+	}
+	if matched, ok := textRuleMatch(r, subject, lower, lowerOK); ok {
+		if r.MatchTarget != "tool_input" {
+			matched = ""
+		}
+		return matched, true
+	}
+	// Bash runs a command only after it removes quotes and backslashes and
+	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
+	// the command decoded that way, and the code of py_exec as a command; an
+	// allow rule meets the text as written only, so decoding never widens what
+	// it allows.
+	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
+		return "", false
+	}
+	decs, truncated := ms.decodedInputs()
+	for _, dec := range decs {
+		if matched, ok := textRuleMatch(r, dec.raw, dec.lower, dec.lowerOK); ok {
+			return matched, true
+		}
+	}
+	if truncated {
+		// Nested shell decoding was cut short, so the rule may match text
+		// that was never decoded: ruleMatchState reports argvPossible for
+		// this, and it counts as a match here with no matched text to name.
+		return "", true
+	}
+	return "", false
+}
+
+// textRuleMatch checks the sound ASCII needle prefilter before running RE2,
+// returning the matched text.
+func textRuleMatch(r compiledRule, subject, lower string, lowerOK bool) (string, bool) {
 	if r.MatchType == "regex" {
 		if r.re == nil {
-			return false
+			return "", false
 		}
 		if lowerOK && len(r.reNeedles) > 0 && !needlesMayMatch(lower, r.reNeedles) {
-			return false
+			return "", false
 		}
-		return r.re.MatchString(subject)
+		loc := r.re.FindStringIndex(subject)
+		if loc == nil {
+			return "", false
+		}
+		return subject[loc[0]:loc[1]], true
 	}
-	return strings.Contains(subject, r.Pattern)
+	if strings.Contains(subject, r.Pattern) {
+		return r.Pattern, true
+	}
+	return "", false
+}
+
+// appendMatchedText names the matched text in a refusal, bounded so a long
+// match cannot flood the message. The text is the worker's own submitted
+// input, quoted so control characters cannot forge extra lines. Values in
+// redact are masked first (see maskMatchedText): they were restored into the
+// input for matching and must not ride back out in the refusal, which is
+// recorded as the audit reason and shown as the block output.
+func appendMatchedText(message, matched string, redact []string) string {
+	if matched == "" {
+		return message
+	}
+	const maxMatched = 80
+	if runes := []rune(matched); len(runes) > maxMatched {
+		matched = string(runes[:maxMatched]) + "..."
+	}
+	matched = maskMatchedText(matched, redact)
+	return message + " (matched " + strconv.Quote(matched) + ")"
+}
+
+// maskedMatchedText is the placeholder a redacted value becomes in a refusal,
+// the same marker the audit copy of the input carries.
+const maskedMatchedText = "__masked__"
+
+// maskMatchedText replaces every redact value in matched with the placeholder.
+// A match that is only a fragment of a redact value (a rule matching part of a
+// stored secret, or a match crossing its boundary) has no whole value to
+// replace, so when matched still shares a substantial fragment with a redact
+// value the whole matched text is masked instead of quoting the fragment.
+func maskMatchedText(matched string, redact []string) string {
+	for _, secret := range redact {
+		if secret != "" {
+			matched = strings.ReplaceAll(matched, secret, maskedMatchedText)
+		}
+	}
+	for _, secret := range redact {
+		if sharesSecretFragment(matched, secret) {
+			return maskedMatchedText
+		}
+	}
+	return matched
+}
+
+// sharesSecretFragment reports whether matched and secret share a fragment long
+// enough to be worth hiding: 8 runes, or half the secret for a shorter one,
+// down to 4. A shorter secret is already replaced whole above, and a fragment
+// under 4 runes of it says nothing.
+func sharesSecretFragment(matched, secret string) bool {
+	secretRunes := []rune(secret)
+	if len(secretRunes) < 4 {
+		return false
+	}
+	gram := min(8, max(4, len(secretRunes)/2))
+	matchedRunes := []rune(matched)
+	if len(matchedRunes) < gram {
+		return len(matchedRunes) >= 4 && strings.Contains(secret, matched)
+	}
+	grams := make(map[string]bool, len(secretRunes))
+	for i := 0; i+gram <= len(secretRunes); i++ {
+		grams[string(secretRunes[i:i+gram])] = true
+	}
+	for i := 0; i+gram <= len(matchedRunes); i++ {
+		if grams[string(matchedRunes[i:i+gram])] {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultMessage(action, name string) string {

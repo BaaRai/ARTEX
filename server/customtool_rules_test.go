@@ -47,8 +47,8 @@ WHERE tool_name='test' AND tool_input->>'command' = $1`, "echo "+marker).Scan(&s
 	if err != nil {
 		t.Fatalf("the denied test call left no audit row: %v", err)
 	}
-	if status != "denied" || source != "rule" || reason != "the test endpoint is forbidden" {
-		t.Errorf("audit row = %q/%q/%q, want denied/rule/the rule message", status, source, reason)
+	if status != "denied" || source != "rule" || reason != "the test endpoint is forbidden (matched \""+marker+"\")" {
+		t.Errorf("audit row = %q/%q/%q, want denied/rule/the rule message naming the matched marker", status, source, reason)
 	}
 
 	// A call no rule matches still runs: the endpoint is not blocked wholesale.
@@ -118,7 +118,7 @@ func TestTestToolRenderedHTTPInspectsMethodHeadersBodyAndMasksAudit(t *testing.T
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			matchIn := testToolRendered("http", json.RawMessage(tc.exec), tc.params)
-			msg, blocked := s.gateTestTool(context.Background(), "http", "", matchIn, matchIn)
+			msg, blocked := s.gateTestTool(context.Background(), "http", "", matchIn, matchIn, nil)
 			if !blocked || !strings.Contains(msg, tc.wantErr) {
 				t.Fatalf("%s: blocked=%v msg=%q (matchIn=%s)", tc.name, blocked, msg, matchIn)
 			}
@@ -127,7 +127,7 @@ func TestTestToolRenderedHTTPInspectsMethodHeadersBodyAndMasksAudit(t *testing.T
 
 	// Benign GET/POST passes.
 	benign := testToolRendered("http", json.RawMessage(`{"method":"POST","url":"http://127.0.0.1:8787/api/health","headers":{"X-Mode":"check"},"body":"ok=1"}`), nil)
-	if msg, blocked := s.gateTestTool(context.Background(), "http", "", benign, benign); blocked {
+	if msg, blocked := s.gateTestTool(context.Background(), "http", "", benign, benign, nil); blocked {
 		t.Fatalf("benign HTTP request blocked: %q", msg)
 	}
 
