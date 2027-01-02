@@ -8,6 +8,7 @@ import (
 	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path"
@@ -245,7 +246,10 @@ func readSigningBlock(apkPath string) (block []byte, unread bool) {
 	if err != nil {
 		return nil, false
 	}
-	size := stat.Size()
+	return readSigningBlockFromReader(f, stat.Size())
+}
+
+func readSigningBlockFromReader(f io.ReaderAt, size int64) (block []byte, unread bool) {
 	if size < zipEOCDMinSize {
 		return nil, false
 	}
@@ -254,7 +258,7 @@ func readSigningBlock(apkPath string) (block []byte, unread bool) {
 		tailLen = size
 	}
 	tail := make([]byte, tailLen)
-	if _, err := f.ReadAt(tail, size-tailLen); err != nil && err != io.EOF {
+	if n, err := f.ReadAt(tail, size-tailLen); err != nil && !(errors.Is(err, io.EOF) && n == len(tail)) {
 		return nil, false
 	}
 	cdOffset := int64(-1)

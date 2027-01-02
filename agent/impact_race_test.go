@@ -269,3 +269,52 @@ func TestRaceWonOnceIgnoresTransientAndSingleAttempt(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgeRaceControlRefusedChecksHeaders(t *testing.T) {
+	t.Parallel()
+	authHdr := []traffic.HARHeader{{Name: "Authorization", Value: "Bearer live-tok"}}
+	ok := raceAnswer{status: 200, body: "ok"}
+	batch := testBatch("POST", 2, ok, ok)
+	proof1 := post(cite("proof", "https://app.test/redeem", 200, "ok"), "code=A")
+	proof1.ID = "r-0"
+	proof1.Headers = authHdr
+	proof1.race = batch
+	proof2 := post(cite("proof", "https://app.test/redeem", 200, "ok"), "code=A")
+	proof2.ID = "r-1"
+	proof2.Headers = authHdr
+	proof2.race = batch
+
+	unauthBase := post(cite("baseline", "https://app.test/redeem", 403, "forbidden"), "code=A")
+	unauthBase.ID = "b1"
+	if v := judgeRace([]citedExchange{proof1, proof2, unauthBase}); v.doubt == "" {
+		t.Fatalf("unauthenticated 403 baseline should not validate authenticated race: %+v", v)
+	}
+
+	otherHostBase := unauthBase
+	otherHostBase.Headers = append(append([]traffic.HARHeader{}, authHdr...), traffic.HARHeader{Name: "Host", Value: "other.test"})
+	if v := judgeRace([]citedExchange{proof1, proof2, otherHostBase}); v.doubt == "" {
+		t.Fatalf("mismatched Host 403 baseline should not validate race: %+v", v)
+	}
+
+	sameAuthBase := unauthBase
+	sameAuthBase.Headers = append(append([]traffic.HARHeader{}, authHdr...), traffic.HARHeader{Name: "User-Agent", Value: "other"})
+	if v := judgeRace([]citedExchange{proof1, proof2, sameAuthBase}); v != (impactVerdict{}) {
+		t.Fatalf("matching authenticated 403 baseline should validate race: %+v", v)
+	}
+
+	bigBody := strings.Repeat("a", 70000)
+	bigP1 := post(cite("proof", "https://app.test/redeem", 200, "ok"), bigBody)
+	bigP1.ID = "r-0"
+	bigP1.Headers = append([]traffic.HARHeader{{Name: "Content-Type", Value: "text/plain"}}, authHdr...)
+	bigP1.race = batch
+	bigP2 := post(cite("proof", "https://app.test/redeem", 200, "ok"), bigBody)
+	bigP2.ID = "r-1"
+	bigP2.Headers = bigP1.Headers
+	bigP2.race = batch
+	bigBase := post(cite("baseline", "https://app.test/redeem", 403, "forbidden"), bigBody)
+	bigBase.ID = "b-big"
+	bigBase.Headers = bigP1.Headers
+	if v := judgeRace([]citedExchange{bigP1, bigP2, bigBase}); v != (impactVerdict{}) {
+		t.Fatalf("matching authenticated 403 baseline with 70 KiB body should validate race: %+v", v)
+	}
+}

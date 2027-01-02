@@ -207,3 +207,22 @@ func TestSigningMalformedBlockOrSchemeMarksUnread(t *testing.T) {
 		t.Errorf("truncated v2 scheme payload must set SigningBlockUnread=true: %+v", s.Signing)
 	}
 }
+
+func TestReadSigningBlockRejectsShortEOF(t *testing.T) {
+	release := testCertificate(t, pkix.Name{CommonName: "Example Release"})
+	plain := zipBytes(t, map[string][]byte{"AndroidManifest.xml": []byte(minimalManifest)})
+	signed := withSigningBlock(t, plain, sigBlockEntry{apkSigSchemeV2, testSchemeValue(release)})
+
+	// Set a 16-byte ZIP comment length in the EOCD, append 16 zero bytes, then
+	// simulate a file that shrank by those 16 bytes between Stat() and ReadAt().
+	// Without checking n == len(tail) on io.EOF, the zero-initialized tail slice
+	// would still satisfy the EOCD comment length check and return the block.
+	const pad = 16
+	eocd := len(signed) - zipEOCDMinSize
+	binary.LittleEndian.PutUint16(signed[eocd+20:eocd+22], pad)
+
+	block, unread := readSigningBlockFromReader(bytes.NewReader(signed), int64(len(signed)+pad))
+	if block != nil || unread {
+		t.Fatalf("short ReadAt with io.EOF must be rejected, got len(block)=%d unread=%v", len(block), unread)
+	}
+}
