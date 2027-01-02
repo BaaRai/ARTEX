@@ -157,6 +157,7 @@ var (
 	accessCSRFCookieRe       = regexp.MustCompile(`(?i)csrf|xsrf|requestverificationtoken`)
 	accessCSRFGenericRe      = regexp.MustCompile(`(?i)^_?token$`)
 	accessSessionCookieRe    = regexp.MustCompile(`(?i)sess|sid|auth|jwt|login|sso|remember|access|refresh|id[_-]?token|api|passw|secret|bearer|credential|(?:^|[_.-])pwd(?:$|[_.-])|^_?token$`)
+	accessSecretHeaderRe     = regexp.MustCompile(`(?i)auth|token|session|cookie|key|secret|credential|jwt|csrf|xsrf|signature`)
 	accessNonCSRFHeaderRe    = regexp.MustCompile(`(?i)^(?:cookie|authorization|proxy-authorization|x-api-key|api-key)$`)
 	accessPrivateFieldRe     = regexp.MustCompile(`(?i)e-?mail|phone|mobile|address|birth|ssn|iban|passport|salary|balance|card|passw|secret|token|api_?key`)
 	accessDeniedRe           = regexp.MustCompile(`(?i)access (?:is )?denied|forbidden|not authori[sz]ed|unauthori[sz]ed|permission denied|insufficient (?:permission|privilege|scope|right)|not allowed|(?:login|log in|sign in|authentication) (?:is )?required|please (?:log|sign) ?in|must (?:be logged|log|sign) in|not logged in|not authenticated|invalid (?:token|session)|(?:session|token) (?:has )?expired`)
@@ -333,7 +334,8 @@ func SameAccessAccount(a, b []HARHeader) bool {
 
 // AccessReplayRefusal says why a recorded request is not sent again, "" when it
 // can be. mutates reports that it may change the target. A request that holds a
-// credential outside of its headers would carry the owner to every identity.
+// credential outside of its credential headers would carry the owner to every
+// identity.
 func AccessReplayRefusal(x AccessExchange, owner []HARHeader) (refusal string, mutates bool) {
 	u, err := url.Parse(x.URL)
 	if err != nil {
@@ -385,10 +387,53 @@ func AccessReplayRefusal(x AccessExchange, owner []HARHeader) (refusal string, m
 	if u.User != nil || accessCredentialText(u.RequestURI(), owner) || accessCredentialParams(query) {
 		return "credential_in_url", mutates
 	}
-	if _, bodyUnsafe := analyzeAccessCookieCSRF(x, owner); bodyUnsafe {
+	csrf, bodyUnsafe := analyzeAccessCookieCSRF(x, owner)
+	if bodyUnsafe {
 		return "credential_in_body", mutates
 	}
+	// A verified double-submit header is sent with the value of each identity.
+	// Every other carried header is sent as it was recorded.
+	if secrets := accessSessionSecrets(owner); len(secrets) > 0 {
+		_, carried := SplitAccessHeaders(x.Headers)
+		for _, h := range csrf.StripCarried(carried) {
+			if accessCredentialText(h.Value, secrets) {
+				return "credential_in_header", mutates
+			}
+		}
+	}
 	return "", mutates
+}
+
+// accessSessionSecrets returns the headers and session cookies of owner whose
+// value must not be repeated in a header that every identity sends. Left out are
+// preference cookies (one can equal Content-Type), headers that name an account
+// (its id is often in the path of Referer) and values that are only a setting.
+func accessSessionSecrets(owner []HARHeader) []HARHeader {
+	var secrets []HARHeader
+	for _, c := range parseAccessCSRFCookies(owner) {
+		if isAccessSessionCookie(c.Name, c.Value) && !isAccessSettingValue(c.Value) {
+			secrets = append(secrets, HARHeader{Name: "Cookie", Value: c.Name + "=" + c.Value})
+		}
+	}
+	for _, h := range owner {
+		name := strings.TrimSpace(h.Name)
+		if !strings.EqualFold(name, "cookie") && accessSecretHeaderRe.MatchString(name) && !isAccessSettingValue(h.Value) {
+			secrets = append(secrets, h)
+		}
+	}
+	return secrets
+}
+
+// isAccessSettingValue reports a value that is a page to return to or a short
+// word such as "true" or "en-US". Cookies with a session-like name hold them
+// too, and browsers send the same text in Origin, Referer and other headers.
+func isAccessSettingValue(v string) bool {
+	if dec, err := url.QueryUnescape(v); err == nil {
+		v = dec
+	}
+	v = strings.ToLower(strings.TrimSpace(v))
+	return strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://") ||
+		len(v) < 8 && !strings.ContainsAny(v, "0123456789")
 }
 
 type accessCookieCSRFForm uint8

@@ -994,6 +994,28 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 		}
 	})
 
+	t.Run("owner session repeated in a carried header is not sent", func(t *testing.T) {
+		var endpoints []string
+		for _, h := range []wire.Header{
+			{Name: "X-Correlation-ID", Value: aliceSession},
+			{Name: "Referer", Value: srv.URL + "/s/" + aliceSession + "/orders"},
+		} {
+			endpoints = append(endpoints, record("GET", "/api/me", "", wire.Header{Name: "Cookie", Value: "sid=" + aliceSession}, h))
+		}
+		out, text := callMatrix(map[string]any{
+			"endpoints":  endpoints,
+			"identities": []any{map[string]any{"label": "bob", "exchange_id": bobGET}},
+		})
+		for i, row := range out.Endpoints {
+			if row.NotSent != "credential_in_header" {
+				t.Errorf("row %d NotSent = %q, want credential_in_header (%s)", i, row.NotSent, text)
+			}
+		}
+		if hits := getHits(); len(out.Endpoints) != 2 || len(hits) != 0 {
+			t.Errorf("rows = %d, hits = %+v, want 2 rows and nothing sent", len(out.Endpoints), hits)
+		}
+	})
+
 	t.Run("fresh owner override swaps CSRF header on read", func(t *testing.T) {
 		aliceRead := record("GET", "/api/orders/1001/read-csrf", "",
 			wire.Header{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=" + aliceXSRF},
