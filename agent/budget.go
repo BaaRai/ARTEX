@@ -344,7 +344,7 @@ func budgetEnvProblem(raw string, cost bool) string {
 		if zero || parseCostMicros(raw) > 0 {
 			return ""
 		}
-	} else if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
+	} else if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 && n < Unlimited {
 		return ""
 	}
 	isNumber := func(s string) bool {

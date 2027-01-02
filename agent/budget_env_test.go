@@ -32,6 +32,11 @@ func TestValidateBudgetEnvAcceptsEveryValueThatSetsOrLiftsALimit(t *testing.T) {
 		{"ARTEX_TASK_BUDGET_USD", "3"},
 		{"ARTEX_INTENT_BUDGET_COST", "0.000001"},
 		{"ARTEX_INTENT_BUDGET_USD", "2.5"},
+		{"ARTEX_TASK_BUDGET_TOKENS", "9223372036854775806"},
+		{"ARTEX_TASK_BUDGET_TURNS", "9223372036854775806"},
+		{"ARTEX_INTENT_BUDGET_TOKENS", "9223372036854775806"},
+		{"ARTEX_INTENT_BUDGET_TURNS", "+9223372036854775806"},
+		{"ARTEX_TASK_BUDGET_COST", "9223372036854.775806"},
 	} {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
 			clearBudgetEnv(t)
@@ -165,6 +170,12 @@ func TestValidateBudgetEnvSaysWhatIsWrongWithTheValue(t *testing.T) {
 		{tokens, "-5", minus},
 		{tokens, "-1e6", minus},
 		{tokens, "99999999999999999999", tooLarge},
+		{tokens, "9223372036854775807", tooLarge},
+		{tokens, "+9223372036854775807", tooLarge},
+		{"ARTEX_TASK_BUDGET_TURNS", "9223372036854775807", tooLarge},
+		{"ARTEX_INTENT_BUDGET_TOKENS", "9223372036854775807", tooLarge},
+		{"ARTEX_INTENT_BUDGET_TURNS", "9223372036854775807", tooLarge},
+		{cost, "9223372036854.775807", tooLarge},
 		{tokens, "+99999999999999999999", tooLarge},
 		{tokens, "$5", currency},
 		{tokens, "1.2.3", points},
