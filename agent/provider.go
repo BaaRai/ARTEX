@@ -678,7 +678,21 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if resp.StatusCode != http.StatusTooManyRequests {
 		return resp, nil
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	// Cap the classification read: a gateway can return an arbitrarily
+	// large 429 body, and buffering it whole is never needed to tell a
+	// quota exhaustion from an ordinary rate limit.
+	const maxQuotaBody = 64 << 10
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxQuotaBody+1))
+	if len(body) > maxQuotaBody {
+		// Preserve the full body for the caller: the prefix already read,
+		// then the unread remainder of the original stream.
+		resp.Body = &prefixBody{Reader: io.MultiReader(bytes.NewReader(body), resp.Body), Closer: resp.Body}
+		if IsQuotaExhaustedMessage(string(body)) {
+			resp.StatusCode = http.StatusPaymentRequired
+			resp.Status = "402 Payment Required"
+		}
+		return resp, nil
+	}
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
