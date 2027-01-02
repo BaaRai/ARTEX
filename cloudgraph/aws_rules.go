@@ -16,7 +16,7 @@ func awsSteps(steps ...string) []awsStep {
 	out := make([]awsStep, 0, len(steps))
 	for _, text := range steps {
 		var step awsStep
-		for _, one := range strings.Split(text, " | ") {
+		for one := range strings.SplitSeq(text, " | ") {
 			action, on, _ := strings.Cut(one, " ")
 			step = append(step, awsAct{awsAction(action), on})
 		}

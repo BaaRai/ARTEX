@@ -51,7 +51,7 @@ func checkScan(t *testing.T, file, src, want string) {
 		return strings.Join(in, "\n  ")
 	}
 	var lines []string
-	for _, line := range strings.Split(want, "\n") {
+	for line := range strings.SplitSeq(want, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			lines = append(lines, line)
 		}

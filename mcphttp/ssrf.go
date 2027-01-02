@@ -3,14 +3,16 @@ package mcphttp
 import (
 	"crypto/tls"
 	"fmt"
-	"github.com/Autumn-27/artex/internal/managementnet"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
 // Remote MCP endpoints are configured by the operator, and persistence tools
@@ -80,10 +82,8 @@ func isBlockedDialIP(ip net.IP) bool {
 	if addr, ok := netip.AddrFromSlice(ip); ok && managementnet.IsMetadata(addr) {
 		return true
 	}
-	for _, m := range metadataIPs {
-		if ip.Equal(m) {
-			return true
-		}
+	if slices.ContainsFunc(metadataIPs, ip.Equal) {
+		return true
 	}
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()

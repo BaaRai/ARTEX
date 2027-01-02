@@ -197,10 +197,6 @@ type exemptions struct {
 	digest     string          // of the stored list
 }
 
-func (i *Interceptor) loadExemptions() (exemptions, error) {
-	return i.loadExemptionsContext(context.Background())
-}
-
 func (i *Interceptor) loadExemptionsContext(ctx context.Context) (exemptions, error) {
 	ctx = normalizeContext(ctx)
 	stored, digest, err := i.targetExemptions(ctx)

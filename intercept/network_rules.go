@@ -1264,7 +1264,7 @@ func matchingOpenParen(toks []scriptToken, closeIdx int) int {
 // keeps walking after closing a call.
 func scriptCalls(toks []scriptToken) []scriptCall {
 	var out []scriptCall
-	for i := 0; i < len(toks); i++ {
+	for i := range toks {
 		if toks[i].kind != scriptIdent || i+1 >= len(toks) || toks[i+1].text != "(" {
 			continue
 		}

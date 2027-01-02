@@ -540,7 +540,7 @@ func TestMineCandidates(t *testing.T) {
 		}
 	}
 	list, _ := MineCandidates(nil, false)
-	for _, name := range strings.Fields("debug admin role id user_id redirect next url callback format fields filter sort include expand verbose test internal") {
+	for name := range strings.FieldsSeq("debug admin role id user_id redirect next url callback format fields filter sort include expand verbose test internal") {
 		if !slices.ContainsFunc(list, func(p MineParam) bool { return p.Name == name }) {
 			t.Fatalf("%s is missing", name)
 		}

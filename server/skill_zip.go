@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -159,10 +160,8 @@ func checkSkillZipBounds(entries []skillZipEntry) error {
 		if slashed == "" || strings.HasPrefix(slashed, "/") || filepath.IsAbs(slashed) {
 			return fmt.Errorf("archive entry %q has an illegal path", e.name)
 		}
-		for _, seg := range strings.Split(slashed, "/") {
-			if seg == ".." {
-				return fmt.Errorf("archive entry %q has an illegal path", e.name)
-			}
+		if slices.Contains(strings.Split(slashed, "/"), "..") {
+			return fmt.Errorf("archive entry %q has an illegal path", e.name)
 		}
 		key := zipNameKey(slashed)
 		if seen[key] {

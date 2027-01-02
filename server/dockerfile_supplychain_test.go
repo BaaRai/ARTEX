@@ -22,8 +22,8 @@ func joinDockerfileContinuations(raw string) []string {
 		if !inCont && (trimmed == "" || strings.HasPrefix(trimmed, "#")) {
 			continue
 		}
-		if strings.HasSuffix(trimmed, "\\") {
-			cur.WriteString(strings.TrimSuffix(trimmed, "\\"))
+		if before, ok := strings.CutSuffix(trimmed, "\\"); ok {
+			cur.WriteString(before)
 			cur.WriteByte(' ')
 			inCont = true
 			continue
@@ -156,7 +156,7 @@ func TestDockerfileSystemPythonInstallUsesHashedLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read .dockerignore: %v", err)
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(ignoreRaw), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(ignoreRaw), "\r\n", "\n"), "\n") {
 		switch strings.TrimSpace(line) {
 		case "requirements-system.lock", "/requirements-system.lock", "*.lock":
 			t.Errorf(".dockerignore excludes requirements-system.lock: %q", line)
@@ -307,7 +307,7 @@ func TestDockerfilePlaywrightUsesLockedNpmCi(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read .dockerignore: %v", err)
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(ignoreRaw), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(ignoreRaw), "\r\n", "\n"), "\n") {
 		switch strings.TrimSpace(line) {
 		case "docker", "docker/", "/docker", "docker/**", "docker/playwright", "docker/playwright/", "package-lock.json":
 			t.Errorf(".dockerignore excludes docker/playwright lockfiles: %q", line)

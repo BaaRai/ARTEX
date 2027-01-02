@@ -430,16 +430,12 @@ type decisionActor struct {
 	remoteAddr string
 }
 
-// resolveTargetRequest is the one transaction that settles an open target
+// resolveTargetRequestContext is the one transaction that settles an open target
 // request, for a human and for Turbo alike. Turbo only ever allows, and only
 // while the task of the request is in Turbo mode: the task row is locked first,
 // as a switch of the mode locks it, so a decision never commits after the
 // switch off did. A request Turbo may not decide is left as it was
 // (ErrTurboNotApplied).
-func (d *DB) resolveTargetRequest(id int64, allowed bool, by decisionActor, resolved *TargetAddresses, grant TargetScopeGrant) (pin *TargetPin, ok bool, err error) {
-	return d.resolveTargetRequestContext(context.Background(), id, allowed, by, resolved, grant)
-}
-
 func (d *DB) resolveTargetRequestContext(ctx context.Context, id int64, allowed bool, by decisionActor, resolved *TargetAddresses, grant TargetScopeGrant) (pin *TargetPin, ok bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -607,12 +603,8 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 // pin never holds zero addresses, whatever the previous pin of the key holds.
 var ErrTargetPinEmpty = errors.New("the target request lists no resolved address; an approval never pins an empty address list")
 
-// writeTargetPin inserts the pin an approved request creates and fills the
+// writeTargetPinContext inserts the pin an approved request creates and fills the
 // request's target with what was pinned. The only writer of target_pins rows.
-func writeTargetPin(tx *sql.Tx, scope TargetScopeRef, interceptID int64, t *InterceptTarget, approver, remoteAddr string) (*TargetPin, error) {
-	return writeTargetPinContext(context.Background(), tx, scope, interceptID, t, approver, remoteAddr)
-}
-
 func writeTargetPinContext(ctx context.Context, tx *sql.Tx, scope TargetScopeRef, interceptID int64, t *InterceptTarget, approver, remoteAddr string) (*TargetPin, error) {
 	if err := scope.check(); err != nil {
 		return nil, err

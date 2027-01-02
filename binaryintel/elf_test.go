@@ -15,8 +15,6 @@ import (
 
 const testInterp = "/lib64/ld-linux-x86-64.so.2"
 
-func ref(s string) *string { return &s }
-
 func TestELFHardening(t *testing.T) {
 	const pie, now1, now, textrel = 0x08000000, 1, 8, 4
 	program := func(change func(*elfSpec)) elfSpec {
@@ -96,24 +94,24 @@ func TestELFHardening(t *testing.T) {
 		{"cet", NotApplicable, "architecture", program(func(s *elfSpec) { s.machine = elf.EM_RISCV })},
 
 		{"safe_run_path", Present, "no run path", program(func(s *elfSpec) {})},
-		{"safe_run_path", Present, "only system folders", program(func(s *elfSpec) { s.runpath = ref("/usr/lib/app:/lib") })},
-		{"safe_run_path", Present, "is empty", program(func(s *elfSpec) { s.runpath = ref("") })},
-		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN/../lib:/usr/lib") })},
-		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN-libs") })},
-		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN.libs/x") })},
-		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("${ORIGIN}") })},
-		{"safe_run_path", Unknown, "check who can write", program(func(s *elfSpec) { s.runpath = ref("/opt/app/lib") })},
-		{"safe_run_path", Unknown, "check who can write", program(func(s *elfSpec) { s.runpath = ref("/usr2/lib:/usr/lib") })},
-		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("/usr2/lib:$ORIGIN") })},
-		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN:/usr2/lib") })},
-		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("/usr/lib:") })},
-		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN:lib") })},
-		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("$ORIGINfoo") })},
-		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = ref("$ORIGIN_lib/x") })},
-		{"safe_run_path", Present, "only system folders", program(func(s *elfSpec) { s.rpath = ref("/tmp/legacy"); s.runpath = ref("/usr/lib") })},
-		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.rpath = ref("/tmp/legacy") })},
-		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.runpath = ref("/opt/x:/tmp/build") })},
-		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.runpath = ref("/usr/../var/tmp") })},
+		{"safe_run_path", Present, "only system folders", program(func(s *elfSpec) { s.runpath = new("/usr/lib/app:/lib") })},
+		{"safe_run_path", Present, "is empty", program(func(s *elfSpec) { s.runpath = new("") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = new("$ORIGIN/../lib:/usr/lib") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = new("$ORIGIN-libs") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = new("$ORIGIN.libs/x") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = new("${ORIGIN}") })},
+		{"safe_run_path", Unknown, "check who can write", program(func(s *elfSpec) { s.runpath = new("/opt/app/lib") })},
+		{"safe_run_path", Unknown, "check who can write", program(func(s *elfSpec) { s.runpath = new("/usr2/lib:/usr/lib") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = new("/usr2/lib:$ORIGIN") })},
+		{"safe_run_path", Partial, "$ORIGIN", program(func(s *elfSpec) { s.runpath = new("$ORIGIN:/usr2/lib") })},
+		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = new("/usr/lib:") })},
+		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = new("$ORIGIN:lib") })},
+		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = new("$ORIGINfoo") })},
+		{"safe_run_path", Absent, "empty or relative", program(func(s *elfSpec) { s.runpath = new("$ORIGIN_lib/x") })},
+		{"safe_run_path", Present, "only system folders", program(func(s *elfSpec) { s.rpath = new("/tmp/legacy"); s.runpath = new("/usr/lib") })},
+		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.rpath = new("/tmp/legacy") })},
+		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.runpath = new("/opt/x:/tmp/build") })},
+		{"safe_run_path", Absent, "every user can write", program(func(s *elfSpec) { s.runpath = new("/usr/../var/tmp") })},
 
 		{"no_text_relocations", Present, "no TEXTREL", program(func(s *elfSpec) {})},
 		{"no_text_relocations", Absent, "TEXTREL", program(func(s *elfSpec) { s.textrel = true })},
@@ -163,7 +161,7 @@ func TestELFLongRunPath(t *testing.T) {
 // Every size and byte order gives the same facts, with both hash tables, and
 // without section headers what the loader needs is still read.
 func TestELFLayouts(t *testing.T) {
-	spec := elfSpec{interp: testInterp, needed: []string{"libssl.so.3", "libc.so.6"}, runpath: ref("$ORIGIN:/opt/a"),
+	spec := elfSpec{interp: testInterp, needed: []string{"libssl.so.3", "libc.so.6"}, runpath: new("$ORIGIN:/opt/a"),
 		imports: []string{"system", "__isoc99_sscanf", "puts"}, exports: []string{"plugin_init", "a_first"},
 		versions: []string{"GLIBC_2.4", "GLIBC_2.34", "GLIBC_2.9", "GLIBC_PRIVATE"}, features: 3,
 		buildID: []byte{0xde, 0xad, 0xbe, 0xef}, relro: true, flags1: 0x08000001, symtab: []string{"main"}}
@@ -363,7 +361,7 @@ func TestELFFailClosedParsing(t *testing.T) {
 
 	// 1. DT_RUNPATH takes precedence over DT_RPATH per ld.so(8), so DT_RPATH must
 	// not appear in RunPaths when DT_RUNPATH is present.
-	s, im := read(t, elfSpec{interp: testInterp, rpath: ref("/tmp/ignored"), runpath: ref("/usr/lib")}.build())
+	s, im := read(t, elfSpec{interp: testInterp, rpath: new("/tmp/ignored"), runpath: new("/usr/lib")}.build())
 	noWarnings(t, s)
 	if !slices.Equal(im.RunPaths, []string{"/usr/lib"}) {
 		t.Errorf("rpath+runpath: got run paths %q, want [/usr/lib]", im.RunPaths)

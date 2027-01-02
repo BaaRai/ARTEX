@@ -94,7 +94,7 @@ func (webhookChannel) Validate(cfg map[string]any) error {
 	if raw == "" {
 		return errors.New("missing target URL")
 	}
-	if err := validateHTTPURL(raw); err != nil {
+	if err := ValidateEndpointURL(raw); err != nil {
 		return fmt.Errorf("invalid target URL: %w", err)
 	}
 	if m := strings.ToUpper(cfgString(cfg, "method")); m != "" && m != http.MethodGet && m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch {

@@ -49,7 +49,7 @@ func (telegramChannel) Validate(cfg map[string]any) error {
 		if err := lineCheckBaseURL(base); err != nil {
 			return err
 		}
-		if err := validateHTTPURL(base); err != nil {
+		if err := ValidateEndpointURL(base); err != nil {
 			return fmt.Errorf("invalid API URL: %w", err)
 		}
 	}

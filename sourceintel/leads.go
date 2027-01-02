@@ -137,7 +137,7 @@ func joinMethods(a, b string) string {
 		return "ANY"
 	}
 	methods := strings.Split(a, ",")
-	for _, m := range strings.Split(b, ",") {
+	for m := range strings.SplitSeq(b, ",") {
 		if !slices.Contains(methods, m) {
 			methods = append(methods, m)
 		}

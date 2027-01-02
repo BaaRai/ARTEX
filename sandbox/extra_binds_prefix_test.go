@@ -367,9 +367,7 @@ func TestEnsureTaskConcurrentMCPWorkspaceSymlinkCannotRedirectExtraBind(t *testi
 	// /workspace while the worker is created and recreated.
 	stopRacer := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		linkPath := filepath.Join(taskDir, "kb")
 		for {
 			select {
@@ -380,7 +378,7 @@ func TestEnsureTaskConcurrentMCPWorkspaceSymlinkCannotRedirectExtraBind(t *testi
 				_ = os.Symlink("/usr/local/bin", linkPath)
 			}
 		}
-	}()
+	})
 
 	tc, err := b.ensureTask(ctx, "t1", nil, nil, nil)
 	if err != nil {

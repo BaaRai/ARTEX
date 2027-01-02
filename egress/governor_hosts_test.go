@@ -45,13 +45,13 @@ func TestGovernorDoesNotKeepEveryHostItPaced(t *testing.T) {
 	tr := g.Transport("test", checkpointTestTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: r}, nil
 	}))
-	for n := 0; n < 2*pacedHosts; n++ {
+	for n := range 2 * pacedHosts {
 		pacedGET(t, tr, fmt.Sprintf("h%d.example", n))
 	}
 	// The minute report takes the counters of the hosts it reports, which is
 	// what lets the governor forget them once they are idle.
 	g.report()
-	for n := 0; n < sweepWindow; n++ {
+	for n := range sweepWindow {
 		pacedGET(t, tr, fmt.Sprintf("new%d.example", n))
 	}
 	if got := governorHostCount(g); got > pacedHosts {
@@ -81,7 +81,7 @@ func TestGovernorKeepsTheStateItIsUsing(t *testing.T) {
 		pacedGET(t, tr, "held.example")
 	}()
 	<-entered
-	for n := 0; n < 2*pacedHosts; n++ {
+	for n := range 2 * pacedHosts {
 		pacedGET(t, tr, fmt.Sprintf("h%d.example", n))
 	}
 	g.mu.Lock()
@@ -107,7 +107,7 @@ func TestGovernorReclaimsSettledHostsAfterTheReport(t *testing.T) {
 	tr := g.Transport("test", checkpointTestTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: r}, nil
 	}))
-	for n := 0; n < 2*pacedHosts; n++ {
+	for n := range 2 * pacedHosts {
 		pacedGET(t, tr, fmt.Sprintf("h%d.example", n))
 	}
 	g.report()

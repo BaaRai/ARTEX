@@ -48,7 +48,7 @@ func newCodeFixture(t *testing.T) *codeFixture {
 	sourceExposures.mu.Lock()
 	delete(sourceExposures.tasks, codeTask) // the leads of another test
 	sourceExposures.mu.Unlock()
-	return &codeFixture{t, base, ensureRunDir(base, codeTask, 1), ts}
+	return &codeFixture{t, base, EnsureRunDir(base, codeTask, 1), ts}
 }
 
 // write puts files below the working directory.

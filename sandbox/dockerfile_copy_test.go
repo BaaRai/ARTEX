@@ -57,7 +57,7 @@ func dockerfileCopySources(t *testing.T, file string) []string {
 		t.Fatal(err)
 	}
 	var out []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 || !strings.EqualFold(fields[0], "COPY") {
 			continue

@@ -12,8 +12,8 @@ import (
 // another, and each is created through the server's maker when one is set.
 func TestRunDirLayout(t *testing.T) {
 	base := t.TempDir()
-	mainDir := ensureRunDir(base, 7, 0)
-	worker := ensureRunDir(base, 7, 12)
+	mainDir := EnsureRunDir(base, 7, 0)
+	worker := EnsureRunDir(base, 7, 12)
 	session := EnsureSessionDir(base, "conv-3")
 	task := filepath.Join(base, "tasks", "7")
 	if mainDir != filepath.Join(task, "main") || worker != filepath.Join(task, "i12") || session != filepath.Join(base, "sessions", "conv-3") {

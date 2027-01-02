@@ -54,8 +54,7 @@ func decodeCoverageInput(in json.RawMessage) (coverageInput, error) {
 func coverageObjectFields(raw json.RawMessage, path string) (map[string]json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		var te *json.UnmarshalTypeError
-		if errors.As(err, &te) {
+		if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 			return nil, fmt.Errorf("%s must be a JSON object, got %s", path, te.Value)
 		}
 		return nil, fmt.Errorf("%s must be a JSON object: %w", path, err)
@@ -150,8 +149,7 @@ func coerceStringSlice(raw json.RawMessage, path, example string) (json.RawMessa
 // coverageDecodeError rewrites a JSON type error into the field-path form the
 // harness schema check used to report: "surface: expected string, got number".
 func coverageDecodeError(err error) error {
-	var te *json.UnmarshalTypeError
-	if errors.As(err, &te) {
+	if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		field := te.Field
 		if field == "" {
 			field = "input"

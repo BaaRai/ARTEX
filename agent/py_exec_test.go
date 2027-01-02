@@ -1472,9 +1472,7 @@ func pyExecTestCancelledCall(t *testing.T, f *pyFixture) {
 	var stopOnce sync.Once
 	endWatch := func() { stopOnce.Do(func() { close(stopWatch) }) }
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		deadline := time.NewTimer(2 * time.Second)
 		defer deadline.Stop()
 		ticker := time.NewTicker(10 * time.Millisecond)
@@ -1499,7 +1497,7 @@ func pyExecTestCancelledCall(t *testing.T, f *pyFixture) {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 	defer func() {
 		endWatch()
 		wg.Wait()
@@ -1535,9 +1533,7 @@ func pyExecTestPreemption(t *testing.T, f *pyFixture) {
 		if task != f.id || intent != 1 {
 			t.Errorf("the call is registered for task %s, intent %d", task, intent)
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			deadline := time.NewTimer(3 * time.Second)
 			defer deadline.Stop()
 			ticker := time.NewTicker(10 * time.Millisecond)
@@ -1562,7 +1558,7 @@ func pyExecTestPreemption(t *testing.T, f *pyFixture) {
 				case <-ticker.C:
 				}
 			}
-		}()
+		})
 		return BashLoopSession{
 			Command: func(c string) { seen = c },
 			Finish: func() string {

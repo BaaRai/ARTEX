@@ -39,8 +39,7 @@ func (s *Server) upsertTrafficSession(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	var req traffic.SessionUpsert
 	if err := dec.Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
 			return
 		}
@@ -309,7 +308,7 @@ func (c *callerTokenChecker) run() bool {
 			}
 		}
 		if strings.IndexByte(s, ',') >= 0 {
-			for _, part := range strings.Split(s, ",") {
+			for part := range strings.SplitSeq(s, ",") {
 				if c.enqueueSub(s, part) {
 					return true
 				}

@@ -3,6 +3,7 @@ package codegraph
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -496,9 +497,7 @@ func (u *taintUnit) scope(n int32, s *taintStmt, t *taintTarget) string {
 
 func cloneTaint(st taintState) taintState {
 	out := make(taintState, len(st)+4)
-	for k, fs := range st {
-		out[k] = fs
-	}
+	maps.Copy(out, st)
 	return out
 }
 

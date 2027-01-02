@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 // DNSLogPollIntervalEnv configures the background OOB callback poll interval
@@ -55,9 +56,7 @@ func (s *Server) startDNSLogWatcher() {
 		return
 	}
 	serviceCtx := s.ctx
-	s.dnslogWG.Add(1)
-	go func() {
-		defer s.dnslogWG.Done()
+	s.dnslogWG.Go(func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -68,7 +67,7 @@ func (s *Server) startDNSLogWatcher() {
 				s.pollDNSLogOnce(serviceCtx)
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) dnslogTaskActive(t *Task) bool {
@@ -81,7 +80,7 @@ func (s *Server) dnslogTaskActive(t *Task) bool {
 		}
 	}
 	state := t.lifecycleSnapshot()
-	if state.Paused || state.Queued || state.Status == "paused" || isTerminalStatus(state.Status) {
+	if state.Paused || state.Queued || state.Status == "paused" || pgdb.IsTerminal(state.Status) {
 		return false
 	}
 	if s.engine != nil && (s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID)) {

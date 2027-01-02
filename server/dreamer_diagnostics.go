@@ -120,10 +120,7 @@ func (d *dreamerPassDiagnostic) summary(code string, noSources bool) string {
 	if len(details) == 0 {
 		details = append(details, "none")
 	}
-	elapsed := time.Since(d.started).Milliseconds()
-	if elapsed < 0 {
-		elapsed = 0
-	}
+	elapsed := max(time.Since(d.started).Milliseconds(), 0)
 	return fmt.Sprintf("[dreamer] outcome=%s failure=%s elapsed_ms=%d sources=%d activities=%d facts=%d snapshot_bytes=%d fallback=%t proposals=%d attempts=%d attempt_detail=%s",
 		outcome, failure, elapsed, d.activitySources+d.factSources,
 		d.activitySources, d.factSources, d.snapshotBytes,

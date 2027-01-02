@@ -186,7 +186,7 @@ func newBinaryFixture(t *testing.T) *binaryFixture {
 	t.Helper()
 	t.Setenv("ARTEX_GHIDRA_URL", "")
 	f := &binaryFixture{base: t.TempDir(), ts: NewToolSet(nil, "worker-1")}
-	f.dir = ensureRunDir(f.base, 7, 1)
+	f.dir = EnsureRunDir(f.base, 7, 1)
 	ensureSharedDir(f.base, 7)
 	f.ts.SetTaskID(7)
 	f.ts.SetWorkBase(f.base)
@@ -456,7 +456,7 @@ func TestIngestBinarySurfaceRefusals(t *testing.T) {
 	if err := os.WriteFile(outside, program, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	other := ensureRunDir(f.base, 7, 2)
+	other := EnsureRunDir(f.base, 7, 2)
 	shared := filepath.Join(f.base, "tasks", "7", "shared")
 	for _, p := range []string{filepath.Join(other, "x.bin"), filepath.Join(shared, "lib.so")} {
 		if err := os.WriteFile(p, program, 0o644); err != nil {

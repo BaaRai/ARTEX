@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,12 +51,12 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	dir := t.TempDir()
 	info := taskSandboxRunInfo(pg, dir, strconv.FormatInt(task.ID, 10))
 	for _, want := range []string{"10.20.30.40", "198.51.100.0/24"} {
-		if !scopeHas(info.ScopeCIDRs, want) {
+		if !slices.Contains(info.ScopeCIDRs, want) {
 			t.Fatalf("allow rule %s missing from ScopeCIDRs=%v", want, info.ScopeCIDRs)
 		}
 	}
 	for _, unwanted := range []string{"10.20.30.41", "10.20.30.42"} {
-		if scopeHas(info.ScopeCIDRs, unwanted) {
+		if slices.Contains(info.ScopeCIDRs, unwanted) {
 			t.Fatalf("%s reached ScopeCIDRs=%v", unwanted, info.ScopeCIDRs)
 		}
 	}
@@ -67,7 +68,7 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	t.Run("exact domain and suffix", func(t *testing.T) {
 		s := &Server{m: &Manager{pg: pg, dir: dir, tasks: map[string]*Task{info.TaskID: {}}}}
 		resp := decodeTaskEgress(t, callTaskEgress(s, info.TaskID))
-		if resp.ScopeError != "" || len(resp.Domains) != 2 || !scopeHas(resp.Domains, "="+exactDom) || !scopeHas(resp.Domains, suffixDom) {
+		if resp.ScopeError != "" || len(resp.Domains) != 2 || !slices.Contains(resp.Domains, "="+exactDom) || !slices.Contains(resp.Domains, suffixDom) {
 			t.Errorf("GET egress: domains=%v, scope_error=%q, want [=%s %s]", resp.Domains, resp.ScopeError, exactDom, suffixDom)
 		}
 		for host, want := range map[string]bool{

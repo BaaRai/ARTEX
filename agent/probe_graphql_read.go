@@ -462,7 +462,7 @@ func graphqlHide(text string, secrets []string) string {
 		if s == "" || len(s) >= graphqlMinDirectSecret {
 			continue
 		}
-		for _, part := range strings.Split(text, redactedProbeValue) {
+		for part := range strings.SplitSeq(text, redactedProbeValue) {
 			if part != "" && traffic.RedactProbeSecret(part, s, redactedProbeValue) != part {
 				return redactedProbeValue
 			}
@@ -556,7 +556,7 @@ func graphqlSessionSecrets(credentials []traffic.HARHeader) []string {
 		switch {
 		case name == "cookie":
 			addGeneric(val)
-			for _, part := range strings.Split(val, ";") {
+			for part := range strings.SplitSeq(val, ";") {
 				part = strings.TrimSpace(part)
 				if part == "" {
 					continue

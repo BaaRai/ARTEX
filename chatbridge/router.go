@@ -132,10 +132,10 @@ func (r *Router) Route(ctx context.Context, kind string, acc Access, u Update) (
 	if !u.Date.IsZero() && now().Sub(u.Date) > MaxUpdateAge {
 		return DecisionStale, ""
 	}
-	if !contains(acc.Chats, u.ChatID) {
+	if !slices.Contains(acc.Chats, u.ChatID) {
 		return r.refuse(u.ChatID, "This chat is not allowed to use this ARTEX bot. If it is yours, add chat ID "+u.ChatID+" to the allowlist in ARTEX (System → Chat bot).")
 	}
-	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
+	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !slices.Contains(acc.Users, u.UserID)) {
 		// The chat is allowed but it is shared: serve only listed senders.
 		// Anonymous group admins and channel posts carry no user to check.
 		if u.UserID == "" {
@@ -175,10 +175,10 @@ func (r *Router) RouteCallback(ctx context.Context, kind string, acc Access, u U
 	if u.FromBot || u.CallbackID == "" {
 		return DecisionIgnored, CallbackReply{}
 	}
-	if !contains(acc.Chats, u.ChatID) {
+	if !slices.Contains(acc.Chats, u.ChatID) {
 		return DecisionRefused, CallbackReply{Toast: "This chat is not allowed to use this ARTEX bot."}
 	}
-	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
+	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !slices.Contains(acc.Users, u.UserID)) {
 		return DecisionRefused, CallbackReply{Toast: "You are not allowed to use this ARTEX bot in this group. Your user ID is " + u.UserID + "."}
 	}
 	if r.Callback == nil {
@@ -270,8 +270,4 @@ func parseCommand(text, botUserName string) (name, args string, forOther bool) {
 		return "", "", true
 	}
 	return strings.ToLower(head), strings.TrimSpace(rest), false
-}
-
-func contains(list []string, v string) bool {
-	return slices.Contains(list, v)
 }

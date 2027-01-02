@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/harness"
 )
 
@@ -44,7 +45,7 @@ var reasonHint = map[harness.TerminalReason]string{
 	harness.ReasonAbortedTools:      "the run was cancelled during tool execution",
 }
 
-// refusalHint explains a turn the provider declined (see IsRefusalStop).
+// refusalHint explains a turn the provider declined (see llmpolicy.IsRefusalStop).
 const refusalHint = "the provider's safety system declined this request, so the model produced no output; the intent was not completed, and resending the same request unchanged is expected to be refused again. With LLM Recording on, the raw response carries the provider's stop details"
 
 // terminalText renders a terminal event with no final text into a compact summary
@@ -60,7 +61,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 	// A provider refusal has no text and no tool calls, so the harness ends it as
 	// ReasonCompleted. Only the recorded stop reason tells the two apart.
 	stop := LastStopReason(ctx)
-	refused := reason == harness.ReasonCompleted && IsRefusalStop(stop)
+	refused := reason == harness.ReasonCompleted && llmpolicy.IsRefusalStop(stop)
 
 	var sum string
 	if aborted {

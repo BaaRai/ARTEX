@@ -27,7 +27,7 @@ func TestPlannerFocusKeepsOpenGoalsAndCheckpointBeyondWindows(t *testing.T) {
 	if _, err = s.AddDigest(map[string]any{"body": "Older checkpoint is folded into this digest"}, []int64{cp}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 120; i++ {
+	for i := range 120 {
 		id, err := s.AddGoal(map[string]any{"text": fmt.Sprintf("met history %d", i)}, "fixture")
 		if err != nil {
 			t.Fatal(err)
@@ -81,7 +81,7 @@ func TestPlannerFocusContinuationPagingAndSupersession(t *testing.T) {
 	}
 	defer d.DeleteTask(task.ID)
 	s := d.Exploration(task.ExplorationID)
-	for i := 0; i < 24; i++ {
+	for i := range 24 {
 		_, err = s.AddNode("fact", map[string]any{"summary": fmt.Sprintf("checkpoint %d", i), "outcome": "incomplete", "checkpoint": "needle " + strings.Repeat("remaining ", 200)}, 0, "confirmed", "fixture", nil)
 		if err != nil {
 			t.Fatal(err)

@@ -14,8 +14,6 @@ func fact(id int64) cgNode                 { return cgNode{ID: id, Kind: db.Kind
 func yields(from, to int64) cgEdge         { return cgEdge{From: from, Rel: db.RelYields, To: to} }
 func derived(from, to int64) cgEdge        { return cgEdge{From: from, Rel: db.RelDerivedFrom, To: to} }
 
-func ptr(v int64) *int64 { return &v }
-
 // §Appendix snapshot 1: a→b→c, b→d, with d live (running) and c settled/inactive.
 // Expected: d/b/a hot (b kept hot by the live b→d branch); c is a cold candidate
 // but an isolated singleton → not folded.
@@ -52,7 +50,7 @@ func TestHotCold_WholeChainFoldsWhenAllSettled(t *testing.T) {
 	}
 	structCold := g.structuralCold(hot)
 	// all stamped R+ rounds ago
-	stamps := map[int64]*int64{1: ptr(1), 2: ptr(1), 3: ptr(1), 4: ptr(1)}
+	stamps := map[int64]*int64{1: new(int64(1)), 2: new(int64(1)), 3: new(int64(1)), 4: new(int64(1))}
 	elig := g.eligibleCold(structCold, stamps, 100, defaultColdParams())
 	if len(elig) != 4 {
 		t.Fatalf("all 4 nodes should be eligible cold, got %d", len(elig))
@@ -70,7 +68,7 @@ func TestDebounce_RecentlyCooledNotEligible(t *testing.T) {
 	edges := []cgEdge{yields(1, 2)}
 	g := newColdGraph(nodes, edges)
 	structCold := g.structuralCold(g.hotSet())
-	stamps := map[int64]*int64{1: ptr(98), 2: ptr(98)} // cooled at round 98
+	stamps := map[int64]*int64{1: new(int64(98)), 2: new(int64(98))} // cooled at round 98
 	elig := g.eligibleCold(structCold, stamps, 100, defaultColdParams())
 	if len(elig) != 0 {
 		t.Fatalf("nodes cooled only 2 rounds ago (<R=6) must not be eligible, got %v", elig)
@@ -104,7 +102,7 @@ func TestGrouping_SharedParentRescuesFlatFanout(t *testing.T) {
 	structCold := g.structuralCold(hot)
 	stamps := map[int64]*int64{}
 	for id := int64(51); id <= 54; id++ {
-		stamps[id] = ptr(1)
+		stamps[id] = new(int64(1))
 	}
 	elig := g.eligibleCold(structCold, stamps, 100, defaultColdParams())
 	blocks := g.group(elig, stamps, defaultColdParams())
@@ -133,7 +131,7 @@ func TestGrouping_LoneColdChildStaysSingleton(t *testing.T) {
 	edges := []cgEdge{derived(50, 77), yields(50, 51)}
 	g := newColdGraph(nodes, edges)
 	structCold := g.structuralCold(g.hotSet())
-	elig := g.eligibleCold(structCold, map[int64]*int64{51: ptr(1)}, 100, defaultColdParams())
+	elig := g.eligibleCold(structCold, map[int64]*int64{51: new(int64(1))}, 100, defaultColdParams())
 	blocks := g.group(elig, nil, defaultColdParams())
 	if len(blocks) != 0 {
 		t.Fatalf("a single cold leaf must not fold, got %+v", blocks)
@@ -167,7 +165,7 @@ func TestSignature_StableAndVersionSensitive(t *testing.T) {
 func TestStampOps(t *testing.T) {
 	t.Parallel()
 	structCold := map[int64]bool{1: true, 2: true}
-	coldSince := map[int64]*int64{2: ptr(5), 3: ptr(4)} // 2 already stamped; 3 stamped but revived
+	coldSince := map[int64]*int64{2: new(int64(5)), 3: new(int64(4))} // 2 already stamped; 3 stamped but revived
 	ops := computeStampOps(structCold, coldSince, 10)
 	got := map[int64]stampOp{}
 	for _, o := range ops {

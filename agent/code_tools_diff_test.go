@@ -15,7 +15,7 @@ func TestCodeDiffMultiWorkerSourceIdentity(t *testing.T) {
 	f2 := &codeFixture{
 		t:    t,
 		base: f1.base,
-		dir:  ensureRunDir(f1.base, codeTask, 2),
+		dir:  EnsureRunDir(f1.base, codeTask, 2),
 		ts:   f1.ts,
 	}
 

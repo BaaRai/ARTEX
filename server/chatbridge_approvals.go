@@ -210,7 +210,11 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 	return chatbridge.CallbackReply{Toast: outcome, Edit: a.MessageText + "\n\n" + outcome}
 }
 
-// approvalMessage builds the text of a push and reports whether offering an
+func (s *Server) approvalMessageForTransport(tr chatbridge.Transport, p db.ChatBridgePush, share bool) (string, bool) {
+	return s.approvalMessageForLimit(p, share, chatbridge.TextLimit(tr))
+}
+
+// approvalMessageForLimit builds the text of a push and reports whether offering an
 // Allow button is safe. Free-form request arguments and reasons are only sent
 // with share_text enabled, after decoding and filtering. Target pinning
 // addresses and address-change warnings are fixed-format metadata (not
@@ -219,14 +223,6 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 // request, missing target pin details, any redaction/omission/truncation in
 // the excerpt, or the assembled message exceeding the transport text limit),
 // Allow is withheld and only Block is offered.
-func (s *Server) approvalMessage(p db.ChatBridgePush, share bool) (string, bool) {
-	return s.approvalMessageForLimit(p, share, chatbridge.DefaultTextLimit)
-}
-
-func (s *Server) approvalMessageForTransport(tr chatbridge.Transport, p db.ChatBridgePush, share bool) (string, bool) {
-	return s.approvalMessageForLimit(p, share, chatbridge.TextLimit(tr))
-}
-
 func (s *Server) approvalMessageForLimit(p db.ChatBridgePush, share bool, limit int) (string, bool) {
 	var secrets []db.TaskSecret
 	if share && s != nil && s.m != nil && s.m.PG() != nil {

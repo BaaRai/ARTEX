@@ -23,7 +23,7 @@ func desyncTestServer(t *testing.T, total int, respond func(int) string) (string
 	got := make(chan string, total)
 	var wg sync.WaitGroup
 	go func() {
-		for i := 0; i < total; i++ {
+		for i := range total {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
@@ -166,7 +166,7 @@ func TestRaceHTTPToolAttributesBetweenRoundTransportFailureToBetweenRequest(t *t
 	if !res.IsError {
 		t.Fatalf("between-round failure should mark result incomplete: %s", res.Flatten())
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		<-got
 	}
 	rec.mu.Lock()
@@ -224,7 +224,7 @@ func TestRaceHTTPToolRoundsOutputsBuckets(t *testing.T) {
 	if len(out.Buckets) != 1 || out.Buckets[0].Count != 4 || len(out.Buckets[0].SampleExchangeIDs) == 0 {
 		t.Fatalf("buckets = %+v", out.Buckets)
 	}
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		<-got
 	}
 	for _, ex := range rec.exchanges {
@@ -268,7 +268,7 @@ func TestRaceHTTPToolMarksErrorWhenAttemptRecordingFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected Go error: %v", err)
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		<-got
 	}
 	if !res.IsError {
@@ -330,7 +330,7 @@ func TestRawHTTPDesyncProbeNotifiesTransportErrorOnceOnVariantFailures(t *testin
 	if err != nil {
 		t.Fatalf("unexpected Go error: %v", err)
 	}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		<-got
 	}
 	if !res.IsError {

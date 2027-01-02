@@ -68,8 +68,8 @@ func stripScoutTargetHosts(p map[string]any, text string) (cleaned string, hasCr
 		foundURL = true
 		trimmed := strings.TrimRight(tok, ".:")
 		suffix := tok[len(trimmed):]
-		schemeEnd := strings.Index(trimmed, "://")
-		authority := trimmed[schemeEnd+3:]
+		_, after, _ := strings.Cut(trimmed, "://")
+		authority := after
 		if strings.Contains(authority, "@") {
 			hasCredURL = true
 			return tok
@@ -90,7 +90,7 @@ func stripScoutTargetHosts(p map[string]any, text string) (cleaned string, hasCr
 		return cleaned, true
 	}
 	if !foundURL {
-		for _, raw := range strings.Fields(cleaned) {
+		for raw := range strings.FieldsSeq(cleaned) {
 			tok := strings.TrimRight(trimHostToken(raw), ":")
 			if h := parseSchemelessHostToken(tok); h != "" && !isScoutFileExt(h) {
 				hosts[h] = true

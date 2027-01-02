@@ -232,7 +232,7 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 			return 0
 		}
 		n := 0
-		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 			if strings.TrimSpace(line) != "" {
 				n++
 			}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -150,7 +151,7 @@ func TestFindingTrafficToolUpgradePreservesCustomization(t *testing.T) {
 		}
 	}
 	reader, _ := pg.GetTool("get_finding_traffic")
-	if reader.Enabled || !contains(reader.Agents, "reporter") {
+	if reader.Enabled || !slices.Contains(reader.Agents, "reporter") {
 		t.Fatal("reader should be bound without enabling it")
 	}
 	if err := pg.RemoveAgentFromTool("reporter", "get_finding_traffic"); err != nil {
@@ -158,7 +159,7 @@ func TestFindingTrafficToolUpgradePreservesCustomization(t *testing.T) {
 	}
 	s.seedFindingTrafficTools()
 	reader, _ = pg.GetTool("get_finding_traffic")
-	if contains(reader.Agents, "reporter") {
+	if slices.Contains(reader.Agents, "reporter") {
 		t.Fatal("restart overwrote user's unbinding")
 	}
 	if got, _ := pg.CurrentPrompt(worker.ID); got != "USER CUSTOM PROMPT" {
@@ -334,7 +335,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 				t.Fatal("export changed binary")
 			}
 		}
-		if strings.HasSuffix(entry.Name, ".md") && bytes.Contains(raw, []byte(fmt.Sprintf("evidence/%d/%d/", f.FindingID, third))) {
+		if strings.HasSuffix(entry.Name, ".md") && bytes.Contains(raw, fmt.Appendf(nil, "evidence/%d/%d/", f.FindingID, third)) {
 			linked = true
 		}
 	}

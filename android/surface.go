@@ -364,10 +364,7 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 				continue
 			}
 			remain := maxTotalAssetScanBytes - totalAssetScanBytes
-			limit := int64(maxAssetBytes)
-			if remain < limit {
-				limit = remain
-			}
+			limit := min(remain, int64(maxAssetBytes))
 			data, err := readZipFile(zf, limit)
 			if err != nil {
 				continue
@@ -415,7 +412,7 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 	for host, srcs := range hostSources {
 		s.Hosts = append(s.Hosts, HostRef{
 			Host:       host,
-			ThirdParty: isThirdPartySDKHost(host),
+			ThirdParty: IsThirdPartySDKHost(host),
 			Sources:    sortedKeys(srcs),
 		})
 	}
@@ -500,7 +497,7 @@ func buildComponent(kind string, node *xmlNode, pkg string) Component {
 		c.ReadPermission = attrString(node, "readPermission")
 		c.WritePermission = attrString(node, "writePermission")
 		if raw := attrString(node, "authorities"); raw != "" {
-			for _, part := range strings.Split(raw, ";") {
+			for part := range strings.SplitSeq(raw, ";") {
 				if p := strings.TrimSpace(part); p != "" {
 					c.Authorities = append(c.Authorities, p)
 				}
@@ -709,10 +706,6 @@ var thirdPartySDKSuffixes = []string{
 // IsThirdPartySDKHost reports whether host belongs to a known third-party SDK
 // or telemetry domain that should be kept as intel rather than an owned asset.
 func IsThirdPartySDKHost(host string) bool {
-	return isThirdPartySDKHost(host)
-}
-
-func isThirdPartySDKHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, sfx := range thirdPartySDKSuffixes {
 		if h == sfx || strings.HasSuffix(h, "."+sfx) {

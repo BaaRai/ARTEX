@@ -222,10 +222,7 @@ func stripRejectedEmbeddedJSON(snap db.TrafficEvidenceSnapshot, message string) 
 	failedAttempts := 0
 	// Allow a single valid embedded object up to the full message size while
 	// bounding cumulative total parsing work across the message linearly.
-	totalBudget := len(message) * 2
-	if totalBudget < embeddedJSONFailedScanBudget {
-		totalBudget = embeddedJSONFailedScanBudget
-	}
+	totalBudget := max(len(message)*2, embeddedJSONFailedScanBudget)
 
 	lastCopy := 0
 	rejectTail := func(cutAt int, reason string) {

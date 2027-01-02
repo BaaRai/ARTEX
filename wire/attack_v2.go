@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,13 +60,7 @@ func BuildRaceBuckets(attempts []RawHTTPResult) []RaceBucket {
 		}
 		g.firstSeen = true
 		if id := strings.TrimSpace(a.ExchangeID); id != "" && len(g.bucket.SampleExchangeIDs) < 3 {
-			dup := false
-			for _, have := range g.bucket.SampleExchangeIDs {
-				if have == id {
-					dup = true
-					break
-				}
-			}
+			dup := slices.Contains(g.bucket.SampleExchangeIDs, id)
 			if !dup {
 				g.bucket.SampleExchangeIDs = append(g.bucket.SampleExchangeIDs, id)
 			}
@@ -119,7 +114,7 @@ func wireBodyForShape(r RawHTTPResult) []byte {
 			continue
 		}
 		last := ""
-		for _, tok := range strings.Split(h.Value, ",") {
+		for tok := range strings.SplitSeq(h.Value, ",") {
 			if v := strings.ToLower(strings.TrimSpace(tok)); v != "" {
 				last = v
 			}
@@ -620,7 +615,7 @@ func desyncHeadersEqual(a, b RawHTTPResult) bool {
 func readDesyncResponses(conn net.Conn, methods []string, deadline time.Time) ([]RawHTTPResult, error) {
 	rr := newRawResponseReader(conn)
 	var out []RawHTTPResult
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		method := ""
 		if i < len(methods) {
 			method = methods[i]

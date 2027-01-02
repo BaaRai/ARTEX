@@ -58,7 +58,7 @@ func TestKubeSandboxE2E(t *testing.T) {
 		if err := pf.Start(); err != nil {
 			t.Fatalf("port-forward: %v", err)
 		}
-		for i := 0; i < 50; i++ {
+		for range 50 {
 			if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+pfPort, 200*time.Millisecond); err == nil {
 				err := conn.Close()
 				if err != nil {
@@ -277,11 +277,9 @@ func TestKubeSandboxE2E(t *testing.T) {
 	t.Run("kill stops running commands", func(t *testing.T) {
 		var wg sync.WaitGroup
 		var res ExecResponse
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			res, _ = c.Exec(ctx, taskID, ExecRequest{Argv: []string{"sleep", "300"}, TimeoutMS: 600000})
-		}()
+		})
 		// Kill only once the command runs.
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 			if r := sh(t, `pgrep -u 10001 -x sleep || true`); strings.TrimSpace(r.Stdout) != "" {

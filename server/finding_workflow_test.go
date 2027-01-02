@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -261,7 +262,7 @@ func TestFindingWorkflowMigrationPreservesUserConfiguration(t *testing.T) {
 	if !strings.Contains(search.Description, "accepts a bare host, host:port, or full URL") {
 		t.Fatal("traffic_search description migration missing host/port guidance")
 	}
-	if search.Enabled || !contains(search.Agents, "reporter") || get.Enabled || len(get.Agents) != 1 || get.Agents[0] != "custom-agent" {
+	if search.Enabled || !slices.Contains(search.Agents, "reporter") || get.Enabled || len(get.Agents) != 1 || get.Agents[0] != "custom-agent" {
 		t.Fatal("default/custom reader binding migration incorrect")
 	}
 	if err := pg.RemoveAgentFromTool("reporter", "traffic_search"); err != nil {
@@ -269,7 +270,7 @@ func TestFindingWorkflowMigrationPreservesUserConfiguration(t *testing.T) {
 	}
 	s.seedFindingWorkflowTools()
 	search, _ = pg.GetTool("traffic_search")
-	if contains(search.Agents, "reporter") {
+	if slices.Contains(search.Agents, "reporter") {
 		t.Fatal("one-time migration undid later unbinding")
 	}
 }

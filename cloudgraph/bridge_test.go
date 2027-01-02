@@ -149,7 +149,7 @@ func TestBridgeLinks(t *testing.T) {
 		{"the reader made up the name", strings.Replace(home, "prod", kubeUnnamed, 1), map[string]cluster{kubeUnnamed: {}}, "", 1, true},
 	} {
 		c := NewCollector(Limits{})
-		for _, id := range strings.Fields(tt.managed) {
+		for id := range strings.FieldsSeq(tt.managed) {
 			switch name := lastPart(id); {
 			case strings.HasPrefix(id, "arn:"):
 				awsKeep(t, c, kindAWSCluster, map[string]awsCluster{id: {Name: name}})

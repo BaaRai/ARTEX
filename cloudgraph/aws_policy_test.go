@@ -56,7 +56,7 @@ func awsStatements(lines ...string) []awsStatement {
 			kind, value, _ := strings.Cut(p, ":")
 			s.NotPrincipals = append(s.NotPrincipals, awsPrincipal{kind, value})
 		}
-		for _, c := range strings.Split(conditions, "; ") {
+		for c := range strings.SplitSeq(conditions, "; ") {
 			if c == "" {
 				continue
 			}

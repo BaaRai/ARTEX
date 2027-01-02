@@ -164,13 +164,7 @@ func (s *Server) oobCheckTool() actool.CoreTool {
 			}
 			limit := defaultOOBCheckLimit
 			if req.Limit != nil {
-				limit = *req.Limit
-				if limit < minOOBCheckLimit {
-					limit = minOOBCheckLimit
-				}
-				if limit > maxOOBCheckLimit {
-					limit = maxOOBCheckLimit
-				}
+				limit = min(max(*req.Limit, minOOBCheckLimit), maxOOBCheckLimit)
 			}
 
 			taskID := strconv.FormatInt(ri.TaskID, 10)

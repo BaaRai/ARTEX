@@ -266,13 +266,11 @@ func TestTaskSecretsConcurrentWriters(t *testing.T) {
 	for _, user := range []string{"a", "b", "c", "d"} {
 		var wg sync.WaitGroup
 		for kind, value := range values {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{Domain: "corp.test", Username: user, Source: "agent", SecretKind: kind, Password: value}); err != nil {
 					t.Errorf("%s of %s: %v", kind, user, err)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 	}

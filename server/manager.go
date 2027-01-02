@@ -176,7 +176,7 @@ type taskLifecycleState struct {
 }
 
 func (l taskLifecycleState) stopped() bool {
-	return l.Paused || l.Status == "paused" || l.Queued || isTerminalStatus(l.Status)
+	return l.Paused || l.Status == "paused" || l.Queued || pgdb.IsTerminal(l.Status)
 }
 
 // installMirroredStopCleanup records a pending mirrored-stop cleanup and
@@ -275,11 +275,11 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.PlanQuietMode = state.PlanQuietMode
 	t.Name = state.Name
 	t.PinnedAt = state.PinnedAt
-	if (!t.Paused && state.Paused) || (t.Status != state.Status && (state.Status == "paused" || isTerminalStatus(state.Status))) {
+	if (!t.Paused && state.Paused) || (t.Status != state.Status && (state.Status == "paused" || pgdb.IsTerminal(state.Status))) {
 		t.stopGen.Add(1)
 	}
-	if t.isHeavy() && isTerminalStatus(t.Status) != isTerminalStatus(state.Status) {
-		t.terminalStopPending.Store(isTerminalStatus(state.Status))
+	if t.isHeavy() && pgdb.IsTerminal(t.Status) != pgdb.IsTerminal(state.Status) {
+		t.terminalStopPending.Store(pgdb.IsTerminal(state.Status))
 	}
 	t.Status = state.Status
 	t.Paused = state.Paused
@@ -1468,10 +1468,6 @@ func (m *Manager) Close() error {
 	return m.pg.Close()
 }
 
-// isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
-// Package-local shim over db.IsTerminal so all server files share one definition.
-func isTerminalStatus(status string) bool { return pgdb.IsTerminal(status) }
-
 // unixOrZero returns t's unix seconds, or 0 when the time is nil.
 func unixOrZero(t *time.Time) int64 {
 	if t == nil {
@@ -1545,15 +1541,11 @@ var searchBackendEndpoints = map[string]string{
 	"keenable":   "https://api.keenable.ai",
 }
 
-// targetGateEndpoints lists the endpoints of the platform's own services, which
+// targetGateEndpointsContext lists the endpoints of the platform's own services, which
 // the target gate exempts from approval: every LLM gateway, the search backend
 // in use, and the proxies an agent may name on a command line (the recording
 // proxy, the global egress proxy, the search proxy and each profile's proxy).
 // It is read on every gated call, so the exemptions follow the configuration.
-func (m *Manager) targetGateEndpoints() []string {
-	return m.targetGateEndpointsContext(context.Background())
-}
-
 func (m *Manager) targetGateEndpointsContext(ctx context.Context) []string {
 	var out []string
 	if m.pg != nil {
@@ -2106,7 +2098,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 
 	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
 	var committedMode string
-	revive := isTerminalStatus(expectedStatus) && !isTerminalStatus(status)
+	revive := pgdb.IsTerminal(expectedStatus) && !pgdb.IsTerminal(status)
 	if revive {
 		tx, err := m.pg.Begin()
 		if err != nil {
@@ -3266,7 +3258,7 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 		return 0, 0, pgdb.ErrTaskNotFound
 	}
 	snap := t.lifecycleSnapshot()
-	if isTerminalStatus(snap.Status) {
+	if pgdb.IsTerminal(snap.Status) {
 		return 0, 0, pgdb.ErrTaskTerminal
 	}
 	if snap.TimeoutSeconds <= 0 {
@@ -3309,7 +3301,7 @@ func (m *Manager) ClearTaskTimeout(id string) (bool, error) {
 	if t == nil {
 		return false, pgdb.ErrTaskNotFound
 	}
-	if isTerminalStatus(t.lifecycleSnapshot().Status) {
+	if pgdb.IsTerminal(t.lifecycleSnapshot().Status) {
 		return false, pgdb.ErrTaskTerminal
 	}
 	changed, err := m.pg.ClearTaskTimeout(n)

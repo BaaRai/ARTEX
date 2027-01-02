@@ -95,7 +95,7 @@ func TestDeleteFindings(t *testing.T) {
 	es := d.Exploration(tk.ExplorationID)
 	ids := make([]int64, 0, 2)
 	nodeIDs := make([]int64, 0, 2)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		nodeID, err := es.AddNode(KindFinding, map[string]any{"summary": "x", "severity": "high"}, 5, "confirmed", "worker", nil)
 		if err != nil {
 			t.Fatal(err)

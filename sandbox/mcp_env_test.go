@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,13 +23,7 @@ func TestMCPContainerEnvHasNoAllProxy(t *testing.T) {
 		"http_proxy=http://artex-egress-t1:3128",
 		"https_proxy=http://artex-egress-t1:3128",
 	} {
-		found := false
-		for _, kv := range env {
-			if kv == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(env, want)
 		if !found {
 			t.Fatalf("MCP container env is missing %q: %v", want, env)
 		}

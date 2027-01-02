@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 func TestNoteError(t *testing.T) {
@@ -141,19 +143,19 @@ func TestValidateHeaderValue(t *testing.T) {
 }
 
 func TestValidToken(t *testing.T) {
-	if !ValidToken("GET") {
+	if !httpguts.ValidHeaderFieldName("GET") {
 		t.Error("GET rejected")
 	}
-	if !ValidToken("x-custom-header") {
+	if !httpguts.ValidHeaderFieldName("x-custom-header") {
 		t.Error("x-custom-header rejected")
 	}
-	if ValidToken("") {
+	if httpguts.ValidHeaderFieldName("") {
 		t.Error("empty accepted")
 	}
-	if ValidToken("bad header") {
+	if httpguts.ValidHeaderFieldName("bad header") {
 		t.Error("space accepted")
 	}
-	if ValidToken("bad\theader") {
+	if httpguts.ValidHeaderFieldName("bad\theader") {
 		t.Error("tab accepted")
 	}
 }
@@ -203,7 +205,7 @@ func TestSHA256Hex(t *testing.T) {
 	if len(got) != 64 {
 		t.Fatalf("length %d", len(got))
 	}
-	if got != sha256Hex([]byte("hello")) {
+	if got != SHA256Hex([]byte("hello")) {
 		t.Error("mismatch with internal function")
 	}
 }

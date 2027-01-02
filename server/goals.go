@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -154,7 +155,7 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	// during the drain window could over-admit if deletion later aborts and the
 	// persisted running task is restored.
 	deleting := s.engine.IsDeleting(t.ID)
-	stopped := lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status)
+	stopped := lifecycle.Queued || lifecycle.Paused || pgdb.IsTerminal(lifecycle.Status)
 	readyOrActive := false
 	if !stopped && !deleting && !barrier {
 		// The runner can still be executing commands after the provider
@@ -169,7 +170,7 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	}
 	if stopped {
 		// Terminal publication precedes cancellation of sibling workers.
-		return isTerminalStatus(lifecycle.Status) && t.isHeavy() && (s.engine.inflightCount(t.ID) > 0 ||
+		return db.IsTerminal(lifecycle.Status) && t.isHeavy() && (s.engine.inflightCount(t.ID) > 0 ||
 			s.engine.sandboxMode == sandbox.ModeRequired && t.terminalStopPending.Load())
 	}
 	if deleting {
@@ -273,7 +274,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, errLocalPauseIncomplete
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if mode == "bootstrap" && (probeCtx.Err() != nil || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.Started(t.ID)) {
+	if mode == "bootstrap" && (probeCtx.Err() != nil || lifecycle.Paused || lifecycle.Queued || db.IsTerminal(lifecycle.Status) || s.engine.Started(t.ID)) {
 		return lifecycle.Queued, nil
 	}
 	if stopGen != t.stopGen.Load() {
@@ -286,7 +287,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, fmt.Errorf("task %s is no longer done; refresh and retry", t.ID)
 	}
 	if requirePaused {
-		if isTerminalStatus(lifecycle.Status) {
+		if pgdb.IsTerminal(lifecycle.Status) {
 			return false, fmt.Errorf("a terminal task cannot be resumed")
 		}
 		// Older sandbox failures (or a failed pause write) can leave only the
@@ -312,7 +313,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		// without disabling ordinary goal updates.
 		return false, fmt.Errorf("task %s is paused; resume it explicitly to lift the pause", t.ID)
 	}
-	wasTerminal := isTerminalStatus(lifecycle.Status)
+	wasTerminal := pgdb.IsTerminal(lifecycle.Status)
 	if s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
 	}
@@ -507,7 +508,7 @@ func (s *Server) hasReadyQueuedTaskFor(excludeID string, queuedHeavyBlocked, hea
 		// for FIFO promotion, so it does not hold a ready backlog place
 		// either. The marker load is last, after the lifecycle and
 		// readiness reads, matching the mirror's publication order.
-		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) && s.engine.ReadyFor(task) && !task.mirroredStopCleanupOwed() {
+		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !pgdb.IsTerminal(lifecycle.Status) && s.engine.ReadyFor(task) && !task.mirroredStopCleanupOwed() {
 			return true
 		}
 	}
@@ -625,7 +626,7 @@ func (s *Server) reconcileConcurrencyLocked(readiness *sandboxReadiness) []*Task
 			i := (s.sandboxStopCursor + offset) % len(tasks)
 			task := tasks[i]
 			lifecycle := task.lifecycleSnapshot()
-			terminal := isTerminalStatus(lifecycle.Status) && task.terminalStopPending.Load()
+			terminal := db.IsTerminal(lifecycle.Status) && task.terminalStopPending.Load()
 			if remote && (task.localPauseIncomplete || terminal) {
 				if s.heavyChatActive(task) || s.engine.IsDeleting(task.ID) || task.mirroredStopCleanupOwed() ||
 					terminal && s.engine.inflightCount(task.ID) > 0 {
@@ -714,7 +715,7 @@ func (s *Server) reconcileConcurrencyLocked(readiness *sandboxReadiness) []*Task
 				continue // probe runner health on the next pass
 			}
 		}
-		if lifecycle.Queued && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) {
+		if lifecycle.Queued && !task.localPauseIncomplete && !db.IsTerminal(lifecycle.Status) {
 			queued = append(queued, queuedTask{task: task, lifecycle: lifecycle})
 		}
 	}

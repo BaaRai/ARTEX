@@ -622,8 +622,8 @@ func (s *rmScanState) walkStmt(stmt *syntax.Stmt, evalDepth, astDepth int, inher
 			}
 			break
 		}
-		for i := len(rightStack) - 1; i >= 0; i-- {
-			if s.walkStmt(rightStack[i], evalDepth, astDepth, effectiveHS) {
+		for _, r := range slices.Backward(rightStack) {
+			if s.walkStmt(r, evalDepth, astDepth, effectiveHS) {
 				return true
 			}
 		}
@@ -943,7 +943,7 @@ func (s *rmScanState) evalHereStringsForRm(hereStrings []string, evalDepth int) 
 }
 
 func hasDoubleDashCommand(args []rmArg) bool {
-	for i := 0; i < len(args); i++ {
+	for i := range args {
 		if args[i].text == "--" {
 			return i+1 < len(args)
 		}
@@ -1413,8 +1413,8 @@ func extractCommandFlagScript(args []rmArg) (string, bool) {
 			}
 			return "", false
 		}
-		if strings.HasPrefix(w, "--command=") {
-			return strings.TrimPrefix(w, "--command="), true
+		if after, ok := strings.CutPrefix(w, "--command="); ok {
+			return after, true
 		}
 		if len(w) > 2 && w[0] == '-' && w[1] != '-' {
 			for j := 1; j < len(w); j++ {
@@ -1544,8 +1544,8 @@ func unwrapEnvFlags(args []rmArg, start int) (int, string, bool) {
 			}
 			continue
 		}
-		if strings.HasPrefix(w, "--split-string=") {
-			return i, strings.TrimPrefix(w, "--split-string="), true
+		if after, ok := strings.CutPrefix(w, "--split-string="); ok {
+			return i, after, true
 		}
 		if shellEnvFlagsWithArg[w] {
 			if i < len(args) {
@@ -1654,10 +1654,8 @@ func hasCatastrophicRmArgsTracked(args []rmArg) (bool, int) {
 	if !recursiveOrForce {
 		return false, firstDashDash
 	}
-	for _, op := range operands {
-		if isCatastrophicRmOperand(op) {
-			return true, firstDashDash
-		}
+	if slices.ContainsFunc(operands, isCatastrophicRmOperand) {
+		return true, firstDashDash
 	}
 	return false, firstDashDash
 }
@@ -1682,12 +1680,7 @@ func isCatastrophicRmOperand(op rmArg) bool {
 	if truncated {
 		return true
 	}
-	for _, cand := range expanded {
-		if isRootOrRootGlobPath(cand) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(expanded, isRootOrRootGlobPath)
 }
 
 // isRootOrRootGlobPath reports whether a statically unquoted operand resolves
@@ -2478,10 +2471,7 @@ func (s *sandboxShellLineState) effectiveCommand() string {
 }
 
 func (s *sandboxShellLineState) maxTrackPendingRunes() int {
-	n := len(s.trackComments.continued)
-	if len(s.trackNoComments.continued) > n {
-		n = len(s.trackNoComments.continued)
-	}
+	n := max(len(s.trackNoComments.continued), len(s.trackComments.continued))
 	if s.trackComments.heredocBody != nil && len(s.trackComments.heredocBody.continued) > n {
 		n = len(s.trackComments.heredocBody.continued)
 	}
@@ -2492,10 +2482,7 @@ func (s *sandboxShellLineState) maxTrackPendingRunes() int {
 }
 
 func (s *sandboxShellLineState) maxTrackPendingBytes() int {
-	n := s.trackComments.byteLen
-	if s.trackNoComments.byteLen > n {
-		n = s.trackNoComments.byteLen
-	}
+	n := max(s.trackNoComments.byteLen, s.trackComments.byteLen)
 	if s.trackComments.heredocBody != nil && s.trackComments.heredocBody.byteLen > n {
 		n = s.trackComments.heredocBody.byteLen
 	}
@@ -4115,7 +4102,7 @@ func listSandboxTmuxSessions(ctx context.Context, sock string, tc *actool.ToolCo
 		return nil, fmt.Errorf("tmux list-sessions failed (exit %d): %s", resp.ExitCode, strings.TrimSpace(resp.Stderr))
 	}
 	var out []sandboxTmuxSession
-	for _, line := range strings.Split(strings.TrimSpace(resp.Stdout), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(resp.Stdout), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue

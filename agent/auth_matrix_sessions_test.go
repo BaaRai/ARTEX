@@ -1053,10 +1053,10 @@ func TestRecordBlindWireExchangePreservesURLAndFramingWithShortCredentials(t *te
 					"Host: 127.0.0.1:" + port + "\r\n" +
 					"Cookie: sid=" + activeSecret + "; seen=1\r\n\r\n",
 			),
-			ResponseHead: []byte(fmt.Sprintf(
+			ResponseHead: fmt.Appendf(nil,
 				"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n",
 				len(rawBody),
-			)),
+			),
 			ResponseBody: rawBody,
 		}, "")
 		if err != nil || id == "" {

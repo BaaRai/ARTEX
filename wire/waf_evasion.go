@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -777,13 +778,10 @@ func chunkBodyBounded(body []byte, chunkSize int, extension bool) ([]byte, bool)
 	if len(body) == 0 || chunkSize <= 0 {
 		return nil, false
 	}
-	for attempts := 0; attempts < 8; attempts++ {
+	for range 8 {
 		var b bytes.Buffer
 		for i := 0; i < len(body); i += chunkSize {
-			end := i + chunkSize
-			if end > len(body) {
-				end = len(body)
-			}
+			end := min(i+chunkSize, len(body))
 			fmt.Fprintf(&b, "%x", end-i)
 			if extension {
 				b.WriteString(";x=1")
@@ -1243,7 +1241,7 @@ func wafBlockedBodyFingerprint(body []byte) string {
 			push("", true)
 			return
 		}
-		for _, part := range strings.Split(span, "-") {
+		for part := range strings.SplitSeq(span, "-") {
 			emitWord(part)
 		}
 	}
@@ -1379,7 +1377,7 @@ func wafBodyForCheckpoint(r RawHTTPResult) []byte {
 		if !strings.EqualFold(strings.TrimSpace(h.Name), "Content-Encoding") {
 			continue
 		}
-		for _, tok := range strings.Split(h.Value, ",") {
+		for tok := range strings.SplitSeq(h.Value, ",") {
 			if enc := strings.ToLower(strings.TrimSpace(tok)); enc != "" && enc != "identity" {
 				encodings = append(encodings, enc)
 			}
@@ -1389,8 +1387,8 @@ func wafBodyForCheckpoint(r RawHTTPResult) []byte {
 		return body
 	}
 	out := body
-	for i := len(encodings) - 1; i >= 0; i-- {
-		decoded, ok := wafDecodeBounded(out, encodings[i], maxShapeBodyBytes)
+	for _, encoding := range slices.Backward(encodings) {
+		decoded, ok := wafDecodeBounded(out, encoding, maxShapeBodyBytes)
 		if !ok {
 			return out
 		}

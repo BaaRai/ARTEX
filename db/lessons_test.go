@@ -2600,11 +2600,9 @@ func TestApplyReportVerificationConcurrentSyncDoesNotRestoreWithdrawnPG(t *testi
 			lessonSyncAfterFindingsReadHook = prevHook
 		}()
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			firstDone <- firstFn(context.WithValue(subCtx, txTagKey{}, firstName))
-		}()
+		})
 
 		select {
 		case <-firstAfterRead:
@@ -2614,11 +2612,9 @@ func TestApplyReportVerificationConcurrentSyncDoesNotRestoreWithdrawnPG(t *testi
 			t.Fatalf("timed out waiting for %s to pause after findings read", firstName)
 		}
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			secondDone <- secondFn(context.WithValue(subCtx, txTagKey{}, secondName))
-		}()
+		})
 
 		var secondFinishedEarly, secondBlockedOnLock bool
 		var secondErr error

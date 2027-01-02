@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,10 +138,7 @@ func (s *sink) run() {
 				}
 			}
 		}
-		written := actual - flushed
-		if written > pendingSize {
-			written = pendingSize
-		}
+		written := min(actual-flushed, pendingSize)
 		complete := 0
 		boundary := int64(0)
 		for _, n := range pending {
@@ -454,16 +452,13 @@ func trimIncompleteArchiveTail(root *os.Root, name string, f *os.File, opened os
 	const chunk = 4096
 	safe := int64(0)
 	for end := size; end > 0; {
-		start := end - chunk
-		if start < 0 {
-			start = 0
-		}
+		start := max(end-chunk, 0)
 		buf := make([]byte, end-start)
 		if err := readAtFull(rf, buf, start); err != nil {
 			return 0, err
 		}
-		for i := len(buf) - 1; i >= 0; i-- {
-			if buf[i] == '\n' {
+		for i, b := range slices.Backward(buf) {
+			if b == '\n' {
 				safe = start + int64(i) + 1
 				break
 			}

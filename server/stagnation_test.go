@@ -62,7 +62,7 @@ func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
 		RespHeader: http.Header{"Content-Type": []string{"application/json"}},
 		RespBody:   []byte(`{"error":"not found"}`),
 	}
-	for i := 0; i < 25; i++ {
+	for range 25 {
 		l.observed(obs)
 	}
 	l.wait()
@@ -90,7 +90,7 @@ func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
 	}
 	for i := 2; i <= 40; i++ {
 		ok.ID = fmt.Sprintf("1700000000-%04d", i)
-		ok.RespBody = []byte(fmt.Sprintf(`{"count":%d}`, i))
+		ok.RespBody = fmt.Appendf(nil, `{"count":%d}`, i)
 		l.observed(ok)
 	}
 	l.wait()
@@ -136,7 +136,7 @@ func TestStagnationObserverWarnsInGoalModeWithoutFrontier(t *testing.T) {
 		RespHeader: http.Header{"Content-Type": []string{"application/json"}},
 		RespBody:   []byte(`{"error":"not found"}`),
 	}
-	for i := 0; i < 25; i++ {
+	for range 25 {
 		l.observed(obs)
 	}
 	l.wait()
@@ -171,7 +171,7 @@ func TestTargetHealthObserverWarnsOnOutageAcrossRoutes(t *testing.T) {
 		RespBody:   []byte("<html>ok</html>"),
 	}
 	l.observed(sample)
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		s := sample
 		s.ID = fmt.Sprintf("1700000000-%04d", 300+i)
 		s.Status = 502
@@ -215,7 +215,7 @@ func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
 		RespBody:   []byte("<html>ok</html>"),
 	}
 	l.observed(healthy)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		tr := traffic.Observed{
 			ID: fmt.Sprintf("1700000000-%04d", 410+i), TaskID: "7", Method: "GET",
 			URL: "http://app.example.test:8080/login", Host: "app.example.test:8080", Template: "/login",
@@ -313,7 +313,7 @@ func TestSteerWorkDoesNotCancelWritebackAndTargetHealthEvictsStagnation(t *testi
 	}
 
 	// Fill warnBox to capacity (8) with stagnation warnings, then queue a target-health warning.
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		e.WarnTask("7", fmt.Sprintf("Endpoint GET /a repeated %d times", 25+i))
 	}
 	e.WarnTask("7", "[Target health] Target host 10.0.0.1:80 returned 15 consecutive gateway/failure responses.")
@@ -447,7 +447,7 @@ func TestStagnationObserverIgnoresStaticAssets(t *testing.T) {
 	l := newStagnationLink(m, traffic.NewStagnationTracker(25))
 	t.Cleanup(l.stop)
 
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		l.observed(traffic.Observed{
 			ID: fmt.Sprintf("1700000000-%04d", i+1), TaskID: "7", IntentID: 42, Method: "GET",
 			URL: "http://app.example.test/assets/app.js", Host: "app.example.test", Template: "/assets/app.js", Status: 200,

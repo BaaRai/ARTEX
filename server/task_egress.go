@@ -154,7 +154,7 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 		}
 		buf = buf[i+1:]
 	}
-	for _, line := range bytes.Split(buf, []byte{'\n'}) {
+	for line := range bytes.SplitSeq(buf, []byte{'\n'}) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}

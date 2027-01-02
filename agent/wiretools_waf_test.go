@@ -40,9 +40,7 @@ func startAgentWAFServer(t *testing.T, keyword string) *agentWAFServer {
 			if err != nil {
 				return
 			}
-			s.wg.Add(1)
-			go func() {
-				defer s.wg.Done()
+			s.wg.Go(func() {
 				defer conn.Close()
 				data := readSent(conn)
 				if len(data) == 0 {
@@ -52,15 +50,15 @@ func startAgentWAFServer(t *testing.T, keyword string) *agentWAFServer {
 				s.received = append(s.received, append([]byte(nil), data...))
 				s.mu.Unlock()
 				body := data
-				if idx := bytes.Index(data, []byte("\r\n\r\n")); idx >= 0 {
-					body = data[idx+4:]
+				if _, after, ok := bytes.Cut(data, []byte("\r\n\r\n")); ok {
+					body = after
 				}
 				if bytes.Contains(body, []byte(s.keyword)) {
 					_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nWAF blocked")
 					return
 				}
 				_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbaseline-ok")
-			}()
+			})
 		}
 	}()
 	t.Cleanup(func() {

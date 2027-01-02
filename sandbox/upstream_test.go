@@ -787,8 +787,8 @@ func TestDockerProxyUpstreamProxyEnv(t *testing.T) {
 		}
 		tokA := ""
 		for _, kv := range direct {
-			if strings.HasPrefix(kv, EnvPanelDialToken+"=") {
-				tokA = strings.TrimPrefix(kv, EnvPanelDialToken+"=")
+			if after, ok := strings.CutPrefix(kv, EnvPanelDialToken+"="); ok {
+				tokA = after
 			}
 		}
 		tokB := f.envValue(EnvPanelDialToken)

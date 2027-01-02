@@ -187,8 +187,8 @@ func inconsistentState(records []decoyRow) bool {
 	drifted, lost := map[uint64]bool{}, map[uint64]bool{}
 	missing := map[uint64]uint64{} // object -> its collection
 	epoch := 0
-	for i := len(records) - 1; i >= 0; i-- { // oldest first
-		rec, s := records[i], records[i].state
+	for _, rec := range slices.Backward(records) { // oldest first
+		s := rec.state
 		switch rec.method {
 		case http.MethodGet:
 		case http.MethodHead, http.MethodOptions:

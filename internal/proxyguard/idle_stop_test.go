@@ -31,16 +31,14 @@ func TestIdleStopNeverResurrectsTimer(t *testing.T) {
 		var reads atomic.Int64
 		var wg sync.WaitGroup
 		for range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				buf := make([]byte, 1)
 				for active.Load() {
 					_, _ = r.Read(buf)
 					reads.Add(1)
 					runtime.Gosched()
 				}
-			}()
+			})
 		}
 		for reads.Load() < 20 {
 			runtime.Gosched()

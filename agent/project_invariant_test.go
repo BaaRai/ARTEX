@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -15,9 +16,7 @@ func invariantFact(t *testing.T, id int64, over map[string]any) *db.Node {
 		"subtype": db.FactSubtypeProjectInvariant, "invariant_kind": "authorization_rule", "summary": fmt.Sprintf("Rule %d: only the owner may cancel an order", id),
 		"confidence": "observed", "provenance": factProvenanceRecorded,
 	}
-	for k, v := range over {
-		p[k] = v
-	}
+	maps.Copy(p, over)
 	return makeTestNode(t, id, db.KindFact, "confirmed", p)
 }
 

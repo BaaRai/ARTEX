@@ -382,9 +382,7 @@ func renderCVESummary(record string, envelope map[string]any, render func(string
 			return ""
 		}
 		out := map[string]any{"record_summarized": true, "summary": s}
-		for k, v := range envelope {
-			out[k] = v
-		}
+		maps.Copy(out, envelope)
 		if missing := b.missingFields(s); len(missing) > 0 {
 			out["missing_in_source"] = missing
 		}

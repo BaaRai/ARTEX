@@ -14,6 +14,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -121,7 +122,7 @@ func wakePlanner(t *testing.T, f *targetScopeFixture, task *Task, intentID int64
 		waitUntil(t, "a planner round", func() bool {
 			task.trigMu.Lock()
 			defer task.trigMu.Unlock()
-			return len(task.pendingTriggers) == 0 || isTerminalStatus(f.m.TaskStatus(task.ID))
+			return len(task.pendingTriggers) == 0 || pgdb.IsTerminal(f.m.TaskStatus(task.ID))
 		})
 	}
 }
@@ -150,7 +151,7 @@ func TestPausedIntentKeepsTaskWithoutOpenGoalOpen(t *testing.T) {
 			}
 			f.runPlannerLoop(t, task)
 			wakePlanner(t, f, task, intentID)
-			if st := f.m.TaskStatus(task.ID); isTerminalStatus(st) {
+			if st := f.m.TaskStatus(task.ID); pgdb.IsTerminal(st) {
 				t.Fatalf("task settled %q while its paused intent waits for the operator", st)
 			}
 

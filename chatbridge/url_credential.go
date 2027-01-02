@@ -116,11 +116,11 @@ func urlCredentialAt(token string, end, limit int) (string, bool) {
 			}
 		}
 	}
-	first := strings.IndexByte(token, '@')
-	if first < 0 {
+	before, _, ok := strings.Cut(token, "@")
+	if !ok {
 		return "", false
 	}
-	pre := token[:first]
+	pre := before
 	if !strings.ContainsAny(pre, "/?#") {
 		// "user:pass@host", "token@host", or a password that itself holds '@'.
 		return token[end+1:], true

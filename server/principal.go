@@ -15,7 +15,7 @@ const (
 	// setup, backed by a user_sessions row.
 	AuthPassword AuthMethod = "password"
 	// AuthLegacyToken is a token from a release before session rows. It has
-	// no session id, so logout cannot revoke it (legacyTokenOK).
+	// no session id, so logout cannot revoke it (legacyTokenOKAt).
 	AuthLegacyToken AuthMethod = "legacy_token"
 )
 

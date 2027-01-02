@@ -18,7 +18,7 @@ func chainWindowFacts(t *testing.T, n int) []*db.Node {
 			"evidence": "LFI on https://app.example.test/download", "confidence": "observed",
 		}),
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		facts = append(facts, makeTestNode(t, int64(100+i), db.KindFact, "confirmed", map[string]any{
 			"subtype": db.FactSubtypeCapability, "status": "required", "verified": false,
 			"holder": "admin", "verb": "know_credential", "object": fmt.Sprintf("admin_panel_%d", i),

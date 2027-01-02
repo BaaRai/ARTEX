@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -503,9 +504,7 @@ func (e *Engine) Status(ctx context.Context) Status {
 	e.mu.Lock()
 	s.Totals = e.total
 	s.SuppressedReasons = make(map[string]int64, len(e.suppressedReasons))
-	for reason, n := range e.suppressedReasons {
-		s.SuppressedReasons[reason] = n
-	}
+	maps.Copy(s.SuppressedReasons, e.suppressedReasons)
 	e.mu.Unlock()
 	return s
 }

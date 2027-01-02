@@ -36,8 +36,8 @@ func hasNonExampleEgressScope(domains, cidrs []string) bool {
 	}
 	for _, d := range domains {
 		d = strings.TrimSpace(d)
-		if strings.HasPrefix(d, "=") {
-			d = strings.TrimPrefix(d, "=")
+		if after, ok := strings.CutPrefix(d, "="); ok {
+			d = after
 			if d == "" || strings.Contains(d, "=") || strings.HasPrefix(d, "*.") || strings.HasPrefix(d, ".") {
 				continue
 			}
@@ -95,7 +95,7 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		canonical = ip.Unmap().String()
 	} else {
 		canonical, hostErr = db.ValidInterceptDomain(args.Host)
-		for _, label := range strings.Split(canonical, ".") {
+		for label := range strings.SplitSeq(canonical, ".") {
 			if len(label) == 0 || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
 				hostErr = fmt.Errorf("invalid DNS label")
 			}

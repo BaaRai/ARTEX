@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -785,9 +786,7 @@ func (b *KubernetesBackend) taskLabels(kt *kubeTask, component string) map[strin
 
 func (b *KubernetesBackend) meta(name string, kt *kubeTask, component string, extra map[string]string) map[string]any {
 	ann := map[string]string{AnnotationTaskID: kt.taskID}
-	for k, v := range extra {
-		ann[k] = v
-	}
+	maps.Copy(ann, extra)
 	m := map[string]any{"name": name, "annotations": ann}
 	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTaskHash: kt.hash}
 	if component != "" {
@@ -1483,10 +1482,6 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string, pendin
 		}
 	}
 	return found, nil
-}
-
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
-	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil, WorkerMemoryProfileStandard)
 }
 
 func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, profile WorkerMemoryProfile) (*kubeTask, error) {

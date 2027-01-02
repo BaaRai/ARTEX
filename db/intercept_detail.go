@@ -168,41 +168,8 @@ type execContexter interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// resolveIntercept writes the decision of ResolveInterceptBy through q. The
+// resolveInterceptContext writes the decision of ResolveInterceptBy through q. The
 // caller has validated decidedBy.
-func resolveIntercept(q egressExecer, id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
-	if qc, ok := q.(execContexter); ok {
-		return resolveInterceptContext(context.Background(), qc, id, status, action, reason, decidedBy, approver, remoteAddr)
-	}
-	execution := "not_executed"
-	if action == "allow" {
-		execution = "awaiting_result"
-	}
-	fields := map[string]any{
-		"effective_action": action, "decision_reason": reason, "execution_status": execution,
-	}
-	if approver != "" {
-		fields["approver"] = approver
-	}
-	if remoteAddr != "" {
-		fields["approver_addr"] = remoteAddr
-	}
-	patch, err := json.Marshal(fields)
-	if err != nil {
-		return false, err
-	}
-	r, err := q.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
-		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
-        CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
-        THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END
-        WHERE id=$1 AND status='pending'`, id, status, jsonbClean(patch), action, decidedBy)
-	if err != nil {
-		return false, err
-	}
-	n, err := r.RowsAffected()
-	return n == 1, err
-}
-
 func resolveInterceptContext(ctx context.Context, q execContexter, id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()

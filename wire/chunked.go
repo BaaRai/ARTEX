@@ -58,9 +58,9 @@ var (
 // parse and remove BWS.
 func parseChunkSize(line string) (int64, error) {
 	size := line
-	if i := strings.IndexByte(line, ';'); i >= 0 {
-		size = trimTrailingBWS(line[:i])
-		if err := validChunkExt(line[i+1:]); err != nil {
+	if before, after, ok := strings.Cut(line, ";"); ok {
+		size = trimTrailingBWS(before)
+		if err := validChunkExt(after); err != nil {
 			return 0, err
 		}
 	}

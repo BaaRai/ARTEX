@@ -90,7 +90,7 @@ func TestValidateHTTPURL(t *testing.T) {
 	t.Parallel()
 	ok := []string{"https://example.com/hook", "http://10.0.0.1:8080/x?y=1"}
 	for _, s := range ok {
-		if err := validateHTTPURL(s); err != nil {
+		if err := ValidateEndpointURL(s); err != nil {
 			t.Errorf("%q should be accepted: %v", s, err)
 		}
 	}
@@ -98,7 +98,7 @@ func TestValidateHTTPURL(t *testing.T) {
 	// them is beyond the expected scope.
 	bad := []string{"", "file:///etc/passwd", "ftp://example.com", "https://", "gopher://x"}
 	for _, s := range bad {
-		if err := validateHTTPURL(s); err == nil {
+		if err := ValidateEndpointURL(s); err == nil {
 			t.Errorf("%q should be rejected", s)
 		}
 	}

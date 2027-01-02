@@ -59,7 +59,7 @@ VALUES ('service', $1, 'http', $2, ARRAY[$3]::bigint[])`, serviceURL, host, seco
 		if err := waitForTaskDeleteResult(deleteDone); err != nil {
 			t.Fatal(err)
 		}
-		if containsDeleteHost(preparedHosts, host) {
+		if slices.Contains(preparedHosts, host) {
 			t.Fatalf("newly shared host %q was selected for traffic deletion: %v", host, preparedHosts)
 		}
 		var remaining int
@@ -103,7 +103,7 @@ VALUES ('service', $1, 'http', $2, ARRAY[$3]::bigint[])`, serviceURL, host, seco
 			close(releasePrepare)
 			t.Fatal("timed out waiting for task delete preparation")
 		}
-		if !containsDeleteHost(plan.TrafficHosts, host) {
+		if !slices.Contains(plan.TrafficHosts, host) {
 			close(releasePrepare)
 			t.Fatalf("exclusive host %q missing from preparation: %v", host, plan.TrafficHosts)
 		}
@@ -199,8 +199,4 @@ func waitForTaskDeleteResult(done <-chan error) error {
 	case <-time.After(12 * time.Second):
 		return fmt.Errorf("timed out waiting for concurrent task deletion operation")
 	}
-}
-
-func containsDeleteHost(hosts []string, want string) bool {
-	return slices.Contains(hosts, want)
 }

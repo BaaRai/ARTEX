@@ -142,12 +142,10 @@ func TestClearTaskTimeoutConcurrentRowLock(t *testing.T) {
 	results := make(chan res, 2)
 	var wg sync.WaitGroup
 	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			c, err := d.ClearTaskTimeout(tk.ID)
 			results <- res{changed: c, err: err}
-		}()
+		})
 	}
 
 	// Wait briefly so both UPDATE statements queue on the row lock, then release.

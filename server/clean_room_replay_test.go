@@ -568,7 +568,7 @@ func TestCleanRoomReplayReadsTheCurrentState(t *testing.T) {
 			URL:          fx.target.URL + path,
 			Status:       status,
 			RequestHead:  []byte("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: topsecret" + fx.header + "\r\n\r\n"),
-			ResponseHead: []byte(fmt.Sprintf("HTTP/1.1 %d X\r\n%s\r\n\r\n", status, header)),
+			ResponseHead: fmt.Appendf(nil, "HTTP/1.1 %d X\r\n%s\r\n\r\n", status, header),
 			ResponseBody: []byte(body),
 		})
 		if err != nil {
@@ -1077,7 +1077,7 @@ func TestReplayExchangeIsAPlainReadSentAsRecorded(t *testing.T) {
 			t.Errorf("%s: %v", value, err)
 		}
 	}
-	for _, word := range strings.Fields(`insert update delete drop alter create truncate rename grant merge remove destroy reset revoke cancel disable
+	for word := range strings.FieldsSeq(`insert update delete drop alter create truncate rename grant merge remove destroy reset revoke cancel disable
 		shutdown reboot restart stop quit kill purge flush install unlink file_put_contents fwrite exec xp_a lo_a pg_a dbms_a utl_a dblink_a popen system subprocess ProcessBuilder
 		gopher: dict: expect:`) {
 		if _, err := newReplayExchange(replayBinding("proof", "/a?q="+url.QueryEscape("1 "+word), "", nil)); err == nil {
@@ -1187,7 +1187,7 @@ func freshReply(role, target string, status int, head, body string) (replayReply
 	if err != nil {
 		return replayReply{}, err
 	}
-	res := wire.RawHTTPResult{StatusCode: status, ResponseHead: []byte(fmt.Sprintf("HTTP/1.1 %d X\r\n%s\r\n\r\n", status, head)), ResponseBody: []byte(body)}
+	res := wire.RawHTTPResult{StatusCode: status, ResponseHead: fmt.Appendf(nil, "HTTP/1.1 %d X\r\n%s\r\n\r\n", status, head), ResponseBody: []byte(body)}
 	for line := range strings.SplitSeq(head, "\r\n") {
 		if name, value, ok := strings.Cut(line, ": "); ok {
 			res.Headers = append(res.Headers, wire.Header{Name: name, Value: value})

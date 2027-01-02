@@ -69,7 +69,7 @@ func (lineChannel) Validate(cfg map[string]any) error {
 		if err := lineCheckBaseURL(base); err != nil {
 			return err
 		}
-		if err := validateHTTPURL(base); err != nil {
+		if err := ValidateEndpointURL(base); err != nil {
 			return fmt.Errorf("invalid API URL: %w", err)
 		}
 	}
@@ -83,7 +83,7 @@ func (lineChannel) Validate(cfg map[string]any) error {
 //     field, so MaskConfig returns it verbatim to the UI and the delivery
 //     history; a password in it would be shown in clear text. The token has its
 //     own secret field, so there is no reason to put a credential here.
-//   - an empty host name (https://:443). validateHTTPURL only checks that the
+//   - an empty host name (https://:443). ValidateEndpointURL only checks that the
 //     authority is non-empty, and ":443" is not.
 //   - a port outside 1–65535, or an empty one after the colon. url.Parse accepts
 //     any run of digits, including 0 and 65536.

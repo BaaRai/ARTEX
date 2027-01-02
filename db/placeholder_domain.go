@@ -29,7 +29,7 @@ func hasURLScheme(s string) bool {
 	if idx <= 0 {
 		return false
 	}
-	for i := 0; i < idx; i++ {
+	for i := range idx {
 		c := s[i]
 		if i == 0 {
 			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {

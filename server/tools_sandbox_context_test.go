@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -68,7 +69,7 @@ func TestToolResolveWithholdsCustomToolsWithoutSandboxContext(t *testing.T) {
 			if cleanup != nil {
 				cleanup()
 			}
-			if deferred := contains(def.Deferred, "t805_command"); deferred == tc.withhold {
+			if deferred := slices.Contains(def.Deferred, "t805_command"); deferred == tc.withhold {
 				t.Errorf("t805_command deferred = %v, want %v", deferred, !tc.withhold)
 			}
 		})

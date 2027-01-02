@@ -21,9 +21,7 @@ const gapHost = "app.example.test"
 func gadgetFact(t *testing.T, id int64, kind, host string, over map[string]any) *db.Node {
 	p := map[string]any{"subtype": db.FactSubtypeFunctionalGadget, "gadget_kind": kind, "summary": "seen working on https://" + host + "/f",
 		"confidence": "observed", "source": factSourceToolOutput, "provenance": factProvenanceRecorded}
-	for k, v := range over {
-		p[k] = v
-	}
+	maps.Copy(p, over)
 	return makeTestNode(t, id, db.KindFact, "confirmed", p)
 }
 
@@ -414,7 +412,7 @@ func ruleNames(rules []expRule) string {
 // rulesOf reads "a+b>c d>e/f". "!a>b" is a rule with one need that is no hop.
 func rulesOf(text string) []expRule {
 	var out []expRule
-	for _, r := range strings.Fields(text) {
+	for r := range strings.FieldsSeq(text) {
 		text, own := strings.CutPrefix(r, "!")
 		needs, gives, _ := strings.Cut(text, ">")
 		rule := expRule{needs: strings.Split(needs, "+"), gives: strings.Split(gives, "/")}

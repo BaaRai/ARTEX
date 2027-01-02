@@ -155,7 +155,7 @@ func toHeaderMap(flat map[string]string) map[string][]string {
 	m := make(map[string][]string, len(flat))
 	for k, v := range flat {
 		if strings.EqualFold(k, "set-cookie") {
-			for _, cookie := range strings.Split(v, "\n") {
+			for cookie := range strings.SplitSeq(v, "\n") {
 				if strings.TrimSpace(cookie) != "" {
 					m[k] = append(m[k], cookie)
 				}

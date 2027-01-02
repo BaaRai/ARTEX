@@ -82,7 +82,7 @@ func TestAdvisorNeverSeesABlockedCall(t *testing.T) {
 	}})
 	g := NewWithInterceptor(ic)
 	block, msg := pre(g, WithAdvisor(context.Background(), adv.advise), "Bash", `{"command":"nmap -sV x"}`)
-	if !block || msg != systemBlockMessage("no nmap") {
+	if !block || msg != BlockMessage("no nmap") {
 		t.Fatalf("deny rule: block=%v msg=%q", block, msg)
 	}
 

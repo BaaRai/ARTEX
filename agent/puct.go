@@ -30,9 +30,6 @@ func IntentPuctPath(payload json.RawMessage, host, asset string) db.PuctPath {
 	return path
 }
 
-// IntentAssetIDs returns the assets an intent was given, in its order.
-func IntentAssetIDs(intent *db.Node) []int64 { return intentAssetIDs(intent) }
-
 // PuctSignalsOf turns the passive signals of a planning round into signs for the ranking.
 // Plain topology and leads that a worker followed already say nothing for a route, and
 // neither does anything seen on a route or a host that looks like a trap.

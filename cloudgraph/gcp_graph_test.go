@@ -807,7 +807,7 @@ func TestGCPDelegation(t *testing.T) {
 func gcpDenyOf(on, who, perms, condition string) gcpDeny {
 	d := gcpTestDeny(who, "", "", "")
 	d.Resource, d.Rules[0].Condition = on, condition
-	for _, perm := range strings.Fields(perms) {
+	for perm := range strings.FieldsSeq(perms) {
 		if !strings.Contains(perm, "/") {
 			perm = "iam.googleapis.com/" + perm
 		}

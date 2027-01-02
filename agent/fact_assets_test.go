@@ -267,8 +267,7 @@ func TestParseIntentAssetIDs(t *testing.T) {
 		if !isIntentAssetAnchorError(err) {
 			t.Fatalf("error %q not recognized as intent asset anchor error", err)
 		}
-		var invalid *invalidIntentAssetIDsError
-		if !errors.As(err, &invalid) {
+		if _, ok := errors.AsType[*invalidIntentAssetIDsError](err); !ok {
 			t.Fatalf("expected *invalidIntentAssetIDsError for %s, got %T", raw, err)
 		}
 		if !strings.Contains(err.Error(), "positive integer asset ID") ||

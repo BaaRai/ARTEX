@@ -989,7 +989,7 @@ func TestProducerExpansionBudgetAndFailClosedTargetExtraction(t *testing.T) {
 		sb.WriteString("printf '")
 		sb.WriteString(strings.Repeat("A", litLen))
 		sb.WriteString("%s'")
-		for i := 0; i < operandCount; i++ {
+		for range operandCount {
 			sb.WriteString(" x")
 		}
 		for _, op := range tailOperands {

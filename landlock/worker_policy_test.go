@@ -2,6 +2,7 @@ package landlock
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -97,21 +98,21 @@ func TestWorkerPolicyWritableDirs(t *testing.T) {
 		t.Fatalf("WorkerWritableDirs() = %v, want %v", writable, want)
 	}
 	for _, dir := range writable {
-		if !contains(p.Paths(Read|Write), dir) {
+		if !slices.Contains(p.Paths(Read|Write), dir) {
 			t.Errorf("%s is named writable but has no read+write rule", dir)
 		}
 	}
 	// /tmp stays non-executable even though the policy names it writable.
-	if contains(p.Paths(Execute), "/tmp") {
+	if slices.Contains(p.Paths(Execute), "/tmp") {
 		t.Error("/tmp must not be executable")
 	}
 	// Read-only system state stays read-only: /dev must not become writable just
 	// because a few character devices are.
 	for _, path := range []string{"/etc", "/proc", "/sys", "/dev", "/var", "/run"} {
-		if contains(p.Paths(Write), path) {
+		if slices.Contains(p.Paths(Write), path) {
 			t.Errorf("%s must not be writable", path)
 		}
-		if !contains(p.Paths(Read), path) {
+		if !slices.Contains(p.Paths(Read), path) {
 			t.Errorf("%s must stay readable", path)
 		}
 	}
@@ -121,33 +122,24 @@ func TestWorkerPolicyWritableDirs(t *testing.T) {
 			t.Errorf("unexpected /mnt rule %s", rule.Path)
 		}
 	}
-	if contains(p.Paths(Write), "/mnt/extra") {
+	if slices.Contains(p.Paths(Write), "/mnt/extra") {
 		t.Error("/mnt/extra must not be writable")
 	}
 	// The image's built-in skills stay readable and executable at their
 	// dedicated path, without opening /app itself.
-	if !contains(p.Paths(Read|Execute), "/app/skills") {
+	if !slices.Contains(p.Paths(Read|Execute), "/app/skills") {
 		t.Error("/app/skills must stay readable and executable")
 	}
-	if contains(p.Paths(Write), "/app/skills") {
+	if slices.Contains(p.Paths(Write), "/app/skills") {
 		t.Error("/app/skills must not be writable")
 	}
 	for _, path := range []string{"/app", "/data", "/root", "/dev/shm", "/home", "/srv", "/media"} {
 		for _, access := range []Access{Read, Write, Execute, Read | Write | Execute} {
-			if contains(p.Paths(access), path) {
+			if slices.Contains(p.Paths(access), path) {
 				t.Errorf("%s must not be granted %s in the worker policy", path, access)
 			}
 		}
 	}
-}
-
-func contains(list []string, want string) bool {
-	for _, got := range list {
-		if got == want {
-			return true
-		}
-	}
-	return false
 }
 
 // TestValidateGrantPath pins what an extra grant may name: an absolute, clean

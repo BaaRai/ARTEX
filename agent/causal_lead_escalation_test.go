@@ -233,7 +233,7 @@ func TestPlannerPassiveSignalsPrioritizesUnconsumedDirtyWithinCap(t *testing.T) 
 	t.Parallel()
 	env := newDataEnvelope()
 	signals := make([]PassiveSignalSummary, 0, plannerMaxPassiveSignals+1)
-	for i := 0; i < plannerMaxPassiveSignals; i++ {
+	for i := range plannerMaxPassiveSignals {
 		signals = append(signals, PassiveSignalSummary{
 			Host: "app.example.test:443", Severity: "high", Kind: "error_disclosure",
 			Method: "GET", Template: "/generic", Detail: "generic", Count: 5, SampleID: "generic-" + string(rune('a'+i)),

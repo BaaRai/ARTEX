@@ -30,18 +30,10 @@ const (
 
 const dataMarkerReplacement = dataenvelope.MarkerReplacement
 
-// neutraliseDataMarkers rewrites every occurrence of the marker stem —
-// including case variants, fullwidth Latin, Cyrillic/Greek homoglyphs, and
-// occurrences split by zero-width or hidden format runes — while leaving all
-// surrounding text untouched.
-func neutraliseDataMarkers(text string) string {
-	return dataenvelope.NeutraliseMarkers(text)
-}
-
 type confusableDataMarkerNeutraliser struct{}
 
 func (confusableDataMarkerNeutraliser) Replace(text string) string {
-	return neutraliseDataMarkers(text)
+	return dataenvelope.NeutraliseMarkers(text)
 }
 
 // dataMarkerNeutraliser exposes the confusable-hardened marker neutralizer with
@@ -52,7 +44,7 @@ var dataMarkerNeutraliser = confusableDataMarkerNeutraliser{}
 // Unicode confusable and invisible-character variants), which may make text
 // longer, for a caller that has to bound the text by its final size. A second
 // pass changes nothing.
-func NeutraliseDataMarker(text string) string { return neutraliseDataMarkers(text) }
+func NeutraliseDataMarker(text string) string { return dataenvelope.NeutraliseMarkers(text) }
 
 // neutraliseData makes text from an agent or a target safe to frame. Hidden
 // characters go first, since one inside a marker or a token would hide it from
@@ -234,7 +226,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 					for ck, cv := range copied {
 						if s, ok := cv.(string); ok {
 							s = dataenvelope.StripSmuggledRunes(s)
-							copied[ck] = neutraliseDataMarkers(s)
+							copied[ck] = dataenvelope.NeutraliseMarkers(s)
 						}
 					}
 					own = append(own, copied)

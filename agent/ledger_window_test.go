@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -132,9 +133,7 @@ func TestLedgerViewIsBounded(t *testing.T) {
 	add := func(payload map[string]any) (ids []int64) {
 		for i := range ledgerViewMax + extra {
 			p := map[string]any{"status": "held", "holder": "attacker", "verified": true, "object": fmt.Sprintf("https://app.example.test/%d", i)}
-			for k, v := range payload {
-				p[k] = v
-			}
+			maps.Copy(p, payload)
 			ids = append(ids, addGuardNode(t, s, db.KindFact, p, "confirmed"))
 		}
 		return ids

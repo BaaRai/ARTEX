@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -98,12 +99,7 @@ func IsADBEndpoint(raw string) bool {
 		}
 		key = db.TargetKey(t.Host, t.Port)
 	}
-	for _, ep := range configured {
-		if ep == key {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(configured, key)
 }
 
 // workerCommandTool reports whether tool runs its command in the sandbox

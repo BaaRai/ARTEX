@@ -103,7 +103,7 @@ func TestSharedBrowserBlocksEvaluateInRequiredSandbox(t *testing.T) {
 
 	const internalURL = "http://127.0.0.1:18080/internal-panel-api"
 	codes := make([]string, 0, len(internalURL))
-	for i := 0; i < len(internalURL); i++ {
+	for i := range len(internalURL) {
 		codes = append(codes, strconv.Itoa(int(internalURL[i])))
 	}
 	charCodePayload, err := json.Marshal(map[string]any{

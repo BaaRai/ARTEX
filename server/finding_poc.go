@@ -273,8 +273,7 @@ func decodeVerifyReplayRequest(w http.ResponseWriter, r *http.Request) (verifyRe
 	r.Body = http.MaxBytesReader(w, r.Body, verifyReplayMaxRequestBytes)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return req, http.StatusRequestEntityTooLarge, "request body too large"
 		}
 		return req, http.StatusBadRequest, "failed to read request body"

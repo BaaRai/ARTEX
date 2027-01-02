@@ -370,8 +370,8 @@ func TestSandboxCustomScriptToolIgnoresPlantedWorkspaceModule(t *testing.T) {
 			if py != "" && len(req.Argv) >= 2 {
 				args := make([]string, 0, len(req.Argv)-1)
 				for _, a := range req.Argv[1:] {
-					if strings.HasPrefix(a, "/workspace/") {
-						a = filepath.Join(taskDir, strings.TrimPrefix(a, "/workspace/"))
+					if after, ok := strings.CutPrefix(a, "/workspace/"); ok {
+						a = filepath.Join(taskDir, after)
 					}
 					args = append(args, a)
 				}

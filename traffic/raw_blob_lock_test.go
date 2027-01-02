@@ -118,9 +118,7 @@ func TestRecordRawTCPAndUDPConcurrentWithGCBlobs(t *testing.T) {
 	const count = 25
 	stopGC := make(chan struct{})
 	var gcWG sync.WaitGroup
-	gcWG.Add(1)
-	go func() {
-		defer gcWG.Done()
+	gcWG.Go(func() {
 		for {
 			select {
 			case <-stopGC:
@@ -131,12 +129,12 @@ func TestRecordRawTCPAndUDPConcurrentWithGCBlobs(t *testing.T) {
 				store.wmu.Unlock()
 			}
 		}
-	}()
+	})
 
 	tcpIDs := make([]string, 0, count)
 	udpIDs := make([]string, 0, count)
 	for i := range count {
-		tcpData := bytes.Repeat([]byte(fmt.Sprintf("tcp-payload-%03d-", i)), 16)
+		tcpData := bytes.Repeat(fmt.Appendf(nil, "tcp-payload-%03d-", i), 16)
 		id, err := store.RecordRawTCPStream(RawTCPCapture{
 			Host:      "tcp-gc.example.test",
 			Port:      9001,
@@ -151,7 +149,7 @@ func TestRecordRawTCPAndUDPConcurrentWithGCBlobs(t *testing.T) {
 		}
 		tcpIDs = append(tcpIDs, id)
 
-		udpData := bytes.Repeat([]byte(fmt.Sprintf("udp-payload-%03d-", i)), 16)
+		udpData := bytes.Repeat(fmt.Appendf(nil, "udp-payload-%03d-", i), 16)
 		uid, err := store.RecordRawUDPDatagram(RawUDPCapture{
 			AssociationID: fmt.Sprintf("assoc-%d", i),
 			Host:          "udp-gc.example.test",

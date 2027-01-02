@@ -564,7 +564,7 @@ func TestStateTwinDeterminismBoundsEmptyAndMalformed(t *testing.T) {
 	for i := 1; i <= 40; i++ {
 		seedStateExchange(t, tr, "1", "POST", "https://api.bounds.test/v1/wallets/wal_900/withdraw",
 			alice, []byte(`{"amount":1}`),
-			200, nil, []byte(fmt.Sprintf(`{"wallet_id":"wal_900","balance":%d}`, 1000-i)))
+			200, nil, fmt.Appendf(nil, `{"wallet_id":"wal_900","balance":%d}`, 1000-i))
 	}
 
 	// 4. Candidate limit truncation & byte-for-byte determinism across repeated runs.
@@ -910,7 +910,7 @@ func TestStateTwinMultiStepTracksLatestMutationPastCapAndSkipsGETReplay(t *testi
 		alice, []byte(`{"item":"a"}`), 201, nil, []byte(`{"order_id":"ord_600","status":"draft","balance":1000}`))
 	for i := 1; i <= 33; i++ {
 		seedStateExchange(t, tr, "1", "PATCH", "https://api.step.test/v1/orders/ord_600",
-			alice, []byte(`{"status":"pending"}`), 200, nil, []byte(fmt.Sprintf(`{"order_id":"ord_600","status":"pending","balance":%d}`, 1000-i)))
+			alice, []byte(`{"status":"pending"}`), 200, nil, fmt.Appendf(nil, `{"order_id":"ord_600","status":"pending","balance":%d}`, 1000-i))
 	}
 	shipEx := seedStateExchange(t, tr, "1", "POST", "https://api.step.test/v1/orders/ord_600/ship",
 		alice, nil, 200, nil, []byte(`{"order_id":"ord_600","status":"shipped","balance":967}`))

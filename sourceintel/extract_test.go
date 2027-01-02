@@ -205,13 +205,7 @@ Route::post('/php/import', function () {
 			t.Errorf("route %s %s auth_hint = %q, want %q", w.method, w.path, got.AuthHint, w.auth)
 		}
 		if w.wantParam != "" {
-			foundParam := false
-			for _, p := range got.Params {
-				if p == w.wantParam {
-					foundParam = true
-					break
-				}
-			}
+			foundParam := slices.Contains(got.Params, w.wantParam)
 			if !foundParam {
 				t.Errorf("route %s %s params = %v, want %q", w.method, w.path, got.Params, w.wantParam)
 			}
@@ -416,7 +410,7 @@ func TestSurfaceHashDeterministicAndOrderIndependent(t *testing.T) {
 func TestExtractDirRespectsSafetyCaps(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		writeFixture(t, root, filepath.ToSlash(filepath.Join("pkg", string(rune('a'+i))+".go")), `package pkg
 func init() {
 	http.HandleFunc("/r1", h)

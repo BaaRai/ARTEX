@@ -142,7 +142,7 @@ func (s *Server) recordReportVerification(ctx context.Context, findingID int64, 
 // status.
 func (s *Server) assessAndRecordReportVerification(ctx context.Context, findingID int64, poe int, quotes []string) (string, string, func() string, error) {
 	const maxAttempts = 3
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		status, note, assessedVersion, hasVersion := s.assessFindingVerification(ctx, findingID, poe, quotes)
 		if onReportVerificationAttempt != nil {
 			onReportVerificationAttempt(attempt)
@@ -218,9 +218,7 @@ func (s *Server) launchReservedCleanRoom(retest *db.FindingRetest, conv *db.Conv
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
 	ctx, cancel := s.conversationRunContext(conv.ID, busyKey)
-	s.conversationWG.Add(1)
-	go func() {
-		defer s.conversationWG.Done()
+	s.conversationWG.Go(func() {
 		if s.replayCleanRoom(ctx, cancel, retest, conv, busyKey) {
 			return
 		}
@@ -244,7 +242,7 @@ func (s *Server) launchReservedCleanRoom(retest *db.FindingRetest, conv *db.Conv
 		}
 		s.runConversationTurn(room.enter(ctx), cancel, conv, db.CleanRoomMessage, busyKey)
 		s.settleCleanRoom(conv.ID, retest, room, errors.Is(context.Cause(ctx), errCleanRoomTimeout))
-	}()
+	})
 }
 
 // cleanRoomRun is what the server knows of one running session.
@@ -415,7 +413,7 @@ func (room *cleanRoomRun) urlOnTarget(rawURL string) bool {
 func cleanRoomBrowserPageURL(output string) (string, bool) {
 	inFence := false
 	inPage := false
-	for _, line := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
@@ -424,8 +422,8 @@ func cleanRoomBrowserPageURL(output string) (string, bool) {
 		if inFence {
 			continue
 		}
-		if strings.HasPrefix(line, "### ") {
-			title := strings.TrimSpace(strings.TrimPrefix(line, "### "))
+		if after, ok := strings.CutPrefix(line, "### "); ok {
+			title := strings.TrimSpace(after)
 			if title == "Page" || title == "Page state" {
 				inPage = true
 				continue
@@ -582,7 +580,7 @@ func (s *Server) cleanRoomBody(snap db.TrafficEvidenceSnapshot) (string, string)
 // cleanRoomIdentity names the headers that say who sent the request.
 func cleanRoomIdentity(head string) string {
 	var names []string
-	for _, line := range strings.Split(head, "\n") {
+	for line := range strings.SplitSeq(head, "\n") {
 		name, _, ok := strings.Cut(line, ":")
 		if !ok {
 			continue

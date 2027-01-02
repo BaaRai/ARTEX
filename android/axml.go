@@ -173,12 +173,9 @@ func parseBinaryXML(data []byte) (*xmlNode, error) {
 			}
 			strs = parsed
 		case resChunkResourceMap:
-			count := (csz - chs) / 4
-			if count < 0 {
-				count = 0
-			}
+			count := max((csz-chs)/4, 0)
 			resIDs = make([]uint32, count)
-			for i := 0; i < count; i++ {
+			for i := range count {
 				p := chs + i*4
 				if p+4 > csz {
 					break
@@ -240,7 +237,7 @@ func parseStringPool(chunk []byte) ([]string, error) {
 	var totalDecoded uint64
 	cached := make(map[int]string)
 	out := make([]string, int(count))
-	for i := uint64(0); i < count; i++ {
+	for i := range count {
 		offPos := headerSize + i*4
 		rel := uint64(binary.LittleEndian.Uint32(chunk[offPos : offPos+4]))
 		p64 := stringsStart + rel
@@ -344,7 +341,7 @@ func parseStartElement(chunk []byte, headerSize int, strs []string, resIDs []uin
 	node := &xmlNode{Tag: stringAt(strs, nameIdx), Attrs: map[string]string{}}
 	priorities := map[string]uint8{}
 	base := uint64(headerSize) + uint64(attrStart)
-	for i := 0; i < attrCount; i++ {
+	for i := range attrCount {
 		p64 := base + uint64(i)*uint64(attrSize)
 		if p64+axmlAttrStride > uint64(len(chunk)) {
 			break

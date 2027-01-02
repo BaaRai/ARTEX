@@ -876,7 +876,7 @@ func (c *customTool) AcceptsRawInput() bool {
 }
 
 func (c *customTool) eligible(agentKey string, noSandbox bool) bool {
-	if !c.enabled || !contains(c.agents, agentKey) {
+	if !c.enabled || !slices.Contains(c.agents, agentKey) {
 		return false
 	}
 	if noSandbox && (c.kind == "command" || c.kind == "script" || c.kind == "http") {
@@ -1523,12 +1523,12 @@ func maskURLUserinfoPassword(raw string) string {
 		return raw
 	}
 	userinfo := authority[:at]
-	colon := strings.Index(userinfo, ":")
-	if colon < 0 {
+	before, _, ok := strings.Cut(userinfo, ":")
+	if !ok {
 		// Bare userinfo (e.g. https://TOKEN@host) commonly carries an API token.
 		return head + maskedSecret("url") + "@" + authority[at+1:] + tail
 	}
-	return head + userinfo[:colon] + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
+	return head + before + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
 }
 
 var secretQueryParamKeys = map[string]bool{

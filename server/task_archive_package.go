@@ -965,12 +965,7 @@ func hasTraversalSegment(raw string) bool {
 		return true
 	}
 	norm := strings.ReplaceAll(raw, "\\", "/")
-	for _, seg := range strings.Split(norm, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(norm, "/"), "..")
 }
 
 func isValidArchiveTaskID(taskID string) bool {

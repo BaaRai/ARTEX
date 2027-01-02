@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -28,7 +29,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`Your daily usage quota has been exhausted.`,
 	}
 	for _, message := range positive {
-		if !IsQuotaExhaustedMessage(message) {
+		if !llmpolicy.IsQuotaExhaustedMessage(message) {
 			t.Errorf("expected quota classification for %q", message)
 		}
 	}
@@ -50,7 +51,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`context length exceeded`,
 	}
 	for _, message := range negative {
-		if IsQuotaExhaustedMessage(message) {
+		if llmpolicy.IsQuotaExhaustedMessage(message) {
 			t.Errorf("unexpected quota classification for %q", message)
 		}
 	}
@@ -124,7 +125,7 @@ func TestProviderDoesNotRetryExplicitQuota429(t *testing.T) {
 			streamErr = err
 		}
 	}
-	if streamErr == nil || !IsQuotaExhaustedMessage(streamErr.Error()) {
+	if streamErr == nil || !llmpolicy.IsQuotaExhaustedMessage(streamErr.Error()) {
 		t.Fatalf("expected explicit quota error, got %v", streamErr)
 	}
 	if got := requests.Load(); got != 1 {

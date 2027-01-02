@@ -55,7 +55,7 @@ func TestTargetCapAppliesBeforeAnyLookup(t *testing.T) {
 	g := newGate(t)
 	const n = 400
 	var parts []string
-	for i := 0; i < n; i++ {
+	for i := range n {
 		h := fmt.Sprintf("h%d.attacker.example", i)
 		g.res.set(h, "203.0.113.9")
 		parts = append(parts, h+":80")
@@ -85,7 +85,7 @@ func TestPinsReadOncePerCall(t *testing.T) {
 	t.Parallel()
 	g := newGate(t)
 	cmd := "curl"
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		h := fmt.Sprintf("app%d.example.com", i)
 		g.res.set(h, "203.0.113.7")
 		g.pin(h, 443, "203.0.113.7")

@@ -121,7 +121,7 @@ func sendSimpleUDPQuery(t *testing.T, addr, qname string) {
 	binary.BigEndian.PutUint16(pkt[0:2], 0x4242)
 	binary.BigEndian.PutUint16(pkt[2:4], 0x0100) // RD=1
 	binary.BigEndian.PutUint16(pkt[4:6], 1)      // QDCOUNT=1
-	for _, label := range strings.Split(strings.Trim(qname, "."), ".") {
+	for label := range strings.SplitSeq(strings.Trim(qname, "."), ".") {
 		pkt = append(pkt, byte(len(label)))
 		pkt = append(pkt, label...)
 	}

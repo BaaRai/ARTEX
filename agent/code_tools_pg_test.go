@@ -23,7 +23,7 @@ func TestCodeToolsPG(t *testing.T) {
 	}
 	store := d.Exploration(task.ExplorationID)
 	f := newCodeFixture(t)
-	f.dir = ensureRunDir(f.base, task.ID, 1)
+	f.dir = EnsureRunDir(f.base, task.ID, 1)
 	f.ts = NewToolSet(store, "worker-1")
 	f.ts.SetTaskID(task.ID)
 	f.ts.SetWorkBase(f.base)

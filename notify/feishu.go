@@ -42,7 +42,7 @@ func (feishuChannel) Validate(cfg map[string]any) error {
 	if hook == "" {
 		return errors.New("missing Webhook URL")
 	}
-	if err := validateHTTPURL(hook); err != nil {
+	if err := ValidateEndpointURL(hook); err != nil {
 		return fmt.Errorf("invalid webhook URL: %w", err)
 	}
 	return nil

@@ -421,9 +421,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 	var once sync.Once
 	var preparedCount atomic.Int32
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := range jobs {
 				if runCtx.Err() != nil {
 					return
@@ -442,7 +440,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 				prepared[i] = p
 				preparedCount.Add(1)
 			}
-		}()
+		})
 	}
 feed:
 	for i := range blocks {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -66,7 +67,7 @@ func readProcTable() []procEntry {
 			pe.cwd = cwd
 		}
 		if envRaw, err := os.ReadFile(filepath.Join("/proc", name, "environ")); err == nil {
-			for _, kv := range strings.Split(string(envRaw), "\x00") {
+			for kv := range strings.SplitSeq(string(envRaw), "\x00") {
 				if v, ok := strings.CutPrefix(kv, agent.ExecTaskEnv+"="); ok {
 					pe.task = v
 					break
@@ -74,9 +75,9 @@ func readProcTable() []procEntry {
 			}
 		}
 		if statusRaw, err := os.ReadFile(filepath.Join("/proc", name, "status")); err == nil {
-			for _, line := range strings.Split(string(statusRaw), "\n") {
+			for line := range strings.SplitSeq(string(statusRaw), "\n") {
 				if strings.HasPrefix(line, "Uid:") {
-					for _, uf := range strings.Fields(line[4:]) {
+					for uf := range strings.FieldsSeq(line[4:]) {
 						if u, err := strconv.Atoi(uf); err == nil {
 							pe.uids = append(pe.uids, u)
 						}
@@ -95,12 +96,7 @@ func (p procEntry) isZombie() bool {
 }
 
 func (p procEntry) hasUID(uid int) bool {
-	for _, u := range p.uids {
-		if u == uid {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(p.uids, uid)
 }
 
 // reapDirectChildren is intentionally a no-op because Go's os/exec owns
@@ -256,7 +252,7 @@ func KillLocalTaskProcesses(taskDir string, priv ExecPrivilege) error {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	for round := 0; round < 15; round++ {
+	for range 15 {
 		rem, remGroups := findLocalTaskProcs(taskDir, priv)
 		if len(rem) == 0 {
 			return nil

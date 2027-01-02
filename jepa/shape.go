@@ -479,8 +479,8 @@ func htmlTokens(body []byte, echo []string, set tokenSet) {
 			visible.WriteByte(' ')
 		}
 		if closing {
-			for k := len(stack) - 1; k >= 0; k-- {
-				if stack[k] == name {
+			for k, s := range slices.Backward(stack) {
+				if s == name {
 					if labelDepth >= k {
 						flush()
 					}

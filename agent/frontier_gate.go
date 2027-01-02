@@ -145,7 +145,7 @@ func isSensitiveOrMutatingRoute(route string, methods map[string]bool) bool {
 	if lower == "" || lower == "/" {
 		return false
 	}
-	for _, seg := range strings.Split(lower, "/") {
+	for seg := range strings.SplitSeq(lower, "/") {
 		if seg == "" || seg == "{id}" || seg == scopeRedactedValue {
 			continue
 		}
@@ -171,7 +171,7 @@ func decoyRoutesFromDetail(detail string) []string {
 		return nil
 	}
 	var out []string
-	for _, part := range strings.Split(m[1], ",") {
+	for part := range strings.SplitSeq(m[1], ",") {
 		if r := canonicalRouteTemplate(part); r != "" {
 			out = append(out, r)
 		}

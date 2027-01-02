@@ -75,7 +75,7 @@ func TestDiffRenamedFunctions(t *testing.T) {
 		var b strings.Builder
 		for f := strings.Fields(list); len(f) > 0; f = f[2:] {
 			b.WriteString("function " + f[0] + "() {\n")
-			for _, line := range strings.Split(f[1], "") {
+			for line := range strings.SplitSeq(f[1], "") {
 				b.WriteString("  " + strings.ReplaceAll(line+"();", "-();", "{}") + "\n")
 			}
 			b.WriteString("}\n")

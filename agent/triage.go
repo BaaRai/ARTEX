@@ -402,7 +402,7 @@ func withNodeID(ans DuplicateAnswer, existing []TriageCandidate) DuplicateAnswer
 func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandidate {
 	usable := make([]*db.Node, 0, len(nodes))
 	for _, n := range nodes {
-		if n != nil && n.FindingID > 0 && !findingTriageBlocksGoal(findingPayloadStatus(n)) {
+		if n != nil && n.FindingID > 0 && !db.FindingStatusInvalidatesGoal(findingPayloadStatus(n)) {
 			usable = append(usable, n)
 		}
 	}

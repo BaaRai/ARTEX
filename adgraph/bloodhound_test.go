@@ -384,7 +384,7 @@ func TestBloodhoundOwnerWithRights(t *testing.T) {
 	} {
 		c, _ := bloodhoundOne(t, "computers", bhSID+"-1301", `"Aces":[`+tc.aces+`]`)
 		var want []string
-		for _, right := range strings.Fields(tc.want) {
+		for right := range strings.FieldsSeq(tc.want) {
 			want = append(want, bhSID+"-1101 "+right+pc)
 		}
 		bloodhoundWant(t, c, want...)

@@ -526,7 +526,7 @@ func pcMutates(route string) bool {
 func pcWalkResponseIDs(respHeaders []HARHeader, body []byte, maxItems int, emit func(val, kind, field string)) {
 	if loc := findHeaderValue(respHeaders, "Location"); loc != "" {
 		if u, perr := url.Parse(loc); perr == nil {
-			for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+			for seg := range strings.SplitSeq(strings.Trim(u.Path, "/"), "/") {
 				if val, kind, ok := pcClassifyIDValue(seg, true); ok {
 					emit(val, kind, "header.Location")
 				}
@@ -559,7 +559,7 @@ func pcWalkRequestIDs(rawURL string, reqBody []byte, emit func(val, kind, locati
 		}
 	}
 	if u, perr := url.Parse(rawURL); perr == nil {
-		for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+		for seg := range strings.SplitSeq(strings.Trim(u.Path, "/"), "/") {
 			if val, kind, ok := pcClassifyIDValue(seg, true); ok {
 				emit(val, kind, "path")
 			}

@@ -1,7 +1,9 @@
 package agent
 
-import "strings"
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The deadline contract must stay in the executor seeds: no work whose
 // timeout can outlive the remaining budget; near the end, land instead of

@@ -1,7 +1,9 @@
 package agent
 
-import "strings"
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The #49 block is a code-owned tail now, not part of any editable seed body.
 func TestPromptSeedsDoNotCarryInjectionBlock(t *testing.T) {

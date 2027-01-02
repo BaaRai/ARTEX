@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -16,9 +17,7 @@ func sweepFinding(t *testing.T, id int64, over map[string]any) *db.Node {
 		"summary":  "SQL injection on https://" + chainHost + "/api/orders/search?sort=name",
 		"evidence": map[string]any{"poc": "GET /api/orders/search?sort=name'"},
 	}
-	for k, v := range over {
-		p[k] = v
-	}
+	maps.Copy(p, over)
 	return makeTestNode(t, id, db.KindFinding, "confirmed", p)
 }
 
@@ -27,9 +26,7 @@ func sweepFact(t *testing.T, id int64, over map[string]any) *db.Node {
 		"summary": "sort is bound as a parameter", "test_dimension": "SQL injection", "outcome": "negative",
 		"observation_scope": map[string]any{"host": chainHost, "path": "/api/orders/export"},
 	}
-	for k, v := range over {
-		p[k] = v
-	}
+	maps.Copy(p, over)
 	return makeTestNode(t, id, db.KindFact, "confirmed", p)
 }
 

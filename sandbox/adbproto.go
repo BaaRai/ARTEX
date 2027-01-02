@@ -465,7 +465,7 @@ func validADBRemoteSpec(remote string) bool {
 // returned payload preserves the original lines and trailing newline.
 func ADBFilterDevicesPayload(payload []byte, serial string) []byte {
 	var kept []string
-	for _, line := range strings.Split(string(payload), "\n") {
+	for line := range strings.SplitSeq(string(payload), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}

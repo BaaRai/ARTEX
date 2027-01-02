@@ -874,10 +874,7 @@ func (c *boundedRouteCollector) add(r SourceRoute) {
 		c.truncated = true
 		return
 	}
-	line := r.Line
-	if line < 0 {
-		line = 0
-	}
+	line := max(r.Line, 0)
 	k := routeKey{
 		method: normalizeHTTPMethod(r.Method),
 		path:   normalizeRoutePath(r.Path),
@@ -1040,10 +1037,7 @@ func (c *boundedSinkCollector) add(sk SourceSink) {
 		c.truncated = true
 		return
 	}
-	line := sk.Line
-	if line < 0 {
-		line = 0
-	}
+	line := max(sk.Line, 0)
 	k := sinkKey{
 		kind:   kind,
 		file:   normalizeRelFile(sk.File),

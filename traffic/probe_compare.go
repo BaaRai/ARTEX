@@ -347,7 +347,7 @@ func NewProbePage(a AccessAnswer, sent, original string) ProbePage {
 			}
 		case nethtml.TextToken:
 			if !hidden {
-				for _, w := range strings.Fields(string(z.Text())) {
+				for w := range strings.FieldsSeq(string(z.Text())) {
 					add(w)
 				}
 			}

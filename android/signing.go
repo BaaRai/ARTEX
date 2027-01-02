@@ -253,10 +253,7 @@ func readSigningBlockFromReader(f io.ReaderAt, size int64) (block []byte, unread
 	if size < zipEOCDMinSize {
 		return nil, false
 	}
-	tailLen := int64(zipEOCDMinSize + zipMaxComment)
-	if tailLen > size {
-		tailLen = size
-	}
+	tailLen := min(int64(zipEOCDMinSize+zipMaxComment), size)
 	tail := make([]byte, tailLen)
 	if n, err := f.ReadAt(tail, size-tailLen); err != nil && !(errors.Is(err, io.EOF) && n == len(tail)) {
 		return nil, false

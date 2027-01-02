@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -302,10 +303,7 @@ func detectSingleRouteFixation(window []reassessmentIntentEntry, in Reassessment
 		lastIdx      int
 	}
 	var best *candidate
-	minRecentIdx := len(window) - reassessmentFixationRecency
-	if minRecentIdx < 0 {
-		minRecentIdx = 0
-	}
+	minRecentIdx := max(len(window)-reassessmentFixationRecency, 0)
 
 	for _, key := range order {
 		items := groups[key]
@@ -314,8 +312,8 @@ func detectSingleRouteFixation(window []reassessmentIntentEntry, in Reassessment
 		}
 		// Count trailing unproductive attempts on this canonical signature.
 		var trailing []reassessmentIntentEntry
-		for i := len(items) - 1; i >= 0; i-- {
-			it := items[i].entry
+		for _, item := range slices.Backward(items) {
+			it := item.entry
 			if it.producedNewDelta {
 				break
 			}
@@ -403,8 +401,8 @@ func detectShallowSwitching(window []reassessmentIntentEntry, in ReassessmentInp
 	// Count trailing consecutive completed intents with distinct signatures and 0 findings.
 	seenSigs := map[string]bool{}
 	streakStart := len(window)
-	for i := len(window) - 1; i >= 0; i-- {
-		e := window[i]
+	for i, e := range slices.Backward(window) {
+
 		if e.sigKey == "" || seenSigs[e.sigKey] {
 			break
 		}

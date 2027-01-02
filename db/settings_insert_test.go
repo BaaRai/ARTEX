@@ -240,9 +240,7 @@ func TestInsertPasswordOnlyOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	var inserted atomic.Int32
 	for i := range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, ok, err := d.InsertPassword(u.Username, fmt.Sprintf("h%d", i), versionKey, legacyKey)
 			if err != nil {
 				t.Error(err)
@@ -250,7 +248,7 @@ func TestInsertPasswordOnlyOnce(t *testing.T) {
 			if ok {
 				inserted.Add(1)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if n := inserted.Load(); n != 1 {

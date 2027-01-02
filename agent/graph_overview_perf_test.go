@@ -474,8 +474,7 @@ func (c *overviewPerfConn) QueryContext(_ context.Context, query string, args []
 		c.state.counts.mu.Unlock()
 		subtype := args[1].Value.(string)
 		var rows [][]driver.Value
-		for i := len(exp.nodes) - 1; i >= 0; i-- {
-			n := exp.nodes[i]
+		for _, n := range slices.Backward(exp.nodes) {
 			if n.Kind != db.KindFact {
 				continue
 			}
@@ -540,8 +539,7 @@ func (c *overviewPerfConn) QueryContext(_ context.Context, query string, args []
 			stateSet[args[i].Value.(string)] = true
 		}
 		var matched []*db.Node
-		for i := len(exp.nodes) - 1; i >= 0; i-- {
-			n := exp.nodes[i]
+		for _, n := range slices.Backward(exp.nodes) {
 			if kindSet[n.Kind] && stateSet[n.State] {
 				matched = append(matched, n)
 			}

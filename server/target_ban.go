@@ -136,7 +136,7 @@ func banText(ev traffic.TargetHealthEvent) string {
 // dispatching reports whether the task may start work now.
 func (e *Engine) dispatching(t *Task) bool {
 	lifecycle := t.lifecycleSnapshot()
-	return !e.IsPaused(t.ID) && !lifecycle.Paused && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) &&
+	return !e.IsPaused(t.ID) && !lifecycle.Paused && !lifecycle.Queued && !db.IsTerminal(lifecycle.Status) &&
 		!e.isSettling(t.ID) && !e.IsDeleting(t.ID)
 }
 

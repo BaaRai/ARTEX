@@ -14,6 +14,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/jepa"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
@@ -350,7 +351,7 @@ func (l *stagnationLink) scanEgressAudit() {
 		l.auditCursors = make(map[string]*egressAuditCursor)
 	}
 	for _, t := range tasks {
-		if t == nil || t.ID == "" || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if t == nil || t.ID == "" || pgdb.IsTerminal(t.lifecycleSnapshot().Status) {
 			continue
 		}
 		cur := l.auditCursors[t.ID]
@@ -567,7 +568,7 @@ func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
 		return
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if isTerminalStatus(lifecycle.Status) || lifecycle.Paused {
+	if pgdb.IsTerminal(lifecycle.Status) || lifecycle.Paused {
 		return
 	}
 	_, err := s.applyTaskControlWithCauseCheck(t, "pause", agent.AbortTargetUnhealthy, func() error {

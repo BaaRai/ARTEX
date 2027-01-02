@@ -2,9 +2,10 @@ package agent
 
 import (
 	"encoding/json"
-	"github.com/Autumn-27/artex/db"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestIntentContextSurvivesLargeGraphAndPaginates(t *testing.T) {
@@ -31,7 +32,7 @@ func TestIntentContextSurvivesLargeGraphAndPaginates(t *testing.T) {
 	if err = s.Link(source, db.RelDerivedFrom, intent); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		id, err := s.AddNode("fact", map[string]any{"summary": "additional reference"}, 0, "confirmed", "fixture", nil)
 		if err != nil {
 			t.Fatal(err)

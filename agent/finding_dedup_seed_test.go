@@ -1,7 +1,9 @@
 package agent
 
-import "strings"
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The duplicate discipline must stay in the executor seeds (check for an
 // existing finding before registering) and in the reporter (no duplicate

@@ -70,7 +70,7 @@ func probeObject(x AccessExchange, object string) (root any, node map[string]any
 	}
 	at := root
 	if object != "" {
-		for _, key := range strings.Split(object, ".") {
+		for key := range strings.SplitSeq(object, ".") {
 			switch v := at.(type) {
 			case map[string]any:
 				at = v[key]

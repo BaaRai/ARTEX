@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -135,9 +136,7 @@ func contractRequest(s *probeShop, path, body string, extra map[string]any) map[
 		"method": "POST", "url": s.srv.URL + path, "body": body,
 		"headers": []any{map[string]any{"name": "Content-Type", "value": "application/json"}},
 	}}
-	for k, v := range extra {
-		in[k] = v
-	}
+	maps.Copy(in, extra)
 	return in
 }
 

@@ -301,7 +301,7 @@ func isClearedSetCookie(raw string, respDate time.Time) bool {
 	maxAgeCleared := false
 	var expires time.Time
 	hasExpires := false
-	for _, part := range strings.Split(attrs, ";") {
+	for part := range strings.SplitSeq(attrs, ";") {
 		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if !ok {
 			continue
@@ -419,7 +419,7 @@ func newAccessExchange(method, tmpl, id, rawURL string, status int, mime, reqCT 
 				apiKeyRaw = append(apiKeyRaw, f[len(f)-1])
 			}
 		case "cookie":
-			for _, pair := range strings.Split(h.Value, ";") {
+			for pair := range strings.SplitSeq(h.Value, ";") {
 				cookies = appendSessionCookie(cookies, pair)
 			}
 		}

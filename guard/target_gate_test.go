@@ -550,7 +550,7 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 		}
 		// 3. deny: blocked with the classic text, one denied row.
 		block, msg := pre(guard, ctx, "Bash", curl(deny))
-		if !block || msg != systemBlockMessage("deny by the guard test") {
+		if !block || msg != BlockMessage("deny by the guard test") {
 			t.Fatalf("%s: deny: block=%v msg=%q", name, block, msg)
 		}
 		// 4. allow: passes, one allowed row.
@@ -574,7 +574,7 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 			}
 			g.decide(row.id, allowed)
 			r := g.result(ch)
-			if r.block == allowed || (r.block && r.msg != systemBlockMessage("manual approval not granted (user rejected or approval timed out)")) {
+			if r.block == allowed || (r.block && r.msg != BlockMessage("manual approval not granted (user rejected or approval timed out)")) {
 				t.Fatalf("%s: ask decided %v: %+v", name, allowed, r)
 			}
 		}
@@ -598,7 +598,7 @@ func TestDenyRuleWinsBeforeTargetRequest(t *testing.T) {
 	gate := &fakeGate{t: t, check: unpinnedOnce}
 	guard.gate = gate
 	block, msg := pre(guard, g.ctx(true, time.Minute), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`)
-	if !block || msg != systemBlockMessage("deny by the guard test") {
+	if !block || msg != BlockMessage("deny by the guard test") {
 		t.Fatalf("block=%v msg=%q", block, msg)
 	}
 	if gate.checks != 0 || len(gate.asked) != 0 {
@@ -802,7 +802,7 @@ func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 		t.Fatalf("the ask was not offered to the target request: %+v", gate.asks)
 	}
 	g.decide(row.id, false)
-	if r := g.result(ch); !r.block || r.msg != systemBlockMessage("manual approval not granted (user rejected or approval timed out)") {
+	if r := g.result(ch); !r.block || r.msg != BlockMessage("manual approval not granted (user rejected or approval timed out)") {
 		t.Fatalf("classic ask denied: %+v", r)
 	}
 	// Merged by the request: no classic ask.
@@ -836,7 +836,7 @@ func TestAskAloneIsUnchanged(t *testing.T) {
 			}
 			g.decide(row.id, allowed)
 			r := g.result(ch)
-			if r.block == allowed || (r.block && r.msg != systemBlockMessage("manual approval not granted (user rejected or approval timed out)")) {
+			if r.block == allowed || (r.block && r.msg != BlockMessage("manual approval not granted (user rejected or approval timed out)")) {
 				t.Fatalf("%s decided %v: %+v", name, allowed, r)
 			}
 		}
@@ -1041,7 +1041,7 @@ func TestTargetGateConversationScope(t *testing.T) {
 	if n := rows("true"); n != 0 {
 		t.Fatalf("gate off: %d rows, want none", n)
 	}
-	if block, msg := pre(guard, chat(false), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`); !block || msg != systemBlockMessage("deny by the guard test") {
+	if block, msg := pre(guard, chat(false), "Bash", `{"command":"curl https://app.example.com/ # `+m+`"}`); !block || msg != BlockMessage("deny by the guard test") {
 		t.Fatalf("gate off, deny: block=%v msg=%q", block, msg)
 	}
 	if rows("decision_source='target'") != 0 || rows("status='denied' AND decided_by='rule'") != 1 {

@@ -870,7 +870,7 @@ func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T)
 	t.Parallel()
 	d := openScratchMigratedDB(t, "conv_delete_lock_order")
 
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		conv, err := d.CreateConversation("auto", fmt.Sprintf("race-conv-%d", i), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1350,7 +1350,7 @@ func TestTurboWritersOnLegacyTwinsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_twin_pairs")
 
-	for round := 0; round < 5; round++ {
+	for round := range 5 {
 		task, err := d.CreateTaskWithOptions(fmt.Sprintf("twin pairs %d", round), "goal", TaskCreateOptions{Turbo: true})
 		if err != nil {
 			t.Fatal(err)

@@ -136,7 +136,7 @@ func (teamsChannel) Validate(cfg map[string]any) error {
 	if !teamsWebhookPath.MatchString(u.EscapedPath()) {
 		return errors.New("invalid Webhook address: the path should look like /powerautomate/automations/direct/workflows/…/triggers/manual/paths/invoke")
 	}
-	if err := validateHTTPURL(hook); err != nil {
+	if err := ValidateEndpointURL(hook); err != nil {
 		return fmt.Errorf("invalid Webhook address: %w", err)
 	}
 	return nil

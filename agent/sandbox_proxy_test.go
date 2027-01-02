@@ -232,7 +232,7 @@ func TestSandboxProxyConcurrentReportsKeepNewestRevision(t *testing.T) {
 	forgetSandboxProxy(t, "9006")
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "9006"})
 	const n = 64
-	for round := 0; round < 20; round++ {
+	for round := range 20 {
 		base := int64(round*n + 1)
 		start := make(chan struct{})
 		errs := make(chan error, n)

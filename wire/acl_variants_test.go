@@ -65,7 +65,7 @@ func TestCompileACLVariants(t *testing.T) {
 		var out []string
 		for _, c := range compiled {
 			line, rest, _ := strings.Cut(string(c.RequestHead), "\r\n")
-			for _, h := range strings.Split(rest, "\r\n") {
+			for h := range strings.SplitSeq(rest, "\r\n") {
 				if name, _, _ := strings.Cut(h, ":"); strings.HasPrefix(name, "X-") {
 					line += " | " + h
 				}

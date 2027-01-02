@@ -281,9 +281,7 @@ func (s *Server) startDreamer() {
 	// Bind the worker to the lifecycle context before starting its goroutine.
 	serviceCtx := s.ctx
 	s.dreamer = &dreamerService{}
-	s.dreamer.wg.Add(1)
-	go func() {
-		defer s.dreamer.wg.Done()
+	s.dreamer.wg.Go(func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
@@ -321,7 +319,7 @@ func (s *Server) startDreamer() {
 				}
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) dreamerTaskEligible(t *Task) bool {

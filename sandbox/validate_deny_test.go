@@ -17,7 +17,7 @@ func TestValidateExecRequestBoundsDenyRules(t *testing.T) {
 
 	tooMany := ExecRequest{Argv: []string{"true"}}
 	pat := strings.Repeat("a", MaxDenyPatternBytes)
-	for i := 0; i < MaxDenyRules; i++ {
+	for range MaxDenyRules {
 		tooMany.DenyRules = append(tooMany.DenyRules, DenyRule{Kind: "fuzzy_domain", Pattern: pat})
 	}
 	if err := ValidateExecRequest(&tooMany); err == nil || !strings.Contains(err.Error(), "MAX_ARG_STRLEN") {

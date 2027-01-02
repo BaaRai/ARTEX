@@ -208,7 +208,7 @@ func TestTaskTargetGateSwitchOffClosesOpenRequests(t *testing.T) {
 
 	// Neither false-to-true nor true-to-true closes an open row.
 	stillOpen := openTargetRow(t, g.m.pg, scope, "next.example.com", "203.0.113.8")
-	for n := 0; n < 2; n++ {
+	for n := range 2 {
 		if code, body := g.do(t, "PATCH", path, `{"target_gate":true}`); code != 200 || body["target_gate"] != true {
 			t.Fatalf("switch on %d: %d %v", n, code, body)
 		}

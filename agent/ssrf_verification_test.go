@@ -2,9 +2,10 @@ package agent
 
 import (
 	"context"
-	actool "github.com/Autumn-27/norma/tool"
 	"strings"
 	"testing"
+
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestSSRFVerificationPolicyAllRolesAndCacheSplit(t *testing.T) {

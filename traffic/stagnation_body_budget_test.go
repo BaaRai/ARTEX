@@ -44,7 +44,7 @@ func retainedBodies(t *testing.T, tr *StagnationTracker) (bytes int, entries int
 func TestStagnationTrackerBoundsRetainedBodyBytes(t *testing.T) {
 	tr := NewStagnationTracker(25)
 	body := bytes.Repeat([]byte("a"), maxObservedBody)
-	for i := 0; i < 1024; i++ {
+	for i := range 1024 {
 		tr.Observe(stagnationBudgetSample(i, body))
 	}
 	held, entries := retainedBodies(t, tr)
@@ -64,7 +64,7 @@ func TestStagnationTrackerEvictsLeastRecentlyObserved(t *testing.T) {
 	body := bytes.Repeat([]byte("a"), maxObservedBody)
 	// 400 endpoints of 64 KiB are 25 MiB, inside the bound: nothing is evicted
 	// yet, so the endpoint probed below is one that is genuinely tracked.
-	for i := 0; i < 400; i++ {
+	for i := range 400 {
 		tr.Observe(stagnationBudgetSample(i, body))
 	}
 	tr.Observe(stagnationBudgetSample(0, body))
@@ -135,7 +135,7 @@ func TestStagnationTrackerEvictsLeastRecentlyObserved(t *testing.T) {
 func TestStagnationTrackerChargesAllocatedCapacity(t *testing.T) {
 	tr := NewStagnationTracker(25)
 	const bodyLen = 12000
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		tr.Observe(stagnationBudgetSample(i, bytes.Repeat([]byte("a"), bodyLen)))
 	}
 	held, entries := retainedBodies(t, tr)
@@ -162,7 +162,7 @@ func TestStagnationTrackerChargesAllocatedCapacity(t *testing.T) {
 func TestStagnationTrackerKeepsSmallBodyScansWhole(t *testing.T) {
 	tr := NewStagnationTracker(25)
 	body := bytes.Repeat([]byte("a"), 1<<10)
-	for i := 0; i < maxTrackedEndpoints; i++ {
+	for i := range maxTrackedEndpoints {
 		tr.Observe(stagnationBudgetSample(i, body))
 	}
 	held, entries := retainedBodies(t, tr)

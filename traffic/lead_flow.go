@@ -365,10 +365,10 @@ func aiSurfaceLeads(rows []*signalRow, access *accessObserver) []PassiveSignal {
 			routes[key] = &route{map[string]bool{}, map[string]bool{}}
 		}
 		byKey[key].Count++
-		for _, c := range strings.Split(cats, ",") {
+		for c := range strings.SplitSeq(cats, ",") {
 			routes[key].cats[c] = true
 		}
-		for _, s := range strings.Split(row.leads.aiSigns.Value(), "\n") {
+		for s := range strings.SplitSeq(row.leads.aiSigns.Value(), "\n") {
 			routes[key].signs[s] = true
 		}
 	}

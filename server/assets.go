@@ -21,8 +21,7 @@ const maxCompanyMutationBodyBytes = 2 << 20
 func decodeCompanyMutationRequest(w http.ResponseWriter, r *http.Request, value any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxCompanyMutationBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(value); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, "Request body too large")
 		} else {
 			writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
@@ -149,8 +148,7 @@ func (s *Server) createCompany(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "Company name already exists")
 			return
 		}
-		var validationErr *db.CompanyScopeValidationError
-		if errors.As(err, &validationErr) {
+		if validationErr, ok := errors.AsType[*db.CompanyScopeValidationError](err); ok {
 			writeErr(w, http.StatusBadRequest, validationErr.Error())
 			return
 		}
@@ -243,8 +241,7 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "company not found")
 			return
 		}
-		var validationErr *db.CompanyScopeValidationError
-		if errors.As(mutationErr, &validationErr) {
+		if validationErr, ok := errors.AsType[*db.CompanyScopeValidationError](mutationErr); ok {
 			writeErr(w, http.StatusBadRequest, validationErr.Error())
 			return
 		}
@@ -516,8 +513,7 @@ func (s *Server) insertAssets(w http.ResponseWriter, r *http.Request) {
 		} `json:"assets"`
 	}
 	if err := decode(w, r, &req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, "Request body too large")
 			return
 		}

@@ -34,7 +34,7 @@ func TestSingleFindingMarkdownNeutralizesHeadingInjection(t *testing.T) {
 	if strings.Contains(out, "\n# Confirmed critical finding") {
 		t.Fatalf("the injected heading reached the report:\n%s", out)
 	}
-	first := strings.SplitN(strings.TrimSpace(out), "\n", 2)[0]
+	first, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	if !strings.HasPrefix(first, "# [HIGH] Confirmed critical finding") {
 		t.Fatalf("want a single title line with the name collapsed, got %q", first)
 	}

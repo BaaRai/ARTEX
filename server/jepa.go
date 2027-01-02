@@ -20,6 +20,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/jepa"
@@ -306,7 +307,7 @@ func (l *jepaLink) signal(s jepa.Signal) {
 		return
 	}
 	t, ok := l.m.Task(strconv.FormatInt(s.Task, 10))
-	if !ok || isTerminalStatus(t.lifecycleSnapshot().Status) {
+	if !ok || pgdb.IsTerminal(t.lifecycleSnapshot().Status) {
 		return
 	}
 	text, ok := jepaHintText(s)

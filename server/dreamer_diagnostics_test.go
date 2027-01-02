@@ -38,7 +38,7 @@ func TestDreamerPassDiagnosticLogSafety(t *testing.T) {
 	log.SetOutput(oldWriter)
 	logs := buf.String()
 	var summaries []string
-	for _, l := range strings.Split(logs, "\n") {
+	for l := range strings.SplitSeq(logs, "\n") {
 		if strings.Contains(l, "[dreamer] outcome=") {
 			summaries = append(summaries, l)
 		}

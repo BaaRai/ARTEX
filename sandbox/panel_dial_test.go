@@ -958,7 +958,7 @@ func TestPanelDialStopsWireConnOnRejectedKeepAliveRequests(t *testing.T) {
 	br := bufio.NewReader(conn)
 	pad := strings.Repeat("A", 8192)
 	const reqCount = 128
-	for i := 0; i < reqCount; i++ {
+	for i := range reqCount {
 		req := fmt.Sprintf("GET /reject-%d HTTP/1.1\r\nHost: panel.local\r\nX-Pad: %s\r\nConnection: keep-alive\r\n\r\n", i, pad)
 		if _, err := io.WriteString(conn, req); err != nil {
 			t.Fatalf("write request %d: %v", i, err)

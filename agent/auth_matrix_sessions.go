@@ -321,7 +321,7 @@ func responseEncodingState(headers []wire.Header) (needsDecode, hasChunked, unsu
 		lower := strings.ToLower(strings.TrimSpace(h.Name))
 		switch lower {
 		case "transfer-encoding":
-			for _, part := range strings.Split(h.Value, ",") {
+			for part := range strings.SplitSeq(h.Value, ",") {
 				tok := strings.ToLower(strings.TrimSpace(part))
 				switch tok {
 				case "", "identity", "none":
@@ -334,7 +334,7 @@ func responseEncodingState(headers []wire.Header) (needsDecode, hasChunked, unsu
 				}
 			}
 		case "content-encoding":
-			for _, part := range strings.Split(h.Value, ",") {
+			for part := range strings.SplitSeq(h.Value, ",") {
 				tok := strings.ToLower(strings.TrimSpace(part))
 				switch tok {
 				case "", "identity", "none":

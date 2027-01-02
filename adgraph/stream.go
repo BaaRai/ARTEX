@@ -92,8 +92,7 @@ func isTruncatedJSONError(err error) bool {
 	// Under Go 1.27+ (jsontext-backed encoding/json), truncated streams can
 	// surface as *json.SyntaxError whose text reports unexpected EOF without
 	// wrapping io.ErrUnexpectedEOF.
-	var syn *json.SyntaxError
-	if errors.As(err, &syn) {
+	if syn, ok := errors.AsType[*json.SyntaxError](err); ok {
 		msg := strings.ToLower(syn.Error())
 		if strings.Contains(msg, "unexpected eof") || strings.Contains(msg, "unexpected end of json input") {
 			return true

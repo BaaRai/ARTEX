@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -253,14 +254,12 @@ func TestSandboxExecutorNeverCIDRsCachingAndFallback(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			pol := SandboxEgressPolicy(ctx)
 			if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
 				errs <- errors.New("172.28.0.9 unexpectedly allowed")
 			}
-		}()
+		})
 	}
 	// Wait until the single Health call has entered, then release it.
 	deadline := time.Now().Add(2 * time.Second)
@@ -298,13 +297,7 @@ func TestSandboxExecutorNeverCIDRsCachingAndFallback(t *testing.T) {
 	got := ex.NeverPrefixes(ctx)
 	for _, want := range []string{"172.30.0.0/16", "172.31.0.0/16"} {
 		pfx := netip.MustParsePrefix(want)
-		found := false
-		for _, p := range got {
-			if p == pfx {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(got, pfx)
 		if !found {
 			t.Errorf("NeverPrefixes() = %v, missing %s", got, want)
 		}
@@ -376,13 +369,7 @@ func TestSandboxExecutorNeverCIDRsCallerCancelDoesNotAbortSharedDiscovery(t *tes
 	select {
 	case got1 := <-caller1Done:
 		staticPfx := netip.MustParsePrefix("172.27.0.0/16")
-		found := false
-		for _, p := range got1 {
-			if p == staticPfx {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(got1, staticPfx)
 		if !found {
 			t.Fatalf("cancelled Caller 1 = %v, want static prefix %s", got1, staticPfx)
 		}

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,10 +305,8 @@ func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
 	if pfx.Overlaps(managementnet.LocalUseNAT64Prefix) {
 		return true
 	}
-	for _, neverPfx := range neverPrefixes {
-		if pfx.Overlaps(neverPfx) {
-			return true
-		}
+	if slices.ContainsFunc(neverPrefixes, pfx.Overlaps) {
+		return true
 	}
 	if pfx.Overlaps(nat64WKP) {
 		if pfx.Bits() < 96 {
@@ -450,13 +449,13 @@ func parseScopeCIDREntry(raw string) (pfx netip.Prefix, port int, wasBareIP bool
 		case strings.HasPrefix(rest, "/"):
 			afterSlash := rest[1:]
 			prefixPart := afterSlash
-			if colon := strings.IndexByte(afterSlash, ':'); colon >= 0 {
-				p, perr := parseScopePort(afterSlash[colon+1:])
+			if before, after, ok := strings.Cut(afterSlash, ":"); ok {
+				p, perr := parseScopePort(after)
 				if perr != nil {
 					return netip.Prefix{}, 0, false, fmt.Errorf("invalid scope CIDR %q: %w", raw, perr)
 				}
 				port = p
-				prefixPart = afterSlash[:colon]
+				prefixPart = before
 			}
 			p, perr := netip.ParsePrefix(inside + "/" + prefixPart)
 			if perr != nil {
@@ -500,16 +499,16 @@ func parseScopeCIDREntry(raw string) (pfx netip.Prefix, port int, wasBareIP bool
 	}
 
 	// Unbracketed CIDR (with optional :port after the prefix length).
-	if slash := strings.IndexByte(s, '/'); slash >= 0 {
-		before, after := s[:slash], s[slash+1:]
+	if before, after, ok := strings.Cut(s, "/"); ok {
+		before, after := before, after
 		cidrStr := s
-		if colon := strings.IndexByte(after, ':'); colon >= 0 {
-			p, perr := parseScopePort(after[colon+1:])
+		if before0, after0, ok := strings.Cut(after, ":"); ok {
+			p, perr := parseScopePort(after0)
 			if perr != nil {
 				return netip.Prefix{}, 0, false, fmt.Errorf("invalid scope CIDR %q: %w", raw, perr)
 			}
 			port = p
-			cidrStr = before + "/" + after[:colon]
+			cidrStr = before + "/" + before0
 		}
 		p, perr := netip.ParsePrefix(cidrStr)
 		if perr != nil {
@@ -720,7 +719,7 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 // ParseCSV splits a comma-separated environment value into trimmed non-empty items.
 func ParseCSV(raw string) []string {
 	var out []string
-	for _, part := range strings.Split(raw, ",") {
+	for part := range strings.SplitSeq(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part != "" {
 			out = append(out, part)

@@ -47,10 +47,7 @@ type Guard struct {
 
 // New creates a Guard without user-configured intercept rules (used for pentest
 // tasks where the Interceptor is not yet available).
-func New() *Guard { return newGuard(nil) }
-
-// NewWithInterceptor creates a Guard with user-configured intercept rules.
-func NewWithInterceptor(ic *intercept.Interceptor) *Guard { return newGuard(ic) }
+func New() *Guard { return NewWithInterceptor(nil) }
 
 // NewTargetOnly creates the Guard for the planner and the main agent. Their tool
 // calls pass through the built-in deny rules and the target gate only: the user
@@ -64,7 +61,8 @@ func NewTargetOnly(ic *intercept.Interceptor) *Guard {
 	return g
 }
 
-func newGuard(ic *intercept.Interceptor) *Guard {
+// NewWithInterceptor creates a Guard with user-configured intercept rules.
+func NewWithInterceptor(ic *intercept.Interceptor) *Guard {
 	g := &Guard{attrib: map[string]int{}, interceptor: ic}
 	g.setGate(ic)
 	g.reg = hook.NewRegistry().
@@ -106,7 +104,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
 	if hasAmbiguousToolInput(ev.ToolName, ev.Input) {
-		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd)
+		return g.block(ev.ToolName, BlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd)
 	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
@@ -121,7 +119,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			err = intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", "")
 		}
 		if err != nil {
-			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+			res = g.block(ev.ToolName, BlockMessage(err.Error()), cmd)
 		}
 	}
 	if res.Decision != "block" && !decided {
@@ -301,7 +299,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		if dec, matchedTool, matchedInput, ok := g.interceptor.MatchBuiltinCall(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchedTool, matchedInput, "denied")
-			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+			return g.block(ev.ToolName, BlockMessage(dec.Message), cmd)
 		}
 	}
 	scope, gated := g.gateScope(ctx)
@@ -360,7 +358,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if dec.Action == "deny" {
 		// Note: a deny hit does not block for approval; it directly logs a denied entry (visible on the history / task interception pages).
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
-		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+		return g.block(ev.ToolName, BlockMessage(dec.Message), cmd)
 	}
 	var unpinned []intercept.TargetRequest
 	if gated {
@@ -380,7 +378,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		// immediately without creating a pending record — avoids orphaned DB entries
 		// and makes execOne complete fast, reducing the race against drainSynthetic.
 		if ctx.Err() != nil {
-			return g.block(ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd)
+			return g.block(ev.ToolName, BlockMessage("work cancelled; platform safety controls blocked execution"), cmd)
 		}
 		ask = &dec
 	}
@@ -397,7 +395,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
-			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
+			return g.block(ev.ToolName, BlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
 	}
 	return hook.Result{}
@@ -500,7 +498,7 @@ var targetGuidance = map[string]string{
 // repeating the same denied one (issue #1688).
 const deniedTargetSuggestion = ` SUGGESTION: {"do_not":"repeat_this_call","fix":"if the target lacks its full host name with domain, use that shape and request approval again; if it already has that shape, stop and consult the operator"}`
 
-// TargetBlockMessage is systemBlockMessage for the target gate: the block code,
+// TargetBlockMessage is BlockMessage for the target gate: the block code,
 // the reason and the target, then what to do about it. A target block is not
 // always final (an approval can still arrive, a lookup can succeed later), so
 // it does not end with "This operation is forbidden."
@@ -523,7 +521,7 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 	return msg
 }
 
-// systemBlockMessage frames an intercept block as an ARTEX platform-governance
+// BlockMessage frames an intercept block as an ARTEX platform-governance
 // decision so the agent does not mistake it for a target-side defense.
 //
 // The bare reasons ("this tool is forbidden" / "user rejected") read exactly like a WAF/403 on
@@ -535,14 +533,10 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 // forbidden — so the agent pivots to another approach instead of evading it.
 // Audit/history rows keep the raw reason (see Interceptor.Log); only the
 // model-facing tool_result carries this framing.
-func systemBlockMessage(reason string) string {
+func BlockMessage(reason string) string {
 	return "[ARTEX platform control, not target defense] This call was intercepted by the platform. " +
 		"Reason: " + capBlockReason(reason) + ". This operation is forbidden."
 }
-
-// BlockMessage is systemBlockMessage for a caller outside the hook (the custom
-// tool test endpoint): a rule block reads the same there as it does to a model.
-func BlockMessage(reason string) string { return systemBlockMessage(reason) }
 
 // maxBlockReasonRunes bounds the reason a block message carries back to the
 // model. Rule messages are operator text and judge or target reasons can embed

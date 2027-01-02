@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -417,7 +418,7 @@ func (f *flowReader) follow(line, plain string) {
 	case "javascript":
 		if m := reJSUnpack.FindStringSubmatch(line); m != nil {
 			body := reFromBody.MatchString(m[0][strings.LastIndexByte(m[0], '}'):])
-			for _, part := range strings.Split(m[1], ",") {
+			for part := range strings.SplitSeq(m[1], ",") {
 				part, _, _ = strings.Cut(part, "=")
 				if ids := reIdent.FindAllString(part, 2); len(ids) > 0 && !strings.Contains(part, "...") {
 					vars[ids[len(ids)-1]] = input{name: ids[0], body: body}
@@ -534,8 +535,7 @@ func (f *flowReader) param(code, plain string) input {
 }
 
 func (f *flowReader) variable(name string) input {
-	for i := len(f.stack) - 1; i >= 0; i-- {
-		b := f.stack[i]
+	for _, b := range slices.Backward(f.stack) {
 		if in, ok := b.vars[name]; ok {
 			return in
 		}

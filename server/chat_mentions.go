@@ -84,8 +84,7 @@ func (s *Server) prepareChatMentionMessage(w http.ResponseWriter, message string
 	msg, err := composeChatMentionMessage(s.m.pg, message)
 	if err != nil {
 		status := http.StatusInternalServerError
-		var inputErr *chatMentionInputError
-		if errors.As(err, &inputErr) {
+		if _, ok := errors.AsType[*chatMentionInputError](err); ok {
 			status = http.StatusBadRequest
 		}
 		writeErr(w, status, err.Error())

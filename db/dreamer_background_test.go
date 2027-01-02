@@ -217,9 +217,7 @@ func TestDreamerLeaseBudgetAndPublication(t *testing.T) {
 	var wg sync.WaitGroup
 	claims := make(chan *DreamerClaim, 2)
 	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			c, err := d.ClaimDreamerPass(ctx, task.ID)
 			if err != nil {
 				t.Error(err)
@@ -227,7 +225,7 @@ func TestDreamerLeaseBudgetAndPublication(t *testing.T) {
 			if c != nil {
 				claims <- c
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(claims)

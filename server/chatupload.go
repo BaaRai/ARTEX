@@ -175,8 +175,7 @@ func (s *Server) chatUploadWithLimit(w http.ResponseWriter, r *http.Request, lim
 	limitMsg := chatUploadLimitError(limit)
 	r.Body = http.MaxBytesReader(w, r.Body, limit+chatUploadMultipartOverhead)
 	if err := r.ParseMultipartForm(parseMem); err != nil {
-		var sizeErr *http.MaxBytesError
-		if errors.As(err, &sizeErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, limitMsg)
 			return
 		}
@@ -308,7 +307,7 @@ func saveRootChatUpload(root *os.Root, relDir, name string, hdr *multipart.FileH
 	defer src.Close()
 	var out *os.File
 	var finalName string
-	for attempt := 0; attempt < 16; attempt++ {
+	for range 16 {
 		_, finalName, err = uniqueRootUploadPath(uploadsRoot, ".", name)
 		if err != nil {
 			return "", err

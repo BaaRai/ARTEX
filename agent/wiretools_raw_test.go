@@ -377,9 +377,6 @@ func TestWireURLPreservesAbsoluteFormPathWithoutQuery(t *testing.T) {
 			if got := recordingWireURL(req, head); got != tc.want {
 				t.Errorf("recordingWireURL = %q, want %q", got, tc.want)
 			}
-			if got := wireLoginURL(req, head); got != tc.want {
-				t.Errorf("wireLoginURL = %q, want %q", got, tc.want)
-			}
 		})
 	}
 }

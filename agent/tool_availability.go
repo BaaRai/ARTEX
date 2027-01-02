@@ -152,7 +152,7 @@ func probeSandboxTools(ctx context.Context) (map[string]bool, error) {
 		return nil, fmt.Errorf("tool availability probe exited with code %d", resp.ExitCode)
 	}
 	reported := make(map[string]bool)
-	for _, line := range strings.Split(resp.Stdout, "\n") {
+	for line := range strings.SplitSeq(resp.Stdout, "\n") {
 		if name := strings.TrimSpace(line); name != "" {
 			reported[name] = true
 		}

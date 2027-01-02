@@ -429,7 +429,7 @@ func TestLoginLimiterGlobalBudgetSustainedCompetingTraffic(t *testing.T) {
 		_, post := loginServer(t, clk)
 
 		// 60 distinct IPv4 clients exhaust the initial global budget.
-		for i := 0; i < loginGlobalMaxAttempts; i++ {
+		for i := range loginGlobalMaxAttempts {
 			remote := fmt.Sprintf("198.51.100.%d:40000", i+1)
 			if w := post(remote, "wrong-password", nil); w.Code != 401 {
 				t.Fatalf("initial burst %d from %s: status=%d want 401", i+1, remote, w.Code)
@@ -444,7 +444,7 @@ func TestLoginLimiterGlobalBudgetSustainedCompetingTraffic(t *testing.T) {
 		attackerAdmitted := 0
 		maxConsecutiveOpDenials := 0
 		consecutiveOpDenials := 0
-		for sec := 0; sec < 180; sec++ {
+		for sec := range 180 {
 			clk.advance(loginGlobalRefillCost)
 			attacker := fmt.Sprintf("198.51.100.%d:40000", (sec%loginGlobalMaxAttempts)+1)
 			if w := post(attacker, "wrong-password", nil); w.Code == 401 {

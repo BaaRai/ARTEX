@@ -111,14 +111,14 @@ func TestValidateHTTPURLRejectsLiteralPrivateTargets(t *testing.T) {
 		"http://169.254.169.254/latest/meta-data/",
 		"http://[::1]:8080/hook",
 	} {
-		if err := validateHTTPURL(raw); err == nil {
+		if err := ValidateEndpointURL(raw); err == nil {
 			t.Errorf("%s should be rejected at configuration time", raw)
 		}
 	}
 	// Public addresses and private-network addresses pass as usual (private
 	// networks are left to the dial phase, which does not block them).
 	for _, raw := range []string{"https://oapi.dingtalk.com/robot/send", "http://10.0.0.9/hook"} {
-		if err := validateHTTPURL(raw); err != nil {
+		if err := ValidateEndpointURL(raw); err != nil {
 			t.Errorf("%s should pass validation: %v", raw, err)
 		}
 	}
@@ -147,7 +147,7 @@ func TestValidateHTTPURLErrorNeverLeaksCredentials(t *testing.T) {
 			t.Errorf("%q should have failed to parse, otherwise this case does not cover the target branch", raw)
 			continue
 		}
-		err := validateHTTPURL(raw)
+		err := ValidateEndpointURL(raw)
 		if err == nil {
 			t.Errorf("%q should fail validation", raw)
 			continue

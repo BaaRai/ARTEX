@@ -228,8 +228,8 @@ func parseDNSAnswerIPs(raw string) (v4, v6 netip.Addr, err error) {
 	if raw == "" {
 		return defaultDNSAnswerIPv4, defaultDNSAnswerIPv6, nil
 	}
-	parts := strings.Split(raw, ",")
-	for _, part := range parts {
+	parts := strings.SplitSeq(raw, ",")
+	for part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			return netip.Addr{}, netip.Addr{}, errors.New("ARTEX_OOB_DNS_ANSWER_IP contains an empty entry")
@@ -517,7 +517,7 @@ func (s *Store) Allocate(taskID string, intentID int64, label string) (Probe, er
 		return Probe{}, errors.New("oob probe allocation limit reached")
 	}
 	var token string
-	for attempt := 0; attempt < 8; attempt++ {
+	for range 8 {
 		nonce := make([]byte, 16)
 		if _, err := rand.Read(nonce); err != nil {
 			return Probe{}, fmt.Errorf("oob token: %w", err)

@@ -219,13 +219,11 @@ func (b *BrowserProxy) acceptLoop() {
 			_ = conn.Close()
 			return
 		}
-		b.wg.Add(1)
-		go func() {
-			defer b.wg.Done()
+		b.wg.Go(func() {
 			defer b.untrack(conn)
 			defer conn.Close()
 			b.handle(conn)
-		}()
+		})
 	}
 }
 
@@ -493,7 +491,7 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 				upgrade = true
 			}
 		case "connection":
-			for _, token := range strings.Split(value, ",") {
+			for token := range strings.SplitSeq(value, ",") {
 				if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
 					connectionUpgrade = true
 				}

@@ -472,7 +472,7 @@ func parseAccessCookies(headers []HARHeader) []HARHeader {
 		if !strings.EqualFold(strings.TrimSpace(h.Name), "cookie") {
 			continue
 		}
-		for _, part := range strings.Split(h.Value, ";") {
+		for part := range strings.SplitSeq(h.Value, ";") {
 			part = strings.TrimSpace(part)
 			if part == "" {
 				continue
@@ -2685,7 +2685,7 @@ func accessCredentialTextExcluding(text string, owner []HARHeader, matchedCookie
 	}
 	for _, h := range owner {
 		if strings.EqualFold(strings.TrimSpace(h.Name), "cookie") {
-			for _, part := range strings.Split(h.Value, ";") {
+			for part := range strings.SplitSeq(h.Value, ";") {
 				part = strings.TrimSpace(part)
 				if part == "" {
 					continue
@@ -3018,7 +3018,7 @@ func accessText(body []byte) (words, data map[string]bool) {
 			if hidden {
 				continue
 			}
-			for _, w := range strings.Fields(strings.ToLower(string(z.Text()))) {
+			for w := range strings.FieldsSeq(strings.ToLower(string(z.Text()))) {
 				words[w] = true
 				if len(w) >= 3 && strings.ContainsAny(w, "0123456789@") {
 					data[w] = true

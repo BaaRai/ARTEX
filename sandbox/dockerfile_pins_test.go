@@ -79,7 +79,7 @@ func TestWorkerDockerfilePinsFfufMatchingMainDockerfile(t *testing.T) {
 		}
 		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 		args := map[string]string{}
-		for _, line := range strings.Split(text, "\n") {
+		for line := range strings.SplitSeq(text, "\n") {
 			trimmed := strings.TrimSpace(line)
 			if !strings.HasPrefix(trimmed, "ARG ") {
 				continue
@@ -144,7 +144,7 @@ func TestWorkerImageShipsSkillsAtPanelPath(t *testing.T) {
 		t.Errorf("skills/api-recon/wordlists/api.txt is not in the repository: %v", err)
 	}
 
-	for _, line := range strings.Split(read(".dockerignore"), "\n") {
+	for line := range strings.SplitSeq(read(".dockerignore"), "\n") {
 		switch strings.TrimSpace(line) {
 		case "skills", "skills/", "/skills", "skills/**":
 			t.Errorf(".dockerignore excludes skills/ from the build context: %q", line)
@@ -173,7 +173,7 @@ func TestAndroidPlatformToolsPinnedInWorkerAndReaImages(t *testing.T) {
 		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 		var stages []stage
 		var cur *stage
-		for _, line := range strings.Split(text, "\n") {
+		for line := range strings.SplitSeq(text, "\n") {
 			fields := strings.Fields(line)
 			if len(fields) > 0 && strings.EqualFold(fields[0], "FROM") {
 				rest := fields[1:]
@@ -197,8 +197,8 @@ func TestAndroidPlatformToolsPinnedInWorkerAndReaImages(t *testing.T) {
 			}
 			cur.lines = append(cur.lines, line)
 			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "ARG ") {
-				kv := strings.TrimSpace(strings.TrimPrefix(trimmed, "ARG "))
+			if after, ok := strings.CutPrefix(trimmed, "ARG "); ok {
+				kv := strings.TrimSpace(after)
 				if k, v, ok := strings.Cut(kv, "="); ok {
 					k = strings.TrimSpace(k)
 					cur.args[k] = strings.TrimSpace(v)
@@ -307,7 +307,7 @@ func TestFridaPinnedInWorkerAndReaImages(t *testing.T) {
 		}
 		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 		args := map[string]string{}
-		for _, line := range strings.Split(text, "\n") {
+		for line := range strings.SplitSeq(text, "\n") {
 			trimmed := strings.TrimSpace(line)
 			if !strings.HasPrefix(trimmed, "ARG ") {
 				continue

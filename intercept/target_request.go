@@ -677,12 +677,8 @@ func unresolvedNameReason(t TargetRequest) string {
 	return targetName(t) + " did not resolve on approval; nothing was pinned"
 }
 
-// targetsAllowed reports whether every request the call holds is allowed. A
+// targetsAllowedContext reports whether every request the call holds is allowed. A
 // waiter without a row was decided in between and is left to the next check.
-func (i *Interceptor) targetsAllowed(waiters []*targetWaiter) bool {
-	return i.targetsAllowedContext(context.Background(), waiters)
-}
-
 func (i *Interceptor) targetsAllowedContext(ctx context.Context, waiters []*targetWaiter) bool {
 	for _, w := range waiters {
 		if w.id != 0 && !i.targetAllowedContext(ctx, w.id) {
@@ -690,10 +686,6 @@ func (i *Interceptor) targetsAllowedContext(ctx context.Context, waiters []*targ
 		}
 	}
 	return true
-}
-
-func (i *Interceptor) wasMerged(id int64) bool {
-	return i.wasMergedContext(context.Background(), id)
 }
 
 func (i *Interceptor) wasMergedContext(ctx context.Context, id int64) bool {

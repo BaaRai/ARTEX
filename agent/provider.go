@@ -540,18 +540,6 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	return &affinityProvider{inner: inner}, nil
 }
 
-// IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
-// quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
-func IsQuotaExhaustedMessage(message string) bool {
-	return llmpolicy.IsQuotaExhaustedMessage(message)
-}
-
-// IsQuotaExhaustedResponse classifies an HTTP response using its real HTTP
-// status code alongside the body; see llmpolicy.IsQuotaExhaustedResponse.
-func IsQuotaExhaustedResponse(statusCode int, message string) bool {
-	return llmpolicy.IsQuotaExhaustedResponse(statusCode, message)
-}
-
 // ParseExtraBody accepts only additional request fields, not fields that ARTEX
 // itself owns when constructing a Responses API call.
 func ParseExtraBody(raw string) (map[string]json.RawMessage, error) {
@@ -685,7 +673,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if readErr != nil {
 		return resp, nil
 	}
-	if IsQuotaExhaustedResponse(resp.StatusCode, string(body)) {
+	if llmpolicy.IsQuotaExhaustedResponse(resp.StatusCode, string(body)) {
 		resp.StatusCode = http.StatusPaymentRequired
 		resp.Status = "402 Payment Required"
 	}
@@ -893,8 +881,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 			}
 			// Only adapter-generated errors are shown; transport errors may carry
 			// gateway-supplied text.
-			var gwErr *bedrockGatewayError
-			if errors.As(err, &gwErr) {
+			if gwErr, ok := errors.AsType[*bedrockGatewayError](err); ok {
 				return lat, "", gwErr
 			}
 			return lat, "", fmt.Errorf("Bedrock gateway connection failed")

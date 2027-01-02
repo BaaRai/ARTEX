@@ -45,8 +45,7 @@ func (t *Traffic) write(place func(), store func(*sql.Tx) error) (uint64, error)
 	if lead || <-r.turn {
 		t.writeBatch()
 	}
-	var p *writePanic
-	if errors.As(r.err, &p) {
+	if p, ok := errors.AsType[*writePanic](r.err); ok {
 		panic(p.value)
 	}
 	return r.gen, r.err

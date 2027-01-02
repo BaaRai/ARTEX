@@ -318,12 +318,9 @@ func scoreShellViews(initial []string, parseShell bool) RiskReport {
 	}
 	score, reasons := shellBase, []string{}
 	for _, sig := range shellSignals {
-		for _, v := range views {
-			if sig.match(v) {
-				score += sig.points
-				reasons = append(reasons, sig.reason)
-				break
-			}
+		if slices.ContainsFunc(views, sig.match) {
+			score += sig.points
+			reasons = append(reasons, sig.reason)
 		}
 	}
 	return riskReport(score, reasons)
@@ -366,7 +363,7 @@ func extractRiskNestedShellPayloads(f *shsyntax.File) []string {
 			payload, _ := evalPayload(rest)
 			add(payload)
 		case isShellWrapper(prog):
-			for i := 0; i < len(rest); i++ {
+			for i := range rest {
 				if !rest[i].Literal {
 					continue
 				}
@@ -403,7 +400,7 @@ func extractRiskNestedShellPayloads(f *shsyntax.File) []string {
 				add(feed.text)
 			}
 		case prog == "su" || prog == "runuser" || prog == "script" || prog == "sg":
-			for i := 0; i < len(rest); i++ {
+			for i := range rest {
 				if !rest[i].Literal {
 					continue
 				}
@@ -424,7 +421,7 @@ func extractRiskNestedShellPayloads(f *shsyntax.File) []string {
 				}
 			}
 		case prog == "env":
-			for i := 0; i < len(rest); i++ {
+			for i := range rest {
 				if !rest[i].Literal {
 					continue
 				}

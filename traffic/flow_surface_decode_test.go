@@ -19,7 +19,7 @@ func wireFramings(payload string) []wireFraming {
 	zw := gzip.NewWriter(&gz)
 	_, _ = zw.Write([]byte(payload))
 	_ = zw.Close()
-	chunk := func(b []byte) []byte { return []byte(fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(b), b)) }
+	chunk := func(b []byte) []byte { return fmt.Appendf(nil, "%x\r\n%s\r\n0\r\n\r\n", len(b), b) }
 	return []wireFraming{
 		{"plain", "", []byte(payload)},
 		{"gzip", "Content-Encoding: gzip\r\n", gz.Bytes()},
