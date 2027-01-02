@@ -5,7 +5,9 @@ import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRightIcon,
+  CopyIcon,
   Loader2Icon,
+  LogInIcon,
   PlugZapIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -42,7 +44,7 @@ import {
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
+import type { ChatGPTAuthStatus, ChatGPTLoginStart, LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { CachePolicyPreview } from "./_components/cache-policy-preview";
@@ -97,9 +99,12 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
   "openai-responses": t(
     "Only selectable for the openai format. The Responses API's field name is fixed as max_output_tokens.",
   ),
+  chatgpt: t("Only selectable for the openai format. The Responses API's field name is fixed as max_output_tokens."),
   ollama: t("Only selectable for the openai format. Ollama's field name is fixed as max_tokens."),
 };
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
+const CHATGPT_BASE_URL = "https://chatgpt.com/backend-api/codex";
+const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: UNSET, label: t("Not sent (default)") },
   { value: "none", label: "none" },
@@ -120,8 +125,15 @@ function cooldownText(secs: number) {
 // the exception is Ollama, a keyless local server that IS callable without a key. The other states come from the pool's breaker
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
-function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+function healthOf(p: LLMProfile, m?: LLMPoolMember, chatgpt?: ChatGPTAuthStatus | null): Health {
+  if (p.format === "chatgpt" && chatgpt && !chatgpt.logged_in) {
+    return {
+      label: t("Not signed in"),
+      cls: "border-muted-foreground/40 text-muted-foreground",
+      hint: chatgpt.error || t("Sign in with ChatGPT"),
+    };
+  }
+  if (p.format !== "chatgpt" && !p.api_key_hint && p.format !== "ollama") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -368,13 +380,14 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "chatgpt"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
     compatPreset: openAICompatiblePresetSelected(profile?.format, profile?.base_url),
     model: profile?.model ?? "",
-    baseUrl: profile?.base_url ?? "",
+    baseUrl: profile?.format === "chatgpt" ? (profile.base_url ?? CHATGPT_BASE_URL) : (profile?.base_url ?? ""),
     proxy: profile?.proxy ?? "",
     apiKey: "",
     rps: String(profile?.rate_per_second ?? 0),
@@ -426,18 +439,28 @@ function ProfileSheet({
   open,
   onOpenChange,
   onSaved,
+  chatgptStatus,
+  onAuthChanged,
 }: {
   profile: LLMProfile | null; // null = create
   ready: boolean;
   open: boolean;
   onOpenChange: (o: boolean) => void;
   onSaved: (id: string) => void;
+  chatgptStatus: ChatGPTAuthStatus | null;
+  onAuthChanged: () => void;
 }) {
   const isNew = !profile;
   const [state, dispatch] = React.useReducer(profileSheetReducer, null, () =>
     createProfileSheetState(profileFormOf(null), ""),
   );
   const { form, keyHint } = state;
+  const [chatGPTLogin, setChatGPTLogin] = React.useState<ChatGPTLoginStart | null>(null);
+  const [copiedCode, setCopiedCode] = React.useState(false);
+  const onAuthChangedRef = React.useRef(onAuthChanged);
+  React.useLayoutEffect(() => {
+    onAuthChangedRef.current = onAuthChanged;
+  }, [onAuthChanged]);
   // Memory-only: credentials are never persisted to browser storage.
   const draft = React.useRef<ProfileForm | null>(null);
   const {
@@ -480,7 +503,7 @@ function ProfileSheet({
     dispatch({ type: "formFieldChanged", patch });
 
   function extraBodyForRequest(): string | null {
-    if (format !== "openai-responses") return "{}";
+    if (format !== "openai-responses" && format !== "chatgpt") return "{}";
     const value = extraBody.trim() || "{}";
     try {
       const parsed = JSON.parse(value);
@@ -501,6 +524,70 @@ function ProfileSheet({
       keyHint: profile?.api_key_hint ?? "",
     });
   }, [open, profile]);
+
+  React.useEffect(() => {
+    if (!open) {
+      setChatGPTLogin(null);
+      setCopiedCode(false);
+    }
+  }, [open]);
+
+  const chatGPTLoginStart = useMutation({
+    mutationFn: api.startChatGPTLogin,
+    onSuccess: (r) => {
+      setChatGPTLogin(r);
+      setCopiedCode(false);
+    },
+    onError: (e) => toast.error(t("ChatGPT sign-in failed: {error}", { error: (e as Error).message })),
+  });
+
+  React.useEffect(() => {
+    if (!open || !chatGPTLogin) return;
+    let cancelled = false;
+    let inFlight = false;
+    async function poll() {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const r = await api.pollChatGPTLogin(chatGPTLogin!.login_id);
+        if (cancelled) return;
+        if (r.status === "pending") return;
+        setChatGPTLogin(null);
+        if (r.status === "complete") {
+          toast.success(t("Signed in with ChatGPT"));
+          onAuthChangedRef.current();
+        } else {
+          toast.error(t("ChatGPT sign-in failed: {error}", { error: r.error ?? t("unknown") }));
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setChatGPTLogin(null);
+          toast.error(t("ChatGPT sign-in failed: {error}", { error: (e as Error).message }));
+        }
+      } finally {
+        inFlight = false;
+      }
+    }
+    const delay = Math.max(2, chatGPTLogin.interval_seconds || 5) * 1000;
+    const first = window.setTimeout(() => void poll(), 1000);
+    const timer = window.setInterval(() => void poll(), delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [open, chatGPTLogin]);
+
+  async function copyChatGPTCode() {
+    if (!chatGPTLogin) return;
+    try {
+      await navigator.clipboard.writeText(chatGPTLogin.user_code);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1500);
+    } catch {
+      // Clipboard may be unavailable on an insecure origin; the code stays visible.
+    }
+  }
 
   const profileId = profile ? Number(profile.id) : undefined;
   // An old endpoint's model list must never supply limits to a new route or a reopened sheet.
@@ -703,9 +790,9 @@ function ProfileSheet({
       name: name.trim(),
       format,
       model: model.trim(),
-      base_url: baseUrl.trim(),
+      base_url: format === "chatgpt" ? baseUrl.trim() || CHATGPT_BASE_URL : baseUrl.trim(),
       proxy: proxy.trim(),
-      api_key: apiKey,
+      api_key: format === "chatgpt" ? "" : apiKey,
       rate_per_second: Number(rps) || 0,
       rate_per_minute: Number(rpm) || 0,
       context_window_k: Number(cw) || 0,
@@ -717,7 +804,7 @@ function ProfileSheet({
       reasoning_effort: toStore(effort),
       priority: Number(priority) || 0,
       pool_exclude: poolExclude,
-      streaming,
+      streaming: format === "chatgpt" ? true : streaming,
       max_tokens: Math.max(0, Number(maxTokens) || 0),
       // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
       // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
@@ -743,6 +830,10 @@ function ProfileSheet({
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
+  } else if (format === "chatgpt") {
+    keyLabel = t("Sign in with ChatGPT");
+    basePlaceholder = CHATGPT_BASE_URL;
+    baseLabel = t("ChatGPT endpoint");
   } else if (format === "bedrock-gateway") {
     keyLabel = "Bearer token";
     baseLabel = "Gateway base URL (required)";
@@ -764,7 +855,7 @@ function ProfileSheet({
       {/* Keep the retry inputs' local text and the cache preview mounted when collapsed. */}
       <CollapsibleContent forceMount className="data-[state=closed]:hidden">
         <div className="flex flex-col gap-4 pt-4">
-          {format === "openai-responses" && (
+          {(format === "openai-responses" || format === "chatgpt") && (
             <div className="grid gap-2">
               <Label htmlFor="p-extra-body">{t("Extra arguments (JSON)")}</Label>
               <textarea
@@ -1039,13 +1130,16 @@ function ProfileSheet({
               <div className="grid gap-0.5">
                 <Label className="text-sm">{t("Streaming output")}</Label>
                 <p className="text-muted-foreground text-xs">
-                  {t(
-                    "On (default) streams over SSE, with live in-flight progress and real-time token counting. Off uses true non-streaming (stream:false, returning the full response in one shot) — a way around gateways with broken SSE implementations (empty frames / dropped thinking-field frames), at the cost of losing live in-flight progress.",
-                  )}
+                  {format === "chatgpt"
+                    ? t("ChatGPT subscriptions require streaming.")
+                    : t(
+                        "On (default) streams over SSE, with live in-flight progress and real-time token counting. Off uses true non-streaming (stream:false, returning the full response in one shot) — a way around gateways with broken SSE implementations (empty frames / dropped thinking-field frames), at the cost of losing live in-flight progress.",
+                      )}
                 </p>
               </div>
               <Switch
-                checked={streaming}
+                checked={format === "chatgpt" ? true : streaming}
+                disabled={format === "chatgpt"}
                 onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { streaming: v } })}
                 aria-label={t("Streaming output")}
               />
@@ -1244,10 +1338,15 @@ function ProfileSheet({
                   // The preset is not a wire format: it selects openai and is
                   // remembered only for the placeholder and the hint below.
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
-                  dispatch({
-                    type: "formFieldChanged",
-                    patch: { compatPreset: preset, format: preset ? "openai" : (v as ProfileFormat) },
-                  });
+                  const nextFormat: ProfileFormat = preset ? "openai" : (v as ProfileFormat);
+                  const patch: Partial<ProfileForm> = { compatPreset: preset, format: nextFormat };
+                  if (nextFormat === "chatgpt") {
+                    patch.baseUrl = CHATGPT_BASE_URL;
+                    patch.apiKey = "";
+                    patch.streaming = true;
+                    if (!model.trim()) patch.model = CHATGPT_DEFAULT_MODEL;
+                  }
+                  dispatch({ type: "formFieldChanged", patch });
                 }}
               >
                 <SelectTrigger id="p-format">
@@ -1259,6 +1358,7 @@ function ProfileSheet({
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
+                  <SelectItem value="chatgpt">{t("ChatGPT (subscription)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
                 </SelectContent>
               </Select>
@@ -1271,7 +1371,9 @@ function ProfileSheet({
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                placeholder={
+                  format === "ollama" ? "llama3.2" : format === "chatgpt" ? CHATGPT_DEFAULT_MODEL : "claude-opus-4-8"
+                }
                 value={model}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
               />
@@ -1340,7 +1442,8 @@ function ProfileSheet({
               id="p-base-url"
               className="font-mono"
               placeholder={basePlaceholder}
-              value={baseUrl}
+              value={format === "chatgpt" ? CHATGPT_BASE_URL : baseUrl}
+              readOnly={format === "chatgpt"}
               onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
             />
             {(() => {
@@ -1367,23 +1470,91 @@ function ProfileSheet({
             )}
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
+          {format === "chatgpt" ? (
+            <div className="grid gap-2 rounded-lg border p-3">
+              <div className="flex items-center justify-between gap-2">
+                <Label>{t("ChatGPT (subscription)")}</Label>
+                {chatgptStatus?.logged_in && (
+                  <Badge variant="outline" className="border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
+                    {t("Signed in")}
+                  </Badge>
+                )}
+              </div>
+              {chatgptStatus?.logged_in ? (
+                <p className="text-sm">
+                  {chatgptStatus.email
+                    ? t("Signed in as {email}", { email: chatgptStatus.email })
+                    : t("Signed in with ChatGPT")}
+                  {chatgptStatus.plan_type ? ` · ${chatgptStatus.plan_type}` : ""}
+                </p>
+              ) : (
+                <p className="text-muted-foreground text-xs">
+                  {t("Uses the same ChatGPT login as Codex CLI. No API key needed.")}
+                </p>
+              )}
+              {chatGPTLogin ? (
+                <div className="grid gap-2 text-sm">
+                  <p>{t("Open the sign-in page and enter this code:")}</p>
+                  <a
+                    href={chatGPTLogin.verification_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="break-all font-mono text-xs underline"
+                  >
+                    {chatGPTLogin.verification_url}
+                  </a>
+                  <div className="flex items-center gap-2">
+                    <code className="rounded bg-muted px-2 py-1 font-mono text-base">{chatGPTLogin.user_code}</code>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void copyChatGPTCode()}>
+                      <CopyIcon className="size-4" />
+                      {copiedCode ? t("Copied") : t("Copy")}
+                    </Button>
+                  </div>
+                  <p className="text-muted-foreground text-xs">{t("Waiting for ChatGPT sign-in…")}</p>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={chatGPTLoginStart.isPending}
+                    onClick={() => chatGPTLoginStart.mutate()}
+                  >
+                    {chatGPTLoginStart.isPending ? (
+                      <Loader2Icon className="animate-spin" />
+                    ) : (
+                      <LogInIcon className="size-4" />
+                    )}
+                    {chatgptStatus?.logged_in ? t("Sign in again with ChatGPT") : t("Sign in with ChatGPT")}
+                  </Button>
+                  {chatgptStatus?.auth_file && (
+                    <span className="break-all text-muted-foreground text-xs">
+                      {t("Login file: {path}", { path: chatgptStatus.auth_file })}
+                    </span>
+                  )}
+                </div>
+              )}
+              {chatgptStatus?.error && <p className="text-destructive text-xs">{chatgptStatus.error}</p>}
+            </div>
+          ) : (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">{keyLabel}</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
+                // A masked field with no autocomplete hint looks like this site's
+                // login password: password managers fill it and Save persists the
+                // wrong secret over the stored key. new-password keeps them out.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+            </div>
+          )}
 
           {advancedSettings}
         </div>
@@ -1424,6 +1595,12 @@ export default function LLMPage() {
   const profiles = profilesQuery.data ?? [];
   const profilesRead = useReadState(queryKeys.llmProfiles());
   const profilesFresh = profilesRead.fresh;
+  const chatGPTStatusQuery = useQuery({
+    queryKey: queryKeys.llmChatGPTStatus(),
+    queryFn: api.chatGPTStatus,
+    refetchOnWindowFocus: POLL.refetchOnWindowFocus,
+  });
+  const chatGPTStatus = chatGPTStatusQuery.data ?? null;
   // The cooldown countdown is the remaining seconds computed by the backend — fetched on a timer only while the drawer is open and some profile is unhealthy, to keep it ticking.
   const pollPool = (p?: LLMPoolStatus) => poolOpen && !!p?.enabled && p.chain.some((m) => m.state !== "ok");
   const poolQuery = useQuery({
@@ -1435,7 +1612,12 @@ export default function LLMPage() {
   const pool = poolQuery.data ?? null;
 
   const loadPool = () => refreshQueries(queryClient, { queryKey: queryKeys.llmPool() });
-  const load = () => Promise.all([refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }), loadPool()]);
+  const load = () =>
+    Promise.all([
+      refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }),
+      refreshQueries(queryClient, { queryKey: queryKeys.llmChatGPTStatus() }),
+      loadPool(),
+    ]);
 
   // The health badge on each card reads pool state by profile id.
   const health = React.useMemo(() => {
@@ -1509,7 +1691,7 @@ export default function LLMPage() {
         <TabsContent value="profiles" className="mt-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
-              const h = healthOf(p, health.get(p.id));
+              const h = healthOf(p, health.get(p.id), chatGPTStatus);
               return (
                 // biome-ignore lint/a11y/useSemanticElements: the card contains its own action buttons; a native <button> would nest buttons (invalid HTML)
                 <Card
@@ -1552,6 +1734,9 @@ export default function LLMPage() {
 
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 ps-6 text-muted-foreground text-xs">
                       {p.api_key_hint && <span>{p.api_key_hint}</span>}
+                      {p.format === "chatgpt" && chatGPTStatus?.logged_in && chatGPTStatus.email && (
+                        <span className="truncate">{chatGPTStatus.email}</span>
+                      )}
                       <span>{t("{rps}/s · {rpm}/min", { rps: p.rate_per_second, rpm: p.rate_per_minute })}</span>
                       {p.proxy && <span className="truncate">{t("Proxy {proxy}", { proxy: p.proxy })}</span>}
                       {p.reasoning_effort && (
@@ -1628,6 +1813,8 @@ export default function LLMPage() {
         open={editOpen}
         onOpenChange={setEditOpen}
         onSaved={() => void load()}
+        chatgptStatus={chatGPTStatus}
+        onAuthChanged={() => void load()}
       />
       <PoolSheet open={poolOpen} onOpenChange={setPoolOpen} pool={pool} error={poolQuery.error} onReload={loadPool} />
     </div>

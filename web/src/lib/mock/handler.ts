@@ -2969,6 +2969,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/llm" && m === "GET") return D.llmConfig;
   if (path === "/llm" && m === "POST") return { ok: true };
+  if (path === "/llm/chatgpt/status" && m === "GET")
+    return {
+      logged_in: true,
+      email: "demo@example.test",
+      plan_type: "plus",
+      auth_file: "~/.codex/auth.json",
+    };
+  if (path === "/llm/chatgpt/login/start" && m === "POST")
+    return {
+      login_id: "mock-login",
+      verification_url: "https://auth.openai.com/codex/device",
+      user_code: "MOCK-CODE",
+      interval_seconds: 5,
+    };
+  if (seg[0] === "llm" && seg[1] === "chatgpt" && seg[2] === "login" && seg.length === 4 && m === "GET")
+    return { status: "pending", interval_seconds: 5 };
   if (path === "/llm/profiles" && m === "GET") {
     const profiles = D.llmProfiles.map((p) => ({
       ...p,

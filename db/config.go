@@ -243,7 +243,7 @@ func (d *DB) ProfileByName(name string) (*LLMProfile, error) {
 // slice front to back.
 func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
 	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
-WHERE (COALESCE(api_key,'') <> '' OR format='ollama') AND (is_default OR NOT pool_exclude)
+WHERE (COALESCE(api_key,'') <> '' OR format='ollama' OR format='chatgpt') AND (is_default OR NOT pool_exclude)
 ORDER BY is_default DESC, priority DESC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -338,7 +338,12 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 				return 0, err
 			}
 			sameRoute = sameEndpoint && strings.TrimSpace(oldProxy) == strings.TrimSpace(p.Proxy)
-			if p.RequireKeyOnRouteChange && !sameRoute && hasKey && p.APIKey == "" {
+			// ChatGPT subscription profiles use the shared Codex login and never
+			// keep a stored API key, even when the other columns are unchanged.
+			if p.Format == "chatgpt" {
+				sameRoute = false
+			}
+			if p.RequireKeyOnRouteChange && !sameRoute && hasKey && p.APIKey == "" && p.Format != "chatgpt" {
 				return 0, ErrLLMProfileRouteKeyRequired
 			}
 		}

@@ -1331,7 +1331,7 @@ export interface LLMModelLimits {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "chatgpt";
   base_url?: string;
   proxy?: string;
   model: string;
@@ -1376,6 +1376,32 @@ export interface LLMProfile {
 
   // This profile's retry overrides (connect / empty response / same-provider safety window). Empty / all zeros = follow the global policy.
   retry?: LLMRetryOverride;
+}
+
+// Shared Codex CLI/ChatGPT login state used by the "chatgpt" subscription format.
+export interface ChatGPTAuthStatus {
+  logged_in: boolean;
+  email?: string;
+  plan_type?: string;
+  auth_file?: string;
+  expires_at?: string;
+  last_refresh?: string;
+  error?: string;
+}
+
+export interface ChatGPTLoginStart {
+  login_id: string;
+  verification_url: string;
+  user_code: string;
+  interval_seconds: number;
+  expires_at?: string;
+}
+
+export interface ChatGPTLoginPoll {
+  status: "pending" | "complete" | "error";
+  error?: string;
+  interval_seconds?: number;
+  auth?: ChatGPTAuthStatus;
 }
 
 // ---- LLM retry policy ----

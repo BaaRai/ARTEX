@@ -40,6 +40,9 @@ import type {
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
+  ChatGPTAuthStatus,
+  ChatGPTLoginPoll,
+  ChatGPTLoginStart,
   CommandRecord,
   Company,
   CompanyScopeMutation,
@@ -1560,6 +1563,9 @@ export const api = {
       extra_body,
       request_timeout_seconds,
     }),
+  chatGPTStatus: () => get<ChatGPTAuthStatus>("/llm/chatgpt/status"),
+  startChatGPTLogin: () => post<ChatGPTLoginStart>("/llm/chatgpt/login/start", {}),
+  pollChatGPTLogin: (id: string) => get<ChatGPTLoginPoll>(`/llm/chatgpt/login/${encodeURIComponent(id)}`),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile

@@ -106,7 +106,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.LLMProfileID != nil {
 		if _, ok := s.loadProfileConfig(*req.LLMProfileID); !ok {
-			writeErr(w, 400, "The specified LLM profile does not exist or is not usable (no API key for the key-requiring formats)")
+			writeErr(w, 400, "The specified LLM profile does not exist or is not usable (missing credentials or invalid settings)")
 			return
 		}
 	}
@@ -140,7 +140,7 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.LLMProfileID != nil {
 		if _, ok := s.loadProfileConfig(*req.LLMProfileID); !ok {
-			writeErr(w, 400, "The specified LLM profile does not exist or is not usable (no API key for the key-requiring formats)")
+			writeErr(w, 400, "The specified LLM profile does not exist or is not usable (missing credentials or invalid settings)")
 			return
 		}
 	}

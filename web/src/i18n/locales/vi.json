@@ -3186,5 +3186,19 @@
   "Python PoC copied": "Đã sao chép PoC Python",
   "No Python script generated.": "Chưa tạo kịch bản Python.",
   "Shell PoC copied": "Đã sao chép PoC shell",
-  "No shell script generated.": "Chưa tạo kịch bản shell."
+  "No shell script generated.": "Chưa tạo kịch bản shell.",
+  "ChatGPT (subscription)": "ChatGPT (subscription)",
+  "ChatGPT endpoint": "ChatGPT endpoint",
+  "ChatGPT sign-in failed: {error}": "ChatGPT sign-in failed: {error}",
+  "ChatGPT subscriptions require streaming.": "ChatGPT subscriptions require streaming.",
+  "Login file: {path}": "Login file: {path}",
+  "Not signed in": "Not signed in",
+  "Open the sign-in page and enter this code:": "Open the sign-in page and enter this code:",
+  "Sign in again with ChatGPT": "Sign in again with ChatGPT",
+  "Sign in with ChatGPT": "Sign in with ChatGPT",
+  "Signed in": "Signed in",
+  "Signed in as {email}": "Signed in as {email}",
+  "Signed in with ChatGPT": "Signed in with ChatGPT",
+  "Uses the same ChatGPT login as Codex CLI. No API key needed.": "Uses the same ChatGPT login as Codex CLI. No API key needed.",
+  "Waiting for ChatGPT sign-in…": "Waiting for ChatGPT sign-in…"
 }

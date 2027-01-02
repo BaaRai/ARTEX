@@ -371,8 +371,33 @@ runtime supports it.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | chatgpt | bedrock-gateway`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](local-models.md) for the four settings that decide whether a task can finish by proof.
+
+**ChatGPT subscription (no API key)**: select **ChatGPT (subscription)** in System → LLM or set
+`ARTEX_LLM_PROVIDER=chatgpt`. ARTEX uses the same ChatGPT OAuth login as the Codex CLI and ChatGPT
+desktop app: `$CODEX_HOME/auth.json`, falling back to `~/.codex/auth.json`. `ARTEX_CHATGPT_AUTH_FILE`
+overrides that path. The sign-in button in the LLM profile sheet runs the same device-code flow and
+writes the compatible `auth.json`, so a login done in either tool is available to the other. ARTEX
+refreshes the access token with the stored refresh token and writes rotated tokens back to that
+file. The profile targets `https://chatgpt.com/backend-api/codex` and always uses streaming (the
+backend rejects `stream:false`); no API key is stored or needed.
+
+In Docker, the container cannot see the host's `~/.codex/auth.json` by default. Set
+`ARTEX_CHATGPT_AUTH_FILE=/app/data/chatgpt-auth.json` (inside the `data` volume) and either sign in
+from the LLM page, or copy the existing login into the volume once:
+
+```bash
+docker compose up -d
+docker compose cp ~/.codex/auth.json artex:/app/data/chatgpt-auth.json
+docker compose exec artex chown root:root /app/data/chatgpt-auth.json
+docker compose exec artex chmod 600 /app/data/chatgpt-auth.json
+```
+
+ARTEX's agent-isolation self-test requires the executor user to be unable to read the auth file;
+do not bind-mount the host's `auth.json` directly on Docker Desktop (its fakeowner mounts ignore
+`0600`, so the self-test refuses that layout). The ChatGPT subscription is subject to OpenAI's own
+terms and usage limits; check the retention policy before sending task data.
 
 See [LLM data retention](llm-data-retention.md) for what ARTEX stores and how to remove it.
 
@@ -1145,7 +1170,7 @@ network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.
 
 ### Platform
 
-- **LLM profiles with failover**: Anthropic, OpenAI, OpenAI-compatible relays and keyless Ollama;
+- **LLM profiles with failover**: Anthropic, OpenAI, OpenAI-compatible relays, keyless Ollama, and the ChatGPT subscription login;
   multiple profiles per task with automatic failover.
 - **Token accounting**: per-task and per-session usage, cache reads/writes, and an LLM record view
   for every call.

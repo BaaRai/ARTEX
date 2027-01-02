@@ -291,7 +291,8 @@ func run() int {
 	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
 	// (or -dev-insecure-no-isolation) is explicitly set.
 	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
-		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir,
+		ChatGPTAuthFile: agent.ChatGPTAuthPath(), DSN: dsn,
 	})
 	if keyLockErr != nil {
 		selfTest = errors.Join(keyLockErr, selfTest)

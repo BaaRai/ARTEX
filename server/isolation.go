@@ -65,6 +65,9 @@ type IsolationTargets struct {
 	KeyDir     string
 	ConfigPath string
 	SkillDir   string
+	// ChatGPTAuthFile is the shared Codex/ChatGPT OAuth login file, when it
+	// exists. Agent processes must not be able to read it (refresh tokens).
+	ChatGPTAuthFile string
 	// DSN is the server's database DSN; only its hosts, ports, user and database
 	// name reach the probe, never its password.
 	DSN string

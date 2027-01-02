@@ -78,6 +78,7 @@ export const queryKeys = {
   getAgent: (key: string) => ["getAgent", key] as const,
   agentTriggers: (key: string) => ["agentTriggers", key] as const,
   llmProfiles: () => ["llmProfiles"] as const,
+  llmChatGPTStatus: () => ["llmChatGPTStatus"] as const,
   interceptRules: () => ["interceptRules"] as const,
   interceptGetToolConfig: () => ["interceptGetToolConfig"] as const,
   interceptGetJudgeConfig: () => ["interceptGetJudgeConfig"] as const,

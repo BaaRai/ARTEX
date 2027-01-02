@@ -116,6 +116,11 @@ type Config struct {
 	RedirectPolicy interface {
 		CheckRedirect(req *http.Request, via []*http.Request) error
 	}
+	// chatGPTTokenURL is a test seam for the OAuth token refresh endpoint.
+	chatGPTTokenURL string
+	// chatGPTAllowAnyBase is a test seam; production ChatGPT configs only send
+	// the shared login to the first-party ChatGPT Codex endpoints.
+	chatGPTAllowAnyBase bool
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -163,6 +168,11 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatChatGPT marks a ChatGPT subscription profile. It speaks the OpenAI
+// Responses API on the ChatGPT Codex backend and authenticates with the shared
+// Codex CLI ChatGPT login (auth.json), not an API key. See chatgpt_auth.go.
+const FormatChatGPT llm.Format = "chatgpt"
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -192,8 +202,9 @@ func normalizeOllamaBaseURL(raw string) string {
 }
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// usable. Ollama (local server) and the ChatGPT subscription login are keyless;
+// every other cloud format needs one.
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatChatGPT }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -245,11 +256,11 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama|chatgpt|bedrock-gateway (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
+//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama; chatgpt uses ~/.codex/auth.json)
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
@@ -305,6 +316,16 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "chatgpt":
+		c.Format = FormatChatGPT
+		// Shared Codex/ChatGPT login, never an API key. The backend requires
+		// streaming, so the stream toggle is forced on for this format.
+		c.BaseURL = normalizeChatGPTBaseURL(c.BaseURL)
+		c.APIKey = ""
+		c.Stream = true
+		if c.Model == "" {
+			c.Model = defaultOpenAIResponsesModel
+		}
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		c.APIKey = strings.TrimSpace(os.Getenv("ARTEX_LLM_API_KEY"))
@@ -322,6 +343,9 @@ func FromEnv() (Config, bool) {
 	ApplyOpenAIDefaults(&c)
 	// Ollama runs without a key: only the cloud formats gate on one.
 	if c.APIKey == "" && c.NeedsAPIKey() {
+		return Config{}, false
+	}
+	if c.Format == FormatChatGPT && !ChatGPTAuthAvailable() {
 		return Config{}, false
 	}
 	return c, true
@@ -368,6 +392,16 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "chatgpt":
+		c.Format = FormatChatGPT
+		// ChatGPT subscription speaks Responses on the Codex backend. Ignore any
+		// pasted API key; auth comes from the shared Codex login.
+		c.BaseURL = normalizeChatGPTBaseURL(c.BaseURL)
+		c.APIKey = ""
+		c.Stream = true
+		if c.Model == "" {
+			c.Model = defaultOpenAIResponsesModel
+		}
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
@@ -395,7 +429,7 @@ func isFalsy(s string) bool {
 }
 
 // Provider returns the short provider name
-// ("anthropic"/"openai"/"openai-responses"/"ollama").
+// ("anthropic"/"openai"/"openai-responses"/"ollama"/"chatgpt"/"bedrock-gateway").
 func (c Config) Provider() string {
 	switch c.Format {
 	case llm.FormatOpenAI:
@@ -404,6 +438,8 @@ func (c Config) Provider() string {
 		return "openai-responses"
 	case FormatOllama:
 		return "ollama"
+	case FormatChatGPT:
+		return "chatgpt"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
 	}
@@ -476,6 +512,24 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		qt.base = &bedrockGatewayTransport{base: qt.base, baseURL: baseURL, token: apiKey, model: c.Model, headers: headers}
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	if wireFormat == FormatChatGPT {
+		// ChatGPT subscription speaks the Responses API on the Codex backend.
+		// Its token is injected per request from the shared Codex login, never
+		// from Config.APIKey; the placeholder keeps Norma from falling back to
+		// OPENAI_API_KEY.
+		wireFormat = llm.FormatOpenAIResponses
+		if strings.TrimSpace(baseURL) == "" {
+			baseURL = DefaultChatGPTBaseURL
+		}
+		baseURL = normalizeChatGPTBaseURL(baseURL)
+		if !c.chatGPTAllowAnyBase && !IsChatGPTBaseURL(baseURL) {
+			return nil, fmt.Errorf("chatgpt: base URL must be %s", DefaultChatGPTBaseURL)
+		}
+		apiKey = "chatgpt-subscription"
+		store := chatGPTStoreForPath(ChatGPTAuthPath(), c.chatGPTTokenURL)
+		authClient := &http.Client{Transport: client.Transport, Timeout: chatGPTRefreshTimeout, CheckRedirect: client.CheckRedirect}
+		client.Transport = chatGPTAuthTransport{base: client.Transport, store: store, authClient: authClient}
 	}
 	openAIReasoningNone := c.Format == llm.FormatOpenAI && strings.EqualFold(strings.TrimSpace(c.ReasoningEffort), DefaultOpenAIReasoningEffort)
 	if wireFormat == llm.FormatOpenAI {
@@ -841,6 +895,12 @@ func clipBody(s string) string {
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
+	if c.Format == FormatChatGPT {
+		// The ChatGPT Codex backend rejects stream:false ("Stream must be set to
+		// true"), so the connection test must use the streaming path.
+		c.Stream = true
+		c.BaseURL = normalizeChatGPTBaseURL(c.BaseURL)
+	}
 	prov, err := c.NewProvider()
 	if err != nil {
 		return 0, "", err
