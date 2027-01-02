@@ -65,7 +65,7 @@ func New(c Config) (*Store, error) {
 	u, err := url.Parse(c.Endpoint)
 	loopback := false
 	if err == nil {
-		loopback = u.Hostname() == "localhost"
+		loopback = strings.EqualFold(u.Hostname(), "localhost")
 		if ip := net.ParseIP(u.Hostname()); ip != nil {
 			loopback = ip.IsLoopback()
 		}
@@ -73,6 +73,14 @@ func New(c Config) (*Store, error) {
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && loopback)) {
 		return nil, errors.New("archive S3 endpoint must be an HTTPS origin (HTTP allowed only on loopback)")
+	}
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort("localhost", port)
+		} else {
+			u.Host = "localhost"
+		}
+		c.Endpoint = u.String()
 	}
 	c.Prefix = strings.Trim(c.Prefix, "/")
 	if c.Prefix == "" {
