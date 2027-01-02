@@ -290,4 +290,36 @@ func TestGzipAcceptedPrecedenceAndQParams(t *testing.T) {
 			t.Errorf("gzipAccepted(%q) = %v, want %v", tc.header, got, tc.want)
 		}
 	}
+
+	multiCases := []struct {
+		headers []string
+		want    bool
+	}{
+		{[]string{"*", "gzip;q=0"}, false},
+		{[]string{"gzip;q=0", "*"}, false},
+		{[]string{"*;q=0", "gzip;q=0.5"}, true},
+		{[]string{"br", "gzip"}, true},
+		{[]string{"br", "deflate"}, false},
+	}
+	for _, tc := range multiCases {
+		req := httptest.NewRequest(http.MethodGet, "/"+testAssetPath, nil)
+		for _, h := range tc.headers {
+			req.Header.Add("Accept-Encoding", h)
+		}
+		if got := gzipAccepted(req); got != tc.want {
+			t.Errorf("gzipAccepted(%q) = %v, want %v", tc.headers, got, tc.want)
+		}
+	}
+
+	// End-to-end check: multiple Accept-Encoding headers refusing gzip must serve raw bytes.
+	req := httptest.NewRequest(http.MethodGet, "/"+testAssetPath, nil)
+	req.Header.Add("Accept-Encoding", "*")
+	req.Header.Add("Accept-Encoding", "gzip;q=0")
+	rec := httptest.NewRecorder()
+	if !serveWebAsset(rec, req, webuiTestFS(), testAssetPath, true) {
+		t.Fatal("expected serveWebAsset to serve test asset")
+	}
+	if ce := rec.Header().Get("Content-Encoding"); ce != "" {
+		t.Errorf("Content-Encoding = %q, want empty when second Accept-Encoding header has gzip;q=0", ce)
+	}
 }
