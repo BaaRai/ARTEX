@@ -282,6 +282,8 @@ dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help
 
-Open an installation issue with your OS, Docker setup, installation method, `docker compose ps`,
-the exact error and the last 120 log lines. Remove the setup token, passwords, API keys and target
-data first. The issue form asks for these fields.
+Installation issues are public. Include your OS, Docker setup, installation method, the exact
+error and only the relevant excerpts from `docker compose ps` and the last 120 log lines.
+Replace secrets (including setup and runner tokens, passwords and API keys), private URLs,
+personal information and target data with `[REDACTED]` in commands and output. Check screenshots
+and attachments too. [Report vulnerabilities privately](SECURITY.md#reporting-a-vulnerability).
