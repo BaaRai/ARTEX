@@ -578,3 +578,120 @@ func TestValidateBedrockGatewayLocalhostCaseInsensitive(t *testing.T) {
 		t.Error("validateBedrockGateway(http://EXAMPLE.COM:8080) unexpectedly succeeded")
 	}
 }
+
+func TestBedrockGatewayNativeHostAndThinkingRewrite(t *testing.T) {
+	if !isNativeBedrockRuntimeHost("bedrock-runtime.us-east-1.amazonaws.com") {
+		t.Fatal("expected us-east-1 bedrock-runtime host to be native")
+	}
+	for _, bad := range []string{"gateway.example.com", "bedrock-runtime.us-east-1.amazonaws.com.evil.test"} {
+		if isNativeBedrockRuntimeHost(bad) {
+			t.Fatalf("%s must not be treated as native", bad)
+		}
+	}
+
+	anth := []byte(`{"stream":false,"max_tokens":512,"thinking":{"type":"disabled"},"tools":[{"name":"scan","description":"nmap","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"text","text":"scan 10.0.0.1"}]},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"scan","input":{"host":"10.0.0.1"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}]}`)
+	rewritten, ok := anthropicRequestToChatCompletion(anth)
+	if !ok {
+		t.Fatal("anthropicRequestToChatCompletion failed")
+	}
+	rewritten, ok = anthropicChatThinkingRewrite(anth, rewritten)
+	if !ok {
+		t.Fatal("anthropicChatThinkingRewrite failed")
+	}
+	var doc struct {
+		Thinking        map[string]any `json:"thinking"`
+		ReasoningEffort string         `json:"reasoning_effort"`
+		AnthropicVer    string         `json:"anthropic_version"`
+		Messages        []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+		Tools []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name       string          `json:"name"`
+				Parameters json.RawMessage `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(rewritten, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Thinking != nil || doc.ReasoningEffort != "low" || doc.AnthropicVer != "" {
+		t.Fatalf("thinking rewrite wrong: reasoning_effort=%q thinking=%v anthropic_version=%q", doc.ReasoningEffort, doc.Thinking, doc.AnthropicVer)
+	}
+	if len(doc.Tools) != 1 || doc.Tools[0].Type != "function" || doc.Tools[0].Function.Name != "scan" {
+		t.Fatalf("tools not in chat format: %+v", doc.Tools)
+	}
+	sawNonEmptyToolMsg := false
+	for _, m := range doc.Messages {
+		if m.Role == "tool" && m.Content != "" {
+			sawNonEmptyToolMsg = true
+		}
+	}
+	if !sawNonEmptyToolMsg {
+		t.Fatalf("empty tool_result lost content: %s", string(rewritten))
+	}
+}
+
+func TestBedrockGatewayParallelInterleavedToolChunks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+		enc := eventstream.NewEncoder()
+		frames := []string{
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"Should call two tools."},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_A","type":"function","function":{"name":"curl","arguments":""}}]},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"url\":\""}}]},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_B","type":"function","function":{"name":"nmap","arguments":""}}]},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"http://a\"}"}}]},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"host\":\"10.0.0.1\",\"ports\":\"80,"}}]},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"443\"}"}}]},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls","usage":{"prompt_tokens":321,"completion_tokens":45}}]}`,
+		}
+		for _, f := range frames {
+			if err := enc.Encode(w, eventstream.Message{
+				Headers: eventstream.Headers{
+					{Name: ":message-type", Value: eventstream.StringValue("event")},
+					{Name: ":event-type", Value: eventstream.StringValue("chunk")},
+				},
+				Payload: []byte(f),
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+	}))
+	defer server.Close()
+	cfg := ConfigFrom("bedrock-gateway", "test.model", server.URL, "tok", "")
+	p, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := llm.NewAccumulator()
+	var gotIn, gotOut int
+	for ev, err := range p.Stream(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("go")}}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		acc.Add(ev)
+		if ev.Type == llm.SEMessageDelta {
+			gotIn, gotOut = ev.Usage.InputTokens, ev.Usage.OutputTokens
+		}
+	}
+	msg := acc.Message()
+	uses := msg.ToolUses()
+	if len(uses) != 2 {
+		t.Fatalf("got %d tool calls, want 2: %+v", len(uses), msg.Content)
+	}
+	if uses[0].ID != "call_A" || uses[0].Name != "curl" || string(uses[0].Input) != `{"url":"http://a"}` {
+		t.Fatalf("tool 0 mismatch: %+v input=%s", uses[0], string(uses[0].Input))
+	}
+	if uses[1].ID != "call_B" || uses[1].Name != "nmap" || string(uses[1].Input) != `{"host":"10.0.0.1","ports":"80,443"}` {
+		t.Fatalf("tool 1 mismatch: %+v input=%s", uses[1], string(uses[1].Input))
+	}
+	if acc.StopReason != "tool_use" {
+		t.Fatalf("stop=%q want tool_use", acc.StopReason)
+	}
+	if gotIn != 321 || gotOut != 45 {
+		t.Fatalf("usage = (%d, %d), want (321, 45) from choices[0].usage", gotIn, gotOut)
+	}
+}

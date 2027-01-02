@@ -132,10 +132,14 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 	t.mu.Lock()
 	preferChat := t.chatRequest
 	t.mu.Unlock()
-	sentChat := false
-	if preferChat {
+	// Native AWS Bedrock runtime hosts always run InvokeModel against the
+	// model's own chat/invoke schema, which rejects Anthropic Messages bodies
+	// with tools (and thinking.type="disabled"). Go straight to chat format
+	// there instead of burning a rejected round trip per session.
+	directChat := preferChat || isNativeBedrockRuntimeHost(u.Hostname())
+	if directChat {
 		if rewritten, ok := anthropicRequestToChatCompletion(raw); ok {
-			raw, sentChat = rewritten, true
+			raw, _ = anthropicChatThinkingRewrite(raw, rewritten)
 		}
 	}
 	resp, err := t.invoke(req, u, raw, streaming)
@@ -144,8 +148,9 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 	}
 	// A tool-bearing Anthropic body is rejected by OpenAI-shaped InvokeModel
 	// endpoints. Retry once as a chat completion and keep that shape.
-	if resp.StatusCode == http.StatusBadRequest && !sentChat {
+	if resp.StatusCode == http.StatusBadRequest && !directChat {
 		if rewritten, ok := anthropicRequestToChatCompletion(raw); ok {
+			rewritten, _ = anthropicChatThinkingRewrite(raw, rewritten)
 			_ = resp.Body.Close()
 			resp, err = t.invoke(req, u, rewritten, streaming)
 			if err != nil {
@@ -382,11 +387,51 @@ type oaOutTool struct {
 }
 
 type chatInvokeRequest struct {
-	MaxTokens   int            `json:"max_tokens,omitempty"`
-	Temperature *float64       `json:"temperature,omitempty"`
-	Stop        []string       `json:"stop,omitempty"`
-	Messages    []oaOutMessage `json:"messages"`
-	Tools       []oaOutTool    `json:"tools,omitempty"`
+	MaxTokens       int            `json:"max_tokens,omitempty"`
+	Temperature     *float64       `json:"temperature,omitempty"`
+	Stop            []string       `json:"stop,omitempty"`
+	Messages        []oaOutMessage `json:"messages"`
+	Tools           []oaOutTool    `json:"tools,omitempty"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+}
+
+// isNativeBedrockRuntimeHost matches the AWS Bedrock runtime endpoint itself
+// (bedrock-runtime.<region>.amazonaws.com), not an arbitrary proxy.
+func isNativeBedrockRuntimeHost(host string) bool {
+	return strings.HasPrefix(strings.ToLower(host), "bedrock-runtime.") && strings.HasSuffix(strings.ToLower(host), ".amazonaws.com")
+}
+
+// anthropicChatThinkingRewrite translates Anthropic thinking flags that native
+// Bedrock chat endpoints reject (notably thinking.type="disabled", which Kimi
+// maps to an unsupported "none" effort) into chat reasoning_effort.
+func anthropicChatThinkingRewrite(anthRaw, chatRaw []byte) ([]byte, bool) {
+	var anth struct {
+		Thinking *struct {
+			Type string `json:"type"`
+		} `json:"thinking"`
+	}
+	if json.Unmarshal(anthRaw, &anth) != nil || anth.Thinking == nil {
+		return chatRaw, false
+	}
+	var chat chatInvokeRequest
+	if json.Unmarshal(chatRaw, &chat) != nil {
+		return chatRaw, false
+	}
+	switch strings.ToLower(strings.TrimSpace(anth.Thinking.Type)) {
+	case "disabled":
+		chat.ReasoningEffort = "low"
+	case "enabled", "adaptive", "between_tools":
+		if chat.ReasoningEffort == "" {
+			chat.ReasoningEffort = "medium"
+		}
+	default:
+		return chatRaw, false
+	}
+	out, err := json.Marshal(chat)
+	if err != nil {
+		return chatRaw, false
+	}
+	return out, true
 }
 
 // anthropicRequestToChatCompletion rebuilds an Anthropic Messages body as an
@@ -456,7 +501,7 @@ func openAIMessages(m anthInMessage) []oaOutMessage {
 		if text == "" && m.Role == "" {
 			return nil
 		}
-		if m.Role == "assistant" && text == "" {
+		if (m.Role == "assistant" || m.Role == "tool") && text == "" {
 			text = "…"
 		}
 		if text == "" {
@@ -502,7 +547,11 @@ func openAIMessages(m anthInMessage) []oaOutMessage {
 		case "text":
 			text.WriteString(b.Text)
 		case "tool_result":
-			toolMsgs = append(toolMsgs, oaOutMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: jsonText(b.Content)})
+			s := jsonText(b.Content)
+			if s == "" {
+				s = "…"
+			}
+			toolMsgs = append(toolMsgs, oaOutMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: s})
 		}
 	}
 	if s := text.String(); s != "" {
@@ -600,9 +649,10 @@ type chatDoc struct {
 }
 
 type chatChoice struct {
-	FinishReason string      `json:"finish_reason"`
-	Message      chatMessage `json:"message"`
-	Delta        chatMessage `json:"delta"`
+	FinishReason string         `json:"finish_reason"`
+	Message      chatMessage    `json:"message"`
+	Delta        chatMessage    `json:"delta"`
+	Usage        chatUsageBlock `json:"usage"`
 }
 
 type chatMessage struct {
@@ -805,8 +855,12 @@ type chatChunkWriter struct {
 	// stop is the mapped finish_reason. The message is finished only at the
 	// end of the stream: OpenAI-style streams send usage in a last chunk with
 	// no choices, after the finish_reason chunk.
-	stop  string
-	tools map[int]*chatToolState
+	stop     string
+	tools    map[int]*chatToolState
+	toolSeq  []int
+	nextIdx  int
+	openKind string
+	openIdx  int
 }
 
 type chatToolState struct {
@@ -831,6 +885,14 @@ func (c *chatChunkWriter) write(payload []byte) error {
 		return nil
 	}
 	ch := doc.Choices[0]
+	// Some InvokeModel runtimes (Kimi) put usage on choices[0].usage rather than
+	// at the top level of the chunk.
+	if ch.Usage.PromptTokens != 0 {
+		c.input = ch.Usage.PromptTokens
+	}
+	if ch.Usage.CompletionTokens != 0 {
+		c.output = ch.Usage.CompletionTokens
+	}
 	if err := c.emitMessage(ch.Delta); err != nil {
 		return err
 	}
@@ -857,30 +919,41 @@ func (c *chatChunkWriter) emitMessage(m chatMessage) error {
 		return err
 	}
 	if think != "" {
+		if err := c.openBlock("thinking"); err != nil {
+			return err
+		}
 		if err := writeSSE(c.w, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
+			"index": c.openIdx,
 			"delta": map[string]string{"type": "thinking_delta", "thinking": think},
 		}); err != nil {
 			return err
 		}
 	}
 	if text != "" {
+		if err := c.openBlock("text"); err != nil {
+			return err
+		}
 		if err := writeSSE(c.w, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
+			"index": c.openIdx,
 			"delta": map[string]string{"type": "text_delta", "text": text},
 		}); err != nil {
 			return err
 		}
 	}
+	// Parallel tool calls arrive as interleaved fragments keyed by upstream
+	// index. Buffer them per index and emit one contiguous Anthropic content
+	// block per tool call in flushTools: consumers (and Anthropic itself) expect
+	// each tool_use's input_json_delta to stay inside its own block, not split
+	// across parallel calls.
 	for _, tc := range m.ToolCalls {
-		if err := c.emitTool(tc); err != nil {
-			return err
-		}
+		c.addToolCall(tc)
 	}
 	return nil
 }
 
-func (c *chatChunkWriter) emitTool(tc chatToolCall) error {
+func (c *chatChunkWriter) addToolCall(tc chatToolCall) {
 	if c.tools == nil {
 		c.tools = map[int]*chatToolState{}
 	}
@@ -888,46 +961,100 @@ func (c *chatChunkWriter) emitTool(tc chatToolCall) error {
 	if st == nil {
 		st = &chatToolState{}
 		c.tools[tc.Index] = st
+		c.toolSeq = append(c.toolSeq, tc.Index)
+		sort.Ints(c.toolSeq)
 	}
-	if tc.ID != "" {
+	if tc.ID != "" && st.id == "" {
 		st.id = tc.ID
 	}
 	if tc.Function.Name != "" {
 		st.name = tc.Function.Name
 	}
-	if !st.started {
-		st.pending.WriteString(tc.Function.Arguments)
+	st.pending.WriteString(tc.Function.Arguments)
+}
+
+func (c *chatChunkWriter) flushTools() error {
+	if len(c.toolSeq) == 0 {
+		return nil
+	}
+	for _, idx := range c.toolSeq {
+		st := c.tools[idx]
+		if st == nil {
+			continue
+		}
 		if st.name == "" {
-			return nil
+			st.name = "tool"
 		}
 		if st.id == "" {
-			st.id = fmt.Sprintf("tool_%d", tc.Index)
+			st.id = fmt.Sprintf("tool_%d", idx)
 		}
-		st.started = true
+		args := toolInput(st.pending.String())
+		// Close thinking/text before emitting tool blocks, and emit each tool
+		// as its own complete block so no later text chunk or parallel call
+		// ever merges into it.
+		if err := c.closeOpenBlock(); err != nil {
+			return err
+		}
+		idxOut := c.nextIdx
+		c.nextIdx++
 		if err := writeSSE(c.w, "content_block_start", map[string]any{
-			"type": "content_block_start",
-			"content_block": map[string]string{
-				"type": "tool_use", "id": st.id, "name": st.name,
+			"type":  "content_block_start",
+			"index": idxOut,
+			"content_block": map[string]any{
+				"type": "tool_use", "id": st.id, "name": st.name, "input": map[string]any{},
 			},
 		}); err != nil {
 			return err
 		}
-		if st.pending.Len() == 0 {
-			return nil
-		}
-		frag := st.pending.String()
-		st.pending.Reset()
-		return writeSSE(c.w, "content_block_delta", map[string]any{
+		if err := writeSSE(c.w, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
-			"delta": map[string]string{"type": "input_json_delta", "partial_json": frag},
-		})
+			"index": idxOut,
+			"delta": map[string]string{"type": "input_json_delta", "partial_json": string(args)},
+		}); err != nil {
+			return err
+		}
+		if err := writeSSE(c.w, "content_block_stop", map[string]any{
+			"type": "content_block_stop", "index": idxOut,
+		}); err != nil {
+			return err
+		}
 	}
-	if tc.Function.Arguments == "" {
+	c.toolSeq = nil
+	c.tools = map[int]*chatToolState{}
+	return nil
+}
+
+func (c *chatChunkWriter) openBlock(kind string) error {
+	if c.openKind == kind {
 		return nil
 	}
-	return writeSSE(c.w, "content_block_delta", map[string]any{
-		"type":  "content_block_delta",
-		"delta": map[string]string{"type": "input_json_delta", "partial_json": tc.Function.Arguments},
+	if err := c.closeOpenBlock(); err != nil {
+		return err
+	}
+	idx := c.nextIdx
+	c.nextIdx++
+	c.openKind = kind
+	c.openIdx = idx
+	var block map[string]any
+	if kind == "thinking" {
+		block = map[string]any{"type": "thinking", "thinking": ""}
+	} else {
+		block = map[string]any{"type": "text", "text": ""}
+	}
+	return writeSSE(c.w, "content_block_start", map[string]any{
+		"type": "content_block_start", "index": idx, "content_block": block,
+	})
+}
+
+func (c *chatChunkWriter) closeOpenBlock() error {
+	if c.openKind == "" {
+		return nil
+	}
+	idx := c.openIdx
+	c.openKind = ""
+	c.openIdx = 0
+	return writeSSE(c.w, "content_block_stop", map[string]any{
+		"type": "content_block_stop", "index": idx,
 	})
 }
 
@@ -947,6 +1074,12 @@ func (c *chatChunkWriter) finish(stop string) error {
 		return nil
 	}
 	if err := c.ensureStart(); err != nil {
+		return err
+	}
+	if err := c.flushTools(); err != nil {
+		return err
+	}
+	if err := c.closeOpenBlock(); err != nil {
 		return err
 	}
 	c.finished = true
