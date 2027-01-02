@@ -39,10 +39,22 @@ func lstatMode(t *testing.T, path string) (fs.FileMode, uint32) {
 	return fi.Mode(), fi.Sys().(*syscall.Stat_t).Gid
 }
 
+// requireSetgid skips where the setgid bit cannot be set. A build sandbox can refuse
+// that chmod with EPERM through a seccomp filter (Nix does), also to the owner.
+func requireSetgid(t *testing.T) {
+	t.Helper()
+	if err := os.Chmod(t.TempDir(), 0o770|fs.ModeSetgid); errors.Is(err, fs.ErrPermission) {
+		t.Skipf("cannot set the setgid bit here: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A stale unix socket or a FIFO in a run directory must not stop the walk: the
 // walk leaves them unopened and unchanged, and still shares the regular files and
 // directories around them. A socket there once kept the panel from starting.
 func TestShareWithExecGroupSkipsSocketsAndFIFOs(t *testing.T) {
+	requireSetgid(t)
 	gid := os.Getgid()
 	run := filepath.Join(t.TempDir(), "run")
 	tls := filepath.Join(run, "out", "tls")
