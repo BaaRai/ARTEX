@@ -137,6 +137,8 @@ type Activity struct {
 	// MainSeg is the main-agent conversation segment (nil for non-mainagent rows;
 	// nil/0 == the original session). Lets the UI route a mainagent row to its segment.
 	MainSeg *int `json:"main_seg,omitempty"`
+	// PubSeq is the publication cursor of the step; set only by ActivityPublished.
+	PubSeq int64 `json:"-"`
 }
 
 // TokenUsage is a per-worker token aggregate (TokenStatsByWorker).
@@ -2181,11 +2183,6 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 // ActivityList returns steps after sinceID (exclusive), optionally filtered by node.
 // Returns items and the new cursor (max id seen).
 func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
-	return s.ActivityListContext(context.Background(), nodeID, sinceID, limit)
-}
-
-// ActivityListContext is ActivityList with a query that ends when ctx does.
-func (s *ExplorationStore) ActivityListContext(ctx context.Context, nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
 	if limit <= 0 {
 		limit = 300
 	}
@@ -2196,11 +2193,26 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, []any{s.e
 		q, args = `SELECT `+cols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, []any{s.expID, *nodeID, sinceID, limit}
 	}
-	out, err := queryListContext(ctx, s.db, scanActivity, q, args...)
+	out, err := queryList(s.db, scanActivity, q, args...)
 	if err != nil {
 		return nil, sinceID, err
 	}
 	return out, activityCursor(out, sinceID), nil
+}
+
+// ActivityPublished returns the steps published after cursor, optionally of one
+// node, in the order their transactions committed. The PubSeq of the last one is
+// the next cursor. Unlike an ID, it never leaves out a step that commits late.
+func (s *ExplorationStore) ActivityPublished(ctx context.Context, nodeID *int64, cursor int64, limit int) ([]Activity, error) {
+	return queryListContext(ctx, s.db, func(rows *sql.Rows) (Activity, error) {
+		var a Activity
+		err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
+			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg, &a.PubSeq)
+		return a, err
+	}, `SELECT id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg, COALESCE(pub_seq, id)
+FROM activity
+WHERE exploration_id=$1 AND COALESCE(pub_seq, id)>$2 AND ($3::bigint IS NULL OR node_id=$3)
+ORDER BY COALESCE(pub_seq, id) LIMIT $4`, s.expID, cursor, nodeID, limit)
 }
 
 func scanActivity(rows *sql.Rows) (Activity, error) {
@@ -2794,10 +2806,17 @@ func (s *ExplorationStore) ActivityPageForTerminalIntent(nodeID, before int64, l
 	return out, hasMore, nil
 }
 
-// ActivityMaxID returns the task's current maximum activity id (0 when empty). It is
-// the task-level snapshot cursor handed to the SSE stream so history (id<=cursor) and
-// the live tail (id>cursor) meet with no gap — deliberately task-level, not per
-// session, since one SSE covers the whole task.
+// ActivityCursor returns the publication cursor of the task's newest activity (0
+// when empty). It is the task-level snapshot cursor handed to the SSE stream: read
+// before a history page, every step missing from that page comes after it. It is
+// deliberately task-level, not per session, since one SSE covers the whole task.
+func (s *ExplorationStore) ActivityCursor() (int64, error) {
+	var cursor int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(COALESCE(pub_seq, id)), 0) FROM activity WHERE exploration_id=$1`, s.expID).Scan(&cursor)
+	return cursor, err
+}
+
+// ActivityMaxID returns the task's current maximum activity id (0 when empty).
 func (s *ExplorationStore) ActivityMaxID() (int64, error) {
 	var max sql.NullInt64
 	err := s.db.QueryRow(`SELECT MAX(id) FROM activity WHERE exploration_id=$1`, s.expID).Scan(&max)

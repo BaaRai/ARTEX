@@ -139,7 +139,7 @@ func TestBlockedReplayQueryDoesNotBlockShutdown(t *testing.T) {
 	defer stop()
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	stopInQuery := func() {
-		waitForPGLockWaiter(t, m.pg, "%FROM activity WHERE exploration_id=%ORDER BY id LIMIT%")
+		waitForPGLockWaiter(t, m.pg, "%FROM activity%WHERE exploration_id=%ORDER BY COALESCE(pub_seq, id) LIMIT%")
 		stop()
 	}
 	if err := shutdownWithOpenStream(t, s, stopInQuery, s.streamActivity, "/api/activity/stream?task="+task.ID); err != nil {

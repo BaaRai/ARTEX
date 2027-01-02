@@ -81,6 +81,35 @@ test("older page prepends and keeps earliestSeq when nothing came back", () => {
   assert.equal(failed.store.plan.earliestSeq, 10);
 });
 
+test("a late step does not move the history cursor past steps that were not loaded", () => {
+  const late = frame("plan", act(100), { activeKey: "plan" });
+  const page = (type) => ({ type, key: "plan", items: [act(301), act(500)], hasMore: true });
+  const latest = { type: "sessionLatestLoaded", key: "plan", items: [act(501), act(700)], hasMore: true };
+  for (const [name, actions] of [
+    ["latest page", [{ type: "sessionLoadStarted", key: "plan" }, late, page("sessionLatestLoaded")]],
+    ["main boot", [{ type: "sessionLoadStarted", key: "plan" }, late, page("mainBootHistoryLoaded")]],
+    ["older page", [latest, { type: "sessionOlderLoadStarted", key: "plan" }, late, page("sessionOlderLoaded")]],
+    ["focus page", [latest, late, page("focusPageMerged")]],
+  ]) {
+    const st = reduce(actions).store.plan;
+    assert.equal(st.earliestSeq, 301, name);
+    assert.equal(st.items[0].seq, 100, name);
+  }
+  const empty = reduce([latest, late, { type: "sessionOlderLoaded", key: "plan", items: [], hasMore: false }]);
+  assert.equal(empty.store.plan.earliestSeq, 501);
+});
+
+test("trimming late steps keeps the history cursor at the loaded pages", () => {
+  const s = reduce([
+    { type: "sessionLatestLoaded", key: "plan", items: [act(501), act(502)], hasMore: true },
+    frame("plan", act(100)),
+    frame("plan", act(200)),
+    frame("plan", act(503), { maxKeep: 4 }),
+  ]);
+  assert.equal(s.store.plan.items[0].seq, 200);
+  assert.equal(s.store.plan.earliestSeq, 501);
+});
+
 test("SSE frame for a cold inactive session only keeps an accounting tail", () => {
   let s = initial;
   for (let i = 1; i <= 6; i++) s = sessionsTabReducer(s, frame("intent:9", act(i, { kind: "usage" })));

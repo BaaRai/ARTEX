@@ -821,8 +821,8 @@ export function SessionsTab({
 
   // ── first load + single task SSE ────────────────────────────────────────────────
   // On task open: load Main's latest page, take the task-level snapshot cursor from
-  // it, THEN open ONE task SSE at since=snapshot_cursor. History covers id≤cursor and
-  // the SSE covers id>cursor with no gap. The SSE tails ALL agents; frames are routed
+  // it, THEN open ONE task SSE at since=snapshot_cursor. The SSE covers every step
+  // published after it, so there is no gap. The SSE tails ALL agents; frames are routed
   // by session_key. EventSource auto-reconnects and (via our `id:` lines → Last-Event-
   // ID) resumes from the DB, so a dropped realtime link self-heals; seq-merge dedups.
   React.useEffect(() => {

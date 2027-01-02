@@ -1138,8 +1138,8 @@ export const api = {
   activityDetail: (id: number, task?: string) => get<{ detail: string }>(`/exploration/activity/${id}${tq(task)}`),
   // Reverse-paginated session history. session = "main" | "plan" | "intent:<id>".
   // before=0 → latest page; before=<id> → the older page ending before that id.
-  // snapshotCursor is the TASK-level max id at query time — open the task SSE at
-  // since=snapshotCursor so history (id≤cursor) and the live tail (id>cursor) meet
+  // snapshotCursor is the TASK-level publication cursor at query time (not an id) —
+  // open the task SSE at since=snapshotCursor so history and the live tail meet
   // gap-free. hasMore = still-older steps exist (drives scroll-up loading).
   activityHistory: (task: string, session: string, before = 0, limit = 200) => {
     const q = new URLSearchParams({ session, limit: String(limit) });
