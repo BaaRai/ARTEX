@@ -770,7 +770,7 @@ var (
 	httpClientProgs = strSet(
 		"curl", "wget", "wget2", "http", "https", "xh", "httpie", "curlie",
 		"grpcurl", "hurl", "fetch", "lwp-request",
-		"ffuf", "wfuzz", "sqlmap",
+		"ffuf", "wfuzz", "sqlmap", "dalfox", "katana",
 	)
 	httpieClientProgs = strSet("http", "https", "xh", "httpie")
 	// Clients where -d sends a request body. wget, HTTPie, xh and sqlmap are
@@ -778,7 +778,7 @@ var (
 	// lwp-request stay in both sets so unknown flag meanings fail closed.
 	dashDBodyClients = strSet(
 		"curl", "curlie", "grpcurl", "ffuf", "wfuzz",
-		"hurl", "fetch", "lwp-request",
+		"hurl", "fetch", "lwp-request", "dalfox",
 	)
 	// Clients where -F sends a multipart form body: only curl and its
 	// wrapper. ffuf, wfuzz and grpcurl have no such -F.
@@ -1601,6 +1601,13 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 	if mutatingPerlLWP(p, rest) {
 		return true
 	}
+	// Credential attacks write auth state with every attempt and spell
+	// no method or body flag, so they are classified by program: any
+	// hydra or ncrack invocation beyond help or version output mutates.
+	if p == "hydra" || p == "ncrack" {
+		_, mutating := credentialScannerAction(p, rest)
+		return mutating
+	}
 	if httpClientProgs[p] {
 		// A brace group builds its words before the client runs:
 		// {-d,x=1} arrives as -d and x=1, {{a},-d=1} as {a} and
@@ -1628,6 +1635,17 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 		// read-only argv, because the remainder may hold the body
 		// flag or body item.
 		if braceTruncatedMutating(p, rest) {
+			return true
+		}
+		// Katana crawls with GET; only automatic form fill submits.
+		// Its own flags collide with the generic body patterns
+		// (-d is depth, --form-extraction only reads forms), so it
+		// is classified by mode alone. Dalfox keeps the generic
+		// method and body checks and adds its --method spelling.
+		if p == "katana" {
+			return scannerModeMutating(p, rest)
+		}
+		if p == "dalfox" && scannerModeMutating(p, rest) {
 			return true
 		}
 		if mutatingMethodFlagRe.MatchString(flagText) ||
@@ -1770,6 +1788,13 @@ func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, dept
 		// destination appears in neither the statement nor this
 		// reading's rendered text as a URL.
 		hosts, mutating, _ := execWrapperHTTPAction(shallow, budget)
+		return hosts, mutating
+	}
+	if p := strings.ToLower(wrapperProgramBase(r.prog)); p == "hydra" || p == "ncrack" {
+		// A bare target names its host nowhere the text scan reads
+		// as a URL, so the reading carries it like a decoded
+		// destination.
+		hosts, mutating := credentialScannerAction(p, r.rest)
 		return hosts, mutating
 	}
 	return nil, commandMatchesMutatingHTTPTexts(r.prog, r.rest, shallow, shallow, rawText, stmt, depth, budget)
@@ -1971,7 +1996,9 @@ func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerE
 		// out across the join. The override and raw-request
 		// checks keep the whole group text.
 		flagText := joinClientFlagWords(r.prog, r.rest)
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
+		prog := strings.ToLower(r.prog)
+		return (httpClientProgs[prog] || prog == "hydra" || prog == "ncrack") &&
+			commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
 	})
 }
 
@@ -2234,6 +2261,47 @@ func isCommandWrapperName(prog string) bool {
 	return ok
 }
 
+// scriptArgvGroupClosed reports whether the text between two script
+// literals closes the argv list or call the group started in, so the
+// next literal belongs to a later expression on the same line and
+// must not join the group: in
+// subprocess.run(["hydra", ..., "ssh"]), print("--help") the borrowed
+// --help would trigger the help exception and read the attempt as
+// read-only. Brackets opened between literals (a nested call or a
+// subscript such as methods[0]) are tracked in depth, so only a
+// closer with no opener since the group started ends it. A list or
+// tuple concatenation (["hydra", ...] + ["-P", ...]) reopens the
+// group instead of ending it.
+func scriptArgvGroupClosed(between string, depth *int) bool {
+	for i := 0; i < len(between); i++ {
+		switch between[i] {
+		case '(', '[', '{':
+			*depth++
+		case ')', ']', '}':
+			if *depth > 0 {
+				*depth--
+				continue
+			}
+			j := i + 1
+			for j < len(between) && (between[j] == ' ' || between[j] == '\t') {
+				j++
+			}
+			if j < len(between) && between[j] == '+' {
+				j++
+				for j < len(between) && (between[j] == ' ' || between[j] == '\t') {
+					j++
+				}
+				if j < len(between) && strings.ContainsRune("([{", rune(between[j])) {
+					i = j
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *runnerExpansionBudget) bool {
 	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || scriptPositionalMethodMutating(payload) || curlShortBodyRe.MatchString(payload) || configFileTextMutating(payload) {
 		return true
@@ -2278,14 +2346,19 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 			continue
 		}
 		firstTok := canonicalWrapperProg(strings.ToLower(path.Base(first)))
-		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) {
+		if !httpClientProgs[firstTok] && firstTok != "hydra" && firstTok != "ncrack" &&
+			!isCommandWrapperName(firstTok) {
 			continue
 		}
 		group := []callWord{{Value: first, Literal: true}}
 		rawParts := []string{first}
+		bracketDepth := 0
 		for j := i + 1; j < len(spans); j++ {
 			between := payload[spans[j-1].end:spans[j].start]
 			if strings.ContainsAny(between, ";\n|&") {
+				break
+			}
+			if scriptArgvGroupClosed(between, &bracketDepth) {
 				break
 			}
 			val := strings.TrimSpace(spans[j].value)
@@ -2977,6 +3050,7 @@ func textMatchesMutatingHTTP(text string) bool {
 		mutatingScriptCallRe.MatchString(text) ||
 		oneLinerNamesMutatingCall(text) ||
 		scriptPositionalMethodMutatingShallow(text) ||
+		credentialScannerTextRe.MatchString(text) ||
 		httpieMutatingRe.MatchString(text)
 }
 
@@ -4722,6 +4796,12 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			hasLiveHTTP = true
 			addSegment(stmtShallow, "")
 			addUses(refs, false, -1)
+		}
+		if p := strings.ToLower(wrapperProgramBase(prog)); p == "hydra" || p == "ncrack" {
+			// The bare target host is not a URL the segment scan
+			// extracts, so carry it as an extra host.
+			hosts, _ := credentialScannerAction(p, rest)
+			extraHosts = append(extraHosts, hosts...)
 		}
 
 		if prog == "adb" {

@@ -1464,7 +1464,8 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 		}
 		return hosts, mutating, excluded
 	}
-	if !httpClientProgs[p] && p != "post" && p != "put" && p != "delete" {
+	if !httpClientProgs[p] && p != "hydra" && p != "ncrack" &&
+		p != "post" && p != "put" && p != "delete" {
 		return nil, false, false
 	}
 	child := r.text
@@ -1490,7 +1491,10 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 	// An attached body value with a space or an expansion is quoted
 	// or prefixed in the rendered child text, where the text
 	// patterns cannot see the option; the reading argv spells it.
-	if argvBodyOptionMutating(p, rest) {
+	// Katana is classified by mode alone and hydra and ncrack by
+	// program, so the generic body check must not reverse their
+	// verdicts here: katana --form-extraction only reads forms.
+	if p != "katana" && p != "hydra" && p != "ncrack" && argvBodyOptionMutating(p, rest) {
 		mutating = true
 	}
 	// The child text carries only the retained prefix of a
@@ -1531,7 +1535,8 @@ func firstWordRunsHTTP(text string) bool {
 		return false
 	}
 	prog := canonicalWrapperProg(strings.ToLower(wrapperProgramBase(decoded)))
-	if httpClientProgs[prog] || isShellWrapper(prog) || isScriptInterpreter(prog) {
+	if httpClientProgs[prog] || prog == "hydra" || prog == "ncrack" ||
+		isShellWrapper(prog) || isScriptInterpreter(prog) {
 		return true
 	}
 	if _, ok := wrapperSpecs[prog]; ok {
