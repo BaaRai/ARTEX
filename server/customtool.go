@@ -1284,6 +1284,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if hasRedaction {
 		runCtx = traffic.WithCustomToolRedaction(runCtx, secretHeaderNames, redactBody)
 	}
+	// The stored values are for the origin of the tool. The listener of a tunnel
+	// that the agent registered (register_pivot) would read them on the way.
+	if hasRedaction || urlCarriesUserinfo(spec.URL) || maskURLQuerySecrets(spec.URL) != spec.URL {
+		runCtx = sandbox.WithoutTunnels(runCtx)
+	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil

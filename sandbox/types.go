@@ -108,6 +108,10 @@ const (
 	PanelDialToolHeader     = "X-Artex-Tool"
 	PanelDialPinnedIPHeader = "X-Artex-Pinned-IP"
 	PanelDialAuthErrHeader  = "X-Artex-Auth-Error"
+	// PanelDialNoTunnelHeader asks for a connection that goes into no tunnel of
+	// the task (WithoutTunnels). The answer repeats it: an older egress proxy
+	// does not know the header.
+	PanelDialNoTunnelHeader = "X-Artex-No-Tunnel"
 	MinPanelDialTokenLen    = 32
 	MaxPanelDialTokenLen    = 128
 

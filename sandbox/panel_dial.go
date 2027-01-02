@@ -205,7 +205,12 @@ func (p *EgressProxy) handlePanelDial(w http.ResponseWriter, r *http.Request) {
 	// their own exchanges and raw/malformed HTTP wire cannot traverse an HTTP
 	// MITM recorder. Dial directly through pol.dialPinnedAddr (which enforces
 	// DNS pinning and ARTEX_EGRESS_UPSTREAM_PROXY if configured).
-	up, err := pol.dialPinnedAddr(r.Context(), host, port, addr, proto)
+	dialCtx, established := r.Context(), "HTTP/1.1 200 Connection Established\r\n"
+	if r.Header.Get(PanelDialNoTunnelHeader) != "" {
+		dialCtx = WithoutTunnels(dialCtx)
+		established += PanelDialNoTunnelHeader + ": 1\r\n"
+	}
+	up, err := pol.dialPinnedAddr(dialCtx, host, port, addr, proto)
 	if err != nil {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
@@ -227,7 +232,7 @@ func (p *EgressProxy) handlePanelDial(w http.ResponseWriter, r *http.Request) {
 		clientConn = wc.Conn
 	}
 
-	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	_, _ = io.WriteString(clientConn, established+"\r\n")
 	n := p.relay(clientConn, buf, up)
 	pol.logDecision(host, port, addr.String(), proto, "allow", n)
 }
@@ -244,7 +249,8 @@ func DialPanelProxy(ctx context.Context, proxyAddr, token, tool, targetAddr stri
 // IP (sent in X-Artex-Pinned-IP). When non-empty, artex-egress-<id> verifies
 // the pinned IP against its own policy and DNS resolution for targetAddr and
 // dials that exact IP (refusing with 403 if DNS drifted or the IP is not
-// approved).
+// approved). With a ctx of WithoutTunnels it also refuses an address behind a
+// tunnel of the task.
 func DialPanelProxyPinned(ctx context.Context, proxyAddr, token, tool, targetAddr, pinnedIP string) (net.Conn, error) {
 	proxyAddr = strings.TrimSpace(proxyAddr)
 	token = strings.TrimSpace(token)
@@ -300,6 +306,10 @@ func DialPanelProxyPinned(ctx context.Context, proxyAddr, token, tool, targetAdd
 	if pinnedIP != "" {
 		fmt.Fprintf(&reqBuf, "%s: %s\r\n", PanelDialPinnedIPHeader, pinnedIP)
 	}
+	noTunnel := withoutTunnels(ctx)
+	if noTunnel {
+		reqBuf.WriteString(PanelDialNoTunnelHeader + ": 1\r\n")
+	}
 	reqBuf.WriteString("\r\n")
 	if _, err := io.WriteString(conn, reqBuf.String()); err != nil {
 		stopWatch()
@@ -351,6 +361,11 @@ func DialPanelProxyPinned(ctx context.Context, proxyAddr, token, tool, targetAdd
 		}
 	}
 
+	if noTunnel && resp.Header.Get(PanelDialNoTunnelHeader) == "" {
+		stopWatch()
+		_ = conn.Close()
+		return nil, deniedf("the egress proxy of this task is older than the panel and cannot keep a request with stored headers, body or credentials out of tunnels; update the artex-egress-proxy image")
+	}
 	if !stopWatch() {
 		// Context was cancelled concurrently right as the 200 arrived.
 		_ = conn.Close()
