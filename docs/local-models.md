@@ -10,11 +10,14 @@ A task closes its goals by proof: `prove_goal` accepts a finding or a fact only 
 | **Agent Auto Traffic Binding on** | With it off, the agent never sees the binding tool or the traffic fields of `report_finding`, so a web finding cannot get the bound traffic the proof needs. It is on by default ([vulnerability-traffic-evidence.md](vulnerability-traffic-evidence.md)) and costs extra tokens. | System Settings, `agent_traffic_binding` |
 | **Context window set on the model profile** | A profile left at `context_window_k = 0` is treated as a 200K window for compaction (`defaultWindowK` in `agent/provider.go`). A model served with 128K or less overflows before compaction starts. Set it a little below the served window, for example 120 for 128K. | LLM Configuration, the profile's context window |
 | **Enough parallel slots on the model server** | In our runs ARTEX made about as many concurrent model calls as workers plus three. With fewer parallel slots on the server, calls queue and intents run into their time limit. We served 2 workers with 5 slots. | Your model server (for example llama-server `--parallel`, vLLM, LM Studio) |
-| **First-turn prompt fits the model** | The default first-turn worker prompt is about 21.8K tokens. On a local model, evaluating that prompt is most of the turn (see [Prompt size](#prompt-size-the-first-turn-decides) below), and a turn that cannot finish inside the agent's `run_seconds` budget fails as a timeout, not as an error. | This page; the `[prompt-budget]` log warning |
+| **First-turn prompt fits the model** | Prompt size varies with the ARTEX version and configuration. On a local model, prompt evaluation alone can consume most of the agent's `run_seconds` budget. | [Prompt size](#prompt-size-the-first-turn-decides) and the `[prompt-budget]` log warning |
 
 ## Prompt size: the first turn decides
 
-Measured in four fully local runs against a lab target (issue #2078; ARTEX at a fork commit synced with upstream on 2026-12-22, so absolute numbers may have shifted since):
+These results come from the [local benchmarks in #2078](https://github.com/BaaRai/ARTEX/issues/2078).
+The fork used for those measurements was synced with upstream on 2026-12-22. The 21.8K-token
+worker prompt reflects the defaults at that time. Since then, [#2669](https://github.com/BaaRai/ARTEX/pull/2669)
+has changed which tool schemas workers receive on the first turn.
 
 | Setup | First-turn prompt | What happened |
 |---|---|---|
@@ -34,18 +37,23 @@ ARTEX also warns about this at runtime: when a model profile has `context_window
 
 ### Recipe: shrink the first-turn prompt by configuration
 
-This is what the third run above did by hand. It cut the measured worker prompt from 21.8K to 15,974 tokens. Every step is reversible, and none of them touches scope rules, approval gates, or egress enforcement:
+The configuration changes in run 4 of #2078 reduced the measured worker prompt from 21.8K to 15,974 tokens. Every step is reversible, and none of them touches scope rules, approval gates, or egress enforcement:
 
 1. **Compact the editable agent prompt bodies.** The planner and worker system-prompt templates are stored per agent (`agent_prompts`, edited in the agent configuration; earlier versions stay available to restore). In the measured run the worker body went from 14,176 to 1,248 chars and the planner body from 21,881 to 964. Keep the instructions the model cannot infer (goal, tool discipline, recording facts/findings); the code-appended safety tails stay in place either way.
 2. **Bind fewer domain tools, with shorter descriptions.** Tool bindings are per agent, but the model-facing description/schema text is stored per tool in the tool catalog (`tools` rows; the handler always comes from code): shortening a tool's description changes what every agent bound to it receives, planner included. Save the existing catalog values before editing them, so the original text can be restored. The measured run cut the worker's bound domain tools from 43 to 12 and stripped their descriptions to one line each. Note the SDK's general file/shell tools are not in that catalog and cannot be unbound this way.
 3. **Hide skills the task does not need.** Skill visibility is per agent (`agent_skill_visibility`); the measured run hid all skills from planner and worker, so no skill listing rides in the prompt.
-4. **Turn on Tool RAG.** `ARTEX_TOOL_RAG=1` (off by default; `ARTEX_TOOL_RAG_TOPK` sets how many non-core tools are kept, default 12) projects the already-bound tool list down to the subset relevant to the current intent. It applies only when that bound list has at least 20 tools — counting SDK default, host and MCP tools, not just the domain tools left bound in step 2 — and the retrieval query is non-empty (for a worker, the intent's summary or text); below that, or with an empty query, the full list passes through unchanged and setting `ARTEX_TOOL_RAG=1` changes nothing. It only ever removes tools from that list; it cannot add an unbound one.
+4. **Tool RAG and deferred tools.** Run 4 used Tool RAG. Workers now load selected built-in tool schemas on demand by default. Explicitly enabling Tool RAG takes precedence over that default, even when the tool list or query does not qualify for filtering. The two reductions do not stack. See [Configuration precedence](OPS.md#2-configuration-precedence) for the override rules. The planner does not use worker schema deferral.
 5. **Run one worker.** Set the `workers` system setting to `1` (default 3), so planner and worker are not queueing behind sibling workers on a single model slot. With one worker, one or two parallel slots on the model server are enough.
 6. **Give the planner a latency-aware budget.** Raise the planner's (and worker's) `run_seconds` so one prompt evaluation plus one reply fits inside it at your measured speed, instead of the 1200 s default the 10,380-token planner prompt blew through. For the worker's seed intent — the first intent of a task; the planner has no equivalent — also size the seed cap, which replaces the worker budget for that intent: it is a fifth of the task timeout when one is set, otherwise a fifth of the worker's `run_seconds`, with a 600 s floor, and never more than half of `run_seconds` (or the task timeout). Raising `run_seconds` alone therefore does not lift it past that formula: with no task timeout, `run_seconds=3000` still caps the seed intent at 600 s, and allowing a 14.2-minute (852 s) seed turn takes `run_seconds` of at least 4260, or a task timeout of at least 4260 s together with `run_seconds` of at least 1704.
 
 ### What configuration cannot shrink
 
-After the recipe, about **7K tokens of the remaining 15,974 are static code blocks with no configuration knob**: the code-appended system tails (untrusted-content framing, grants, traffic, debrief, artifact spec, DNSLog/SSRF and finding guidance) and the SDK default tool definitions that live outside the tool catalog. That is why configuration alone got −27%, not the ≤8K worker / ≤6K planner first-turn targets proposed in #2078: reaching those needs the compact preset and on-demand loading of the static blocks described there, which do not exist yet. Until they do, expect a local 9B-class model to spend minutes per turn even fully compacted, and size `run_seconds` and the task timeout for that.
+The reporter attributed about **7K of the 15,974 tokens** in run 4 to instructions appended
+by ARTEX and default SDK tool definitions outside the editable catalog. Deferring selected
+worker tool schemas leaves those instructions in place. The schema sizes measured in #2669
+use a different baseline, so subtracting those savings from the earlier prompt totals would
+give a misleading estimate. The compact preset and the 8K worker and 6K planner targets
+in #2078 remain proposals.
 
 ## Reaching a model server on the Docker host
 
@@ -58,7 +66,7 @@ The server refuses private and loopback model endpoints unless their exact `host
 | Findings reported, `prove_goal` keeps refusing, goals stay open until the task times out | Traffic capture or Agent Auto Traffic Binding is off |
 | Context overflow errors from the model server, or long stalls after many turns | `context_window_k` left at 0 on a model with a smaller window |
 | Many intents hit their time limit while the server shows requests waiting | Too few parallel slots for the workers plus the planner and main agent |
-| Turns take many minutes, few or no tool calls, task ends on timeouts; a `[prompt-budget]` warning in the log | The first-turn prompt (≈21.8K tokens by default) does not fit the local model's prompt-evaluation speed or the agents' `run_seconds` budget — see [Prompt size](#prompt-size-the-first-turn-decides) |
+| Turns take many minutes, tasks time out, or `[prompt-budget]` appears in the log | Prompt evaluation alone may consume most of the agent's `run_seconds` budget. Divide the first-turn prompt size in tokens by the server's prompt-evaluation speed (tokens/s) and compare the result in seconds with that budget. `[prompt-budget]` means the estimated prompt exceeded 25% of the configured context window. It does not measure speed or predict a timeout. See [Prompt size](#prompt-size-the-first-turn-decides). |
 | Facts quote a tool result but never count as proof | A build from before #1098: a small model leaves out `confidence` on `record_fact`. Since #1098 a fact the server has tied to a recorded tool result is labelled `observed` when the model leaves the field empty |
 
 ## Check that a run finished by proof
