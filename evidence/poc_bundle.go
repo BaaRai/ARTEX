@@ -680,8 +680,10 @@ func EvaluatePoCStep(step PoCStep, obs ObservedHTTPResponse) StepEvalResult {
 	}
 
 	if step.Expected.ContentTypePrefix != "" {
+		expCT := normalizeContentType(step.Expected.ContentTypePrefix)
 		obsCT := normalizeContentType(obs.ContentType)
-		if obsCT != step.Expected.ContentTypePrefix && !strings.HasPrefix(obsCT, step.Expected.ContentTypePrefix) {
+		matched := expCT != "" && (obsCT == expCT || (strings.HasSuffix(expCT, "/") && strings.HasPrefix(obsCT, expCT)))
+		if !matched {
 			passed = false
 			res.FailureReasons = append(res.FailureReasons, fmt.Sprintf("content_type %q != expected %q", obsCT, step.Expected.ContentTypePrefix))
 		}
@@ -1241,11 +1243,12 @@ def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, 
         passed = False
         res["failure_reasons"].append(f"status {status} != expected {exp_status}")
 
-    exp_ct = exp.get("content_type_prefix") or ""
+    raw_exp_ct = exp.get("content_type_prefix") or ""
+    exp_ct = normalize_content_type(raw_exp_ct)
     obs_ct = normalize_content_type(content_type)
-    if exp_ct and obs_ct != exp_ct and not obs_ct.startswith(exp_ct):
+    if raw_exp_ct and not (exp_ct and (obs_ct == exp_ct or (exp_ct.endswith("/") and obs_ct.startswith(exp_ct)))):
         passed = False
-        res["failure_reasons"].append(f"content_type {obs_ct!r} != expected {exp_ct!r}")
+        res["failure_reasons"].append(f"content_type {obs_ct!r} != expected {raw_exp_ct!r}")
 
     exp_loc = remap_expected_location(exp.get("location_prefix") or "", orig_origin, override_origin)
     if exp_loc:
