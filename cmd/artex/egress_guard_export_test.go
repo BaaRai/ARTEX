@@ -44,7 +44,7 @@ func runExportScopeScript(t *testing.T, exportOutput string, exportExit int, ext
 	}
 	argsLog := filepath.Join(tmp, "args.log")
 	stub := filepath.Join(tmp, "artex-stub")
-	stubBody := "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > '" + argsLog + "'\ncat '" + payload + "'\nexit " + strconv.Itoa(exportExit) + "\n"
+	stubBody := "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + argsLog + "'\ncat '" + payload + "'\nexit " + strconv.Itoa(exportExit) + "\n"
 	if wErr := os.WriteFile(stub, []byte(stubBody), 0o755); wErr != nil {
 		t.Fatal(wErr)
 	}
@@ -186,7 +186,7 @@ func TestExportScopeScriptRefusesDirectoryTarget(t *testing.T) {
 	}
 	ran := filepath.Join(tmp, "ran")
 	stub := filepath.Join(tmp, "artex-stub")
-	stubBody := "#!/usr/bin/env bash\n: > '" + ran + "'\nprintf 'domain new.example.com\\ncidr 198.51.100.0/24\\n# end domains=1 cidrs=1\\n'\n"
+	stubBody := "#!/bin/sh\n: > '" + ran + "'\nprintf 'domain new.example.com\\ncidr 198.51.100.0/24\\n# end domains=1 cidrs=1\\n'\n"
 	if err := os.WriteFile(stub, []byte(stubBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
