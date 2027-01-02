@@ -70,6 +70,12 @@ export function parseTemplateTimeout(text: string): number | null {
   return Number(value);
 }
 
+/** The form reads 30.0 and 3e1 as 30 minutes, so a template made from it gets "30". Any other text stays as typed. */
+function wholeMinutesText(text: string): string {
+  const minutes = Number(text);
+  return text.trim() !== "" && Number.isInteger(minutes) && minutes >= 0 ? String(minutes) : text;
+}
+
 export function templateDraft(template: TaskTemplate): TemplateDraft {
   return {
     name: template.name,
@@ -113,7 +119,14 @@ export function taskTemplateManagerReducer(
           ...state,
           editor: {
             selectedID: null,
-            draft: { name: "", description, goal, categoryID, interceptRules, timeoutMin },
+            draft: {
+              name: "",
+              description,
+              goal,
+              categoryID,
+              interceptRules,
+              timeoutMin: wholeMinutesText(timeoutMin),
+            },
           },
         };
       }

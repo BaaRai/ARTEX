@@ -69,6 +69,22 @@ test("the editor takes the timeout from the template or from the new-task form",
   assert.equal(s.editor.draft.timeoutMin, "");
 });
 
+test("a template made from the form takes the minutes the form would use, without rounding", () => {
+  const seed = { description: "d", goal: "g", categoryID: null, interceptRules: [] };
+  for (const [typed, draft] of [
+    ["30.0", "30"],
+    ["3e1", "30"],
+    ["030", "30"],
+    ["0", "0"],
+    ["", ""],
+    ["12.7", "12.7"],
+    ["-5", "-5"],
+  ]) {
+    const s = reduce([{ type: "managerOpened", seed: { ...seed, timeoutMin: typed }, templates: [] }]);
+    assert.equal(s.editor.draft.timeoutMin, draft, typed);
+  }
+});
+
 test("a typed timeout is a whole number of minutes, and empty means none", () => {
   for (const [text, minutes] of [
     ["", 0],
