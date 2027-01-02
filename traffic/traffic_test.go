@@ -44,7 +44,7 @@ func TestDeleteHost(t *testing.T) {
 		if err := os.MkdirAll(exDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(exDir, "meta.json"), []byte(fmt.Sprintf(`{"id":%q,"host":%q}`, id, h)), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(exDir, "meta.json"), fmt.Appendf(nil, `{"id":%q,"host":%q}`, id, h), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)

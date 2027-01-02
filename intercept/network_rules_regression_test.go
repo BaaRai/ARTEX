@@ -146,7 +146,7 @@ func TestNestedShellDepthKeepsDelete(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest(benchRuleSet())
 	cmd := `curl -X DELETE https://t.example/api`
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		cmd = "bash -c " + shellQuote(cmd)
 	}
 	dec, ok := ic.Match("Bash", bashInput(cmd))

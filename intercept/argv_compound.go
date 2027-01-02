@@ -4242,8 +4242,8 @@ func gdbEvalMatches(w *argvWalk, expr string, depth int) bool {
 				return true
 			}
 		case cmd == "pipe":
-			if idx := strings.IndexByte(line, '|'); idx >= 0 {
-				if nestedMatches(w, strings.TrimSpace(line[idx+1:]), depth) {
+			if _, after, ok := strings.Cut(line, "|"); ok {
+				if nestedMatches(w, strings.TrimSpace(after), depth) {
 					return true
 				}
 			} else {

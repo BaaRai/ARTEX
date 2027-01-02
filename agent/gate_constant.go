@@ -530,7 +530,7 @@ func parseToolHTTPResponseWithWriteOut(output string, writeOut bool) (status int
 				hasHTTP = true
 				bodyPart := strings.TrimSpace(prefix)
 				if sizeStr != "" || bodyPart == "" {
-					h := sha256.Sum256([]byte(fmt.Sprintf("write_out:%d:%d", status, ln)))
+					h := sha256.Sum256(fmt.Appendf(nil, "write_out:%d:%d", status, ln))
 					return status, ln, hex.EncodeToString(h[:]), true, isTransientStatusOrError(status)
 				}
 				ln = int64(len(bodyPart))

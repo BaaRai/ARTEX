@@ -173,7 +173,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		if quotaExhausted {
 			message += ": quota_exceeded"
 		}
-		body := []byte(fmt.Sprintf(`{"message":%q}`, message))
+		body := fmt.Appendf(nil, `{"message":%q}`, message)
 		copy := *resp
 		copy.Body = io.NopCloser(bytes.NewReader(body))
 		copy.ContentLength = int64(len(body))

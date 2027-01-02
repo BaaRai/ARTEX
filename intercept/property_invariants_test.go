@@ -242,7 +242,7 @@ func TestPropertyCaseInsensitiveJSONCommandParity(t *testing.T) {
 
 		cmdJSON, _ := json.Marshal(cmd)
 		key := randCase("command")
-		variant := []byte(fmt.Sprintf(`{"command":"echo harmless",%q:%s}`, key, string(cmdJSON)))
+		variant := fmt.Appendf(nil, `{"command":"echo harmless",%q:%s}`, key, string(cmdJSON))
 		gotDec, gotOK := ic.Match("Bash", variant)
 		if gotOK != wantOK || gotDec.Action != wantDec.Action || gotDec.RuleName != wantDec.RuleName {
 			t.Fatalf("#1013 parity violated for key=%q cmd=%q: got=(%v,%q,%q) want=(%v,%q,%q)",

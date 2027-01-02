@@ -451,9 +451,9 @@ func TestStateTwinPassiveSignalsBoundedDeterministicAndZeroFalsePositives(t *tes
 	for i := 1; i <= 14; i++ {
 		base := fmt.Sprintf("https://api.capped.test/v1/wallets%02d/wal_%02d", i, i)
 		seedStateExchange(t, tr, "1", "GET", base, alice, nil, 200, nil,
-			[]byte(fmt.Sprintf(`{"wallet_id":"wal_%02d","balance":100}`, i)))
+			fmt.Appendf(nil, `{"wallet_id":"wal_%02d","balance":100}`, i))
 		seedStateExchange(t, tr, "1", "POST", base+"/withdraw", alice, []byte(`{"amount":10}`), 200, nil,
-			[]byte(fmt.Sprintf(`{"wallet_id":"wal_%02d","balance":90}`, i)))
+			fmt.Appendf(nil, `{"wallet_id":"wal_%02d","balance":90}`, i))
 	}
 
 	var baseline []byte
@@ -588,8 +588,8 @@ func TestStateTwinParsedRowBoundsKeysCountsSizeAndExcludesVaultSecrets(t *testin
 
 	hugeProp := strings.Repeat("k", 100000)
 	auth := http.Header{"Authorization": {"Bearer alice-keys-token"}, "Content-Type": {"application/json"}}
-	reqBody := []byte(fmt.Sprintf(`{"name":"alice",%q:"1",%q:"2",%q:"3"}`, hugeProp, disposableCookie, privNameCookie))
-	respBody := []byte(fmt.Sprintf(`{"id":7,"name":"alice","is_admin":false,%q:"1",%q:"2",%q:"member"}`, hugeProp, disposableCookie, privNameCookie))
+	reqBody := fmt.Appendf(nil, `{"name":"alice",%q:"1",%q:"2",%q:"3"}`, hugeProp, disposableCookie, privNameCookie)
+	respBody := fmt.Appendf(nil, `{"id":7,"name":"alice","is_admin":false,%q:"1",%q:"2",%q:"member"}`, hugeProp, disposableCookie, privNameCookie)
 	seedStateExchange(t, tr, "7", "PATCH", "https://api.keys.test/v1/users/7", auth, reqBody, 200, nil, respBody)
 
 	sigs, unfinished, err := tr.TaskLeads(context.Background(), 7, []SignalTarget{{Host: "api.keys.test"}}, 50)

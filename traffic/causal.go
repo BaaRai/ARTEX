@@ -1152,11 +1152,11 @@ func parseCausalURLHost(rawURL string) string {
 	}
 	// Fallback for malformed URLs (e.g. unescaped '@' inside password):
 	// strip scheme, isolate authority before '/?#', discard everything through last '@'.
-	idx := strings.Index(s, "://")
-	if idx < 0 {
+	_, after, ok := strings.Cut(s, "://")
+	if !ok {
 		return ""
 	}
-	rest := s[idx+3:]
+	rest := after
 	if cut := strings.IndexAny(rest, "/?#"); cut >= 0 {
 		rest = rest[:cut]
 	}

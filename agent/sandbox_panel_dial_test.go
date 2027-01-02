@@ -495,7 +495,7 @@ func TestPanelToolsRouteThroughPerTaskEgressProxyInRequiredMode(t *testing.T) {
 
 	// 8. verify_jwt_oidc.
 	hb := b64([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	cb := b64([]byte(fmt.Sprintf(`{"iss":%q,"sub":"u1","exp":%d}`, targetBase, time.Now().Add(time.Hour).Unix())))
+	cb := b64(fmt.Appendf(nil, `{"iss":%q,"sub":"u1","exp":%d}`, targetBase, time.Now().Add(time.Hour).Unix()))
 	tok := hb + "." + cb + "." + b64(jwtMAC([]byte("k"), hb+"."+cb))
 	jwtIn, _ := json.Marshal(map[string]any{
 		"request": map[string]any{

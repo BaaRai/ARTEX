@@ -10,7 +10,7 @@ import (
 
 func TestStateTwinIngestDechunksAndReadsAllContentEncoding(t *testing.T) {
 	payload := []byte(`{"id":"ord_77","status":"draft"}`)
-	chunked := []byte(fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(payload), payload))
+	chunked := fmt.Appendf(nil, "%x\r\n%s\r\n0\r\n\r\n", len(payload), payload)
 
 	var gz bytes.Buffer
 	zw := gzip.NewWriter(&gz)

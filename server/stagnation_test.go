@@ -90,7 +90,7 @@ func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
 	}
 	for i := 2; i <= 40; i++ {
 		ok.ID = fmt.Sprintf("1700000000-%04d", i)
-		ok.RespBody = []byte(fmt.Sprintf(`{"count":%d}`, i))
+		ok.RespBody = fmt.Appendf(nil, `{"count":%d}`, i)
 		l.observed(ok)
 	}
 	l.wait()

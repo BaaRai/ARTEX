@@ -1099,7 +1099,7 @@ func TestSigningCertificateCapIsReported(t *testing.T) {
 	fake := func(n int) [][]byte {
 		var out [][]byte
 		for i := range n {
-			out = append(out, []byte(fmt.Sprintf("not a certificate, number %d", i)))
+			out = append(out, fmt.Appendf(nil, "not a certificate, number %d", i))
 		}
 		return out
 	}

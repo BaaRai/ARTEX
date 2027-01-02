@@ -568,7 +568,7 @@ func TestWebSocketConcurrentDirections(t *testing.T) {
 		defer c.Close()
 		go func() {
 			for i := range n {
-				if c.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("s-%d", i))) != nil {
+				if c.WriteMessage(websocket.TextMessage, fmt.Appendf(nil, "s-%d", i)) != nil {
 					return
 				}
 			}
@@ -588,7 +588,7 @@ func TestWebSocketConcurrentDirections(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := range n {
-			if err := c.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("c-%d", i))); err != nil {
+			if err := c.WriteMessage(websocket.TextMessage, fmt.Appendf(nil, "c-%d", i)); err != nil {
 				t.Errorf("write: %v", err)
 				return
 			}

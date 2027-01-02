@@ -54,7 +54,7 @@ func (c memoryConn) QueryContext(_ context.Context, query string, args []driver.
 	q := strings.Join(strings.Fields(query), " ")
 	if strings.Contains(q, "INSERT INTO exploration_nodes") {
 		var payload map[string]any
-		if err := json.Unmarshal([]byte(fmt.Sprint(args[2].Value)), &payload); err != nil {
+		if err := json.Unmarshal(fmt.Append(nil, args[2].Value), &payload); err != nil {
 			return nil, err
 		}
 		id := c.m.add(fmt.Sprint(args[1].Value), "confirmed", payload)

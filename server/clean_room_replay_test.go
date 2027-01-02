@@ -568,7 +568,7 @@ func TestCleanRoomReplayReadsTheCurrentState(t *testing.T) {
 			URL:          fx.target.URL + path,
 			Status:       status,
 			RequestHead:  []byte("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: topsecret" + fx.header + "\r\n\r\n"),
-			ResponseHead: []byte(fmt.Sprintf("HTTP/1.1 %d X\r\n%s\r\n\r\n", status, header)),
+			ResponseHead: fmt.Appendf(nil, "HTTP/1.1 %d X\r\n%s\r\n\r\n", status, header),
 			ResponseBody: []byte(body),
 		})
 		if err != nil {
@@ -1187,7 +1187,7 @@ func freshReply(role, target string, status int, head, body string) (replayReply
 	if err != nil {
 		return replayReply{}, err
 	}
-	res := wire.RawHTTPResult{StatusCode: status, ResponseHead: []byte(fmt.Sprintf("HTTP/1.1 %d X\r\n%s\r\n\r\n", status, head)), ResponseBody: []byte(body)}
+	res := wire.RawHTTPResult{StatusCode: status, ResponseHead: fmt.Appendf(nil, "HTTP/1.1 %d X\r\n%s\r\n\r\n", status, head), ResponseBody: []byte(body)}
 	for line := range strings.SplitSeq(head, "\r\n") {
 		if name, value, ok := strings.Cut(line, ": "); ok {
 			res.Headers = append(res.Headers, wire.Header{Name: name, Value: value})

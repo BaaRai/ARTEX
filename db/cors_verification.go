@@ -284,11 +284,11 @@ func headerValues(headers http.Header, name string) []string {
 func parseStoredHeaders(raw string) (http.Header, error) {
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\r", "\n")
-	lineEnd := strings.IndexByte(raw, '\n')
-	if lineEnd < 0 {
+	_, after, ok := strings.Cut(raw, "\n")
+	if !ok {
 		return nil, fmt.Errorf("missing HTTP start line")
 	}
-	headerBlock := strings.ReplaceAll(raw[lineEnd+1:], "\n", "\r\n") + "\r\n"
+	headerBlock := strings.ReplaceAll(after, "\n", "\r\n") + "\r\n"
 	mime, err := textproto.NewReader(bufio.NewReader(strings.NewReader(headerBlock))).ReadMIMEHeader()
 	if err != nil {
 		return nil, err

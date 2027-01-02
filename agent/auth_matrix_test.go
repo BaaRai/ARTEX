@@ -1030,7 +1030,7 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 			Method:       "POST",
 			URL:          srv.URL + "/api/orders/1001/cancel-form",
 			Status:       200,
-			RequestHead:  []byte(fmt.Sprintf("POST /api/orders/1001/cancel-form HTTP/1.1\r\nHost: %s\r\nCookie: sid=%s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n", strings.TrimPrefix(srv.URL, "http://"), aliceSession, len(reqBody))),
+			RequestHead:  fmt.Appendf(nil, "POST /api/orders/1001/cancel-form HTTP/1.1\r\nHost: %s\r\nCookie: sid=%s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n", strings.TrimPrefix(srv.URL, "http://"), aliceSession, len(reqBody)),
 			RequestBody:  []byte(reqBody),
 			ResponseHead: []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"),
 			ResponseBody: []byte(`{"cancelled":true,"order_id":1001}`),

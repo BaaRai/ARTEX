@@ -156,8 +156,8 @@ func parseSession(s string) (taskID, worker string) {
 	taskID = rest[:i]
 	rest = rest[i+1:]
 	// worker role is up to the next '-' (e.g. "worker" from "worker-i3")
-	if j := strings.IndexByte(rest, '-'); j >= 0 {
-		worker = rest[:j]
+	if before, _, ok := strings.Cut(rest, "-"); ok {
+		worker = before
 	} else {
 		worker = rest
 	}

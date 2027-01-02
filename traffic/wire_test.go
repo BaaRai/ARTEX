@@ -221,7 +221,7 @@ func TestRecordWireExchangeDechunksBeforeDecodingAndObserver(t *testing.T) {
 	zw := gzip.NewWriter(&gz)
 	_, _ = zw.Write([]byte("chunked gzip payload"))
 	_ = zw.Close()
-	chunked := []byte(fmt.Sprintf("%x\r\n", gz.Len()))
+	chunked := fmt.Appendf(nil, "%x\r\n", gz.Len())
 	chunked = append(chunked, gz.Bytes()...)
 	chunked = append(chunked, []byte("\r\n0\r\n\r\n")...)
 	respHead := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"

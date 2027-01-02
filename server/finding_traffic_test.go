@@ -335,7 +335,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 				t.Fatal("export changed binary")
 			}
 		}
-		if strings.HasSuffix(entry.Name, ".md") && bytes.Contains(raw, []byte(fmt.Sprintf("evidence/%d/%d/", f.FindingID, third))) {
+		if strings.HasSuffix(entry.Name, ".md") && bytes.Contains(raw, fmt.Appendf(nil, "evidence/%d/%d/", f.FindingID, third)) {
 			linked = true
 		}
 	}
