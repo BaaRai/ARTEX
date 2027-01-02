@@ -1,4 +1,10 @@
-import { approvalArgumentsPreview, approvalCommand, approvalReason, approvalTitle } from "./approval-presentation.ts";
+import {
+  approvalArgumentsPreview,
+  approvalCommand,
+  approvalInputMatches,
+  approvalReason,
+  approvalTitle,
+} from "./approval-presentation.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -81,4 +87,37 @@ test("approvalArgumentsPreview prefers effective_command and falls back to seria
     }),
     '{"url":"https://example.test"}',
   );
+});
+
+test("input search matches keys and values by their readable form", () => {
+  const input = { path: "C:\\Users\\alice.txt", opts: [{ note: 'say "hi"', port: 8443, tls: null }] };
+  for (const query of ["C:\\Users\\alice.txt", "c:\\users", 'say "hi"', "note", "8443", "null"])
+    assert.equal(approvalInputMatches(input, query), true, query);
+  for (const query of ["bob", 'alice.txt"', "C:\\\\Users"])
+    assert.equal(approvalInputMatches(input, query), false, query);
+  assert.equal(approvalInputMatches(undefined, "null"), false);
+});
+
+test("JSON quotes match only in a query with a quoted key, as on the server", () => {
+  const input = { command: "id", port: 80, opts: { port: 80, b: 1, a: [80, 443] }, empty: {}, path: "C:\\Users" };
+  for (const query of ['"', '"id"', '"command":"id"']) assert.equal(approvalInputMatches(input, query), false, query);
+  // Nested values read as PostgreSQL prints jsonb: shorter keys first, then bytewise.
+  for (const query of [
+    '"command": "id"',
+    '"opts": {"a": [80, 443], "b": 1, "port": 80}',
+    '"empty": {}',
+    '"path": "C:\\Users"',
+  ])
+    assert.equal(approvalInputMatches(input, query), true, query);
+  // The query's own backslash is text, never an escape.
+  assert.equal(approvalInputMatches({ k: '"' }, '"k": "\\""'), false);
+  assert.equal(approvalInputMatches({ k: '"' }, '"'), true);
+});
+
+test("input search reaches any depth without overflowing the stack", () => {
+  let input = { needle: "uniquemarker" };
+  for (let i = 0; i < 9000; i++) input = i % 2 ? [input] : { a: input };
+  assert.equal(approvalInputMatches(input, "uniquemarker"), true);
+  assert.equal(approvalInputMatches(input, '"needle": "uniquemarker"'), true);
+  assert.equal(approvalInputMatches(input, "absent"), false);
 });

@@ -1,4 +1,5 @@
 {
+  "Tool, command, reason, task…": "Outil, commande, motif, tâche…",
   "- removed": "- supprimé",
   "-1 = a broken stream goes straight to the outer intent rerun": "-1 = un stream interrompu passe directement à la réexécution externe de l'intention",
   "-1 = hand the empty response through as-is": "-1 = transmettre la réponse vide telle quelle",

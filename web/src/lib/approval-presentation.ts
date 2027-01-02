@@ -69,3 +69,56 @@ export function approvalArgumentsPreview(row: ApprovalCommandRow | null | undefi
   }
   return JSON.stringify(row?.tool_input ?? {});
 }
+
+// A quoted key and its separator, as in "outcome": (same rule as db/like.go).
+const jsonKeyPattern = /"[^"]*"\s*:/;
+
+const utf8 = new TextEncoder();
+
+// jsonb keeps object keys by UTF-8 length, then bytewise.
+function jsonbKeyOrder(a: Uint8Array, b: Uint8Array): number {
+  if (a.length !== b.length) return a.length - b.length;
+  const at = a.findIndex((byte, i) => byte !== b[i]);
+  return at < 0 ? 0 : a[at] - b[at];
+}
+
+// PostgreSQL's text form of a jsonb value. Uses its own stack, so the nesting of
+// a tool input cannot overflow the call stack while the list renders.
+function jsonbText(root: unknown): string {
+  let out = "";
+  const todo: ({ text: string } | { value: unknown })[] = [{ value: root }];
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    if ("text" in next) {
+      out += next.text;
+      continue;
+    }
+    const { value } = next;
+    if (value === null || typeof value !== "object") {
+      out += JSON.stringify(value) ?? "null";
+      continue;
+    }
+    const members = Array.isArray(value)
+      ? value.map((item) => ({ label: "", item }))
+      : Object.entries(value)
+          .map(([key, item]) => ({ label: `${JSON.stringify(key)}: `, item, bytes: utf8.encode(key) }))
+          .sort((a, b) => jsonbKeyOrder(a.bytes, b.bytes));
+    const [open, close] = Array.isArray(value) ? "[]" : "{}";
+    out += open;
+    todo.push({ text: close });
+    for (let i = members.length - 1; i >= 0; i--) {
+      todo.push({ value: members[i].item }, { text: (i > 0 ? ", " : "") + members[i].label });
+    }
+  }
+  return out;
+}
+
+// approvalInputMatches reports whether a tool input contains the keyword, ignoring
+// case, by the rule the server applies to the stored input (likeContainsJSON in
+// db/like.go): the query's backslashes and quotes are text, and its quotes may also
+// be JSON's own when it holds a quoted key, as in "outcome": "blocked".
+export function approvalInputMatches(input: unknown, query: string): boolean {
+  if (input === undefined) return false;
+  const text = jsonbText(input).toLowerCase();
+  const escaped = query.toLowerCase().replaceAll("\\", "\\\\");
+  return text.includes(escaped.replaceAll('"', '\\"')) || (jsonKeyPattern.test(query) && text.includes(escaped));
+}

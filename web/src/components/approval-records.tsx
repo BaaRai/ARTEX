@@ -33,12 +33,19 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { approvalArgumentsPreview, approvalCommand, approvalReason, approvalTitle } from "@/lib/approval-presentation";
+import {
+  approvalArgumentsPreview,
+  approvalCommand,
+  approvalInputMatches,
+  approvalReason,
+  approvalTitle,
+} from "@/lib/approval-presentation";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type {
@@ -995,7 +1002,10 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
   const [allowEgress, setAllowEgress] = React.useState(false);
-  const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by);
+  // Local, debounced mirror of filter.q so typing does not reset the list and
+  // refetch on every keystroke.
+  const [qInput, setQInput] = React.useState(filter.q ?? "");
+  const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by || filter.q);
 
   // A task can stay mounted while the user switches between task details.
   // Reset the cursor so the new scope always starts at its newest records.
@@ -1058,6 +1068,21 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     dispatch({ type: "filterChanged", filter: next });
   };
 
+  // Debounce the free-text search: commit qInput into the filter once typing
+  // pauses, so the table refetches and the pending queue re-filters at most
+  // once per burst. The Clear-filters button also resets qInput, keeping the two
+  // in step.
+  const qDebounce = React.useRef<ReturnType<typeof setTimeout>>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changeFilter is stable enough; depending on it would re-arm the timer every render.
+  React.useEffect(() => {
+    qDebounce.current = setTimeout(() => {
+      const next = qInput.trim();
+      if (next === (filter.q ?? "")) return;
+      changeFilter({ ...filter, q: next || undefined });
+    }, 300);
+    return () => clearTimeout(qDebounce.current);
+  }, [qInput, filter]);
+
   const decide: Decide = async (id, decision, allowEgress) => {
     if (decisionLock.current) return;
     decisionLock.current = true;
@@ -1082,6 +1107,27 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   };
 
   const historyById = new Map(rows.map((row) => [row.id, row]));
+  // The pending queue is loaded unfiltered (the /intercept/pending endpoint is
+  // not paginated and ignores the filter), so apply the free-text search here,
+  // client-side, over the same fields the server matches for the history table.
+  const pendingQuery = (filter.q ?? "").toLowerCase().trim();
+  const matchesPendingQuery = (row: InterceptApprovalRow) => {
+    if (!pendingQuery) return true;
+    const hay = [
+      row.tool_name,
+      approvalTitle(row),
+      approvalReason(row.reason),
+      approvalCommand(row),
+      row.agent_name,
+      row.conv_agent_key,
+      row.rule_name,
+      row.task_id,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(pendingQuery) || approvalInputMatches(row.tool_input, pendingQuery);
+  };
   const pending: InterceptApprovalRow[] = pendingRows
     .filter((row) => !taskId || row.task_id === taskId)
     .map((row) => ({
@@ -1090,7 +1136,8 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       rule_name: row.rule_id ? t("Rule #{id}", { id: row.rule_id }) : "",
       ...historyById.get(row.id),
       ...row,
-    }));
+    }))
+    .filter(matchesPendingQuery);
   // Only rows still in the pending queue count as selected.
   const selectedRows = pending.filter((row) => selected.has(row.id));
   const selectedHigh = selectedRows.filter((row) => row.risk?.level === "high").length;
@@ -1183,6 +1230,16 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         )}
       </p>
       <FieldGroup className="flex-row flex-wrap items-end gap-3" aria-label={t("Approval record filters")}>
+        <Field className="w-full sm:w-56">
+          <FieldLabel htmlFor={`${filterID}-search`}>{t("Search")}</FieldLabel>
+          <Input
+            id={`${filterID}-search`}
+            type="search"
+            value={qInput}
+            placeholder={t("Tool, command, reason, task…")}
+            onChange={(e) => setQInput(e.target.value)}
+          />
+        </Field>
         <Field className="w-full sm:w-40">
           <FieldLabel htmlFor={`${filterID}-status`}>{t("Approval status")}</FieldLabel>
           <Select
@@ -1259,7 +1316,14 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           </Select>
         </Field>
         {filtered ? (
-          <Button variant="ghost" size="sm" onClick={() => changeFilter({})}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setQInput("");
+              changeFilter({});
+            }}
+          >
             {t("Clear filters")}
           </Button>
         ) : null}

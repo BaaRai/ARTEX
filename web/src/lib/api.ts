@@ -303,6 +303,7 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
   if (filter.status) query.set("status", filter.status);
   if (filter.decision_source) query.set("decision_source", filter.decision_source);
   if (filter.decided_by) query.set("decided_by", filter.decided_by);
+  if (filter.q) query.set("q", filter.q);
   return query.toString();
 }
 
