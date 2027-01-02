@@ -257,9 +257,53 @@ func dreamerThinksByDefault(cfg agent.Config) bool {
 	return strings.HasPrefix(model, "deepseek-")
 }
 
-var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:name\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
+var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:(?:name|supplied|provided|received|given|found)\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
 
-var dreamerThinkingFieldPydanticRE = regexp.MustCompile(`(?i)(?:"loc"\s*:\s*\[[^\[\]]*"thinking"(?:\s*,\s*"type")?\s*\][^{}]*(?:extra_forbidden|value_error\.extra|extra\s+(?:inputs?|fields?)\s+(?:are\s+)?not\s+permitted|not\s+(?:supported|allowed|permitted))|(?:extra_forbidden|value_error\.extra|extra\s+(?:inputs?|fields?)\s+(?:are\s+)?not\s+permitted|not\s+(?:supported|allowed|permitted))[^{}]*"loc"\s*:\s*\[[^\[\]]*"thinking"(?:\s*,\s*"type")?\s*\])`)
+var dreamerPydanticExtraReasonRE = regexp.MustCompile(`(?i)(?:extra_forbidden|value_error\.extra|extra\s+(?:inputs?|fields?)\s+(?:are\s+)?not\s+permitted|not\s+(?:supported|allowed|permitted))`)
+
+func dreamerPydanticLocIsThinking(loc []any) bool {
+	parts := make([]string, 0, len(loc))
+	for _, seg := range loc {
+		s, ok := seg.(string)
+		if !ok {
+			return false
+		}
+		parts = append(parts, strings.ToLower(s))
+	}
+	if len(parts) > 0 && parts[0] == "body" {
+		parts = parts[1:]
+	}
+	return len(parts) == 1 && parts[0] == "thinking" ||
+		len(parts) == 2 && parts[0] == "thinking" && parts[1] == "type"
+}
+
+func dreamerThinkingFieldPydanticRejected(text string) bool {
+	type detailItem struct {
+		Type string `json:"type"`
+		Msg  string `json:"msg"`
+		Loc  []any  `json:"loc"`
+	}
+	for offset := 0; offset < len(text); {
+		rel := strings.IndexByte(text[offset:], '{')
+		if rel < 0 {
+			return false
+		}
+		start := offset + rel
+		var payload struct {
+			Detail []detailItem `json:"detail"`
+		}
+		if err := json.NewDecoder(strings.NewReader(text[start:])).Decode(&payload); err == nil {
+			for _, item := range payload.Detail {
+				if dreamerPydanticLocIsThinking(item.Loc) &&
+					(dreamerPydanticExtraReasonRE.MatchString(item.Type) || dreamerPydanticExtraReasonRE.MatchString(item.Msg)) {
+					return true
+				}
+			}
+		}
+		offset = start + 1
+	}
+	return false
+}
 
 // dreamerThinkingFieldRejected reports whether a provider error looks like a
 // 400 or 422 rejecting the optional thinking field, so an unknown
@@ -269,13 +313,13 @@ func dreamerThinkingFieldRejected(err error) bool {
 	if err == nil {
 		return false
 	}
-	text := err.Error()
-	text = strings.ReplaceAll(text, `\"`, `"`)
+	raw := err.Error()
+	text := strings.ReplaceAll(raw, `\"`, `"`)
 	status := llmpolicy.HTTPStatus(text)
 	if status != 400 && status != 422 {
 		return false
 	}
-	return dreamerThinkingFieldRejectionRE.MatchString(text) || dreamerThinkingFieldPydanticRE.MatchString(text)
+	return dreamerThinkingFieldRejectionRE.MatchString(text) || dreamerThinkingFieldPydanticRejected(raw)
 }
 
 func setDreamerClaimUsage(claim *db.DreamerClaim, usages ...llm.Usage) {
