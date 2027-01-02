@@ -837,6 +837,25 @@ func clipBody(s string) string {
 	return s
 }
 
+// connTestMinTimeout is the floor for a connection test: long enough for a
+// healthy hosted endpoint, while a bad key/model/URL fails far sooner.
+const connTestMinTimeout = 30 * time.Second
+
+// connTestTimeout bounds the one-shot connection test. A slow self-hosted model
+// can take well over 30s to emit even a short reply (low tokens/sec, a cold slot,
+// or queuing behind other agents), so a flat 30s reported a perfectly working
+// local model as a failure. Allow the profile's own per-call stall budget (header
+// wait + a stalled stream, the same bound a real call gets), floored at 30s. The
+// test still returns the instant the model replies, so a fast endpoint is
+// unaffected and only a genuinely slow one uses the larger budget.
+func connTestTimeout(c Config) time.Duration {
+	header, idle := c.ResponseTimeouts()
+	if d := header + idle; d > connTestMinTimeout {
+		return d
+	}
+	return connTestMinTimeout
+}
+
 // TestConnection makes a minimal real completion to verify the provider/model/
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
@@ -845,7 +864,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	if err != nil {
 		return 0, "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, connTestTimeout(c))
 	defer cancel()
 	// Capture the raw wire messages: what a connection test most needs to see is
 	// exactly what the gateway returned (status code + response body), which is gone
