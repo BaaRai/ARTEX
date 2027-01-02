@@ -240,8 +240,8 @@ func (s *Store) readVerifiedVersion(ctx context.Context, key string, versionID *
 			(s.kmsKeyID != "" && aws.ToString(object.SSEKMSKeyId) != s.kmsKeyID)))) {
 		return errors.New("remote archive did not confirm the requested server-side encryption; source data retained")
 	}
-	if object.ContentLength == nil || *object.ContentLength != expectedSize || aws.ToString(object.ETag) == "" {
-		return errors.New("remote archive size mismatch or missing ETag; source data retained")
+	if object.ContentLength == nil || *object.ContentLength != expectedSize || aws.ToString(object.ETag) == "" || (versionID != nil && object.VersionId != nil && *object.VersionId != *versionID) {
+		return errors.New("remote archive size mismatch, version mismatch, or missing ETag; source data retained")
 	}
 	// Commit only complete, validated chunks to the output and hash. A broken
 	// connection can then retry its chunk without duplicating bytes or restarting
@@ -325,7 +325,7 @@ func (s *Store) readArchiveChunkOnce(ctx context.Context, key string, versionID 
 	}
 	defer object.Body.Close()
 	want := end - start + 1
-	if aws.ToString(object.ETag) != etag || aws.ToString(object.ContentRange) != fmt.Sprintf("bytes %d-%d/%d", start, end, total) || object.ContentLength == nil || *object.ContentLength != want {
+	if aws.ToString(object.ETag) != etag || (versionID != nil && object.VersionId != nil && *object.VersionId != *versionID) || aws.ToString(object.ContentRange) != fmt.Sprintf("bytes %d-%d/%d", start, end, total) || object.ContentLength == nil || *object.ContentLength != want {
 		return nil, false, errors.New("remote archive changed or returned an invalid byte range; source data retained")
 	}
 	data, err := io.ReadAll(io.LimitReader(object.Body, want+1))
