@@ -66,7 +66,7 @@ The server refuses private and loopback model endpoints unless their exact `host
 | Findings reported, `prove_goal` keeps refusing, goals stay open until the task times out | Traffic capture or Agent Auto Traffic Binding is off |
 | Context overflow errors from the model server, or long stalls after many turns | `context_window_k` left at 0 on a model with a smaller window |
 | Many intents hit their time limit while the server shows requests waiting | Too few parallel slots for the workers plus the planner and main agent |
-| Turns take many minutes, tasks time out, or `[prompt-budget]` appears in the log | The warning means the estimated prompt exceeded 25% of the configured context window. It does not measure evaluation speed or predict a timeout. See [Prompt size](#prompt-size-the-first-turn-decides). |
+| Turns take many minutes, tasks time out, or `[prompt-budget]` appears in the log | Prompt evaluation alone may consume most of the agent's `run_seconds` budget. Divide the first-turn prompt size in tokens by the server's prompt-evaluation speed (tokens/s) and compare the result in seconds with that budget. `[prompt-budget]` means the estimated prompt exceeded 25% of the configured context window. It does not measure speed or predict a timeout. See [Prompt size](#prompt-size-the-first-turn-decides). |
 | Facts quote a tool result but never count as proof | A build from before #1098: a small model leaves out `confidence` on `record_fact`. Since #1098 a fact the server has tied to a recorded tool result is labelled `observed` when the model leaves the field empty |
 
 ## Check that a run finished by proof
